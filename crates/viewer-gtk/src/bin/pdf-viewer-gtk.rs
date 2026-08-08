@@ -17,7 +17,8 @@ use pdf_model::view::WidgetAppearances;
 
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
-use viewer_gtk::{Host, Topic, Trace, parse_topics};
+use viewer_gtk::Host;
+use viewer_host::{Topic, Trace, parse_topics};
 
 /// What the command line asked for.
 #[derive(Debug)]
