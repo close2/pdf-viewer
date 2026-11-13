@@ -46,9 +46,9 @@ pub mod shared_mapping;
 /// the process own — what the standard library's I/O safety exists to prevent — and
 /// `tests/callers.rs` fails on any call that is not in that position.
 ///
-/// On Linux one `close_range(3, ~0, 0)`. Elsewhere it does nothing: `close_range` is Linux's, no
-/// other platform confines these helpers yet (`doc/todo/35`), and each owes its own answer with its
-/// confinement.
+/// On Linux one `close_range(3, ~0, 0)`. Elsewhere it does nothing: `close_range` is Linux's, and
+/// the leak it answers is a Linux library's (ADR 1945). macOS's confinement does not close them
+/// either (ADR 4521), and Windows owes its own answer with its confinement (`doc/todo/35`).
 ///
 /// # Errors
 ///
@@ -73,8 +73,9 @@ pub fn keep_only_the_standard_descriptors() -> std::io::Result<()> {
     }
 }
 
-/// Closes nothing: `close_range` is Linux's, and no other platform confines these helpers yet
-/// (`doc/todo/35`).
+/// Closes nothing off Linux: `close_range` is Linux's, and the leak it answers is a Linux library's
+/// (ADR 1945). macOS's confinement does not close them either (ADR 4521), and Windows owes its own
+/// answer with its confinement (`doc/todo/35`).
 ///
 /// # Errors
 ///

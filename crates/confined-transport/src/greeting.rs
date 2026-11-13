@@ -14,8 +14,8 @@
 
 use pdf_sandbox::lockdown::{Confinement, LandlockLevel, SystemCalls};
 
-/// Length of a greeting: the magic, the build stamp, the Landlock level, the address-space limit,
-/// and whether system calls are filtered.
+/// Length of a greeting: the magic, the build stamp, the Landlock level, the memory ceiling, and
+/// which mechanism holds the worker's operations — none, seccomp or Seatbelt.
 pub const LEN: usize = 8 + 8 + 1 + 8 + 1;
 
 /// What a protocol's two ends must share before either reads a frame of the other's: the
@@ -82,7 +82,11 @@ pub fn encode(identity: &Identity, confinement: Confinement) -> [u8; LEN] {
     };
     let (limit, filtered) = rest.split_at_mut(8);
     limit.copy_from_slice(&confinement.address_space_limit.to_be_bytes());
-    filtered[0] = u8::from(confinement.system_calls == SystemCalls::Filtered);
+    filtered[0] = match confinement.system_calls {
+        SystemCalls::Unfiltered => 0,
+        SystemCalls::Filtered => 1,
+        SystemCalls::Seatbelt => 2,
+    };
     greeting
 }
 
@@ -109,6 +113,7 @@ pub fn parse(identity: &Identity, greeting: &[u8; LEN]) -> Result<Confinement, U
     let (limit, filtered) = rest.split_at(8);
     let limit: [u8; 8] = limit.try_into().map_err(|_| Unlike::NotAGreeting)?;
     let system_calls = match filtered.first() {
+        Some(2) => SystemCalls::Seatbelt,
         Some(1) => SystemCalls::Filtered,
         Some(0) => SystemCalls::Unfiltered,
         _ => return Err(Unlike::NotAGreeting),
@@ -144,6 +149,20 @@ mod tests {
             system_calls: SystemCalls::Filtered,
         };
         assert_eq!(parse(&MINE, &encode(&MINE, confinement)), Ok(confinement));
+    }
+
+    /// A worker in a Seatbelt profile is read back as one, and not as a filtered or an unconfined
+    /// one: the three mechanisms are three bytes (ADR 4521).
+    #[test]
+    fn a_seatbelt_greeting_is_read_as_seatbelt() {
+        let confinement = Confinement {
+            landlock: LandlockLevel::Unavailable,
+            address_space_limit: 96 << 20,
+            system_calls: SystemCalls::Seatbelt,
+        };
+        let parsed = parse(&MINE, &encode(&MINE, confinement));
+        assert_eq!(parsed, Ok(confinement));
+        assert!(parsed.is_ok_and(|parsed| parsed.is_enforced()));
     }
 
     /// **The property two protocols on one wire depend on**: a worker speaking the other one is

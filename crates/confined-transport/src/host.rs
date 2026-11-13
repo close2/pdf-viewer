@@ -138,6 +138,9 @@ pub struct Host {
     /// How many resource requests this worker has sent in its whole life, counted against
     /// [`frame::MAX_RESOURCE_REQUESTS`] (ADR 4088).
     requests_brokered: usize,
+    /// The worker's memory ceiling, held by this process where the worker cannot hold it on
+    /// itself — macOS (`pdf_sandbox::watch`, ADR 4521); `None` everywhere else.
+    watch: Option<pdf_sandbox::watch::Watch>,
 }
 
 /// Written by hand because a [`Broker`] and a [`Listener`] are closures and have nothing to print.
@@ -152,6 +155,7 @@ impl std::fmt::Debug for Host {
             .field("notices", &self.notices.as_ref().map(|_| "a listener"))
             .field("ring", &self.ring)
             .field("requests_brokered", &self.requests_brokered)
+            .field("watch", &self.watch)
             .finish()
     }
 }
@@ -222,6 +226,7 @@ impl Host {
         // Published before the blocking read below, so that a cancel arriving during the greeting
         // has something to signal — and re-checked after publishing, because one arriving between
         // the check above and this line would otherwise have found an empty slot and been lost.
+        let pid = child.id();
         let name = program.file_name().map_or_else(
             || String::from("the confined worker"),
             |name| name.to_string_lossy().into_owned(),
@@ -263,6 +268,17 @@ impl Host {
             }
         };
 
+        // Before the first message, so that nothing the worker is sent is read unwatched: the
+        // ceiling is the one it reported once confined, before it had read anything at all.
+        let watch = match pdf_sandbox::watch::Watch::start(pid, confinement.address_space_limit) {
+            Ok(watch) => watch,
+            Err(error) => {
+                canceller.kill();
+                let _ = canceller.reap();
+                return Err(TransportError::Spawn(error));
+            }
+        };
+
         Ok(Self {
             canceller: canceller.clone(),
             to_worker,
@@ -272,6 +288,7 @@ impl Host {
             notices: None,
             ring: None,
             requests_brokered: 0,
+            watch,
         })
     }
 
@@ -656,7 +673,22 @@ impl Host {
         if self.canceller.is_cancelled() {
             return TransportError::Cancelled;
         }
-        TransportError::WorkerDied { detail }
+        TransportError::WorkerDied {
+            detail: self.why_stopped(detail),
+        }
+    }
+
+    /// `detail`, with the watch's reason in front of it where the watch is what stopped the worker:
+    /// a `SIGKILL` alone does not say that the ceiling was the reason.
+    fn why_stopped(&self, detail: String) -> String {
+        match self
+            .watch
+            .as_ref()
+            .and_then(pdf_sandbox::watch::Watch::sentence)
+        {
+            Some(sentence) => format!("{sentence}; {detail}"),
+            None => detail,
+        }
     }
 
     /// Turns a pipe failure into the reason the worker is gone, when it is.
@@ -665,7 +697,9 @@ impl Host {
             return TransportError::Cancelled;
         }
         match self.canceller.ended() {
-            Some(detail) => TransportError::WorkerDied { detail },
+            Some(detail) => TransportError::WorkerDied {
+                detail: self.why_stopped(detail),
+            },
             None => TransportError::Connection(error),
         }
     }
