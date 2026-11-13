@@ -55,7 +55,6 @@
 //! the Landlock domain and inside the seccomp filter, which is the weaker of the two arrangements
 //! and not one this crate offers.
 
-use crate::INTERPRETER_ADDRESS_SPACE_LIMIT;
 use crate::lockdown::{Confinement, LandlockLevel, LockdownError, Profile, SystemCalls};
 use landlock::{
     ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible as _, RulesetAttr as _,
@@ -65,30 +64,6 @@ use seccompiler::{
     SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter, SeccompRule,
     TargetArch,
 };
-
-/// Ceiling on a decoder's address space, in bytes.
-///
-/// A bilevel page at 600 dpi is 35 megabytes as one byte per pixel and the decoders hold a
-/// handful of such planes at once, so a gigabyte is roughly thirty times the largest
-/// legitimate working set. It is a bound against a hostile file, not a budget anyone should
-/// ever reach: crossing it aborts the worker, which the parent reports as an undecodable
-/// image.
-const ADDRESS_SPACE_LIMIT: u64 = 1 << 30;
-
-/// Ceiling on a script worker's address space, in bytes.
-///
-/// Sized from measurements rather than chosen (ADR 1609). What the worker may hold whatever it runs
-/// comes to about 43 MiB in a debug build: its image at start (17.6 MiB; 12.4 in release) and the
-/// engine one run constructs (0.4), as measured, and three bounds of the worker's own — the frames
-/// of one run and their decoded copies (8), the scripts it holds (8) and a main-thread stack grown
-/// to its 8 MiB. Beside that sits what a script makes:
-/// the largest allocation `pdf_script::Budget` admits at face value, a 16 MiB `ArrayBuffer`, and
-/// as much again for the script's own objects. Ninety-six mebibytes holds both. A call whose
-/// transient cost is many times the size its budget names — `padStart` at the string budget peaked
-/// 96 MiB above start, `join` at the element budget 150 — and growth through an operator, which no
-/// per-call budget sees, meet it here instead, and the worker aborts with the allocator's sentence
-/// on the pipe its host reads.
-const SCRIPT_ADDRESS_SPACE_LIMIT: u64 = 96 << 20;
 
 /// Ceiling on open descriptors.
 ///
@@ -112,23 +87,6 @@ const DESCRIPTOR_LIMIT: u64 = 8;
 /// process tries — the filter's kill for the calls that make one, and this for any the filter
 /// would ever let through (ADR 1608).
 const SCRIPT_DESCRIPTOR_LIMIT: u64 = 0;
-
-/// Ceiling on a media worker's address space, in bytes.
-///
-/// Sized from measurements rather than chosen (ADRs 3297, 3528). A sound's worst request — a frame of
-/// at most `pdf_media_worker::wire::MAX_REQUEST_BYTES` decoded at thirty-two bytes out for each byte
-/// in, or an MP4 movie of 8 MiB and its access-unit table — peaked at 20.3 MiB and 36 MiB over the
-/// 4.1 MiB the worker greets at. A video track's worst is larger, and it is what this is set from:
-/// a 1920 by 1088 clip whose sequence keeps sixteen reference frames — the most any level of ITU-T
-/// H.264's Annex A allows — with sixteen more pictures held for output order and the ring of four
-/// 1080-line slots mapped, peaked at 129.6 MiB (`VmPeak`, debug build, `tests/video.rs`'s
-/// measurement). Two hundred and fifty-six mebibytes is twice that peak — room for the allocator's
-/// slack, for what that clip does not exercise (B pictures, many slices) and a stack grown to its
-/// 8 MiB — and RFC 0015 section 4.1's gibibyte estimate is not taken, because nothing measured needs
-/// it. A track that declares a picture past 1080 lines is refused by name
-/// (`pdf_media_worker::video::MAX_PICTURE_PIXELS`); a stream whose own sequence is larger than its
-/// track declares meets this ceiling instead, and the worker's death is said as one.
-const MEDIA_ADDRESS_SPACE_LIMIT: u64 = 256 << 20;
 
 /// Ceiling on a media worker's descriptors: the three it inherits and **one slot**, for the ring
 /// a host may pass it (RFC 0015 section 4.3, ADR 3514).
@@ -158,15 +116,14 @@ const _: () = assert!(
 /// `wider` is a ceiling a caller sized for a stated budget, which is taken only where it is above
 /// the profile's own (`crate::lockdown::apply_for_decoder_within`).
 pub(crate) fn apply(profile: Profile, wider: Option<u64>) -> Result<Confinement, LockdownError> {
-    let (own, descriptors) = match profile {
-        Profile::Decoder => (ADDRESS_SPACE_LIMIT, DESCRIPTOR_LIMIT),
-        Profile::Interpreter => (INTERPRETER_ADDRESS_SPACE_LIMIT, DESCRIPTOR_LIMIT),
-        Profile::Script => (SCRIPT_ADDRESS_SPACE_LIMIT, SCRIPT_DESCRIPTOR_LIMIT),
+    let descriptors = match profile {
+        Profile::Decoder | Profile::Interpreter => DESCRIPTOR_LIMIT,
+        Profile::Script => SCRIPT_DESCRIPTOR_LIMIT,
         // A media worker's frames arrive on standard input, and the one descriptor it may be
         // handed is a stream's ring (ADR 3514).
-        Profile::Media => (MEDIA_ADDRESS_SPACE_LIMIT, MEDIA_DESCRIPTOR_LIMIT),
+        Profile::Media => MEDIA_DESCRIPTOR_LIMIT,
     };
-    let address_space_limit = wider.map_or(own, |wider| wider.max(own));
+    let address_space_limit = crate::lockdown::ceiling(profile, wider);
     limit_resources(address_space_limit)?;
     let landlock = deny_filesystem_and_network();
     // After Landlock, because building its domain takes a descriptor — the ruleset is one — and a
