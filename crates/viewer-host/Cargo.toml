@@ -38,6 +38,12 @@ thiserror.workspace = true
 ureq.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
+# RFC 0009 section 2.7's submission, adopted by `doc/questions/A254`: `ipp`'s blocking client, on
+# the `ureq` above and without its default features, so no async runtime and no second TLS stack
+# comes with it. Constructed on the first job and never at launch (`print_submission`, ADR 3911).
+ipp.workspace = true
+# The spool container's image streams are compressed as each page is added (`spool`, ADR 3910).
+flate2.workspace = true
 # RFC 0008 section 6.3's `on`, `warn` and answered `ask`: the runner a host supplies is the host's
 # half of the third confined worker, which spawns `pdf-script-worker` at the first trigger. Taken
 # without its `engine` feature, so no engine is linked into a window — the engine runs only in the

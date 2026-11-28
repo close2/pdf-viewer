@@ -299,6 +299,7 @@ fn print_page(open: &Open, index: usize, sheet: crate::Sheet) -> Option<crate::P
         list,
         target,
         reports,
+        press: pdf_model::output_intent::press_on_page(&open.document, index),
         after_drawing,
     })
 }

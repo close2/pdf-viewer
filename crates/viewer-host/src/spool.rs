@@ -1,0 +1,384 @@
+//! The print spool: a PDF whose every page is one image of this program's drawing of a page.
+//!
+//! RFC 0009 section 2.8 names the container, and the owner adopted its reading (`doc/questions/A254`,
+//! question 1): a spool is a PDF whose every page is one image `XObject` of this program's
+//! raster, a transport envelope a print system alone consumes. **No mark in it is invented**,
+//! which is the authoring line's test: the image is the producer's page as this program drew it,
+//! the content stream is one `Do` that places it at the sheet's corner, and everything else is
+//! structure (`CLAUDE.md`, *Authoring content from nothing*; ADR 3910).
+//!
+//! # What the image's colourants are
+//!
+//! Two shapes, and the printer decides which a job is spooled in:
+//!
+//! - **RGB**, eight bits a channel, in `DeviceRGB`: the page as every window draws it, which is
+//!   what a print system colour-manages onto paper today.
+//! - **CMYK through the page's output intent**, eight bits a channel, in an `ICCBased` space whose
+//!   stream is the intent's own `/DestOutputProfile`. The colourants are
+//!   `pdf_model::print_conversion`'s, which is §14.11.5's Table 401: "the output transformation uses
+//!   the profile's 'from CIE' information (BToA in ICC terminology)". Stating the same profile as
+//!   the image's space says what the numbers mean in the only terms that are true: §8.6.5.5's
+//!   `ICCBased` space is how a PDF says "these four numbers are this press's".
+//!
+//! # Why a hand-written writer
+//!
+//! The file has five kinds of object and no cross-reference to resolve, so it is written here
+//! rather than through `pdf_transform`, whose writer is a rewrite of an existing document and whose
+//! crate a window does not link. Each page is compressed as it is added, so a job holds its
+//! compressed pages and one raster at a time, never every raster.
+
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::sync::Arc;
+
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
+
+use pdf_model::icc::Rendering;
+use pdf_model::output_intent::PrintPress;
+use pdf_model::print_conversion::{NotAPress, PrintConversion, RasterShape, rgb_on_paper};
+
+/// The colourants one spooled page carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Colourants {
+    /// `DeviceRGB`, the page as the screen draws it.
+    Rgb,
+    /// The page's output intent's four colourants, through its `B2A` table.
+    PressCmyk,
+}
+
+/// Why a page could not be spooled.
+#[derive(Debug, thiserror::Error)]
+pub enum SpoolError {
+    /// The raster is not the shape it says it is.
+    #[error("the page's raster cannot be spooled: {0}")]
+    Shape(#[from] RasterShape),
+    /// The press the page names cannot be converted into.
+    #[error("the page cannot be spooled in its press's colourants: {0}")]
+    Press(#[from] NotAPress),
+    /// Compressing the image failed.
+    #[error("compressing the page's image failed: {0}")]
+    Compress(#[from] std::io::Error),
+    /// The sheet's size in points is not a finite positive number.
+    #[error("a spooled page needs a finite positive size, not {0} × {1} points")]
+    Size(f32, f32),
+}
+
+/// A spool being written: the file's objects, page by page.
+#[derive(Debug)]
+pub struct Spool {
+    /// The file so far, from the header on.
+    out: Vec<u8>,
+    /// The byte offset of each object, object `n` at index `n − 1`.
+    offsets: Vec<usize>,
+    /// The page objects, in order.
+    pages: Vec<usize>,
+    /// Each press profile written, with its object number, so that a job of a hundred pages
+    /// carries its profile once.
+    profiles: Vec<(Arc<[u8]>, usize)>,
+}
+
+/// The object number of the catalog, written last but numbered first.
+const CATALOG: usize = 1;
+/// The object number of the page tree's root.
+const PAGES: usize = 2;
+
+impl Default for Spool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Spool {
+    /// An empty spool: the header, and two object numbers held for the catalog and page tree.
+    #[must_use]
+    pub fn new() -> Self {
+        // §7.5.2: the comment's four bytes above 127 say the file holds binary data.
+        let mut out = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
+        out.shrink_to_fit();
+        Self {
+            out,
+            offsets: vec![0, 0],
+            pages: Vec::new(),
+            profiles: Vec::new(),
+        }
+    }
+
+    /// How many pages the spool holds.
+    #[must_use]
+    pub fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// Adds one drawn page, `width` × `height` points on the sheet.
+    ///
+    /// Spooled in `press`'s colourants where `press` is given, through its `B2A` table under
+    /// `rendering`; in `DeviceRGB` where it is not. The caller decides, because only it knows
+    /// whether the printer takes the spool's CMYK at all.
+    ///
+    /// # Errors
+    ///
+    /// [`SpoolError`] for a raster of the wrong shape, a press with no `B2A`, a sheet with no
+    /// size, or a compressor that failed.
+    pub fn add_page(
+        &mut self,
+        raster: &pdf_render::Raster,
+        width: f32,
+        height: f32,
+        press: Option<(&PrintPress, Rendering)>,
+    ) -> Result<Colourants, SpoolError> {
+        if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+            return Err(SpoolError::Size(width, height));
+        }
+        let (samples, space, colourants) = match press {
+            Some((press, rendering)) => {
+                let conversion = PrintConversion::new(Arc::clone(&press.profile), rendering)?;
+                let cmyk = conversion.separate(&raster.data, raster.width, raster.height)?;
+                let profile = self.profile_object(&press.bytes)?;
+                (
+                    cmyk,
+                    format!("[/ICCBased {profile} 0 R]"),
+                    Colourants::PressCmyk,
+                )
+            }
+            None => (
+                rgb_on_paper(&raster.data, raster.width, raster.height)?,
+                "/DeviceRGB".to_owned(),
+                Colourants::Rgb,
+            ),
+        };
+        let image = self.stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {space} \
+                 /BitsPerComponent 8",
+                raster.width, raster.height
+            ),
+            &samples,
+        )?;
+        let (width, height) = (number(width), number(height));
+        let content = self.stream(
+            "",
+            format!("q {width} 0 0 {height} 0 0 cm /P Do Q").as_bytes(),
+        )?;
+        let page = self.object(&format!(
+            "<< /Type /Page /Parent {PAGES} 0 R /MediaBox [0 0 {width} {height}] \
+             /Resources << /XObject << /P {image} 0 R >> >> /Contents {content} 0 R >>"
+        ));
+        self.pages.push(page);
+        Ok(colourants)
+    }
+
+    /// The finished file: the page tree, the catalog, the cross-reference table and trailer.
+    #[must_use]
+    pub fn finish(mut self) -> Vec<u8> {
+        let kids: Vec<String> = self
+            .pages
+            .iter()
+            .map(|page| format!("{page} 0 R"))
+            .collect();
+        self.object_at(
+            PAGES,
+            &format!(
+                "<< /Type /Pages /Kids [{}] /Count {} >>",
+                kids.join(" "),
+                self.pages.len()
+            ),
+        );
+        self.object_at(CATALOG, &format!("<< /Type /Catalog /Pages {PAGES} 0 R >>"));
+        let xref = self.out.len();
+        let size = self.offsets.len().saturating_add(1);
+        let mut table = format!("xref\n0 {size}\n0000000000 65535 f \n");
+        for offset in &self.offsets {
+            // Writing into a `String` cannot fail.
+            let _ = writeln!(table, "{offset:010} 00000 n ");
+        }
+        let _ = write!(
+            table,
+            "trailer\n<< /Size {size} /Root {CATALOG} 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+        );
+        self.out.extend_from_slice(table.as_bytes());
+        self.out
+    }
+
+    /// The object number of `bytes` as an `ICCBased` stream, written the first time it is asked.
+    fn profile_object(&mut self, bytes: &Arc<[u8]>) -> Result<usize, SpoolError> {
+        if let Some((_, number)) = self
+            .profiles
+            .iter()
+            .find(|(held, _)| Arc::ptr_eq(held, bytes) || held.as_ref() == bytes.as_ref())
+        {
+            return Ok(*number);
+        }
+        let number = self.stream("/N 4", bytes)?;
+        self.profiles.push((Arc::clone(bytes), number));
+        Ok(number)
+    }
+
+    /// Writes a compressed stream with `entries` beside its filter and length.
+    fn stream(&mut self, entries: &str, data: &[u8]) -> Result<usize, SpoolError> {
+        // Fast rather than small: the spool is read once, by a print system on this machine or
+        // its network, and the time a page waits for the compressor is time the job waits.
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(data)?;
+        let compressed = encoder.finish()?;
+        let number = self.begin();
+        self.out.extend_from_slice(
+            format!(
+                "{number} 0 obj\n<< {entries} /Filter /FlateDecode /Length {} >>\nstream\n",
+                compressed.len()
+            )
+            .as_bytes(),
+        );
+        self.out.extend_from_slice(&compressed);
+        self.out.extend_from_slice(b"\nendstream\nendobj\n");
+        Ok(number)
+    }
+
+    /// Writes a new object whose body is `body`.
+    fn object(&mut self, body: &str) -> usize {
+        let number = self.begin();
+        self.out
+            .extend_from_slice(format!("{number} 0 obj\n{body}\nendobj\n").as_bytes());
+        number
+    }
+
+    /// Writes object `number`, one of the two held by [`Self::new`].
+    fn object_at(&mut self, number: usize, body: &str) {
+        if let Some(offset) = self.offsets.get_mut(number.saturating_sub(1)) {
+            *offset = self.out.len();
+        }
+        self.out
+            .extend_from_slice(format!("{number} 0 obj\n{body}\nendobj\n").as_bytes());
+    }
+
+    /// Records where the next object starts, and returns its number.
+    fn begin(&mut self) -> usize {
+        self.offsets.push(self.out.len());
+        self.offsets.len()
+    }
+}
+
+/// What spooling a granted print came to.
+#[derive(Debug)]
+pub struct Spooled {
+    /// The container, finished.
+    pub bytes: Vec<u8>,
+    /// How many pages went in a press's colourants, and how many in the screen's RGB.
+    pub in_press: usize,
+    /// How many pages went in `DeviceRGB`.
+    pub in_rgb: usize,
+    /// What a person is owed about the job, already worded: each page's reports, a page that did
+    /// not print and why, and the press a page was converted into.
+    pub notes: Vec<String>,
+}
+
+/// Spools the pages of a print the core has granted, each drawn at the scale the grant's sheet
+/// stated and added as [`Spool::add_page`] adds it.
+///
+/// `press_cmyk` is the printer's answer ([`crate::print_submission::Accepts::press_cmyk`]): where
+/// it is true a page drawn through a press is converted into it, and every other page goes as the
+/// screen draws it. A page whose press has no `B2A` goes in RGB too, and says so — the conversion
+/// Table 401 names is that table, and nothing stands in for it.
+///
+/// A page the core will not hand over, or that will not draw, is left out and said: the same
+/// sentences a toolkit's print says (trap 5).
+#[must_use]
+pub fn spool_granted(
+    viewer: &viewer_core::Viewer,
+    pages: impl IntoIterator<Item = usize>,
+    scale: f32,
+    press_cmyk: bool,
+    rendering: Rendering,
+) -> Spooled {
+    use pdf_render::Rasterizer as _;
+
+    let mut spool = Spool::new();
+    let mut notes = Vec::new();
+    let (mut in_press, mut in_rgb) = (0_usize, 0_usize);
+    let mut presses_named: Vec<String> = Vec::new();
+    for index in pages {
+        let number = index.saturating_add(1);
+        let viewer_core::Answer::PrintPage(printed) =
+            viewer.query(viewer_core::Query::PrintPage(index))
+        else {
+            notes.push(format!("page {number} is not this document's to print"));
+            continue;
+        };
+        notes.extend(printed.reports.iter().cloned());
+        let Some(target) = printed.target else {
+            continue;
+        };
+        let drawn = render_cpu::CpuRasterizer::new().rasterize(&printed.list, target);
+        notes.extend(printed.faults_after_drawing());
+        let raster = match drawn {
+            Ok(raster) => raster,
+            Err(refusal) => {
+                notes.push(format!("page {number} did not print: {refusal}"));
+                continue;
+            }
+        };
+        let (width, height) = (
+            raster_points(raster.width, scale),
+            raster_points(raster.height, scale),
+        );
+        let press = printed.press.as_ref().filter(|_| press_cmyk);
+        let added = match spool.add_page(
+            &raster,
+            width,
+            height,
+            press.map(|press| (press, rendering)),
+        ) {
+            Err(SpoolError::Press(refusal)) => {
+                notes.push(format!(
+                    "page {number} prints as the screen shows it, not through its output intent: {refusal}"
+                ));
+                spool.add_page(&raster, width, height, None)
+            }
+            other => other,
+        };
+        match added {
+            Ok(Colourants::PressCmyk) => {
+                in_press = in_press.saturating_add(1);
+                let named = press
+                    .and_then(|press| press.intent.condition.clone())
+                    .unwrap_or_else(|| "its output intent's press".to_owned());
+                if !presses_named.contains(&named) {
+                    notes.push(format!(
+                        "printing in the colourants of {named}, through the output intent's \
+                         \"from CIE\" table (ISO 32000-2 §14.11.5)"
+                    ));
+                    presses_named.push(named);
+                }
+            }
+            Ok(Colourants::Rgb) => in_rgb = in_rgb.saturating_add(1),
+            Err(error) => notes.push(format!("page {number} did not print: {error}")),
+        }
+    }
+    Spooled {
+        bytes: spool.finish(),
+        in_press,
+        in_rgb,
+        notes,
+    }
+}
+
+/// A raster's extent in points at `scale` pixels a point.
+fn raster_points(pixels: u32, scale: f32) -> f32 {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a raster's side is bounded by `viewer_core::MAX_PIXELS`, far inside f32's exact \
+                  integers"
+    )]
+    let pixels = pixels as f32;
+    pixels / scale
+}
+
+/// A size in points as §7.3.3 writes a real number: at most three decimal places, no exponent.
+fn number(value: f32) -> String {
+    let text = format!("{value:.3}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    text.to_owned()
+}
+
+#[cfg(test)]
+mod tests;

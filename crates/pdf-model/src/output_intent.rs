@@ -15,11 +15,13 @@
 //! > values to some other destination colour space, such as for screen preview or hardcopy
 //! > proofing.
 //!
-//! This tree evaluates the second and has no evaluator for the first (ADR 0009), so a page goes to
-//! paper as the screen's RGB, colour-managed by the print system, rather than converted for the
-//! press the intent describes. That is the clause's permission exercised — "PDF processors are free
-//! to disregard it" — and a reader about to print a document prepared for a press is owed the
-//! sentence (RFC 0009 §2.6, `doc/questions/A254`).
+//! The screen takes the second direction. The first is built for a print that spools in the
+//! press's colourants: [`press_on_page`] finds the press by the same selection, and
+//! `pdf_colour::print_conversion` is the transformation (ADR 3909). A print through a toolkit's
+//! RGB context still goes to paper as the screen's RGB, colour-managed by the print system — the
+//! clause's permission exercised, "PDF processors are free to disregard it" — and a reader about to
+//! print that way a document prepared for a press is owed the sentence (RFC 0009 §2.6,
+//! `doc/questions/A254`).
 
 use pdf_syntax::{Dictionary, Document, Object};
 
@@ -200,6 +202,52 @@ fn first_usable(document: &Document, intents: &Object) -> Option<Selected> {
     None
 }
 
+/// The press a print of one page converts into: its output intent's `/DestOutputProfile`, where
+/// that profile is of four components.
+#[derive(Debug, Clone)]
+pub struct PrintPress {
+    /// The profile, parsed.
+    pub profile: std::sync::Arc<crate::icc::Profile>,
+    /// The profile's bytes as the stream decodes, so that a spool can state what its colourants
+    /// mean in the same profile it converted them through.
+    pub bytes: std::sync::Arc<[u8]>,
+    /// What to call the press, as a person would recognise it.
+    pub intent: OutputIntent,
+}
+
+/// The press a print of one page converts into, where the page is drawn through one.
+///
+/// The selection is `selected`'s, so the press a print converts into is always the one the
+/// page was drawn through. Table 401 names the direction a print takes through it — "the output
+/// transformation uses the profile's 'from CIE' information (BToA in ICC terminology)" — and
+/// `pdf_colour::print_conversion` is that transformation; this only finds the profile.
+///
+/// `None` where the page is drawn through no intent, where its intent's profile is not of four
+/// components, and for a page index past the last page. **Off every launch path**: a print asks
+/// it once a page, after the person has asked to print.
+#[must_use]
+pub fn press_on_page(document: &Document, index: usize) -> Option<PrintPress> {
+    let page = Pages::new(document).get(index)?;
+    let chosen = selected(document, Some(&page.dict))?;
+    let ColourSpace::Icc { profile } = chosen.space else {
+        return None;
+    };
+    if profile.channels() != 4 {
+        return None;
+    }
+    // Decoded a second time rather than carried on `Selected`: the interpreter's selection runs
+    // on every page drawn and needs only the parsed profile, and a print asks this once a page.
+    let bytes = document
+        .get_key(&chosen.dictionary, "DestOutputProfile")
+        .as_stream()
+        .and_then(|stream| document.decoded_stream_data(stream))?;
+    Some(PrintPress {
+        profile,
+        bytes: std::sync::Arc::from(bytes.as_ref()),
+        intent: OutputIntent::named(document, &chosen.dictionary),
+    })
+}
+
 /// Every output intent some page of the document is drawn through, each once, in page order.
 ///
 /// Empty for a document whose pages draw through none, which is every document that states no
@@ -241,7 +289,7 @@ pub fn in_force_on_pages(document: &Document) -> Vec<OutputIntent> {
 
 #[cfg(test)]
 mod tests {
-    use super::{OutputIntent, in_force_on_pages, selected};
+    use super::{OutputIntent, in_force_on_pages, press_on_page, selected};
     use pdf_syntax::Document;
 
     /// The sRGB profile this project ships for `pdf_transform::archive` (ADR 1153), so that the
@@ -254,6 +302,39 @@ mod tests {
         .to_vec()
     }
 
+    /// A real press profile, carried for the archive's press conversions (`data/icc/PROVENANCE.md`).
+    fn press() -> Vec<u8> {
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/icc/GRACoL2006_Coated1v2.icc"
+        ))
+        .to_vec()
+    }
+
+    /// A print converts into the page's own press where it states one, the catalog's otherwise,
+    /// and into none where the intent in force is a three-component profile (Table 401's "from
+    /// CIE" direction needs a press to land in).
+    #[test]
+    fn a_print_converts_into_the_press_the_page_is_drawn_through() {
+        let document = document(&[
+            "<< /Type /Catalog /Pages 2 0 R /OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX \
+             /DestOutputProfile 3 0 R >>] >>",
+            "<< /Type /Pages /Kids [4 0 R 5 0 R] /Count 2 >>",
+            "PROFILE",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /OutputIntents [<< /Type \
+             /OutputIntent /S /GTS_PDFX /DestOutputProfile 6 0 R >>] >>",
+            "PRESS",
+        ]);
+        assert!(press_on_page(&document, 0).is_none());
+        let page_press = press_on_page(&document, 1).expect("the page's own press");
+        assert_eq!(page_press.profile.channels(), 4);
+        assert!(page_press.profile.is_bidirectional());
+        assert_eq!(page_press.bytes.as_ref(), press().as_slice());
+        assert_eq!(page_press.intent.subtype.as_deref(), Some("GTS_PDFX"));
+        assert!(press_on_page(&document, 2).is_none());
+    }
+
     /// Builds a document from object bodies numbered from 1; object 1 is the catalog. A body
     /// containing `PROFILE` becomes a stream holding [`profile`]'s bytes.
     fn document(objects: &[&str]) -> Document {
@@ -263,11 +344,15 @@ mod tests {
         for (index, body) in objects.iter().enumerate() {
             offsets.push(out.len());
             let number = index.saturating_add(1);
-            if *body == "PROFILE" {
-                let data = profile();
+            if *body == "PROFILE" || *body == "PRESS" {
+                let (data, components) = if *body == "PRESS" {
+                    (press(), 4)
+                } else {
+                    (profile(), 3)
+                };
                 out.extend_from_slice(
                     format!(
-                        "{number} 0 obj\n<< /N 3 /Length {} >>\nstream\n",
+                        "{number} 0 obj\n<< /N {components} /Length {} >>\nstream\n",
                         data.len()
                     )
                     .as_bytes(),
