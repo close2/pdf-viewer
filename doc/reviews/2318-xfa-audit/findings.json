@@ -1,0 +1,323 @@
+[
+ {
+  "id": "2318-X01",
+  "kind": "unbounded-work",
+  "severity": "medium",
+  "principle": "CLAUDE.md principle 3 (explicit time budgets against pathological content); principle 2",
+  "clauses": [
+   "XFA 3.3 pp. 341-344",
+   "ISO 32000-2 K.2"
+  ],
+  "summary": "The merge's search for a repeatable container's next data node is linear in the nodes already consumed, so a list of N same-named records costs O(N^2), and nothing bounds the time. `Data::unconsumed` indexes a group's children by name once, but then `.find`s from the first child on every call, skipping every entry already bound. `chosen` and `data_first` clone and rescan the scope's whole child list for every instance of a choice or unordered set, and `global` scans `xfa:data`'s children for every instance of a global field. With `MAX_FORM_NODES` = 2^18 instances, a 2.4 MB data packet (`<a><b/></a>` repeated) under `<subform name=\"a\"><occur max=\"-1\"/></subform>` makes about 3.4 x 10^10 skip steps. ADR 3917's sentence 'a list of records costs one pass and not one pass per instance' is true of the index and not of the search.",
+  "code": "crates/pdf-model/src/xfa/merge.rs:290-309 (unconsumed), 325-338 (global), 478-497 (chosen), 499-528 (data_first); doc/adr/3917-xfas-merge-is-built-first-in-consume-data-mode-without-scripts.md:67-68; fuzz/fuzz_targets/xfa_merge.rs (no wall-time property)",
+  "source": "Read here: `children.get(name)?.iter().copied().find(|&child| !self.consumed... && is_group(...) == want_group)` runs per instance. Each instance consumes the entry the previous one stopped at. libFuzzer's default max_len of 4 096 bytes cannot reach the shape.",
+  "failing_test": "pdf-model `xfa::merge` test `a_long_list_of_records_merges_in_linear_work`: 2^17 records under an unbounded repeatable subform. The test counts the data-node inspections through a test-only counter and asserts at most a small multiple of 2^17. A wall-clock assertion is the fallback. The fuzz target gains `formcalc_cascade`'s `ESCAPED` wall-time property.",
+  "change": "Keep a cursor per (group, name, want_group) at the first unconsumed index. It only advances, because consumption is monotone. Index `xfa:data`'s value children by name once for `global`. Compute the choice/unordered scan from the same index rather than a cloned child list. Correct ADR 3917's sentence in a new ADR, not by editing it.",
+  "fix_group": "G1-merge-budgets",
+  "execution": "not run: round 2318 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2318-X02",
+  "kind": "budget-after-allocation",
+  "severity": "medium",
+  "principle": "CLAUDE.md principle 3 (decompression bombs)",
+  "clauses": [
+   "ISO 32000-2 K.2",
+   "7.4"
+  ],
+  "summary": "`MAX_PACKET_BYTES` is documented as 'a decompression-bomb bound', but it is compared after `decoded_stream_data` has decoded the whole packet under the document's own `Limits` (a stream of up to 1 GiB). `resource_text` also decodes each packet whole before adding it to the running total. So a 32 MiB bound costs up to a 1 GiB allocation per packet first, and the array form decodes several packets. `Document::decoded_under(stream, limits)` exists, but it is `pub(super)`.",
+  "code": "crates/pdf-model/src/xfa.rs:112-117 (the claim), 501-516 (packet), 430-455 (resource_text's per-packet decode); crates/pdf-syntax/src/document/decoding.rs:52-57 (decoded_under, pub(super))",
+  "source": "`packet`: `document.decoded_stream_data(stream)` and then `if bytes.len() > MAX_PACKET_BYTES`.",
+  "failing_test": "pdf-model test `an_xfa_packet_past_its_bound_is_refused_before_it_is_decoded_whole`: a Flate packet that inflates to 256 MiB of `<a/>` is refused with `ResourceError::TooLarge`. A `pdf_syntax` decode counter, or the cache's recorded peak, shows that no more than `MAX_PACKET_BYTES` plus one buffer was produced.",
+  "change": "Give `pdf-syntax` a public bounded decode, `decoded_stream_data_within(stream, max_len)` over `decoded_under`, and call it from `packet` and `resource_text` with the remaining budget.",
+  "fix_group": "G2-reader-budgets",
+  "execution": "not run: round 2318 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2318-X03",
+  "kind": "spec-divergence",
+  "severity": "medium",
+  "principle": "CLAUDE.md principle 5; ISO 32000-2 K.2 ('The XFA field values shall be consistent with the corresponding V entries')",
+  "clauses": [
+   "XFA 3.3 p. 531 (the record element's default)",
+   "p. 176 (global data)",
+   "pp. 137-138 (an empty element is a data value)"
+  ],
+  "summary": "The static half and the merge read the record and global data differently, and the static half's readings contradict XFA 3.3. (a) `Datasets::record` takes the first child of `xfa:data`, which can be a data value. Page 531 says the default record is 'represented by the first data group', and `merge::Data::new` reads it that way. (b) `Datasets::global` searches every subtree outside the record, at any depth. Page 176 defines global data as a value 'not inside any record but that is at least as high in the hierarchy as a record'. The test `global_and_explicit_bindings_find_their_data` encodes both readings. Its record is `<order/>`, which pages 137-138 make a null data value, and its global `region` sits inside `<shared>`, one level below the record. A save therefore writes a field's value into a node the merge (and XFA) would not bind.",
+  "code": "crates/pdf-model/src/xfa/datasets.rs:143-145 (record), 165-184 (global), 900-921 (the test); crates/pdf-model/src/xfa/merge.rs:273-288, 325-338 (the merge's readings)",
+  "source": "Page 531: 'the data loader considers the document range to include one record of data represented by the first data group'. Page 176's sentence is quoted in the summary. Census of the pdf.js corpus (6 XFA forms): no datasets packet starts `xfa:data` with a data value, so no corpus file shows it.",
+  "failing_test": "pdf-model `xfa::datasets` tests: `the_record_is_the_first_data_group_not_the_first_child` (`<data><g>x</g><form1><f>1</f></form1></data>`: a save of `f` writes into `form1`); `a_value_below_record_level_is_not_global` (the existing test's data: `order.region` is named unkept, or bound by its own direct match, and `shared/region` is untouched). The existing test changes, as A868 allows audit tests to.",
+  "change": "One reading of the record and of global data, shared by `Datasets` and `merge::Data` (a `pub(super)` helper in `datasets.rs`), with pages 531 and 176 cited on it.",
+  "fix_group": "G3-static-half-readings",
+  "execution": "not run: round 2318 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2318-X04",
+  "kind": "spec-divergence",
+  "severity": "medium",
+  "principle": "CLAUDE.md principle 5",
+  "clauses": [
+   "XFA 3.3 p. 786 (occur's min/max defaults by container)",
+   "p. 333 (static versus dynamic is decided per subform)",
+   "pp. 272-273"
+  ],
+  "summary": "`Occur::read` gives every container the subform defaults: min 1, max = min. Page 786 gives a `pageArea` or `pageSet` a default min of 0 and max of -1. `Template::dynamic` then applies page 333's test to every container's `occur`. Page 333 decides static versus dynamic 'at the level of individual subforms' and adds subform sets. So a static form whose `pageArea` spells out page 786's own default, `<occur max=\"-1\"/>`, is called dynamic. A save then refuses every field's XFA data (`view/writing.rs:301`), a submission skips the form's tests (`submission.rs:404`), and scripts and redaction refuse it too. Pages 272-273 allow XFAF grammar that 'expresses default behavior', which that `occur` does.",
+  "code": "crates/pdf-model/src/xfa/template.rs:85-143 (Occur), 751-759 (dynamic); crates/pdf-model/src/view/writing.rs:301; crates/pdf-model/src/submission.rs:404; crates/pdf-model/src/view/scripts/form.rs:775; crates/pdf-model/src/xfa/redaction.rs:104",
+  "source": "Page 786: 'if the enclosing container is a pageArea element or a pageSet element the default is -1' (max) and '... the default is 0' (min). Census: the one page-level `occur` in the pdf.js corpus (`xfa_filled_imm1344e.pdf`) is `min=\"1\" max=\"1\"`, so no corpus file is misclassified today.",
+  "failing_test": "pdf-model `xfa::template` tests: `a_page_areas_occur_takes_page_786s_defaults` (`<pageArea><occur/></pageArea>` reads min 0, max unbounded); `a_page_areas_occur_does_not_make_a_form_dynamic` (a static subform tree with `<pageArea><occur max=\"-1\"/>` has `dynamic() == None`).",
+  "change": "Make `Occur::read` take the container's class. Restrict `dynamic()`'s occur test to `Subform` and `SubformSet`, citing page 333.",
+  "fix_group": "G3-static-half-readings",
+  "execution": "not run: round 2318 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2318-X05",
+  "kind": "silent-default",
+  "severity": "medium",
+  "principle": "ADR 3917 ('recorded in FormDom::declined, never guessed'); trap 5's shape",
+  "clauses": [
+   "XFA 3.3 p. 172 (mergeMode)",
+   "pp. 508-509, 531 (config's record, startNode, range, excludeNS, attributes)",
+   "p. 182 (the current record)"
+  ],
+  "summary": "The merge reads no `config` packet and no `mergeMode`, and it records nothing for either. (a) A root subform stating `mergeMode=\"matchTemplate\"` is merged by the `consumeData` algorithm. (b) A `config` whose data loader nominates records, a start node or a range changes which node is the record. The static half names every field for these (`Config::unfollowed`), but the merge binds the first data group silently. (c) With several records under `xfa:data`, only the first is bound and the rest go unmentioned. `doc/todo/78` §4a lists all three as owed, but ADR 3917's contract is that what the merge does not do is declined out loud.",
+  "code": "crates/pdf-model/src/xfa.rs:351-394 (merged_stream, merged_packets: no config read); crates/pdf-model/src/xfa/merge.rs:135-170, 385-400; crates/pdf-model/src/xfa/config.rs:125-135, 174-183",
+  "source": "`grep -n mergeMode crates/pdf-model/src/xfa/*.rs` finds only module prose. Page 172: 'When the mergeMode property has the value matchTemplate the newer, more restrictive method is used.'",
+  "failing_test": "pdf-model `xfa::merge` tests: `match_template_mode_is_declined` (root `mergeMode=\"matchTemplate\"`: `declined()` names it); `a_config_that_nominates_records_is_declined` (via `xfa::merged` on a document whose config states `<record>`); `further_records_are_declined` (two records: the second is named).",
+  "change": "Pass the `Config` into `FormDom::merge`, and decline on `Config::unfollowed`, on `mergeMode=\"matchTemplate\"` and on each record past the first.",
+  "fix_group": "G1-merge-budgets",
+  "execution": "not run: round 2318 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2318-X06",
+  "kind": "spec-divergence",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 5",
+  "clauses": [
+   "XFA 3.3 p. 349"
+  ],
+  "summary": "A choice subform set's member is chosen from the scope group's direct children only. Page 349 chooses 'the first matching one encountered in the Data DOM, when descending it in data order, that is, width-first and oldest to newest'. So a member whose data group lies deeper, matched by ancestor or indirect match, is not found, and the set stays empty.",
+  "code": "crates/pdf-model/src/xfa/merge.rs:476-497",
+  "source": "Read here. The test `choice_set_with_data_copies_the_first_in_data_order` places its groups as direct children, so it cannot tell the two readings apart.",
+  "failing_test": "pdf-model `xfa::merge` test `a_choice_member_matched_below_the_scope_is_found_width_first`: data `<p><w><b><c>1</c></b></w></p>` under a choice of `a` and `b` copies `b`.",
+  "change": "A width-first walk of the scope's subtree for the first unconsumed group whose name is a member's. It shares X01's index so that it stays linear.",
+  "fix_group": "G1-merge-budgets",
+  "execution": "not run: round 2318 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2318-X07",
+  "kind": "round-trip",
+  "severity": "medium",
+  "principle": "ISO 32000-2 K.2 (values consistent with /V); XML 1.0 section 2.2 (Char), which XFA 3.3's packets are written in",
+  "clauses": [
+   "K.2",
+   "XFA 3.3 p. 162"
+  ],
+  "summary": "`xml::escape` writes every character other than `&`, `<`, `>` and CR as itself. A `/V` holding a character outside XML 1.0's `Char` production (U+0000-U+0008, U+000B, U+000C, U+000E-U+001F, U+FFFE, U+FFFF) therefore lands in the `datasets` packet as raw text. A text string can hold any of these. XML 1.0 also forbids them as character references, so no escaping can carry them. The spliced packet is not well-formed. The next open, by this reader or any conforming XML processor, refuses the packet, and every field's XFA data is lost to it.",
+  "code": "crates/pdf-model/src/xfa/xml.rs:329-341 (escape); crates/pdf-model/src/xfa/datasets.rs:296-305 (keep_one writes `xml::escape(&text)`)",
+  "source": "Read here. `xmlparser` 0.13.6 checks `is_xml_char` in its text and reference paths (`stream.rs:282, 399`), so this tree's own reader is one that refuses.",
+  "failing_test": "pdf-model `xfa::datasets` test `a_value_xml_cannot_hold_is_named_not_written`: `keep` of `Change::Text(\"a\\u{1}b\")` leaves the field in `unkept` with a reason. A property test: any spliced output re-parses with `xml::parse`.",
+  "change": "Refuse such a value in `keep_one`, naming the field, as the other values this writer cannot write are named. The XML 1.0 production goes in the comment.",
+  "fix_group": "G4-datasets-writer",
+  "execution": "not run: round 2318 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2318-X08",
+  "kind": "spec-divergence",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 5",
+  "clauses": [
+   "XML 1.0 sections 2.11 and 3.3.3",
+   "XFA 3.3 p. 137 (mixed content)"
+  ],
+  "summary": "The XFA XML reader keeps raw text. A CRLF or lone CR in character data reads as `\\r\\n` or `\\r`, where XML 1.0 §2.11 hands the application `\\n`. An attribute value keeps literal tabs and newlines, where §3.3.3 makes them spaces. A mixed-content data value also reads as its direct text only: page 137's Example 4.11 forms `desc`'s value by concatenating 'Basic primer on ', 'XML' and ' technology', and both `merge::make` and `Datasets::value` drop the child's text (the latter joins child texts with line feeds, which is the multiSelect reading).",
+  "code": "crates/pdf-model/src/xfa/xml.rs:185-290 (parse), 305-322 (content); crates/pdf-model/src/xmp.rs:3493 (unescape_noting); crates/pdf-model/src/xfa/merge.rs:803-815; crates/pdf-model/src/xfa/datasets.rs:82-98",
+  "source": "Census of the pdf.js corpus: no datasets packet holds a literal CR, so no corpus file shows the first half.",
+  "failing_test": "pdf-model `xfa::xml` tests: `line_ends_are_normalised_on_read` (`<a>x\\r\\ny</a>` reads `x\\ny`) and `attribute_whitespace_is_normalised`. pdf-model `xfa::merge` test `example_4_11_mixed_content_is_one_value`.",
+  "change": "Normalise line ends and attribute whitespace in `parse`, outside the ranges a splice needs. Keep a data value's full text beside its direct text.",
+  "fix_group": "G3-static-half-readings",
+  "execution": "not run: round 2318 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2318-X09",
+  "kind": "fuzz-gap",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 3 (fuzzing from the first parser commit)",
+  "clauses": [
+   "K.2"
+  ],
+  "summary": "The one XFA target, `xfa_merge`, reaches the XML reader, `Template::read` and the merge through `FormDom::from_xdp`. It does not reach §K.2's array form (`resource_text`, `Resource::from_packets`), the `config` and `localeSet` readers, the picture-clause parser and formatter (a template's picture text is document bytes), `validate`, or the `datasets` writer's splice, whose output this tree reads back on the next open. `formcalc_cascade` builds its own template. `xfa_merge` also asserts no wall time (see X01).",
+  "code": "fuzz/fuzz_targets/xfa_merge.rs; fuzz/seeds.sh:315-332; crates/pdf-model/src/xfa/picture.rs; crates/pdf-model/src/xfa/datasets.rs:193-247; crates/pdf-model/src/xfa/config.rs; crates/pdf-model/src/xfa/locale.rs",
+  "source": "Fuzz census: `ls fuzz/fuzz_targets` and `grep -ln xfa fuzz/fuzz_targets/*.rs`.",
+  "failing_test": "A target `xfa_resource`: an input split into packets, read as §K.2's array, then `Resource::read`, `before_save` and `keep` with a change per field. Properties: no panic, and any `Kept::text` re-parses with `xml::parse` (X07's property). A target `xfa_picture`: picture and value, parse and format, with a wall-time bound.",
+  "change": "Add both targets and their seeds, from the tests' own templates and pictures.",
+  "fix_group": "G5-fuzz",
+  "execution": "not run: round 2318 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2318-X10",
+  "kind": "conformance-gap",
+  "severity": "low",
+  "principle": "ISO 32000-2 K.2 ('The XFA field values shall be consistent with the corresponding V entries of the PDF field objects')",
+  "clauses": [
+   "K.2",
+   "XFA 3.3 p. 172"
+  ],
+  "summary": "A hybrid resource with no `datasets` packet (a blank form) makes `Resource::read` fail with `Missing(\"datasets\")`, so a save writes no XFA data and names every field. The merge, though, reads the same resource as an empty merge. After the save the XFA resource and the `/V` entries disagree, which is the writer rule §K.2 states. The refusal is loud, so this is a gap and not a silence. Writing the data means appending a `datasets` packet: an array entry or the stream's replacement, under §7.5.6, with no mark on any page.",
+  "code": "crates/pdf-model/src/xfa.rs:240-245, 274-285 (Missing(\"datasets\")); crates/pdf-model/src/view/writing.rs:293-299",
+  "source": "Read here.",
+  "failing_test": "pdf-model test `a_blank_hybrid_form_gains_its_data_on_save`: a stream-form resource with a template and no datasets. A save of one field writes a `datasets` packet whose `xfa:data` holds the record with that value, and `Resource::read` of the saved file binds it.",
+  "change": "Let `Resource` hold an absent `datasets`, and have `keep` create `<xfa:datasets><xfa:data><root/>` from the root subform's name before descending.",
+  "fix_group": "G4-datasets-writer",
+  "execution": "not run: round 2318 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2318-X11",
+  "kind": "comment-currency",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 4 (a comment carries the current reason)",
+  "clauses": [],
+  "summary": "`Stated::resource`'s doc says 'nothing in this program reads the entry, so there is nothing for it to have failed at'. `Resource::read`, `xfa::merged` and `resource_text` all read it. The module also reads the same entry four times with the stream/array match copied (`Resource::read`, `merged`, `resource_text`, and `from_stream`/`merged_stream`'s template pick), so the readings can drift; X03 is one that did.",
+  "code": "crates/pdf-model/src/xfa.rs:40-47, 213-230, 335-349, 417-430",
+  "source": "Read here.",
+  "failing_test": "None needed for the sentence. For the duplication: a test that `xfa::merged` and `Resource::read` pick the same template element for the stream that `from_stream`'s comment describes (a `config` holding a `template` before the form's).",
+  "change": "Rewrite the sentence. Factor out one `fn resource(document) -> Option<Form>` returning the stream or the packet array, and use it at the four sites.",
+  "fix_group": "G6-teaching",
+  "execution": "not run: round 2318 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2318-X12",
+  "kind": "test-evidence",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 5 (a silence or a contradiction is documented as a choice)",
+  "clauses": [
+   "XFA 3.3 pp. 263, 338, 339, 340, 341, 357, 786"
+  ],
+  "summary": "ADR 3917's reading of `occur`'s defaults has no test where the two readings disagree on a template the text itself prints. Page 338's purchase-order example writes `<occur min=\"0\"/>` for an optional section and says it 'defaults to a maximum of one'. The majority reading gives it max 0: the section can never bind data. Only `example_9_17_min_alone_fixes_max_and_initial` (min 3) is tested. No erratum resolves the conflict. The held pdf-issues set has four XFA issues (558, 597, 756, 797), none on `occur`. XFA 3.3 is the last edition, and ISO 32000-2 cites 3.3 alone.",
+  "code": "crates/pdf-model/src/xfa/template.rs:85-138; crates/pdf-model/src/xfa/merge.rs:1012-1027",
+  "source": "Page 338 lines on DeliveryInstructions; `python3 -I` over `doc/errata/issues.jsonl` for 'XFA' / 'Annex K'.",
+  "failing_test": "pdf-model `xfa::merge` test `page_338s_optional_section_under_the_majority_reading`: Example 9.4's template with DeliveryInstructions data. It asserts the outcome ADR 3917's reading gives (no instance), with a comment naming page 338's contrary sentence, so a change of reading is a visible test change.",
+  "change": "The test, and a sentence in a new ADR (or in the reading's doc comment) that the reading makes page 338's own example drop its optional section.",
+  "fix_group": "G3-static-half-readings",
+  "execution": "not run: round 2318 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2318-X13",
+  "kind": "spec-divergence",
+  "severity": "medium",
+  "principle": "CLAUDE.md principle 5; the static half's validations (RFC 0011)",
+  "clauses": [
+   "XFA 3.3 p. 1340 (config validate: prePrint, preExecute)",
+   "p. 396"
+  ],
+  "summary": "The config's `validate` element is read for `preSave` and `preSubmit` only. Page 1340 also lists `prePrint`, 'Validate before printing the form', and says that 'for all activities except saving the form to a file, when the validation fails with an error the pending action is cancelled'. `validated` maps only `PreSave` and `PreSubmit` to an occasion, so at `Stimulus::PrePrint` the null, datatype and format tests never run, and a print the form's own config says to stop goes ahead.",
+  "code": "crates/pdf-model/src/xfa/config.rs:101-113; crates/pdf-model/src/xfa/calculate/activate.rs:961-971",
+  "source": "Page 1340's list and its cancellation sentence, read here. Found by a Sonnet census and re-read here.",
+  "failing_test": "pdf-model `xfa` test `pre_print_validation_runs_and_an_error_withholds_the_print`: config `<acrobat><validate>prePrint</validate></acrobat>` and an empty `nullTest=\"error\"` field. `Stimulus::PrePrint` reports the field invalid at `Level::Error`, and the activation says the print is withheld (through the same policy hook a submit uses).",
+  "change": "Read `prePrint` into `Config` and map `Stimulus::PrePrint` to a print occasion. `preExecute` has no WSDL request in this program to precede. Say so in the comment, as a statement about this program and not a silence of the text.",
+  "fix_group": "G7-static-half-events",
+  "execution": "not run: round 2318 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2318-X14",
+  "kind": "spec-divergence",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 5 (a contradiction is documented as a choice); principle 1 (no silent fallback)",
+  "clauses": [
+   "XFA 3.3 p. 385 (scriptTest: warn)",
+   "pp. 880-881 (scriptTest=\"error | disabled | warning\")"
+  ],
+  "summary": "Page 385 lists `scriptTest`'s value as `warn`, and the reference pages spell it `warning`. The reader matches only `warning`, and every other value falls back to `error` without a repair note. So a template written by page 385 fails its script test at error instead of warning, and an error withholds a submit, a print (X13) and `docClose`. `formatTest` and `nullTest` fall back to their defaults silently in the same way.",
+  "code": "crates/pdf-model/src/xfa/template.rs:1062-1080",
+  "source": "Page 385's value list, page 881's grammar, read here. Found by a Sonnet census and re-read here.",
+  "failing_test": "pdf-model `xfa::template` test `script_test_warn_is_page_385s_warning`: `<validate scriptTest=\"warn\">` reads `ScriptTest::Warning`. Test `an_unlisted_test_level_is_noted`: `scriptTest=\"bogus\"` records `XFA_TEMPLATE_ATTRIBUTE_UNUSABLE`.",
+  "change": "Accept both spellings, citing both pages. Note an unlisted value as the `occur` reader already does.",
+  "fix_group": "G7-static-half-events",
+  "execution": "not run: round 2318 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2318-X15",
+  "kind": "spec-divergence",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 5",
+  "clauses": [
+   "XFA 3.3 p. 405 (Rule 1: calculation and validation precede the exit event)",
+   "p. 406 (Example 10.17)"
+  ],
+  "summary": "On `Stimulus::Exit` the `exit` events fire first, then the calculations they cause, and then `validated`. Its changed set is empty for an exit, so no validation runs. Page 405's Rule 1 item 2 says that when focus leaves a field, exclusion group or subform, 'calculation and validation precede the exit event'. Example 10.17 interleaves them: validate A, exit A, validate X, exit X. A field's own validation does run at the earlier `Entered` stimulus, so the field's order holds when the host sends the commit first. A containing subform's validation is never placed before its exit, and the module comment (lines 29-35) does not cite Rule 1.",
+  "code": "crates/pdf-model/src/xfa/calculate/activate.rs:865-882, 925-930; module comment 29-35",
+  "source": "Read here. It is uncertain how far the host's `Entered`-then-`Exit` sequence already meets the rule for fields, so the finding is the subform's case and the missing citation.",
+  "failing_test": "pdf-model `xfa::calculate` test `example_10_17_validations_precede_each_exit`: subform X holding field A, each with a validate script and an exit event that records the order. A tab from A to B gives validate(A), exit(A), validate(X), exit(X), enter(Y), enter(B).",
+  "change": "Run each crossed container's validations before its own `exit` in `Stimulus::Exit`, and cite Rule 1 in the module comment.",
+  "fix_group": "G7-static-half-events",
+  "execution": "not run: round 2318 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2318-X16",
+  "kind": "unbounded-work",
+  "severity": "medium",
+  "principle": "CLAUDE.md principle 3 (explicit time and memory budgets against pathological content)",
+  "clauses": [
+   "XFA 3.3 pp. 1171, 1177 (date `*`/`+`, numeric `8`)"
+  ],
+  "summary": "The picture parser's work is bounded only by the picture's length (512 bytes), not by the value. (a) A date or time clause is walked without the failure memo that numeric and text clauses use, and each `*` or `+` offers one branch per run length of whitespace. `MAX_VARIABLE` (12) counts each `*` as one variable symbol. So `date{************}` against a value of 40 spaces enumerates about C(51,11), roughly 7 x 10^10 splits, and `finish` rejects every one of them for want of a year. (b) A numeric `8` right of the radix recurses once per fraction digit and clones a growing `Read` each time. So `zz9.8` against a value with 10^5 fraction digits recurses about 10^5 deep (stack overflow, an abort) and copies O(N^2) bytes. The value is the `/V` a save canonicalises (`datasets.rs:750, 779`), and it has no length bound. (c) A predefined clause (`date.long{}`) takes its body from the document's `localeSet`, and that body skips the 512-byte check.",
+  "code": "crates/pdf-model/src/xfa/picture.rs:44-51 (bounds), 795-846 (memo only for Num/Text), 905-917 (Spaces), 955-972 (the `8` recursion), 267-268 (predefined body), 597-607 (MAX_VARIABLE counts `*` once); crates/pdf-model/src/xfa/datasets.rs:750, 779",
+  "source": "Found by a Sonnet census and re-read here. The memo is `let memo = matches!(category, Category::Num | Category::Text)`, and the `8` branch calls `self.walk(p, t, at + 1, more)` with `more = read.clone()`.",
+  "failing_test": "pdf-model `xfa::picture` tests: `a_date_clause_of_spaces_ends_in_bounded_work` (`date{************}` with 40 spaces returns within a step counter's bound, or refuses typed); `an_expanding_eight_reads_a_long_fraction_without_recursion` (`zz9.8`, 10^5 fraction digits, canonicalises with no stack growth per digit); `a_predefined_body_is_held_to_the_picture_bound`.",
+  "change": "Memoise date/time failures on (piece, token, position, the fields read so far), or charge a step budget to the walk and refuse with a typed error past it. Make the `8` expansion a loop. Apply `MAX_PICTURE` to the resolved predefined body, and bound the value's length at `canonicalize`'s entry.",
+  "fix_group": "G2-reader-budgets",
+  "execution": "not run: round 2318 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2318-X17",
+  "kind": "spec-divergence",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 5",
+  "clauses": [
+   "XFA 3.3 p. 1157 (braces in quotes)",
+   "p. 1177 (Z: a digit or a space)",
+   "p. 1152 (whitespace is a break space)"
+  ],
+  "summary": "Three small departures in the picture parser. (a) A clause body ends at the first `}` even inside a quoted literal, although page 1157 lets a brace be a literal in quotes. `text{'}'999}` is refused as an unclosed quote. (b) `Z` parses 'nothing' like `z`, where page 1177 gives `Z` a digit or a space. So `ZZ9` reads `5`. (c) `*`, `+` and the literal-space test use `char::is_whitespace`, which includes no-break spaces (U+00A0, U+2007, U+202F) and, outside braces, tabs and line feeds. Page 1152's footnote defines whitespace as characters Unicode classifies as a break space.",
+  "code": "crates/pdf-model/src/xfa/picture.rs:246-248, 711-718, 281, 912",
+  "source": "Found by a Sonnet census and re-read here for (a) and (b). Item (c) rests on `char::is_whitespace`'s documented set.",
+  "failing_test": "pdf-model `xfa::picture` tests: `a_quoted_brace_is_a_literal_inside_a_clause`; `capital_z_needs_a_digit_or_a_space`; `a_no_break_space_is_not_picture_whitespace`.",
+  "change": "Find the clause's close with the quote-aware scan that `has_opener` already uses. Make `Z` `required` with `space`. Use a break-space predicate.",
+  "fix_group": "G8-pictures",
+  "execution": "not run: round 2318 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2318-X18",
+  "kind": "spec-divergence",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 5",
+  "clauses": [
+   "XFA 3.3 p. 1181 (numeric acceptability: parentheses, %, 8)",
+   "p. 1171 (date clauses must be reasonably unambiguous; Examples 26.16, 26.18)"
+  ],
+  "summary": "The parser checks none of page 1181's acceptability rules for numeric pictures: parentheses paired and enclosing every 9/z/Z, `%` after every digit symbol, and `8` not mixed with 9 or Z right of the radix. `%zz9`, `(zz9` and `zz9.89` are all read. Page 1171's 'unacceptably ambiguous' examples are read too: `YYMD` resolves `99121` to 1999-12-01 by longest-first, and `YYYY-MM-JJJ` lets the day of the year override the stated month. Page 1171 says these must be avoided, not that a processor shall refuse them. So these are readings, and the code makes no choice it states.",
+  "code": "crates/pdf-model/src/xfa/picture.rs:522-607 (tokens), 915-921, 1154-1157",
+  "source": "Found by a Sonnet census and re-read for the tokens check.",
+  "failing_test": "pdf-model `xfa::picture` tests: `page_1181s_unacceptable_numeric_pictures_are_refused` (the three pictures give a typed error naming page 1181); `example_26_16_is_refused_as_ambiguous`.",
+  "change": "Check the rules in `tokens` and refuse with a typed reason. For page 1171, refuse adjacent one-letter date symbols and two symbols of one data type, and record the refusal as a choice under the clause.",
+  "fix_group": "G8-pictures",
+  "execution": "not run: round 2318 is read-only and builds nothing",
+  "remaining": ""
+ }
+]
