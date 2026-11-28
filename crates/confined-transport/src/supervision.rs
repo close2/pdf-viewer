@@ -46,8 +46,8 @@ impl Canceller {
 
     /// Ends the worker, now.
     ///
-    /// Idempotent, callable from any thread, and it never blocks on the work being cancelled —
-    /// only on the brief moment a host spends reaping a worker that has already gone.
+    /// Idempotent, callable from any thread, and it never blocks on the work being cancelled: the
+    /// lock it takes is held only to signal, and a reap holds it only to take the child out.
     pub fn cancel(&self) {
         self.0.cancelled.store(true, Ordering::SeqCst);
         self.kill();
@@ -68,25 +68,36 @@ impl Canceller {
         }
     }
 
-    /// Waits for the worker and says how it ended, leaving nothing behind to wait for twice.
+    /// Ends the worker, waits for it and says how it ended, leaving nothing behind to wait for
+    /// twice.
     ///
-    /// Called only where the worker's output has closed or it has been signalled, so the wait is
-    /// the moment it takes a dead process to be reaped rather than the length of a render.
+    /// Called where the worker's output has closed or it has been signalled. **It is killed
+    /// before the wait**, because a closed output is the worker's to choose: a worker that closes
+    /// its standard output and keeps running would otherwise hold this wait, and with it the
+    /// host, for as long as it liked. A worker that closed its output on the way out is already
+    /// exiting, and the kernel keeps the status it is exiting with, so the kill changes no answer
+    /// — and the wait is the moment it takes a dead process to be reaped.
+    ///
+    /// **The child leaves the lock before the wait**, so that a [`Self::cancel`] or a
+    /// [`Self::kill`] from another thread never waits behind it (review 2317's C02, ADR 3943).
     ///
     /// **What the worker said comes after the wait and after the listening thread has ended**, and
     /// both orders matter: a diagnostic written on the way out is still in the pipe while the
     /// process is dying, and reading the tail before the thread has seen the end of it would
     /// report whatever had arrived by then.
     pub fn reap(&self) -> String {
-        let ended = {
-            let mut worker = self.0.worker();
-            match worker.take() {
-                Some(mut child) => match child.wait() {
+        let taken = self.0.worker().take();
+        let ended = match taken {
+            Some(mut child) => {
+                // A worker that has already gone is the outcome asked for: `kill` on a child that
+                // has exited is `ESRCH` and means the same thing.
+                let _ = child.kill();
+                match child.wait() {
                     Ok(status) => describe_exit(status),
                     Err(error) => format!("and its status could not be read: {error}"),
-                },
-                None => "and it had already been waited for".to_owned(),
+                }
             }
+            None => "and it had already been waited for".to_owned(),
         };
         // The worker's standard error closes when the worker does, so this thread has already
         // ended or is about to; joining it is what makes the tail complete rather than partial.
@@ -180,8 +191,9 @@ struct Supervision {
 impl Supervision {
     /// Takes the lock, recovering it from a panic rather than propagating one.
     ///
-    /// Nothing under this lock can panic — it holds a `Child` and calls `kill`, `wait` and
-    /// `try_wait` on it — so a poisoned lock would mean a panic somewhere that cannot poison it.
+    /// Nothing under this lock can panic — it holds a `Child` and calls `kill` and `try_wait` on
+    /// it, and never `wait`, which [`Canceller::reap`] calls once the child is out of it — so a
+    /// poisoned lock would mean a panic somewhere that cannot poison it.
     /// Recovering the guard is therefore the honest reading, and it is spelled out rather than
     /// hidden behind an `unwrap` this workspace forbids.
     fn worker(&self) -> std::sync::MutexGuard<'_, Option<Child>> {

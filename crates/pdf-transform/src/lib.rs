@@ -822,6 +822,10 @@ pub enum Refusal {
         /// The sink's own error.
         error: std::io::Error,
     },
+
+    /// Not one thread could be started to draw the pages on (`pdf_model::own_threads`).
+    #[error("no thread could be started to draw the pages on: {0}")]
+    Threads(std::io::Error),
 }
 
 impl Refusal {
@@ -857,7 +861,8 @@ impl Refusal {
             | Self::AttachmentExists { .. }
             | Self::Assembly(_)
             | Self::PageTwice { .. }
-            | Self::Sink { .. } => Exit::Error,
+            | Self::Sink { .. }
+            | Self::Threads(_) => Exit::Error,
         }
     }
 }

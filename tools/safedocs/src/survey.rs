@@ -13,14 +13,10 @@
 //! it take longer than the per-document budget.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use pdf_render::{Rasterizer as _, TargetSpec};
 use pdf_syntax::{Document, SyntaxError};
-use rayon::prelude::{
-    IndexedParallelIterator as _, IntoParallelRefIterator as _, ParallelIterator as _,
-};
 use render_cpu::CpuRasterizer;
 
 /// Pixel budget per page, the same one `tests/corpus.rs` uses.
@@ -87,20 +83,19 @@ impl Verdict {
 /// list with impossible geometry would surface, and the interpreter is capable of making one.
 #[must_use]
 pub fn survey(files: &[PathBuf]) -> Vec<Verdict> {
-    let verdicts: Mutex<Vec<(usize, Verdict)>> = Mutex::new(Vec::with_capacity(files.len()));
-    files.par_iter().enumerate().for_each(|(index, path)| {
-        let verdict = examine(path);
-        if let Ok(mut collected) = verdicts.lock() {
-            collected.push((index, verdict));
-        }
-    });
-    let mut collected = verdicts.into_inner().unwrap_or_else(|poisoned| {
-        // A poisoned lock means one examination panicked, which is itself the finding; what
-        // survives is every other document's verdict, and losing them as well would hide it.
-        poisoned.into_inner()
-    });
-    collected.sort_by_key(|(index, _)| *index);
-    collected.into_iter().map(|(_, verdict)| verdict).collect()
+    // Each document on a thread of its own rather than as an item of the pool's `par_iter`: a pool
+    // thread waiting on a document's nested work would run the next document on top of it, and the
+    // interpreter's depth bound counts one per stack (review 2317's C01, ADR 3941).
+    pdf_model::own_threads::map(
+        files,
+        rayon::current_num_threads(),
+        || (),
+        |(), _, path| examine(path),
+    )
+    .unwrap_or_else(|error| {
+        eprintln!("safedocs: no thread could be started ({error}); surveying on this one");
+        files.iter().map(|path| examine(path)).collect()
+    })
 }
 
 /// Opens, interprets and rasterises one document's first page.

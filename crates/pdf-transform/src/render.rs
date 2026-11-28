@@ -17,8 +17,9 @@
 //! # CPU only, and parallel across pages
 //!
 //! The oracle backend is the correctness reference and a batch tool wants no device dependency;
-//! what throughput there is to be had comes from rayon across pages, which are independent (RFC
-//! 0002 section 12).
+//! what throughput there is to be had comes from drawing pages in parallel, which are independent
+//! (RFC 0002 section 12): each on a thread of its own, as many as `rayon`'s pool has, and each
+//! page's nested work on the pool (`pdf_model::own_threads` has why not as the pool's items).
 //!
 //! **One font cache, shared by every page**, rather than one per rayon job through `map_init`:
 //! `map_init` runs its constructor once per *split* of the iterator rather than once per thread,
@@ -98,7 +99,6 @@ use pdf_model::{Page, Pages};
 
 use pdf_render::{Raster, Rasterizer, Size, TargetSpec};
 use pdf_syntax::Document;
-use rayon::prelude::{IndexedParallelIterator, IntoParallelRefIterator, ParallelIterator};
 use render_cpu::CpuRasterizer;
 
 use crate::pattern::{Fill, Pattern};
@@ -625,18 +625,20 @@ pub(crate) fn run(
     // Every page is independent, so this is the embarrassingly parallel shape RFC 0002 section 12
     // asks for. The results come back in selection order whatever order the threads finished
     // in, which is what keeps the report deterministic. The font cache is the job's, shared —
-    // `map_init` would make one per split, and the module comment has what that cost.
-    let done: Vec<Done> = selected
-        .par_iter()
-        .enumerate()
-        .map_init(
-            || match plan.strips {
-                Some(strips) => CpuRasterizer::new().with_strips(strips),
-                None => CpuRasterizer::new(),
-            },
-            |rasterizer, (at, &index)| job.page(rasterizer, at, index),
-        )
-        .collect();
+    // one per thread would load every font once per thread, and the module comment has what that
+    // cost. The pages run on threads of their own rather than as items of the pool's `par_iter`:
+    // a pool thread waiting on a page's nested work runs the next page on top of it, and the
+    // depth bound counts one page per stack (`pdf_model::own_threads`, ADR 3941).
+    let done: Vec<Done> = pdf_model::own_threads::map(
+        &selected,
+        rayon::current_num_threads(),
+        || match plan.strips {
+            Some(strips) => CpuRasterizer::new().with_strips(strips),
+            None => CpuRasterizer::new(),
+        },
+        |rasterizer, at, &index| job.page(rasterizer, at, index),
+    )
+    .map_err(Refusal::Threads)?;
 
     for Done { outcome, warnings } in done {
         report.warnings.extend(warnings);

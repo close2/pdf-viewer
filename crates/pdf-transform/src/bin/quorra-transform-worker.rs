@@ -38,8 +38,11 @@
 )]
 mod program;
 
-/// The stack each rasterising thread is given, stated rather than defaulted, as `pdf-vfs-worker`
-/// states it.
+/// The stack each thread of the pool is given, stated rather than defaulted, as `pdf-vfs-worker`
+/// states it. The pool runs the pages' nested work — strips, image bands — and not the pages: a
+/// render plan draws each page on a thread of its own, of `pdf_model::own_threads::STACK`, so that
+/// a pool thread waiting on nested work cannot start another page on top of the one it holds
+/// (ADR 3941).
 #[cfg(unix)]
 const RASTERISING_STACK: usize = 2 << 20;
 
@@ -153,9 +156,13 @@ fn confine() -> Result<(pdf_sandbox::lockdown::Confinement, usize), std::io::Err
         .map_err(std::io::Error::other)?;
 
     // What one answer may cost: a page's raster beside it, at the default budget's 2^28 pixels in
-    // RGBA, and the pool's stacks, which were built after `already` was read; two copies of the
-    // answer live at once, the frame's and the reader's (`pdf_vfs::serve::message_budget`).
-    let stacks = u64::try_from(threads.saturating_mul(RASTERISING_STACK)).unwrap_or(u64::MAX);
+    // RGBA, and the stacks — the pool's, built after `already` was read, and as many page threads
+    // as the pool has threads, started for each render plan; two copies of the answer live at
+    // once, the frame's and the reader's (`pdf_vfs::serve::message_budget`).
+    let stacks = u64::try_from(
+        threads.saturating_mul(RASTERISING_STACK.saturating_add(pdf_model::own_threads::STACK)),
+    )
+    .unwrap_or(u64::MAX);
     let reserved = pdf_transform::Budget::default()
         .max_pixels
         .saturating_mul(4)
