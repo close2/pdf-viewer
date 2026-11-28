@@ -1,0 +1,325 @@
+crates/pdf-render/src/backend.rs:358	scale_of_one_maps_points_to_pixels	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/backend.rs:364	dimensions_round_up_so_no_content_is_clipped	choice	spec silent on fractional page to whole pixels; ceil documented in comment only as a need ("no content clipped"), not named a choice
+crates/pdf-render/src/backend.rs:373	transform_flips_the_y_axis	derivable	§8.3.2.3 user space y-up vs raster y-down (clause not named)
+crates/pdf-render/src/backend.rs:422	total_pixel_limit_is_enforced	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/backend.rs:431	single_dimension_limit_is_enforced_before_the_total	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/backend.rs:449	subpixel_pages_are_rejected_rather_than_rounded_to_zero	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/backend.rs:457	non_finite_scale_is_rejected	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/backend.rs:468	negative_scale_is_rejected	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/blending.rs:750	a_pixel_with_no_alpha_is_left_for_the_medium	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/blending.rs:760	the_two_ends_of_the_cube_survive_the_round_trip	choice	cyan alone -> (0,173,239) is the DeviceCMYK corner table copied from pdf_model CMYK_CORNERS (#00AEEF); pdf_model documents it as a press assumption, this test does not say so; §10.4.2.5 formula would give (0,255,255)
+crates/pdf-render/src/blending.rs:807	a_linear_map_is_exact_from_its_corners	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/blending.rs:847	the_stages_run_in_order_and_cancel_when_they_are_inverses	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/blending.rs:886	a_three_component_raster_resolves_through_the_cube_under_its_own_alpha	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/blending.rs:948	a_divided_raster_resolves_to_what_each_pixel_resolves_to_alone	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/blending.rs:972	a_curve_interpolates_between_its_samples	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/blending.rs:1001	a_grey_raster_resolves_through_the_curve_under_its_own_alpha	internal	curve (1/2)^2 = 1/4 -> 64, half-alpha 32: hand arithmetic
+crates/pdf-render/src/closing.rs:266	the_phase_moves_the_boundary	derivable	§8.4.3.6 dash pattern + §8.5.3.2 zero-length dash caps; module cites
+crates/pdf-render/src/closing.rs:275	a_solid_stroke_is_untouched	derivable	§8.4.3.6 dash pattern + §8.5.3.2 zero-length dash caps; module cites
+crates/pdf-render/src/closing.rs:294	a_curve_leaves_the_subpath_closed	derivable	§8.4.3.6 dash pattern + §8.5.3.2 zero-length dash caps; module cites
+crates/pdf-render/src/closing.rs:310	each_subpath_answers_for_itself	derivable	§8.4.3.6 dash pattern + §8.5.3.2 zero-length dash caps; module cites
+crates/pdf-render/src/closing.rs:330	an_odd_array_alternates_across_its_own_end	derivable	§8.4.3.6 dash pattern + §8.5.3.2 zero-length dash caps; module cites
+crates/pdf-render/src/collapsed.rs:1106	a_clip_that_encloses_an_area_is_not_rewritten	internal	
+crates/pdf-render/src/collapsed.rs:1216	a_rectangle_of_no_width_marks_the_pixel_column_it_lies_in	derivable	ISO 32000-2 §10.7.4 (zero-area shape paints a pixel run); module cites it
+crates/pdf-render/src/collapsed.rs:1250	the_row_is_found_in_device_space_and_stated_back_in_the_paths	derivable	ISO 32000-2 §10.7.4 (zero-area shape paints a pixel run); module cites it
+crates/pdf-render/src/collapsed.rs:1263	a_quarter_turn_marks_a_column_of_the_device_and_a_row_of_the_page	derivable	ISO 32000-2 §10.7.4 (zero-area shape paints a pixel run); module cites it
+crates/pdf-render/src/collapsed.rs:1276	a_shear_keeps_the_band_because_a_pixel_run_is_a_staircase	choice	under a shear the band of thinnest-line width stays: "the stated fallback" (comment names it a fallback)
+crates/pdf-render/src/collapsed.rs:1296	a_singular_transform_that_still_stretches_keeps_the_band	choice	singular transform keeps a 1-pixel band; comment says "still states a width"
+crates/pdf-render/src/collapsed.rs:1309	a_shape_that_encloses_an_area_is_not_split	internal	
+crates/pdf-render/src/collapsed.rs:1324	a_shape_thinner_than_the_thinnest_line_is_left_alone	choice	shape thinner than a pixel left to anti-aliasing: departure from §10.7.4 literal rule, named in comment
+crates/pdf-render/src/collapsed.rs:1365	collinear_points_across_the_axes_are_a_line_and_a_hair_off_it_is_not	derivable	ISO 32000-2 §10.7.4 (zero-area shape paints a pixel run); module cites it
+crates/pdf-render/src/collapsed.rs:1435	only_the_collapsed_subpaths_become_marks	derivable	ISO 32000-2 §10.7.4 (zero-area shape paints a pixel run); module cites it
+crates/pdf-render/src/collapsed.rs:1460	a_curve_flat_in_one_axis_collapses_too	derivable	ISO 32000-2 §10.7.4 (zero-area shape paints a pixel run); module cites it
+crates/pdf-render/src/collapsed.rs:1477	a_transform_that_states_no_width_makes_no_mark	internal	
+crates/pdf-render/src/collapsed/stroke_image.rs:800	a_closed_subpath_is_joined_at_its_start	derivable	§8.4.3.5 mitre joins on a closed subpath
+crates/pdf-render/src/collapsed/stroke_image.rs:852	a_curve_is_flattened_to_its_set	derivable	§8.4.3.2 stroke set of a circle ([38,62] at 4w); tolerance stated 0.027% + 1/256
+crates/pdf-render/src/crop.rs:145	a_page_sized_rectangle_is_cropped_to_the_room_the_mask_leaves	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/crop.rs:158	a_side_the_mask_does_not_narrow_keeps_its_own_bits	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/crop.rs:173	a_rectangle_the_mask_already_contains_is_left_alone	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/crop.rs:180	a_shape_that_is_not_one_rectangle_is_left_alone	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/crop.rs:200	a_transform_that_would_not_keep_it_a_rectangle_is_left_alone	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/crop.rs:209	the_room_is_stated_on_the_device_grid	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/crop.rs:225	a_rectangle_the_room_misses_entirely_is_left_alone	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/dash_bound.rs:471	a_rule_is_its_length_over_the_period	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/dash_bound.rs:480	a_pattern_past_the_bound_is_its_coverage	choice	pattern past the dash bound painted at coverage 0.5 (equal on/off): resource guard approximating §8.4.3.6; comment explains it, not named a choice
+crates/pdf-render/src/dash_bound.rs:645	every_piece_of_a_cut_subpath_keeps_its_phase	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/dash_bound.rs:678	a_closed_subpath_starting_on_the_region_and_a_curve_are_not_cut	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/dash_bound.rs:704	a_pattern_past_the_bound_on_the_page_is_its_coverage	choice	pattern past the dash bound painted at coverage 0.5 (equal on/off): resource guard approximating §8.4.3.6; comment explains it, not named a choice
+crates/pdf-render/src/dash_end.rs:277	a_dot_at_the_end_extends_the_rule	derivable	§8.4.3.6 dash pattern + §8.5.3.2 zero-length dash caps; module cites
+crates/pdf-render/src/dash_end.rs:296	a_rule_ending_in_a_gap_is_untouched	derivable	§8.4.3.6 dash pattern + §8.5.3.2 zero-length dash caps; module cites
+crates/pdf-render/src/dash_end.rs:303	the_extension_follows_the_last_segment	derivable	§8.4.3.6 dash pattern + §8.5.3.2 zero-length dash caps; module cites
+crates/pdf-render/src/dash_end.rs:331	a_dot_inside_the_pattern_is_found	derivable	§8.4.3.6 dash pattern + §8.5.3.2 zero-length dash caps; module cites
+crates/pdf-render/src/dash_end.rs:354	an_odd_array_is_read_twice	derivable	§8.4.3.6 dash pattern + §8.5.3.2 zero-length dash caps; module cites
+crates/pdf-render/src/dash_end.rs:362	a_pattern_without_a_zero_dash_is_untouched	derivable	§8.4.3.6 dash pattern + §8.5.3.2 zero-length dash caps; module cites
+crates/pdf-render/src/dash_end.rs:370	closed_and_curved_subpaths_are_untouched	derivable	§8.4.3.6 dash pattern + §8.5.3.2 zero-length dash caps; module cites
+crates/pdf-render/src/dash_end.rs:385	an_end_on_the_starting_dot_is_that_dot	derivable	§8.4.3.6 dash pattern + §8.5.3.2 zero-length dash caps; module cites
+crates/pdf-render/src/dash_end.rs:399	a_segments_length_is_exact_where_it_can_be	derivable	§8.4.3.6 dash pattern + §8.5.3.2 zero-length dash caps; module cites
+crates/pdf-render/src/dash_end.rs:410	each_subpath_answers_for_itself	derivable	§8.4.3.6 dash pattern + §8.5.3.2 zero-length dash caps; module cites
+crates/pdf-render/src/degenerate.rs:522	two_points_at_the_same_coordinates_are_degenerate	derivable	§8.5.3.2 degenerate subpath / zero-length dash caps
+crates/pdf-render/src/degenerate.rs:540	a_curve_that_never_leaves_its_start_is_degenerate	derivable	§8.5.3.2 degenerate subpath / zero-length dash caps
+crates/pdf-render/src/degenerate.rs:566	a_path_that_spans_a_distance_is_not_split_at_all	internal	
+crates/pdf-render/src/degenerate.rs:577	only_the_degenerate_subpaths_are_removed	derivable	§8.5.3.2 degenerate subpath / zero-length dash caps
+crates/pdf-render/src/degenerate.rs:608	a_zero_length_dash_paints_its_cap_where_a_degenerate_subpath_does_not	derivable	§8.5.3.2 degenerate subpath / zero-length dash caps
+crates/pdf-render/src/degenerate.rs:642	a_square_dash_cap_faces_along_the_path	derivable	§8.5.3.2 degenerate subpath / zero-length dash caps
+crates/pdf-render/src/edge.rs:308	a_rectangle_is_carried_onto_the_device_grid	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/edge.rs:321	a_second_subpath_is_the_other_functions	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/edge.rs:332	one_rectangle_is_the_same_answer_either_way	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/edge.rs:374	a_path_above_the_budget_declines	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/edge.rs:388	a_shear_declines_because_the_shape_is_no_longer_a_product_of_two_intervals	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/edge.rs:395	a_quarter_turn_keeps_the_rectangle_because_it_exchanges_the_axes	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/edge.rs:404	a_triangle_is_not_a_rectangle	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/edge.rs:415	coverage_is_the_product_of_the_two_overlaps	derivable	area coverage of a rectangle = product of overlaps (0.75, 0.125 hand-checkable)
+crates/pdf-render/src/geom.rs:876	a_squares_signed_area_is_its_area_by_both_constructions	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/geom.rs:891	an_unclosed_subpath_encloses_what_a_fill_would_paint	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/geom.rs:906	a_counter_wound_the_other_way_subtracts	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/geom.rs:923	reversing_twice_restores_every_point	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/geom.rs:948	every_subpath_turns_around	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/geom.rs:996	the_cached_hull_is_the_walk_at_every_axis_preserving_transform	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/geom.rs:1040	an_intersection_is_the_region_both_rectangles_cover	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/geom.rs:1052	rectangles_that_do_not_meet_have_no_intersection	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/geom.rs:1075	then_applies_self_before_other	derivable	§8.3.4 matrix concatenation order
+crates/pdf-render/src/geom.rs:1086	identity_leaves_points_unchanged	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/geom.rs:1092	composing_with_identity_is_a_no_op	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/geom.rs:1099	determinant_detects_a_collapsing_transform	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/geom.rs:1110	extend_transformed_maps_every_point_of_every_command	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/geom.rs:1153	rect_from_corners_normalises_inverted_input	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/geom.rs:1173	a_transform_composed_with_its_inverse_is_the_identity	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/geom.rs:1198	max_stretch_bounds_every_direction	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/geom.rs:1242	min_stretch_floors_every_direction	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/geom.rs:1288	a_shear_stretches_more_than_its_determinant_says	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/geom.rs:1299	a_collapsing_transform_has_no_inverse	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/grid_fit.rs:336	the_fitted_width_and_centre	choice	§10.7.5 only requires "no more than half a pixel different"; tie 1.5->1 (smaller) and min 1 pixel are a choice; comment does not say so
+crates/pdf-render/src/grid_fit.rs:359	a_diagonal_a_curve_and_a_stretch_are_left_alone	derivable	§10.7.5 stroke adjustment
+crates/pdf-render/src/grid_fit.rs:379	a_rectangle_is_fitted_on_all_four_sides	derivable	§10.7.5 stroke adjustment
+crates/pdf-render/src/grid_fit.rs:405	a_rule_already_on_the_grid_is_declined	derivable	§10.7.5 stroke adjustment
+crates/pdf-render/src/group_cost.rs:320	a_list_with_no_group_demands_nothing	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/group_cost.rs:327	an_unclipped_group_demands_one_whole_target	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/group_cost.rs:337	a_clip_that_admits_few_rows_costs_few_rows	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/group_cost.rs:368	groups_spanning_the_page_are_refused_past_the_bound	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/group_cost.rs:388	the_bound_itself_is_admitted	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/group_cost.rs:400	a_nested_group_is_counted_too	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/group_cost.rs:410	a_group_inside_a_soft_mask_is_counted	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/lattice.rs:317	a_step_of_ten_point_four_becomes_a_whole_number_of_pixels	derivable	§8.7.3.1 tiling spacing "by a multiple of a device pixel"; rounding each step component to nearest pixel (8.66->9, 5->5) is hand arithmetic
+crates/pdf-render/src/lattice.rs:355	a_step_already_whole_changes_nothing	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/lattice.rs:368	a_step_that_rounds_to_nothing_is_not_snapped	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/lattice.rs:377	the_matrixs_translation_is_left_where_the_file_put_it	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/lattice.rs:386	a_rotated_lattice_lands_on_whole_pixels_in_both_axes	derivable	§8.7.3.1 tiling spacing "by a multiple of a device pixel"; rounding each step component to nearest pixel (8.66->9, 5->5) is hand arithmetic
+crates/pdf-render/src/lattice.rs:406	a_degenerate_step_scale_or_matrix_declines_the_snap	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/medium.rs:591	a_uniform_medium_is_the_composite_it_always_was	internal	
+crates/pdf-render/src/medium.rs:644	an_edge_inside_a_pixel_mixes_the_two	derivable	§11.4.7 page group backdrop, pixel mix 1/4
+crates/pdf-render/src/medium.rs:671	ink_inside_the_page_composites_over_the_page_colour	derivable	§11.4.7 W backdrop under page ink
+crates/pdf-render/src/medium.rs:692	the_page_area_follows_the_targets_transform	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/medium.rs:729	a_row_beyond_the_boundary_is_cleared_whole	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/medium.rs:757	the_pixel_past_the_boundary_goes_whole	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/medium.rs:766	a_target_its_page_covers_asks_for_no_crop	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/medium.rs:796	a_pixels_overlap_with_a_span_is_its_covered_fraction	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/medium.rs:806	the_cropped_pixels_are_the_rectangle_crop_pixels_states	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/medium.rs:830	the_medium_s_bytes_are_what_an_unmarked_pixel_becomes	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/mitre.rs:423	a_ratio_over_the_limit_is_left_to_the_bevel	derivable	§8.4.3.5 miter limit: ratio over limit is a bevel
+crates/pdf-render/src/mitre.rs:435	a_mitre_the_caller_can_draw_is_not_taken_over	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/mitre.rs:479	a_join_that_doubles_back_has_no_mitre	derivable	§8.4.3.5 miter limit: ratio over limit is a bevel
+crates/pdf-render/src/mitre.rs:500	the_bound_contains_every_tip	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/outline.rs:358	a_butt_capped_line_reaches_across_its_width_and_not_along_it	derivable	§8.4.3.3 caps: butt reaches half width across, square sqrt2 half-widths
+crates/pdf-render/src/outline.rs:371	a_square_cap_reaches_further_than_a_butt_one	derivable	§8.4.3.3 caps: butt reaches half width across, square sqrt2 half-widths
+crates/pdf-render/src/outline.rs:450	the_loose_bound_contains_the_tight_one	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/paint.rs:1668	an_image_that_is_not_reduced_is_not_resampled	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/paint.rs:1694	each_axis_is_reduced_by_its_own_factor	choice	area-averaged image reduction; §10.7.4 says "There shall not be averaging over the pixel area" for images, test does not name this as a departure (ADR 0025 cited at the function)
+crates/pdf-render/src/paint.rs:1713	one_dark_row_in_eleven_still_darkens_its_output_row	tolerance	ink in 200..255 for one black row in eleven; exact mean is 255*10/11 = 231.8, band is 55 levels wide and also a choice vs §10.7.4
+crates/pdf-render/src/paint.rs:1732	a_transparent_sample_contributes_no_colour	choice	area-averaged image reduction; §10.7.4 says "There shall not be averaging over the pixel area" for images, test does not name this as a departure (ADR 0025 cited at the function)
+crates/pdf-render/src/paint.rs:1762	a_wholly_transparent_block_stays_transparent	choice	area-averaged image reduction; §10.7.4 says "There shall not be averaging over the pixel area" for images, test does not name this as a departure (ADR 0025 cited at the function)
+crates/pdf-render/src/paint.rs:1785	the_bands_tile_their_axis_exactly	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/paint.rs:1801	a_rotated_image_is_reduced_by_the_length_of_its_own_edges	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/paint.rs:1848	a_reduction_describes_the_raster_the_averaging_produces	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/paint.rs:1898	an_image_with_no_samples_has_no_reduction_either	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/paint.rs:1986	the_divided_reduction_answers_what_the_serial_one_does	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/paint.rs:2036	a_collapsed_transform_resamples_nothing_rather_than_dividing_by_zero	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/paint.rs:2105	a_rotated_placement_is_measured_along_the_squares_own_edges	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/paint.rs:2118	a_degenerate_placement_still_names_a_grid	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/paint.rs:2135	a_deferred_source_is_produced_at_the_grid_it_is_drawn_at	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/paint.rs:2177	two_handles_on_one_producer_compare_equal	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/paint.rs:2325	a_collapsed_transform_leaves_the_width_alone	internal	
+crates/pdf-render/src/paint.rs:2342	a_paint_is_positioned_by_the_transforms_inverse	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/press_conversion.rs:280	a_cube_interpolates_between_its_samples	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/press_conversion.rs:288	a_one_component_cube_reads_the_first_channel	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/press_conversion.rs:296	a_cube_of_the_wrong_shape_is_none	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/press_conversion.rs:305	the_split_is_the_presss_pair	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/reach.rs:513	a_window_keeps_the_marks_it_shows_and_the_margin_around_it	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/reach.rs:541	the_share_a_window_keeps_of_a_short_list_is_its_selection_counted	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/reach.rs:568	the_share_a_window_keeps_of_a_long_list_is_estimated_within_a_percent	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/reach.rs:595	a_window_every_mark_reaches_is_the_list_itself	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/reach.rs:606	a_scroll_is_served_by_the_bounds_of_the_magnification_and_a_zoom_is_not	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/reach.rs:628	a_moved_bound_contains_the_bound_measured_where_it_was_moved_to	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/reach.rs:651	a_bound_of_another_magnification_or_none_misses_nothing	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/reach.rs:674	the_edges_say_every_command_reaches_only_where_none_misses	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/reach.rs:710	a_change_to_the_commands_forgets_the_bounds	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/reach.rs:724	the_kept_bounds_are_invisible_to_equality_and_to_debug	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/repeat.rs:909	a_rule_stated_at_both_edges_of_the_cell_is_one_mark	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/repeat.rs:925	a_different_path_does_not_take_another_ones_answer	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/repeat.rs:947	a_cell_whose_marks_are_unrelated_is_left_alone	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/repeat.rs:963	a_repeat_two_steps_away_with_nothing_between_is_refused	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/repeat.rs:974	a_figure_wider_than_a_step_is_refused	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/repeat.rs:990	a_fill_folds_and_keeps_the_subpath_that_makes_its_hole	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/repeat.rs:1022	the_fold_survives_the_matrix_the_cell_is_placed_by	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/repeat.rs:1120	a_copy_moves_the_cells_marks_its_clip_and_its_gradient_and_shares_what_was_in_force	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/repeat.rs:1238	an_empty_cell_copies_nothing	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/repeat.rs:1327	a_second_copy_is_a_copy_of_the_cell_rather_than_of_what_came_before	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/selection.rs:280	a_selection_names_its_commands_by_index_and_by_position	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/separation.rs:391	a_full_spot_multiplies_the_process_colour	internal	multiply by spot ratio; 255*0.5->128, 255-128->127 are hand arithmetic (no clause named)
+crates/pdf-render/src/separation.rs:404	a_half_covered_pixel_prints_on_the_matte	internal	multiply by spot ratio; 255*0.5->128, 255-128->127 are hand arithmetic (no clause named)
+crates/pdf-render/src/separation.rs:417	an_unpainted_pixel_is_left_alone	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/separation.rs:427	the_matte_goes_under_a_painted_pixel_only	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/separation.rs:436	a_full_spot_multiplies_the_device_colour	internal	multiply by spot ratio; 255*0.5->128, 255-128->127 are hand arithmetic (no clause named)
+crates/pdf-render/src/separation.rs:446	the_planes_carry_three_colourants_each	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/shading.rs:3072	a_break_is_a_step_and_not_a_gradient	internal	ramp sampling across a function break (stitching bounds, §7.10.4)
+crates/pdf-render/src/shading.rs:3243	a_parametric_mesh_without_its_ramp_is_refused	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/shading.rs:3449	a_root_with_a_negative_radius_is_not_a_circle	derivable	§8.7.4.5.4 NOTE 1 (blend circle radius r(s)=0 limit), quoted in comment
+crates/pdf-render/src/shading.rs:3473	internally_tangent_circles_leave_one_root_and_it_is_used	derivable	§8.7.4.5.4 blend circles, internally tangent linear root; value s=0 hand-checkable
+crates/pdf-render/src/shading.rs:3498	an_extended_circle_carries_the_end_colour_rather_than_an_extrapolated_one	derivable	§8.7.4.5.4 Extend: end colour for s beyond 0/1, quoted
+crates/pdf-render/src/shading.rs:3612	a_patch_lattice_is_refused_where_its_counts_and_colours_disagree	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/shading.rs:3680	a_lattice_patch_is_drawn_a_whole_number_of_steps_per_cell	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/shading.rs:3733	a_patch_mesh_is_rasterised_from_its_patches	derivable	§8.7.4.5.7 Coons/tensor patch colour bilinear in (u,v): centre of corners B,B,W,B = 1/4 (tolerance 0.03 = 7.6 levels, looser than arithmetic)
+crates/pdf-render/src/shading.rs:3775	both_arms_of_the_division_paint_the_same_bytes	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/soft_mask.rs:1062	the_transfer_function_maps_the_derived_value	derivable	§11.6.5.2 /TR applied after luminosity/alpha derivation
+crates/pdf-render/src/soft_mask.rs:1083	an_identity_table_is_identified	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/soft_mask.rs:1099	a_raster_converts_pixelwise	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/strips.rs:1410	a_shape_inside_the_rows_already_marked_changes_nothing	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/strips.rs:1465	a_fill_keeps_its_rows_whatever_a_stroke_is_answered	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/strips.rs:1522	a_fill_inside_forbidden_rows_is_not_put_to_the_backend	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/strips.rs:1574	ink_in_one_place_is_still_divided_evenly	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/strips.rs:1593	uniform_ink_is_cut_at_equal_heights	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/strips.rs:1602	an_unbounded_command_costs_every_row	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/strips.rs:1610	a_target_too_short_to_divide_says_so	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/strips.rs:1618	a_page_with_no_ink_is_cut_at_equal_heights	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/strips.rs:1663	a_page_curved_everywhere_is_not_divided	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/strips.rs:1674	cuts_that_cannot_be_separated_become_fewer_strips	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/strips.rs:1831	the_inputs_read_on_the_pool_are_the_serial_inputs	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/strips.rs:1847	a_window_read_through_its_selection_states_what_its_copy_states	internal	plumbing / data structure / budget; no clause governs the value
+crates/pdf-render/src/sub_pixel.rs:1430	a_rule_thinner_than_a_pixel_becomes_its_own_row_at_its_own_coverage	choice	coverage = geometric area of a sub-pixel rule: AA is a departure from §10.7.4 read literally; module comment calls it a documented choice, test comment does not
+crates/pdf-render/src/sub_pixel.rs:1441	a_rule_across_a_boundary_divides_its_coverage_between_two_rows	choice	coverage = geometric area of a sub-pixel rule: AA is a departure from §10.7.4 read literally; module comment calls it a documented choice, test comment does not
+crates/pdf-render/src/sub_pixel.rs:1456	the_row_is_found_in_device_space_and_stated_back_in_the_paths	choice	coverage = geometric area of a sub-pixel rule: AA is a departure from §10.7.4 read literally; module comment calls it a documented choice, test comment does not
+crates/pdf-render/src/sub_pixel.rs:1470	a_rule_a_whole_pixel_thick_is_left_to_the_rasteriser	internal	decline/plumbing case of the area-coverage substitution (§10.7.4, §10.7.1 NOTE departure)
+crates/pdf-render/src/sub_pixel.rs:1484	a_speck_thin_in_both_axes_takes_the_product_of_its_two_shares	choice	coverage = geometric area of a sub-pixel rule: AA is a departure from §10.7.4 read literally; module comment calls it a documented choice, test comment does not
+crates/pdf-render/src/sub_pixel.rs:1494	a_shear_is_declined_because_a_thin_bands_pixel_run_is_a_staircase	internal	decline/plumbing case of the area-coverage substitution (§10.7.4, §10.7.1 NOTE departure)
+crates/pdf-render/src/sub_pixel.rs:1506	one_subpath_the_rule_cannot_take_declines_the_whole_path	internal	decline/plumbing case of the area-coverage substitution (§10.7.4, §10.7.1 NOTE departure)
+crates/pdf-render/src/sub_pixel.rs:1526	two_rules_sharing_a_row_are_left_to_the_rasteriser	internal	decline/plumbing case of the area-coverage substitution (§10.7.4, §10.7.1 NOTE departure)
+crates/pdf-render/src/sub_pixel.rs:1538	two_rules_in_different_rows_are_both_substituted	internal	decline/plumbing case of the area-coverage substitution (§10.7.4, §10.7.1 NOTE departure)
+crates/pdf-render/src/sub_pixel.rs:1551	crossing_rules_are_declined_under_the_even_odd_rule_only	internal	decline/plumbing case of the area-coverage substitution (§10.7.4, §10.7.1 NOTE departure)
+crates/pdf-render/src/sub_pixel.rs:1616	an_ordinary_shape_is_not_substituted	internal	decline/plumbing case of the area-coverage substitution (§10.7.4, §10.7.1 NOTE departure)
+crates/pdf-render/src/sub_pixel.rs:1630	a_collapsed_subpath_is_not_this_rule	internal	decline/plumbing case of the area-coverage substitution (§10.7.4, §10.7.1 NOTE departure)
+crates/pdf-render/src/sub_pixel.rs:1644	the_substitute_is_one_device_pixel_wide_under_a_similarity	internal	decline/plumbing case of the area-coverage substitution (§10.7.4, §10.7.1 NOTE departure)
+crates/pdf-render/src/sub_pixel.rs:1682	a_mark_stated_at_the_substitute_keeps_the_area_its_own_width_implies	choice	coverage = geometric area of a sub-pixel rule: AA is a departure from §10.7.4 read literally; module comment calls it a documented choice, test comment does not
+crates/pdf-render/src/sub_pixel.rs:1695	a_mark_at_the_quantum_is_left_exactly_as_the_document_stated_it	internal	decline/plumbing case of the area-coverage substitution (§10.7.4, §10.7.1 NOTE departure)
+crates/pdf-render/src/sub_pixel.rs:1730	a_round_cap_is_the_semicircle_beyond_the_end_and_nothing_behind_it	derivable	round cap semicircle, §8.4.3.3 Table 53
+crates/pdf-render/src/sub_pixel.rs:1746	a_butt_cap_states_no_mark_of_its_own	derivable	butt cap §8.4.3.3
+crates/pdf-render/src/sub_pixel.rs:1772	a_curves_cap_faces_along_its_tangent	derivable	square cap §8.4.3.3
+crates/pdf-render/src/sub_pixel.rs:1796	only_a_path_of_straight_rules_is_worth_stroking_into_an_outline	internal	decline/plumbing case of the area-coverage substitution (§10.7.4, §10.7.1 NOTE departure)
+crates/pdf-render/src/thin_segment.rs:773	the_witness_marks_are_admitted_with_a_round_pen_of_their_own_width	derivable	half-width = 1 * 0.12*0.5938 follows from /w 2 and the matrix (§8.4.3.2); 0.5938 is a corpus witness window fit, not a clause
+crates/pdf-render/src/thin_segment.rs:824	a_quarter_turn_keeps_the_axes_and_exchanges_the_pens_stretches	internal	decline/plumbing case of the area-coverage substitution (§10.7.4, §10.7.1 NOTE departure)
+crates/pdf-render/src/thin_segment.rs:845	a_projecting_end_of_a_turned_segment_reaches_past_the_pen	derivable	§8.4.3.2/§8.4.3.3 stroke set; coverage = exact area (closed forms)
+crates/pdf-render/src/thin_segment.rs:862	the_unit_disc_inside_polygons_whose_areas_are_known	derivable	§8.4.3.2/§8.4.3.3 stroke set; coverage = exact area (closed forms)
+crates/pdf-render/src/thin_segment.rs:886	the_pixels_of_a_mark_add_up_to_its_area_at_every_cap_direction_and_placement	derivable	§8.4.3.2/§8.4.3.3 stroke set; coverage = exact area (closed forms)
+crates/pdf-render/src/thin_segment.rs:975	a_band_along_an_axis_is_the_product_of_its_two_overlaps	derivable	§8.4.3.2/§8.4.3.3 stroke set; coverage = exact area (closed forms)
+crates/pdf-render/src/thin_segment.rs:1040	a_dot_inside_a_longer_path_is_taken_out_where_no_other_dot_meets_its_pixels	derivable	§8.4.3.2/§8.4.3.3 stroke set; coverage = exact area (closed forms)
+crates/render-cpu/src/area.rs:2527	a_coverage_between_two_sixteenths_is_stated	choice	exact-area AA (0.97 of a pixel) instead of tiny-skia 1/16 quantum; AA is a documented departure from §10.7.4 but comment only contrasts with tiny-skia (not a principle-5 matter)
+crates/render-cpu/src/area.rs:2627	opposed_portions_sharing_a_pixel_do_not_cancel	internal	plumbing / data structure / budget; no clause governs the value
+crates/render-cpu/src/area.rs:2658	an_overlap_inside_one_pixel_is_the_set_where_the_mark_is_known_to_overlap	internal	plumbing / data structure / budget; no clause governs the value
+crates/render-cpu/src/area.rs:2683	a_row_the_filter_leaves_unwalked_reads_what_the_walk_reads	internal	plumbing / data structure / budget; no clause governs the value
+crates/render-cpu/src/area.rs:2762	a_sliver_of_a_pixel_keeps_its_own_area	choice	exact-area AA; hand-checkable area (0.2*0.5, 0.5, triangle half)
+crates/render-cpu/src/area.rs:2771	a_mark_running_off_the_raster_keeps_what_falls_on_it	choice	exact-area AA; hand-checkable area (0.2*0.5, 0.5, triangle half)
+crates/render-cpu/src/area.rs:2782	a_diagonal_cuts_a_pixel_by_its_own_area	choice	exact-area AA; hand-checkable area (0.2*0.5, 0.5, triangle half)
+crates/render-cpu/src/blend.rs:751	the_computed_modes_are_the_five_this_backend_owns	internal	plumbing / data structure / budget; no clause governs the value
+crates/render-cpu/src/blend.rs:828	clipping_preserves_luminosity	derivable	§11.3.5.3 ClipColor preserves luminosity
+crates/render-cpu/src/blend.rs:962	the_four_modes_are_recognised_and_no_others	internal	plumbing / data structure / budget; no clause governs the value
+crates/render-cpu/src/blend.rs:976	set_lum_reaches_the_luminosity_it_was_given	derivable	§11.3.5.3 SetLum reaches requested luminosity
+crates/render-cpu/src/convert.rs:338	matrix_components_map_without_transposition	internal	tiny-skia field mapping (own dependency); a..f -> sx,ky,kx,sy,tx,ty is §8.3.4 order
+crates/render-cpu/src/convert.rs:354	transforms_agree_on_a_sheared_point	internal	tiny-skia agreement (own dependency)
+crates/render-cpu/src/groups.rs:727	the_backdrop_copy_is_the_bands_rows	internal	plumbing / data structure / budget; no clause governs the value
+crates/render-cpu/src/mask_cache.rs:1293	the_mask_cache_stays_inside_its_budget	internal	plumbing / data structure / budget; no clause governs the value
+crates/render-cpu/src/mask_cache.rs:1322	a_rebuilt_mask_is_the_mask_that_was_evicted	internal	plumbing / data structure / budget; no clause governs the value
+crates/render-cpu/src/mask_cache.rs:1348	a_clip_off_the_target_is_cached_as_admitting_nothing	internal	plumbing / data structure / budget; no clause governs the value
+crates/render-cpu/src/mask_cache.rs:1385	a_clip_never_evicts_a_soft_mask	internal	plumbing / data structure / budget; no clause governs the value
+crates/render-cpu/src/mask_cache.rs:1414	the_shipped_budget_is_thirty_two_mebibytes	internal	plumbing / data structure / budget; no clause governs the value
+crates/render-cpu/src/reduced_images.rs:300	a_memoised_reduction_is_the_reduction_and_is_the_same_buffer	internal	plumbing / data structure / budget; no clause governs the value
+crates/render-cpu/src/reduced_images.rs:324	two_reductions_of_one_image_are_two_answers	internal	plumbing / data structure / budget; no clause governs the value
+crates/render-cpu/src/reduced_images.rs:343	a_placement_that_reduces_nothing_answers_none	internal	plumbing / data structure / budget; no clause governs the value
+crates/render-cpu/src/reduced_images.rs:359	eviction_bounds_the_memo_keeps_the_newest_and_costs_only_the_work	internal	plumbing / data structure / budget; no clause governs the value
+crates/render-cpu/src/reduced_images.rs:389	concurrent_askers_agree	internal	plumbing / data structure / budget; no clause governs the value
+crates/render-cpu/src/scan.rs:2019	a_rectangle_short_of_the_mask_admits_less_than_every_pixel	internal	plumbing / data structure / budget; no clause governs the value
+crates/render-cpu/src/scan.rs:2406	folding_the_clip_into_the_value_would_square_the_boundary	derivable	§10.7.4 clipping paragraph: region is the intersection (product would square the boundary)
+crates/render-cpu/src/scan.rs:2454	a_clip_that_contains_the_mark_takes_nothing_from_it_under_a_soft_mask	derivable	§10.7.4 clipping: S ∩ C = S where clip contains mark
+crates/render-cpu/src/scan.rs:2495	a_clip_on_the_pixel_grid_is_drawn_the_ordinary_way	internal	plumbing / data structure / budget; no clause governs the value
+crates/render-cpu/src/scan.rs:2543	a_path_inside_the_range_keeps_its_anti_aliasing	internal	tiny-skia coordinate-range predicate (own dependency)
+crates/render-cpu/src/scan.rs:2552	a_path_outside_the_range_loses_it	internal	tiny-skia coordinate-range predicate (own dependency)
+crates/render-cpu/src/scan.rs:2563	the_transform_is_what_the_range_is_read_after	internal	tiny-skia coordinate-range predicate (own dependency)
+crates/render-cpu/src/scan.rs:2578	the_witness_geometry_is_drawn_without_anti_aliasing	internal	tiny-skia 0.12.0 abort workaround (own dependency)
+crates/render-cpu/src/soft_mask.rs:697	marked_rows_bounds_every_leaf_and_widens_where_it_cannot_say	internal	plumbing / data structure / budget; no clause governs the value
+crates/render-cpu/tests/all/anti_aliased_shading.rs:50	a_shading_that_asks_for_anti_aliasing_is_filtered_at_its_step	tolerance	edge pixel in 96..=160 for 8 of 16 samples each side (exact 127.5): band of +-32 levels, reason given as "curvature of the radial circle" but one band is used for axial, mesh and radial alike
+crates/render-cpu/tests/all/anti_aliased_shading.rs:106	a_filtered_stroke_paints_the_fills_pixels_inside_it	derivable	Table 77 /AntiAlias; stroke region of the fill raster; exact equality
+crates/render-cpu/tests/all/clip_bands.rs:128	a_rectangular_clip_leaves_what_it_admits_untouched	derivable	§10.7.4 clipping paragraph (clip band equals unclipped inside)
+crates/render-cpu/tests/all/clip_bands.rs:163	nested_clips_intersect	derivable	§10.7.4 clipping paragraph (clip band equals unclipped inside)
+crates/render-cpu/tests/all/clip_bands.rs:258	a_clip_beyond_the_page_draws_nothing	derivable	§10.7.4 clipping paragraph (clip band equals unclipped inside)
+crates/render-cpu/tests/all/clip_intersection.rs:492	a_turned_clip_takes_nothing_from_a_turned_mark	derivable	§10.7.4 clipping: S ∩ C = S
+crates/render-cpu/tests/all/clip_that_cuts_nothing.rs:227	a_clip_that_cuts_still_cuts	derivable	§10.7.4 clipping
+crates/render-cpu/tests/all/culled_window.rs:187	a_window_drawn_from_the_marks_that_reach_it_is_the_window_drawn_from_them_all	internal	strip/cull/interrupt plumbing: byte-equality with the serial render
+crates/render-cpu/tests/all/dash_subpath_restart.rs:72	every_subpath_restarts_with_the_declared_dash_phase	derivable	§8.4.3.6 dash phase restarts for each subpath; x=10+3... hand-checkable
+crates/render-cpu/tests/all/degenerate_subpath.rs:110	a_single_point_closed_path_is_a_disc_under_round_caps	derivable	§8.5.3.2 degenerate subpath (round cap = disc)
+crates/render-cpu/tests/all/degenerate_subpath.rs:168	two_points_at_one_place_are_the_same_degenerate_subpath	derivable	§8.5.3.2 degenerate subpath (round cap = disc)
+crates/render-cpu/tests/all/degenerate_subpath.rs:212	a_dot_beside_a_line_leaves_the_line_alone	derivable	§8.5.3.2 degenerate subpath (round cap = disc)
+crates/render-cpu/tests/all/drawn_ahead_in_strips.rs:121	a_page_finished_from_its_parts_in_strips_is_the_page_drawn_whole_at_its_cuts	internal	strip/cull/interrupt plumbing: byte-equality with the serial render
+crates/render-cpu/tests/all/drawn_ahead_in_strips.rs:142	every_scene_drawn_ahead_in_strips_is_the_scene_drawn_whole_at_its_cuts_or_says_why_not	internal	strip/cull/interrupt plumbing: byte-equality with the serial render
+crates/render-cpu/tests/all/drawn_ahead_in_strips.rs:210	a_target_too_short_for_two_strips_is_one_surface	internal	strip/cull/interrupt plumbing: byte-equality with the serial render
+crates/render-cpu/tests/all/empty_clip.rs:111	the_same_fill_inside_an_ordinary_clip_marks_the_page	internal	control scene
+crates/render-cpu/tests/all/fill_rules.rs:117	the_non_zero_rule_fills_a_nested_subpath_wound_the_same_way	tolerance	ink 6400 +- 40 for nested squares same winding (§8.5.3.3.2); exact area is 6400, tolerance is 0.6% = perimeter-sized with no reason stated
+crates/render-cpu/tests/all/glimpsed_draw.rs:75	a_page_looked_at_every_command_is_the_page_drawn_unobserved	internal	strip/cull/interrupt plumbing: byte-equality with the serial render
+crates/render-cpu/tests/all/glimpsed_draw.rs:91	a_glimpse_is_the_page_drawn_through_the_commands_before_it	internal	strip/cull/interrupt plumbing: byte-equality with the serial render
+crates/render-cpu/tests/all/glimpsed_draw.rs:115	the_strips_final_glimpses_tile_the_page	internal	strip/cull/interrupt plumbing: byte-equality with the serial render
+crates/render-cpu/tests/all/glimpsed_draw.rs:146	a_draw_nobody_asks_to_see_sends_nothing	internal	strip/cull/interrupt plumbing: byte-equality with the serial render
+crates/render-cpu/tests/all/group_clip_intersection.rs:298	a_groups_own_box_takes_nothing_from_its_only_mark	derivable	§10.7.4 clip; group /BBox clip
+crates/render-cpu/tests/all/group_clip_intersection.rs:355	the_boundary_row_is_the_marks_own_coverage_and_not_its_square	derivable	§10.7.4 boundary pixel fraction not squared
+crates/render-cpu/tests/all/headless_render.rs:62	renders_headlessly_without_a_display_or_gpu	internal	
+crates/render-cpu/tests/all/headless_render.rs:74	output_is_byte_identical_across_runs	internal	
+crates/render-cpu/tests/all/headless_render.rs:86	fill_lands_where_the_page_coordinates_say	derivable	§8.3.2.3 y-up user space flipped to raster; §10.7.4 pixel coverage with AA off (fixture pixel positions)
+crates/render-cpu/tests/all/headless_render.rs:107	the_page_is_not_vertically_mirrored	derivable	§8.3.2.3 y-up user space flipped to raster; §10.7.4 pixel coverage with AA off (fixture pixel positions)
+crates/render-cpu/tests/all/headless_render.rs:126	clips_restrict_painting_to_their_interior	derivable	§8.3.2.3 y-up user space flipped to raster; §10.7.4 pixel coverage with AA off (fixture pixel positions)
+crates/render-cpu/tests/all/headless_render.rs:146	strokes_are_drawn_with_their_width	derivable	§8.3.2.3 y-up user space flipped to raster; §10.7.4 pixel coverage with AA off (fixture pixel positions)
+crates/render-cpu/tests/all/headless_render.rs:166	writes_an_inspectable_png	weak	writes a PNG: only checks the encoder does not error, asserts nothing about the raster (comment says so)
+crates/render-cpu/tests/all/image_clip_intersection.rs:118	an_images_edge_under_a_clip_sharing_it_is_its_own_edge	derivable	§10.7.4 clip intersection; 0.504 = edge at 30.504 (derivable); tolerance 1.5/255
+crates/render-cpu/tests/all/image_placement.rs:116	the_first_row_of_an_image_lands_at_the_top_of_the_unit_square	derivable	§8.9.5 image space: first row at top of unit square
+crates/render-cpu/tests/all/image_placement.rs:145	an_image_lands_where_its_transform_puts_it	derivable	§8.9.5 CTM placement
+crates/render-cpu/tests/all/image_placement.rs:176	an_image_turns_with_its_transform	derivable	§8.9.5 rotated CTM
+crates/render-cpu/tests/all/interrupted_draw.rs:53	a_draw_with_an_unraised_interrupt_is_the_draw_without_one	internal	strip/cull/interrupt plumbing: byte-equality with the serial render
+crates/render-cpu/tests/all/interrupted_draw.rs:88	an_interrupt_raised_before_a_draw_refuses_before_the_target_is_allocated	internal	strip/cull/interrupt plumbing: byte-equality with the serial render
+crates/render-cpu/tests/all/overlapping_portions.rs:220	two_overlapping_squares_fill_their_union_under_the_non_zero_rule	derivable	§8.5.3.3.2 non-zero / §8.5.3.3.3 even-odd union / union less overlap
+crates/render-cpu/tests/all/overlapping_portions.rs:234	two_overlapping_squares_fill_their_union_less_the_overlap_under_the_even_odd_rule	derivable	§8.5.3.3.2 non-zero / §8.5.3.3.3 even-odd union / union less overlap
+crates/render-cpu/tests/all/page_past_the_tile.rs:382	a_tall_page_is_cut_and_its_strips_are_the_page	internal	strip/cull/interrupt plumbing: byte-equality with the serial render
+crates/render-cpu/tests/all/path_closure_raster_audit.rs:61	explicit_line_to_start_uses_caps_where_h_uses_a_join	derivable	§8.4.3.4: closed subpath has joins, explicit l has caps
+crates/render-cpu/tests/all/rectangle_across_a_cut.rs:139	the_library_states_one_row_left_inside_a_surface_a_level_from_the_row_unclipped	internal	tiny-skia edge-level behaviour (own dependency)
+crates/render-cpu/tests/all/rectangle_across_a_cut.rs:228	a_stated_cut_at_any_row_across_a_rule_draws_the_page	internal	plumbing / data structure / budget; no clause governs the value
+crates/render-cpu/tests/all/sampled_shading.rs:139	zooming_resolves_the_shading_again_without_rebuilding_the_list	internal	strip/cull/interrupt plumbing: byte-equality with the serial render
+crates/render-cpu/tests/all/shading_placement.rs:164	an_axial_shading_lands_where_its_axis_says	derivable	§8.7.4.3 axial shading placement in target space
+crates/render-cpu/tests/all/shading_placement.rs:187	a_shading_is_unmoved_by_a_rotated_path_space	derivable	§8.7.4.3 axial shading placement in target space
+crates/render-cpu/tests/all/strip_cut_exactness.rs:133	an_axis_aligned_edge_survives_a_cut	internal	strip/cull/interrupt plumbing: byte-equality with the serial render
+crates/render-cpu/tests/all/strip_cut_exactness.rs:151	a_shape_on_one_side_of_a_cut_survives_it	internal	strip/cull/interrupt plumbing: byte-equality with the serial render
+crates/render-cpu/tests/all/strip_parallelism.rs:61	a_page_drawn_in_strips_is_the_page_drawn_whole	internal	strip/cull/interrupt plumbing: byte-equality with the serial render
+crates/render-cpu/tests/all/stripe_rows.rs:189	every_stripe_boundary_lands_on_its_row_at_every_scale	derivable	§8.7.4.5.2 axial function stripes with /Extend pairs
+crates/render-cpu/tests/all/stroke_cuts.rs:521	every_scene_was_one_strip_before	internal	strip/cull/interrupt plumbing: byte-equality with the serial render
+crates/render-cpu/tests/all/stroke_cuts.rs:545	a_stroke_cut_by_a_strip_draws_the_page	internal	strip/cull/interrupt plumbing: byte-equality with the serial render
+crates/render-cpu/tests/all/stroke_fill_geometry_spec_audit.rs:63	only_consecutive_connected_segments_receive_the_miter_join	derivable	§8.4.3.4/§8.4.3.5 miter join only between consecutive connected segments
+crates/render-cpu/tests/all/stroke_join_shapes_audit.rs:75	round_and_bevel_joins_paint_their_table_54_shapes	derivable	§8.4.3.4 Table 54: quarter disc pi*16/4=12.566, triangle 8; tolerance 0.2 area units (1.6%/2.5%)
+crates/render-cpu/tests/all/stroke_wider_than_its_curve.rs:141	a_circle_stroked_wider_than_its_diameter_is_a_disk	derivable	§8.4.3.2 stroke = union of disks: pi*20^2 = 1256.64 vs literal 1256.72 (tolerance 1.0)
+crates/render-cpu/tests/all/stroke_wider_than_its_curve.rs:155	an_ellipse_stroked_wider_than_it_bends_is_its_whole_distance_set	derivable	§8.4.3.2 Steiner: 18pi + P*7 + 49pi = 413.98 vs literal 413.99
+crates/render-cpu/tests/all/stroke_wider_than_its_curve.rs:169	an_open_arch_stroked_wider_than_it_bends_is_its_whole_distance_set	derivable	§8.4.3.2 union of disks along arch; 565.50 = 180pi (not recomputed)
+crates/render-cpu/tests/all/stroke_wider_than_its_curve.rs:188	a_circle_stroked_narrower_than_it_bends_is_its_ring	derivable	2*pi*30*1 = 188.50
+crates/render-cpu/tests/all/stroke_width.rs:239	the_substituted_width_matches_the_rasterisers_hairline	internal	compares against tiny-skia hairline (own dependency; not a principle-5 matter); §8.4.3.2 zero width = thinnest line
+crates/render-cpu/tests/all/stroked_shading_background.rs:55	a_stroke_s_background_fills_its_outline_outside_the_shading	derivable	Table 77 /Background painted outside shading extent
+crates/render-cpu/tests/all/stroked_shading_background.rs:71	a_washed_stroke_paints_the_fills_pixels_inside_it	derivable	shading raster shared by stroke and fill
+crates/render-cpu/tests/all/thin_segment_ladder.rs:320	every_pixel_of_a_thin_segment_is_the_area_of_its_set_at_every_size_cap_and_placement	derivable	§10.7.4 / §8.4.3.2 pixel coverage = exact area of the stroke set
+crates/render-cpu/tests/all/thin_segment_ladder.rs:476	a_mark_on_the_rasters_edge_paints_the_part_that_is_on_it	derivable	§10.7.4 / §8.4.3.2 pixel coverage = exact area of the stroke set
+crates/render-cpu/tests/all/thin_segment_ladder.rs:589	a_turned_segment_paints_the_area_of_its_set_in_every_direction	derivable	§10.7.4 / §8.4.3.2 pixel coverage = exact area of the stroke set
+crates/render-cpu/tests/all/transfer_edge.rs:216	without_a_transfer_the_edge_is_unchanged	weak	expected `plain` is computed from the measured raw_edge itself: coverage=(1-raw)/(1-O); plain=1-coverage*(1-O)=raw. Tautology, cannot fail; message also prints {plain} twice
+crates/render-cpu/tests/all/transfer_edge.rs:237	a_list_without_a_transfer_carries_no_channel	internal	
+crates/render-cpu/tests/all/transparent_degenerate_spec_audit.rs:80	a_degenerate_subpath_does_not_composite_twice_with_the_same_stroke_object	derivable	§11.6.2 no compositing among parts of one object; alpha .5 over white -> 127.5, band 127..129
+crates/render-cpu/tests/all/zero_area_clip.rs:230	two_crossing_rules_clipped_under_the_even_odd_rule_keep_their_crossing	derivable	§10.7.4 zero-width rect clip: two rules cross in one pixel, 2*L*2-1
+crates/render-cpu/tests/all/zero_area_fill.rs:121	a_rectangle_of_no_width_marks_the_page_too	derivable	§10.7.4 EXAMPLE zero-width rectangle paints 1-pixel line
+crates/render-cpu/tests/all/zero_area_fill.rs:217	a_mark_inside_an_even_odd_fill_does_not_cut_a_hole_in_it	derivable	§10.7.4 / §8.5.3.3.3 mark not cutting a hole
+crates/render-cpu/tests/video_conversion.rs:143	each_siting_interpolates_at_its_own_place	derivable	ITU-T H.264 Annex E Figure E-1 chroma siting (normative reference, not ISO 32000-2); linear interpolation in sixteenths

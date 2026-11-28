@@ -1,0 +1,147 @@
+crates/pdf-archive/src/clarification.rs:503	every_clarification_names_a_requirement_that_exists	internal	table drift
+crates/pdf-archive/src/clarification.rs:515	a_clarification_is_found_by_the_identifier_it_names	internal	table/ledger drift check
+crates/pdf-archive/src/clarification.rs:556	a_clarified_row_says_so_in_every_report_that_binds_it	internal	table/ledger drift check
+crates/pdf-archive/src/editions.rs:578	titles_are_compared_case_and_punctuation_aside	internal	string folding helper
+crates/pdf-archive/src/errata.rs:216	every_erratum_names_a_requirement_that_exists	internal	table drift / lookup
+crates/pdf-archive/src/errata.rs:227	an_erratum_is_found_by_the_identifier_it_names	internal	table drift / lookup
+crates/pdf-archive/src/finding.rs:321	every_object_named_is_kept_past_the_places_and_up_to_its_own_bound	internal	report bounds/plumbing (MAX_NAMED, 32 kept)
+crates/pdf-archive/src/finding.rs:350	every_distinct_place_is_kept_in_the_order_found_up_to_its_own_bounds	internal	report bounds/plumbing (MAX_NAMED, 32 kept)
+crates/pdf-archive/src/finding.rs:389	a_place_past_the_kept_ones_that_names_no_object_is_still_seen	internal	report bounds/plumbing (MAX_NAMED, 32 kept)
+crates/pdf-archive/src/finding.rs:405	a_requirement_nothing_reported_is_met	internal	report bounds/plumbing (MAX_NAMED, 32 kept)
+crates/pdf-archive/src/finding.rs:413	past_the_bound_the_count_keeps_going_and_says_so	internal	report bounds/plumbing (MAX_NAMED, 32 kept)
+crates/pdf-archive/src/iso_8601.rs:964	the_xmp_profiles_are_all_forms_the_working_draft_defines	derivable	ISO 8601 clause 3.2/4.2/4.3 (WD in doc/pdfa? cited in doc comment)
+crates/pdf-archive/src/iso_8601.rs:1009	every_time_form_after_a_complete_date_is_admitted	derivable	ISO 8601 clause 3.2/4.2/4.3 (WD in doc/pdfa? cited in doc comment)
+crates/pdf-archive/src/iso_8601.rs:1044	the_combination_rules_are_held	derivable	ISO 8601 clause 3.2/4.2/4.3 (WD in doc/pdfa? cited in doc comment)
+crates/pdf-archive/src/iso_8601.rs:1069	the_calendars_are_applied	derivable	ISO 8601 clause 3.2/4.2/4.3 (WD in doc/pdfa? cited in doc comment)
+crates/pdf-archive/src/iso_8601.rs:1169	the_week_rule_rests_on_the_reference_point	derivable	ISO 8601 clause 3.2/4.2/4.3 (WD in doc/pdfa? cited in doc comment)
+crates/pdf-archive/src/iso_8601.rs:1256	every_refusal_reads_as_a_continuation	derivable	ISO 8601 clause 3.2/4.2/4.3 (WD in doc/pdfa? cited in doc comment)
+crates/pdf-archive/src/survey.rs:2971	text_shown_with_no_font_selected_uses_the_fill_colour_space	derivable	PDF/A-2 6.2.4.3 (cited in comment); ISO 32000-2 9.3.6 mode 3 paints nothing
+crates/pdf-archive/src/survey.rs:2989	a_font_is_rendered_only_when_a_show_operator_ran_with_it	derivable	ISO 32000-2 9.3.6 mode 3 (+PDF/A 6.2.11.4.1 note)
+crates/pdf-archive/src/survey.rs:3172	the_family_names_are_the_ones_the_base_standard_lets_a_stream_use_directly	weak	`let _ = Name::new(..)` asserts nothing; rest is a 3-name lookup
+crates/pdf-archive/src/survey.rs:3227	an_unlisted_operator_is_reported_once_however_often_a_page_uses_it	internal	dedup of observations
+crates/pdf-archive/src/survey.rs:3282	the_operands_extremes_are_kept_in_each_direction	derivable	PDF/A-2 6.1.13 implementation limits (largest int, real magnitude, string/name length)
+crates/pdf-archive/src/survey.rs:3466	the_deepest_q_nesting_is_the_stack_at_its_deepest	derivable	ISO 32000-2 8.4.2 q/Q; PDF/A-2 6.1.13 graphics-state nesting limit
+crates/pdf-archive/src/survey/graphics_state/annex_q_audit_tests.rs:142	a_q2_transparent_state_restored_before_painting_does_not_mark_the_page	derivable	ISO 32000-2 Annex Q.2/Q.3/Q.5 (+EC3 issue 51)
+crates/pdf-archive/src/survey/graphics_state/annex_q_audit_tests.rs:153	q2_walks_every_appearance_state_in_an_annotation	derivable	ISO 32000-2 Annex Q.2/Q.3/Q.5 (+EC3 issue 51)
+crates/pdf-archive/src/survey/graphics_state/annex_q_audit_tests.rs:175	q3_erratum_51_counts_annotation_blend_modes	derivable	ISO 32000-2 Annex Q.2/Q.3/Q.5 (+EC3 issue 51)
+crates/pdf-archive/src/survey/graphics_state/annex_q_audit_tests.rs:195	q3_erratum_51_normal_or_absent_annotation_blend_mode_is_opaque	derivable	ISO 32000-2 Annex Q.2/Q.3/Q.5 (+EC3 issue 51)
+crates/pdf-archive/src/survey/graphics_state/annex_q_audit_tests.rs:216	q3_checks_form_group_subtype_and_walks_form_content	derivable	ISO 32000-2 Annex Q.2/Q.3/Q.5 (+EC3 issue 51)
+crates/pdf-archive/src/survey/graphics_state/annex_q_audit_tests.rs:285	q5_processes_all_type3_charprocs_after_text_is_drawn	derivable	ISO 32000-2 Annex Q.2/Q.3/Q.5 (+EC3 issue 51)
+crates/pdf-archive/src/table.rs:132	every_identifier_is_unique	internal	requirement-table consistency
+crates/pdf-archive/src/table.rs:144	every_requirement_binds_at_least_one_target	internal	requirement-table consistency
+crates/pdf-archive/src/table/document_level.rs:1396	the_three_forbidden_keys_are_each_found_where_they_are_stated	derivable	PDF/A-2 6.10 / 6.9 (/Requirements, AlternatePresentations, PresSteps, /AS)
+crates/pdf-archive/src/table/document_level.rs:1499	an_automatic_state_entry_is_found_in_any_configuration	derivable	PDF/A-2 6.10 / 6.9 (/Requirements, AlternatePresentations, PresSteps, /AS)
+crates/pdf-archive/src/table/file_structure.rs:3029	a_walk_sees_every_key_once_and_every_value_once	internal	walker plumbing
+crates/pdf-archive/src/table/file_structure.rs:3130	an_endstream_keyword_wants_an_end_of_line_marker_before_it	derivable	PDF/A-2 6.1.7.1: endstream shall be preceded by an EOL marker
+crates/pdf-archive/src/table/file_structure.rs:3143	data_that_spells_the_keyword_does_not_move_where_the_keyword_is_looked_for	derivable	PDF/A-2 6.1.7.1 (Length 15 here includes the EOL, so Length row would disagree; only EOL row judged)
+crates/pdf-archive/src/table/file_structure.rs:3389	a_root_counting_a_page_where_none_is_held_is_failed_with_the_shared_sentence	derivable	ISO 32000-2 7.7.3.2 Count; decision per doc/questions/A775
+crates/pdf-archive/src/table/file_structure.rs:3417	a_kids_array_of_a_hundred_thousand_nulls_is_one_finding	internal	hostile-input bound; message text literal is own wording
+crates/pdf-archive/src/table/file_structure.rs:3434	a_report_names_a_long_value_without_carrying_it	internal	report size bound
+crates/pdf-archive/src/table/file_structure/parent_tree.rs:489	each_broken_route_is_named	derivable	PDF/A-2 6.8 / ISO 32000-2 14.7.4.4 parent tree
+crates/pdf-archive/src/table/file_structure/parent_tree.rs:557	a_structure_tree_past_the_depth_bound_is_refused_by_name	internal	budget 64 is own bound
+crates/pdf-archive/src/table/file_structure/parent_tree.rs:591	an_unclaimed_sequence_owes_nothing	derivable	PDF/A-2 6.8 / ISO 32000-2 14.7.4.4 parent tree
+crates/pdf-archive/src/table/fonts.rs:4576	a_rendered_font_with_no_program_is_reported_and_a_mode_three_one_is_not	derivable	PDF/A 6.2.11.x / 6.2.10.x
+crates/pdf-archive/src/table/fonts.rs:4999	the_rendering_mode_is_restored_with_the_graphics_state	derivable	PDF/A 6.2.11.x / 6.2.10.x
+crates/pdf-archive/src/table/fonts.rs:5011	a_font_reached_only_through_a_form_xobject_is_still_used	derivable	PDF/A 6.2.11.x / 6.2.10.x
+crates/pdf-archive/src/table/fonts.rs:5097	a_font_its_position_names_is_judged_whatever_its_type_says	derivable	PDF/A 6.2.11.x / 6.2.10.x
+crates/pdf-archive/src/table/fonts.rs:5190	a_font_written_directly_inside_an_object_is_in_the_population	internal	population/reporting plumbing (ADR 2413)
+crates/pdf-archive/src/table/fonts.rs:5254	an_unlisted_cmap_name_is_reported_and_a_listed_one_is_not	derivable	PDF/A-2 6.2.11.3.3 predefined CMaps
+crates/pdf-archive/src/table/fonts.rs:5408	the_truetype_encoding_rules_turn_on_the_symbolic_flag	derivable	PDF/A 6.2.11.x / 6.2.10.x
+crates/pdf-archive/src/table/fonts.rs:6006	a_type3_glyphs_two_stated_widths_are_compared_in_text_space	derivable	PDF/A-2 6.2.11.5: "difference of no more than 1/1000 unit"
+crates/pdf-archive/src/table/fonts.rs:6328	the_private_use_areas_are_the_three_the_standard_defines	derivable	Unicode PUA ranges U+E000-F8FF, F0000-FFFFD, 100000-10FFFD; PDF/A-2 6.2.11.7.2
+crates/pdf-archive/src/table/graphics.rs:5035	a_stream_without_the_profile_file_signature_is_short_of_it	derivable	ICC.1 header: signature "acsp" at bytes 36-39 (shifted fixture puts it at 24+36=60 -> agrees)
+crates/pdf-archive/src/table/graphics.rs:5128	a_halftone_is_recognised_without_a_type	derivable	ISO 32000-2 10.6 Table 130: Type optional, HalftoneType required
+crates/pdf-archive/src/table/graphics.rs:5143	a_graphics_state_stating_halftone_keys_is_not_a_halftone	derivable	PDF/A 6.2.5 (HT) ; fixture shape taken from veraPDF 6-2-5-t03-fail-a (values themselves from clause)
+crates/pdf-archive/src/table/graphics.rs:5338	numbers_compare_by_value_and_names_by_bytes	internal	comparison helper
+crates/pdf-archive/src/table/graphics.rs:5397	a_graphics_state_is_recognised_by_position_or_by_type	internal	position/type recognition plumbing
+crates/pdf-archive/src/table/graphics.rs:5600	an_opacity_channel_is_not_a_colour_channel	derivable	T.800/15444-1 I.5.3.6 Channel Definition Typ
+crates/pdf-archive/src/table/graphics.rs:5640	one_specification_needs_no_approximation_and_two_need_exactly_one	derivable	PDF/A 6.2.x
+crates/pdf-archive/src/table/graphics.rs:5795	only_the_cie_jab_enumerated_space_is_refused	derivable	PDF/A 6.2.x
+crates/pdf-archive/src/table/graphics.rs:5811	the_bit_depth_range_and_the_equality_bind_different_channels	derivable	PDF/A 6.2.x
+crates/pdf-archive/src/table/graphics.rs:5966	separations_are_compared_through_indirection	derivable	PDF/A 6.2.x
+crates/pdf-archive/src/table/graphics.rs:6159	named_resources_bind_both_parts_and_part_two_cites_the_clarification	derivable	TechNote 0010 A002 (clarification record)
+crates/pdf-archive/src/table/graphics.rs:6540	a_document_with_nothing_in_it_breaks_no_graphics_rule	weak	vacuous: every row passes an empty document, so removing a row keeps it green
+crates/pdf-archive/src/table/interaction.rs:2621	the_predicate_answers_what_the_two_rows_report	internal	predicate/row parity (population derived)
+crates/pdf-archive/src/table/interaction.rs:2646	an_annotation_stating_no_subtype_is_permitted_by_neither_part	derivable	PDF/A-2 6.3.x/6.4/6.5/6.9
+crates/pdf-archive/src/table/interaction.rs:2663	the_population_names_the_annotation_the_page_holds_and_its_normal_appearance	internal	report content plumbing
+crates/pdf-archive/src/table/interaction.rs:2792	a_screen_annotation_is_refused_by_both_parts	derivable	PDF/A-2 6.3.x/6.4/6.5/6.9
+crates/pdf-archive/src/table/interaction.rs:2812	the_flags_that_hide_an_annotation_are_each_reported	derivable	PDF/A-2 6.3.2: Print set, Hidden/Invisible/ToggleNoView/NoView clear; 291=1|2|32|256 agrees
+crates/pdf-archive/src/table/interaction.rs:2836	a_projection_annotation_needs_no_appearance_under_part_four	derivable	PDF/A-4 6.3.3 vs PDF/A-2 6.3.3 exempt lists
+crates/pdf-archive/src/table/interaction.rs:2849	the_normal_appearance_takes_the_shape_the_field_type_asks_for	derivable	PDF/A-2 6.3.x/6.4/6.5/6.9
+crates/pdf-archive/src/table/interaction.rs:2885	the_field_type_is_looked_up_through_the_parent_chain	derivable	PDF/A-2 6.3.x/6.4/6.5/6.9
+crates/pdf-archive/src/table/interaction.rs:2908	a_document_level_script_is_found	derivable	PDF/A-2 6.3.x/6.4/6.5/6.9
+crates/pdf-archive/src/table/interaction.rs:2920	a_named_action_outside_the_four_is_reported	derivable	PDF/A-2 6.3.x/6.4/6.5/6.9
+crates/pdf-archive/src/table/interaction.rs:2937	the_parts_treat_a_page_additional_actions_dictionary_differently	derivable	PDF/A-2 6.3.x/6.4/6.5/6.9
+crates/pdf-archive/src/table/interaction.rs:2958	a_widgets_additional_actions_are_left_alone_by_part_four	derivable	PDF/A-2 6.3.x/6.4/6.5/6.9
+crates/pdf-archive/src/table/interaction.rs:3005	a_file_attachment_annotation_is_the_flavour_rows_business_alone	derivable	PDF/A-2 6.3.x/6.4/6.5/6.9
+crates/pdf-archive/src/table/interaction.rs:3017	a_rollover_appearance_is_a_key_too_many	derivable	PDF/A-2 6.3.x/6.4/6.5/6.9
+crates/pdf-archive/src/table/interaction.rs:3026	an_action_on_a_field_the_page_never_lists_is_still_found	derivable	PDF/A-2 6.3.x/6.4/6.5/6.9
+crates/pdf-archive/src/table/interaction.rs:3189	a_range_that_stops_before_the_marker_is_reported	derivable	PDF/A-2 6.3.x/6.4/6.5/6.9
+crates/pdf-archive/src/table/interaction.rs:3201	the_files_own_last_end_of_line_is_part_of_the_entire_file	derivable	PDF/A-2 6.3.x/6.4/6.5/6.9
+crates/pdf-archive/src/table/interaction.rs:3214	a_range_past_the_end_of_the_file_is_reported	derivable	ISO 32000-2 12.8.1 ByteRange; comment notes veraPDF 6-1-12-t01-pass-a has this shape (we disagree with its pass)
+crates/pdf-archive/src/table/interaction.rs:3225	a_gap_that_is_not_the_value_is_reported	derivable	PDF/A-2 6.3.x/6.4/6.5/6.9
+crates/pdf-archive/src/table/interaction.rs:3236	a_gap_that_leaves_the_delimiters_in_the_digest_still_excludes_the_value	derivable	PDF/A-2 6.3.x/6.4/6.5/6.9
+crates/pdf-archive/src/table/interaction.rs:3250	a_second_gap_is_reported	derivable	PDF/A-2 6.3.x/6.4/6.5/6.9
+crates/pdf-archive/src/table/metadata.rs:4048	an_undescribed_schema_carries_the_packets_own_prefix_names_and_forms	derivable	PDF/A XMP clauses 6.6.2.x/6.7.3; XMP spec
+crates/pdf-archive/src/table/metadata.rs:4380	a_rational_admits_any_string	derivable	TechNote 0010 A020 (clarification)
+crates/pdf-archive/src/table/metadata.rs:4403	a_language_alternative_states_a_language_on_every_item	derivable	PDF/A XMP clauses 6.6.2.x/6.7.3; XMP spec
+crates/pdf-archive/src/table/metadata.rs:4547	a_value_type_describing_no_field_admits_none	derivable	TechNote 0010 A029
+crates/pdf-archive/src/table/metadata.rs:4586	an_incomplete_value_type_is_the_container_rows_finding	internal	which row reports
+crates/pdf-archive/src/table/metadata.rs:4627	a_property_typed_outside_the_description_is_passed_over	internal	row scope
+crates/pdf-archive/src/table/metadata.rs:4642	every_predefined_schema_lists_its_properties_once	internal	table sorted/unique
+crates/pdf-archive/src/table/metadata.rs:4735	either_printing_of_the_namespace_names_the_same_schema	derivable	PDF/A XMP clauses 6.6.2.x/6.7.3; XMP spec
+crates/pdf-archive/src/table/metadata.rs:4824	a_file_names_the_target_it_asks_to_be_judged_against	derivable	PDF/A-4 6.7.3 / 6.6.4; "unqualified part 2 read at weakest level" is a stated reading (choice)
+crates/pdf-archive/src/table/metadata.rs:4861	a_file_with_no_metadata_stream_makes_no_claim_at_all	derivable	PDF/A XMP clauses 6.6.2.x/6.7.3; XMP spec
+crates/pdf-archive/src/table/metadata.rs:4881	a_malformed_packet_is_caught_by_the_well_formedness_row	derivable	PDF/A XMP clauses 6.6.2.x/6.7.3; XMP spec
+crates/pdf-archive/src/table/metadata.rs:4915	a_header_stating_both_attributes_is_reported_twice	derivable	PDF/A XMP clauses 6.6.2.x/6.7.3; XMP spec
+crates/pdf-archive/src/table/metadata.rs:5294	a_later_editions_field_is_not_a_field_of_the_2005_type	choice	XMP 2005 edition is the held edition; reasoning in ADR 2318 (comment cites it, says "the 2005 edition")
+crates/pdf-archive/src/table/metadata.rs:5318	a_font_is_read_under_the_printed_namespace_and_the_corrected_one	choice	accepts the misprinted namespace "http:ns.adobe.com/...Font#" as well as the correct one; comment cites ADR 2318 and says it is the edition's own list of changes; does not call it a choice
+crates/pdf-archive/src/table/metadata.rs:5343	the_structured_properties_are_the_tables_own	internal	table consistency
+crates/pdf-archive/src/table/metadata.rs:5444	a_file_that_records_no_action_meets_the_provenance_row_vacuously	derivable	PDF/A-4 6.7.? provenance rule vacuous when no history
+crates/pdf-archive/src/target.rs:180	every_target_round_trips_through_its_own_name	internal	target naming plumbing
+crates/pdf-archive/src/target.rs:188	a_name_is_taken_however_the_standard_is_spelled	internal	target naming plumbing
+crates/pdf-archive/src/target.rs:205	a_part_two_target_has_a_level_and_a_part_four_target_has_a_flavour	internal	target naming plumbing
+crates/pdf-archive/src/type1_sections.rs:264	the_portions_meet_after_eexec_and_at_the_first_zero	internal	Type 1 section arithmetic on a synthetic program
+crates/pdf-archive/src/type1_sections.rs:284	pfb_segment_headers_are_removed_and_the_program_measured_without_them	internal	Type 1 section arithmetic on a synthetic program
+crates/pdf-archive/tests/cross_check.rs:549	the_survey_and_the_interpreter_select_the_same_resources	internal	survey vs interpreter oracle; #[ignore] without corpus so cannot fail in a checkout
+crates/pdf-archive/tests/incomplete_transparency_spec_audit.rs:197	pdf_a2_stopped_depth_is_not_certified_met	internal	survey budget cutoff must not certify Met (MAX_FORM_DEPTH 8, MAX_STREAMS 4096)
+crates/pdf-archive/tests/incomplete_transparency_spec_audit.rs:201	pdf_a4_stopped_depth_is_not_certified_met	internal	survey budget cutoff must not certify Met (MAX_FORM_DEPTH 8, MAX_STREAMS 4096)
+crates/pdf-archive/tests/incomplete_transparency_spec_audit.rs:205	pdf_a2_stopped_stream_count_is_not_certified_met	internal	survey budget cutoff must not certify Met (MAX_FORM_DEPTH 8, MAX_STREAMS 4096)
+crates/pdf-archive/tests/incomplete_transparency_spec_audit.rs:209	pdf_a4_stopped_stream_count_is_not_certified_met	internal	survey budget cutoff must not certify Met (MAX_FORM_DEPTH 8, MAX_STREAMS 4096)
+crates/pdf-archive/tests/jpx_baseline.rs:193	a_space_off_the_list_is_named	derivable	T.801 Annex M.9.2.x (baseline JPX), via PDF/A-2 6.2.8.3 / A-4
+crates/pdf-archive/tests/jpx_baseline.rs:205	one_listed_specification_beside_others_is_enough	derivable	T.801 Annex M.9.2.x (baseline JPX), via PDF/A-2 6.2.8.3 / A-4
+crates/pdf-archive/tests/jpx_baseline.rs:212	a_vendor_colour_alone_is_not_baseline	derivable	T.801 Annex M.9.2.x (baseline JPX), via PDF/A-2 6.2.8.3 / A-4
+crates/pdf-archive/tests/jpx_baseline.rs:222	ciejab_is_reported_by_its_own_row_alone	derivable	T.801 Annex M.9.2.x (baseline JPX), via PDF/A-2 6.2.8.3 / A-4
+crates/pdf-archive/tests/jpx_baseline.rs:233	a_poor_approximation_alone_is_not_baseline	derivable	T.801 Annex M.9.2.x (baseline JPX), via PDF/A-2 6.2.8.3 / A-4
+crates/pdf-archive/tests/jpx_baseline.rs:243	a_bare_codestream_is_not_a_baseline_file	derivable	T.801 Annex M.9.2.x (baseline JPX), via PDF/A-2 6.2.8.3 / A-4
+crates/pdf-archive/tests/jpx_baseline.rs:281	a_header_after_the_codestream_is_not_baseline	derivable	T.801 Annex M.9.2.x (baseline JPX), via PDF/A-2 6.2.8.3 / A-4
+crates/pdf-archive/tests/jpx_baseline.rs:295	a_fragment_in_another_file_is_not_baseline	derivable	T.801 Annex M.9.2.x (baseline JPX), via PDF/A-2 6.2.8.3 / A-4
+crates/pdf-archive/tests/jpx_baseline.rs:310	a_first_layer_of_two_codestreams_is_not_baseline	derivable	T.801 Annex M.9.2.x (baseline JPX), via PDF/A-2 6.2.8.3 / A-4
+crates/pdf-archive/tests/jpx_baseline.rs:353	a_first_codestream_header_repeating_the_jp2_header_is_not_baseline	derivable	T.801 Annex M.9.2.x (baseline JPX), via PDF/A-2 6.2.8.3 / A-4
+crates/pdf-archive/tests/jpx_baseline.rs:417	a_cross_referenced_fragment_after_the_codestream_is_not_baseline	derivable	T.801 Annex M.9.2.x (baseline JPX), via PDF/A-2 6.2.8.3 / A-4
+crates/pdf-archive/tests/reach.rs:87	an_object_no_reference_names_is_unreferenced	derivable	PDF/A 6.2.2 last sentence / 6.2.5
+crates/pdf-archive/tests/reach.rs:110	a_named_resource_nothing_invokes_exempts_what_only_it_reaches	derivable	PDF/A 6.2.2 last sentence / 6.2.5
+crates/pdf-archive/tests/reach.rs:130	a_named_resource_the_stream_invokes_exempts_nothing	derivable	PDF/A 6.2.2 last sentence / 6.2.5
+crates/pdf-archive/tests/reach.rs:222	the_exemption_withdraws_a_failure_outside_the_carve_out	derivable	PDF/A 6.2.2 last sentence / 6.2.5
+crates/pdf-archive/tests/silent_repairs_spec_audit.rs:159	a_cross_reference_entry_at_another_objects_header_is_not_null_silent_repair	weak	asserts only that SOME new row fails, not which
+crates/pdf-archive/tests/silent_repairs_spec_audit.rs:305	a_truetype_program_cut_in_half_is_reported_silent_repair	weak	asserts only that SOME new row fails, not which
+crates/pdf-archive/tests/soft_mask_population.rs:60	a_soft_mask_set_with_nothing_painted_under_it_is_no_transparency	derivable	ISO 32000-2 Annex Q.2 (SMask is a graphic-state condition on an element)
+crates/pdf-archive/tests/soft_mask_population.rs:67	an_element_painted_under_a_soft_mask_is_transparency	derivable	ISO 32000-2 Annex Q.2 (SMask is a graphic-state condition on an element)
+crates/pdf-archive/tests/transparency_detection_spec_audit.rs:99	annotation_bm_still_marks_an_explicit_appearance_transparent	derivable	ISO 32000-2 Annex Q.2 + EC3 issue 51
+crates/pdf-archive/tests/unwitnessed.rs:199	an_annotation_blend_mode_the_base_standard_defines_passes	derivable	PDF/A row named in the call; positive/negative control
+crates/pdf-archive/tests/unwitnessed.rs:221	a_pdfx_output_intent_naming_a_profile_outside_the_file_fails	derivable	PDF/A row named in the call; positive/negative control
+crates/pdf-archive/tests/unwitnessed.rs:237	a_pdfx_output_intent_with_no_such_key_passes	derivable	PDF/A row named in the call; positive/negative control
+crates/pdf-archive/tests/unwitnessed.rs:293	a_page_level_pdfa_output_intent_with_a_profile_passes	derivable	PDF/A row named in the call; positive/negative control
+crates/pdf-archive/tests/unwitnessed.rs:365	an_iccbased_profile_claiming_an_admitted_edition_passes	derivable	PDF/A row named in the call; positive/negative control
+crates/pdf-archive/tests/unwitnessed.rs:397	an_iccbased_profile_carrying_them_passes	derivable	PDF/A row named in the call; positive/negative control
+crates/pdf-archive/tests/unwitnessed.rs:585	the_two_ways_of_counting_the_objects_agree	internal	agreement of two counts; literal 5 = objects incl. free entry 0
+crates/pdf-archive/tests/unwitnessed.rs:593	a_devicen_space_of_thirty_two_colourants_passes	derivable	PDF/A row named in the call; positive/negative control
+crates/pdf-archive/tests/unwitnessed.rs:653	a_metadata_stream_stating_one_rdf_element_passes	derivable	PDF/A row named in the call; positive/negative control
+crates/pdf-archive/tests/unwitnessed.rs:682	character_data_in_a_simple_value_passes	derivable	PDF/A row named in the call; positive/negative control
+crates/pdf-archive/tests/unwitnessed.rs:872	a_differences_array_with_the_unicode_cmap_passes	derivable	PDF/A row named in the call; positive/negative control
+crates/pdf-archive/tests/unwitnessed.rs:953	a_dw2_agreeing_with_the_programs_vmtx_passes	derivable	PDF/A row named in the call; positive/negative control
+crates/pdf-archive/tests/verdict.rs:64	an_encrypted_document_fails_by_name_at_every_target	derivable	PDF/A 6.1.4 / 6.1.7.1
+crates/pdf-archive/tests/verdict.rs:108	a_stream_whose_data_is_outside_the_file_is_found_and_placed	derivable	PDF/A 6.1.4 / 6.1.7.1
+crates/pdf-archive/tests/verdict.rs:138	every_report_says_how_much_of_the_target_it_covers	derivable	PDF/A 6.1.4 / 6.1.7.1
+crates/pdf-archive/tests/verdict.rs:178	a_stricter_level_binds_at_least_what_a_looser_one_binds	derivable	PDF/A 6.1.4 / 6.1.7.1
+crates/pdf-archive/tests/witnesses.rs:113	each_witness_fails_the_row_its_gap_belonged_to	derivable	ignored; each witness cites a clause in `why` (veraPDF-failing docs used as evidence)

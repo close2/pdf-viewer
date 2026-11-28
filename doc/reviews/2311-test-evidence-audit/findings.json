@@ -1,0 +1,260 @@
+[
+ {
+  "id": "2311-T01",
+  "kind": "test-assertion-cannot-fail",
+  "severity": "medium",
+  "clauses": [
+   "11.3.3",
+   "10.7.4"
+  ],
+  "summary": "The control test of the transfer channel asserts an identity: 'plain' is computed from the measured edge and then compared with the measured edge, so it passes whatever the edge pixel holds.",
+  "source": "§11.3.3's normal composite with shape: a half-covered pixel of grey 0.25 over white is 0.5*0.25 + 0.5*1 = 0.625.",
+  "code": "crates/render-cpu/tests/all/transfer_edge.rs:216 (assertion at 220-224)",
+  "evidence": "coverage = (1 - raw_edge)/(1 - OBJECT); plain = coverage*OBJECT + (1 - coverage) = 1 - (1 - raw_edge) = raw_edge identically. The failure message also prints {plain} twice. The scene's right edge is device x = 12.5 (scene(), line ~104), so column 12 is covered exactly a half.",
+  "change": "Assert (raw_edge - 0.625).abs() <= TOLERANCE, i.e. 159/255 within 2/255, with the derivation 'right edge at x = 12.5 covers column 12 by one half; §11.3.3 gives 0.5*0.25 + 0.5*1.0 = 0.625' (scripts/recompute.py). Print raw_edge in the message.",
+  "fix_group": "G1 render assertions",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2311-T02",
+  "kind": "test-oracle-unsourced-table",
+  "severity": "medium",
+  "clauses": [
+   "10.4.2.5",
+   "10.4.2.1",
+   "11.4.7"
+  ],
+  "summary": "pdf-render's blending tests take their expected colours from a copy of the sixteen-corner DeviceCMYK table that review 2308 (D01) found has no source for eleven corners; the ADR 0251 number 76.0 is that table's average, and §10.4.2.5 gives 0 for the same input.",
+  "source": "§10.4.2.5: red = 1 - min(1, C + K). At (0.5, 0.5, 0.5, 0.5) that is 0; at cyan (1,0,0,0) the colour is (0, 255, 255).",
+  "code": "crates/pdf-render/src/blending.rs:640-660 (the copied table), :718-746 (76.0), :776 ([0,173,239,255])",
+  "evidence": "scripts/recompute.py: the mean of the table's sixteen red corners is 76.0, which is the asserted 76..=77; §10.4.2.5 gives 0 and (0,255,255). The table is a hand copy of pdf_model::colour::CMYK_CORNERS ('cannot be reached from here'), so the two can drift with no test noticing.",
+  "change": "Keep the tests' structure (they test §11.4.7's order: composite in the group's space, then convert, which is independent of the table) but state the table as the ADR 0042 choice in each comment, and add one test that pins blending.rs's copy equal to pdf_model's (a pdf-model integration test can see both). When G1 of review 2308 sources or replaces the corners, these numbers follow it.",
+  "fix_group": "G1 colour oracles (with 2308-D01/D02)",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2311-T03",
+  "kind": "test-golden-value",
+  "severity": "medium",
+  "clauses": [
+   "10.4.2.4",
+   "10.4.2.5",
+   "11.4.7"
+  ],
+  "summary": "The pattern-tint and black-generation tests assert [51,102,154] for RGB (0.2,0.4,0.6) painted in a DeviceCMYK group with no /BG change. No route recomputes 154: the colour unchanged is (51,102,153), which the same file's siblings assert, and the press table gives (72,100,133) for (0.8,0.6,0.4,0).",
+  "source": "§10.4.2.4 (RGB to CMYK, BG and UCR) and the conversion back; 0.6*255 = 153 exactly.",
+  "code": "crates/pdf-model/tests/pattern_tint_context.rs:225,227,408; crates/pdf-model/tests/black_generation_paint.rs:212 (against :246,:248,:261 asserting 153)",
+  "evidence": "scripts/recompute.py: press(.8,.6,.4,0) = (72.38,100.27,133.17); identity gives 153. The test comments derive only the CMYK input of the other literal; nothing derives 154. Either the expectation is captured output or the conversion round trip loses half a level - a fix round must find which before changing either.",
+  "change": "Derive the expected value in the test from §10.4.2.4's steps under the default BG/UCR and the stated return conversion, write the derivation beside it, and if it is 153 the code has a rounding defect (then this becomes a B finding).",
+  "fix_group": "G2 paint-context goldens",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2311-T04",
+  "kind": "test-golden-value",
+  "severity": "low",
+  "clauses": [
+   "10.4.2.4",
+   "10.4.2.5"
+  ],
+  "summary": "[52,62,79,255] is asserted in ten places with only its CMYK input derived; the step from CMYK(.6,.4,.2,.6) to RGB is ADR 0263's press table, unstated. It does recompute under that table.",
+  "source": "§10.4.2.4's BG/UCR step gives CMYK(.6,.4,.2,.6) (the comment's derivation, rechecked); §10.4.2.5 would give (0,0,51).",
+  "code": "crates/pdf-model/tests/pattern_tint_context.rs:133 (and 226,247,283,300,319,400); crates/pdf-model/tests/mixed_paint_context.rs:206; crates/pdf-model/tests/black_generation_paint.rs:196,213",
+  "evidence": "scripts/recompute.py: multilinear interpolation of the sixteen corners at (.6,.4,.2,.6) = (52.42, 61.83, 79.49), rounding to (52,62,79). So the value is the table's, consistently - but the table is the unsourced one (2308-D01).",
+  "change": "Name the route in one shared constant with its derivation ('CMYK(.6,.4,.2,.6) through ADR 0042's corner table by multilinear interpolation = 52.42, 61.83, 79.49') instead of ten bare literals.",
+  "fix_group": "G2 paint-context goldens",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2311-T05",
+  "kind": "test-passes-on-refusal",
+  "severity": "medium",
+  "clauses": [
+   "ISO 19005-4 6.2.5",
+   "pdf-issues #314"
+  ],
+  "summary": "The PDF/A-4 halftone-and-transfer test asserts the preserved colour only inside 'if let Some(output)', so a converter that refuses passes it; the comment says 'may preserve it or refuse'.",
+  "source": "Erratum #314 removes PDF/A-4's transfer prohibition, so preservation is possible and the converter's behaviour is decidable.",
+  "code": "crates/pdf-transform/tests/archive.rs:18008 (if-let at ~18030)",
+  "evidence": "Read: the source pixel [191,191,191,255] is derived (Type 2 C0=1 C1=0 N=1 maps 0.25 to 0.75; 0.75*255 = 191.25), but the conversion's outcome is not pinned.",
+  "change": "Assert which outcome this converter has (output.expect(...) and the 191 pixel, or a named refusal of the transfer) - one branch, not either.",
+  "fix_group": "G3 one-sided assertions",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2311-T06",
+  "kind": "test-passes-on-refusal",
+  "severity": "low",
+  "clauses": [
+   "Annex F",
+   "7.5"
+  ],
+  "summary": "Several transform tests pass on refusal or on an absent tool: linearize.rs PDF 1.0/1.1 under 'if let Ok', pattern_resource_audit.rs under 'if let Some', date_spec_audit.rs 'let _ = check_written_date', and qpdf/pdf.js-gated tests that print 'skipped' and pass.",
+  "source": "Annex F does not forbid linearising a PDF 1.0 file; the outcome is decidable and should be stated.",
+  "code": "crates/pdf-transform/tests/linearize.rs:1611,1619; tests/archive/pattern_resource_audit.rs:97,102; tests/date_spec_audit.rs:96,101; tests/optimize.rs:380; tests/merge.rs:660; tests/pages.rs:576; tests/archive/recovered.rs:544",
+  "evidence": "Subagent classification (class-transform.tsv) of bodies read; the qpdf tests are review 2308-T05's, here noted for their silent skip.",
+  "change": "Pin the outcome in each; a test whose oracle is absent fails or is #[ignore]d with the reason, never passes silently.",
+  "fix_group": "G3 one-sided assertions",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2311-T07",
+  "kind": "test-tolerance-unexplained",
+  "severity": "low",
+  "clauses": [
+   "10.7.4",
+   "ADR 0025"
+  ],
+  "summary": "Image reduction: one black row in eleven asserts (200..255) where the area-average choice the function documents gives exactly 255*10/11 = 231.8.",
+  "source": "ADR 0025's area average (a documented departure from §10.7.4's 'There shall not be averaging over the pixel area').",
+  "code": "crates/pdf-render/src/paint.rs:1713 (assert at 1721)",
+  "evidence": "scripts/recompute.py: 231.82 -> 232. The band is 55 levels wide with no reason given.",
+  "change": "Assert 231..=232 with the derivation; say in the test comment that it pins the ADR 0025 departure rather than §10.7.4.",
+  "fix_group": "G1 render assertions",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2311-T08",
+  "kind": "test-tolerance-unexplained",
+  "severity": "low",
+  "clauses": [
+   "8.5.3.3",
+   "11.3.3",
+   "ISO CD 18619"
+  ],
+  "summary": "Loose bands with no reason: fill_rules.rs nested square (got-6400).abs() < 40; anti_aliased_shading.rs 96..=160 for 127.5; three BPC tests require > 60 where the uncompensated dark recomputes near 89 (subagent recomputation, not rechecked by me); text_clip_pixels >245/<10 for interior 255/0.",
+  "source": "The exact values are stated beside each item.",
+  "code": "crates/render-cpu/tests/all/fill_rules.rs:117; crates/render-cpu/tests/all/anti_aliased_shading.rs:50; crates/pdf-model/tests/icc_paint_context.rs:399; crates/pdf-model/tests/icc_paint_context/device_solids.rs:187; crates/pdf-model/tests/icc_paint_context/tints_and_cie.rs:93; crates/pdf-model/tests/text_clip_pixels_spec_audit.rs:100",
+  "evidence": "class-render.tsv and class-model-content.tsv rows; 6400 is the area of the 80x80 square exactly.",
+  "change": "Tighten each to the arithmetic plus the stated quantisation (one level, or the coverage quantum), and write the reason beside any wider band.",
+  "fix_group": "G1 render assertions",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2311-T09",
+  "kind": "test-name-overclaims",
+  "severity": "low",
+  "clauses": [
+   "12.5.6.4",
+   "12.7.4.3",
+   "12.5.2"
+  ],
+  "summary": "Tests whose assertion does not reach what the name claims: annotations.rs a_notes_default_style_is_applied_and_owes_nothing (asserts only 'unsupported' empty); pattern_tint_context.rs:252 (alpha 255 and r!=g!=b); need_appearances..._is_retained (either arm passes); archive survey.rs:3172 (ends in 'let _ = Name::new'); graphics.rs:6540 and silent_repairs_spec_audit.rs:159,305 (any new failure satisfies 'repair reported').",
+  "source": "Each name's own claim.",
+  "code": "crates/pdf-model/tests/annotations.rs:4004; crates/pdf-model/tests/pattern_tint_context.rs:252; crates/pdf-model/tests/need_appearances_all_visible_widgets_spec_audit.rs:112; crates/pdf-archive/src/survey.rs:3172; crates/pdf-archive/src/table/graphics.rs:6540; crates/pdf-archive/tests/silent_repairs_spec_audit.rs:159,305",
+  "evidence": "need_appearances read by me (both arms are legitimate outcomes, the name claims one); the rest from the subagent tables.",
+  "change": "Assert the claimed effect: the /DS font size reaching the appearance; the refusal's colour; one pinned outcome; a row id named in the repair report.",
+  "fix_group": "G3 one-sided assertions",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2311-T10",
+  "kind": "test-golden-value",
+  "severity": "low",
+  "clauses": [
+   "Adobe JavaScript for Acrobat API Reference"
+  ],
+  "summary": "aform.rs asserts Function::ALL.len() == 21 with no list beside the count, and AFNumber_Format separator styles 2-4 (e.g. 1'234'567.89) whose source number.rs:16 says Adobe documents nowhere; the tests do not say they pin choices.",
+  "source": "Adobe's reference (the project's working source, owner 2026-08-28) documents styles 0 and 1.",
+  "code": "crates/pdf-model/tests/aform.rs:97, :373",
+  "evidence": "class-model-forms.tsv.",
+  "change": "Name the 21 functions in the test from the reference's index; mark styles 2-4 'a choice, ADR 1578' in the test.",
+  "fix_group": "G4 unmarked choices",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2311-D01",
+  "kind": "quotation-not-in-standard",
+  "severity": "medium",
+  "clauses": [
+   "7.9.4"
+  ],
+  "summary": "A quotation attributed to §7.9.4 - 'the value of either the hour or the minute after Z shall be 0' - is in no file of doc/md, doc/pdfa or doc/errata. ISO 32000-2's §7.9.4 says HH and mm are 'the absolute value of the offset from UT', which is what makes Z00'00' right.",
+  "source": "ISO 32000-2 §7.9.4 (doc/md/ISO_32000-2_sponsored_EC3.md); searched ISO 32000-1 and the errata too.",
+  "code": "crates/pdf-model/tests/saving.rs:805-806",
+  "evidence": "Python search of every doc/md file, the errata issues/comments bodies and doc/errata/site: no occurrence of 'minute after Z' (the one hit is ISO/IEC 15444, unrelated).",
+  "change": "Replace with the verbatim sentence: \"HH followed by APOSTROPHE (U+0027) (') shall be the absolute value of the offset from UT in hours (00-23)\" and the mm line, from which Z00'00' follows.",
+  "fix_group": "G5 quotations",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2311-D02",
+  "kind": "quotation-paraphrased",
+  "severity": "low",
+  "clauses": [
+   "12.4.3",
+   "Table 163"
+  ],
+  "summary": "A paraphrase in quotation marks: \"the first bead's /V shall point to the last bead\". The table says \"In the first bead, this entry shall refer to the last bead.\"",
+  "source": "ISO 32000-2 §12.4.3, Table 163 /V.",
+  "code": "crates/pdf-model/tests/articles.rs:156-157",
+  "evidence": "Python search of doc/md: the phrase is absent; the table row is quoted in the change.",
+  "change": "Quote the row verbatim or drop the quotation marks.",
+  "fix_group": "G5 quotations",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2311-D03",
+  "kind": "quotation-altered",
+  "severity": "low",
+  "clauses": [
+   "8.7.4.5.4"
+  ],
+  "summary": "A verbatim quotation of §8.7.4.5.4 has emphasis added ('**unless radii r0 and r1 ... both zero**') without saying so.",
+  "source": "ISO 32000-2 §8.7.4.5.4 (doc/md line 5938) - the words match, the bold is the tree's.",
+  "code": "crates/pdf-render/src/shading.rs:3423-3424",
+  "evidence": "Read beside doc/md.",
+  "change": "Add '(emphasis added)' or drop the bold.",
+  "fix_group": "G5 quotations",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2311-D04",
+  "kind": "choice-unmarked-in-test",
+  "severity": "low",
+  "clauses": [
+   "10.7.4",
+   "10.7.5",
+   "9.4.4",
+   "10.4.2.5"
+  ],
+  "summary": "Tests that pin a documented departure or choice whose test comment presents the value as following from a clause: area-averaged reduction (paint.rs:1694,1732,1762); sub-pixel exact-area coverage (sub_pixel.rs:1430-1682); grid_fit tie rule (grid_fit.rs:336); dash-bound 0.5 coverage (dash_bound.rs:480,704); word-gap thresholds whose module says they 'follow from §9.4.4's tx' (content/text.rs:231-398); ADR 0263 press constants (device_solids.rs:129,238,251); rich-text weight 600 bold, generic families, 13/12 line gap (style.rs:1227,1279; tests/rich_text.rs:505); FDF Widget refusal (forms_data.rs:1728); photographed page rounding up (photographed.rs:142); 1240-pixel target width (backend.rs:364).",
+  "source": "Principle 5: where the standard defines nothing, say so and document the value as a choice. Each function's own documentation mostly does; the tests do not.",
+  "code": "see summary",
+  "evidence": "class-render.tsv, class-model-content.tsv, class-model-forms.tsv, class-transform.tsv (class 'choice'); paint.rs:962-995 and layout.rs:12-22 read by me - both document the choice at the function, not at the test.",
+  "change": "One line per test: 'pins ADR nnnn's choice, not a clause'. For content/text.rs fix the module sentence that calls the threshold a derivation.",
+  "fix_group": "G4 unmarked choices",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2311-D05",
+  "kind": "comment-carries-history",
+  "severity": "low",
+  "clauses": [
+   "9.8 Table 120",
+   "pdf-issues #190"
+  ],
+  "summary": "measured_extent's test says 'Accepting zero was this crate's reading until Errata Collection 3 (Issue #190) rewrote /Descent's floor' - a comment carrying how it got here, which CLAUDE.md's 'Where knowledge lives' rule forbids in prose beside code; the gates catch only 'session'/spelled ordinals.",
+  "source": "CLAUDE.md, 'a comment carries the current reason and nothing about how it got there'.",
+  "code": "crates/pdf-font/src/metrics.rs:1819-1822",
+  "evidence": "Read.",
+  "change": "State the current reason only: 'Table 120 as Issue #190 corrects it permits a /Descent of zero.'",
+  "fix_group": "G5 quotations",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ }
+]
