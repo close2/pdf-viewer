@@ -958,7 +958,9 @@ ISO 19005-2 6.2.4.2, ISO 19005-4 6.2.4.2 · the part 4 tag row **built** as the 
 Table 65 alternate, a refusal); the base-standard row's `N` sentence **built** as a statement (ADR
 2099: a missing or wrong `N` states the count the profile's header gives, which this reader draws
 with; a profile it does not draw through, or of a class or colour space §8.6.5.5 does not admit,
-refused); the permitted-edition row `not-built-yet`
+refused); the permitted-edition row **built where this reader does not draw through the profile**
+(ADR 3914: a header claiming version 5 or more is iccMAX, and the Table 65 alternate is written as
+the tag row's is), and refused by name where it does
 
 - **Mitigation** — **`preserve`, on a route the limits document treats as a loss and the base
   standard actually states.** An `ICCBased` space carries an `/Alternate`, and Table 65 says of it:
@@ -981,6 +983,16 @@ refused); the permitted-edition row `not-built-yet`
 - **Departure** — **B**. A file carrying an ICC profile of an edition the part does not list still
   renders correctly wherever that edition is understood, and ICC editions are published standards
   rather than private formats. Narrowable declaratively by edition: `icc-versions = ["4.4"]`.
+- **What ADR 3914 built for the permitted-edition row, and where it stops.** The row fails a
+  profile whose header's major version is 5 or more, which names ICC.2's iccMAX. Where this reader
+  does not draw through that profile, the page showed the Table 65 alternate, so the alternate is
+  written where the array was — the same `profile-alternate-written` statement and the same
+  output intent condition as the tag row, prepared once over both rows' profiles. Where it does
+  draw through it, the requirement is refused by name: the alternate would move the colour, and
+  the version is the one claim left. ADR 2021 already restates a version 5 header on a
+  *destination* profile written in ICC.1:1998-09's types as 2.2.0; the same restatement for an
+  `ICCBased` space's profile is the next step, and needs the decision to route one row to two
+  rewrites, as `CONDITIONAL` does elsewhere.
 
 #### `graphics/no-icc-space-duplicating-the-output-intent-profile`
 #### `graphics/separation-alternate-space-does-not-duplicate-a-current-profile`
@@ -2730,6 +2742,22 @@ ISO 19005-2 6.6.2.1, ISO 19005-4 6.7.2.1 · all six · **built in session 962**
   quotation marks to cut to.
 - **By target** — none.
 - **From a configuration** — nothing.
+- **Departure** — **B**, and pointless.
+
+#### `metadata/xmp-character-data-only-in-simple-values`
+ISO 19005-2 6.6.2.1, ISO 19005-4 6.7.2.1 · all six · **built** as a statement (ADR 3913)
+
+- **Mitigation** — **cut the text out, a `Stated` rewrite.** ISO 16684-1 section 7.2 admits only
+  white space anywhere but the leaf element of a simple value, so a run elsewhere — directly in a
+  description, beside an array's items, in a property whose value a child element carries — is no
+  value of the data model. `pdf_model::xmp::remove_stray_character_data` cuts each text and
+  `CDATA` token of every element the validator's own reading names, and every other byte crosses.
+  The cut is made in the same pass as the header cut, before the writers that rewrite the RDF, so
+  every later edit carries it; the packet is read back, and one that still holds stray text or
+  states different properties is refused. Stated rather than mechanical because the text is the
+  producer's even where it means nothing, and the report says it went.
+- **By target** — none.
+- **From a configuration** — nothing: no value is lost, so there is nothing to authorise.
 - **Departure** — **B**, and pointless.
 
 #### `metadata/properties-use-known-schemas`

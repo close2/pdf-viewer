@@ -51,6 +51,10 @@ pub(super) const SITE: &str = "graphics/icc-profiles-carry-the-tags-a-permitted-
 /// The part 4 requirement this file answers, by the same three answers (`doc/adr/2006`).
 pub(super) const SITE_FOUR: &str = "graphics/icc-profiles-carry-the-tags-their-version-requires";
 
+/// The part 2 requirement on the specification a profile's header claims, answered by the
+/// alternate where this reader does not draw through the profile (`doc/adr/3914`).
+pub(super) const SITE_EDITION: &str = "graphics/icc-profiles-claim-a-permitted-edition";
+
 /// Which text a profile's tags are held to: the part's own choice of ICC edition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reading {
@@ -58,15 +62,31 @@ pub(super) enum Reading {
     PermittedEdition,
     /// ISO 19005-4 section 6.2.4.2, through ISO 32000-2 §8.6.5.5: the edition the header names.
     OwnVersion,
+    /// ISO 19005-2 section 6.2.4.2 again, for the specification the header claims: a version of
+    /// 5 or more names ICC.2's iccMAX, which is none of the four editions the part names.
+    ClaimedEdition,
+}
+
+/// What one reading finds wrong with one profile.
+enum Failure {
+    /// Tags its edition requires and it lacks.
+    Tags(IccTagShortfall),
+    /// A header claiming a specification the part does not name.
+    Edition,
 }
 
 impl Reading {
-    /// The reading a target's part states.
-    pub(super) const fn of(target: Target) -> Self {
-        match target.part() {
-            Part::Two => Self::PermittedEdition,
-            Part::Four => Self::OwnVersion,
-        }
+    /// The readings a target's part states whose requirement the input failed, each of them
+    /// answered by the alternate route.
+    pub(super) fn failed_of(target: Target, failed: &BTreeSet<&str>) -> Vec<Self> {
+        let all: &[Self] = match target.part() {
+            Part::Two => &[Self::PermittedEdition, Self::ClaimedEdition],
+            Part::Four => &[Self::OwnVersion],
+        };
+        all.iter()
+            .copied()
+            .filter(|reading| failed.contains(reading.site()))
+            .collect()
     }
 
     /// The reading a requirement is, where it is one of the two this file answers.
@@ -83,14 +103,20 @@ impl Reading {
         match self {
             Self::PermittedEdition => SITE,
             Self::OwnVersion => SITE_FOUR,
+            Self::ClaimedEdition => SITE_EDITION,
         }
     }
 
-    /// The tags this reading finds missing from one profile, by the row's own function.
-    fn shortfall(self, data: &[u8]) -> Option<IccTagShortfall> {
+    /// What this reading finds wrong with one profile, by the row's own reading of it.
+    fn failure(self, data: &[u8]) -> Option<Failure> {
         match self {
-            Self::PermittedEdition => pdf_archive::icc_tag_shortfall(data),
-            Self::OwnVersion => pdf_archive::icc_version_tag_shortfall(data),
+            Self::PermittedEdition => pdf_archive::icc_tag_shortfall(data).map(Failure::Tags),
+            Self::OwnVersion => pdf_archive::icc_version_tag_shortfall(data).map(Failure::Tags),
+            // The validator's own test: `graphics/icc-profiles-claim-a-permitted-edition` fails
+            // a profile whose header's major version is 5 or more.
+            Self::ClaimedEdition => pdf_model::icc::Identification::read(data)
+                .filter(|stated| stated.version.0 >= 5)
+                .map(|_| Failure::Edition),
         }
     }
 }
@@ -101,6 +127,14 @@ const TRANSFORM_TAG_MISSING: &str = "an ICCBased colour space's profile is short
      reader draws the space through the profile all the same. Supplying the tag would be \
      inventing the producer's colour, and falling back on the Alternate entry would move every \
      colour drawn through it, so the requirement is refused (doc/adr/1979)";
+
+/// Why a profile claiming iccMAX that this reader draws through is not answered.
+const DRAWN_THROUGH_BEYOND_THE_EDITIONS: &str = "an ICCBased colour space's profile states a \
+     version of 5 or more, which names ICC.2's iccMAX rather than one of the four ICC editions \
+     ISO 19005-2 section 6.2.4.2 admits, and this reader draws the space through the profile. \
+     Writing the Alternate entry would move every colour drawn through it, and restating the \
+     version would claim an edition nobody has shown the profile conforms to, so the \
+     requirement is refused (doc/adr/3914)";
 
 /// Why a profile short only of text tags is not answered without the operator.
 const TEXT_NOT_SUPPLIED: &str = "an ICCBased colour space's profile lacks only a text tag - its \
@@ -148,8 +182,10 @@ pub(super) struct ShortProfiles {
     pub(super) text_only: BTreeMap<ObjectId, IccTagShortfall>,
     /// Profiles this reader does not draw through, with the space Table 65 draws instead.
     pub(super) unreadable: BTreeMap<ObjectId, Object>,
-    /// Whether a profile this reader draws through lacks a tag its transform needs.
-    transform: bool,
+    /// Why a profile this reader draws through cannot be answered, where one cannot: it lacks a
+    /// tag its transform needs, or it claims a specification the part does not name. The first
+    /// is the stronger refusal and is kept over the second.
+    drawn_refusal: Option<&'static str>,
     /// Whether an unreadable profile is the value of a `Default` colour space entry.
     in_a_default_space: bool,
     /// Whether an unreadable profile states neither an `Alternate` nor an `N` of 1, 3 or 4.
@@ -171,7 +207,7 @@ impl ShortProfiles {
     fn is_empty(&self) -> bool {
         self.text_only.is_empty()
             && self.unreadable.is_empty()
-            && !self.transform
+            && self.drawn_refusal.is_none()
             && !self.no_alternate
     }
 
@@ -180,8 +216,8 @@ impl ShortProfiles {
         if self.is_empty() {
             return Some(Because::NotBuiltYet(NOT_REACHED));
         }
-        if self.transform {
-            return Some(Because::NotBuiltYet(TRANSFORM_TAG_MISSING));
+        if let Some(sentence) = self.drawn_refusal {
+            return Some(Because::NotBuiltYet(sentence));
         }
         if !self.unreadable.is_empty() || self.no_alternate {
             return Some(Because::NotBuiltYet(TWO_KINDS));
@@ -194,8 +230,8 @@ impl ShortProfiles {
         if self.is_empty() {
             return Some(Because::NotBuiltYet(NOT_REACHED));
         }
-        if self.transform {
-            return Some(Because::NotBuiltYet(TRANSFORM_TAG_MISSING));
+        if let Some(sentence) = self.drawn_refusal {
+            return Some(Because::NotBuiltYet(sentence));
         }
         if !self.text_only.is_empty() {
             return Some(Because::NotBuiltYet(if self.unreadable.is_empty() {
@@ -262,7 +298,7 @@ impl ShortProfiles {
         let Ok(decoded) = document.decoded_stream_data_reported(&stream) else {
             return;
         };
-        let Some(shortfall) = reading.shortfall(&decoded.data) else {
+        let Some(failure) = reading.failure(&decoded.data) else {
             return;
         };
         if decoded
@@ -277,10 +313,17 @@ impl ShortProfiles {
                 }
                 None => self.no_alternate = true,
             }
-        } else if shortfall.only_text() {
-            self.text_only.insert(at, shortfall);
         } else {
-            self.transform = true;
+            match failure {
+                Failure::Tags(shortfall) if shortfall.only_text() => {
+                    self.text_only.insert(at, shortfall);
+                }
+                Failure::Tags(_) => self.drawn_refusal = Some(TRANSFORM_TAG_MISSING),
+                Failure::Edition => {
+                    self.drawn_refusal
+                        .get_or_insert(DRAWN_THROUGH_BEYOND_THE_EDITIONS);
+                }
+            }
         }
     }
 }
@@ -327,17 +370,23 @@ pub(super) struct Alternates {
 }
 
 impl Alternates {
-    /// The alternate route over this document under `reading`, or why it cannot be taken.
-    pub(super) fn of(document: &Document, reading: Reading) -> Result<Self, Because> {
-        let short = ShortProfiles::of(document, reading);
-        if let Some(because) = short.alternate_obstacle() {
-            return Err(because);
+    /// The alternate route under every one of `readings` at once, or the first reason one of
+    /// them cannot be taken.
+    ///
+    /// One route rather than one per reading, because a profile both readings fail is one
+    /// `ICCBased` array written once, and the device families the output intent has to license
+    /// are those of every array written.
+    pub(super) fn of(document: &Document, readings: &[Reading]) -> Result<Self, Because> {
+        let mut at = BTreeMap::new();
+        for reading in readings {
+            let short = ShortProfiles::of(document, *reading);
+            if let Some(because) = short.alternate_obstacle() {
+                return Err(because);
+            }
+            at.extend(short.unreadable);
         }
-        let families = device_families(document, &short.unreadable);
-        Ok(Self {
-            at: short.unreadable,
-            families,
-        })
+        let families = device_families(document, &at);
+        Ok(Self { at, families })
     }
 
     /// Why the output intent in hand does not license these families, where it does not: grey

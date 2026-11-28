@@ -989,6 +989,58 @@ pub fn respell(bytes: &[u8], required: &[RequiredPrefix<'_>]) -> Result<Vec<u8>,
     Ok(out.into_bytes())
 }
 
+/// `bytes` with the character data [`Xmp::stray_character_data`] names taken out, and every other
+/// byte of the packet unchanged.
+///
+/// ISO 16684-1 section 7.2 confines character data that is not white space to the element content
+/// of a leaf standing for a simple value, so a run anywhere else expresses no XMP value: the
+/// properties [`Xmp::parse`] reads from the result are the ones it read before. Every text and
+/// `CDATA` token of each element the reader names is cut whole, white space included, because the
+/// token is the span the tokenizer gives and the white space between elements carries nothing
+/// either. The elements this reader passes over — above the packet's `rdf:RDF`, or not
+/// interpreted — keep theirs, exactly as the reading under-reports them.
+///
+/// **What the cut costs is the caller's to say.** The bytes are the producer's even where they
+/// mean nothing, so a caller reporting what it changed has this function's input to read them
+/// from.
+///
+/// # Errors
+///
+/// [`WriteError`], every variant of which leaves the packet untouched: a packet that is not
+/// UTF-8 (a byte-order mark aside), or whose XML the reader refuses.
+pub fn remove_stray_character_data(bytes: &[u8]) -> Result<Vec<u8>, WriteError> {
+    if bytes.len() > MAX_BYTES {
+        return Err(WriteError::TooLarge { bytes: bytes.len() });
+    }
+    let whole = std::str::from_utf8(bytes).map_err(|_| WriteError::NotUtf8)?;
+    // The reader is handed the text after a byte-order mark, as `decode` hands it, so the spans
+    // it records are offsets into that text and the mark is carried across in front of them.
+    let (mark, text) = whole
+        .strip_prefix('\u{feff}')
+        .map_or(("", whole), |rest| ("\u{feff}", rest));
+    let mut reader = Reader::new(false);
+    reader.keep_spans = true;
+    let read = reader.run(text).map_err(|error| WriteError::Malformed {
+        detail: error.to_string(),
+    })?;
+    let mut spans = read.stray_spans;
+    spans.sort_unstable();
+    let mut out = String::with_capacity(whole.len());
+    out.push_str(mark);
+    let mut cut = 0usize;
+    for (from, to) in spans {
+        if from < cut {
+            continue;
+        }
+        // not a repair: a slice bound of a position this program found in the text, not a value the
+        // file states.
+        out.push_str(text.get(cut..from).unwrap_or_default());
+        cut = to;
+    }
+    out.push_str(text.get(cut..).unwrap_or_default());
+    Ok(out.into_bytes())
+}
+
 /// One element while [`respell`] walks the packet, and what it bound.
 #[derive(Debug)]
 struct Spelling {
@@ -2757,6 +2809,9 @@ struct Frame {
     /// character data may appear turns on exactly that — see [`Xmp::stray_character_data`]. A
     /// count rather than a flag because it costs the same and reads as what it is.
     children: usize,
+    /// Where each text and `CDATA` token inside this element lies in the packet's text, which
+    /// [`remove_stray_character_data`] cuts where [`carries_stray_character_data`] says so.
+    text_spans: Vec<(usize, usize)>,
 }
 
 /// The walk over one packet.
@@ -2783,6 +2838,14 @@ struct Reader {
     /// packet nothing: the vector stays empty, and what fills it is one comparison per element
     /// over character content this reader has already accumulated.
     strays: Vec<String>,
+    /// Where the character data of the elements [`Reader::strays`] names lies in the text, every
+    /// token of every such element and without [`MAX_PROPERTIES`]'s bound, because a cut that
+    /// stopped short would leave the packet failing what it was cut for.
+    stray_spans: Vec<(usize, usize)>,
+    /// Whether to record [`Frame::text_spans`] at all, which only
+    /// [`remove_stray_character_data`] reads: every other walk, the viewer's title on the launch
+    /// path among them, allocates nothing for the cut.
+    keep_spans: bool,
     /// The prefixes used where no binding in scope declares them, for
     /// [`Xmp::undeclared_prefixes`], built by every walk for the reason [`Reader::strays`] is.
     undeclared: Vec<String>,
@@ -2802,6 +2865,8 @@ impl Reader {
             fields: 0,
             rdf_elements: 0,
             strays: Vec::new(),
+            stray_spans: Vec::new(),
+            keep_spans: false,
             undeclared: Vec::new(),
             references_kept: std::cell::Cell::new(false),
         }
@@ -2875,7 +2940,17 @@ impl Reader {
                     }
                 },
                 xmlparser::Token::Text { text } | xmlparser::Token::Cdata { text, .. } => {
+                    // A `CDATA` section's token is its content; the section is cut whole, from
+                    // its `<![CDATA[` to its `]]>`, so the span is the one the content lies in,
+                    // widened to the markup around it.
+                    let span = match token {
+                        xmlparser::Token::Cdata { span, .. } => (span.start(), span.end()),
+                        _ => (text.start(), text.end()),
+                    };
                     if let Some(frame) = self.stack.last_mut() {
+                        if self.keep_spans {
+                            frame.text_spans.push(span);
+                        }
                         if frame.text.len() > MAX_VALUE_BYTES {
                             return Err(XmpError::TooMuch {
                                 what: "value length",
@@ -3024,6 +3099,7 @@ impl Reader {
             fields,
             opaque: false,
             children: 0,
+            text_spans: Vec::new(),
         });
         Ok(())
     }
@@ -3161,8 +3237,11 @@ impl Reader {
         }
         self.bindings
             .truncate(self.bindings.len().saturating_sub(frame.bindings));
-        if self.strays.len() < MAX_PROPERTIES && carries_stray_character_data(&frame) {
-            self.strays.push(spelled(&frame.tag));
+        if carries_stray_character_data(&frame) {
+            if self.strays.len() < MAX_PROPERTIES {
+                self.strays.push(spelled(&frame.tag));
+            }
+            self.stray_spans.extend_from_slice(&frame.text_spans);
         }
 
         let detailed = self.detailed;
@@ -3460,8 +3539,8 @@ mod tests {
     use super::{
         DC, EXTENSION, Event, Form, Name, PDF, PropertyDescription, RDF, RESOURCE_EVENT,
         RequiredPrefix, Schema, SchemaDescription, Supplement, Value, WriteError, XMP, XMP_MM, Xmp,
-        XmpError, describe, empty_packet, instant, packet, record, remove, remove_items, respell,
-        restate, spelled_date, supplement,
+        XmpError, describe, empty_packet, instant, packet, record, remove, remove_items,
+        remove_stray_character_data, respell, restate, spelled_date, supplement,
     };
     use super::{
         EXTENSION_FIELD, EXTENSION_SCHEMA, EXTENSION_TYPE, FieldDescription, describe_fields,
@@ -4424,6 +4503,41 @@ mod tests {
                 "rdf:RDF".to_owned(),
             ],
             "each element is named once, in the order the elements closed"
+        );
+    }
+
+    /// The cut takes exactly the runs the reading names, the CDATA markup with its content, and
+    /// leaves the properties, the leaf values and the byte-order mark as the packet stated them.
+    #[test]
+    fn stray_character_data_is_cut_and_nothing_else_moves() {
+        let stray = PACKET
+            .replace("<dc:title>", "<dc:title>lost")
+            .replace("<rdf:Alt>", "<rdf:Alt><![CDATA[lost]]>")
+            .replace("</rdf:Description>", "lost &amp; found</rdf:Description>");
+        let marked = format!("\u{feff}{stray}");
+        let cut = remove_stray_character_data(marked.as_bytes()).expect("well-formed");
+        let cut = String::from_utf8(cut).expect("UTF-8 in, UTF-8 out");
+        assert!(cut.starts_with('\u{feff}'), "the mark is carried across");
+        assert!(!cut.contains("lost"), "{cut}");
+        assert!(!cut.contains("CDATA"), "{cut}");
+        assert_eq!(
+            Xmp::stray_character_data(cut.as_bytes()).expect("well-formed"),
+            Vec::<String>::new(),
+            "nothing stray is left"
+        );
+        assert_eq!(
+            Xmp::parse(cut.as_bytes())
+                .expect("well-formed")
+                .properties(),
+            Xmp::parse(PACKET.as_bytes())
+                .expect("well-formed")
+                .properties(),
+            "the packet states the properties it stated before"
+        );
+        assert_eq!(
+            remove_stray_character_data(PACKET.as_bytes()).expect("well-formed"),
+            PACKET.as_bytes(),
+            "a packet with nothing stray crosses byte for byte"
         );
     }
 

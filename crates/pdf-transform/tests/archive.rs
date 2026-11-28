@@ -17239,10 +17239,14 @@ mod annotation_flags;
 
 #[path = "archive/as_drawn.rs"]
 mod as_drawn;
+#[path = "archive/claimed_edition.rs"]
+mod claimed_edition;
 #[path = "archive/integer_reals.rs"]
 mod integer_reals;
 #[path = "archive/stand_in_face.rs"]
 mod stand_in_face;
+#[path = "archive/stray_character_data.rs"]
+mod stray_character_data;
 
 #[path = "archive/undecodable_streams.rs"]
 mod undecodable_streams;
