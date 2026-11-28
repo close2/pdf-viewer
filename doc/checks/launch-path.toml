@@ -223,6 +223,14 @@
 # that worker's `OpenCost`, banded on `opt_demo.pdf` and `none` on every row here for something
 # else — whose stage is printed all the same, so a document with no script is seen to start none.
 # A worker started before a row's frame fails the run on any machine, since it is a count.
+# **`script_first_run_kinstructions` is that first run counted** (ADR 3934), beside the clock and
+# never in its place: the realm constructed with the bridge installed and the document's first
+# script run, collected by callgrind inside that one function, in this program's own object. The
+# worker cannot be counted where it runs — its confinement does not hold under valgrind — so the
+# run is made by `pdf-script-worker`'s example `script_first_run` on the `Request` the worker's
+# host builds from the same event; the process, its confinement and the frames are the clocks'
+# alone. Not in this gate's own binary: linking the engine there moved every row's
+# `open_anon_mib`. Banded where the clock is.
 #
 # **And the warm open is taken from warm cores** (ADR 1621): its child keeps every core it may run
 # on busy for 30 ms first, as every round of the turn gate does (ADR 1577), because a figure of a
@@ -465,6 +473,7 @@ open_kinstructions = 2156 .. 2201
 # Restored for ADR 3285: ADR 3262 moved it to 10974 .. 11197 around 11085.5 thousand; with page
 # one's §14.9 structure left for its readback the figure is 10864.3, inside the band as taken.
 frame_kinstructions = 10731 .. 10949
+script_first_run_kinstructions = none
 why = "the five-page end of principle 2's own claim that a 500-page document must open no slower than a five-page one"
 
 [[document]]
@@ -496,6 +505,7 @@ open_kinstructions = 9997 .. 10200
 # less the panel its `/PageMode` opens (300 pixels), rayon's pool at one thread. 41201.8 to 41204.2
 # thousand in four children of HEAD on 2026-11-17, this file's rule.
 frame_kinstructions = 40789 .. 41617
+script_first_run_kinstructions = none
 why = "a middling text-heavy document, so that the two ends of the set are not the only shape measured"
 
 [[document]]
@@ -536,6 +546,7 @@ open_kinstructions = 53527 .. 54609
 # Moved for ADR 3305: 128057.8 to 125705.2, the open's count of a cross-reference stream's in-use
 # records above — this file's rule around the second figure.
 frame_kinstructions = 124448 .. 126963
+script_first_run_kinstructions = none
 why = "the other end of that claim at two hundred times its pages — 1023 of them and 19 MB, the document every launch measurement in doc/performance.md is taken on. Its cold open is 36 times the five-page document's, which is the claim not holding of the open; its time to first page is inside the same band, which is the claim holding of the launch, because the graphics device is longer than either"
 
 [[document]]
@@ -581,6 +592,7 @@ open_kinstructions = 1709 .. 1744
 # it down: LLVM 23's code for zune-jpeg's `ycbcr_to_rgba_unsafe` executes 1.09 million fewer
 # instructions for the same page, at 1522 commands either way (ADR 2915, ADR 2950).
 frame_kinstructions = 62847 .. 64118
+script_first_run_kinstructions = none
 why = "the launch path's expensive case, and the one the other three rows cannot see: this page names a font it does not embed, so drawing it walks the machine's font directories (ADR 0870) — 23 files opened under share/fonts and 47 more directory listings than a document whose fonts are its own, and the row whose page one costs the most to interpret, 20 ms of the device's 23. `CLAUDE.md` principle 2's first bullet says `[n]o system font enumeration` flat, and this row is where that sentence meets the clock"
 
 [[document]]
@@ -624,6 +636,7 @@ open_kinstructions = 279 .. 286
 # this one (the open below, a borrowed face's outline cache, ToUnicode's code lengths), this file's
 # rule around the second figure.
 frame_kinstructions = 3306 .. 3374
+script_first_run_kinstructions = none
 why = "the population's missing case: large **and** signed. Three megabytes, one page, and a §12.8 signature — so opening it used to read 1304 KiB in 118 calls and execute 47.6 M instructions, against the 99 KiB, 26 calls and 1.80 M that page one actually needs. None of the other four rows is signed, so none of them could see it (round 1027, ADR 1044)"
 
 [[document]]
@@ -666,4 +679,11 @@ open_kinstructions = 400 .. 409
 # this one (the whole AGL algorithm's `lookup_char`, a borrowed face's outline cache), this file's
 # rule around the second figure.
 frame_kinstructions = 3118 .. 3183
+# What the open sequence's first run executes in its own object (ADR 3934): the realm constructed
+# with the bridge installed and `0;` run, collected inside that function alone in
+# `pdf-script-worker`'s example `script_first_run`. 1449.3 thousand in five runs of HEAD on
+# 2026-11-28, all five the same, 2343.7 thousand with the C library's under it; this file's rule.
+# With `Matrix2D` evaluated at the realm's construction, as it was from dcb4b71ca to ADR 3933,
+# the same example read 3760.8 thousand (5428.3 with the C library's).
+script_first_run_kinstructions = 1434 .. 1464
 why = "a document whose open sequence runs a script, so the launch gate times the third confined process where a window starts it: after page one's frame, at the open sequence's first trigger (RFC 0008 section 6.6). Every other row hands its viewer the same runner and starts no worker before its frame either"

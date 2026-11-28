@@ -31,6 +31,7 @@
 //! | **bytes read** | `rchar` from `/proc/self/io` across the open, which is what principle 2's "reads the trailer and the objects page one needs — not the whole file" is a claim about | the binary's own loading, which is `mmap` rather than `read` |
 //! | **instructions an open executes** | every thread of a process that opens the document and stops, counted under callgrind in this program's own object — what principle 2's "cold open" asks about, with no clock in it (see [`open_kinstructions`]) | the disk, and how fast this machine happens to be executing today; the dynamic loader's relocation of the binary, which the link editor decides, and the C library's instructions, which the system's C library decides — both printed beside it (ADR 2666) |
 //! | **instructions a first frame executes** | every thread of a process that runs the program's sequence to page one's render request — the open, page one interpreted (`Viewer::anticipate`), and the first `Resize` at `quorra`'s default window, which arranges, raises Table 197's `/PV` and asks for the render — counted the same way (see [`phase_count_first_frame`], ADR 2944) | the device's encoding and draw of the request, and the window's own handling of the open's events; what the open alone executes is the row above |
+//! | **instructions the script stage's first run executes** | the open sequence's first run, made in `pdf-script-worker`'s example [`FIRST_RUN_PROGRAM`] rather than in the worker: the realm constructed under the worker's budget with the bridge installed, and the document's first script run, collected by callgrind inside that one function, in the example's own object (ADR 3934) | the worker's process, its confinement and its frames, which valgrind cannot run confined and which the clocks keep; the open before the run |
 //!
 //! **Every duration above is elapsed time less the time the thread spent waiting for a
 //! processor**, which the kernel counts exactly and which is not this program's (see
@@ -124,17 +125,18 @@
 //! ```text
 //! ulimit -u 8192; tools/bounded.sh --lock --round <session> --clock --tree 12 \
 //!     --build '--release -p pdf-sandbox --bins' \
-//!     --build '--release -p pdf-script-worker --features engine --bins' -- \
+//!     --build '--release -p pdf-script-worker --features engine --bins --example script_first_run' -- \
 //!     cargo test --release -p viewer-ui --test launch_path -- --ignored --nocapture
 //! ```
 //!
 //! A clock run, alone on both of the lock's lanes, because its verdict is a time; the two workers
 //! are other packages' programs, which Cargo does not build for this test (trap 10), and the
 //! wrapper builds them inside the hold so that neither is older than the tree the run measures
-//! (trap 109, ADR 1710).
+//! (trap 109, ADR 1710). So is the example that counts the script stage's first run (ADR 3934).
 //!
 //! Without the script worker beside the test binary the script stage is printed `NOT MEASURED`
-//! with the line that builds it, and counted, as a missing `valgrind` is.
+//! with the line that builds it, and counted, as a missing `valgrind` is; without the example, its
+//! count is printed `NOT COUNTED` the same way.
 //!
 //! `PDFVIEWER_LAUNCH_WARM_CORES` makes the cold arm's children keep their cores busy first as
 //! well, the warm arm's method (ADR 1621): an instrument for whether a cold figure is the idle
@@ -182,6 +184,21 @@ const PHASE: &str = "PDFVIEWER_LAUNCH_PHASE";
 
 /// The phase that counts the program's first frame, [`phase_count_first_frame`].
 const FIRST_FRAME: &str = "count-first-frame";
+
+/// The count that is not a phase of this binary: the script stage's first run, which
+/// `pdf-script-worker`'s example [`FIRST_RUN_PROGRAM`] makes (ADR 3934).
+const SCRIPT_STAGE: &str = "count-script-stage";
+
+/// The program [`SCRIPT_STAGE`] runs under callgrind, from the Cargo profile's `examples/`.
+///
+/// **Not this binary**, because the first run needs the script engine, and linking the engine into
+/// this binary doubled its relocated read-only data, which the loader writes at every start, and
+/// moved every row's [`Row::open_anon_mib`] by about four tenths of a mebibyte.
+const FIRST_RUN_PROGRAM: &str = "script_first_run";
+
+/// The one function callgrind collects inside for [`SCRIPT_STAGE`], the example's first run: its
+/// name, as the example spells it.
+const FIRST_RUN_FUNCTION: &str = "the_script_stage_s_first_run";
 
 /// Names the document a child process is to open.
 const DOCUMENT_PATH: &str = "PDFVIEWER_LAUNCH_DOCUMENT";
@@ -1778,6 +1795,14 @@ struct Row {
     /// the arrangement and Table 197's `/PV` (§12.6.3) are after it, and until this figure only
     /// the first-page clocks saw them. Counted as the open is, in this program's own object.
     frame_kinstructions: Pin,
+    /// The band on how many thousands of instructions the open sequence's first run executes: the
+    /// realm constructed with the bridge installed, and the document's first script run.
+    ///
+    /// **The counted figure for the script stage**, beside [`Row::script_first_run_ms`] and never in
+    /// place of it (ADR 3934): what that clock times, less the worker's process and its frames,
+    /// counted in its own object by `pdf-script-worker`'s example [`FIRST_RUN_PROGRAM`]. `none` where the
+    /// clock is `none`, for the same reason.
+    script_first_run_kinstructions: Pin,
     /// What this row is here to say, in one line.
     why: String,
 }
@@ -1885,6 +1910,8 @@ struct Partial {
     open_kinstructions: Option<Pin>,
     /// See [`Row::frame_kinstructions`]. `None` here is "the key was not stated at all".
     frame_kinstructions: Option<Pin>,
+    /// See [`Row::script_first_run_kinstructions`]. `None` here is "the key was not stated at all".
+    script_first_run_kinstructions: Option<Pin>,
     /// See [`Row::why`].
     why: Option<String>,
 }
@@ -1907,6 +1934,7 @@ fn finish(partial: Partial, at: usize, into: &mut Vec<Row>) -> Result<(), String
         read_calls: Some(read_calls),
         open_kinstructions: Some(open_kinstructions),
         frame_kinstructions: Some(frame_kinstructions),
+        script_first_run_kinstructions: Some(script_first_run_kinstructions),
         why: Some(why),
     } = partial
     else {
@@ -1914,7 +1942,7 @@ fn finish(partial: Partial, at: usize, into: &mut Vec<Row>) -> Result<(), String
             "the row ending at line {at} is missing one of path, pages, cold_open_ms, \
              warm_open_ms, first_page_ms, cold_first_page_ms, turn_ms, script_spawn_ms, \
              script_first_run_ms, peak_anon_mib, open_anon_mib, read_kib, read_calls, \
-             open_kinstructions, frame_kinstructions, why"
+             open_kinstructions, frame_kinstructions, script_first_run_kinstructions, why"
         ));
     };
     into.push(Row {
@@ -1933,6 +1961,7 @@ fn finish(partial: Partial, at: usize, into: &mut Vec<Row>) -> Result<(), String
         read_calls,
         open_kinstructions,
         frame_kinstructions,
+        script_first_run_kinstructions,
         why,
     });
     Ok(())
@@ -1995,6 +2024,9 @@ fn parse(text: &str) -> Result<Check, String> {
                 "read_calls" => row.read_calls = Some(band(value, at)?),
                 "open_kinstructions" => row.open_kinstructions = Some(band(value, at)?),
                 "frame_kinstructions" => row.frame_kinstructions = Some(band(value, at)?),
+                "script_first_run_kinstructions" => {
+                    row.script_first_run_kinstructions = Some(band(value, at)?);
+                }
                 other => return Err(format!("line {at} states an unknown row key `{other}`")),
             }
             continue;
@@ -2213,6 +2245,22 @@ fn script_worker_is_here() -> bool {
             .and_then(|exe| pdf_sandbox::beside::program(&exe, &name))
             .is_some()
     })
+}
+
+/// Where `pdf-script-worker`'s example [`FIRST_RUN_PROGRAM`] is, if it is built: the Cargo profile's
+/// `examples/`, beside the profile this binary was built in (ADR 3934).
+///
+/// **Absence is printed and counted rather than failed**, as a missing worker is: only this
+/// gate's own sequence builds the example (trap 10), and a stage that could not run it counted
+/// nothing rather than something smaller.
+fn first_run_program() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let profile = pdf_sandbox::beside::cargo_profile_directory(&exe).ok()?;
+    let program = profile.join("examples").join(format!(
+        "{FIRST_RUN_PROGRAM}{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    program.is_file().then_some(program)
 }
 
 /// The bring-up child's steps on one line: what each cost and what is left of the figure.
@@ -2586,8 +2634,10 @@ fn run_phase(phase: &str, document: Option<&Path>) -> Result<Fields, String> {
 /// program's own object, how many it executes in all, and the numbers it said — counted by
 /// callgrind.
 ///
-/// Two phases are counted: [`phase_count_open`], the open and nothing else, and
-/// [`phase_count_first_frame`], the program's sequence to page one's render request (ADR 2944).
+/// Three phases are counted: [`phase_count_open`], the open and nothing else,
+/// [`phase_count_first_frame`], the program's sequence to page one's render request (ADR 2944), and
+/// [`SCRIPT_STAGE`], the open sequence's first run alone, in the example [`FIRST_RUN_PROGRAM`]
+/// rather than in this binary (ADR 3934).
 ///
 /// **The one figure here with no machine in it**, and the reason it is here (ADR 0917). Every other
 /// duration this gate judges is a claim about an afternoon, and the check file's own header now
@@ -2624,7 +2674,11 @@ fn counted_kinstructions(
     document: &Path,
     into: &Path,
 ) -> Result<(f64, f64, HashMap<String, f64>), String> {
-    let exe = std::env::current_exe().map_err(|error| format!("no current exe: {error}"))?;
+    let exe = if phase == SCRIPT_STAGE {
+        first_run_program().ok_or_else(|| format!("no {FIRST_RUN_PROGRAM} example is built"))?
+    } else {
+        std::env::current_exe().map_err(|error| format!("no current exe: {error}"))?
+    };
     let profile = into.join(format!("callgrind-{phase}.out"));
     // Removed rather than overwritten, so that a run in which valgrind produced nothing reads
     // the *previous* run's total and reports it as this one's (trap 10a — a stale artefact is a
@@ -2634,16 +2688,29 @@ fn counted_kinstructions(
     child
         .arg("--tool=callgrind")
         .arg(format!("--callgrind-out-file={}", profile.display()))
-        .arg(&exe)
-        .args(["--exact", "launch_probe", "--nocapture", "--test-threads=1"])
         // **A cleared environment, and it is not tidiness.** Every byte of a process's
         // environment is copied and walked at start-up, so the same binary counted under `cargo
         // test` and counted from a shell differed by 22 thousand instructions — a figure that
         // moved with *how the gate was invoked* would not be the property of the program this
-        // row claims it is. Two variables in, and one more for the first frame.
-        .env_clear()
-        .env(PHASE, phase)
-        .env(DOCUMENT_PATH, document);
+        // row claims it is. Two variables in, and one more for the first frame; the script
+        // stage's program is given its document as an argument and nothing in its environment.
+        // Cleared before any is set, since clearing also drops the ones set.
+        .env_clear();
+    // **The script stage is another program, collected inside its first run alone** (ADR 3934):
+    // the open and the sequence's bookkeeping around the run are the other two figures' work, and
+    // callgrind's toggle turns collection on at the function's entry and off at its return.
+    if phase == SCRIPT_STAGE {
+        child
+            .arg(format!("--toggle-collect=*{FIRST_RUN_FUNCTION}*"))
+            .arg(&exe)
+            .arg(document);
+    } else {
+        child
+            .arg(&exe)
+            .args(["--exact", "launch_probe", "--nocapture", "--test-threads=1"])
+            .env(PHASE, phase)
+            .env(DOCUMENT_PATH, document);
+    }
     // **The first frame is counted with rayon's pool at one thread** (ADR 2944). Page one's
     // interpretation decodes its images ahead of their `Do`s on the pool (ADR 1321), and how much
     // of that the walk ahead does before the interpreter reaches each image is a race between
@@ -2682,6 +2749,11 @@ fn counted_kinstructions(
                     .unwrap_or("no stderr")
             )
         })?;
+    // A script stage that ran no script never entered the collected function, so its profile
+    // charges nothing to any object; the caller reads the zero runs and says so.
+    if phase == SCRIPT_STAGE && fields.get("runs").is_none_or(|&runs| runs < 1.0) {
+        return Ok((0.0, 0.0, fields));
+    }
     let text = std::fs::read_to_string(&profile)
         .map_err(|error| format!("callgrind wrote no profile: {error}"))?;
     let total: f64 = text
@@ -3618,7 +3690,7 @@ fn the_launch_path_stays_inside_its_bands() {
     if !callgrind_is_here() {
         println!(
             "launch-path: NOT COUNTED — valgrind is not on this machine, so no row's \
-             open_kinstructions or frame_kinstructions is measured; every clock figure below is a claim about this \
+             open_kinstructions, frame_kinstructions or script_first_run_kinstructions is measured; every clock figure below is a claim about this \
              afternoon and nothing here is a claim about the program"
         );
     }
@@ -3900,6 +3972,69 @@ fn the_launch_path_stays_inside_its_bands() {
                     }
                     Err(complaint) => complaints.push(format!(
                         "{}: the counted first frame: {complaint}",
+                        row.path
+                    )),
+                }
+                let counted_stage = if first_run_program().is_some() {
+                    Some(counted_kinstructions(SCRIPT_STAGE, cold_source, directory))
+                } else {
+                    println!(
+                        "launch-path:   the script stage is NOT COUNTED: no {FIRST_RUN_PROGRAM} \
+                         example is built — `cargo build --release -p pdf-script-worker \
+                         --features engine --bins --example {FIRST_RUN_PROGRAM}` builds it"
+                    );
+                    uncounted = uncounted.saturating_add(1);
+                    None
+                };
+                match counted_stage {
+                    None => {}
+                    // A row whose open sequence runs nothing has no first run to count, and says
+                    // so; a row banded on one that ran none, or whose first run did not finish,
+                    // counted less than the run and would read as a win (trap 16).
+                    Some(Ok((_, _, said))) if said.get("runs").is_none_or(|&runs| runs < 1.0) => {
+                        if row.script_first_run_kinstructions.band().is_some() {
+                            complaints.push(format!(
+                                "{}: the counted script stage ran no script at the open",
+                                row.path
+                            ));
+                        } else {
+                            println!(
+                                "launch-path:   the script stage counts nothing: no script ran \
+                                 at the open"
+                            );
+                        }
+                    }
+                    Some(Ok((_, _, said))) if said.get("finished").is_none_or(|&ran| ran < 1.0) => {
+                        complaints.push(format!(
+                            "{}: the counted script stage's first run did not finish",
+                            row.path
+                        ));
+                    }
+                    Some(Ok((value, whole, said))) => {
+                        println!(
+                            "launch-path:   the script stage's first run executes {value:.1} \
+                             thousand instructions, the first of {:.0} run(s) at the open, \
+                             {whole:.1} thousand with the C library's under it (ADR 3934)",
+                            said.get("runs").copied().unwrap_or(0.0)
+                        );
+                        band_it(
+                            &mut judged,
+                            format!(
+                                "{}: the instructions the script stage's first run executes",
+                                row.path
+                            ),
+                            "script_first_run_kinstructions",
+                            value,
+                            row.script_first_run_kinstructions,
+                            true,
+                            Sample {
+                                fields: &Vec::new(),
+                                waited: None,
+                            },
+                        );
+                    }
+                    Some(Err(complaint)) => complaints.push(format!(
+                        "{}: the counted script stage: {complaint}",
                         row.path
                     )),
                 }

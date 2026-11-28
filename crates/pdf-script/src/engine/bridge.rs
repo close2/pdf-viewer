@@ -87,11 +87,54 @@ pub(super) fn install(context: &mut Context) -> JsResult<()> {
 
 /// The `Matrix2D` object the reference's `Doc.addLink` Example 2 constructs (ADR 3010), defined by
 /// a script of this crate's own because every member of it is arithmetic on the six numbers.
+///
+/// **Defined on first use, not at the realm's construction** (ADR 3933). The realm is built inside
+/// the first run's exchange, which the launch gate's `script_first_run_ms` times, and parsing and
+/// evaluating the script there was 3.09 of the 5.41 million instructions a realm's construction
+/// and a first run of `0;` executed — more than the rest of the realm, for an object one
+/// documented example names; deferred, the same run executes 2.33 million. So the global is an
+/// accessor until it is first read or written: the read evaluates the script, whose function
+/// declaration replaces the accessor with the binding an eager evaluation would have made
+/// (ECMA-262's `CreateGlobalFunctionBinding` over a configurable property), and answers that
+/// binding; a write stands where the declaration would have. A document that never names
+/// `Matrix2D` pays one accessor's definition. What it costs a reader is that the property is an
+/// accessor, not a data property, until then.
 fn matrix2d(context: &mut Context) -> JsResult<()> {
-    const MATRIX2D: &str = include_str!("matrix2d.js");
-    context.eval(boa_engine::Source::from_bytes(MATRIX2D))?;
+    let getter = function(
+        context,
+        "Matrix2D",
+        NativeFunction::from_fn_ptr(|_this, _arguments, context| {
+            context.eval(boa_engine::Source::from_bytes(MATRIX2D))?;
+            context
+                .global_object()
+                .get(JsString::from("Matrix2D"), context)
+        }),
+    );
+    let setter = function(
+        context,
+        "Matrix2D",
+        NativeFunction::from_fn_ptr(|_this, arguments, context| {
+            let value = arguments.first().cloned().unwrap_or_default();
+            let global = context.global_object();
+            data(&global, "Matrix2D", value, true, context)?;
+            Ok(JsValue::undefined())
+        }),
+    );
+    context.global_object().define_property_or_throw(
+        JsString::from("Matrix2D"),
+        PropertyDescriptor::builder()
+            .get(getter)
+            .set(setter)
+            .enumerable(true)
+            .configurable(true)
+            .build(),
+        context,
+    )?;
     Ok(())
 }
+
+/// The script that defines `Matrix2D`, evaluated at its first use ([`matrix2d`]).
+const MATRIX2D: &str = include_str!("matrix2d.js");
 
 /// Installs one run's `event`, and answers it.
 ///
