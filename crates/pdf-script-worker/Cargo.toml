@@ -53,5 +53,11 @@ required-features = ["engine"]
 name = "script_cost"
 required-features = ["engine"]
 
+# The launch gate's counted script stage: the open sequence's first run, made in a process that
+# callgrind can count, which the confined worker is not (ADR 3934).
+[[example]]
+name = "script_first_run"
+required-features = ["engine"]
+
 [lints]
 workspace = true

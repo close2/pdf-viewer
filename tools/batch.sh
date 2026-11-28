@@ -398,7 +398,7 @@ gates() {
     # regression fails the merge (ADR 1851). Its two workers in its own profile ahead of it: the
     # sandbox's, which `require_the_sandbox` asks for, and the script stage's (ADR 1620).
     run build-launch-sandbox cargo build --release -p pdf-sandbox --bins
-    run build-launch-script  cargo build --release -p pdf-script-worker --features engine --bins
+    run build-launch-script  cargo build --release -p pdf-script-worker --features engine --bins --example script_first_run
     run t2-launch_path    env PDFVIEWER_LAUNCH_CLOCKS=1 \
         cargo test --release -p viewer-ui --test launch_path -- --ignored --nocapture
     # The toolkit windows' launch, banded on both lanes by the harness the two crates share; its band

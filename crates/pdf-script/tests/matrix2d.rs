@@ -86,3 +86,30 @@ fn a_matrix_with_no_inverse_is_refused_by_name() {
         "RangeError"
     );
 }
+
+/// ADR 3933: `Matrix2D` is defined at its first use, and after it the global is the binding the
+/// script's own function declaration makes — a data property, as it was when the script ran at the
+/// realm's construction.
+#[test]
+fn the_first_read_leaves_the_binding_an_eager_definition_would_have_left() {
+    assert_eq!(
+        value_of(
+            "var before = typeof Object.getOwnPropertyDescriptor(this, 'Matrix2D').get; \
+             var made = new Matrix2D(); \
+             var after = Object.getOwnPropertyDescriptor(this, 'Matrix2D'); \
+             event.value = [before, typeof after.value, after.writable, after.enumerable, \
+             Matrix2D === made.constructor, typeof Matrix2D.prototype.invert].join(',');"
+        ),
+        "function,function,true,true,true,function"
+    );
+}
+
+/// ADR 3933: a write before any read stands where the declaration would have stood, and the
+/// script that defines `Matrix2D` is not evaluated over it.
+#[test]
+fn a_write_before_the_first_read_replaces_the_matrix() {
+    assert_eq!(
+        value_of("Matrix2D = 7; event.value = String(Matrix2D);"),
+        "7"
+    );
+}
