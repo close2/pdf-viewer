@@ -212,6 +212,9 @@ pub(super) struct AfterRemoval {
     pub(super) named: Vec<(Vec<u8>, ObjectId)>,
     /// What was not drawn and why, for the page's departure; `None` where nothing departs.
     pub(super) departure: Option<String>,
+    /// Where in [`Self::content`] the drawn forms begin: the bytes before it are the removal's,
+    /// which the read-back of the written file walks (`verify`).
+    pub(super) removed_end: usize,
 }
 
 /// Draws each redaction's `/RO` after the edited content, and gathers what was not drawn.
@@ -230,17 +233,19 @@ pub(super) fn after_removal<'a>(
             Stated::NotDrawn(_) | Stated::Nothing => {}
         }
     }
-    let (content, named) = match drawn_after(document, resources, edited, &overlays) {
-        Drawn::Overlaid(content, named) => (content, named),
+    let (content, named, removed_end) = match drawn_after(document, resources, edited, &overlays) {
+        Drawn::Overlaid(content, named, removed_end) => (content, named, removed_end),
         Drawn::Untouched(content, reason) => {
             reasons.extend(reason);
-            (content, Vec::new())
+            let end = content.len();
+            (content, Vec::new(), end)
         }
     };
     AfterRemoval {
         content,
         named,
         departure: (!reasons.is_empty()).then(|| reasons.join("; ")),
+        removed_end,
     }
 }
 
@@ -333,6 +338,7 @@ fn drawn_after(
     for _ in 0..=open {
         out.extend_from_slice(b"Q\n");
     }
+    let removed_end = out.len();
     for (origin, (name, _)) in origins.iter().zip(&named) {
         let mut line = String::new();
         let _ = write!(line, "q 1 0 0 1 {origin} cm /");
@@ -340,13 +346,14 @@ fn drawn_after(
         out.extend_from_slice(name);
         out.extend_from_slice(b" Do Q\n");
     }
-    Drawn::Overlaid(out, named)
+    Drawn::Overlaid(out, named, removed_end)
 }
 
 /// What [`drawn_after`] made of a page's edited content.
 enum Drawn {
-    /// The content with the overlays drawn after it, and the name each form is drawn by.
-    Overlaid(Vec<u8>, Vec<(Vec<u8>, ObjectId)>),
+    /// The content with the overlays drawn after it, the name each form is drawn by, and where
+    /// the first form's lines begin.
+    Overlaid(Vec<u8>, Vec<(Vec<u8>, ObjectId)>, usize),
     /// The content as the removal left it, and why no overlay was drawn, where one was asked for.
     Untouched(Vec<u8>, Option<&'static str>),
 }

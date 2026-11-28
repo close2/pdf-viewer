@@ -205,9 +205,13 @@ impl Walk<'_> {
     ///
     /// The cut removes the path's marks in the region, and the pattern goes on being named by the
     /// marks that survive, so what the pattern carries past the cut is its shading with the
-    /// region's own data gone. A §8.7.3 tiling pattern's cell repeats across the whole plane and
-    /// is the same data wherever it is drawn, so nothing of it is the region's own.
-    pub(super) fn pattern_admits_a_cut(&mut self, name: &[u8]) -> Result<(), String> {
+    /// region's own data gone. A §8.7.3 tiling pattern's cell is entered at the tiles the region
+    /// meets ([`super::tiling`], ADR 3946); `painted` is the path's box in the display list's space.
+    pub(super) fn pattern_admits_a_cut(
+        &mut self,
+        name: &[u8],
+        painted: [f32; 4],
+    ) -> Result<(), String> {
         let shown = String::from_utf8_lossy(name);
         let patterns = self.document.get_key(&self.resources, "Pattern");
         let entry = patterns
@@ -222,8 +226,10 @@ impl Walk<'_> {
                  /Resources /Pattern does not define it; the page is refused"
             ));
         };
-        if self.document.get_key(pattern, "PatternType").as_integer() == Some(2) {
-            self.request_pattern(name, &entry, &pattern.clone());
+        match self.document.get_key(pattern, "PatternType").as_integer() {
+            Some(2) => self.request_pattern(name, &entry, &pattern.clone()),
+            Some(1) => self.enter_tiling_cell(name, &entry, painted)?,
+            _ => {}
         }
         Ok(())
     }

@@ -104,7 +104,407 @@ fn redact_within(bytes: &[u8], image_samples: Option<u64>) -> (pdf_transform::Re
     .expect("the redaction applies");
     let mut outputs = sinks.into_outputs();
     assert_eq!(outputs.len(), 1, "one input, one output");
-    (report, outputs.remove(0).1)
+    let out = outputs.remove(0).1;
+    let left = covered_survivors(bytes, &report, &out);
+    assert!(
+        left.is_empty(),
+        "§12.5.6.23 \"shall remove all traces of the specified content\", and the written file \
+         still holds what the region covered: {left:#?}"
+    );
+    (report, out)
+}
+
+/// What the region covered, read from the source: the text of every placed code whose box meets a
+/// region box, in runs, and the region boxes themselves in the display list's space, per page.
+struct Covered {
+    /// Per page index, the region boxes in the display list's own space.
+    regions: Vec<(usize, Vec<pdf_render::geom::Rect>)>,
+    /// The runs of text the regions covered that the source carries nowhere outside them.
+    runs: Vec<String>,
+}
+
+/// The display-space boxes of each `/Redact` annotation on a page: a box per `/QuadPoints`
+/// quadrilateral, or the `/Rect` where none is stated (Table 195).
+fn region_rects(document: &Document, page: &pdf_model::Page) -> Vec<pdf_render::geom::Rect> {
+    let base = pdf_model::content::base_transform(page);
+    let numbers = |object: &Object| -> Vec<f32> {
+        document.resolve(object).as_array().map_or_default(|items| {
+            items
+                .iter()
+                .filter_map(|item| document.resolve(item).as_number())
+                .map(f64_to_f32)
+                .collect()
+        })
+    };
+    let annotations = page.dict.get("Annots").map(|a| document.resolve(a));
+    let mut out = Vec::new();
+    for annotation in annotations.iter().filter_map(|a| a.as_array()).flatten() {
+        let annotation = document.resolve(annotation);
+        let Some(dict) = annotation.as_dict() else {
+            continue;
+        };
+        let is_redact = dict
+            .get("Subtype")
+            .and_then(Object::as_name)
+            .is_some_and(|name| name.as_bytes() == b"Redact");
+        if !is_redact {
+            continue;
+        }
+        let quads = dict.get("QuadPoints").map_or_default(&numbers);
+        let boxes: Vec<Vec<f32>> = if quads.len() >= 8 {
+            quads
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|quad| quad.to_vec())
+                .collect()
+        } else {
+            vec![dict.get("Rect").map_or_default(&numbers)]
+        };
+        for points in boxes.iter().filter(|points| points.len() >= 4) {
+            let mut corners = points
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| base.apply(pdf_render::geom::Point::new(pair[0], pair[1])));
+            let Some(first) = corners.next() else {
+                continue;
+            };
+            let mut rect = pdf_render::geom::Rect::from_corners(first, first);
+            for corner in corners {
+                rect = rect.union(pdf_render::geom::Rect::from_corners(corner, corner));
+            }
+            out.push(rect);
+        }
+    }
+    out
+}
+
+/// A page number narrowed to the display list's precision.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a fixture's page coordinates are small numbers, inside f32"
+)]
+fn f64_to_f32(value: f64) -> f32 {
+    value as f32
+}
+
+/// Whether any `/Redact` annotation of the page states Table 195's `/RO`.
+fn states_an_overlay(document: &Document, page: &pdf_model::Page) -> bool {
+    let annotations = page.dict.get("Annots").map(|a| document.resolve(a));
+    annotations
+        .iter()
+        .filter_map(|a| a.as_array())
+        .flatten()
+        .filter_map(|annotation| document.resolve(annotation).as_dict().cloned())
+        .any(|dict| dict.get("RO").is_some())
+}
+
+/// A placed code's box, the bounding box of its quadrilateral.
+fn quad_rect(quad: &[f32; 8]) -> pdf_render::geom::Rect {
+    let mut rect = pdf_render::geom::Rect::from_corners(
+        pdf_render::geom::Point::new(quad[0], quad[1]),
+        pdf_render::geom::Point::new(quad[0], quad[1]),
+    );
+    for pair in quad.as_chunks::<2>().0 {
+        let point = pdf_render::geom::Point::new(pair[0], pair[1]);
+        rect = rect.union(pdf_render::geom::Rect::from_corners(point, point));
+    }
+    rect
+}
+
+/// Whether two boxes overlap with an area, the touch excluded — the removal's own rule (a touch
+/// removes nothing).
+fn meets(a: pdf_render::geom::Rect, b: pdf_render::geom::Rect) -> bool {
+    a.min.x < b.max.x && a.max.x > b.min.x && a.min.y < b.max.y && a.max.y > b.min.y
+}
+
+/// The text each run of consecutive placed codes the regions meet reads back as, and the text of
+/// every code they do not meet.
+fn split_text(
+    interpretation: &pdf_model::Interpretation,
+    regions: &[pdf_render::geom::Rect],
+) -> (Vec<String>, String) {
+    let mut runs: Vec<String> = Vec::new();
+    let mut outside = String::new();
+    let mut current = String::new();
+    for placed in &interpretation.text_layer {
+        let text = interpretation.text.get(placed.span.clone()).unwrap_or("");
+        if regions
+            .iter()
+            .any(|region| meets(quad_rect(&placed.quad), *region))
+        {
+            current.push_str(text);
+            outside.push(' ');
+        } else {
+            outside.push_str(text);
+            current.push(' ');
+        }
+    }
+    runs.push(current);
+    outside.push('\n');
+    let runs = runs
+        .iter()
+        .flat_map(|run| run.split_whitespace())
+        .map(str::to_owned)
+        .collect();
+    (runs, outside)
+}
+
+/// What the source's regions covered (see [`Covered`]).
+fn covered(source: &[u8]) -> Covered {
+    let document =
+        Document::open_with_limits(source.to_vec(), Limits::DEFAULT).expect("the source opens");
+    let pages = pdf_model::Pages::new(&document);
+    let mut regions = Vec::new();
+    let mut runs: Vec<String> = Vec::new();
+    let mut outside = String::new();
+    for index in 0..pages.len() {
+        let Some(page) = pages.get(index) else {
+            continue;
+        };
+        let rects = region_rects(&document, &page);
+        let draw = pdf_transform::render::page_to_draw(&page, None, false);
+        let interpretation = pdf_model::interpret(&document, &draw);
+        let (mut inside, _) = split_text(&interpretation, &rects);
+        // A word this short is too common to be searched for across a whole file; the placed
+        // check below still sees every code.
+        inside.retain(|word| word.chars().filter(|c| c.is_alphanumeric()).count() >= 3);
+        // What the page's annotations show outside the regions is the source's too, and an
+        // appearance that draws a form the region also covers keeps that form's words in the file.
+        let shown = pdf_transform::render::page_to_draw(&page, None, true);
+        let (_, out) = split_text(&pdf_model::interpret(&document, &shown), &rects);
+        outside.push_str(&out);
+        runs.extend(inside);
+        if !rects.is_empty() {
+            regions.push((index, rects));
+        }
+    }
+    // A word the source also shows outside every region is not the region's to remove, so it is
+    // no evidence of a trace where it is found.
+    runs.retain(|run| !outside.contains(run.as_str()));
+    runs.sort();
+    runs.dedup();
+    Covered { regions, runs }
+}
+
+/// The five byte readings a run is searched under: Latin-1, and UTF-16 either way at either
+/// alignment.
+fn byte_readings(bytes: &[u8]) -> Vec<String> {
+    let units = |bytes: &[u8], big: bool| -> String {
+        let units: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| {
+                if big {
+                    u16::from_be_bytes(*pair)
+                } else {
+                    u16::from_le_bytes(*pair)
+                }
+            })
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    let odd = bytes.get(1..).unwrap_or_default();
+    vec![
+        bytes.iter().copied().map(char::from).collect(),
+        units(bytes, true),
+        units(bytes, false),
+        units(odd, true),
+        units(odd, false),
+    ]
+}
+
+/// Every string an object holds, at any depth, under every reading.
+fn object_strings(object: &Object, out: &mut Vec<String>, depth: usize) {
+    if depth > 32 {
+        return;
+    }
+    match object {
+        Object::String(bytes) => {
+            out.extend(byte_readings(bytes));
+            out.push(pdf_syntax::text_string(bytes));
+        }
+        Object::Array(items) => {
+            for item in items {
+                object_strings(item, out, depth + 1);
+            }
+        }
+        Object::Dictionary(dict) => {
+            for (_, value) in dict.iter() {
+                object_strings(value, out, depth + 1);
+            }
+        }
+        Object::Stream(stream) => {
+            for (_, value) in stream.dict.iter() {
+                object_strings(value, out, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The RGBA samples of every image the display list draws whose centre lies in a region, one list
+/// per image drawn. Clips are not applied: a sample clipped away is still in the file, and a
+/// clip that hides one is exactly what §12.5.6.23 forbids.
+fn region_samples(
+    commands: &[pdf_render::Command],
+    regions: &[pdf_render::geom::Rect],
+    out: &mut Vec<Vec<[u8; 4]>>,
+) {
+    for command in commands {
+        match command {
+            pdf_render::Command::Image {
+                image: pdf_render::ImageSource::Decoded(image),
+                transform,
+                ..
+            } => {
+                let mut samples = Vec::new();
+                for row in 0..image.height {
+                    for col in 0..image.width {
+                        let u = (col as f32 + 0.5) / image.width as f32;
+                        let v = 1.0 - (row as f32 + 0.5) / image.height as f32;
+                        let point = transform.apply(pdf_render::geom::Point::new(u, v));
+                        let inside = regions.iter().any(|region| {
+                            point.x > region.min.x
+                                && point.x < region.max.x
+                                && point.y > region.min.y
+                                && point.y < region.max.y
+                        });
+                        if inside {
+                            let at = ((row * image.width + col) * 4) as usize;
+                            samples.push([
+                                image.data[at],
+                                image.data[at + 1],
+                                image.data[at + 2],
+                                image.data[at + 3],
+                            ]);
+                        }
+                    }
+                }
+                out.push(samples);
+            }
+            pdf_render::Command::Group { commands, .. } => {
+                region_samples(commands, regions, out);
+            }
+            pdf_render::Command::Shaped { object, .. } => {
+                region_samples(std::slice::from_ref(object), regions, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The shared whole-file scan every redaction in this file passes (2324-D09): each place the
+/// written file still holds what a region covered.
+///
+/// The covered text is read from the source independently of the removal — every placed code
+/// whose box meets a region box, in runs of words the source shows nowhere outside the regions —
+/// and searched for in the output's raw bytes, in every string of every object under five
+/// readings, in every stream decoded, and in the text the output's page places in the region.
+/// The covered image data is checked in the output's own drawing: every image sample whose centre
+/// lies in a region must be one destroyed value, wherever the source's were not all one value.
+/// A page the removal refused is written as the file had it (2324-D02, Q1188), and is left out.
+fn covered_survivors(source: &[u8], report: &pdf_transform::Report, out: &[u8]) -> Vec<String> {
+    let covered = covered(source);
+    let refused: Vec<usize> = report.refused.iter().filter_map(|d| d.page).collect();
+    let mut found = Vec::new();
+    let document = Document::open_with_limits(out.to_vec(), Limits::DEFAULT).expect("it opens");
+    if refused.is_empty() {
+        let mut places: Vec<(String, String)> = byte_readings(out)
+            .into_iter()
+            .map(|text| ("raw".to_owned(), text))
+            .collect();
+        let size = document
+            .trailer()
+            .get("Size")
+            .and_then(Object::as_integer)
+            .and_then(|size| u32::try_from(size).ok())
+            .unwrap_or(0);
+        for number in 1..size {
+            let object = document.get(pdf_syntax::ObjectId {
+                number,
+                generation: 0,
+            });
+            let mut strings = Vec::new();
+            object_strings(&object, &mut strings, 0);
+            places.extend(
+                strings
+                    .into_iter()
+                    .map(|text| (format!("object {number}"), text)),
+            );
+            if let Some(stream) = object.as_stream()
+                && let Some(data) = document.decoded_stream_data(stream)
+            {
+                places.extend(
+                    byte_readings(&data)
+                        .into_iter()
+                        .map(|text| (format!("stream {number}"), text)),
+                );
+            }
+        }
+        for run in &covered.runs {
+            for (place, text) in &places {
+                if text.contains(run.as_str()) {
+                    found.push(format!("{run:?} in {place}"));
+                }
+            }
+        }
+    }
+    let source_document =
+        Document::open_with_limits(source.to_vec(), Limits::DEFAULT).expect("the source opens");
+    let pages = pdf_model::Pages::new(&document);
+    let source_pages = pdf_model::Pages::new(&source_document);
+    for (index, rects) in &covered.regions {
+        if refused.contains(&(index + 1)) {
+            continue;
+        }
+        let page = pages.get(*index).expect("the output keeps every page");
+        let interpretation = pdf_model::interpret(&document, &page);
+        let (inside, _) = split_text(&interpretation, rects);
+        // A region with Table 195's `/RO` has the producer's form drawn over it after the
+        // removal, and that form's text is placed there by right; anywhere else no code the
+        // output places may meet a region at all.
+        let overlaid = source_pages
+            .get(*index)
+            .is_some_and(|page| states_an_overlay(&source_document, &page));
+        for word in inside
+            .iter()
+            .filter(|word| !overlaid || covered.runs.contains(word))
+        {
+            found.push(format!(
+                "{word:?} placed in the region of page {}",
+                index + 1
+            ));
+        }
+        let source_page = source_pages.get(*index).expect("the source page");
+        let draw = pdf_transform::render::page_to_draw(&source_page, None, false);
+        let mut before = Vec::new();
+        region_samples(
+            pdf_model::interpret(&source_document, &draw)
+                .display_list
+                .commands(),
+            rects,
+            &mut before,
+        );
+        let held = before
+            .iter()
+            .any(|samples| samples.windows(2).any(|pair| pair[0] != pair[1]));
+        let mut after = Vec::new();
+        region_samples(interpretation.display_list.commands(), rects, &mut after);
+        for samples in &after {
+            if held && samples.windows(2).any(|pair| pair[0] != pair[1]) {
+                found.push(format!(
+                    "an image on page {} still holds distinct samples in the region",
+                    index + 1
+                ));
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
 }
 
 /// The extracted text of a document's first page — the same string
@@ -202,6 +602,40 @@ fn one_glyph_is_removed_from_the_middle_of_a_show_operator() {
     let text = page_text(&out);
     assert_eq!(text.trim(), "A", "B is gone and A survives: {text:?}");
     assert!(contains(&out, b"TJ"), "the operator was rebuilt as a TJ");
+}
+
+/// The whole-file scan's calibration (2324-D09): the page's content is `FlateDecode`, so a search
+/// of the raw bytes cannot see a code the removal kept, and the scan [`redact`] runs on every
+/// output — every stream decoded, and the codes the output places in the region — is what must.
+/// Planting a kept code in `redact/text.rs` fails this test through that scan alone.
+#[test]
+fn a_removed_code_in_a_compressed_stream_is_searched_for_decoded() {
+    let content = b"BT /F1 12 Tf 20 100 Td (KEEP) Tj 0 -50 Td (SECRETX) Tj ET";
+    let encoded = flate_encode(content, 6).expect("the fixture's content compresses");
+    let mut stream = format!(
+        "<< /Length {} /Filter /FlateDecode >>\nstream\n",
+        encoded.len()
+    )
+    .into_bytes();
+    stream.extend_from_slice(&encoded);
+    stream.extend_from_slice(b"\nendstream");
+    let bytes = assemble_bytes(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 5 0 R \
+          >> >> /Contents 4 0 R /Annots [6 0 R] >>"
+            .to_vec(),
+        stream,
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Redact /Rect [10 40 150 66] >>".to_vec(),
+    ]);
+    assert!(
+        !contains(&bytes, b"SECRETX"),
+        "the source's words are compressed, out of a raw search's reach"
+    );
+    let (report, out) = redact(&bytes);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(page_text(&out).trim(), "KEEP");
 }
 
 /// A redaction that states `/OverlayText` gets the removal and a reported departure: the content
@@ -8756,5 +9190,355 @@ fn an_element_whose_content_was_reached_loses_its_phoneme() {
     assert!(
         element.get("PhoneticAlphabet").is_some(),
         "the alphabet names no content and is kept"
+    );
+}
+
+/// A page whose one mark is a rectangle filled with a §8.7.3 tiling pattern, and a second page
+/// showing `KEEP`. The pattern's cell is the whole page, repeated every `step` points (400 puts
+/// the next tile past the page, so the cell is drawn once), and draws the 8×8 distinct-sample image over \[50, 150]², with `cell_extra`
+/// appended to the cell's content; the region covers the image's middle, \[80, 120]².
+fn tiling_fixture(cell_extra: &str, step: u32) -> Vec<u8> {
+    let cell = format!("q 100 0 0 100 50 50 cm /Im1 Do Q\n{cell_extra}");
+    let mut pattern = format!(
+        "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 200 200] \
+         /XStep {step} /YStep {step} /Resources << /XObject << /Im1 7 0 R >> /Font << /F1 9 0 R \
+         >> >> /Length {} >>\nstream\n",
+        cell.len()
+    )
+    .into_bytes();
+    pattern.extend_from_slice(cell.as_bytes());
+    pattern.extend_from_slice(b"\nendstream");
+    let page_content = "/Pattern cs /P1 scn 0 0 200 200 re f";
+    let keep = "BT /F1 12 Tf 20 100 Td (KEEP) Tj ET";
+    assemble_bytes(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 10 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Pattern << /P1 6 \
+          0 R >> >> /Contents 4 0 R /Annots [5 0 R] >>"
+            .to_vec(),
+        format!(
+            "<< /Length {} >>\nstream\n{page_content}\nendstream",
+            page_content.len() + 1
+        )
+        .into_bytes(),
+        b"<< /Type /Annot /Subtype /Redact /Rect [80 80 120 120] >>".to_vec(),
+        pattern,
+        image_object("ASCIIHexDecode", hex(&distinct_samples()).as_bytes()),
+        b"<< >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 9 0 R \
+          >> >> /Contents 11 0 R >>"
+            .to_vec(),
+        format!(
+            "<< /Length {} >>\nstream\n{keep}\nendstream",
+            keep.len() + 1
+        )
+        .into_bytes(),
+    ])
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out.push('>');
+    out
+}
+
+/// The output's image `XObject`s, decoded to their samples.
+fn every_image(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let document = Document::open_with_limits(bytes.to_vec(), Limits::DEFAULT).expect("it opens");
+    let size = document
+        .trailer()
+        .get("Size")
+        .and_then(Object::as_integer)
+        .and_then(|size| u32::try_from(size).ok())
+        .unwrap_or(0);
+    (1..size)
+        .filter_map(|number| {
+            let object = document.get(pdf_syntax::ObjectId {
+                number,
+                generation: 0,
+            });
+            let stream = object.as_stream()?;
+            let is_image = stream
+                .dict
+                .get("Subtype")
+                .and_then(Object::as_name)
+                .is_some_and(|name| name.as_bytes() == b"Image");
+            is_image.then(|| {
+                document
+                    .image_stream(stream)
+                    .expect("the image decodes")
+                    .data
+                    .to_vec()
+            })
+        })
+        .collect()
+}
+
+/// 2324-D01: a tiling pattern's cell drawn once under the region has its image's samples there
+/// destroyed, not left in the cell behind the cut path. §12.5.6.23: "If a portion of an image is
+/// contained in a redaction region, that portion of the image data shall be destroyed; clipping
+/// or image masks shall not be used to hide that data." The image is placed over \[50, 150]² as an
+/// 8×8 grid of 12.5-point samples, so the samples whose centres lie in \[80, 120]² are columns and
+/// rows 2 to 5 (centres 81.25 to 118.75); every other sample is the source's, and the second
+/// page shows what it showed.
+#[test]
+fn a_tiling_pattern_cell_drawn_once_has_its_image_cleared_under_the_region() {
+    let bytes = tiling_fixture("", 400);
+    let (report, out) = redact(&bytes);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let images = every_image(&out);
+    assert_eq!(images.len(), 1, "the cell's one image is written once");
+    let source = distinct_samples();
+    for row in 0..8 {
+        for col in 0..8 {
+            let at = row * 8 + col;
+            let inside = (2..=5).contains(&row) && (2..=5).contains(&col);
+            if inside {
+                assert_eq!(images[0][at], 0, "sample ({col}, {row}) is destroyed");
+            } else {
+                assert_eq!(images[0][at], source[at], "sample ({col}, {row}) is kept");
+            }
+        }
+    }
+    let document = Document::open_with_limits(out.clone(), Limits::DEFAULT).expect("it opens");
+    let second = pdf_model::Pages::new(&document).get(1).expect("page two");
+    assert_eq!(pdf_model::interpret(&document, &second).text.trim(), "KEEP");
+}
+
+/// 2324-D01's other half: a cell that also shows text under the region is not one this removal
+/// edits (the walk is held to the interpreter's placed codes, which a cell's are not among), so
+/// the page is refused by name rather than written with the cell's marks hidden by the cut.
+#[test]
+fn a_tiling_pattern_cell_showing_text_under_the_region_refuses_the_page() {
+    let bytes = tiling_fixture("BT /F1 12 Tf 85 100 Td (SECRETX) Tj ET", 400);
+    let (report, _) = redact(&bytes);
+    assert_eq!(report.refused.len(), 1, "{:?}", report.refused);
+    let refused = &report.refused[0];
+    assert_eq!(refused.page, Some(1));
+    assert!(
+        refused.detail.contains("tiling pattern /P1") && refused.detail.contains("text"),
+        "{}",
+        refused.detail
+    );
+}
+
+/// A cell drawn in more than one tile of the painted area cannot have its image destroyed under
+/// the region and kept in the tiles outside it, so the page is refused by name.
+#[test]
+fn a_repeated_tiling_cell_whose_image_meets_the_region_refuses_the_page() {
+    let bytes = tiling_fixture("", 100);
+    let (report, _) = redact(&bytes);
+    assert_eq!(report.refused.len(), 1, "{:?}", report.refused);
+    assert!(
+        report.refused[0].detail.contains("more than one tile"),
+        "{}",
+        report.refused[0].detail
+    );
+}
+
+/// A one-page document with an interactive form: field 6 (`field` gives its entries) has two
+/// widgets, 7 inside the region \[10, 30, 130, 70] and 8 outside it at the top of the page, each
+/// with `widget` added and an `/AP /N` stream showing `SECRETX`.
+fn field_fixture(field: &str, widget: &str) -> Vec<u8> {
+    let appearance = "BT /F1 12 Tf 2 5 Td (SECRETX) Tj ET";
+    let ap = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 100 20] /Resources << /Font << /F1 5 0 R >> \
+         >> /Length {} >>\nstream\n{appearance}\nendstream",
+        appearance.len() + 1
+    );
+    let content = "BT /F1 12 Tf 20 100 Td (KEEP) Tj ET";
+    let objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 5 0 R \
+         >> >> /Contents 4 0 R /Annots [7 0 R 8 0 R 9 0 R] >>"
+            .to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len() + 1
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        format!("<< /T (f) {field} /Kids [7 0 R 8 0 R] >>"),
+        format!(
+            "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [20 40 120 60] /P 3 0 R \
+             {widget} /AP << /N 10 0 R >> >>"
+        ),
+        format!(
+            "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [20 160 120 180] /P 3 0 R \
+             {widget} /AP << /N 11 0 R >> >>"
+        ),
+        "<< /Type /Annot /Subtype /Redact /Rect [10 30 130 70] >>".to_owned(),
+        ap.clone(),
+        ap,
+    ];
+    assemble(&objects)
+}
+
+/// The output's object `number`, as a dictionary.
+fn object_dict(bytes: &[u8], number: u32) -> pdf_syntax::object::Dictionary {
+    let document = Document::open_with_limits(bytes.to_vec(), Limits::DEFAULT).expect("it opens");
+    let fields = document.get_key(
+        document
+            .get_key(
+                document
+                    .get(
+                        document
+                            .trailer()
+                            .get("Root")
+                            .and_then(Object::as_reference)
+                            .expect("a root"),
+                    )
+                    .as_dict()
+                    .expect("a catalog"),
+                "AcroForm",
+            )
+            .as_dict()
+            .expect("an AcroForm"),
+        "Fields",
+    );
+    let field = fields
+        .as_array()
+        .and_then(|items| items.first())
+        .map(|item| document.resolve(item))
+        .expect("the field");
+    let field = field.as_dict().expect("a field dictionary").clone();
+    if number == 6 {
+        return field;
+    }
+    let kids = document.get_key(&field, "Kids");
+    kids.as_array()
+        .into_iter()
+        .flatten()
+        .map(|kid| document.resolve(kid))
+        .filter_map(|kid| kid.as_dict().cloned())
+        .find(|kid| {
+            let top = document
+                .get_key(kid, "Rect")
+                .as_array()
+                .and_then(|rect| rect.get(1).and_then(Object::as_number));
+            top.is_some_and(|y| (number == 8) == (y > 100.0))
+        })
+        .expect("the widget")
+}
+
+/// 2324-D03: a list box whose widget the region took loses its `/I` with its `/V` — Table 230's
+/// `/I` holds "the zero-based indices in the Opt array of the currently selected option items",
+/// so with `/Opt` kept it states the removed value exactly.
+#[test]
+fn a_choice_field_loses_its_selected_indices_with_its_value() {
+    let bytes = field_fixture("/FT /Ch /Opt [(SECRETX) (other)] /V (SECRETX) /I [0]", "");
+    let (report, out) = redact(&bytes);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let field = object_dict(&out, 6);
+    assert!(field.get("V").is_none(), "the value is not written");
+    assert!(
+        field.get("I").is_none(),
+        "the selected indices are not written"
+    );
+    assert!(
+        page_text(&out).starts_with("KEEP"),
+        "the page's own text draws as before"
+    );
+}
+
+/// 2324-D03: a check box's other widget, outside the region, showed the removed value by its
+/// `/AS`; §12.7.5.2.3 ties a check box's appearance state to its value, and the value is gone, so
+/// the kept widget is written in the off state.
+#[test]
+fn a_check_box_s_other_widget_is_written_off() {
+    let bytes = field_fixture("/FT /Btn /V /Yes", "/AS /Yes");
+    let (report, out) = redact(&bytes);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert!(
+        object_dict(&out, 6).get("V").is_none(),
+        "the value is not written"
+    );
+    let kept = object_dict(&out, 8);
+    assert_eq!(
+        kept.get("AS")
+            .and_then(Object::as_name)
+            .map(|name| name.as_bytes().to_vec()),
+        Some(b"Off".to_vec()),
+        "the kept widget no longer shows the removed state"
+    );
+}
+
+/// 2324-D04: a text field's other widget, outside the region, still draws the removed value in
+/// its appearance stream, which Table 166 makes the widget keep; the output names it.
+#[test]
+fn a_text_field_s_other_widget_drawing_the_value_is_named() {
+    let bytes = field_fixture("/FT /Tx /V (SECRETX)", "");
+    let (report, out) = redact(&bytes);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert!(
+        object_dict(&out, 6).get("V").is_none(),
+        "the value is not written"
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.detail.contains("widget 8 of field 6")),
+        "{:#?}",
+        report.warnings
+    );
+}
+
+/// 2324-D05: a cleared image is written without its `/Metadata` packet and its `/OPI` link, each
+/// of which describes the samples before the removal — an XMP packet may carry a thumbnail of the
+/// whole picture (here `xmpGImg:image`, and words naming it) and a proxy's `/OPI` names the
+/// original it stands for — and the report names both as a departure.
+#[test]
+fn a_cleared_image_loses_its_metadata_and_its_opi_link() {
+    let samples = distinct_samples();
+    let mut base = image_object("ASCIIHexDecode", hex(&samples).as_bytes());
+    let at = base
+        .windows(4)
+        .position(|window| window == b">>\ns")
+        .expect("the dictionary ends before the stream");
+    base.splice(
+        at..at,
+        b"/Metadata 7 0 R /OPI << /2.0 << /Type /OPI /Version 2.0 /F (SECRETX.tif) /Size [8 8] \
+          /CropRect [0 0 8 8] >> >> "
+            .iter()
+            .copied(),
+    );
+    let packet = "<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/\
+                  02/22-rdf-syntax-ns#'><rdf:Description xmlns:xmpGImg='http://ns.adobe.com/xap/\
+                  1.0/g/img/' xmlns:dc='http://purl.org/dc/elements/1.1/' xmpGImg:image='U0VDUkVU\
+                  WA==' dc:description='SECRETX'/></rdf:RDF></x:xmpmeta>";
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im1 6 \
+          0 R >> >> /Contents 4 0 R /Annots [5 0 R] >>"
+            .to_vec(),
+        b"<< /Length 33 >>\nstream\nq 100 0 0 100 50 50 cm /Im1 Do Q\nendstream".to_vec(),
+        b"<< /Type /Annot /Subtype /Redact /Rect [50 50 100 150] >>".to_vec(),
+        base,
+        format!(
+            "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{packet}\nendstream",
+            packet.len() + 1
+        )
+        .into_bytes(),
+    ];
+    let bytes = assemble_bytes(&objects);
+    let (report, out) = redact(&bytes);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert!(
+        !contains(&out, b"SECRETX"),
+        "neither the packet nor the link is written"
+    );
+    assert!(!contains(&out, b"/OPI"), "the image states no /OPI");
+    assert!(
+        report.departures.iter().any(|departure| departure
+            .detail
+            .contains("image XObject 6's /Metadata and /OPI not written")),
+        "{:#?}",
+        report.departures
     );
 }

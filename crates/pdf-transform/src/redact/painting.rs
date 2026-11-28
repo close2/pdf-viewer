@@ -192,10 +192,10 @@ impl Walk<'_> {
         if fill.is_some()
             && let Some(name) = self.graphics.fill_pattern.clone()
         {
-            self.pattern_admits_a_cut(&name)?;
+            self.pattern_admits_a_cut(&name, widened)?;
         }
         if stroked && let Some(name) = self.graphics.stroke_pattern.clone() {
-            self.pattern_admits_a_cut(&name)?;
+            self.pattern_admits_a_cut(&name, widened)?;
         }
         let regions = self.region_bounds();
         let to_display = mapping(path.ctm);

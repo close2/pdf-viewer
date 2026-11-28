@@ -56,8 +56,11 @@ pub(super) use split::Moved;
 /// enclosed by the structure element and its children" as `/ActualText` is (ADR 3926).
 const ELEMENT_DESCRIBING: [&[u8]; 4] = [b"ActualText", b"Alt", b"E", b"Phoneme"];
 
-/// The entries of a field that hold or restore its value (Table 226, Table 228).
-const VALUE_ENTRIES: [&[u8]; 3] = [b"V", b"RV", b"DV"];
+/// The entries of a field that hold or restore its value (Table 226, Table 228), and a choice
+/// field's `/I`, Table 230's "array of integers … representing the zero-based indices in the Opt
+/// array of the currently selected option items", which with the `/Opt` kept states the value
+/// exactly (2324-D03).
+const VALUE_ENTRIES: [&[u8]; 4] = [b"V", b"RV", b"DV", b"I"];
 
 /// The `/Redact` annotations of `page`, which §12.5.6.23 removes: "the redact annotations are
 /// removed from the PDF document".
@@ -246,9 +249,21 @@ fn without(dict: &Dictionary, keys: &[&[u8]]) -> Option<(Dictionary, Vec<String>
 }
 
 /// The fields whose value a removed widget showed: each field, from the widget up its `/Parent`
-/// chain, that states a value, written without it (Table 226's inheritable `/V` and `/DV`).
-pub(super) fn field_values(document: &Document, removed: &HashSet<ObjectId>) -> Vec<Restated> {
+/// chain, that states a value, written without it (Table 226's inheritable `/V` and `/DV`); and
+/// what the field's widgets outside the region still state of the value.
+///
+/// A check box's or radio button's other widgets select their appearance by `/AS`, which
+/// §12.7.5.2.3 and §12.7.5.2.4 tie to the field's value, so a kept widget showing an on state shows
+/// the removed one: it is written with `/AS /Off`, the off state those clauses name (2324-D03). A
+/// text or choice field's other widget draws the value in its own appearance stream, which
+/// Table 166 requires the widget to keep; ADR 3725 leaves a copy outside the region the reader's
+/// to redact, so each such widget is named in a warning instead (2324-D04, ADR 3947).
+pub(super) fn field_values(
+    document: &Document,
+    removed: &HashSet<ObjectId>,
+) -> (Vec<Restated>, Vec<String>) {
     let mut out: Vec<Restated> = Vec::new();
+    let mut kept: Vec<String> = Vec::new();
     let mut ordered: Vec<ObjectId> = removed.iter().copied().collect();
     ordered.sort_by_key(|id| id.number);
     for widget in ordered {
@@ -291,11 +306,93 @@ pub(super) fn field_values(document: &Document, removed: &HashSet<ObjectId>) -> 
                         widget.number
                     ),
                 });
+                if dropped.iter().any(|entry| entry == "/V") {
+                    other_widgets(document, field, removed, &mut out, &mut kept);
+                }
             }
             at = dict.get("Parent").and_then(Object::as_reference);
         }
     }
-    out
+    (out, kept)
+}
+
+/// The widgets below `field` the region did not take, answered for the value the field lost: a
+/// button's on state restated off, any other field's appearance named.
+fn other_widgets(
+    document: &Document,
+    field: ObjectId,
+    removed: &HashSet<ObjectId>,
+    out: &mut Vec<Restated>,
+    kept: &mut Vec<String>,
+) {
+    let button = field_type(document, field).is_some_and(|kind| kind == b"Btn");
+    let mut pending = vec![(field, 0usize)];
+    let mut seen: HashSet<ObjectId> = HashSet::new();
+    while let Some((id, depth)) = pending.pop() {
+        if depth > MAX_DEPTH || !seen.insert(id) {
+            continue;
+        }
+        let Some(dict) = document.get(id).as_dict().cloned() else {
+            continue;
+        };
+        let kids = document.get_key(&dict, "Kids");
+        if let Some(kids) = kids.as_array() {
+            pending.extend(
+                kids.iter()
+                    .filter_map(Object::as_reference)
+                    .map(|kid| (kid, depth.saturating_add(1))),
+            );
+            continue;
+        }
+        if removed.contains(&id) || id == field || out.iter().any(|done| done.id == id) {
+            continue;
+        }
+        if button {
+            let on = document
+                .get_key(&dict, "AS")
+                .as_name()
+                .is_some_and(|state| state.as_bytes() != b"Off");
+            if on {
+                let mut restated = dict.clone();
+                restated.insert(Name::new(&b"AS"[..]), Object::Name(Name::new(&b"Off"[..])));
+                out.push(Restated {
+                    id,
+                    dict: restated,
+                    added: Vec::new(),
+                    kids_added: Vec::new(),
+                    parent_tree_kids: Vec::new(),
+                    filled: Vec::new(),
+                    detail: format!(
+                        "widget {}'s /AS written /Off; it showed field {}'s removed value",
+                        id.number, field.number
+                    ),
+                });
+            }
+        } else if dict.get("AP").is_some() {
+            kept.push(format!(
+                "widget {} of field {} lies outside the region and its /AP still draws the \
+                 field's removed value",
+                id.number, field.number
+            ));
+        }
+    }
+}
+
+/// A field's `/FT`, inherited from its ancestors where it states none (Table 226).
+fn field_type(document: &Document, field: ObjectId) -> Option<Vec<u8>> {
+    let mut at = Some(field);
+    let mut depth = 0;
+    while let Some(id) = at
+        && depth < MAX_DEPTH
+    {
+        depth = depth.saturating_add(1);
+        let dict = document.get(id).as_dict().cloned()?;
+        if let Some(kind) = document.get_key(&dict, "FT").as_name() {
+            return Some(kind.as_bytes().to_vec());
+        }
+        at = dict.get("Parent").and_then(Object::as_reference);
+    }
+    None
 }
 
 /// One content item the removal reached: the page and stream that hold it, and its identifier.
