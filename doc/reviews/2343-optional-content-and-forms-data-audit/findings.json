@@ -1,0 +1,184 @@
+[
+ {
+  "id": "2343-C01",
+  "severity": "high",
+  "kind": "behaviour",
+  "clauses": [
+   "12.7.8.3.2",
+   "Table 249"
+  ],
+  "principle": "CLAUDE.md principle 5; §12.7.8.3.2 (an import replaces the entries the FDF field dictionary states)",
+  "summary": "An FDF field that states no /V clears the target field's value. `read_field` stores an absent /V as `value: None`, `Import::value`'s doc reads that as 'a field whose value is removed', and `import_fields` stores the import over the widget and calls `forget_statements`, which also drops what the person typed. So an FDF that only changes flags (/SetFf, /ClrFf, /F), only gives a push-button /AP, or only replaces a choice field's /Opt erases the value. The clause replaces 'the values of the entries in the FDF field dictionary'; an entry the dictionary does not hold has no value to replace with, and Table 249 makes /V optional. XFDF has the same reading: `Reader::record` starts every <field> at `value: None`, and the unit test `a_field_with_no_value_is_a_field_whose_value_is_removed` pins it.",
+  "code": "crates/pdf-model/src/forms_data.rs:1357-1368 (read_field), 1712-1718 (Import::value doc); crates/pdf-model/src/view/fields.rs:95-107 (import_fields); crates/pdf-model/src/view/annotations.rs:115-120 (FieldValue::Imported); crates/pdf-model/src/xfdf.rs:488-510 (record), 777-790 (the test)",
+  "evidence": "`FieldValue::Imported { value: None, .. }` is drawn and saved as no value (writing.rs:437-450 writes the import); nothing separates 'the file stated /V null' from 'the file stated no /V'.",
+  "first_test": "an_fdf_field_with_only_setff_leaves_the_value_standing: a text field /V (kept); import `<< /Fields [<< /T (f) /SetFf 1 >>] >>`; assert the field's shown value is still (kept) and its ReadOnly bit is set.",
+  "fix_group": "G1 an import replaces only what it states"
+ },
+ {
+  "id": "2343-C02",
+  "severity": "high",
+  "kind": "behaviour",
+  "clauses": [
+   "8.11.3.3",
+   "8.11.4.5",
+   "12.5.3"
+  ],
+  "principle": "§8.11.3.3 (an annotation with /OC is visible only if the group says so) and §8.11.4.5 NOTE 2 (cursor tracking and clicks honour on-screen visibility)",
+  "summary": "An annotation that an /OC group hides still behaves as if it were there. The interpreter returns early for a hidden /OC, so nothing is drawn, but `annotation::present`, the gate every hit test shares (`annotation_at`, `link_at`, focus and accessibility), never reads /OC. On a page whose layer is off, an invisible link still follows its action on a click and still changes the cursor, and an invisible widget still takes focus and input. `form::fields` has no /OC test either, and the interpreter's `delegated` early return runs before its /OC test. So a host lays a native control over a widget on an off layer, and the widget appears again as the host's control.",
+  "code": "crates/pdf-model/src/annotation.rs:939-975 (present); crates/pdf-model/src/view/annotations.rs:280-324 (passes, reaches), 335-399 (annotation_at, link_at); crates/pdf-model/src/content/annotations.rs:109-124 (delegated return, then the /OC test); crates/pdf-model/src/form.rs:373-418 (fields), 432-443 (delegated_widgets)",
+  "evidence": "grep finds no '\"OC\"' or optional_content in annotation.rs's interaction gate, view/annotations.rs, form.rs or link.rs. The only /OC reads on annotations are in content/annotations.rs, which decides ink only.",
+  "first_test": "a_link_on_an_off_layer_is_not_followed: a page with `/OCProperties` whose /D /OFF names group G, and a Link annotation /OC G over (100,100); assert `link_at(.., 100, 100)` is None and `form::fields` omits a widget whose /OC is G.",
+  "fix_group": "G2 a hidden layer hides interaction"
+ },
+ {
+  "id": "2343-C03",
+  "severity": "medium",
+  "kind": "behaviour",
+  "clauses": [
+   "12.7.5.4",
+   "12.7.6.2",
+   "12.7.8.3.2"
+  ],
+  "principle": "§12.7.5.4 (/Opt pair: export value for exporting, /V names the displayed option)",
+  "summary": "A choice field does not survive this program's own export and re-import. `exported` sends the /Opt pair's export value, as §12.7.5.4 asks. The import has no inverse, and `form::selected` matches an imported value only against option labels. So `/Opt [[(e1) (One)] [(e2) (Two)]]` with /V (Two) exports (e2). Re-imported, a list box selects nothing and a combo box shows the text 'e2'. A save then writes /V (e2), which names no option's displayed text.",
+  "code": "crates/pdf-model/src/submission.rs:968-992 (exported), 1051 (choice_export); crates/pdf-model/src/view/fields.rs:97-107; crates/pdf-model/src/form.rs:747-795 (selected matches option.label only); crates/pdf-model/src/view/writing.rs:431-470",
+  "evidence": "Traced by a Sonnet pass and re-read by the round: form.rs:788 filters `option.label == *label`, and nothing on the import path reads `Choice::export`.",
+  "first_test": "a_choice_exported_and_imported_selects_the_same_option: the field above; compose an FDF submit, read it back with FormsData::read, import it, and assert the list box's selected indices are [1] and the saved /V is (Two).",
+  "fix_group": "G3 export and import are inverses"
+ },
+ {
+  "id": "2343-C04",
+  "severity": "medium",
+  "kind": "behaviour",
+  "clauses": [
+   "Table 230",
+   "12.7.6.2",
+   "12.7.8.3.2"
+  ],
+  "principle": "Table 230's /Opt ('Each entry shall be a text string representing the on state of the corresponding widget annotation')",
+  "summary": "A check box or radio button with /Opt loses its state when this program exports and re-imports it. `button_export` sends the /Opt string at the on widget's position (Yes) in place of the state name (/0). On import, `replacement_state` turns the string into the bytes 'Yes' and looks for that name in /AP /N. There is none, because the states are /0 and /1, so every widget is drawn off. A save then writes /V /Yes, a state no widget has. Nothing maps an /Opt value back to its widget's index.",
+  "code": "crates/pdf-model/src/submission.rs:993-1011 (exported, toggling branch), 1100 (button_export); crates/pdf-model/src/appearance.rs:5959-5976 (replacement_state); crates/pdf-model/src/form.rs:608-615 (export direction only)",
+  "evidence": "appearance.rs:5973: `Some(states) if states.get_by_name(&Name::new(named.clone())).is_none() => OFF`.",
+  "first_test": "a_radio_group_with_opt_survives_export_and_import: radio field /Opt [(Yes) (No)], kids with /AP /N /0 and /1, /V /0; export as FDF, re-import, and assert widget 0 is on and the saved /V is /0.",
+  "fix_group": "G3 export and import are inverses"
+ },
+ {
+  "id": "2343-C05",
+  "severity": "medium",
+  "kind": "behaviour",
+  "clauses": [
+   "XFDF 3.0 field element",
+   "12.7.5.4"
+  ],
+  "principle": "XFDF 3.0, the field element's content model `( field* | value* | (value? & value-richtext?) )` (doc/XFDF_Spec_3.0.pdf p. 36)",
+  "summary": "A multiple-selection list box does not cross XFDF either way. On import, each closing </value> overwrites the field's value, so `<value>A</value><value>C</value>` imports as (C) and the first choice is lost. On export, `element` writes no <value> for an array /V and says that 'how ISO 19444-1 spells one ... is its section 6.3, which the text this tree holds does not carry'. But the tree holds XFDF 3.0, whose content model `value*` is that spelling: one <value> per selected option.",
+  "code": "crates/pdf-model/src/xfdf.rs:455-470 (close, Element::Value assigns over); crates/pdf-model/src/submission.rs:2049-2066 (element)",
+  "evidence": "`self.fields[index].value = Some(...)` runs once per <value>, with no array built.",
+  "first_test": "xfdf_values_of_a_multiple_selection_import_as_an_array: read `<fields><field name=\"l\"><value>A</value><value>C</value></field></fields>`; assert the field's value is the array [(A) (C)]; and an XFDF submit of /V [(A) (C)] writes two <value> elements.",
+  "fix_group": "G4 XFDF carries what FDF carries"
+ },
+ {
+  "id": "2343-C06",
+  "severity": "medium",
+  "kind": "behaviour",
+  "clauses": [
+   "Table 249",
+   "Table 228",
+   "XFDF 3.0 value-richtext"
+  ],
+  "principle": "Table 249's /RV ('A rich text string'); XFDF 3.0 p. 31 (value-richtext corresponds to /RV)",
+  "summary": "A field's rich text value is never exported, and nothing says so. Neither `fdf` nor `xfdf` reads Table 228's /RV, and `Entry` has no slot for it. A rich-text field submitted or exported as FDF or XFDF arrives with its plain /V only, its formatting is gone after a round trip, and `owed` has no sentence for it. The importers read /RV and value-richtext, so the loss is one-way.",
+  "code": "crates/pdf-model/src/submission.rs:231-239 (Entry), 1863-1957 (fdf), 2002-2071 (xfdf, element)",
+  "evidence": "`grep -n -i rich crates/pdf-model/src/submission.rs` finds nothing.",
+  "first_test": "a_rich_text_field_exports_its_rv: a text field with bit 26 RichText, /V (bold) and /RV (<body><b>bold</b></body>); assert the FDF body's field has /RV, and the XFDF body a <value-richtext>.",
+  "fix_group": "G4 XFDF carries what FDF carries"
+ },
+ {
+  "id": "2343-C07",
+  "severity": "medium",
+  "kind": "behaviour",
+  "clauses": [
+   "Table 246",
+   "7.9.2.2.1"
+  ],
+  "principle": "Table 246's /Encoding (governs a string that 'does not begin with the Unicode prefix ZERO WIDTH NO-BREAK SPACE (U+FEFF)'); §7.9.2.2.1's UTF-8 marker",
+  "summary": "`Encoding::decode` treats only the UTF-16BE marker FE FF as the U+FEFF prefix. §7.9.2.2.1's UTF-8 marker EF BB BF is the same prefix, but it falls through to /Encoding. Under /utf_8, a name or value written with the marker decodes with a leading U+FEFF. `encode_text_string` carries that character on, so the name matches no field (the value is lost), or the value is stored with an invisible character added. Under a registered set (Shift_JIS etc.), a marked UTF-8 string is refused although the table exempts it. Also, /RV is decoded under /Encoding, which Table 246 applies only to /V, /Opt and the field name. Under /utf_8 a PDFDocEncoding /RV with a byte above 7Fh is refused as malformed.",
+  "code": "crates/pdf-model/src/forms_data.rs:432-453 (decode), 1430-1437 (/RV through encoding.decode)",
+  "evidence": "decode tests `bytes.starts_with(&[254, 255])` only. pdf_syntax's text_string.rs:167 knows UTF8_PREFIX, so the pieces exist.",
+  "first_test": "an_fdf_utf8_marked_name_matches_under_utf_8_encoding: /Encoding /utf_8, /T <EFBBBF6E616D65> (\"name\" with the marker), /V (x); assert it matches field `name` and the value has no U+FEFF.",
+  "fix_group": "G5 FDF strings"
+ },
+ {
+  "id": "2343-C08",
+  "severity": "medium",
+  "kind": "behaviour",
+  "clauses": [
+   "Table 240 bit 9",
+   "Table 240 bit 4"
+  ],
+  "principle": "Table 240 bit 9 ('If set, all other flags shall be ignored except GetMethod')",
+  "summary": "A SubmitPDF action with GetMethod sends nothing. `whole_document` sets `Method::Get` and puts the PDF in `body`. `transmit` does `agent.get(url).call()` and drops the body, so the server gets an empty GET, and `owed` says nothing. The clause does not say how a GET carries a document. The choice has to be stated (POST anyway, or refuse by name), not silent.",
+  "code": "crates/pdf-model/src/submission.rs:741-753 (whole_document); crates/viewer-host/src/submit.rs:314-321 (transmit)",
+  "evidence": "Found by a Sonnet pass over Table 240 and re-read by the round.",
+  "first_test": "submit_pdf_with_get_method_names_the_body_it_cannot_send: SubmitForm /Flags 264 (bits 4 and 9); assert the composed Submission either POSTs the body or carries an owed sentence, and never a Method::Get with a non-empty body.",
+  "fix_group": "G6 submit-form"
+ },
+ {
+  "id": "2343-C09",
+  "severity": "low",
+  "kind": "behaviour",
+  "clauses": [
+   "Table 240 bit 4",
+   "RFC 3986 3.5"
+  ],
+  "principle": "RFC 3986 section 3.5 (the fragment follows the query)",
+  "summary": "`with_query` appends `?query` or `&query` to the end of /F. A URL with a fragment, `http://h/p#x`, becomes `http://h/p#x?a=b`, so the form data is inside the fragment, which a client never sends.",
+  "code": "crates/pdf-model/src/submission.rs:2666-2672",
+  "evidence": "Only a '?' in the URL is handled.",
+  "first_test": "a_get_submission_puts_the_query_before_the_fragment: /F (http://h/p#x), GetMethod, one field a=b; assert the URL is http://h/p?a=b#x.",
+  "fix_group": "G6 submit-form"
+ },
+ {
+  "id": "2343-C10",
+  "severity": "low",
+  "kind": "behaviour",
+  "clauses": [
+   "8.11.4.5"
+  ],
+  "principle": "§8.11.4.5 (manual changes write the view state; Print and Export are overlays)",
+  "summary": "`ViewState::set_group` compares the requested state with `content.state(group)`. That is the effective state, the Print or Export overlay while one stands, not the view-side state that `apply` writes. During a print, a panel change whose target equals the overlay's value is refused as 'unchanged', although it would change what the person sees afterwards.",
+  "code": "crates/pdf-model/src/view/optional_content.rs:76-90 (set_group); crates/pdf-model/src/optional_content.rs:596-600 (effective), 683-688 (state_of)",
+  "evidence": "`state` answers through `effective()`.",
+  "first_test": "a_panel_change_during_print_reaches_the_view_state: a group ON in view, a Print /AS turning it OFF; set_purpose(Print); set_group(g, false); set_purpose(View); assert the group is OFF.",
+  "fix_group": "G7 optional content details"
+ },
+ {
+  "id": "2343-C11",
+  "severity": "low",
+  "kind": "documentation",
+  "clauses": [
+   "CLAUDE.md Where knowledge lives"
+  ],
+  "principle": "CLAUDE.md 'a comment carries the current reason and nothing about how it got there' (ADR 1023)",
+  "summary": "The module comment of optional_content.rs, under 'What is deliberately not here', tells its own history. It quotes the sentence it used to carry and says the sentence 'stayed'. The gates (`round_numbers`, `ledger_notes`) do not catch this shape. The paragraph should say only what is not here today (/Configs, /Name, /Creator).",
+  "code": "crates/pdf-model/src/optional_content.rs:40-48",
+  "evidence": "'This section listed five entries and four of them arrived ... and the sentence stayed'.",
+  "first_test": "none: a documentation edit. Check with `grep -n 'used to\\|stayed\\|arrived' crates/pdf-model/src/optional_content.rs`.",
+  "fix_group": "G8 documentation"
+ },
+ {
+  "id": "2343-C12",
+  "severity": "low",
+  "kind": "documentation",
+  "clauses": [
+   "Table 246",
+   "CLAUDE.md principle 1"
+  ],
+  "principle": "CLAUDE.md (a user's change is written back by §7.5.6's incremental update); principle 4 (the comment states the real reason)",
+  "summary": "Two reasons in the forms-data code are wrong. forms_data.rs says applying /Differences 'would mean writing the target file, which principle 5 puts outside this project'. Principle 5 is about the specification as the source of truth, and CLAUDE.md puts what a user does into an incremental update. The real reason is that Table 246 gives /Differences to the submission, not the import. And `compose`'s `# Errors` names 'XFDF' as a Refusal, which XFDF is no longer: `Refusal` has no such variant.",
+  "code": "crates/pdf-model/src/forms_data.rs:84-86; crates/pdf-model/src/submission.rs:292-294",
+  "evidence": "Refusal's variants are Unsavable, Undelimitable and Unpackaged (submission.rs:180-217).",
+  "first_test": "none: a documentation edit.",
+  "fix_group": "G8 documentation"
+ }
+]
