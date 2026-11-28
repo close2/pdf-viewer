@@ -2855,6 +2855,12 @@ const HEADER_SCAN: usize = 4096;
 pub(in crate::archive) struct Headers {
     /// The packet each metadata stream is to carry in place of the one it holds.
     pub(in crate::archive) packets: BTreeMap<ObjectId, Vec<u8>>,
+    /// The streams whose header lost an attribute, which is
+    /// [`super::super::rewrite::Rewrite::PacketHeaderAttributes`].
+    pub(in crate::archive) header_cut: BTreeSet<ObjectId>,
+    /// The streams whose packet lost character data ISO 16684-1 section 7.2 admits nowhere, which
+    /// is [`super::super::rewrite::Rewrite::StrayCharacterDataRemoved`] (`doc/adr/3913`).
+    pub(in crate::archive) strays_cut: BTreeSet<ObjectId>,
 }
 
 impl Headers {
@@ -2862,6 +2868,15 @@ impl Headers {
     pub(in crate::archive) fn packet(&self, at: ObjectId) -> Option<&Vec<u8>> {
         self.packets.get(&at)
     }
+}
+
+/// Which of the two framing cuts [`prepare_headers`] is asked to make.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Framing {
+    /// ISO 19005-2 section 6.6.2.1's deprecated header attributes.
+    pub(super) headers: bool,
+    /// The character data ISO 16684-1 section 7.2 admits outside no simple value.
+    pub(super) strays: bool,
 }
 
 /// Cuts the deprecated attributes out of every packet header the validator reported one in.
@@ -2873,9 +2888,26 @@ pub(super) fn prepare_headers(
     document: &Document,
     input: &pdf_archive::Report,
     fresh: Option<&Fresh>,
+    framing: Framing,
 ) -> Result<Headers, Because> {
+    let mut headers = Headers::default();
+    if framing.headers {
+        cut_headers(document, input, fresh, &mut headers)?;
+    }
+    if framing.strays {
+        cut_stray_character_data(document, input, fresh, &mut headers)?;
+    }
+    Ok(headers)
+}
+
+/// The header half of [`prepare_headers`].
+fn cut_headers(
+    document: &Document,
+    input: &pdf_archive::Report,
+    fresh: Option<&Fresh>,
+    headers: &mut Headers,
+) -> Result<(), Because> {
     let sites = sites::packet_headers(input)?;
-    let mut packets = BTreeMap::new();
     for at in sites.at {
         // A stream whose packet is being replaced outright has no header of the producer's left
         // to cut: the fresh packet states none of the deprecated attributes by construction, so
@@ -2897,10 +2929,69 @@ pub(super) fn prepare_headers(
         if states_a_deprecated_header_attribute(&cut) {
             return Err(Because::NotBuiltYet(HEADER_NOT_CUT));
         }
-        packets.insert(at, cut);
+        headers.packets.insert(at, cut);
+        headers.header_cut.insert(at);
     }
-    Ok(Headers { packets })
+    Ok(())
 }
+
+/// The character-data half of [`prepare_headers`]: every packet the validator found stray
+/// character data in loses it, in the bytes the header cut left where it edited the same packet.
+///
+/// Read back by the validator's own reading, `prepare_properties`' rule: a packet that still
+/// holds a stray run afterwards, or that no longer states the properties it stated, is refused
+/// rather than written half-edited.
+fn cut_stray_character_data(
+    document: &Document,
+    input: &pdf_archive::Report,
+    fresh: Option<&Fresh>,
+    headers: &mut Headers,
+) -> Result<(), Because> {
+    let (at, elsewhere) = sites::objects_named(input, &[STRAYS_REQUIREMENT])?;
+    if elsewhere {
+        return Err(Because::NotBuiltYet(STRAYS_NOT_CUT));
+    }
+    for at in at {
+        // A replaced packet holds none of the producer's text, stray or not.
+        if fresh.is_some_and(|fresh| fresh.packet(at).is_some()) {
+            continue;
+        }
+        let bytes = if let Some(cut) = headers.packets.get(&at) {
+            cut.clone()
+        } else {
+            let Object::Stream(stream) = document.get(at) else {
+                return Err(Because::NotBuiltYet(STRAYS_NOT_CUT));
+            };
+            document
+                .decoded_stream_data(&stream)
+                .ok_or(Because::NotBuiltYet(STRAYS_NOT_CUT))?
+                .to_vec()
+        };
+        let cut = xmp::remove_stray_character_data(&bytes)
+            .map_err(|_| Because::NotBuiltYet(STRAYS_NOT_CUT))?;
+        let before = xmp::Xmp::parse(&bytes).map_err(|_| Because::NotBuiltYet(STRAYS_NOT_CUT))?;
+        let after = xmp::Xmp::parse(&cut).map_err(|_| Because::NotBuiltYet(STRAYS_NOT_CUT))?;
+        let still = xmp::Xmp::stray_character_data(&cut)
+            .map_err(|_| Because::NotBuiltYet(STRAYS_NOT_CUT))?;
+        if !still.is_empty() || before.properties() != after.properties() {
+            return Err(Because::NotBuiltYet(STRAYS_NOT_CUT));
+        }
+        headers.packets.insert(at, cut);
+        headers.strays_cut.insert(at);
+    }
+    Ok(())
+}
+
+/// ISO 19005-2 section 6.6.2.1 and ISO 19005-4 section 6.7.2.1's row the cut answers.
+const STRAYS_REQUIREMENT: &str = "metadata/xmp-character-data-only-in-simple-values";
+
+/// Why stray character data is not cut.
+const STRAYS_NOT_CUT: &str = "an XMP packet in this file holds character data outside every \
+     simple value, where ISO 16684-1 section 7.2 admits none, and this conversion cannot cut it \
+     out: the finding names no metadata stream, the packet is not UTF-8 text this tree can \
+     parse, or the packet read back after the cut still holds such text or no longer states \
+     the properties it stated. The text expresses no property, so a cut that could be made \
+     would lose no value (doc/adr/3913)";
 
 /// The two attributes ISO 16684-1 deprecates and ISO 19005 forbids in a packet header.
 const DEPRECATED_HEADER_ATTRIBUTES: [&[u8]; 2] = [b"bytes", b"encoding"];

@@ -157,6 +157,19 @@ pub(super) const REMEDIES: &[Remedy] = &[
         requirement: "metadata/xmp-packet-header-attributes",
         answer: Answer::Mechanical(Rewrite::PacketHeaderAttributes),
     },
+    // ISO 19005-2 section 6.6.2.1, ISO 19005-4 section 6.7.2.1, through ISO 16684-1 section
+    // 7.2: character data outside every simple value is no value of the data model, so cutting
+    // it leaves every property as it was. Stated rather than mechanical because the text is the
+    // producer's even where it means nothing, and the report says it went (`doc/adr/3913`);
+    // `super::super::prepare` refuses a packet the cut would change the properties of.
+    Remedy {
+        requirement: "metadata/xmp-character-data-only-in-simple-values",
+        answer: Answer::Stated(
+            None,
+            Rewrite::StrayCharacterDataRemoved,
+            STRAY_CHARACTER_DATA_REINTERPRETS,
+        ),
+    },
 ];
 
 /// This family's rows of [`super::CONDITIONAL`].
@@ -171,10 +184,6 @@ pub(super) const REFUSED_BY_NAME: &[(&str, Because)] = &[
     (
         "metadata/provenance-recorded-action-fields-four",
         Because::TheFence(HISTORY_IS_WHAT_HAPPENED),
-    ),
-    (
-        "metadata/xmp-character-data-only-in-simple-values",
-        Because::NotBuiltYet(XMP_STRAY_CHARACTER_DATA_NOT_REMOVED),
     ),
 ];
 
@@ -206,20 +215,12 @@ const HISTORY_IS_WHAT_HAPPENED: &str = "ISO 19005-4 section 6.7.5 requires every
      is for. This converter adds its own history entries for what it does \
      (doc/pdf-a-conversion-limits.md section 4.2); it does not complete a producer's";
 
-/// Why character data outside a simple value is left where it is.
-///
-/// The census ratchet catches this (ADR 0956) — a requirement `pdf-archive` learns to check is a
-/// requirement this verb owes an answer to, which is the ratchet's whole purpose.
-const XMP_STRAY_CHARACTER_DATA_NOT_REMOVED: &str = "this packet writes non-white character data \
-     somewhere the XMP standard's serialisation admits none — that standard allows white space \
-     anywhere the RDF syntax does and confines everything else to the element content of a leaf \
-     representing a simple value, so what is here expresses no XMP value at all. Cutting it is \
-     the same span surgery doc/pdf-a-conversion-limits.md section 3.9 already describes for a \
-     property, but the remover in pdf_model::xmp takes a property name and this text belongs to \
-     no property — it needs a second entry point keyed on the span the reader already records. \
-     Whether taking it out is mechanical or an authorised loss is a question this row does not \
-     settle: it expresses nothing a reader of the packet can use, and it is still bytes somebody \
-     wrote, which is section 3.9's shape exactly";
+/// What cutting character data outside every simple value asserts (`doc/adr/3913`).
+const STRAY_CHARACTER_DATA_REINTERPRETS: &str = "an XMP packet in this file held character \
+     data outside every simple value, where the XMP standard's serialisation admits only white \
+     space, and that text is cut out. It expressed no property, so the packet states the same \
+     properties with the same values afterwards; what goes is text the producer wrote that no \
+     reader of the metadata could read as anything";
 
 /// What a container missing a field the file states nowhere costs: section 3.9's loss.
 pub(super) const CONTAINER_DISCARDED: Answer =

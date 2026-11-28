@@ -727,6 +727,15 @@ pub enum Rewrite {
     /// the bytes those left rather than off the producer's original — which is why the
     /// preparation is threaded through them rather than applied beside them.
     PacketHeaderAttributes,
+    /// Character data an XMP packet holds where its serialisation admits none is cut out.
+    ///
+    /// ISO 19005-2 section 6.6.2.1 and ISO 19005-4 section 6.7.2.1 send a packet to ISO 16684-1,
+    /// whose section 7.2 keeps character data that is not white space out of everything but the
+    /// leaf element of a simple value. A run anywhere else is no value of the data model, so the
+    /// packet states the same properties without it; `pdf_model::xmp::remove_stray_character_data`
+    /// is the cut, and it is prepared with the header cut, before the writers that rewrite the
+    /// RDF, so that every later edit carries it (`doc/adr/3913`).
+    StrayCharacterDataRemoved,
     /// The catalog's `/NeedsRendering` is removed.
     ///
     /// ISO 19005-2 section 6.4.2 and ISO 19005-4 section 6.4.2 forbid the key. §7.7.2's Table 29
@@ -1694,6 +1703,10 @@ impl Rewrite {
                 "an XMP packet header loses the deprecated bytes or encoding attribute, leaving \
                  every other byte of the packet as its producer wrote it"
             }
+            Self::StrayCharacterDataRemoved => {
+                "an XMP packet loses the character data it held outside every simple value, which \
+                 expressed no property; every property and every other byte stay as written"
+            }
             Self::NeedAppearancesCleared => {
                 "the interactive form dictionary's NeedAppearances goes, so no reader is asked to \
                  rebuild the form's appearances; every visible widget the file provided none for \
@@ -2076,6 +2089,7 @@ impl Rewrite {
             Self::UnreferencedResourceRemoved => "unreferenced-resource-removed",
             Self::BaseFontNamed => "base-font-named",
             Self::PacketHeaderAttributes => "packet-header-attributes",
+            Self::StrayCharacterDataRemoved => "stray-character-data-removed",
             Self::NeedsRendering => "needs-rendering",
             Self::NeedAppearancesCleared => "need-appearances-cleared",
             Self::WidgetAppearance => "widget-appearance",

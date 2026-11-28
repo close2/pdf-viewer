@@ -84,10 +84,10 @@ pub(super) use metadata::{
 };
 pub use metadata::{CARRIED_INFORMATION_NAMESPACE, CARRIED_INFORMATION_PREFIX, carried_local_name};
 use metadata::{
-    Edited, Gained, Information, NotCarried, Recording, document_packet, prepare_amendment,
-    prepare_field_descriptions, prepare_fresh_packets, prepare_headers, prepare_information,
-    prepare_properties, prepare_respellings, prepare_schema_descriptions, schema_packets,
-    the_packet,
+    Edited, Framing, Gained, Information, NotCarried, Recording, document_packet,
+    prepare_amendment, prepare_field_descriptions, prepare_fresh_packets, prepare_headers,
+    prepare_information, prepare_properties, prepare_respellings, prepare_schema_descriptions,
+    schema_packets, the_packet,
 };
 
 /// The `parameters` field of that action.
@@ -620,9 +620,9 @@ impl Prepared {
         // An unreadable profile's alternate route writes device colour the input did not use, and
         // section 6.2.4.3 of either part licenses it through an output intent: so the intent is
         // prepared as the input's own device rows would have asked for it (`doc/adr/1990`).
-        let reading = super::icc::Reading::of(plan.target);
-        if failed.contains(reading.site())
-            && let Ok(alternates) = super::icc::Alternates::of(document, reading)
+        let readings = super::icc::Reading::failed_of(plan.target, &failed);
+        if !readings.is_empty()
+            && let Ok(alternates) = super::icc::Alternates::of(document, &readings)
         {
             for family in alternates.families {
                 failed.insert(match family {
@@ -1013,9 +1013,15 @@ impl Prepared {
             prepare_fresh_packets(document, catalog.as_ref(), &failed)
         });
         // ISO 19005-2 section 6.6.2.1's header attributes are cut before the two writers that
-        // rewrite the RDF this header wraps, on the bytes the file holds rather than theirs.
-        let headers = asked(wanted(Rewrite::PacketHeaderAttributes), || {
-            prepare_headers(document, input, fresh.as_ref().ok())
+        // rewrite the RDF this header wraps, on the bytes the file holds rather than theirs, and
+        // the character data ISO 16684-1 section 7.2 admits nowhere goes in the same pass: both
+        // cuts leave every property as it was, so the writers after them read the same RDF.
+        let framing = Framing {
+            headers: wanted(Rewrite::PacketHeaderAttributes),
+            strays: wanted(Rewrite::StrayCharacterDataRemoved),
+        };
+        let headers = asked(framing.headers || framing.strays, || {
+            prepare_headers(document, input, fresh.as_ref().ok(), framing)
         });
         // Section 6.6.2.3.1's removals precede the restate — the catalog's packet is one they edit.
         let properties = asked(wanted(Rewrite::PropertyOutsideItsSchema), || {
@@ -2171,7 +2177,9 @@ impl Prepared {
             Rewrite::DuplicateProfileWrittenDeviceCmyk => {
                 self.owed.duplicate_profiles.as_ref().err().copied()
             }
-            Rewrite::PacketHeaderAttributes => self.owed.packet_headers.as_ref().err().copied(),
+            Rewrite::PacketHeaderAttributes | Rewrite::StrayCharacterDataRemoved => {
+                self.owed.packet_headers.as_ref().err().copied()
+            }
             Rewrite::SymbolicTrueTypeEncodingRemoved => {
                 self.owed.symbolic_encodings.as_ref().err().copied()
             }
@@ -2679,7 +2687,10 @@ impl Owed {
                 super::overprint::zeroing(document, survey)
             }),
             profile_alternates: asked(wanted(Rewrite::ProfileAlternateWritten), || {
-                super::icc::Alternates::of(document, super::icc::Reading::of(plan.target))
+                super::icc::Alternates::of(
+                    document,
+                    &super::icc::Reading::failed_of(plan.target, failed),
+                )
             }),
             duplicate_profiles: asked(wanted(Rewrite::DuplicateProfileWrittenDeviceCmyk), || {
                 let survey = survey.ok_or(Because::NotBuiltYet(NOT_ASKED_FOR))?;

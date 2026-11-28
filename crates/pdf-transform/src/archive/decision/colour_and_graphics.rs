@@ -511,6 +511,18 @@ pub(super) const REMEDIES: &[Remedy] = &[
             PROFILE_ALTERNATE_REINTERPRETS,
         ),
     },
+    // ISO 19005-2 section 6.2.4.2's first sentence, read for the specification a profile's header
+    // claims: a profile claiming iccMAX that this reader does not draw through is written as its
+    // Table 65 alternate, which is what the page showed, and one it draws through is refused in
+    // `super::super::icc` (`doc/adr/3914`).
+    Remedy {
+        requirement: "graphics/icc-profiles-claim-a-permitted-edition",
+        answer: Answer::Stated(
+            None,
+            Rewrite::ProfileAlternateWritten,
+            EDITION_ALTERNATE_REINTERPRETS,
+        ),
+    },
     // ISO 19005-4 section 6.2.4.2's tag row, which holds a profile to the edition its own header
     // names: the same three answers, read by the part's own text (`doc/adr/2006`).
     Remedy {
@@ -741,12 +753,6 @@ pub(super) const REFUSED_BY_NAME: &[(&str, Because)] = &[
         "graphics/destination-profile-states-a-correct-profile-id",
         Because::NotBuiltYet(DESTINATION_PROFILE_NOT_REPLACED),
     ),
-    // ISO 19005-2 section 6.2.4.2, ISO 19005-4 section 6.2.4.2: an `ICCBased` space's own. Both
-    // parts' tag rows are answered in `REMEDIES` (`doc/adr/1990`, `doc/adr/2006`).
-    (
-        "graphics/icc-profiles-claim-a-permitted-edition",
-        Because::NotBuiltYet(ICC_SPACE_PROFILE_NOT_REPLACED),
-    ),
     // ISO 19005-2 section 6.2.3, ISO 19005-4 section 6.2.3: the shape of the array itself.
     (
         "graphics/page-output-intents-have-the-same-shape",
@@ -792,14 +798,6 @@ const DESTINATION_PROFILE_NOT_REPLACED: &str = "the destination profile this fil
      profile it has, sRGB or the one --output-intent-profile supplies, but replacing the profile \
      a document already holds changes what every device colour in the file means, which is \
      doc/adr/0927's statement rather than a repair. That replacement path is not built";
-
-/// Why an `ICCBased` space's own profile is not replaced.
-const ICC_SPACE_PROFILE_NOT_REPLACED: &str = "an ICCBased colour space in this file carries a \
-     profile ISO 19005 does not admit. Unlike an output intent's, this profile is what the \
-     page's colours are given in: replacing it recolours everything drawn through the space, and \
-     falling back on §8.6.5.5's alternate space puts a device space where a managed one was. \
-     Both are doc/pdf-a-conversion-limits.md section 3's kind of loss, neither is built, and \
-     nothing in the file supplies a corrected profile";
 
 /// Why a page's own `/OutputIntents` array is not reconciled.
 const PAGE_OUTPUT_INTENTS_NOT_TIDIED: &str = "a page of this file states an OutputIntents array \
@@ -938,6 +936,17 @@ const OVERPRINT_MODE_REINTERPRETS: &str = "a graphics state in this file sets ov
      mark, so every mark is drawn where it was. A processor that treated the space as its press's \
      and overprinted no longer leaves the colour under the marks' zero components, which is the \
      dependence on the processor the requirement removes. The report names every graphics state \
+     rewritten";
+
+/// What writing an iccMAX profile's alternate asserts (`doc/adr/3914`).
+const EDITION_ALTERNATE_REINTERPRETS: &str = "an ICCBased colour space in this file carries a \
+     profile whose header claims ICC.2's iccMAX, which is none of the four ICC editions ISO \
+     19005-2 section 6.2.4.2 admits, and this reader cannot draw through it, so it drew the \
+     space in ISO 32000-2 8.6.5.5's Table 65 alternate - the Alternate entry, or the device \
+     space of N - which that table makes the space used where the profile is not supported. \
+     That alternate is written where the ICCBased array was, so every colour is stated as this \
+     reader showed it. What changes is for a processor that could read the profile: its colours \
+     there were managed, and now they are the alternate's. The report counts every array \
      rewritten";
 
 /// What writing an unreadable profile's alternate asserts (`doc/adr/1990`).
