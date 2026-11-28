@@ -82,6 +82,117 @@ pub(crate) enum Bind {
     DataRef(String),
 }
 
+/// A `subform`'s or `subformSet`'s `occur` (XFA 3.3 pages 263 and 339–345, the element at page
+/// 786).
+///
+/// **The defaults are a reading, because the text gives two.** Page 339 opens by giving every
+/// missing attribute of a present element the default 1, and page 786 gives `initial` a default
+/// of 1; pages 263, 340, 341 and 357 say `max` and `initial` duplicate `min`, and page 357's
+/// Example 9.17 is built on it. The majority, and the one with a worked example, is taken: an
+/// absent `min` is 1, an absent `max` and an absent `initial` are the `min` (ADR 3917).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Occur {
+    /// The fewest instances a non-empty merge makes at one place (page 343).
+    pub(crate) min: u32,
+    /// The most a non-empty merge makes at one place; `None` for page 341's -1, no limit.
+    pub(crate) max: Option<u32>,
+    /// How many an empty merge makes (page 339).
+    pub(crate) initial: u32,
+}
+
+impl Default for Occur {
+    /// Page 339: with no `occur` element, all three bounds are 1.
+    fn default() -> Self {
+        Self {
+            min: 1,
+            max: Some(1),
+            initial: 1,
+        }
+    }
+}
+
+impl Occur {
+    /// Reads an `occur` element. A bound that does not read as the integer page 786 gives it —
+    /// a `min` or `initial` below zero, a `max` below -1 — is read as absent and noted.
+    fn read(occur: &Element, noted: &mut Vec<&'static RepairClass>) -> Self {
+        let mut bound = |name: &str| -> Option<i64> {
+            let value = occur.attribute(name)?;
+            let read = value.trim().parse::<i64>().ok().filter(|&n| {
+                // Page 341 lets `max` alone be -1; the others are non-negative integers.
+                n >= if name == "max" { -1 } else { 0 }
+            });
+            if read.is_none() {
+                note(noted, &crate::repair::XFA_TEMPLATE_ATTRIBUTE_UNUSABLE);
+            }
+            read
+        };
+        let saturate = |n: i64| u32::try_from(n).unwrap_or(u32::MAX);
+        let min = bound("min").map_or(1, saturate);
+        let max = match bound("max") {
+            Some(-1) => None,
+            Some(n) => Some(saturate(n)),
+            None => Some(min),
+        };
+        let initial = bound("initial").map_or(min, saturate);
+        Self { min, max, initial }
+    }
+
+    /// Whether the bounds differ or are unbounded, page 333's dynamic subform.
+    pub(crate) fn varies(self) -> bool {
+        self.max != Some(self.min)
+    }
+}
+
+/// A container's `presence` (XFA 3.3 pages 67–68), which page 68 says leaves data binding
+/// alone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Presence {
+    /// `visible`, the default the `subform` element gives first (page 841).
+    #[default]
+    Visible,
+    /// `hidden`: takes no space and is not drawn, but calculates.
+    Hidden,
+    /// `invisible`: takes its space and is not drawn.
+    Invisible,
+    /// `inactive`: hidden, and its calculations, validations and events do not run.
+    Inactive,
+}
+
+impl Presence {
+    fn of(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some("hidden") => Self::Hidden,
+            Some("invisible") => Self::Invisible,
+            Some("inactive") => Self::Inactive,
+            // The default, which a value the grammar does not list falls back to as well.
+            _ => Self::Visible,
+        }
+    }
+}
+
+/// A `subformSet`'s `relation` (XFA 3.3 pages 349–353; the attribute at page 851 lists
+/// `ordered` first, its default).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Relation {
+    /// Every member, in template order, as a nameless subform would hold them.
+    #[default]
+    Ordered,
+    /// The member whose data comes first, and only it.
+    Choice,
+    /// Every member, those that match data first and in data order.
+    Unordered,
+}
+
+impl Relation {
+    fn of(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some("choice") => Self::Choice,
+            Some("unordered") => Self::Unordered,
+            _ => Self::Ordered,
+        }
+    }
+}
+
 /// A container's picture clauses: the `picture` of its `ui` (the edit pattern), its `bind` (the
 /// data pattern) and its `validate`, as XFA 3.3 page 161's table names them.
 #[derive(Debug, Clone, Default)]
@@ -405,8 +516,12 @@ pub(crate) struct Container {
     pub(crate) locale: Option<String>,
     /// Its picture clauses.
     pub(crate) pictures: Pictures,
-    /// Whether its `occur` bounds differ or are unbounded, page 333's dynamic subform.
-    pub(crate) occurs_variably: bool,
+    /// Its `occur` (pages 263 and 339–345); every bound 1 where it states none.
+    pub(crate) occur: Occur,
+    /// Its `presence` as the template states it (page 67), which no script has changed.
+    pub(crate) presence: Presence,
+    /// A `subformSet`'s `relation` (page 349); `ordered` for every other container.
+    pub(crate) relation: Relation,
     /// Its `calculate`'s script, where it holds a non-blank one (page 379).
     pub(crate) calculation: Option<Script>,
     /// Its `calculate`'s `override` (page 641).
@@ -450,7 +565,7 @@ impl Container {
     /// corpora that states it, `bug1815476.pdf`, carries a `datasets` packet whose values sit
     /// directly under the root's data group, which is that reading's evidence and not its source
     /// (ADR 2396).
-    fn transparent_to_binding(&self) -> bool {
+    pub(crate) fn transparent_to_binding(&self) -> bool {
         match self.class {
             Class::Area | Class::SubformSet => true,
             Class::Subform => {
@@ -549,7 +664,9 @@ impl Template {
                     .filter(|locale| !locale.trim().is_empty())
                     .map(str::to_owned),
                 pictures: Pictures::default(),
-                occurs_variably: false,
+                occur: Occur::default(),
+                presence: Presence::of(element.attribute("presence")),
+                relation: Relation::of(element.attribute("relation")),
                 calculation: None,
                 calc_override: Override::Error,
                 validation: None,
@@ -594,6 +711,11 @@ impl Template {
         self.legacy_events
     }
 
+    /// The top-level containers, the root subform among them, in document order.
+    pub(crate) fn roots(&self) -> &[usize] {
+        &self.roots
+    }
+
     /// How many containers the template holds.
     pub(crate) fn container_count(&self) -> usize {
         self.containers.len()
@@ -630,7 +752,7 @@ impl Template {
         if self.containers.iter().any(|c| c.class == Class::SubformSet) {
             return Some("its template holds a subformSet");
         }
-        if self.containers.iter().any(|c| c.occurs_variably) {
+        if self.containers.iter().any(|c| c.occur.varies()) {
             return Some("its template lets a container occur a varying number of times");
         }
         None
@@ -974,22 +1096,7 @@ fn read_properties(
             }
             "event" => read_event(container, tree, child, property),
             "calculate" => read_calculate(container, tree, child, property),
-            "occur" => {
-                let mut bound = |name: &str, default: i64| {
-                    let Some(value) = property.attribute(name) else {
-                        return default;
-                    };
-                    value.trim().parse::<i64>().unwrap_or_else(|_| {
-                        note(noted, &crate::repair::XFA_TEMPLATE_ATTRIBUTE_UNUSABLE);
-                        default
-                    })
-                };
-                // *Repeating Elements using Occurrence Limits*: an absent `min` is 1 and an absent
-                // `max` duplicates the `min`.
-                let min = bound("min", 1);
-                let max = bound("max", min);
-                container.occurs_variably = max < 0 || min != max;
-            }
+            "occur" => container.occur = Occur::read(property, noted),
             _ => {}
         }
     }

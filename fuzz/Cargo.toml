@@ -442,6 +442,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "xfa_merge"
+path = "fuzz_targets/xfa_merge.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "confined_stream"
 path = "fuzz_targets/confined_stream.rs"
 test = false
