@@ -885,9 +885,17 @@ fn signatures(
             index,
             now: trust.anchors.at(),
             signatures: &signatures,
+            later: None,
+        };
+        // Compared once and lent twice: the verdict needs what the comparison came to before it
+        // says the word, and `modifications` words the comparison itself.
+        let compared = Compared::of(signature, document, &permissions);
+        let asked = Asked {
+            later: compared.later(),
+            ..asked
         };
         about_one(signature, document, length, &asked, notes, fetchable);
-        modifications(signature, document, &permissions, notes);
+        modifications(&compared, notes);
     }
     permissions_stated(&permissions, notes);
     security_store(&store, &material, notes);
@@ -967,6 +975,9 @@ struct Asked<'a> {
     index: usize,
     /// The host's instant, at which a token's authority is asked about.
     now: pdf_signature::x509::Instant,
+    /// What the comparison with the revision this signature signed came to, where it stops the
+    /// word (§12.8.2.2 to §12.8.2.4, ADR 3937).
+    later: Option<pdf_signature::verdict::binding::Later>,
 }
 
 /// What §12.8.5's chain contributes to a verdict on any signature in this document.
@@ -1459,8 +1470,8 @@ fn about_one(
             // requires such a tail for a DSS. So for the dictionaries Table 255 holds to the whole
             // file (`Signature::must_cover_whole_file`), the tail is a departure only where the
             // range does not stop at an end-of-file marker (`Signature::covers_its_revision`,
-            // ADR 3230). It is still not a verdict on the signature: this program has no trust
-            // store and says what the file states.
+            // ADR 3230). Whether it stops the word is `verdict::Binding`'s, which the verdict
+            // below reads (ADR 3937).
             pdf_signature::signature::Coverage::Unsigned { tail } => {
                 if signature.must_cover_whole_file()
                     && !signature.covers_its_revision(document.bytes())
@@ -2313,43 +2324,12 @@ fn permissions_stated(
 /// may change is owed an answer whether or not anything did. The rankings are two and they fire
 /// separately: Table 257's levels are asked of the `/DocMDP` signature and Table 258's rights of
 /// the `/UR3` one, which is where §12.8.6's table puts each.
-fn modifications(
-    signature: &pdf_signature::signature::Signature,
-    document: &Document,
-    permissions: &pdf_signature::signature::Permissions,
-    notes: &mut Vec<String>,
-) {
-    use pdf_signature::revision::Comparison;
-
-    let level = if permissions.doc_mdp_signature.as_ref() == Some(signature) {
-        permissions.doc_mdp
-    } else {
-        None
-    };
-    let rights = if permissions.usage_rights_signature.as_ref() == Some(signature) {
-        permissions.usage_rights.as_ref()
-    } else {
-        None
-    };
-    // §12.8.1 puts the end of a signed range at "the end of the \"%%EOF\" comment, possibly
-    // followed by an optional EOL marker, terminating the incremental update that adds the digital
-    // signature dictionary", so a signature covering the whole file has nothing appended after it
-    // and no second state to be put beside the first.
-    let covers_everything = signature.coverage(document.bytes().len() as u64)
-        == pdf_signature::signature::Coverage::WholeFile;
-    if covers_everything && level.is_none() && rights.is_none() {
+fn modifications(compared: &Compared<'_>, notes: &mut Vec<String>) {
+    let Some(comparison) = compared.comparison.as_ref() else {
         return;
-    }
-    // **Two clauses state the same second step and a sentence names the one that applies to
-    // *this* signature**: §12.8.2.3 states it for a usage rights signature and §12.8.2.2.2 for
-    // every other, and citing the wrong one would point a reader at a table saying nothing about
-    // what they are holding.
-    let clause = if rights.is_some() {
-        "§12.8.2.3"
-    } else {
-        "§12.8.2.2.2"
     };
-    let comparison = match Comparison::of(signature, document) {
+    let clause = compared.clause();
+    let comparison = match comparison {
         Ok(comparison) => comparison,
         Err(refusal) => {
             notes.push(format!(
@@ -2383,11 +2363,195 @@ fn modifications(
             said.join("; ")
         ));
     }
-    if let Some(level) = level {
-        ranked_by_level(&comparison, level, notes);
+    if let Some(level) = compared.level {
+        ranked_by_level(comparison, level, notes);
     }
-    if let Some(rights) = rights {
-        ranked_by_rights(&comparison, rights, notes);
+    if let Some(rights) = compared.rights {
+        ranked_by_rights(comparison, rights, notes);
+    }
+    for transform in &compared.field_mdps {
+        ranked_by_field_mdp(comparison, transform, notes);
+    }
+}
+
+/// §12.8.2.4's sentence: how the changes after a signature rank against a `FieldMDP` transform it
+/// states (review 2319 G02).
+fn ranked_by_field_mdp(
+    comparison: &pdf_signature::revision::Comparison,
+    transform: &pdf_signature::signature::FieldMdp,
+    notes: &mut Vec<String>,
+) {
+    use pdf_signature::revision::{FieldJudgement, Included};
+
+    let ranking = match comparison.against_field_mdp(transform) {
+        Ok(ranking) => ranking,
+        Err(refusal) => {
+            notes.push(format!(
+                "that signature locks form fields with a FieldMDP transform, and the changes after \
+                 it were not ranked against it: {refusal} (§12.8.2.4)"
+            ));
+            return;
+        }
+    };
+    let mut locked: Vec<&str> = ranking
+        .detail
+        .iter()
+        .filter(|scoped| scoped.included == Included::Covered)
+        .filter_map(|scoped| scoped.field.as_deref())
+        .collect();
+    locked.sort_unstable();
+    locked.dedup();
+    match ranking.judgement() {
+        FieldJudgement::NoChangeToRank => {}
+        FieldJudgement::CoveredFieldChanged { objects } => notes.push(format!(
+            "{objects} of those changes are to form fields that signature's FieldMDP transform \
+             locks ({}), and §12.8.2.4 says any modification to those fields shall invalidate \
+             that recipient's signature",
+            locked.join(", ")
+        )),
+        FieldJudgement::NoCoveredFieldChanged { outside, .. } => notes.push(format!(
+            "none of those changes is to a form field that signature's FieldMDP transform locks: \
+             {outside} object(s) belong to fields outside it, which §12.8.2.4 leaves free to change"
+        )),
+        FieldJudgement::NotClassified { objects } => notes.push(format!(
+            "that signature's FieldMDP transform locks form fields, and {objects} of the changes \
+             after it could not be attributed to a field, so this program cannot say none of them \
+             touched a locked one (§12.8.2.4)"
+        )),
+    }
+}
+
+/// The comparison of the current file with the revision one signature signed, and the transforms
+/// it is ranked against.
+struct Compared<'p> {
+    /// §12.8.2.2's level, where this signature is the `/DocMDP` one.
+    level: Option<pdf_signature::signature::Modification>,
+    /// §12.8.2.3's rights, where this signature is the `/UR3` one.
+    rights: Option<&'p pdf_signature::signature::UsageRights>,
+    /// §12.8.2.4's transforms this signature states (review 2319 G02).
+    field_mdps: Vec<pdf_signature::signature::FieldMdp>,
+    /// `None` where there is nothing to compare: the range covers the whole file and no transform
+    /// asks.
+    comparison:
+        Option<Result<pdf_signature::revision::Comparison, pdf_signature::revision::NotComparable>>,
+}
+
+impl<'p> Compared<'p> {
+    /// The comparison for `signature`, taken where `modifications`' doc comment says it is.
+    fn of(
+        signature: &pdf_signature::signature::Signature,
+        document: &Document,
+        permissions: &'p pdf_signature::signature::Permissions,
+    ) -> Self {
+        let level = if permissions.doc_mdp_signature.as_ref() == Some(signature) {
+            permissions.doc_mdp
+        } else {
+            None
+        };
+        let rights = if permissions.usage_rights_signature.as_ref() == Some(signature) {
+            permissions.usage_rights.as_ref()
+        } else {
+            None
+        };
+        let field_mdps = pdf_signature::signature::field_mdp_of(document, signature);
+        // §12.8.1 puts the end of a signed range at "the end of the \"%%EOF\" comment, possibly
+        // followed by an optional EOL marker, terminating the incremental update that adds the
+        // digital signature dictionary", so a signature covering the whole file has nothing
+        // appended after it and no second state to be put beside the first.
+        let covers_everything = signature.coverage(document.bytes().len() as u64)
+            == pdf_signature::signature::Coverage::WholeFile;
+        let asks = !covers_everything || level.is_some() || rights.is_some();
+        let comparison = asks.then(|| pdf_signature::revision::Comparison::of(signature, document));
+        Self {
+            level,
+            rights,
+            field_mdps,
+            comparison,
+        }
+    }
+
+    /// The clause whose second step this comparison is. §12.8.2.3 states it for a usage rights
+    /// signature and §12.8.2.2.2 for every other, and citing the wrong one would point a reader at
+    /// a table saying nothing about what they are holding.
+    const fn clause(&self) -> &'static str {
+        if self.rights.is_some() {
+            "§12.8.2.3"
+        } else {
+            "§12.8.2.2.2"
+        }
+    }
+
+    /// What the comparison came to where it stops the word: the first transform, in the order
+    /// `/DocMDP`, `/UR3`, `FieldMDP`, whose ranking does not permit what changed, could not rank
+    /// it, or was never asked because the two states could not be compared (ADR 3937).
+    fn later(&self) -> Option<pdf_signature::verdict::binding::Later> {
+        use pdf_signature::revision::{FieldJudgement, Judgement, RightsJudgement};
+        use pdf_signature::verdict::binding::{Later, Transform};
+
+        let Ok(comparison) = self.comparison.as_ref()? else {
+            return [
+                self.level.map(|_| Transform::DocMdp),
+                self.rights.map(|_| Transform::UsageRights),
+                (!self.field_mdps.is_empty()).then_some(Transform::FieldMdp),
+            ]
+            .into_iter()
+            .flatten()
+            .next()
+            .map(|transform| Later::NotCompared { transform });
+        };
+        if let Some(level) = self.level {
+            match comparison.rank(level).judgement() {
+                Judgement::NotPermitted { objects, .. } => {
+                    return Some(Later::NotPermitted {
+                        transform: Transform::DocMdp,
+                        objects,
+                    });
+                }
+                Judgement::NotClassified { objects, .. } => {
+                    return Some(Later::NotRanked {
+                        transform: Transform::DocMdp,
+                        objects,
+                    });
+                }
+                _ => {}
+            }
+        }
+        if let Some(rights) = self.rights {
+            match comparison.against_usage_rights(rights).judgement() {
+                RightsJudgement::OutsideTheRightsGranted { objects } => {
+                    return Some(Later::NotPermitted {
+                        transform: Transform::UsageRights,
+                        objects,
+                    });
+                }
+                RightsJudgement::NotClassified { objects } => {
+                    return Some(Later::NotRanked {
+                        transform: Transform::UsageRights,
+                        objects,
+                    });
+                }
+                _ => {}
+            }
+        }
+        if comparison.changes().is_empty() {
+            return None;
+        }
+        self.field_mdps
+            .iter()
+            .find_map(|transform| match comparison.against_transform(transform) {
+                Ok(FieldJudgement::CoveredFieldChanged { objects }) => Some(Later::NotPermitted {
+                    transform: Transform::FieldMdp,
+                    objects,
+                }),
+                Ok(FieldJudgement::NotClassified { objects }) => Some(Later::NotRanked {
+                    transform: Transform::FieldMdp,
+                    objects,
+                }),
+                Ok(_) => None,
+                Err(_) => Some(Later::NotCompared {
+                    transform: Transform::FieldMdp,
+                }),
+            })
     }
 }
 
@@ -2625,7 +2789,11 @@ fn verdicts(
     if asked.anchors.is_empty() && asked.lists.is_empty() {
         return;
     }
-    let verdict = listed_or_local(signature, integrity, &authenticity, asked);
+    // What the signature binds beside its digest: its range, measured against this file, and what
+    // the comparison with its revision came to (ADR 3937).
+    let binding = pdf_signature::verdict::Binding::of_range(signature, document.bytes())
+        .with_later(asked.later);
+    let verdict = listed_or_local(signature, integrity, &binding, &authenticity, asked);
     let verdict = verdict.under_policy(&policy_findings(
         signature,
         asked.copies,
@@ -2659,6 +2827,7 @@ fn verdicts(
                 &pdf_signature::verdict::level::Asked {
                     signature,
                     integrity: &integrity,
+                    binding: &binding,
                     authenticity: &authenticity,
                     lists: asked.lists,
                     material: asked.material,
@@ -2715,6 +2884,7 @@ fn verdicts(
 fn listed_or_local(
     signature: &pdf_signature::signature::Signature,
     integrity: pdf_signature::signature::Integrity,
+    binding: &pdf_signature::verdict::Binding,
     authenticity: &pdf_signature::signature::Authenticity,
     asked: &Asked<'_>,
 ) -> pdf_signature::verdict::Verdict {
@@ -2733,6 +2903,7 @@ fn listed_or_local(
         let verdict = match Anchored::listed(&trust, listing) {
             Some(anchored) => Verdict::reached(
                 &integrity,
+                binding,
                 authenticity,
                 &anchored,
                 asked.acceptance,
@@ -2741,6 +2912,7 @@ fn listed_or_local(
             ),
             None => Verdict::of(
                 &integrity,
+                binding,
                 authenticity,
                 &trust,
                 asked.acceptance,
@@ -2756,6 +2928,7 @@ fn listed_or_local(
     let trust = trust_as_of(signature, asked.anchors, asked);
     let local = Verdict::of(
         &integrity,
+        binding,
         authenticity,
         &trust,
         asked.acceptance,

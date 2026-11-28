@@ -14,8 +14,9 @@
 //! without material.
 
 use super::{
-    CertStatus, Evidence, Material, MaterialRefusal, Revocation, RevocationReason, Subject,
-    Undetermined, certificate_list, ocsp_response, status, worst,
+    CertStatus, Evidence, ISSUING_DISTRIBUTION_POINT, Material, MaterialRefusal, Revocation,
+    RevocationReason, Subject, Undetermined, certificate_list, decide, ocsp_response, status,
+    worst,
 };
 use crate::trust::{Trust, TrustAnchors, validate};
 use crate::x509::{Certificate, Instant, parse};
@@ -673,4 +674,143 @@ fn a_validated_path_carries_what_the_documents_material_said_about_it() {
             ..
         }
     ));
+}
+
+/// A good answer and a revocation, each issued at `good_at` and `revoked_at`, with `reason`.
+fn two_answers(
+    good_at: i64,
+    revoked_at: i64,
+    reason: Option<RevocationReason>,
+) -> [(Instant, Revocation); 2] {
+    [
+        (
+            Instant::from_unix_seconds(good_at),
+            Revocation::Good {
+                from: Evidence::OcspResponse,
+                covered: 1,
+            },
+        ),
+        (
+            Instant::from_unix_seconds(revoked_at),
+            Revocation::Revoked {
+                at: Instant::from_unix_seconds(revoked_at),
+                invalid_from: None,
+                reason,
+                from: Evidence::CertificateRevocationList,
+                position: 0,
+            },
+        ),
+    ]
+}
+
+/// **The latest issued instance decides, and the order the document listed them in does not**
+/// (ETSI EN 319 102-1 clause 5.2.6.4 step 4), review 2319 G04). A `good` OCSP response issued at
+/// T and a CRL issued a day later that lists the certificate answer `Revoked` in both orders; a
+/// later good answer does not lift a revocation for any reason but a hold, and does lift a hold.
+#[test]
+fn the_latest_issued_answer_decides_and_a_revocation_is_not_lifted_by_a_later_good_one() {
+    const DAY: i64 = 86_400;
+    const T: i64 = 1_780_000_000;
+    let revoked = |answers: &[(Instant, Revocation)]| {
+        matches!(
+            decide(answers, 0, Undetermined::NotCovered),
+            Revocation::Revoked { .. }
+        )
+    };
+    let mut answers = two_answers(T, T + DAY, Some(RevocationReason::KeyCompromise));
+    assert!(revoked(&answers), "a good response before a revoking list");
+    answers.reverse();
+    assert!(
+        revoked(&answers),
+        "the same two, listed the other way round"
+    );
+    // A revocation is not reversible (RFC 5280 section 5.3.1), so a later good answer is the
+    // issuer contradicting itself and does not win.
+    let mut answers = two_answers(T + DAY, T, None);
+    assert!(revoked(&answers));
+    answers.reverse();
+    assert!(revoked(&answers));
+    // A hold is: the later good answer decides, and the earlier hold does not.
+    let answers = two_answers(T + DAY, T, Some(RevocationReason::CertificateHold));
+    assert!(matches!(
+        decide(&answers, 0, Undetermined::NotCovered),
+        Revocation::Good { .. }
+    ));
+}
+
+/// **A hold is a suspension, said as one** (EN 319 102-1 clause 5.2.6.4 step 4) c), review 2319
+/// G07): undetermined, naming when it took effect, and never `Revoked`. The control is
+/// `keyCompromise`, which stays a revocation.
+#[test]
+fn a_certificate_on_hold_is_undetermined_and_a_compromised_one_revoked() {
+    const T: i64 = 1_780_000_000;
+    let [_, held] = two_answers(T, T, Some(RevocationReason::CertificateHold));
+    assert_eq!(
+        decide(&[held], 0, Undetermined::NotCovered),
+        Revocation::Unknown {
+            why: Undetermined::OnHold {
+                since: Instant::from_unix_seconds(T)
+            },
+            position: 0,
+        }
+    );
+    let [_, compromised] = two_answers(T, T, Some(RevocationReason::KeyCompromise));
+    assert!(matches!(
+        decide(&[compromised], 0, Undetermined::NotCovered),
+        Revocation::Revoked { .. }
+    ));
+}
+
+/// **An issuing distribution point scopes a list whatever its criticality says** (RFC 5280
+/// section 5.2.5, review 2319 G08). The fixture CRL's `cRLNumber` (2.5.29.20) has its last arc
+/// rewritten to 28, which makes it a non-critical `issuingDistributionPoint` of the same length;
+/// the control is the list as issued, which states no scope.
+#[test]
+fn a_non_critical_issuing_distribution_point_is_still_a_scope() {
+    let issued = hex(fixtures::CRL);
+    assert_eq!(
+        certificate_list(&issued)
+            .expect("the fixture list reads")
+            .unrecognised_critical,
+        None
+    );
+    let text = fixtures::CRL.replace(['\\', ' ', '\n'], "");
+    assert!(
+        text.contains("0603551d14"),
+        "the fixture states a cRLNumber"
+    );
+    let scoped = hex(&text.replace("0603551d14", "0603551d1c"));
+    assert_eq!(
+        certificate_list(&scoped)
+            .expect("the rewritten list reads")
+            .unrecognised_critical,
+        Some(ISSUING_DISTRIBUTION_POINT)
+    );
+}
+
+/// **One list named a thousand times is read once** (review 2313 S03): every list is verified and
+/// searched for every certificate asked about, so the repeats would cost a thousand verifications
+/// each and state nothing new. The answer is the one a single copy gives.
+#[test]
+fn a_store_repeating_one_list_reads_it_once_and_answers_as_one_copy_does() {
+    let crl = hex(fixtures::CRL);
+    let ca = hex(fixtures::CA);
+    let leaf = hex(fixtures::REVOKED_LEAF);
+    let ca = certificate(&ca);
+    let leaf = certificate(&leaf);
+    let repeated: Vec<&[u8]> = std::iter::repeat_n(crl.as_slice(), 1_024).collect();
+    let material = Material::read(&repeated, &[]);
+    assert_eq!(material.lists.len(), 1);
+    let once = Material::read(&[crl.as_slice()], &[]);
+    assert_eq!(
+        status(&subject(&leaf, &ca), &material, AT),
+        status(&subject(&leaf, &ca), &once, AT)
+    );
+    let mut absorbed = Material::read(&[crl.as_slice()], &[]);
+    absorbed.absorb(Material::read(&[crl.as_slice()], &[]));
+    assert_eq!(
+        absorbed.lists.len(),
+        1,
+        "the same list from two places is one list"
+    );
 }

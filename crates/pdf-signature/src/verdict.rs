@@ -26,7 +26,10 @@
 //! All of the following, and nothing beyond them:
 //!
 //! - the bytes `/ByteRange` names still hash to the digest the signature records (§12.8.1's
-//!   question 1, [`Integrity::Unchanged`]);
+//!   question 1, [`Integrity::Unchanged`]), and those bytes are the whole of the revision it
+//!   signed but the signature value ([`Binding`]);
+//! - no change made after it is one its `/DocMDP`, `/UR3` or `FieldMDP` transform does not
+//!   permit, or one this program could not rank (§12.8.2.2 to §12.8.2.4, [`Binding`]);
 //! - the signature verifies under the key in the signer's certificate (question 2,
 //!   [`Authenticity::Verified`]);
 //! - a certification path from that certificate reaches an anchor **this host supplied**, and every
@@ -357,6 +360,22 @@ pub enum Reservation {
     /// The bytes `/ByteRange` names no longer hash to the digest the signature records.
     #[error("the bytes that signature covers were modified after it was signed (§12.8.1)")]
     TheDocumentChanged,
+    /// The digest matches and the `/ByteRange` leaves bytes besides the signature value outside
+    /// it — bytes a reader parses and no digest was taken over (§12.8.1, ADR 3937).
+    #[error(
+        "the bytes that signature's /ByteRange leaves out are more than its signature value, so part of what a reader is shown is under no digest (§12.8.1): {why}"
+    )]
+    RangeLeavesBytesUnsigned {
+        /// What the range leaves out.
+        why: binding::Unbound,
+    },
+    /// A change made after the signature is one its transform does not permit, or one this
+    /// program could not rank or compare against it (§12.8.2.2 to §12.8.2.4, ADR 3937).
+    #[error("{why}")]
+    ChangedAfterSigning {
+        /// What the comparison with the signed revision came to.
+        why: binding::Later,
+    },
     /// §12.8.1's question 1 was not answered at all — an unreadable range, an unknown digest, a
     /// signature value that is not a CMS object.
     #[error("whether the document changed since it was signed could not be decided")]
@@ -507,6 +526,7 @@ impl Verdict {
     #[must_use]
     pub fn of(
         integrity: &Integrity,
+        binding: &Binding,
         authenticity: &Authenticity,
         trust: &Trust,
         acceptance: Acceptance,
@@ -516,6 +536,7 @@ impl Verdict {
         match Anchored::of(trust) {
             Some(anchored) => Self::reached(
                 integrity,
+                binding,
                 authenticity,
                 &anchored,
                 acceptance,
@@ -546,6 +567,7 @@ impl Verdict {
     #[must_use]
     pub fn reached(
         integrity: &Integrity,
+        binding: &Binding,
         authenticity: &Authenticity,
         anchored: &Anchored,
         acceptance: Acceptance,
@@ -560,6 +582,15 @@ impl Verdict {
             Integrity::Unchanged { .. } | Integrity::UnderTheSignersKey => {}
             Integrity::Changed { .. } => return Self::Reserved(Reservation::TheDocumentChanged),
             _ => return Self::Reserved(Reservation::ChangeNotDecided),
+        }
+        // Question 1's other half, which the digest cannot answer: what the range leaves out, and
+        // what was changed after it (ADR 3937). A matching digest over a range that hides bytes
+        // is a statement about the bytes it names and not about the document a reader is shown.
+        if let Some(why) = binding.range() {
+            return Self::Reserved(Reservation::RangeLeavesBytesUnsigned { why: *why });
+        }
+        if let Some(why) = binding.later() {
+            return Self::Reserved(Reservation::ChangedAfterSigning { why: *why });
         }
         // Question 2.
         match authenticity {
@@ -610,7 +641,13 @@ impl Verdict {
                 }
             }
             Revocation::Unknown { why, .. } => {
-                if acceptance == Acceptance::RevocationMustBeGood {
+                // A hold is the material answering, not the material missing: [`Acceptance`] is
+                // what a host takes where §12.8.4's material answers nothing, and a suspension the
+                // issuer stated is not that. EN 319 102-1 clause 5.2.6.4 step 4) c) makes it
+                // INDETERMINATE/TRY_LATER whatever the host accepts (ADR 3939).
+                if acceptance == Acceptance::RevocationMustBeGood
+                    || matches!(why, Undetermined::OnHold { .. })
+                {
                     return Self::Reserved(Reservation::RevocationUndetermined {
                         why: why.clone(),
                     });
@@ -674,7 +711,10 @@ impl Verdict {
 }
 
 pub mod applicability;
+pub mod binding;
 pub mod level;
+
+pub use binding::Binding;
 
 pub use level::Level;
 

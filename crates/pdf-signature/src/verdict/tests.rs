@@ -57,6 +57,7 @@ fn verdict_under(roots: &[&str], acceptance: Acceptance) -> Verdict {
     let trust = signature.trust(&anchors, &Material::none(), AT);
     Verdict::of(
         &signature.integrity(document.bytes()),
+        &crate::verdict::Binding::of_range(&signature, document.bytes()),
         &signature.authenticity(document.bytes()),
         &trust,
         acceptance,
@@ -151,6 +152,7 @@ fn a_path_to_a_listed_service_carries_the_listing() {
     let anchored = Anchored::listed(&trust, listing.clone()).expect("the path reaches the root");
     let verdict = Verdict::reached(
         &signature.integrity(document.bytes()),
+        &crate::verdict::Binding::of_range(&signature, document.bytes()),
         &signature.authenticity(document.bytes()),
         &anchored,
         Acceptance::UnknownRevocationAccepted,
@@ -549,6 +551,7 @@ fn a_document_that_moved_is_not_valid_however_good_the_path_is() {
     let anchored = Anchored::of(&trust).expect("a moved page byte does not move the signer's path");
     let verdict = Verdict::reached(
         &signature.integrity(document.bytes()),
+        &crate::verdict::Binding::of_range(&signature, document.bytes()),
         &signature.authenticity(document.bytes()),
         &anchored,
         Acceptance::UnknownRevocationAccepted,
@@ -593,6 +596,7 @@ fn a_proof_in_hand_is_not_a_verdict() {
     assert_eq!(
         Verdict::reached(
             &integrity,
+            &crate::verdict::Binding::whole(),
             &authenticity,
             &revoked,
             Acceptance::UnknownRevocationAccepted,
@@ -616,6 +620,7 @@ fn a_proof_in_hand_is_not_a_verdict() {
     assert_eq!(
         Verdict::reached(
             &integrity,
+            &crate::verdict::Binding::whole(),
             &authenticity,
             &unknown,
             Acceptance::UnknownRevocationAccepted,
@@ -656,6 +661,7 @@ fn a_verification_answers_for_the_bytes_only_where_it_is_over_them() {
     let reached = |over| {
         Verdict::reached(
             &Integrity::UnderTheSignersKey,
+            &crate::verdict::Binding::whole(),
             &verified_over(over),
             &anchored,
             Acceptance::UnknownRevocationAccepted,
@@ -678,6 +684,178 @@ fn a_verification_answers_for_the_bytes_only_where_it_is_over_them() {
             reached(over),
             Verdict::Reserved(Reservation::ChangeNotDecided),
             "over {over:?}, nothing compared the document with anything"
+        );
+    }
+}
+
+/// The fixture's verdict with its range half taken from `range`, everything else unchanged.
+///
+/// The digest stays the one the real range answers (`Integrity::Unchanged`), which is the case
+/// review 2319 G03 is about: a range that hides bytes is one whose digest a producer computed
+/// over the range it chose, so the digest matching is not evidence against the hiding.
+fn verdict_with_range(range: Vec<(u64, u64)>) -> Verdict {
+    let (document, signature) = opened(fixtures::signed());
+    let root = hex(fixtures::ROOT);
+    let root = parse(&root).expect("the fixture root parses");
+    let anchors = TrustAnchors::of(std::slice::from_ref(&root));
+    let trust = signature.trust(&anchors, &Material::none(), AT);
+    let anchored = Anchored::of(&trust).expect("the path reaches the root");
+    let mut stated = signature.clone();
+    stated.byte_range = range;
+    Verdict::reached(
+        &signature.integrity(document.bytes()),
+        &crate::verdict::Binding::of_range(&stated, document.bytes()),
+        &signature.authenticity(document.bytes()),
+        &anchored,
+        Acceptance::UnknownRevocationAccepted,
+        Timestamps::None,
+        BestSignatureTime::now(AT),
+    )
+}
+
+/// **A range that leaves out more than the signature value is not called valid** (§12.8.1, review
+/// 2319 G03): the hole widened by four bytes holds the `/Contents` key's own letters, and a range
+/// of the first hundred bytes leaves the rest of the only revision unsigned. The control is the
+/// fixture's own range, which is the word.
+#[test]
+fn a_range_that_leaves_more_than_its_value_unsigned_is_not_called_valid() {
+    use crate::verdict::binding::Unbound;
+
+    let (_, signature) = opened(fixtures::signed());
+    let range = signature.byte_range.clone();
+    assert!(
+        verdict_with_range(range.clone()).valid().is_some(),
+        "the control: the fixture's own range is the word"
+    );
+
+    let mut widened = range.clone();
+    widened[0].1 = widened[0].1.saturating_sub(4);
+    let verdict = verdict_with_range(widened);
+    assert!(
+        matches!(
+            verdict,
+            Verdict::Reserved(Reservation::RangeLeavesBytesUnsigned {
+                why: Unbound::NotTheSignatureValue { .. }
+            })
+        ),
+        "{verdict:?}"
+    );
+    assert!(
+        verdict
+            .reservation()
+            .is_some_and(|why| why.to_string().contains("§12.8.1"))
+    );
+
+    assert_eq!(
+        verdict_with_range(vec![(0, 100)]),
+        Verdict::Reserved(Reservation::RangeLeavesBytesUnsigned {
+            why: Unbound::StopsInsideARevision
+        })
+    );
+}
+
+/// **A change after signing that the transform does not permit withholds the word** (§12.8.2.2.2's
+/// Table 257, review 2319 G01): "other changes shall invalidate the signature". So do changes this
+/// program could not rank and a comparison never made, because the word would otherwise claim an
+/// answer nobody reached.
+#[test]
+fn a_change_the_transform_does_not_permit_withholds_the_word() {
+    use crate::verdict::binding::{Binding, Later, Transform};
+
+    let (document, signature) = opened(fixtures::signed());
+    let root = hex(fixtures::ROOT);
+    let root = parse(&root).expect("the fixture root parses");
+    let anchors = TrustAnchors::of(std::slice::from_ref(&root));
+    let trust = signature.trust(&anchors, &Material::none(), AT);
+    let anchored = Anchored::of(&trust).expect("the path reaches the root");
+    let reached = |later: Option<Later>| {
+        Verdict::reached(
+            &signature.integrity(document.bytes()),
+            &Binding::of_range(&signature, document.bytes()).with_later(later),
+            &signature.authenticity(document.bytes()),
+            &anchored,
+            Acceptance::UnknownRevocationAccepted,
+            Timestamps::None,
+            BestSignatureTime::now(AT),
+        )
+    };
+    assert!(
+        reached(None).valid().is_some(),
+        "the control: nothing changed"
+    );
+    for why in [
+        Later::NotPermitted {
+            transform: Transform::DocMdp,
+            objects: 1,
+        },
+        Later::NotRanked {
+            transform: Transform::DocMdp,
+            objects: 2,
+        },
+        Later::NotCompared {
+            transform: Transform::FieldMdp,
+        },
+    ] {
+        assert_eq!(
+            reached(Some(why)),
+            Verdict::Reserved(Reservation::ChangedAfterSigning { why })
+        );
+    }
+    let said = reached(Some(Later::NotPermitted {
+        transform: Transform::DocMdp,
+        objects: 1,
+    }))
+    .reservation()
+    .map_or_default(ToString::to_string);
+    assert!(said.contains("§12.8.2.2"), "{said}");
+}
+
+/// **A hold is not a revocation, and no host's acceptance makes it good** (EN 319 102-1 clause
+/// 5.2.6.4 step 4) c), review 2319 G07): `INDETERMINATE`/`TRY_LATER`, named as the hold.
+#[test]
+fn a_certificate_on_hold_is_undetermined_whatever_the_host_accepts() {
+    let since = Instant::from_unix_seconds(1_780_000_000);
+    let anchored = Anchored::of(&Trust::Anchored {
+        length: 2,
+        revocation: Revocation::Unknown {
+            why: Undetermined::OnHold { since },
+            position: 0,
+        },
+        keys: Vec::new(),
+        responders: Vec::new(),
+    })
+    .expect("an anchored trust is a proof");
+    for acceptance in [
+        Acceptance::RevocationMustBeGood,
+        Acceptance::UnknownRevocationAccepted,
+    ] {
+        let verdict = Verdict::reached(
+            &Integrity::Unchanged {
+                digest: crate::cms::Digest::Sha256,
+            },
+            &crate::verdict::Binding::whole(),
+            &crate::signature::Authenticity::Verified {
+                digest: crate::cms::Digest::Sha256,
+                family: crate::signature::Family::Rsa,
+                key_bits: 2048,
+                over: crate::signature::Signed::SignedAttributes,
+            },
+            &anchored,
+            acceptance,
+            Timestamps::None,
+            BestSignatureTime::now(AT),
+        );
+        assert_eq!(
+            verdict,
+            Verdict::Reserved(Reservation::RevocationUndetermined {
+                why: Undetermined::OnHold { since }
+            }),
+            "{acceptance:?}"
+        );
+        assert!(
+            !verdict
+                .reservation()
+                .is_some_and(|why| why.to_string().contains("revoked"))
         );
     }
 }
@@ -727,6 +905,7 @@ fn a_revocation_after_a_proven_instant_does_not_reach_the_signature() {
     let verdict = |revoked_at: Instant, when: BestSignatureTime| {
         Verdict::reached(
             &integrity,
+            &crate::verdict::Binding::whole(),
             &authenticity,
             &revoked(revoked_at, None),
             Acceptance::RevocationMustBeGood,
@@ -770,6 +949,7 @@ fn a_revocation_after_a_proven_instant_does_not_reach_the_signature() {
     assert_eq!(
         Verdict::reached(
             &integrity,
+            &crate::verdict::Binding::whole(),
             &authenticity,
             &revoked(
                 REVOKED_AT,
@@ -788,6 +968,7 @@ fn a_revocation_after_a_proven_instant_does_not_reach_the_signature() {
             &Integrity::Changed {
                 digest: crate::cms::Digest::Sha256,
             },
+            &crate::verdict::Binding::whole(),
             &authenticity,
             &revoked(REVOKED_AT, None),
             Acceptance::RevocationMustBeGood,
@@ -865,6 +1046,7 @@ fn a_supply_reads_what_it_can_and_names_what_it_cannot() {
         matches!(
             Verdict::of(
                 &signature.integrity(document.bytes()),
+                &crate::verdict::Binding::of_range(&signature, document.bytes()),
                 &signature.authenticity(document.bytes()),
                 &trust,
                 Acceptance::UnknownRevocationAccepted,

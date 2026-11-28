@@ -283,6 +283,7 @@ fn a_locally_valid_signature_has_no_level() {
     let authenticity = signature.authenticity(document.bytes());
     let verdict = Verdict::reached(
         &integrity,
+        &crate::verdict::Binding::whole(),
         &authenticity,
         &anchored,
         Acceptance::UnknownRevocationAccepted,
@@ -293,6 +294,7 @@ fn a_locally_valid_signature_has_no_level() {
     let asked = Asked {
         signature: &signature,
         integrity: &integrity,
+        binding: &crate::verdict::Binding::whole(),
         authenticity: &authenticity,
         lists: &[],
         material: &Material::none(),
@@ -334,6 +336,7 @@ fn a_listed_path_valid_only_by_the_hosts_acceptance_is_not_total_passed() {
     let authenticity = signature.authenticity(document.bytes());
     let verdict = Verdict::reached(
         &integrity,
+        &crate::verdict::Binding::whole(),
         &authenticity,
         &anchored,
         Acceptance::UnknownRevocationAccepted,
@@ -344,6 +347,7 @@ fn a_listed_path_valid_only_by_the_hosts_acceptance_is_not_total_passed() {
     let asked = Asked {
         signature: &signature,
         integrity: &integrity,
+        binding: &crate::verdict::Binding::whole(),
         authenticity: &authenticity,
         lists: &lists,
         material: &Material::none(),
@@ -479,6 +483,7 @@ fn listed_level(crl: &str) -> Option<Level> {
     let authenticity = signature.authenticity(document.bytes());
     let verdict = Verdict::reached(
         &integrity,
+        &crate::verdict::Binding::whole(),
         &authenticity,
         &anchored,
         Acceptance::RevocationMustBeGood,
@@ -491,6 +496,7 @@ fn listed_level(crl: &str) -> Option<Level> {
         &Asked {
             signature: &signature,
             integrity: &integrity,
+            binding: &crate::verdict::Binding::whole(),
             authenticity: &authenticity,
             lists: &lists,
             material: &material,

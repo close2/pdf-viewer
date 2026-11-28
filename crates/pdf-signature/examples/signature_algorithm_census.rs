@@ -1172,6 +1172,8 @@ fn count_revocation(
     let trust = signature.trust(&anchors, &material, at);
     let verdict = Verdict::of(
         &signature.integrity(bytes),
+        // The range half only: this census ranks no later update against a transform.
+        &pdf_signature::verdict::Binding::of_range(signature, bytes),
         &signature.authenticity(bytes),
         &trust,
         Acceptance::UnknownRevocationAccepted,

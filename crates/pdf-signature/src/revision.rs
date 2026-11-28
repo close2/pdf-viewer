@@ -1446,6 +1446,13 @@ fn classify(
         exercises.insert(number, exercise);
     }
 
+    // **What an appearance draws with is part of the appearance.** A signature's or a filled
+    // field's appearance stream names its fonts and form XObjects through `/Resources` (§8.10.1,
+    // §12.5.5), and an update that wrote the stream wrote those beside it. Only objects the update
+    // *added* are taken this way: a redefined object reached from an appearance is a change to
+    // something the signed revision already held, and stays its own question (ADR 3938).
+    claim_what_appearances_draw(current, touched, &mut of_a_field, &mut of_an_annotation);
+
     for (number, kind) in &mut kinds {
         if *kind != Kind::Unclassified {
             continue;
@@ -1465,6 +1472,7 @@ fn classify(
     }
 
     extend_instantiations(signed, current, &mut kinds, &mut exercises);
+    extend_containers(signed, current, &mut kinds);
 
     if catalog_moved {
         // The object the *current* trailer points at, which is what a reader now opens. A direct
@@ -2280,6 +2288,206 @@ fn appearances(document: &Document, dict: &Dictionary) -> Vec<u32> {
     found
 }
 
+/// [`drawn_with`] over the appearances fields and annotations claimed, added to what each claimed.
+fn claim_what_appearances_draw(
+    current: &Document,
+    touched: &[(u32, Bucket)],
+    of_a_field: &mut BTreeSet<u32>,
+    of_an_annotation: &mut BTreeSet<u32>,
+) {
+    let added: BTreeSet<u32> = touched
+        .iter()
+        .filter(|(_, bucket)| *bucket == Bucket::Added)
+        .map(|(number, _)| *number)
+        .collect();
+    let drawn_by_fields = drawn_with(current, of_a_field, &added);
+    let drawn_by_annotations = drawn_with(current, of_an_annotation, &added);
+    of_a_field.extend(drawn_by_fields);
+    of_an_annotation.extend(drawn_by_annotations);
+}
+
+/// How many objects [`drawn_with`] follows from the appearance streams it starts at.
+///
+/// A guard against a hostile file, not a reading: §8.10.1 bounds no resource graph. A graph
+/// larger than this leaves the rest [`Kind::Unclassified`], which is the refusing direction.
+const MAX_DRAWN_WITH: usize = 4096;
+
+/// The objects an update added that the appearance streams `roots` reach, directly or through
+/// each other: their fonts, form `XObject`s, images and the rest of what `/Resources` names.
+///
+/// `/Parent` and `/P` are not followed — they lead back up to the page and the form, which an
+/// appearance draws nothing with.
+fn drawn_with(current: &Document, roots: &BTreeSet<u32>, added: &BTreeSet<u32>) -> BTreeSet<u32> {
+    fn references(object: &Object, out: &mut Vec<u32>) {
+        match object {
+            Object::Reference(id) => out.push(id.number),
+            Object::Array(items) => items.iter().for_each(|item| references(item, out)),
+            Object::Dictionary(dict) => dictionary_references(dict, out),
+            Object::Stream(stream) => dictionary_references(&stream.dict, out),
+            _ => {}
+        }
+    }
+    fn dictionary_references(dict: &Dictionary, out: &mut Vec<u32>) {
+        for (key, value) in dict.iter() {
+            if !matches!(key.as_bytes(), b"Parent" | b"P") {
+                references(value, out);
+            }
+        }
+    }
+    let mut found = BTreeSet::new();
+    let mut queue: Vec<u32> = roots.iter().copied().collect();
+    let mut visited = 0_usize;
+    while let Some(number) = queue.pop() {
+        visited = visited.saturating_add(1);
+        if visited > MAX_DRAWN_WITH {
+            break;
+        }
+        let mut named = Vec::new();
+        references(&current.get(current.defined_id(number)), &mut named);
+        for next in named {
+            if added.contains(&next) && !roots.contains(&next) && found.insert(next) {
+                queue.push(next);
+            }
+        }
+    }
+    found
+}
+
+/// Page `/Annots` arrays and form `/Fields` arrays that changed only by gaining or losing members
+/// that are themselves a signing or an annotation, raised to that operation.
+///
+/// Placing a signature field on a page puts its widget in the page's `/Annots` (Table 31) and its
+/// field in the form's `/Fields` (Table 224), and creating or deleting an annotation does the
+/// first; a reader that ranked the array apart from the member would refuse every second
+/// signature on a certified document. So a redefined dictionary whose changed entries are only
+/// `/Annots`, `/Fields` and (beside `/Fields`) `/SigFlags` — or a catalog whose inline
+/// `/AcroForm` changed only in those two — or a redefined array, whose every
+/// member gained or lost is a [`Kind::Signing`], takes that kind, and one whose members are
+/// signings and annotations takes [`Kind::Annotation`]. Anything else stays
+/// [`Kind::Unclassified`] (ADR 3938).
+fn extend_containers(signed: &Document, current: &Document, kinds: &mut BTreeMap<u32, Kind>) {
+    let unclassified: Vec<u32> = kinds
+        .iter()
+        .filter(|(_, kind)| **kind == Kind::Unclassified)
+        .map(|(number, _)| *number)
+        .collect();
+    for number in unclassified {
+        if let Some(kind) = container_kind(signed, current, number, kinds) {
+            kinds.insert(number, kind);
+        }
+    }
+}
+
+/// [`extend_containers`]' answer for one object.
+fn container_kind(
+    signed: &Document,
+    current: &Document,
+    number: u32,
+    kinds: &BTreeMap<u32, Kind>,
+) -> Option<Kind> {
+    let members = |document: &Document, object: &Object| -> Option<BTreeSet<u32>> {
+        match document.resolve(object) {
+            Object::Null => Some(BTreeSet::new()),
+            Object::Array(items) => items
+                .iter()
+                .map(|item| match item {
+                    Object::Reference(id) => Some(id.number),
+                    _ => None,
+                })
+                .collect(),
+            _ => None,
+        }
+    };
+    let before = signed.get(signed.defined_id(number));
+    let after = current.get(current.defined_id(number));
+    let mut moved_members = BTreeSet::new();
+    if let (Object::Array(_), Object::Array(_)) = (&before, &after) {
+        let was = members(signed, &before)?;
+        let now = members(current, &after)?;
+        moved_members.extend(was.symmetric_difference(&now).copied());
+    } else {
+        {
+            let was = dictionary_of(&before)?;
+            let now = dictionary_of(&after)?;
+            let moved = changed_keys(&was, &now);
+            if moved.is_empty() {
+                return None;
+            }
+            for key in &moved {
+                match key.as_slice() {
+                    b"Annots" | b"Fields" => {
+                        let key = if key.as_slice() == b"Annots" {
+                            "Annots"
+                        } else {
+                            "Fields"
+                        };
+                        let was = members(signed, was.get(key).unwrap_or(&Object::Null))?;
+                        let now = members(current, now.get(key).unwrap_or(&Object::Null))?;
+                        moved_members.extend(was.symmetric_difference(&now).copied());
+                    }
+                    b"SigFlags" if now.get("Fields").is_some() => {}
+                    // The interactive form dictionary written inside the catalog, held to the
+                    // same two entries.
+                    b"AcroForm" => {
+                        let before = signed.resolve(was.get("AcroForm")?);
+                        let after = current.resolve(now.get("AcroForm")?);
+                        let (Some(before), Some(after)) = (before.as_dict(), after.as_dict())
+                        else {
+                            return None;
+                        };
+                        for inner in changed_keys(before, after) {
+                            match inner.as_slice() {
+                                b"Fields" => {
+                                    let was = members(
+                                        signed,
+                                        before.get("Fields").unwrap_or(&Object::Null),
+                                    )?;
+                                    let now = members(
+                                        current,
+                                        after.get("Fields").unwrap_or(&Object::Null),
+                                    )?;
+                                    moved_members.extend(was.symmetric_difference(&now).copied());
+                                }
+                                b"SigFlags" => {}
+                                _ => return None,
+                            }
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+        }
+    }
+    if moved_members.is_empty() {
+        return None;
+    }
+    let mut kind = Kind::Signing;
+    for member in moved_members {
+        // A member neither state changed — an existing widget newly listed, or one dropped from
+        // the array and left in the file: what it is decides, read where it now stands.
+        let member_kind = if let Some(kind) = kinds.get(&member) {
+            *kind
+        } else {
+            {
+                let (held, dict) = [current, signed].into_iter().find_map(|held| {
+                    dictionary_of(&held.get(held.defined_id(member))).map(|dict| (held, dict))
+                })?;
+                match (field_type(held, &dict).as_deref(), is_annotation(&dict)) {
+                    (Some("Sig"), _) => Kind::Signing,
+                    (None, true) => Kind::Annotation,
+                    _ => return None,
+                }
+            }
+        };
+        match member_kind {
+            Kind::Signing | Kind::RestatedUnchanged => {}
+            Kind::Annotation => kind = Kind::Annotation,
+            _ => return None,
+        }
+    }
+    Some(kind)
+}
+
 /// Table 226's `/FT`, followed up the `/Parent` chain because the entry is inheritable.
 fn field_type(document: &Document, dict: &Dictionary) -> Option<String> {
     let mut here = dict.clone();
@@ -2440,7 +2648,9 @@ fn verdict(level: Modification, kind: Kind, disposition: Disposition) -> Verdict
             | Kind::Signing
             | Kind::FieldAppearance
             | Kind::TemplateInstantiated => Verdict::Permitted,
-            Kind::Annotation | Kind::AnnotationAppearance => Verdict::NotPermitted,
+            Kind::Annotation | Kind::AnnotationAppearance | Kind::Unclassified => {
+                Verdict::NotPermitted
+            }
             _ => Verdict::Unrankable,
         },
         // "3 Permitted changes shall be the same as for 2, as well as annotation creation,
@@ -2452,6 +2662,12 @@ fn verdict(level: Modification, kind: Kind, disposition: Disposition) -> Verdict
             | Kind::TemplateInstantiated
             | Kind::Annotation
             | Kind::AnnotationAppearance => Verdict::Permitted,
+            // **Table 257's lists are closed**: "other changes shall invalidate the signature".
+            // A change this reader named as none of the operations either level lists is one the
+            // level does not permit, not one it could not rank (review 2319 G05, ADR 3938). A
+            // replaced catalog stays unranked: the replacement may restate the same document,
+            // and this reader does not resolve a whole catalog to an operation.
+            Kind::Unclassified => Verdict::NotPermitted,
             _ => Verdict::Unrankable,
         },
         // Table 257 states three values and a default of 2. A `/P` that is none of them is an
@@ -2984,13 +3200,13 @@ mod tests {
         );
     }
 
-    /// A change that is none of Table 257's operations is refused at 2 and 3, and forbidden at 1.
+    /// A change that is none of Table 257's operations is not permitted at any level it states.
     ///
     /// The rule the whole module is written to: an answer of *permitted* that was never arrived
     /// at is worse than no answer. A page whose `/MediaBox` an update rewrote is not filling in a
     /// form, not signing, not a page template this reader can recognise as instantiated and not
-    /// an annotation — so levels 2 and 3 say they did not rank it, and name the object. Level 1
-    /// needs no vocabulary and does not refuse.
+    /// an annotation — and Table 257's lists are closed, so levels 2 and 3 do not permit it and
+    /// name the object, as level 1 does without needing the vocabulary (review 2319 G05).
     #[test]
     fn a_change_that_is_none_of_the_tables_operations_is_refused_rather_than_permitted() {
         let mut bytes = signed_file(&[]);
@@ -3006,19 +3222,26 @@ mod tests {
 
         assert_eq!(
             detail(&comparison, Modification::FormFillingAndAnnotation),
-            ["3 Unclassified Unrankable"]
+            ["3 Unclassified NotPermitted"]
         );
         for level in [
             Modification::FormFilling,
             Modification::FormFillingAndAnnotation,
-            Modification::Unknown(7),
         ] {
             assert_eq!(
                 comparison.against(level),
-                Judgement::NotClassified { level, objects: 1 },
+                Judgement::NotPermitted { level, objects: 1 },
                 "{level:?}"
             );
         }
+        // A `/P` Table 257 does not state is a level this reader cannot read at all.
+        assert_eq!(
+            comparison.against(Modification::Unknown(7)),
+            Judgement::NotClassified {
+                level: Modification::Unknown(7),
+                objects: 1
+            }
+        );
         assert_eq!(
             comparison.against(Modification::None),
             Judgement::NotPermitted {
@@ -3026,6 +3249,101 @@ mod tests {
                 objects: 1,
             }
         );
+    }
+
+    /// **A page's content replaced is a change Table 257's levels 2 and 3 do not permit** (review
+    /// 2319 G05): the table's lists are closed, "other changes shall invalidate the signature",
+    /// so an object named as none of their operations is not permitted rather than unranked. The
+    /// control is the same stream restated byte for byte, which changes nothing in the document.
+    #[test]
+    fn a_content_stream_redefined_is_not_permitted_and_one_restated_is() {
+        const CONTENT: &str = "<< /Length 9 >>\nstream\n1 1 11 11\nendstream";
+        for (rewritten, expected) in [
+            (
+                "<< /Length 9 >>\nstream\n2 2 22 22\nendstream",
+                "6 Unclassified NotPermitted",
+            ),
+            (CONTENT, "6 RestatedUnchanged Permitted"),
+        ] {
+            let mut bytes = signed_file(&[CONTENT]);
+            update(&mut bytes, &[(6, rewritten)], &[], 1);
+            let document = Document::open(bytes).expect("a valid file");
+            let comparison = Comparison::of(&only_signature(&document), &document)
+                .expect("two comparable states");
+            for level in [
+                Modification::FormFilling,
+                Modification::FormFillingAndAnnotation,
+            ] {
+                assert_eq!(detail(&comparison, level), [expected], "{level:?}");
+            }
+        }
+    }
+
+    /// **A second signature on a certified document is signing, page and form included** (Table
+    /// 257's level 2, ADR 3938). Placing it adds the field, puts its widget in the page's
+    /// `/Annots` (Table 31) and its field in the form's `/Fields` (Table 224); the two arrays are
+    /// part of that operation. The calibration is a text annotation put in the same `/Annots`,
+    /// which level 2 does not permit and level 3 does.
+    #[test]
+    fn a_second_signature_placed_on_a_page_is_signing_and_an_annotation_beside_it_is_not() {
+        let catalog = "<< /Type /Catalog /Pages 2 0 R /Perms << /DocMDP 4 0 R >> \
+                       /AcroForm << /Fields [5 0 R 6 0 R] /SigFlags 3 >> >>";
+        let widget = "<< /FT /Sig /T (Signature2) /Subtype /Widget /Rect [0 0 0 0] /P 3 0 R >>";
+        let mut bytes = signed_file(&[]);
+        update(
+            &mut bytes,
+            &[
+                (1, catalog),
+                (
+                    3,
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Annots [6 0 R] >>",
+                ),
+                (6, widget),
+            ],
+            &[],
+            1,
+        );
+        let document = Document::open(bytes).expect("a valid file");
+        let comparison =
+            Comparison::of(&only_signature(&document), &document).expect("two comparable states");
+        assert_eq!(
+            detail(&comparison, Modification::FormFilling),
+            [
+                "1 Signing Permitted",
+                "3 Signing Permitted",
+                "6 Signing Permitted"
+            ]
+        );
+
+        let mut bytes = signed_file(&[]);
+        update(
+            &mut bytes,
+            &[
+                (1, catalog),
+                (
+                    3,
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Annots [6 0 R 7 0 R] >>",
+                ),
+                (6, widget),
+                (7, "<< /Type /Annot /Subtype /Text /Rect [1 1 2 2] >>"),
+            ],
+            &[],
+            1,
+        );
+        let document = Document::open(bytes).expect("a valid file");
+        let comparison =
+            Comparison::of(&only_signature(&document), &document).expect("two comparable states");
+        assert_eq!(
+            comparison.against(Modification::FormFilling),
+            Judgement::NotPermitted {
+                level: Modification::FormFilling,
+                objects: 2,
+            }
+        );
+        assert!(matches!(
+            comparison.against(Modification::FormFillingAndAnnotation),
+            Judgement::WithinWhatIsPermitted { .. }
+        ));
     }
 
     /// An update that adds only a document security store is not a change to the document.
@@ -3232,9 +3550,9 @@ mod tests {
         assert_eq!(
             detail(&comparison, Modification::FormFilling),
             [
-                "2 Unclassified Unrankable",
-                "8 Unclassified Unrankable",
-                "9 Unclassified Unrankable"
+                "2 Unclassified NotPermitted",
+                "8 Unclassified NotPermitted",
+                "9 Unclassified NotPermitted"
             ]
         );
         for level in [
@@ -3243,7 +3561,7 @@ mod tests {
         ] {
             assert_eq!(
                 comparison.against(level),
-                Judgement::NotClassified { level, objects: 3 },
+                Judgement::NotPermitted { level, objects: 3 },
                 "{level:?}"
             );
         }
@@ -3312,7 +3630,7 @@ mod tests {
 
         assert_eq!(
             comparison.against(Modification::FormFilling),
-            Judgement::NotClassified {
+            Judgement::NotPermitted {
                 level: Modification::FormFilling,
                 objects: 2,
             }
@@ -3346,13 +3664,13 @@ mod tests {
         assert_eq!(
             detail(&comparison, Modification::FormFilling),
             [
-                "2 Unclassified Unrankable",
+                "2 Unclassified NotPermitted",
                 "8 TemplateInstantiated Permitted"
             ]
         );
         assert_eq!(
             comparison.against(Modification::FormFilling),
-            Judgement::NotClassified {
+            Judgement::NotPermitted {
                 level: Modification::FormFilling,
                 objects: 1,
             }
@@ -3470,8 +3788,8 @@ mod tests {
     /// §12.8.2.4's transform detects "changes to the values of a list of form fields", so a page
     /// rewritten after signing is outside its subject entirely — which is the half of §12.8.2.1's
     /// sentence about objects *excluded*. Table 257's ranking is where that object is answered,
-    /// and it refuses it: the two transforms are asked separately because the standard states them
-    /// separately.
+    /// and it does not permit it: the two transforms are asked separately because the standard
+    /// states them separately.
     #[test]
     fn a_change_that_is_no_form_field_is_excluded_from_the_transforms_analysis() {
         let mut bytes = signed_file_under(CATALOG_WITH_A_FIELD, &[EMPTY_FIELD]);
@@ -3498,7 +3816,7 @@ mod tests {
         );
         assert_eq!(
             comparison.against(Modification::FormFilling),
-            Judgement::NotClassified {
+            Judgement::NotPermitted {
                 level: Modification::FormFilling,
                 objects: 1,
             }
