@@ -1,0 +1,186 @@
+[
+ {
+  "id": "2308-T01",
+  "kind": "test-oracle-target",
+  "severity": "medium",
+  "clauses": [
+   "8.6.5.5",
+   "ICC.1:2022 10.10",
+   "ISO/CD 18619 4.2.3"
+  ],
+  "summary": "The only end-to-end test of a real CMYK profile takes its seven expected colours from other evaluators' output and fails when this program disagrees with them; its darkest-patch tolerance is a ratchet tuned against those readers.",
+  "source": "ICC.1 (the profile's own A2B0 curves and CLUT) and ISO/CD 18619 section 4.2 decide the answer; principle 5 makes other readers evidence only.",
+  "code": "crates/pdf-colour/src/icc.rs:3191 (cases at 3201-3209, message 'other readers give' at 3221)",
+  "evidence": "The doc comment says 'This is corroboration, not a definition' and 'it was eight until ... which is what the readers this agrees with do'; the assertion nonetheless fails on any disagreement beyond the tolerance, and the readers are not named.",
+  "change": "Derive each expected value from the profile's own tags by an independent evaluation written in the test's derivation (or a checked-in Python script): A2B0 input curves, 16-cubed CLUT multilinear (ICC.1 10.10), output curves, PCS XYZ D50, ISO 18619 BPC with the black found by section 4.2.3's from-CIE branch, Bradford to D65, IEC 61966-2-1 encoding. Keep the reader comparison as a printed corroboration, not an assertion.",
+  "fix_group": "G1 colour oracles",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2308-T02",
+  "kind": "test-oracle-target",
+  "severity": "medium",
+  "clauses": [
+   "9.6.2.2"
+  ],
+  "summary": "The standard-14 width tests check against the wrong sources. known_widths calls nine pdf.js-derived numbers 'the specification's own published metrics', and the 'independent' check reads Ghostscript's URW clones and skips silently when they are absent. Adobe's Core 14 AFM files, the primary source, are in the tree and are not used.",
+  "source": "§9.6.2.2 names the standard 14 typefaces whose metrics are published by Adobe. data/standard-fonts/afm/*.afm (A308, PROVENANCE.md) holds those AFMs.",
+  "code": "crates/pdf-font/src/standard_metrics.rs:971; crates/pdf-font/src/standard_metrics.rs:995",
+  "evidence": "Recomputed (scratch afm.py): every entry of the ten width tables (8 x 315 + 190 + 202 = 2912) equals the AFM's WX; the four Courier AFMs give WX 600 for all 315 glyphs, and Courier's glyph set equals Helvetica's, which is what width() assumes. The numbers are right; the tests prove it against the wrong witness and over 9 glyphs.",
+  "change": "Replace both tests with one that parses data/standard-fonts/afm/<face>.afm (C/WX/N lines) and asserts table equality in both directions for all 14 faces, Courier included. Cite §9.6.2.2 and the AFM file. Drop the URW clone test, or keep it as printed evidence.",
+  "fix_group": "G2 font metrics provenance",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2308-T03",
+  "kind": "assertion-strength",
+  "severity": "low",
+  "clauses": [
+   "8.6.5.4"
+  ],
+  "summary": "The Lab white-point test's chromatic half asserts only that D65 and D50 readings differ by more than one level. Any adaptation error smaller than the true 6-level gap passes, for example a von Kries matrix in place of Bradford, or adapting to the wrong white.",
+  "source": "§8.6.5.4's second stage (XYZ as a multiple of /WhitePoint), with ADR 0012's Bradford onto D50 and the folded D50-to-sRGB matrix the same file pins.",
+  "code": "crates/pdf-colour/src/colour.rs:1502 (chromatic loop after 1539)",
+  "evidence": "Recomputed independently (scratch lab.py): Lab(50,40,-40) under D65 white -> (152,95,188), under D50 -> (158,92,188); Lab(60,-30,30) under D65 -> (107,157,90), under D50 -> (101,158,89).",
+  "change": "Assert the D65 colours exactly within one level: (152,95,188) and (107,157,90). Put the derivation in the comment: Lab->XYZ per §8.6.5.4, Bradford (0.8951 ...) D65->D50, folded matrix, sRGB encoding.",
+  "fix_group": "G1 colour oracles",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2308-T04",
+  "kind": "assertion-strength",
+  "severity": "low",
+  "clauses": [
+   "7.6.3.2"
+  ],
+  "summary": "The AESV2 object-key test asserts only that the AES key differs from the RC4 key. Any modification of the AES key passes: the wrong salt, the wrong byte order, or the salt appended before the object bytes.",
+  "source": "§7.6.3.2 step (b): append the 4 bytes 'sAlT' (73 41 6C 54) for AES. Step (d): use the first min(n+5,16) bytes.",
+  "code": "crates/pdf-syntax/src/crypt.rs:2317",
+  "evidence": "Recomputed: MD5(09 x16 || 01 00 00 00 00 || 73 41 6C 54) = 071c5bf4fe191bf114c8725f38d458b8. The unsalted RC4 key is 30647ec08c09956758c56cb60b82d17d.",
+  "change": "Assert object_key(AesV2, 1 0) == 07 1c 5b f4 fe 19 1b f1 14 c8 72 5f 38 d4 58 b8, built in the test from md5 over the clause's bytes the way an_object_key_appends_the_bytes_the_clause_names does.",
+  "fix_group": "G3 syntax and crypt assertions",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2308-T05",
+  "kind": "foreign-verdict-gate",
+  "severity": "low",
+  "clauses": [
+   "7.5",
+   "7.5.6"
+  ],
+  "summary": "Twelve pdf-transform assertions fail when qpdf --check refuses a file this program wrote. A third-party checker's verdict is a pass/fail condition, although merge.rs's module comment calls qpdf 'evidence about the reading and never its' definition.",
+  "source": "§7.5 (file structure) and §7.5.6 (incremental update) define validity; principle 5 makes qpdf evidence.",
+  "code": "crates/pdf-transform/tests/merge.rs:666,1393,1443,1572; optimize.rs:385; split.rs:553; pages.rs:594; writer.rs:137,226,546,705,938",
+  "evidence": "Found by the Sonnet classification (class-B.tsv) and confirmed by grep. In most of these tests in-tree assertions derived from the clauses carry the weight and qpdf is an extra assertion. The helper returns None where qpdf is not installed, so the outcome also depends on the machine.",
+  "change": "Turn each qpdf verdict into a printed corroboration. Where a test has no in-tree structural assertion (merge.rs:660 qpdf_accepts_a_merged_document is the whole test), add the §7.5 checks qpdf stands in for: every xref offset lands on 'N G obj', startxref points at the last section, /Prev chains, and /Size is one past the highest object number.",
+  "fix_group": "G4 writer validity without a foreign verdict",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2308-T06",
+  "kind": "uncited-policy-value",
+  "severity": "low",
+  "clauses": [
+   "7.10.5.3",
+   "Annex B"
+  ],
+  "summary": "The Type 4 tests expect 0 for '1 0 div', '1 0 idiv', '1 0 mod', '0 ln' and '-1 sqrt'. The comment gives only a robustness reason. It cites no clause and no ADR, and the evaluator branches carry no comment. Annex B gives these operators PostScript semantics, under which each is an error (undefinedresult or rangecheck). So the value is a deliberate choice that is not recorded as one.",
+  "source": "§7.10.5.3 ('It shall be an error ...') and Annex B. The standard leaves an evaluation error's value unstated, so 0 is a choice.",
+  "code": "crates/pdf-colour/src/function.rs:3504 (test); function.rs:3160-3205 (Div, Idiv, Ln, Log, Sqrt branches)",
+  "evidence": "Read; no ADR or 'choice' wording at either site. Compare the NaN branch at 3165, which does argue its choice.",
+  "change": "Name the choice where the code makes it (an ADR, or the existing EMPTY_STACK-style constant with its argument). In the test, cite Annex B and say that the standard calls this an error and leaves its value unstated, so 0 is the documented choice. Also consider a fault record, as an_error_that_depends_on_the_input_is_recorded_as_a_fault does.",
+  "fix_group": "G1 colour oracles",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2308-D01",
+  "kind": "unsupported-derivation-claim",
+  "severity": "medium",
+  "clauses": [
+   "10.3.2",
+   "10.4.2.1",
+   "10.4.2.5"
+  ],
+  "summary": "CMYK_CORNERS says its overprints 'follow from' the four published single-ink appearances. No model makes them follow: recomputation shows the multiplicative overprint gives red (236,0,0) against the table's (237,28,36), and C+K (0,21,30) against (0,15,36). The eleven multi-ink corners, the eight K-bearing ones included, have no stated source. 'Other readers land within a level' suggests they were read off other renderers.",
+  "source": "§10.3.2's licence for processor assumptions about the source; ADRs 0009 and 0042.",
+  "code": "crates/pdf-colour/src/colour/device_cmyk.rs:67-104; tests colour.rs:1434, 1454",
+  "evidence": "Recomputed (scratch cmyk.py): the multilinear interpolation tests (0.5 C -> (128,214,247); 0.25 K -> (200,199,199); 0.25 CMY -> (191,178,174)) recompute exactly from the table. The multi-ink corners do not follow from the four inks: my->(236,0,0), cy->(0,164,0), cm->(0,0,131), cmy->(0,0,0), ck->(0,21,30), mk->(32,0,18).",
+  "change": "Replace 'that follow from them' with the actual source of each of the eleven multi-ink corners. Either name the published characterisation or profile they were evaluated from (a press profile evaluated at those corners would be a clean, checkable derivation), or record them as a choice. If they were read from other renderers, say so and re-derive them from a named press profile.",
+  "fix_group": "G1 colour oracles",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2308-D02",
+  "kind": "decision-by-agreement",
+  "severity": "low",
+  "clauses": [
+   "10.4.2.1",
+   "10.4.2.5"
+  ],
+  "summary": "The argument for keeping the table over §10.4.2.5's formula rests on oracle agreement counts: 802 agreeing and 88 contradicted pages against 800 and 90. That is a choice between two clause-licensed answers decided by agreement with other renderers. The margin is two pages in about 890, which does not separate them.",
+  "source": "Principle 5: agreement is evidence about a reading, not a criterion between readings. §10.4.2.1 ranks the formula as a 'crude approximation' below §10.3, and that ranking is the clause's own argument.",
+  "code": "crates/pdf-colour/src/colour/device_cmyk.rs:72-79; doc/adr/0042-the-clause-that-said-what-we-said-it-did-not.md:55-60",
+  "evidence": "Read.",
+  "change": "Lead with §10.4.2.1's ranking and the subtractive-ink argument. State the oracle counts as corroboration and note that the two-page difference is not evidence either way.",
+  "fix_group": "G1 colour oracles",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2308-D03",
+  "kind": "source-provenance",
+  "severity": "low",
+  "clauses": [
+   "9.6.2.2"
+  ],
+  "summary": "standard_metrics.rs says its tables are generated from doc/pdf.js/src/core/metrics.js, another implementation's file, and tells readers to regenerate from the pdf.js submodule. Adobe's own Core 14 AFMs have been in data/standard-fonts/afm since A308 and give identical numbers.",
+  "source": "§9.6.2.2; A308; data/standard-fonts/PROVENANCE.md",
+  "code": "crates/pdf-font/src/standard_metrics.rs:12-24; tools/gen-standard-metrics.py",
+  "evidence": "Recomputed equal (see 2308-T02).",
+  "change": "Point tools/gen-standard-metrics.py at data/standard-fonts/afm and state that the AFMs are the source. Keep pdf.js as history only, or drop it.",
+  "fix_group": "G2 font metrics provenance",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2308-D04",
+  "kind": "comment-arithmetic",
+  "severity": "low",
+  "clauses": [
+   "ISO/CD 18619 4.2.2.2",
+   "4.2.6"
+  ],
+  "summary": "In the additive-profile black-point test, the comment says the wrong vertex costs 'seventeen levels', and the assertion message calls the asserted value 'the profile's own mid-tone, unstretched'. The value the test accepts, 186..=190, is the compensated one: Y 0.55 -> (0.55-0.1)/0.9 = 0.5 -> 187.5. The discrimination against the wrong vertex is 9 levels (187.5 against 178.6). Seventeen is the distance from the uncompensated 195.7.",
+  "source": "ISO/CD 18619 BPC (scale (Y - Yb)/(1 - Yb) for a display black of 0); IEC 61966-2-1 encoding.",
+  "code": "crates/pdf-colour/src/icc.rs:3134, 3171",
+  "evidence": "Recomputed: enc(0.55) = 195.7, enc(0.5) = 187.5, enc(0.4484) = 178.6. L* = 50 gives Y = 0.18419 and 1/(1-Y) = 1.22577, confirming the comment's 1.22578.",
+  "change": "Write 'nine levels from the asserted value' (or say what seventeen is measured from), and say 'compensated' in the message. The assertion itself is right.",
+  "fix_group": "G1 colour oracles",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2308-D05",
+  "kind": "erratum-citation",
+  "severity": "low",
+  "clauses": [
+   "7.5.6"
+  ],
+  "summary": "Two version tests quote §7.5.6 sentences that exist only in Issue #399's ISO-approved corrected text, without naming the erratum. A reader grepping ISO 32000-2 finds neither sentence.",
+  "source": "pdf-association/pdf-issues #399 (ISO approved), doc/errata/site/docs/32000-2-2020/clause07.md:727; ADR 3581.",
+  "code": "crates/pdf-syntax/src/version.rs:275, 296",
+  "evidence": "Both quotations are verbatim against the erratum's <ins> text. The citation names only §7.5.6.",
+  "change": "Cite '§7.5.6 as corrected by Issue #399'.",
+  "fix_group": "G3 syntax and crypt assertions",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ }
+]
