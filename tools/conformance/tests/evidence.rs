@@ -214,10 +214,12 @@ fn sentences(text: &str) -> Vec<(usize, String)> {
     found
 }
 
-/// Records the project owner wrote, which no round may edit, and which this rule therefore cannot
-/// bind: review 1983, the owner's specification audit, names its local working data outside the
-/// tree, and what a round adds about it goes beside it, in its directory's `fixes.md`.
-const OWNERS_RECORDS: [&str; 1] = ["1983-specification-audit.md"];
+/// Records this rule cannot bind, because no round may edit a record once merged. Review 1983, the
+/// owner's specification audit, names its local working data outside the tree, and what a round adds
+/// about it goes beside it, in its directory's `fixes.md`. Review 2309, the launch-path audit, names
+/// the launch logs it read under the orchestration's directory; it was merged against a conformance
+/// run that read another worktree's records (a build directory shared between worktrees).
+const HELD_RECORDS: [&str; 2] = ["1983-specification-audit.md", "2309-launch-path-audit.md"];
 
 /// Every document in the population, as its directory, its file name and its text.
 #[expect(
@@ -246,7 +248,7 @@ fn population() -> (usize, Vec<(&'static str, u32, String, String)>) {
             else {
                 continue;
             };
-            if number < from || OWNERS_RECORDS.contains(&name.as_str()) {
+            if number < from || HELD_RECORDS.contains(&name.as_str()) {
                 continue;
             }
             let text = std::fs::read_to_string(&path).expect("a record's text");
