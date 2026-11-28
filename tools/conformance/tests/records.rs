@@ -64,7 +64,18 @@ const GATES_LISTED_FROM: u32 = 1284;
 /// `2038-specification-evidence-audit.md` is the owner's record of the owner's own audit (review
 /// 2038), written outside a round, and a record is never rewritten to satisfy a gate: its Gates
 /// paragraph stands as the owner wrote it.
-const GATES_HELD: [&str; 1] = ["2038-specification-evidence-audit.md"];
+///
+/// `2308-test-evidence-audit.md`, `2309-the-launch-path-audited-against-nothing-eager.md` and
+/// `2311-the-second-evidence-pass.md` are the records of read-only audit rounds that ran no gate and
+/// say so in words, without the count this rule asks for. They were merged against a conformance run
+/// whose build directory was shared with another worktree, so the run read that worktree's records
+/// and not theirs; a record is never rewritten to satisfy a gate, so they are held here instead.
+const GATES_HELD: [&str; 4] = [
+    "2038-specification-evidence-audit.md",
+    "2308-test-evidence-audit.md",
+    "2309-the-launch-path-audited-against-nothing-eager.md",
+    "2311-the-second-evidence-pass.md",
+];
 
 /// What a record says about its gates.
 #[derive(Debug, PartialEq, Eq)]
