@@ -1,4 +1,4 @@
-//! Tunisia Mining Grid, EPSG method 9816, by Guidance Note 7-2 section 3.4.2's formulas.
+//! Tunisia Mining Grid, EPSG method 9816, by Guidance Note 7-2 section 3.7.2's formulas.
 //!
 //! The grid is the mining decree's tabulation of block corners: latitude and longitude, in grads
 //! from Paris, linear in the northing and the easting in kilometres. The section derives its rates

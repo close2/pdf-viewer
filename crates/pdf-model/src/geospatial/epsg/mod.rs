@@ -280,6 +280,9 @@ fn method(code: u32) -> Option<ProjectionMethod> {
         9811 => ProjectionMethod::NewZealandMapGrid,
         9816 => ProjectionMethod::TunisiaMiningGrid,
         1111 => ProjectionMethod::TransverseMercator3D,
+        1102 => ProjectionMethod::LambertConicConformal1SpVariantB,
+        1125 => ProjectionMethod::AzimuthalEquidistant,
+        1130 => ProjectionMethod::LocalOrthographic,
         _ => return None,
     })
 }
@@ -305,6 +308,11 @@ fn projected(record: &Projected) -> Result<ProjectedSystem, Refusal> {
         // The parameter codes Guidance Note 7-2 prints beside each method; a natural and a false
         // origin play one role, as `super::system`'s reading of a WKT string's identifiers has it.
         match parameter {
+            // The Lambert 1SP variant B states a natural origin and a false origin both; its
+            // natural origin's latitude is its cone's one standard parallel (section 3.4.1.3).
+            8801 if method == ProjectionMethod::LambertConicConformal1SpVariantB => {
+                parameters.parallel_1 = Some(angle()?);
+            }
             // Hotine's projection centre (8811, 8812), scale on the initial line (8815) and
             // easting and northing at the centre (8816, 8817) play the same roles.
             8801 | 8811 | 8821 => parameters.origin_latitude = Some(angle()?),
@@ -369,3 +377,6 @@ mod method_tests;
 
 #[cfg(test)]
 mod one_system_tests;
+
+#[cfg(test)]
+mod last_methods_tests;

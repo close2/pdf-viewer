@@ -1,5 +1,5 @@
 //! Polar Stereographic, EPSG methods 9810, 9829 and 9830 — variants A, B and C — by Guidance Note
-//! 7-2 section 3.3.1.2's formulas.
+//! 7-2 section 3.6.1.2's formulas.
 //!
 //! The three variants are one projection defined three ways: A by the scale at the pole, B by the
 //! parallel along which the scale is one, and C by that parallel with the false grid coordinates
@@ -15,7 +15,7 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 
 use super::{LatLon, Method, Projection};
 
-/// Section 3.3.1.2's constants for one projection.
+/// Section 3.6.1.2's constants for one projection.
 struct Polar {
     /// The north pole case, rather than the south.
     north: bool,
@@ -27,7 +27,7 @@ struct Polar {
 }
 
 impl Projection {
-    /// Section 3.3.1.2's `t` at a latitude, for the north or the south pole case.
+    /// Section 3.6.1.2's `t` at a latitude, for the north or the south pole case.
     fn polar_t(&self, latitude: f64, north: bool) -> f64 {
         let e = self.ellipsoid.eccentricity();
         let s = e * latitude.sin();
@@ -68,7 +68,7 @@ impl Projection {
         }
     }
 
-    /// Section 3.3.1.2's forward formulas, less the false easting and northing (variant C's
+    /// Section 3.6.1.2's forward formulas, less the false easting and northing (variant C's
     /// easting and northing at the false origin).
     ///
     /// The pole opposite the projection's has no finite `t`, and the caller refuses the
@@ -89,7 +89,7 @@ impl Projection {
         (rho * delta.sin(), y)
     }
 
-    /// Section 3.3.1.2's reverse formulas, from the easting and northing less the false ones.
+    /// Section 3.6.1.2's reverse formulas, from the easting and northing less the false ones.
     ///
     /// The longitude is `atan2` of the offset from the pole in every case, which is the
     /// section's `λO` where the easting is the false one on the origin's side of the pole, and

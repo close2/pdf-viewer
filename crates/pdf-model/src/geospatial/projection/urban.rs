@@ -1,4 +1,4 @@
-//! Colombia Urban, EPSG method 1052, by Guidance Note 7-2 section 3.4.3's formulas.
+//! Colombia Urban, EPSG method 1052, by Guidance Note 7-2 section 3.7.3's formulas.
 //!
 //! The capital of each Colombian department maps its urban area on a plane through the origin at
 //! the area's average height `hO`, so that survey distances need no reduction to the ellipsoid.
@@ -10,7 +10,7 @@ use super::{LatLon, Projection};
 
 impl Projection {
     /// `ρ`, the radius of curvature in the meridian, and `ν`, the one perpendicular to it, at a
-    /// latitude (section 3.4.3).
+    /// latitude (section 3.7.3).
     fn urban_radii(&self, latitude: f64) -> (f64, f64) {
         let a = self.ellipsoid.semi_major_axis;
         let e2 = self.ellipsoid.eccentricity_squared();
@@ -25,7 +25,7 @@ impl Projection {
         latitude_0.tan() / (2.0 * rho_0 * nu_0)
     }
 
-    /// Section 3.4.3's forward conversion, `delta` being λ − λO: the easting and northing less the
+    /// Section 3.7.3's forward conversion, `delta` being λ − λO: the easting and northing less the
     /// false ones.
     pub(super) fn urban_forward(&self, latitude: f64, delta: f64) -> (f64, f64) {
         let latitude_0 = Self::get(self.parameters.origin_latitude);
@@ -44,7 +44,7 @@ impl Projection {
         )
     }
 
-    /// Section 3.4.3's reverse conversion, from the easting and northing less the false ones.
+    /// Section 3.7.3's reverse conversion, from the easting and northing less the false ones.
     pub(super) fn urban_inverse(&self, x: f64, y: f64) -> LatLon {
         let p = &self.parameters;
         let (latitude_0, height) = (Self::get(p.origin_latitude), Self::get(p.origin_height));

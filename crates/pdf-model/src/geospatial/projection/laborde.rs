@@ -1,4 +1,4 @@
-//! Laborde Oblique Mercator, EPSG method 9813, by Guidance Note 7-2 section 3.2.4.2's formulas.
+//! Laborde Oblique Mercator, EPSG method 9813, by Guidance Note 7-2 section 3.5.4.2's formulas.
 //!
 //! Like Hotine's, a triple projection: the ellipsoid onto a conformal sphere (`B`, `C`, `ϕs`),
 //! the sphere rotated so the initial line through the projection centre is its equator, and the
@@ -78,7 +78,7 @@ impl Complex {
 /// The constant term one, as a complex number.
 const ONE: Complex = Complex { re: 1.0, im: 0.0 };
 
-/// Section 3.2.4.2's constants of the projection.
+/// Section 3.5.4.2's constants of the projection.
 struct Laborde {
     /// `B = {1 + [e² cos⁴ ϕC] / (1 – e²)}^0.5`.
     b: f64,
@@ -123,7 +123,7 @@ fn solve(h_0: Complex, g: Complex, start: Complex) -> Option<Complex> {
 }
 
 impl Projection {
-    /// Section 3.2.4.2's constants, from the projection centre, the azimuth and the scale.
+    /// Section 3.5.4.2's constants, from the projection centre, the azimuth and the scale.
     fn laborde_constants(&self) -> Laborde {
         let p = &self.parameters;
         let a = self.ellipsoid.semi_major_axis;
@@ -151,7 +151,7 @@ impl Projection {
         (FRAC_PI_4 + latitude / 2.0).tan().ln() + e / 2.0 * ((1.0 - e * s) / (1.0 + e * s)).ln()
     }
 
-    /// Section 3.2.4.2's forward case, `delta` being λ − λC, less the easting and northing at
+    /// Section 3.5.4.2's forward case, `delta` being λ − λC, less the easting and northing at
     /// the projection centre.
     ///
     /// The point opposite the centre on the rotated sphere's equator has `U + d = 0` and no
@@ -174,7 +174,7 @@ impl Projection {
         (r * projected.im, r * projected.re)
     }
 
-    /// Section 3.2.4.2's reverse case, from the easting and northing less those at the centre.
+    /// Section 3.5.4.2's reverse case, from the easting and northing less those at the centre.
     pub(super) fn laborde(&self, x: f64, y: f64) -> Result<LatLon, Refusal> {
         let Laborde { b, phi_s, r, c, g } = self.laborde_constants();
         let h_0 = Complex {
@@ -217,7 +217,7 @@ impl Projection {
 mod tests {
     use super::*;
 
-    /// Section 3.2.4.2's example's `G` and `H0`, as printed.
+    /// Section 3.5.4.2's example's `G` and `H0`, as printed.
     const G: Complex = Complex {
         re: 0.017_487_082,
         im: 0.051_075_588,

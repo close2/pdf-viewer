@@ -1,4 +1,4 @@
-//! American Polyconic, EPSG method 9818, by Guidance Note 7-2 section 3.1.5's formulas.
+//! American Polyconic, EPSG method 9818, by Guidance Note 7-2 section 3.4.6's formulas.
 //!
 //! Each parallel is the arc of its own tangent cone, laid off along the central meridian at its
 //! true meridional distance; the reverse is the section's Newton–Raphson iteration in latitude.
@@ -16,7 +16,7 @@ use super::{CONVERGED, LatLon, MAX_ITERATIONS, Projection};
 use crate::geospatial::Refusal;
 
 impl Projection {
-    /// The meridional arc `M` from the equator to a latitude, section 3.1.5's series to `e⁶`.
+    /// The meridional arc `M` from the equator to a latitude, section 3.4.6's series to `e⁶`.
     fn polyconic_arc(&self, latitude: f64) -> f64 {
         let a = self.ellipsoid.semi_major_axis;
         let [c0, c2, c4, c6] = self.polyconic_series();
@@ -43,7 +43,7 @@ impl Projection {
         ]
     }
 
-    /// Section 3.1.5's forward formulas, `delta` being λ − λO, less the false easting and
+    /// Section 3.4.6's forward formulas, `delta` being λ − λO, less the false easting and
     /// northing.
     ///
     /// The equator's case, `E − FE = a(λ − λO)`, is the limit of the general case's `ν cot ϕ sin
@@ -64,7 +64,7 @@ impl Projection {
         )
     }
 
-    /// Section 3.1.5's reverse formulas, from the easting and northing less the false ones.
+    /// Section 3.4.6's reverse formulas, from the easting and northing less the false ones.
     pub(super) fn polyconic(&self, x: f64, y: f64) -> Result<LatLon, Refusal> {
         let a = self.ellipsoid.semi_major_axis;
         let e2 = self.ellipsoid.eccentricity_squared();

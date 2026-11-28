@@ -1,6 +1,6 @@
 //! The map projections in both directions: a latitude and a longitude to an easting and a
 //! northing of the same system, and back, each method's formulas as IOGP Guidance Note 7-2
-//! states them.
+//! states them. The section numbers are those of its July 2026 revision (v74).
 //!
 //! §12.10.4's projected system "specifies the algorithms and associated parameters used to
 //! transform points between geographic coordinates and a two-dimensional (projected) coordinate
@@ -34,12 +34,15 @@ use super::Refusal;
 use super::ellipsoid::Ellipsoid;
 
 mod azimuthal;
+mod azimuthal_equidistant;
 mod bonne;
 mod cassini;
 mod cylindrical;
 mod equal_earth;
+mod geodesic;
 mod krovak;
 mod laborde;
+mod local_orthographic;
 mod micronesia;
 mod near_conformal;
 mod new_zealand;
@@ -54,8 +57,8 @@ mod zoned;
 
 /// How many times an iterated latitude is refined before the answer is refused.
 ///
-/// Guidance Note 7-2 expects its iterations to settle in three or four steps (section 3.1.1.1)
-/// and prints four (section 3.2.3.1); a bound well past that is a guard against an input
+/// Guidance Note 7-2 expects its iterations to settle in three or four steps (section 3.4.1.1)
+/// and prints four (section 3.5.3.1); a bound well past that is a guard against an input
 /// outside the method's domain rather than a precision setting.
 const MAX_ITERATIONS: usize = 32;
 
@@ -70,12 +73,12 @@ const CONVERGED: f64 = 1e-14;
 /// forward formulas would return a finite grid point for a place no grid holds.
 const AT_THE_POLE: f64 = 1e-12;
 
-/// The latitude poleward of which Guidance Note 7-2 sections 3.2.1.1 and 3.2.1.2 say the
+/// The latitude poleward of which Guidance Note 7-2 sections 3.5.1.1 and 3.5.1.2 say the
 /// spherical Mercator's and the Pseudo-Mercator's northing formula fails and is not to be used:
 /// 88°.
 const PSEUDO_MERCATOR_LIMIT: f64 = 88.0 * std::f64::consts::PI / 180.0;
 
-/// Section 3.1.1.4's turn of the Belgian 1972 grid's angle θ, `a = 29.2985` arc-seconds, in
+/// Section 3.4.1.5's turn of the Belgian 1972 grid's angle θ, `a = 29.2985` arc-seconds, in
 /// radians.
 const BELGIUM_TURN: f64 = 29.2985 / 3600.0 * std::f64::consts::PI / 180.0;
 
@@ -83,122 +86,131 @@ const BELGIUM_TURN: f64 = 29.2985 / 3600.0 * std::f64::consts::PI / 180.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
     /// Transverse Mercator, EPSG method 9807, by the JHS formulas Guidance Note 7-2 section
-    /// 3.2.3.1 recommends.
+    /// 3.5.3.1 recommends.
     TransverseMercator,
-    /// Lambert Conic Conformal (2SP), EPSG method 9802, Guidance Note 7-2 section 3.1.1.1.
+    /// Lambert Conic Conformal (2SP), EPSG method 9802, Guidance Note 7-2 section 3.4.1.1.
     LambertConicConformal2Sp,
-    /// Lambert Conic Conformal (1SP), EPSG method 9801, Guidance Note 7-2 section 3.1.1.2.
+    /// Lambert Conic Conformal (1SP), EPSG method 9801, Guidance Note 7-2 section 3.4.1.2.
     LambertConicConformal1Sp,
     /// Mercator variant A, the one-standard-parallel form, EPSG method 9804, Guidance Note 7-2
-    /// section 3.2.1.
+    /// section 3.5.1.
     MercatorVariantA,
     /// Mercator variant B, the two-standard-parallel form, EPSG method 9805, Guidance Note 7-2
-    /// section 3.2.1.
+    /// section 3.5.1.
     MercatorVariantB,
     /// Popular Visualisation Pseudo-Mercator, EPSG method 1024, Guidance Note 7-2 section
-    /// 3.2.1.2 — Web Mercator.
+    /// 3.5.1.2 — Web Mercator.
     PseudoMercator,
-    /// Albers Equal Area, EPSG method 9822, Guidance Note 7-2 section 3.1.3.
+    /// Albers Equal Area, EPSG method 9822, Guidance Note 7-2 section 3.4.3.
     AlbersEqualArea,
-    /// Oblique and Equatorial Stereographic, EPSG method 9809, Guidance Note 7-2 section 3.3.1.1.
+    /// Oblique and Equatorial Stereographic, EPSG method 9809, Guidance Note 7-2 section 3.6.1.1.
     ObliqueStereographic,
-    /// Cassini-Soldner, EPSG method 9806, Guidance Note 7-2 section 3.2.2.
+    /// Cassini-Soldner, EPSG method 9806, Guidance Note 7-2 section 3.5.2.
     CassiniSoldner,
-    /// Lambert Azimuthal Equal Area, EPSG method 9820, Guidance Note 7-2 section 3.3.2: its
+    /// Lambert Azimuthal Equal Area, EPSG method 9820, Guidance Note 7-2 section 3.6.2: its
     /// oblique aspect, and its polar aspect at a latitude of natural origin of ±90°.
     LambertAzimuthalEqualArea,
-    /// Polar Stereographic (variant A), EPSG method 9810, Guidance Note 7-2 section 3.3.1.2: the
+    /// Polar Stereographic (variant A), EPSG method 9810, Guidance Note 7-2 section 3.6.1.2: the
     /// scale stated at the pole.
     PolarStereographicA,
-    /// Polar Stereographic (variant B), EPSG method 9829, section 3.3.1.2: the standard parallel
+    /// Polar Stereographic (variant B), EPSG method 9829, section 3.6.1.2: the standard parallel
     /// stated, in [`Parameters::parallel_1`], and the false grid coordinates at the pole.
     PolarStereographicB,
-    /// Polar Stereographic (variant C), EPSG method 9830, section 3.3.1.2: the standard parallel
+    /// Polar Stereographic (variant C), EPSG method 9830, section 3.6.1.2: the standard parallel
     /// stated, in [`Parameters::parallel_1`], and the false grid coordinates where it crosses the
     /// longitude of origin.
     PolarStereographicC,
-    /// Transverse Mercator (South Orientated), EPSG method 9808, section 3.2.3.3: section
-    /// 3.2.3.1's projection with its axes increasing to the west and the south.
+    /// Transverse Mercator (South Orientated), EPSG method 9808, section 3.5.3.4: section
+    /// 3.5.3.1's projection with its axes increasing to the west and the south.
     TransverseMercatorSouthOrientated,
-    /// Lambert Conic Conformal (West Orientated), EPSG method 9826, section 3.1.1.3: section
-    /// 3.1.1.2's projection with its first axis increasing to the west.
+    /// Lambert Conic Conformal (West Orientated), EPSG method 9826, section 3.4.1.4: section
+    /// 3.4.1.2's projection with its first axis increasing to the west.
     LambertConicConformalWestOrientated,
-    /// Hotine Oblique Mercator (variant A), EPSG method 9812, section 3.2.4.1: the false easting
+    /// Hotine Oblique Mercator (variant A), EPSG method 9812, section 3.5.4.1: the false easting
     /// and northing stated at the natural origin.
     HotineObliqueMercatorA,
-    /// Hotine Oblique Mercator (variant B), EPSG method 9815, section 3.2.4.1: the easting and
+    /// Hotine Oblique Mercator (variant B), EPSG method 9815, section 3.5.4.1: the easting and
     /// northing stated at the projection centre, in [`Parameters::false_easting`] and
     /// [`Parameters::false_northing`].
     HotineObliqueMercatorB,
-    /// Colombia Urban, EPSG method 1052, section 3.4.3: a plane at the height of the origin.
+    /// Colombia Urban, EPSG method 1052, section 3.7.3: a plane at the height of the origin.
     ColombiaUrban,
-    /// Lambert Azimuthal Equal Area (Spherical), EPSG method 1027, section 3.3.2.1: the spherical
+    /// Lambert Azimuthal Equal Area (Spherical), EPSG method 1027, section 3.6.2.1: the spherical
     /// form, by the formulas of the work the section names (USGS Professional Paper 1395).
     LambertAzimuthalEqualAreaSpherical,
-    /// American Polyconic, EPSG method 9818, section 3.1.5.
+    /// American Polyconic, EPSG method 9818, section 3.4.6.
     AmericanPolyconic,
-    /// Lambert Conic Conformal (2SP Michigan), EPSG method 1051, section 3.1.1.5: the 2SP
+    /// Lambert Conic Conformal (2SP Michigan), EPSG method 1051, section 3.4.1.6: the 2SP
     /// projection on the ellipsoid scaled by [`Parameters::ellipsoid_scale`].
     LambertConicConformal2SpMichigan,
-    /// Krovak, EPSG method 9819, section 3.1.2.1: axes increasing to the south and the west.
+    /// Krovak, EPSG method 9819, section 3.4.2.1: axes increasing to the south and the west.
     Krovak,
-    /// Krovak (North Orientated), EPSG method 1041, section 3.1.2.2: the same grid with both
+    /// Krovak (North Orientated), EPSG method 1041, section 3.4.2.2: the same grid with both
     /// coordinates negated.
     KrovakNorthOrientated,
-    /// Krovak Modified, EPSG method 1042, section 3.1.2.3: Krovak with section 3.1.2.3's
+    /// Krovak Modified, EPSG method 1042, section 3.4.2.3: Krovak with section 3.4.2.3's
     /// polynomial correction of the plane coordinates.
     KrovakModified,
-    /// Krovak Modified (North Orientated), EPSG method 1043, section 3.1.2.4.
+    /// Krovak Modified (North Orientated), EPSG method 1043, section 3.4.2.4.
     KrovakModifiedNorthOrientated,
-    /// Equal Earth, EPSG method 1078, section 3.4.4.
+    /// Equal Earth, EPSG method 1078, section 3.7.4.
     EqualEarth,
-    /// Lambert Cylindrical Equal Area, EPSG method 9835, section 3.2.6: the ellipsoidal form, by
+    /// Lambert Cylindrical Equal Area, EPSG method 9835, section 3.5.6: the ellipsoidal form, by
     /// the formulas of the work the section names (USGS Professional Paper 1395).
     LambertCylindricalEqualArea,
-    /// Lambert Cylindrical Equal Area (Spherical), EPSG method 9834, section 3.2.6.1.
+    /// Lambert Cylindrical Equal Area (Spherical), EPSG method 9834, section 3.5.6.1.
     LambertCylindricalEqualAreaSpherical,
-    /// Equidistant Cylindrical, EPSG method 1028 (and 9842, the code it replaced), section 3.2.5.
+    /// Equidistant Cylindrical, EPSG method 1028 (and 9842, the code it replaced), section 3.5.5.
     EquidistantCylindrical,
     /// Equidistant Cylindrical (Spherical), EPSG method 1029 (and 9823, the code it replaced),
-    /// section 3.2.5.1.
+    /// section 3.5.5.1.
     EquidistantCylindricalSpherical,
-    /// Bonne, EPSG method 9827, section 3.1.4.
+    /// Bonne, EPSG method 9827, section 3.4.4.
     Bonne,
-    /// Bonne (South Orientated), EPSG method 9828, section 3.1.4.1: axes increasing to the west
+    /// Bonne (South Orientated), EPSG method 9828, section 3.4.4.1: axes increasing to the west
     /// and the south.
     BonneSouthOrientated,
-    /// Laborde Oblique Mercator, EPSG method 9813, section 3.2.4.2.
+    /// Laborde Oblique Mercator, EPSG method 9813, section 3.5.4.2.
     LabordeObliqueMercator,
-    /// Transverse Mercator Zoned Grid System, EPSG method 9824, section 3.2.3.2: the Transverse
+    /// Transverse Mercator Zoned Grid System, EPSG method 9824, section 3.5.3.3: the Transverse
     /// Mercator of the zone a longitude falls in, the zone's number prefixed to the easting.
     TransverseMercatorZonedGridSystem,
-    /// Hyperbolic Cassini-Soldner, EPSG method 9833, section 3.2.2.1: Cassini-Soldner with the
+    /// Hyperbolic Cassini-Soldner, EPSG method 9833, section 3.5.2.1: Cassini-Soldner with the
     /// northing less `X³/6ρν`.
     HyperbolicCassiniSoldner,
-    /// Modified Azimuthal Equidistant, EPSG method 9832, section 3.3.3.1: the distance from the
+    /// Modified Azimuthal Equidistant, EPSG method 9832, section 3.6.3.1: the distance from the
     /// origin along a normal section rather than the geodesic.
     ModifiedAzimuthalEquidistant,
-    /// Guam Projection, EPSG method 9831, section 3.3.3.2: a simplified oblique azimuthal
+    /// Guam Projection, EPSG method 9831, section 3.6.3.2: a simplified oblique azimuthal
     /// equidistant.
     GuamProjection,
-    /// Mercator (Spherical), EPSG method 1026, section 3.2.1.1, and the code it replaced, Mercator
+    /// Mercator (Spherical), EPSG method 1026, section 3.5.1.1, and the code it replaced, Mercator
     /// (1SP) (Spherical), 9841, which also stated a scale factor (ADR 3886).
     MercatorSpherical,
-    /// Lambert Conic Conformal (2SP Belgium), EPSG method 9803, section 3.1.1.4: the 2SP method
+    /// Lambert Conic Conformal (2SP Belgium), EPSG method 9803, section 3.4.1.5: the 2SP method
     /// with its angle θ turned by 29.2985″.
     LambertConicConformal2SpBelgium,
-    /// Lambert Conic Near-Conformal, EPSG method 9817, section 3.1.1.6: the Army Map Service's
+    /// Lambert Conic Near-Conformal, EPSG method 9817, section 3.4.1.7: the Army Map Service's
     /// one-parallel series truncated at the third order.
     LambertConicNearConformal,
-    /// New Zealand Map Grid, EPSG method 9811, section 3.4.1, by the formulas of the Office of
+    /// New Zealand Map Grid, EPSG method 9811, section 3.7.1, by the formulas of the Office of
     /// the Surveyor-General's Technical Report 4.2 (ADR 3887).
     NewZealandMapGrid,
-    /// Tunisia Mining Grid, EPSG method 9816, section 3.4.2: latitude and longitude linear in the
+    /// Tunisia Mining Grid, EPSG method 9816, section 3.7.2: latitude and longitude linear in the
     /// northing and the easting, at two rates of latitude.
     TunisiaMiningGrid,
     /// Transverse Mercator 3D, EPSG method 1111: the Transverse Mercator in both directions, the
     /// ellipsoidal height carried across unchanged (the Dataset's own description; ADR 3888).
     TransverseMercator3D,
+    /// Lambert Conic Conformal (1SP variant B), EPSG method 1102, section 3.4.1.3: the 1SP cone of
+    /// the natural origin's parallel, in [`Parameters::parallel_1`], placed by a false origin.
+    LambertConicConformal1SpVariantB,
+    /// Azimuthal Equidistant, EPSG method 1125, section 3.6.3.3: the geodesic's length and
+    /// azimuth from the origin, by Karney's algorithms.
+    AzimuthalEquidistant,
+    /// Local Orthographic, EPSG method 1130, section 3.6.6: the ellipsoidal orthographic at a
+    /// projection centre, turned by [`Parameters::azimuth`] and scaled there.
+    LocalOrthographic,
 }
 
 impl Method {
@@ -253,6 +265,9 @@ impl Method {
             Self::NewZealandMapGrid => "New Zealand Map Grid",
             Self::TunisiaMiningGrid => "Tunisia Mining Grid",
             Self::TransverseMercator3D => "Transverse Mercator 3D",
+            Self::LambertConicConformal1SpVariantB => "Lambert Conic Conformal (1SP variant B)",
+            Self::AzimuthalEquidistant => "Azimuthal Equidistant",
+            Self::LocalOrthographic => "Local Orthographic",
         }
     }
 }
@@ -279,29 +294,32 @@ pub struct Parameters {
     /// The false northing, the northing at the false origin, or Hotine variant B's northing at the
     /// projection centre.
     pub false_northing: Option<f64>,
-    /// The latitude of the first standard parallel, or Krovak's pseudo standard parallel φP.
+    /// The latitude of the first standard parallel, Krovak's pseudo standard parallel φP, or the
+    /// latitude of natural origin of the Lambert 1SP variant B, whose parallel is the cone's one
+    /// standard parallel.
     pub parallel_1: Option<f64>,
     /// The latitude of the second standard parallel.
     pub parallel_2: Option<f64>,
-    /// Hotine's azimuth of the initial line at the projection centre, αC, or Krovak's co-latitude
-    /// of the cone axis, which section 3.1.2.1 also writes αC.
+    /// Hotine's azimuth of the initial line at the projection centre, αC, Krovak's co-latitude
+    /// of the cone axis, which section 3.4.2.1 also writes αC, or the Local Orthographic's azimuth
+    /// at the projection centre.
     pub azimuth: Option<f64>,
     /// Hotine's angle from the rectified to the skew grid, γC.
     pub rectified_grid_angle: Option<f64>,
     /// Colombia Urban's height of the projection origin, hO, in metres above the ellipsoid.
     pub origin_height: Option<f64>,
-    /// The Michigan variant's ellipsoid scaling factor, K (section 3.1.1.5).
+    /// The Michigan variant's ellipsoid scaling factor, K (section 3.4.1.6).
     pub ellipsoid_scale: Option<f64>,
     /// Krovak Modified's ordinates of the evaluation point, XO and YO, in metres (section
-    /// 3.1.2.3).
+    /// 3.4.2.3).
     pub evaluation_point: [Option<f64>; 2],
-    /// Krovak Modified's polynomial coefficients C1 to C10 (section 3.1.2.3), each in the unit
+    /// Krovak Modified's polynomial coefficients C1 to C10 (section 3.4.2.3), each in the unit
     /// its term needs to be a length in metres.
     pub coefficients: [Option<f64>; 10],
     /// The zoned Transverse Mercator's initial longitude λI, the western limit of zone 1
-    /// (section 3.2.3.2).
+    /// (section 3.5.3.3).
     pub initial_longitude: Option<f64>,
-    /// The zoned Transverse Mercator's zone width W (section 3.2.3.2).
+    /// The zoned Transverse Mercator's zone width W (section 3.5.3.3).
     pub zone_width: Option<f64>,
 }
 
@@ -316,7 +334,7 @@ pub struct Projection {
     pub parameters: Parameters,
 }
 
-/// The multiples of the angle in the four terms of section 3.2.3.1's series: 2ξ, 4ξ, 6ξ, 8ξ.
+/// The multiples of the angle in the four terms of section 3.5.3.1's series: 2ξ, 4ξ, 6ξ, 8ξ.
 const MULTIPLES: [f64; 4] = [2.0, 4.0, 6.0, 8.0];
 
 /// A latitude and a longitude in radians.
@@ -324,7 +342,7 @@ const MULTIPLES: [f64; 4] = [2.0, 4.0, 6.0, 8.0];
 pub struct LatLon {
     /// The latitude φ.
     pub latitude: f64,
-    /// The longitude λ, east positive, wrapped into −π..π (Guidance Note 7-2 section 1.4).
+    /// The longitude λ, east positive, wrapped into −π..π (Guidance Note 7-2 section 1.2).
     pub longitude: f64,
 }
 
@@ -337,7 +355,7 @@ pub struct GridPoint {
     pub northing: f64,
 }
 
-/// Section 3.2.3.1's JHS constants, which both directions of the Transverse Mercator share.
+/// Section 3.5.3.1's JHS constants, which both directions of the Transverse Mercator share.
 struct Jhs {
     /// The third flattening, `n = f / (2 − f)`.
     n: f64,
@@ -349,7 +367,7 @@ struct Jhs {
     m0: f64,
 }
 
-/// Section 3.3.1.1's conformal sphere, which both directions of the stereographic share.
+/// Section 3.6.1.1's conformal sphere, which both directions of the stereographic share.
 struct ConformalSphere {
     /// Its radius, `R = (ρO νO)^0.5`.
     r: f64,
@@ -361,11 +379,11 @@ struct ConformalSphere {
     chi_0: f64,
 }
 
-/// The names Guidance Note 7-2 section 3.1.2.3 gives Krovak Modified's coefficients.
+/// The names Guidance Note 7-2 section 3.4.2.3 gives Krovak Modified's coefficients.
 const COEFFICIENT_NAMES: [&str; 10] = ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10"];
 
-/// Krovak's required parameters (section 3.1.2.1), and the modified forms' polynomial (section
-/// 3.1.2.3), or a refusal naming the first missing.
+/// Krovak's required parameters (section 3.4.2.1), and the modified forms' polynomial (section
+/// 3.4.2.3), or a refusal naming the first missing.
 fn required_krovak(p: &Parameters, method: Method) -> Result<(), Refusal> {
     required(p.origin_latitude, method, "latitude of projection centre")?;
     required(p.origin_longitude, method, "longitude of origin")?;
@@ -402,7 +420,7 @@ pub(crate) fn parallel_from_natural_origin(parameters: &mut Parameters) {
     }
 }
 
-/// The oblique Mercators' required parameters (sections 3.2.4.1 and 3.2.4.2). Laborde's rotation
+/// The oblique Mercators' required parameters (sections 3.5.4.1 and 3.5.4.2). Laborde's rotation
 /// to north is made on the intermediate sphere, so it has no angle from the rectified grid.
 fn required_oblique(p: &Parameters, method: Method) -> Result<(), Refusal> {
     required(p.origin_latitude, method, "latitude of projection centre")?;
@@ -419,7 +437,7 @@ fn required_oblique(p: &Parameters, method: Method) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Bonne's required parameters (section 3.1.4), refused on the equator: the section's
+/// Bonne's required parameters (section 3.4.4), refused on the equator: the section's
 /// `a mO / sin ϕO` divides by zero there, where the method's cone has become a cylinder the section
 /// gives no formulas for.
 fn required_bonne(p: &Parameters, method: Method) -> Result<(), Refusal> {
@@ -434,7 +452,7 @@ fn required_bonne(p: &Parameters, method: Method) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The near-conformal Lambert's required parameters (section 3.1.1.6), refused on the equator,
+/// The near-conformal Lambert's required parameters (section 3.4.1.7), refused on the equator,
 /// where its `rO = kO νO / tan ϕO` and `λ = λO + θ′ / sin ϕO` divide by zero.
 fn required_near_conformal(p: &Parameters, method: Method) -> Result<(), Refusal> {
     let origin = required(p.origin_latitude, method, "latitude of natural origin")?;
@@ -449,7 +467,7 @@ fn required_near_conformal(p: &Parameters, method: Method) -> Result<(), Refusal
     Ok(())
 }
 
-/// The zoned Transverse Mercator's required parameters (section 3.2.3.2), and a width that gives
+/// The zoned Transverse Mercator's required parameters (section 3.5.3.3), and a width that gives
 /// the section's `1 ≤ Z ≤ 360/W` a whole number of zones round the earth.
 fn required_zoned(p: &Parameters, method: Method) -> Result<(), Refusal> {
     required(p.origin_latitude, method, "latitude of natural origin")?;
@@ -468,6 +486,24 @@ fn required_zoned(p: &Parameters, method: Method) -> Result<(), Refusal> {
 
 /// The parameters a method's formulas use, or a refusal naming the first missing, and the
 /// refusals of the cases its section leaves open.
+/// The required parameters of the two methods first printed in Guidance Note 7-2's July 2026
+/// revision that state more than an origin: the Lambert 1SP variant B (section 3.4.1.3) and the
+/// Local Orthographic (section 3.6.6).
+fn required_v74(p: &Parameters, method: Method) -> Result<(), Refusal> {
+    if method == Method::LocalOrthographic {
+        required(p.origin_latitude, method, "latitude of projection centre")?;
+        required(p.origin_longitude, method, "longitude of projection centre")?;
+        required(p.azimuth, method, "azimuth at projection centre")?;
+        required(p.scale, method, "scale factor at projection centre")?;
+    } else {
+        required(p.parallel_1, method, "latitude of natural origin")?;
+        required(p.scale, method, "scale factor at natural origin")?;
+        required(p.origin_latitude, method, "latitude of false origin")?;
+        required(p.origin_longitude, method, "longitude of false origin")?;
+    }
+    Ok(())
+}
+
 fn required_parameters(p: &Parameters, method: Method) -> Result<(), Refusal> {
     match method {
         Method::TransverseMercator
@@ -503,7 +539,11 @@ fn required_parameters(p: &Parameters, method: Method) -> Result<(), Refusal> {
         Method::PseudoMercator | Method::EqualEarth => {
             required(p.origin_longitude, method, "longitude of natural origin")?;
         }
+        Method::LambertConicConformal1SpVariantB | Method::LocalOrthographic => {
+            required_v74(p, method)?;
+        }
         Method::CassiniSoldner
+        | Method::AzimuthalEquidistant
         | Method::HyperbolicCassiniSoldner
         | Method::ModifiedAzimuthalEquidistant
         | Method::GuamProjection
@@ -519,7 +559,7 @@ fn required_parameters(p: &Parameters, method: Method) -> Result<(), Refusal> {
             let origin = required(p.origin_latitude, method, "latitude of natural origin")?;
             required(p.origin_longitude, method, "longitude of natural origin")?;
             required(p.scale, method, "scale factor at natural origin")?;
-            // Section 3.3.1.2's note 1: the latitude of natural origin only names the pole,
+            // Section 3.6.1.2's note 1: the latitude of natural origin only names the pole,
             // and "the only valid entries are ±90°".
             if (origin.abs() - FRAC_PI_2).abs() > 1e-12 {
                 return Err(Refusal::Unsupported {
@@ -582,7 +622,7 @@ fn atanh(x: f64) -> f64 {
     0.5 * ((1.0 + x) / (1.0 - x)).ln()
 }
 
-/// Guidance Note 7-2 section 1.4's wrap of a longitude into −π..π.
+/// Guidance Note 7-2 section 1.2's wrap of a longitude into −π..π.
 ///
 /// The section states it for a longitude's difference from the origin's (λ − λO), which is what
 /// every forward formula takes, and the inverse applies it to the longitude it returns.
@@ -626,6 +666,16 @@ impl Projection {
         })
     }
 
+    /// The reverse of the two azimuthal methods first printed in Guidance Note 7-2's July 2026
+    /// revision, sections 3.6.3.3 and 3.6.6.
+    fn v74_reverse(&self, x: f64, y: f64) -> Result<LatLon, Refusal> {
+        if self.method == Method::LocalOrthographic {
+            self.local_orthographic_reverse(x, y)
+        } else {
+            self.azimuthal_equidistant_reverse(x, y)
+        }
+    }
+
     /// The refusal for a point the method's formulas do not reach.
     fn outside(&self) -> Refusal {
         Refusal::OutsideDomain {
@@ -637,7 +687,7 @@ impl Projection {
     ///
     /// The false easting and northing default to zero where the system states neither, as in
     /// [`Self::inverse`]; the longitude's difference from the origin's is wrapped into −π..π as
-    /// section 1.4 says, so a map across the antimeridian projects as one piece.
+    /// section 1.2 says, so a map across the antimeridian projects as one piece.
     ///
     /// # Errors
     ///
@@ -645,8 +695,8 @@ impl Projection {
     /// method sends to infinity or folds onto another — Mercator's poles, a cone's far pole, the
     /// stereographic's antipode, a Transverse Mercator point more than 90° from the central
     /// meridian (whose formulas' `asin` answers for the mirror point instead), and the
-    /// spherical Mercator and the Pseudo-Mercator poleward of 88°, where sections 3.2.1.1 and
-    /// 3.2.1.2 say their formula is not to be used.
+    /// spherical Mercator and the Pseudo-Mercator poleward of 88°, where sections 3.5.1.1 and
+    /// 3.5.1.2 say their formula is not to be used.
     pub fn forward(&self, point: LatLon) -> Result<GridPoint, Refusal> {
         let LatLon {
             latitude,
@@ -665,7 +715,7 @@ impl Projection {
         let delta = wrap(longitude - Self::get(p.origin_longitude));
         if let Some(north) = self.krovak_orientation() {
             // Krovak's false easting and northing are added before the north-orientated variants
-            // negate the grid coordinates (sections 3.1.2.1 to 3.1.2.4), so they are applied in
+            // negate the grid coordinates (sections 3.4.2.1 to 3.4.2.4), so they are applied in
             // `krovak_forward` rather than below.
             let [westing, southing] = self.krovak_forward(latitude, delta);
             let (easting, northing) = if north {
@@ -705,7 +755,7 @@ impl Projection {
                 let (n, big_f, r_f) = self.lambert_2sp_cone();
                 self.cone_forward(latitude, delta, n, self.lambert_axis() * big_f, r_f)?
             }
-            // Section 3.1.1.4: `E = EF + r sin(θ – a)` and `N = NF + rF – r cos(θ – a)`, and
+            // Section 3.4.1.5: `E = EF + r sin(θ – a)` and `N = NF + rF – r cos(θ – a)`, and
             // `θ = n(λ – λF)`, so the turn is the 2SP evaluation's at `λ – λF – a/n`.
             Method::LambertConicConformal2SpBelgium => {
                 let (n, big_f, r_f) = self.lambert_2sp_cone();
@@ -721,12 +771,14 @@ impl Projection {
             Method::LambertConicNearConformal => self.near_conformal_forward(latitude, delta),
             Method::NewZealandMapGrid => self.nzmg_forward(latitude, delta),
             Method::TunisiaMiningGrid => self.tunisia_forward(latitude, delta),
-            Method::LambertConicConformal1Sp => {
+            Method::LambertConicConformal1Sp | Method::LambertConicConformal1SpVariantB => {
                 let (n, big_f, r0) = self.lambert_1sp_cone();
                 let a = self.ellipsoid.semi_major_axis;
                 let k0 = Self::get(p.scale);
                 self.cone_forward(latitude, delta, n, a * big_f * k0, r0)?
             }
+            Method::AzimuthalEquidistant => self.azimuthal_equidistant_forward(latitude, delta),
+            Method::LocalOrthographic => self.local_orthographic_forward(latitude, delta)?,
             Method::MercatorVariantA | Method::MercatorVariantB => {
                 self.mercator_forward(latitude, delta)?
             }
@@ -738,13 +790,13 @@ impl Projection {
             Method::PolarStereographicA
             | Method::PolarStereographicB
             | Method::PolarStereographicC => self.polar_forward(latitude, delta),
-            // Section 3.2.3.3: the westing and the southing are the general case's terms
+            // Section 3.5.3.4: the westing and the southing are the general case's terms
             // subtracted from the false easting and northing.
             Method::TransverseMercatorSouthOrientated => {
                 let (x, y) = self.transverse_mercator_forward(latitude, delta)?;
                 (-x, -y)
             }
-            // Section 3.1.1.3: `W = FE − r sin θ`, the northing as in the 1SP variant.
+            // Section 3.4.1.4: `W = FE − r sin θ`, the northing as in the 1SP variant.
             Method::LambertConicConformalWestOrientated => {
                 let (n, big_f, r0) = self.lambert_1sp_cone();
                 let a = self.ellipsoid.semi_major_axis;
@@ -772,7 +824,7 @@ impl Projection {
                 self.spherical_equidistant_forward(latitude, delta)
             }
             Method::Bonne => self.bonne_forward(latitude, delta),
-            // Section 3.1.4.1: `W = FE − ρ sin T` and `S = FN − (a mO / sin ϕO − ρ cos T)`, the
+            // Section 3.4.4.1: `W = FE − ρ sin T` and `S = FN − (a mO / sin ϕO − ρ cos T)`, the
             // general case's terms subtracted from the false easting and northing.
             Method::BonneSouthOrientated => {
                 let (x, y) = self.bonne_forward(latitude, delta);
@@ -800,7 +852,7 @@ impl Projection {
     /// [`Refusal::NoConvergence`] where an iterated latitude does not settle within
     /// `MAX_ITERATIONS`, and [`Refusal::OutsideDomain`] where the point is one the method's
     /// formulas do not reach — a non-finite answer is refused, never returned, and so is a
-    /// Pseudo-Mercator latitude poleward of 88°, section 3.2.1.2's limit in this direction too.
+    /// Pseudo-Mercator latitude poleward of 88°, section 3.5.1.2's limit in this direction too.
     pub fn inverse(&self, easting: f64, northing: f64) -> Result<LatLon, Refusal> {
         let p = &self.parameters;
         if let Some(north) = self.krovak_orientation() {
@@ -837,7 +889,7 @@ impl Projection {
             Method::LambertConicConformal2Sp | Method::LambertConicConformal2SpMichigan => {
                 self.lambert_2sp(x, y)?
             }
-            // Section 3.1.1.4's reverse: `λ = [(θ′ + a)/n] + λF`.
+            // Section 3.4.1.5's reverse: `λ = [(θ′ + a)/n] + λF`.
             Method::LambertConicConformal2SpBelgium => {
                 let answer = self.lambert_2sp(x, y)?;
                 let (n, _, _) = self.lambert_2sp_cone();
@@ -853,7 +905,10 @@ impl Projection {
             Method::LambertConicNearConformal => self.near_conformal(x, y)?,
             Method::NewZealandMapGrid => self.nzmg(x, y)?,
             Method::TunisiaMiningGrid => self.tunisia(x, y),
-            Method::LambertConicConformal1Sp => self.lambert_1sp(x, y)?,
+            Method::LambertConicConformal1Sp | Method::LambertConicConformal1SpVariantB => {
+                self.lambert_1sp(x, y)?
+            }
+            Method::AzimuthalEquidistant | Method::LocalOrthographic => self.v74_reverse(x, y)?,
             Method::MercatorVariantA | Method::MercatorVariantB => self.mercator(x, y),
             Method::PseudoMercator => self.pseudo_mercator(x, y),
             Method::AlbersEqualArea => self.albers(x, y),
@@ -863,10 +918,10 @@ impl Projection {
             Method::PolarStereographicA
             | Method::PolarStereographicB
             | Method::PolarStereographicC => self.polar(x, y),
-            // Section 3.2.3.3's reverse: `M1 = MO − (S − FN)/kO` and `D = −(W − FE)/(ν1 kO)`,
+            // Section 3.5.3.4's reverse: `M1 = MO − (S − FN)/kO` and `D = −(W − FE)/(ν1 kO)`,
             // the general case's with both offsets negated.
             Method::TransverseMercatorSouthOrientated => self.transverse_mercator(-x, -y)?,
-            // Section 3.1.1.3's reverse: θ′ and r′ from `FE − W`, the 1SP variant's easting
+            // Section 3.4.1.4's reverse: θ′ and r′ from `FE − W`, the 1SP variant's easting
             // offset negated.
             Method::LambertConicConformalWestOrientated => self.lambert_1sp(-x, y)?,
             Method::HotineObliqueMercatorA | Method::HotineObliqueMercatorB => {
@@ -883,7 +938,7 @@ impl Projection {
             Method::EquidistantCylindrical => self.equidistant(x, y),
             Method::EquidistantCylindricalSpherical => self.spherical_equidistant(x, y),
             Method::Bonne => self.bonne(x, y),
-            // Section 3.1.4.1's reverse: `X = FE − W` and `Y = FN − S`.
+            // Section 3.4.4.1's reverse: `X = FE − W` and `Y = FN − S`.
             Method::BonneSouthOrientated => self.bonne(-x, -y),
             Method::LabordeObliqueMercator => self.laborde(x, y)?,
             // Evaluated above, where `krovak_orientation` answers for every Krovak method and the
@@ -923,7 +978,7 @@ impl Projection {
         value.unwrap_or(0.0)
     }
 
-    /// Section 3.2.3.1's constants of the projection, which its forward and reverse formulas
+    /// Section 3.5.3.1's constants of the projection, which its forward and reverse formulas
     /// both begin from.
     fn jhs(&self) -> Jhs {
         let latitude_0 = Self::get(self.parameters.origin_latitude);
@@ -958,7 +1013,7 @@ impl Projection {
         Jhs { n, b, h, m0 }
     }
 
-    /// Guidance Note 7-2 section 3.2.3.1, the JHS forward formulas.
+    /// Guidance Note 7-2 section 3.5.3.1, the JHS forward formulas.
     ///
     /// A point more than 90° of longitude from the central meridian is refused: there
     /// `cos β sin(λ − λO)` takes the value of the point mirrored across the 90° meridian, and the
@@ -990,7 +1045,7 @@ impl Projection {
         Ok((k0 * b * eta, k0 * (b * xi - m0)))
     }
 
-    /// Guidance Note 7-2 section 3.2.3.1, the JHS reverse formulas.
+    /// Guidance Note 7-2 section 3.5.3.1, the JHS reverse formulas.
     fn transverse_mercator(&self, x: f64, y: f64) -> Result<LatLon, Refusal> {
         let p = &self.parameters;
         let (longitude_0, k0) = (Self::get(p.origin_longitude), Self::get(p.scale));
@@ -1036,7 +1091,7 @@ impl Projection {
         })
     }
 
-    /// `m` and `t` of Guidance Note 7-2 section 3.1.1.1, at one latitude.
+    /// `m` and `t` of Guidance Note 7-2 section 3.4.1.1, at one latitude.
     fn lambert_m_t(&self, latitude: f64) -> (f64, f64) {
         let e = self.ellipsoid.eccentricity();
         let e2 = self.ellipsoid.eccentricity_squared();
@@ -1047,7 +1102,7 @@ impl Projection {
     }
 
     /// The semi-major axis the 2SP formulas scale `r` and `t′` by: the ellipsoid's, or for the
-    /// Michigan variant `a K`, section 3.1.1.5's "r = a K F tⁿ for rF and r" and "t' = (r'/(a K
+    /// Michigan variant `a K`, section 3.4.1.6's "r = a K F tⁿ for rF and r" and "t' = (r'/(a K
     /// F))^1/n".
     fn lambert_axis(&self) -> f64 {
         let a = self.ellipsoid.semi_major_axis;
@@ -1058,7 +1113,7 @@ impl Projection {
         }
     }
 
-    /// Section 3.1.1.1's cone: `n`, `F` and `rF`, the radius of the false origin's parallel.
+    /// Section 3.4.1.1's cone: `n`, `F` and `rF`, the radius of the false origin's parallel.
     fn lambert_2sp_cone(&self) -> (f64, f64, f64) {
         let p = &self.parameters;
         let a = self.lambert_axis();
@@ -1070,22 +1125,39 @@ impl Projection {
         (n, big_f, a * big_f * t_f.powf(n))
     }
 
-    /// Section 3.1.1.2's cone: `n = sin φO`, `F`, and `rO`, the radius of the natural origin's
+    /// Section 3.4.1.2's cone: `n = sin φO`, `F`, and `rO`, the radius of the natural origin's
     /// parallel with the scale factor applied.
+    ///
+    /// Section 3.4.1.3's variant B is the same cone placed by a false origin, so its third value
+    /// is `rF`, the false origin's parallel's radius:
+    ///
+    /// - `rF = a F tF^n kO`
+    ///
+    /// with `tF` the `t` of the latitude of false origin φF, and `θ = n(λ – λO)` with `λO = λF`.
     fn lambert_1sp_cone(&self) -> (f64, f64, f64) {
         let p = &self.parameters;
         let a = self.ellipsoid.semi_major_axis;
         let k0 = Self::get(p.scale);
-        let latitude_0 = Self::get(p.origin_latitude);
+        let variant_b = self.method == Method::LambertConicConformal1SpVariantB;
+        let latitude_0 = Self::get(if variant_b {
+            p.parallel_1
+        } else {
+            p.origin_latitude
+        });
         let (m0, t0) = self.lambert_m_t(latitude_0);
         let n = latitude_0.sin();
         let big_f = m0 / (n * t0.powf(n));
-        (n, big_f, a * big_f * t0.powf(n) * k0)
+        let t_origin = if variant_b {
+            self.lambert_m_t(Self::get(p.origin_latitude)).1
+        } else {
+            t0
+        };
+        (n, big_f, a * big_f * t_origin.powf(n) * k0)
     }
 
     /// The forward formulas both Lambert variants share — `E − EF = r sin θ`, `N − NF = rO −
     /// r cos θ`, with `r = scale · tⁿ` and `θ = n(λ − λO)` — where `scale` is `aF` for the 2SP
-    /// variant and `aFkO` for the 1SP (sections 3.1.1.1 and 3.1.1.2).
+    /// variant and `aFkO` for the 1SP (sections 3.4.1.1 and 3.4.1.2).
     ///
     /// The pole on the far side from the cone's apex — the south pole of a northern cone — is
     /// where `t` is infinite, and is refused.
@@ -1106,7 +1178,7 @@ impl Projection {
         Ok((r * theta.sin(), r_origin - r * theta.cos()))
     }
 
-    /// The common tail of both Lambert variants: θ′ and t′ to a latitude, by section 3.1.1.1's
+    /// The common tail of both Lambert variants: θ′ and t′ to a latitude, by section 3.4.1.1's
     /// iteration, which the section expects to settle in three or four steps.
     fn lambert_latitude(&self, t_prime: f64) -> Result<f64, Refusal> {
         let e = self.ellipsoid.eccentricity();
@@ -1126,12 +1198,12 @@ impl Projection {
         })
     }
 
-    /// Guidance Note 7-2 section 3.1.1.1's reverse formulas.
+    /// Guidance Note 7-2 section 3.4.1.1's reverse formulas.
     ///
-    /// The section gives r′ the sign of n; the same sign is applied to θ′'s two
-    /// arguments, because the forward formulas make `E − EF = r sin θ` and `rF − (N − NF) =
-    /// r cos θ` with `r` of n's sign, and an `atan2` of two arguments both negated is θ ± π.
-    /// The northern cone (`n > 0`) is unchanged by it, and the section's worked example is one.
+    /// The section gives r′ the sign of n, and for a negative n "the signs of both arguments of
+    /// the atan2 function must be reversed": the forward formulas make `E − EF = r sin θ` and
+    /// `rF − (N − NF) = r cos θ` with `r` of n's sign, and an `atan2` of two arguments both
+    /// negated is θ ± π. Its second worked example is a southern cone.
     fn lambert_2sp(&self, x: f64, y: f64) -> Result<LatLon, Refusal> {
         let a = self.lambert_axis();
         let (n, big_f, r_f) = self.lambert_2sp_cone();
@@ -1145,7 +1217,7 @@ impl Projection {
         })
     }
 
-    /// Guidance Note 7-2 section 3.1.1.2's reverse formulas, the 2SP tail with `n = sin φO`, the
+    /// Guidance Note 7-2 section 3.4.1.2's reverse formulas, the 2SP tail with `n = sin φO`, the
     /// natural origin, and the scale factor.
     fn lambert_1sp(&self, x: f64, y: f64) -> Result<LatLon, Refusal> {
         let p = &self.parameters;
@@ -1162,7 +1234,7 @@ impl Projection {
         })
     }
 
-    /// Section 3.2.1's scale factor on the equator: stated for variant A, and for variant B
+    /// Section 3.5.1's scale factor on the equator: stated for variant A, and for variant B
     /// derived from the standard parallel, which the section takes as its absolute value.
     fn mercator_scale(&self) -> f64 {
         let p = &self.parameters;
@@ -1175,7 +1247,7 @@ impl Projection {
         }
     }
 
-    /// Guidance Note 7-2 section 3.2.1's forward formulas for variants A and B; both poles are at
+    /// Guidance Note 7-2 section 3.5.1's forward formulas for variants A and B; both poles are at
     /// infinite northing and are refused.
     fn mercator_forward(&self, latitude: f64, delta: f64) -> Result<(f64, f64), Refusal> {
         if latitude.abs() >= FRAC_PI_2 - AT_THE_POLE {
@@ -1191,7 +1263,7 @@ impl Projection {
         Ok((a * k0 * delta, a * k0 * isometric))
     }
 
-    /// Guidance Note 7-2 section 3.2.1's reverse formulas for variants A and B: the series in χ
+    /// Guidance Note 7-2 section 3.5.1's reverse formulas for variants A and B: the series in χ
     /// for latitude, which needs no iteration.
     fn mercator(&self, x: f64, y: f64) -> LatLon {
         let a = self.ellipsoid.semi_major_axis;
@@ -1211,7 +1283,7 @@ impl Projection {
         }
     }
 
-    /// Guidance Note 7-2 section 3.2.1.2's forward formulas: the sphere's, on the ellipsoid's
+    /// Guidance Note 7-2 section 3.5.1.2's forward formulas: the sphere's, on the ellipsoid's
     /// semi-major axis, refused poleward of the section's 88°.
     fn pseudo_mercator_forward(&self, latitude: f64, delta: f64) -> Result<(f64, f64), Refusal> {
         if latitude.abs() > PSEUDO_MERCATOR_LIMIT {
@@ -1221,7 +1293,7 @@ impl Projection {
         Ok((a * delta, a * (FRAC_PI_4 + latitude / 2.0).tan().ln()))
     }
 
-    /// Guidance Note 7-2 section 3.2.1.2's reverse formulas: the sphere's, on the ellipsoid's
+    /// Guidance Note 7-2 section 3.5.1.2's reverse formulas: the sphere's, on the ellipsoid's
     /// semi-major axis, which is what makes the method a separate one.
     fn pseudo_mercator(&self, x: f64, y: f64) -> LatLon {
         let a = self.ellipsoid.semi_major_axis;
@@ -1232,7 +1304,7 @@ impl Projection {
         }
     }
 
-    /// α of Guidance Note 7-2 section 3.1.3 at one latitude, with its spherical limit `2 sin φ`
+    /// α of Guidance Note 7-2 section 3.4.3 at one latitude, with its spherical limit `2 sin φ`
     /// where the eccentricity is zero and the formula's `1/(2e)` has no value.
     fn albers_alpha(&self, latitude: f64) -> f64 {
         let e = self.ellipsoid.eccentricity();
@@ -1245,7 +1317,7 @@ impl Projection {
             * (s / (1.0 - e2 * s * s) - 1.0 / (2.0 * e) * ((1.0 - e * s) / (1.0 + e * s)).ln())
     }
 
-    /// Section 3.1.3's cone: `n`, `C` and `ρO`.
+    /// Section 3.4.3's cone: `n`, `C` and `ρO`.
     fn albers_cone(&self) -> (f64, f64, f64) {
         let p = &self.parameters;
         let a = self.ellipsoid.semi_major_axis;
@@ -1260,7 +1332,7 @@ impl Projection {
         (n, c, a * (c - n * alpha_0).sqrt() / n)
     }
 
-    /// Guidance Note 7-2 section 3.1.3's forward formulas, which reach every point of the
+    /// Guidance Note 7-2 section 3.4.3's forward formulas, which reach every point of the
     /// ellipsoid: an equal-area cone has no point at infinity.
     fn albers_forward(&self, latitude: f64, delta: f64) -> (f64, f64) {
         let a = self.ellipsoid.semi_major_axis;
@@ -1270,8 +1342,9 @@ impl Projection {
         (rho * theta.sin(), rho_0 - rho * theta.cos())
     }
 
-    /// Guidance Note 7-2 section 3.1.3's reverse formulas: the authalic latitude and the series
-    /// from it, which needs no iteration. θ takes n's sign for section 3.1.1.1's reason.
+    /// Guidance Note 7-2 section 3.4.3's reverse formulas: the authalic latitude and the series
+    /// from it, which needs no iteration. For a negative n the section reverses the signs of both
+    /// of θ's `atan2` arguments, as section 3.4.1.1 does.
     fn albers(&self, x: f64, y: f64) -> LatLon {
         let a = self.ellipsoid.semi_major_axis;
         let e = self.ellipsoid.eccentricity();
@@ -1300,7 +1373,7 @@ impl Projection {
         }
     }
 
-    /// Section 3.3.1.1's conformal sphere at the projection's origin.
+    /// Section 3.6.1.1's conformal sphere at the projection's origin.
     fn conformal_sphere(&self) -> ConformalSphere {
         let e = self.ellipsoid.eccentricity();
         let e2 = self.ellipsoid.eccentricity_squared();
@@ -1320,7 +1393,7 @@ impl Projection {
         ConformalSphere { r, n, c, chi_0 }
     }
 
-    /// Guidance Note 7-2 section 3.3.1.1's forward formulas: onto the conformal sphere, then the
+    /// Guidance Note 7-2 section 3.6.1.1's forward formulas: onto the conformal sphere, then the
     /// sphere's stereographic projection from the origin's antipode, which is refused.
     ///
     /// `sin χ` is evaluated as `1 − 2/(w + 1)`, the section's `(w − 1)/(w + 1)` rearranged, so
@@ -1353,7 +1426,7 @@ impl Projection {
         ))
     }
 
-    /// Guidance Note 7-2 section 3.3.1.1's reverse formulas: through the conformal sphere to the
+    /// Guidance Note 7-2 section 3.6.1.1's reverse formulas: through the conformal sphere to the
     /// isometric latitude, then the section's iteration back to the ellipsoid.
     fn oblique_stereographic(&self, x: f64, y: f64) -> Result<LatLon, Refusal> {
         let e = self.ellipsoid.eccentricity();
@@ -1444,7 +1517,7 @@ mod tests {
     /// file's feet.
     const FOOT: f64 = 1200.0 / 3937.0;
 
-    /// Guidance Note 7-2 section 3.2.3.1's example, OSGB 1936 / British National Grid.
+    /// Guidance Note 7-2 section 3.5.3.1's example, OSGB 1936 / British National Grid.
     fn british_national_grid() -> Projection {
         projection(
             Method::TransverseMercator,
@@ -1460,7 +1533,7 @@ mod tests {
         )
     }
 
-    /// Guidance Note 7-2 section 3.1.1.1's example, NAD27 / Texas South Central, whose grid is
+    /// Guidance Note 7-2 section 3.4.1.1's example, NAD27 / Texas South Central, whose grid is
     /// in US survey feet.
     fn texas_south_central() -> Projection {
         projection(
@@ -1478,7 +1551,7 @@ mod tests {
         )
     }
 
-    /// Guidance Note 7-2 section 3.1.1.2's example, JAD69 / Jamaica National Grid.
+    /// Guidance Note 7-2 section 3.4.1.2's example, JAD69 / Jamaica National Grid.
     fn jamaica_national_grid() -> Projection {
         projection(
             Method::LambertConicConformal1Sp,
@@ -1494,7 +1567,7 @@ mod tests {
         )
     }
 
-    /// Guidance Note 7-2 section 3.2.1's first example, Makassar / NEIEZ.
+    /// Guidance Note 7-2 section 3.5.1's first example, Makassar / NEIEZ.
     fn makassar() -> Projection {
         projection(
             Method::MercatorVariantA,
@@ -1509,7 +1582,7 @@ mod tests {
         )
     }
 
-    /// Guidance Note 7-2 section 3.2.1's second example, Pulkovo 1942 / Caspian Sea Mercator.
+    /// Guidance Note 7-2 section 3.5.1's second example, Pulkovo 1942 / Caspian Sea Mercator.
     fn caspian_sea() -> Projection {
         projection(
             Method::MercatorVariantB,
@@ -1524,7 +1597,7 @@ mod tests {
         )
     }
 
-    /// Guidance Note 7-2 section 3.2.1.2's example, WGS 84 / Pseudo-Mercator.
+    /// Guidance Note 7-2 section 3.5.1.2's example, WGS 84 / Pseudo-Mercator.
     fn web_mercator() -> Projection {
         projection(
             Method::PseudoMercator,
@@ -1536,7 +1609,7 @@ mod tests {
         )
     }
 
-    /// Guidance Note 7-2 section 3.3.1.1's example, Amersfoort / RD New.
+    /// Guidance Note 7-2 section 3.6.1.1's example, Amersfoort / RD New.
     fn rd_new() -> Projection {
         projection(
             Method::ObliqueStereographic,
@@ -1553,7 +1626,7 @@ mod tests {
     }
 
     /// ISO 32000-2 §12.10.4's EXAMPLE 2: Albers on GRS 1980, standard parallels 20°N and 60°N,
-    /// origin 40°N 96°W — the one Albers system this tree holds a text for, since section 3.1.3
+    /// origin 40°N 96°W — the one Albers system this tree holds a text for, since section 3.4.3
     /// prints no example of its own.
     fn north_america_albers() -> Projection {
         projection(
@@ -1597,7 +1670,7 @@ mod tests {
 
     #[test]
     fn transverse_mercator_reproduces_the_british_national_grid_example() {
-        // Section 3.2.3.1's example, JHS formulas: (577274.99 E, 69740.50 N) is
+        // Section 3.5.3.1's example, JHS formulas: (577274.99 E, 69740.50 N) is
         // 50°30′00.000″N 00°30′00.000″E, in both directions.
         let projection = british_national_grid();
         let answer = projection.inverse(577_274.99, 69_740.50).expect("a point");
@@ -1638,7 +1711,7 @@ mod tests {
 
     #[test]
     fn lambert_2sp_reproduces_the_texas_south_central_example_in_us_survey_feet() {
-        // Section 3.1.1.1's example: (2963503.91 ftUS E, 254759.80 ftUS N) is 28°30′00″N
+        // Section 3.4.1.1's example: (2963503.91 ftUS E, 254759.80 ftUS N) is 28°30′00″N
         // 96°00′00″W.
         let projection = texas_south_central();
         let answer = projection
@@ -1654,7 +1727,7 @@ mod tests {
 
     #[test]
     fn lambert_1sp_reproduces_the_jamaica_national_grid_example() {
-        // Section 3.1.1.2's example: (255966.58 E, 142493.51 N) is 17°55′55.80″N 76°56′37.26″W.
+        // Section 3.4.1.2's example: (255966.58 E, 142493.51 N) is 17°55′55.80″N 76°56′37.26″W.
         let projection = jamaica_national_grid();
         let answer = projection.inverse(255_966.58, 142_493.51).expect("a point");
         assert_within(answer.latitude, dms(17.0, 55.0, 55.80), 2);
@@ -1667,7 +1740,7 @@ mod tests {
 
     #[test]
     fn mercator_variant_a_reproduces_the_makassar_example() {
-        // Section 3.2.1's first example: (5009726.58 E, 569150.82 N) is 3°00′00.000″S
+        // Section 3.5.1's first example: (5009726.58 E, 569150.82 N) is 3°00′00.000″S
         // 120°00′00.000″E.
         let projection = makassar();
         let answer = projection
@@ -1683,7 +1756,7 @@ mod tests {
 
     #[test]
     fn mercator_variant_b_reproduces_the_caspian_sea_example() {
-        // Section 3.2.1's second example: (165704.29 E, 5171848.07 N) is 53°00′00.000″N
+        // Section 3.5.1's second example: (165704.29 E, 5171848.07 N) is 53°00′00.000″N
         // 53°00′00.000″E.
         let projection = caspian_sea();
         let answer = projection
@@ -1699,7 +1772,7 @@ mod tests {
 
     #[test]
     fn pseudo_mercator_reproduces_the_web_mercator_example() {
-        // Section 3.2.1.2's example. Its forward point is printed in radians to nine places,
+        // Section 3.5.1.2's example. Its forward point is printed in radians to nine places,
         // 0.425542460 rad N and −1.751147016 rad E, and is (–11169055.58 E, 2800000.00 N); its
         // reverse point is a point ten kilometres north on the grid, (–11169055.58 E,
         // 2810000.00 N), which is 24°27′48.889″N 100°20′00.000″W.
@@ -1717,10 +1790,12 @@ mod tests {
 
     #[test]
     fn oblique_stereographic_reproduces_the_rd_new_example() {
-        // Section 3.3.1.1's example: 53°N 6°E is (196105.283 E, 557057.739 N), and the reverse
-        // calculation of (196105.28 E, 557057.74 N) is 53°00′00.000″N 6°00′00.000″E.
+        // Section 3.6.1.1's example: 53°N 6°E is (196105.283 E, 557057.739 N), and the reverse
+        // calculation of the same easting and northing is 53°00′00.000″N 6°00′00.000″E.
         let projection = rd_new();
-        let answer = projection.inverse(196_105.28, 557_057.74).expect("a point");
+        let answer = projection
+            .inverse(196_105.283, 557_057.739)
+            .expect("a point");
         assert_within(answer.latitude, dms(53.0, 0.0, 0.0), 3);
         assert_within(answer.longitude, dms(6.0, 0.0, 0.0), 3);
         let grid = projection
@@ -1734,7 +1809,7 @@ mod tests {
         // ADR 1672: the round trip closes within ADR 1587's half a thousandth of a second at each
         // example's point and at points around it — one degree either way, and for the
         // Transverse Mercator four degrees off the central meridian, the edge of the band within
-        // which section 3.2.3.1 says its two formulas agree.
+        // which section 3.5.3.1 says its two formulas agree.
         let cases: [(Projection, f64, f64); 9] = [
             (british_national_grid(), 50.5, 0.5),
             (texas_south_central(), 28.5, -96.0),
@@ -1844,7 +1919,7 @@ mod tests {
 
     #[test]
     fn a_longitude_across_the_antimeridian_projects_as_one_piece() {
-        // Section 1.4: λ − λO is wrapped into −180°..180°, so a point at 179°W on a system whose
+        // Section 1.2: λ − λO is wrapped into −180°..180°, so a point at 179°W on a system whose
         // origin is at 179°E is two degrees east of it, not 358° west.
         let projection = projection(
             Method::TransverseMercator,
@@ -1896,7 +1971,7 @@ mod tests {
         assert!((wrap(0.25) - 0.25).abs() < 1e-15);
     }
 
-    /// Guidance Note 7-2 section 3.2.4.1's example as variant A: the section states the same
+    /// Guidance Note 7-2 section 3.5.4.1's example as variant A: the section states the same
     /// projection with a false easting and northing of zero at the natural origin, u = 901334.257
     /// and every other value as for variant B — so the easting and northing are variant B's
     /// (679245.73, 596562.78) m. No system of the carried table

@@ -1,16 +1,16 @@
-//! Lambert Azimuthal Equal Area, EPSG method 9820, by Guidance Note 7-2 section 3.3.2's formulas:
+//! Lambert Azimuthal Equal Area, EPSG method 9820, by Guidance Note 7-2 section 3.6.2's formulas:
 //! the oblique aspect, and the polar aspect where the section says the oblique formulas are
 //! indeterminate, at a latitude of natural origin of ±90°.
 //!
 //! The ellipsoid is carried to the authalic sphere — the sphere of the same surface area, on which
 //! the authalic latitude `β` is a latitude — and projected azimuthally from there; the reverse
-//! returns through the series section 3.3.2 prints, which needs no iteration.
+//! returns through the series section 3.6.2 prints, which needs no iteration.
 
 use std::f64::consts::FRAC_PI_2;
 
 use super::{LatLon, Projection};
 
-/// Section 3.3.2's constants at the origin: `qP`, `Rq`, `βO` and `D`.
+/// Section 3.6.2's constants at the origin: `qP`, `Rq`, `βO` and `D`.
 struct Authalic {
     /// `qP`, `q` at the pole.
     q_pole: f64,
@@ -23,7 +23,7 @@ struct Authalic {
 }
 
 impl Projection {
-    /// Whether the latitude of natural origin is a pole, where section 3.3.2's polar aspect
+    /// Whether the latitude of natural origin is a pole, where section 3.6.2's polar aspect
     /// applies; `Some(true)` for the north pole.
     fn azimuthal_pole(&self) -> Option<bool> {
         let origin = Self::get(self.parameters.origin_latitude);
@@ -35,7 +35,7 @@ impl Projection {
         let a = self.ellipsoid.semi_major_axis;
         let e2 = self.ellipsoid.eccentricity_squared();
         let origin = Self::get(self.parameters.origin_latitude);
-        // `q` is section 3.1.3's `α`, the one formula, with its spherical limit.
+        // `q` is section 3.4.3's `α`, the one formula, with its spherical limit.
         let q_pole = self.albers_alpha(FRAC_PI_2);
         let radius = a * (q_pole / 2.0).sqrt();
         // not a repair: the clamp keeps a rounding past one from becoming NaN, an arithmetic guard
@@ -51,7 +51,7 @@ impl Projection {
         }
     }
 
-    /// The series section 3.3.2 gives from an authalic latitude `β'` back to a geodetic one.
+    /// The series section 3.6.2 gives from an authalic latitude `β'` back to a geodetic one.
     pub(super) fn geodetic_of_authalic(&self, beta: f64) -> f64 {
         let e2 = self.ellipsoid.eccentricity_squared();
         let (e4, e6) = (e2 * e2, e2 * e2 * e2);
@@ -60,7 +60,7 @@ impl Projection {
             + (761.0 * e6 / 45360.0) * (6.0 * beta).sin()
     }
 
-    /// Section 3.3.2's forward formulas, oblique or polar, less the false easting and northing.
+    /// Section 3.6.2's forward formulas, oblique or polar, less the false easting and northing.
     ///
     /// The antipode of the origin has no finite position (the oblique `B` divides by zero there),
     /// and the caller refuses the non-finite answer.
@@ -97,7 +97,7 @@ impl Projection {
         }
     }
 
-    /// Section 3.3.2's reverse formulas, oblique or polar, from the easting and northing less
+    /// Section 3.6.2's reverse formulas, oblique or polar, from the easting and northing less
     /// the false ones.
     pub(super) fn azimuthal(&self, x: f64, y: f64) -> LatLon {
         let a = self.ellipsoid.semi_major_axis;

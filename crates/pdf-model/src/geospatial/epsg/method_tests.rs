@@ -54,7 +54,7 @@ fn round_trip(code: i64, points: &[[f64; 2]]) {
     round_trip_within(code, points, SAME_POSITION);
 }
 
-/// The reverse of a method whose latitude returns by section 3.3.2's authalic series, truncated
+/// The reverse of a method whose latitude returns by section 3.6.2's authalic series, truncated
 /// at `e⁶`: its own error is of the order of `e⁸`, about a centimetre, or 1e-7°.
 const SERIES: f64 = 1e-7;
 
@@ -99,7 +99,7 @@ const WORLD: [[f64; 2]; 6] = [
 
 #[test]
 fn equal_earth_reproduces_the_americas_example() {
-    // Section 3.4.4's example, WGS 84 / Equal Earth Americas (EPSG 8858): 34°03′27.169″N
+    // Section 3.7.4's example, WGS 84 / Equal Earth Americas (EPSG 8858): 34°03′27.169″N
     // 117°11′48.349″W is (−2390749.042, 4242849.758) m.
     worked_example(
         8858,
@@ -164,7 +164,7 @@ fn lambert_cylindrical_equal_area_reproduces_professional_paper_1395s_examples()
         0.1,
         1e-6f64.to_radians(),
     );
-    // Its sphere example, section 3.2.6.1's formulas: R = 1, standard parallel 30°, central
+    // Its sphere example, section 3.5.6.1's formulas: R = 1, standard parallel 30°, central
     // meridian 75°W, 35°N 80°E is (2.3428242, 0.6623090).
     let parameters = Parameters {
         parallel_1: Some(30f64.to_radians()),
@@ -206,7 +206,7 @@ fn lambert_cylindrical_equal_area_reproduces_professional_paper_1395s_examples()
 
 #[test]
 fn equidistant_cylindrical_reproduces_the_world_example() {
-    // Section 3.2.5's example, WGS 84 / World Equidistant Cylindrical (EPSG 4087): 55°N 10°E is
+    // Section 3.5.5's example, WGS 84 / World Equidistant Cylindrical (EPSG 4087): 55°N 10°E is
     // (1113194.91, 6097230.31) m.
     worked_example(4087, [55.0, 10.0], [1_113_194.91, 6_097_230.31], 0.01);
     // 32663 states the same system by method 9842, the code 1028 replaced, its standard
@@ -234,7 +234,7 @@ fn equidistant_cylindrical_reproduces_the_world_example() {
 
 #[test]
 fn equidistant_cylindrical_spherical_takes_the_conformal_sphere_at_its_parallel() {
-    // Section 3.2.5.1 prints no example. On a sphere `E = R (λ − λO) cos ϕ1` and `N = R ϕ`:
+    // Section 3.5.5.1 prints no example. On a sphere `E = R (λ − λO) cos ϕ1` and `N = R ϕ`:
     // World Equidistant Cylindrical (Sphere), EPSG 4088 and its replaced code 3786, on the
     // authalic sphere of radius 6371007 m.
     let r = 6_371_007.0;
@@ -281,7 +281,7 @@ fn bonne_reproduces_professional_paper_1395s_example() {
         0.1,
         1e-6f64.to_radians(),
     );
-    // Section 3.1.4.1's south-orientated form: `W = FE − ρ sin T`, `S = FN − (…)`.
+    // Section 3.4.4.1's south-orientated form: `W = FE − ρ sin T`, `S = FN − (…)`.
     let south = bonne(ProjectionMethod::BonneSouthOrientated, 40.0);
     example(
         &south,
@@ -344,7 +344,7 @@ fn bonne_reproduces_professional_paper_1395s_example() {
 
 #[test]
 fn laborde_reproduces_the_tananarive_example() {
-    // Section 3.2.4.2's example, Tananarive (Paris) / Laborde Grid (EPSG 29701), whose base
+    // Section 3.5.4.2's example, Tananarive (Paris) / Laborde Grid (EPSG 29701), whose base
     // counts longitude from Paris: 16°11′23.280″S, 46.800381173 grads east of Paris, is
     // (188333.848, 1098841.091) m.
     let east_of_paris = 46.800_381_173 * 0.9;
@@ -379,7 +379,7 @@ fn laborde_reproduces_the_tananarive_example() {
 
 #[test]
 fn the_zoned_transverse_mercator_is_its_zones_transverse_mercator_with_the_zone_prefixed() {
-    // Section 3.2.3.2 prints no example. WGS 84 / UTM grid system (northern hemisphere), EPSG
+    // Section 3.5.3.3 prints no example. WGS 84 / UTM grid system (northern hemisphere), EPSG
     // 32600, is in each zone the Transverse Mercator of that zone's system, its easting prefixed
     // by `Z × 10⁶`: 50°N 15°E is zone 33's (WGS 84 / UTM zone 33N, EPSG 32633).
     let [e, n] = grid_of(32600, 50.0, 15.0);

@@ -28,8 +28,8 @@ where it is read, never here. Only a whole number gains `.0`, the spelling a Rus
 needs.
 
 **Parameters past the seventh.** PROJ's `conversion` table has seven parameter slots, and Krovak
-Modified and its North Orientated form (methods 1042 and 1043, Guidance Note 7-2 sections 3.1.2.3
-and 3.1.2.4) state nineteen: the evaluation point (8617, 8618) and C1 to C10 (1026 to 1035) are
+Modified and its North Orientated form (methods 1042 and 1043, Guidance Note 7-2 sections 3.4.2.3
+and 3.4.2.4) state nineteen: the evaluation point (8617, 8618) and C1 to C10 (1026 to 1035) are
 not in PROJ's export at all. Those twelve are read from IOGP's own registry, the EPSG Dataset's
 public API (`REGISTRY_URL`, no account and no form), one record per conversion, which `--fetch`
 saves under `$PDF_VIEWER_SCRATCH/epsg/registry/` (ADR 3897). A record is refused unless the

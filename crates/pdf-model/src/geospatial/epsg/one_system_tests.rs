@@ -35,7 +35,7 @@ fn round_trip(code: i64, points: &[[f64; 2]], within: f64) {
 
 #[test]
 fn hyperbolic_cassini_reproduces_the_vanua_levu_example() {
-    // Section 3.2.2.1's example, Vanua Levu 1915 / Vanua Levu Grid (EPSG 3139), whose grid is in
+    // Section 3.5.2.1's example, Vanua Levu 1915 / Vanua Levu Grid (EPSG 3139), whose grid is in
     // links: 16°50′29.2435″S 179°59′39.6115″E is (16015.2890, 13369.6601) chains, a hundred links
     // each, so the printed digit is a hundredth of a link.
     worked_example(
@@ -58,7 +58,7 @@ fn hyperbolic_cassini_reproduces_the_vanua_levu_example() {
 
 #[test]
 fn modified_azimuthal_equidistant_reproduces_the_yap_islands_example() {
-    // Section 3.3.3.1's example, Guam 1963 / Yap Islands (EPSG 3295): 9°35′47.493″N
+    // Section 3.6.3.1's example, Guam 1963 / Yap Islands (EPSG 3295): 9°35′47.493″N
     // 138°11′34.908″E is (42665.90, 65509.82) m.
     worked_example(
         3295,
@@ -90,7 +90,7 @@ fn modified_azimuthal_equidistant_reproduces_the_yap_islands_example() {
 
 #[test]
 fn guam_reproduces_the_guam_spcs_example() {
-    // Section 3.3.3.2's example, Guam 1963 / Guam SPCS (EPSG 3993): 13°20′20.53846″N
+    // Section 3.6.3.2's example, Guam 1963 / Guam SPCS (EPSG 3993): 13°20′20.53846″N
     // 144°38′07.19265″E is (37712.48, 35242.00) m, and its three reverse steps return it.
     worked_example(
         3993,
@@ -109,7 +109,7 @@ fn guam_reproduces_the_guam_spcs_example() {
 
 #[test]
 fn spherical_mercator_reproduces_its_example_and_the_pseudo_mercators_sphere() {
-    // Section 3.2.1.1's example, on a sphere of R = 6371007 m: 24°22′54.433″N 100°20′W is
+    // Section 3.5.1.1's example, on a sphere of R = 6371007 m: 24°22′54.433″N 100°20′W is
     // (−11156569.90, 2796869.94) m, and `D` of its reverse is −0.438999665.
     let sphere = Ellipsoid::new(6_371_007.0, 0.0).expect("a sphere");
     let parameters = Parameters {
@@ -138,7 +138,7 @@ fn spherical_mercator_reproduces_its_example_and_the_pseudo_mercators_sphere() {
         "{back:?}"
     );
     // Popular Visualisation CRS / Mercator (EPSG 3785) states 9841 on a sphere of WGS 84's
-    // semi-major axis with `kO = 1`: section 3.2.1.2's Pseudo-Mercator is the same formulas on
+    // semi-major axis with `kO = 1`: section 3.5.1.2's Pseudo-Mercator is the same formulas on
     // that radius, so WGS 84 / Pseudo-Mercator (3857) puts every point where it does.
     for [latitude, longitude] in [[24.381_787, -100.333_333], [-60.0, 170.0], [0.0, 0.0]] {
         let [e, n] = grid_of(3785, latitude, longitude);
@@ -159,7 +159,7 @@ fn spherical_mercator_reproduces_its_example_and_the_pseudo_mercators_sphere() {
 
 #[test]
 fn lambert_belgium_reproduces_the_belge_lambert_72_example() {
-    // Section 3.1.1.4's example, Belge 1972 / Belge Lambert 72, which the table carries as
+    // Section 3.4.1.5's example, Belge 1972 / Belge Lambert 72, which the table carries as
     // BD72 / Belge Lambert 72 (EPSG 31300): 50°40′46.461″N 5°48′26.533″E is (251763.20,
     // 153034.13) m. The example rounds the false easting to 150000.01 m and the Dataset states
     // 150000.01256, inside the printed digit.
@@ -178,7 +178,7 @@ fn lambert_belgium_reproduces_the_belge_lambert_72_example() {
 
 #[test]
 fn lambert_near_conformal_reproduces_the_levant_zone_example() {
-    // Section 3.1.1.6's example, Deir ez Zor / Levant Zone (EPSG 22700): 37°31′17.625″N
+    // Section 3.4.1.7's example, Deir ez Zor / Levant Zone (EPSG 22700): 37°31′17.625″N
     // 34°08′11.291″E is (15707.96, 623165.96) m by the truncated formulas.
     worked_example(
         22700,
@@ -237,7 +237,7 @@ fn new_zealand_map_grid_reproduces_the_surveyor_generals_test_points() {
 
 #[test]
 fn tunisia_mining_grid_reproduces_the_sections_example_and_the_decrees_ends() {
-    // Section 3.4.2's example through Carthage (Paris) / Tunisia Mining Grid (EPSG 22300), whose
+    // Section 3.7.2's example through Carthage (Paris) / Tunisia Mining Grid (EPSG 22300), whose
     // grid is in kilometres and whose base counts grads from Paris: grid reference 302598 is
     // 38.97997 grads north and 8.22437 grads east of Paris.
     let system = projected_of(22300);

@@ -1,5 +1,5 @@
 //! Lambert Azimuthal Equal Area (Spherical), EPSG method 1027, by the formulas Guidance Note 7-2
-//! section 3.3.2.1 sends its reader to.
+//! section 3.6.2.1 sends its reader to.
 //!
 //! The section prints none of its own: "See USGS Professional Paper 1395, "Map Projections - A
 //! Working Manual" by John P. Snyder for formulas and example", and of the radius, "R is the

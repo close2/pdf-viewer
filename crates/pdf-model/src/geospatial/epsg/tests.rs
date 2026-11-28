@@ -127,7 +127,7 @@ fn epsg_27700_is_the_british_national_grid_its_wkt_states() {
             [650_000.0, 1_200_000.0],
         ],
     );
-    // Guidance Note 7-2 section 3.2.3.1's worked example is this system: (577274.99 E,
+    // Guidance Note 7-2 section 3.5.3.1's worked example is this system: (577274.99 E,
     // 69740.50 N) is 50°30′N 0°30′E, to the example's printed thousandth of a second.
     let example = by_code
         .geographic(577_274.99, 69_740.50)
@@ -164,17 +164,16 @@ fn epsg_2278_reads_sexagesimal_parameters_and_us_survey_feet() {
 }
 
 #[test]
-fn a_code_whose_method_is_not_built_is_refused_by_its_number_and_the_methods_name() {
-    // WGS 84 / Equi7 Europe is Azimuthal Equidistant, EPSG method 1125, `doc/todo/79`'s sixth
-    // entry, which the September 2019 revision of Guidance Note 7-2 has no section for.
-    assert_eq!(
-        system(27704),
-        Err(Refusal::EpsgMethod {
-            code: 27704,
-            method: "Azimuthal Equidistant",
-            method_code: 1125,
-        })
-    );
+fn no_system_the_table_carries_is_refused_by_its_method() {
+    // `doc/todo/79`'s list is done: every method a carried projected system states is built
+    // (ADR 3823's count is zero). A method code no carried system states — Orthographic, 9840 —
+    // is still one `method` does not name, and a system stating it would be refused by its
+    // number and the method's name.
+    for record in dataset::PROJECTED {
+        let refused = matches!(system(i64::from(record.0)), Err(Refusal::EpsgMethod { .. }));
+        assert!(!refused, "EPSG {}", record.0);
+    }
+    assert!(method(9840).is_none());
 }
 
 #[test]
@@ -223,7 +222,7 @@ pub(super) fn worked_example(
 
 #[test]
 fn cassini_soldner_reproduces_the_trinidad_grid_example() {
-    // Guidance Note 7-2 section 3.2.2's example, Trinidad 1903 / Trinidad Grid (EPSG 30200): its
+    // Guidance Note 7-2 section 3.5.2's example, Trinidad 1903 / Trinidad Grid (EPSG 30200): its
     // ellipsoid in Clarke's feet, its grid in Clarke's links, the Dataset's own units. 10°N 62°W
     // is (66644.94, 82536.22) links; one link is 0.2 m, so a hundredth of a link is the printed
     // digit.
@@ -232,28 +231,28 @@ fn cassini_soldner_reproduces_the_trinidad_grid_example() {
 
 #[test]
 fn lambert_azimuthal_equal_area_reproduces_the_etrs_laea_example() {
-    // Section 3.3.2's example, ETRS89 / ETRS-LAEA, which is EPSG 3035's conversion: 50°N 5°E is
+    // Section 3.6.2's example, ETRS89 / ETRS-LAEA, which is EPSG 3035's conversion: 50°N 5°E is
     // (3962799.45, 2999718.85) m.
     worked_example(3035, [50.0, 5.0], [3_962_799.45, 2_999_718.85], 0.01);
 }
 
 #[test]
 fn polar_stereographic_a_reproduces_the_ups_north_example() {
-    // Section 3.3.1.2's variant A example, WGS 84 / UPS North (EPSG 32661): 73°N 44°E is
+    // Section 3.6.1.2's variant A example, WGS 84 / UPS North (EPSG 32661): 73°N 44°E is
     // (3320416.75, 632668.43) m.
     worked_example(32661, [73.0, 44.0], [3_320_416.75, 632_668.43], 0.01);
 }
 
 #[test]
 fn polar_stereographic_b_reproduces_the_australian_antarctic_example() {
-    // Section 3.3.1.2's variant B example, WGS 84 / Australian Antarctic Polar Stereographic
+    // Section 3.6.1.2's variant B example, WGS 84 / Australian Antarctic Polar Stereographic
     // (EPSG 3032): 75°S 120°E is (7255380.79, 7053389.56) m.
     worked_example(3032, [-75.0, 120.0], [7_255_380.79, 7_053_389.56], 0.01);
 }
 
 #[test]
 fn polar_stereographic_c_reproduces_the_terre_adelie_example() {
-    // Section 3.3.1.2's variant C example, stated for Petrels 1972 / Terre Adelie Polar
+    // Section 3.6.1.2's variant C example, stated for Petrels 1972 / Terre Adelie Polar
     // Stereographic; EPSG 2986, Perroud 1950's, has the same conversion on the same International
     // 1924 ellipsoid. 66°36′18.820″S 140°04′17.040″E is (303169.52, 244055.72) m.
     worked_example(
@@ -266,7 +265,7 @@ fn polar_stereographic_c_reproduces_the_terre_adelie_example() {
 
 #[test]
 fn transverse_mercator_south_orientated_reproduces_the_lo29_example() {
-    // Guidance Note 7-2 section 3.2.3.3's example, Hartebeesthoek94 / Lo29 (EPSG 2053), whose
+    // Guidance Note 7-2 section 3.5.3.4's example, Hartebeesthoek94 / Lo29 (EPSG 2053), whose
     // axes are the westing and the southing: 25°43′55.302″S 28°16′57.479″E is a westing of
     // 71984.49 m and a southing of 2847342.74 m. The point is printed to a thousandth of a
     // second, about 3 cm on the ground, so the grid is held to ADR 1672's 1.5 cm.
@@ -280,7 +279,7 @@ fn transverse_mercator_south_orientated_reproduces_the_lo29_example() {
 
 #[test]
 fn hotine_oblique_mercator_b_reproduces_the_borneo_example() {
-    // Section 3.2.4.1's example, Timbalai 1948 / R.S.O. Borneo (m) (EPSG 29873), variant B:
+    // Section 3.5.4.1's example, Timbalai 1948 / R.S.O. Borneo (m) (EPSG 29873), variant B:
     // 5°23′14.1129″N 115°48′19.8196″E is (679245.73, 596562.78) m.
     worked_example(
         29873,
@@ -292,7 +291,7 @@ fn hotine_oblique_mercator_b_reproduces_the_borneo_example() {
 
 #[test]
 fn colombia_urban_reproduces_the_bogota_example() {
-    // Section 3.4.3's example, MAGNA-SIRGAS / Bogota urban grid (EPSG 6247): 4°48′N 74°15′W is
+    // Section 3.7.3's example, MAGNA-SIRGAS / Bogota urban grid (EPSG 6247): 4°48′N 74°15′W is
     // (80859.033, 122543.174) m, printed to the millimetre.
     worked_example(
         6247,
@@ -304,7 +303,7 @@ fn colombia_urban_reproduces_the_bogota_example() {
 
 #[test]
 fn lambert_west_orientated_is_the_1sp_projection_with_its_easting_mirrored() {
-    // Section 3.1.1.3 prints no example: its formulas are the 1SP variant's "except for: W = FE
+    // Section 3.4.1.4 prints no example: its formulas are the 1SP variant's "except for: W = FE
     // – r * sin θ", so the westing of a point is 2·FE less the 1SP easting and the northing is
     // the 1SP northing. Qornoq 1927 / Greenland zone 1 east (EPSG 2297) is checked against a 1SP
     // projection of the same parameters, and its reverse against the point.
@@ -342,7 +341,7 @@ fn lambert_west_orientated_is_the_1sp_projection_with_its_easting_mirrored() {
 
 #[test]
 fn krovak_reproduces_the_s_jtsk_example() {
-    // Section 3.1.2.1's example, S-JTSK (Ferro) / Krovak (EPSG 2065), whose base system counts
+    // Section 3.4.2.1's example, S-JTSK (Ferro) / Krovak (EPSG 2065), whose base system counts
     // longitude from Ferro: 50°12′32.442″N 34°30′59.179″E of Ferro is the southing 1050538.64 m
     // and the westing 568991.00 m, carried westing first.
     worked_example(
@@ -355,7 +354,7 @@ fn krovak_reproduces_the_s_jtsk_example() {
 
 #[test]
 fn krovak_north_orientated_negates_both_coordinates() {
-    // Section 3.1.2.2's example, S-JTSK (Ferro) / Krovak East North (EPSG 5221): the same point
+    // Section 3.4.2.2's example, S-JTSK (Ferro) / Krovak East North (EPSG 5221): the same point
     // is (−568991.00, −1050538.64) m.
     worked_example(
         5221,
@@ -365,7 +364,7 @@ fn krovak_north_orientated_negates_both_coordinates() {
     );
 }
 
-/// Section 3.1.2.3's example parameters, S-JTSK/05 (Ferro) / Modified Krovak, as the section
+/// Section 3.4.2.3's example parameters, S-JTSK/05 (Ferro) / Modified Krovak, as the section
 /// prints them.
 fn modified_krovak(method: ProjectionMethod) -> Projection {
     let parameters = Parameters {
@@ -398,7 +397,7 @@ fn modified_krovak(method: ProjectionMethod) -> Projection {
 
 #[test]
 fn krovak_modified_reproduces_the_s_jtsk_05_examples() {
-    // Sections 3.1.2.3 and 3.1.2.4's examples, for the same point: the southing 6050538.71 m and
+    // Sections 3.4.2.3 and 3.4.2.4's examples, for the same point: the southing 6050538.71 m and
     // westing 5568990.91 m, and negated for the north-orientated grid, from the section's printed
     // parameters; `krovak_modified_reproduces_the_examples_through_its_codes` reads the table's.
     let point = LatLon {
@@ -453,7 +452,7 @@ fn krovak_modified_reproduces_the_examples_through_its_codes() {
 
 #[test]
 fn lambert_2sp_michigan_reproduces_the_michigan_central_example() {
-    // Section 3.1.1.5's example, NAD27 / Michigan Central (EPSG 6201), in US survey feet:
+    // Section 3.4.1.6's example, NAD27 / Michigan Central (EPSG 6201), in US survey feet:
     // 43°45′N 83°10′W is (2308335.75, 160210.48) ftUS. The reverse is printed "83°10'00.000"E",
     // the point's own longitude with the hemisphere misprinted; the forward's input is west.
     worked_example(
@@ -466,7 +465,7 @@ fn lambert_2sp_michigan_reproduces_the_michigan_central_example() {
 
 #[test]
 fn american_polyconic_reproduces_professional_paper_1395s_example() {
-    // Section 3.1.5 prints no example (it names GIGS test procedure 5107); its formulas are
+    // Section 3.4.6 prints no example (it names GIGS test procedure 5107); its formulas are
     // Professional Paper 1395's, whose Appendix A works the ellipsoid: Clarke 1866, origin 30°N
     // 96°W, 40°N 75°W is (1776774.5, 1319657.8) m, printed to the decimetre.
     let clarke = Ellipsoid::new(6_378_206.4, 294.978_698_2).expect("Clarke 1866");
@@ -597,7 +596,7 @@ fn lambert_azimuthal_equal_area_spherical_reproduces_professional_paper_1395s_ex
 
 #[test]
 fn hotine_b_at_an_azimuth_of_ninety_degrees_puts_the_centre_at_its_stated_grid_point() {
-    // Section 3.2.4.1 states variant B's (EC, NC) at the projection centre. CH1903 / LV03 (EPSG
+    // Section 3.5.4.1 states variant B's (EC, NC) at the projection centre. CH1903 / LV03 (EPSG
     // 21781) is the section's special case of αC = 90°: its centre, 46°57′08.66″N 7°26′22.50″E,
     // is (600000, 200000) m, and a point a metre of longitude either side lies within a metre
     // or so of it — the continuity ADR 3871's reading of the special case keeps.
@@ -635,7 +634,7 @@ fn hotine_b_at_an_azimuth_of_ninety_degrees_puts_the_centre_at_its_stated_grid_p
 
 #[test]
 fn the_polar_aspect_of_lambert_azimuthal_equal_area_returns_from_its_own_forward() {
-    // Section 3.3.2 prints no example of its polar aspect, so this is the reverse undoing the
+    // Section 3.6.2 prints no example of its polar aspect, so this is the reverse undoing the
     // forward, at both poles, on the GRS 1980 figure, to a ten-thousandth of a second.
     for pole in [90.0_f64, -90.0] {
         let projection = Projection::new(

@@ -1,5 +1,5 @@
-//! The two azimuthal equidistant forms of Micronesia, Guidance Note 7-2 section 3.3.3.1's
-//! Modified Azimuthal Equidistant (EPSG method 9832) and section 3.3.3.2's Guam Projection (9831).
+//! The two azimuthal equidistant forms of Micronesia, Guidance Note 7-2 section 3.6.3.1's
+//! Modified Azimuthal Equidistant (EPSG method 9832) and section 3.6.3.2's Guam Projection (9831).
 //!
 //! The first is the US National Geodetic Survey's oblique ellipsoidal form, which measures the
 //! distance from the origin along a normal section rather than the geodesic ("for the distances
@@ -10,12 +10,12 @@
 use super::cassini::{footpoint_latitude, meridian_distance};
 use super::{LatLon, Projection};
 
-/// Section 3.3.3.2's count of the reverse's steps: "The Guam projection uses three iterations,
+/// Section 3.6.3.2's count of the reverse's steps: "The Guam projection uses three iterations,
 /// which is satisfactory over the small area of application."
 const GUAM_ITERATIONS: usize = 3;
 
 impl Projection {
-    /// Section 3.3.3.1's azimuth `α` and angular distance `s` of a point from the origin, `delta`
+    /// Section 3.6.3.1's azimuth `α` and angular distance `s` of a point from the origin, `delta`
     /// being λ − λO.
     ///
     /// The section's distance `s` is the spherical sine rule's, `asin[sin(λ – λO) cos ψ / sin α]`,
@@ -40,7 +40,7 @@ impl Projection {
         (alpha, s)
     }
 
-    /// Section 3.3.3.1's forward formulas, `delta` being λ − λO, less the false easting and
+    /// Section 3.6.3.1's forward formulas, `delta` being λ − λO, less the false easting and
     /// northing.
     pub(super) fn modified_azimuthal_forward(&self, latitude: f64, delta: f64) -> (f64, f64) {
         let e2 = self.ellipsoid.eccentricity_squared();
@@ -62,7 +62,7 @@ impl Projection {
         (c * alpha.sin(), c * alpha.cos())
     }
 
-    /// Section 3.3.3.1's reverse formulas.
+    /// Section 3.6.3.1's reverse formulas.
     ///
     /// The section's `ϕ = atan[(1 – e² K sin ϕO / sin Ψ′) tan Ψ′ / (1 – e²)]` is evaluated as
     /// `atan[(sin Ψ′ – e² K sin ϕO) / (cos Ψ′ (1 – e²))]`, the same quotient with `sin Ψ′`
@@ -87,12 +87,12 @@ impl Projection {
         }
     }
 
-    /// `(1 – e² sin² ϕ)^½`, which every formula of section 3.3.3.2 carries.
+    /// `(1 – e² sin² ϕ)^½`, which every formula of section 3.6.3.2 carries.
     fn guam_w(&self, latitude: f64) -> f64 {
         (1.0 - self.ellipsoid.eccentricity_squared() * latitude.sin().powi(2)).sqrt()
     }
 
-    /// Section 3.3.3.2's forward formulas: `x = a (λ – λO) cos ϕ / (1 – e² sin² ϕ)^½`, and
+    /// Section 3.6.3.2's forward formulas: `x = a (λ – λO) cos ϕ / (1 – e² sin² ϕ)^½`, and
     /// `N – FN = M – MO + x² tan ϕ (1 – e² sin² ϕ)^½ / 2a`.
     pub(super) fn guam_forward(&self, latitude: f64, delta: f64) -> (f64, f64) {
         let a = self.ellipsoid.semi_major_axis;
@@ -104,7 +104,7 @@ impl Projection {
         (x, m - m_0 + x * x * latitude.tan() * w / (2.0 * a))
     }
 
-    /// Section 3.3.3.2's reverse formulas: three times, the footpoint latitude of
+    /// Section 3.6.3.2's reverse formulas: three times, the footpoint latitude of
     /// `M = MO + (N – FN) – (E – FE)² tan ϕ (1 – e² sin² ϕ)^½ / 2a`, `ϕ` being the latitude of
     /// natural origin the first time and the step before's after it; then
     /// `λ = λO + (E – FE) (1 – e² sin² ϕ)^½ / (a cos ϕ)`.
@@ -131,7 +131,7 @@ mod tests {
     use super::*;
     use crate::geospatial::ellipsoid::Ellipsoid;
 
-    /// Section 3.3.3.1's example, Guam 1963 / Yap Islands, on Clarke 1866, its origin
+    /// Section 3.6.3.1's example, Guam 1963 / Yap Islands, on Clarke 1866, its origin
     /// 0.166621493 rad north.
     fn yap() -> Projection {
         let ellipsoid = Ellipsoid::new(6_378_206.4, 294.978_70).expect("Clarke 1866");
