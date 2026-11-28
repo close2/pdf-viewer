@@ -104,6 +104,7 @@ pub(super) fn indirect_form(
         added: Vec::new(),
         kids_added: Vec::new(),
         parent_tree_kids: Vec::new(),
+        filled: Vec::new(),
     })
 }
 

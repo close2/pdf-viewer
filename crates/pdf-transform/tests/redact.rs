@@ -5980,15 +5980,17 @@ fn a_placement_copy_is_given_a_parent_tree_entry_of_its_own() {
         kept_id,
         "the sequence it kept finds its element"
     );
-    // The element of the kept sequence names the copy; the other's description is gone.
+    // The element of the kept sequence names the copy. The other names the form alone, which
+    // the placement the region missed still draws whole, so its description still describes what
+    // that placement shows: the copy holds none of its content (ADR 3925).
     assert_eq!(
         streams_named(&document, kept),
         vec![Some(form.0), Some(copy.0)]
     );
     assert_eq!(streams_named(&document, cut), vec![Some(form.0)]);
     assert!(
-        cut.get("ActualText").is_none(),
-        "the replacement is carried"
+        cut.get("ActualText").is_some(),
+        "the replacement of what the form shows is kept"
     );
 }
 
@@ -8010,13 +8012,13 @@ fn a_direct_shading_in_a_table_named_by_reference_is_restated_in_the_table() {
     held_outside_and_blank_inside(&bytes, &out, [80.0, 80.0, 120.0, 120.0], &[]);
     second_page_unchanged(&bytes, &out);
 }
-/// An element whose sequence a page's copy of a shared form lost, while the other page still
-/// draws the form whole, is restated without its descriptions all the same: §14.9.3's `/Alt` and
-/// §14.9.4's `/ActualText` describe the element's content as one, and the element still names
-/// the copy, where the text is gone; the other page's placement loses the description and not a
-/// mark (ADR 3862).
+/// An element whose only sequence a page's copy of a shared form lost whole, while the other page
+/// still draws the form whole, is kept as the producer wrote it: the copy holds none of its
+/// content and its parent-tree entry names no element there, so nothing the redacted page shows
+/// reaches the element's `/ActualText`, which still describes what the other page draws
+/// (§14.7.5.4, §14.9.4, ADR 3925).
 #[test]
-fn an_element_a_copy_lost_is_restated_though_another_page_draws_the_form_whole() {
+fn an_element_a_copy_lost_whole_is_kept_where_another_page_draws_the_form_whole() {
     let (report, out) = redact(&a_tagged_form_shared_by_two_pages());
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     let document = Document::open_with_limits(out, Limits::DEFAULT).expect("it opens");
@@ -8026,9 +8028,23 @@ fn an_element_a_copy_lost_is_restated_though_another_page_draws_the_form_whole()
     let Object::Array(top) = document.get_key(root, "K") else {
         panic!("the root's /K is an array");
     };
+    assert_eq!(top.len(), 2, "no element is added: {top:?}");
     let cut = document.resolve(&top[0]);
     let cut = cut.as_dict().expect("cut");
-    assert!(cut.get("ActualText").is_none(), "{cut:?}");
+    assert_eq!(
+        document
+            .get_key(cut, "ActualText")
+            .as_string()
+            .map(<[u8]>::to_vec),
+        Some(b"AAAA".to_vec()),
+        "{cut:?}"
+    );
+    let reference = document.get_key(cut, "K");
+    let reference = reference.as_dict().expect("the producer's one reference");
+    let form = reference.get("Stm").and_then(Object::as_reference);
+    let shown = streams_holding(&document, "AAAA");
+    assert_eq!(shown.len(), 1, "{shown:#?}");
+    assert_eq!(form, Some(shown[0].0), "it names the producer's form alone");
     let second = pdf_model::Pages::new(&document).get(1).expect("page two");
     assert!(
         pdf_model::interpret(&document, &second)
@@ -8234,4 +8250,511 @@ fn a_direct_shading_a_form_without_resources_paints_from_the_page_keeps_no_cover
     assert!(!any_stream_holds(&out, &the_sample_table()));
     held_outside_and_blank_inside(&bytes, &out, [80.0, 80.0, 120.0, 120.0], &[]);
     second_page_unchanged(&bytes, &out);
+}
+
+/// The region (75, 135)–(115, 150) on a page that draws [`a_tagged_form_on_pages`]'s form at
+/// (20, 120): it covers `BBBB` of the form's first sequence and nothing of `AAAA` beside it or of
+/// the second sequence's `CCCC` below.
+const PART_OF_A_SEQUENCE: [f32; 4] = [75.0, 135.0, 115.0, 150.0];
+
+/// A tagged form drawn once on each page, `redacted[i]` saying whether page `i` carries a
+/// redaction over [`PART_OF_A_SEQUENCE`]. The form (object 3, `/StructParents 0`) holds two
+/// sequences: `/MCID 0` shows `AAAA` and `BBBB` on one line, `/MCID 1` shows `CCCC` below. Object
+/// 5 is the structure tree root, its `/K` `root_k`; object 6 the parent tree, `/Nums [0 entry]`;
+/// objects from 7 are `elements`, in which `PG1` stands for the first page's reference.
+fn a_tagged_form_on_pages(
+    elements: &[&str],
+    (root_k, entry): (&str, &str),
+    redacted: &[bool],
+) -> Vec<u8> {
+    let first_page = 7 + elements.len();
+    let mut numbers = Vec::new();
+    let mut next = first_page;
+    for redacts in redacted {
+        numbers.push(next);
+        next += if *redacts { 3 } else { 2 };
+    }
+    let kids = numbers.iter().fold(String::new(), |mut kids, n| {
+        let _ = write!(kids, "{n} 0 R ");
+        kids
+    });
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /MarkInfo << /Marked true >> >>"
+            .to_vec(),
+        format!(
+            "<< /Type /Pages /Kids [{kids}] /Count {} >>",
+            redacted.len()
+        )
+        .into_bytes(),
+        stream_object(
+            "/Type /XObject /Subtype /Form /BBox [0 0 150 30] /StructParents 0 /Resources << \
+             /Font << /F1 4 0 R >> >>",
+            b"/Span <</MCID 0>> BDC BT /F1 12 Tf 0 18 Td (AAAA) Tj 60 0 Td (BBBB) Tj ET EMC \
+              /Span <</MCID 1>> BDC BT /F1 12 Tf 0 2 Td (CCCC) Tj ET EMC",
+        ),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        format!("<< /Type /StructTreeRoot /K {root_k} /ParentTree 6 0 R /ParentTreeNextKey 1 >>")
+            .into_bytes(),
+        format!("<< /Nums [0 {entry}] >>").into_bytes(),
+    ];
+    let first = format!("{first_page} 0 R");
+    objects.extend(
+        elements
+            .iter()
+            .map(|element| element.replace("PG1", &first).into_bytes()),
+    );
+    for (number, redacts) in numbers.iter().zip(redacted) {
+        let annots = if *redacts {
+            format!("/Annots [{} 0 R]", number + 2)
+        } else {
+            String::new()
+        };
+        objects.push(
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << \
+                 /Fm0 3 0 R >> >> /Contents {} 0 R {annots} >>",
+                number + 1
+            )
+            .into_bytes(),
+        );
+        objects.push(stream_object("", b"q 1 0 0 1 20 120 cm /Fm0 Do Q"));
+        if *redacts {
+            let [x0, y0, x1, y1] = PART_OF_A_SEQUENCE;
+            objects.push(
+                format!("<< /Type /Annot /Subtype /Redact /Rect [{x0} {y0} {x1} {y1}] >>")
+                    .into_bytes(),
+            );
+        }
+    }
+    assemble_bytes(&objects)
+}
+
+/// The element the first sequence's element is split from, as the fixtures write it: `/Alt`,
+/// `/ActualText`, `/E` and `/T` describing `AAAA BBBB`.
+const DESCRIBED: &str = "/S /Span /Pg PG1 /Alt (alt AAAA BBBB) /ActualText (AAAA BBBB) /E (expansion \
+                         BBBB) /T (title BBBB) /ID (span-one)";
+
+/// What a split leaves, read from the output: the structure tree root, the parent tree, and each
+/// stream holding `CCCC` (the form and every copy of it) with its `/StructParents`.
+struct SplitOutput {
+    document: Document,
+    root: pdf_syntax::object::Dictionary,
+    tree: pdf_syntax::object::Dictionary,
+    form: (pdf_syntax::ObjectId, i64),
+    copies: Vec<(pdf_syntax::ObjectId, i64)>,
+}
+
+/// Redacts `bytes`, refusing nothing, and reads [`SplitOutput`] from what it wrote.
+fn split_output(bytes: &[u8]) -> SplitOutput {
+    let (report, out) = redact(bytes);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    held_outside_and_blank_inside(bytes, &out, PART_OF_A_SEQUENCE, &[]);
+    let document = Document::open_with_limits(out, Limits::DEFAULT).expect("it opens");
+    let first = pdf_model::Pages::new(&document).get(0).expect("page one");
+    let shown = pdf_model::interpret(&document, &first).text;
+    assert!(
+        shown.contains("AAAA") && !shown.contains("BBBB"),
+        "the redacted page shows what the region left: {shown}"
+    );
+    let catalog = document.catalog().expect("a catalog");
+    let root = document.get_key(&catalog, "StructTreeRoot");
+    let root = root.as_dict().expect("a root").clone();
+    let tree = document.get_key(&root, "ParentTree");
+    let tree = tree.as_dict().expect("a parent tree").clone();
+    let streams = streams_holding(&document, "CCCC");
+    let keyed = |(id, _, key): &(pdf_syntax::ObjectId, String, Option<i64>)| {
+        (
+            *id,
+            key.expect("every stream holding the form's sequences is keyed"),
+        )
+    };
+    let form = streams
+        .iter()
+        .find(|(_, text, _)| text.contains("BBBB"))
+        .map(keyed)
+        .expect("the producer's form is kept for the page that draws it");
+    let copies = streams
+        .iter()
+        .filter(|(_, text, _)| !text.contains("BBBB"))
+        .map(keyed)
+        .collect();
+    SplitOutput {
+        document,
+        root,
+        tree,
+        form,
+        copies,
+    }
+}
+
+impl SplitOutput {
+    /// The element `reference` names, as a dictionary.
+    fn element(&self, reference: &Object) -> pdf_syntax::object::Dictionary {
+        self.document
+            .resolve(reference)
+            .as_dict()
+            .expect("an element")
+            .clone()
+    }
+
+    /// The kids of `dict`'s `/K`, as written there: a single kid named by reference stays one.
+    fn kids(dict: &pdf_syntax::object::Dictionary) -> Vec<Object> {
+        match dict.get("K") {
+            Some(Object::Array(items)) => items.clone(),
+            Some(other) => vec![other.clone()],
+            None => Vec::new(),
+        }
+    }
+
+    /// Asserts that `element` is the producer's element of the first sequence: every description
+    /// as written, and its one content item the producer's form's `/MCID 0`.
+    fn is_the_producers(&self, element: &pdf_syntax::object::Dictionary) {
+        let text = |key: &str| {
+            self.document
+                .get_key(element, key)
+                .as_string()
+                .map(<[u8]>::to_vec)
+        };
+        assert_eq!(text("Alt").as_deref(), Some(&b"alt AAAA BBBB"[..]));
+        assert_eq!(text("ActualText").as_deref(), Some(&b"AAAA BBBB"[..]));
+        assert_eq!(text("E").as_deref(), Some(&b"expansion BBBB"[..]));
+        assert_eq!(text("T").as_deref(), Some(&b"title BBBB"[..]));
+        assert_eq!(text("ID").as_deref(), Some(&b"span-one"[..]));
+        let references: Vec<_> = Self::kids(element)
+            .iter()
+            .map(|kid| self.document.resolve(kid))
+            .filter(|kid| kid.as_dict().is_some_and(|kid| kid.get("MCID").is_some()))
+            .collect();
+        assert_eq!(references.len(), 1, "{references:?}");
+        let reference = references[0].as_dict().expect("a reference");
+        assert_eq!(
+            reference.get("Stm").and_then(Object::as_reference),
+            Some(self.form.0),
+            "it names the producer's form"
+        );
+        assert_eq!(
+            self.document.get_key(reference, "MCID").as_integer(),
+            Some(0)
+        );
+    }
+
+    /// Asserts that `sibling` is the split's new element: no description, no `/ID` or `/T`, and
+    /// one marked-content reference per copy, the copy's `/MCID 0`.
+    fn is_the_copies(&self, sibling: &pdf_syntax::object::Dictionary) {
+        for key in ["Alt", "ActualText", "E", "T", "ID"] {
+            assert!(sibling.get(key).is_none(), "{key}: {sibling:?}");
+        }
+        assert_eq!(
+            self.document
+                .get_key(sibling, "S")
+                .as_name()
+                .map(|name| name.as_bytes().to_vec()),
+            Some(b"Span".to_vec())
+        );
+        let mut named: Vec<_> = Self::kids(sibling)
+            .iter()
+            .filter_map(|kid| {
+                let Object::Dictionary(kid) = kid else {
+                    return None;
+                };
+                assert_eq!(self.document.get_key(kid, "MCID").as_integer(), Some(0));
+                kid.get("Stm").and_then(Object::as_reference)
+            })
+            .collect();
+        named.sort_by_key(|id| id.number);
+        let mut copies: Vec<_> = self.copies.iter().map(|(id, _)| *id).collect();
+        copies.sort_by_key(|id| id.number);
+        assert_eq!(
+            named, copies,
+            "the sibling names every copy and nothing else"
+        );
+    }
+
+    /// The parent-tree entry under `key`, each element as its reference.
+    fn entry(&self, key: i64) -> Vec<Option<pdf_syntax::ObjectId>> {
+        entry_in(&self.document, &self.tree, key)
+            .iter()
+            .map(Object::as_reference)
+            .collect()
+    }
+}
+
+/// A tagged form two pages draw, a redaction on one taking part of a described sequence: the
+/// producer's element keeps its `/Alt`, `/ActualText`, `/E` and `/T` and names only the form the
+/// other page draws; a new sibling after it, without them, names the page's copy; and the copy's
+/// own parent-tree entry names the sibling (ISO 32000-2 §14.7.2, §14.7.5.4, §14.9.3, §14.9.4,
+/// §12.5.6.23; `doc/questions/A1111`).
+#[test]
+fn an_element_a_copy_partly_lost_is_split_from_the_producers() {
+    let bytes = a_tagged_form_on_pages(
+        &[
+            &format!(
+                "<< /Type /StructElem {DESCRIBED} /P 5 0 R /K << /Type /MCR /Stm 3 0 R /MCID 0 >> >>"
+            ),
+            "<< /Type /StructElem /S /Span /P 5 0 R /Pg PG1 /K << /Type /MCR /Stm 3 0 R /MCID 1 >> >>",
+        ],
+        ("[7 0 R 8 0 R]", "[7 0 R 8 0 R]"),
+        &[true, false],
+    );
+    let out = split_output(&bytes);
+    let top = SplitOutput::kids(&out.root);
+    assert_eq!(
+        top.len(),
+        3,
+        "the producer's two elements and the sibling: {top:?}"
+    );
+    out.is_the_producers(&out.element(&top[0]));
+    let sibling = out.element(&top[1]);
+    out.is_the_copies(&sibling);
+    assert_eq!(
+        sibling.get("P").and_then(Object::as_reference),
+        out.document
+            .catalog()
+            .ok()
+            .and_then(|catalog| catalog.get("StructTreeRoot").and_then(Object::as_reference))
+    );
+    assert_eq!(out.copies.len(), 1);
+    let (form, copy) = (out.form.1, out.copies[0].1);
+    assert_eq!(form, 0, "the form keeps the producer's key");
+    assert_eq!(
+        out.entry(form),
+        vec![top[0].as_reference(), top[2].as_reference()],
+        "as written"
+    );
+    assert_eq!(
+        out.entry(copy),
+        vec![top[1].as_reference(), top[2].as_reference()]
+    );
+    second_page_unchanged(&bytes, &redact(&bytes).1);
+}
+
+/// The same with the elements below a paragraph that states an `/Alt` of its own: the sibling is
+/// written after the producer's element in the paragraph's `/K`, and the paragraph, whose content
+/// now holds the sibling's, is written without its description (§14.9.3, ADR 3725) — the
+/// producer's element below it keeps its own.
+#[test]
+fn a_nested_element_a_copy_partly_lost_is_split_in_its_parent() {
+    let bytes = a_tagged_form_on_pages(
+        &[
+            "<< /Type /StructElem /S /P /P 5 0 R /Pg PG1 /Alt (paragraph BBBB) /K [8 0 R 9 0 R] >>",
+            &format!(
+                "<< /Type /StructElem {DESCRIBED} /P 7 0 R /K << /Type /MCR /Stm 3 0 R /MCID 0 >> >>"
+            ),
+            "<< /Type /StructElem /S /Span /P 7 0 R /Pg PG1 /K << /Type /MCR /Stm 3 0 R /MCID 1 >> >>",
+        ],
+        ("7 0 R", "[8 0 R 9 0 R]"),
+        &[true, false],
+    );
+    let out = split_output(&bytes);
+    let top = SplitOutput::kids(&out.root);
+    assert_eq!(top.len(), 1);
+    let paragraph = out.element(&top[0]);
+    assert!(paragraph.get("Alt").is_none(), "{paragraph:?}");
+    let kids = SplitOutput::kids(&paragraph);
+    assert_eq!(kids.len(), 3, "{kids:?}");
+    out.is_the_producers(&out.element(&kids[0]));
+    let sibling = out.element(&kids[1]);
+    out.is_the_copies(&sibling);
+    assert_eq!(
+        sibling.get("P").and_then(Object::as_reference),
+        top[0].as_reference()
+    );
+    let copy = out.copies[0].1;
+    assert_eq!(
+        out.entry(out.form.1),
+        vec![kids[0].as_reference(), kids[2].as_reference()]
+    );
+    assert_eq!(
+        out.entry(copy),
+        vec![kids[1].as_reference(), kids[2].as_reference()]
+    );
+}
+
+/// The same with the described element written directly in the paragraph's `/K` (§14.7.2 Table
+/// 355): it stays there as written, and the sibling, an object of its own, follows it.
+#[test]
+fn a_direct_element_a_copy_partly_lost_is_split_in_its_holder() {
+    let bytes = a_tagged_form_on_pages(
+        &[
+            &format!(
+                "<< /Type /StructElem /S /P /P 5 0 R /Pg PG1 /K [<< /Type /StructElem {DESCRIBED} \
+                 /K << /Type /MCR /Stm 3 0 R /MCID 0 >> >> 8 0 R] >>"
+            ),
+            "<< /Type /StructElem /S /Span /P 7 0 R /Pg PG1 /K << /Type /MCR /Stm 3 0 R /MCID 1 >> >>",
+        ],
+        ("7 0 R", "[null 8 0 R]"),
+        &[true, false],
+    );
+    let out = split_output(&bytes);
+    let top = SplitOutput::kids(&out.root);
+    let paragraph = out.element(&top[0]);
+    let kids = SplitOutput::kids(&paragraph);
+    assert_eq!(kids.len(), 3, "{kids:?}");
+    assert!(
+        matches!(kids[0], Object::Dictionary(_)),
+        "the producer's stays direct"
+    );
+    out.is_the_producers(&out.element(&kids[0]));
+    let sibling = out.element(&kids[1]);
+    out.is_the_copies(&sibling);
+    assert_eq!(
+        out.entry(out.copies[0].1),
+        vec![kids[1].as_reference(), kids[2].as_reference()]
+    );
+}
+
+/// The same with the described element's `/K` holding a child element beside its own sequence:
+/// the producer's element keeps both, the child included. The child's sequence in the copy, found
+/// under the producer's element, would reach its `/ActualText`, so the sibling holds a new child
+/// of its own after the copy's sequence, in the producer's order, naming the child's sequence in
+/// the copy; the region reached nothing of it, so it keeps the child's own description.
+#[test]
+fn an_element_with_children_a_copy_partly_lost_is_split_without_them() {
+    let bytes = a_tagged_form_on_pages(
+        &[
+            &format!(
+                "<< /Type /StructElem {DESCRIBED} /P 5 0 R /K [<< /Type /MCR /Stm 3 0 R /MCID 0 >> \
+                 8 0 R] >>"
+            ),
+            "<< /Type /StructElem /S /Span /P 7 0 R /Pg PG1 /Alt (child CCCC) /ID (child) /K << \
+             /Type /MCR /Stm 3 0 R /MCID 1 >> >>",
+        ],
+        ("[7 0 R]", "[7 0 R 8 0 R]"),
+        &[true, false],
+    );
+    let out = split_output(&bytes);
+    let top = SplitOutput::kids(&out.root);
+    assert_eq!(top.len(), 2, "{top:?}");
+    let producers = out.element(&top[0]);
+    out.is_the_producers(&producers);
+    let child = SplitOutput::kids(&producers)[1].as_reference();
+    assert!(child.is_some(), "the child is kept");
+    let sibling = out.element(&top[1]);
+    out.is_the_copies(&sibling);
+    let kids = SplitOutput::kids(&sibling);
+    assert_eq!(kids.len(), 2, "{kids:?}");
+    assert!(
+        matches!(kids[0], Object::Dictionary(_)),
+        "the copy's sequence first: {kids:?}"
+    );
+    let mirrored = out.element(&kids[1]);
+    assert_ne!(
+        kids[1].as_reference(),
+        child,
+        "a child of the sibling's own"
+    );
+    assert_eq!(
+        mirrored.get("P").and_then(Object::as_reference),
+        top[1].as_reference()
+    );
+    assert!(mirrored.get("ID").is_none(), "{mirrored:?}");
+    assert_eq!(
+        out.document.get_key(&mirrored, "Alt").as_string(),
+        Some(&b"child CCCC"[..]),
+        "the region reached nothing of it"
+    );
+    let reference = out.document.get_key(&mirrored, "K");
+    let reference = reference
+        .as_array()
+        .and_then(|items| items.first())
+        .cloned();
+    let reference = reference
+        .and_then(|item| item.as_dict().cloned())
+        .expect("one reference");
+    assert_eq!(
+        reference.get("Stm").and_then(Object::as_reference),
+        Some(out.copies[0].0)
+    );
+    assert_eq!(
+        out.document.get_key(&reference, "MCID").as_integer(),
+        Some(1)
+    );
+    assert_eq!(out.entry(out.form.1), vec![top[0].as_reference(), child]);
+    assert_eq!(
+        out.entry(out.copies[0].1),
+        vec![top[1].as_reference(), kids[1].as_reference()]
+    );
+    let shown = pdf_model::interpret(
+        &out.document,
+        &pdf_model::Pages::new(&out.document)
+            .get(0)
+            .expect("page one"),
+    )
+    .text;
+    assert!(!shown.contains("BBBB"), "{shown}");
+}
+
+/// A form three pages draw, two of them redacted: one sibling names both pages' copies, each
+/// copy's entry names it, and the third page draws the producer's form under the producer's
+/// element as before.
+#[test]
+fn an_element_two_copies_partly_lost_is_split_once() {
+    let bytes = a_tagged_form_on_pages(
+        &[
+            &format!(
+                "<< /Type /StructElem {DESCRIBED} /P 5 0 R /K << /Type /MCR /Stm 3 0 R /MCID 0 >> >>"
+            ),
+            "<< /Type /StructElem /S /Span /P 5 0 R /Pg PG1 /K << /Type /MCR /Stm 3 0 R /MCID 1 >> >>",
+        ],
+        ("[7 0 R 8 0 R]", "[7 0 R 8 0 R]"),
+        &[true, true, false],
+    );
+    let out = split_output(&bytes);
+    let top = SplitOutput::kids(&out.root);
+    assert_eq!(top.len(), 3, "{top:?}");
+    out.is_the_producers(&out.element(&top[0]));
+    out.is_the_copies(&out.element(&top[1]));
+    assert_eq!(out.copies.len(), 2);
+    assert_eq!(
+        out.entry(out.form.1),
+        vec![top[0].as_reference(), top[2].as_reference()]
+    );
+    for (_, key) in &out.copies {
+        assert_eq!(
+            out.entry(*key),
+            vec![top[1].as_reference(), top[2].as_reference()]
+        );
+    }
+    let after = redact(&bytes).1;
+    let third = |bytes: &[u8]| support::oracle(bytes, 2).data;
+    assert!(
+        third(&bytes) == third(&after),
+        "the third page draws what it drew"
+    );
+}
+
+/// An element restated for content the removal reached loses `/Phoneme` with `/ActualText`:
+/// Table 355 makes it "an exact replacement for content enclosed by the structure element and its
+/// children", the removed words spelt as they sound (§14.9.6, ADR 3926). The form is drawn by
+/// one page only, so it is edited in its own place and nothing is split.
+#[test]
+fn an_element_whose_content_was_reached_loses_its_phoneme() {
+    let bytes = a_tagged_form_on_pages(
+        &[
+            &format!(
+                "<< /Type /StructElem {DESCRIBED} /Phoneme (eI eI eI eI bi: bi: bi: bi:) \
+                 /PhoneticAlphabet /ipa /P 5 0 R /K << /Type /MCR /Stm 3 0 R /MCID 0 >> >>"
+            ),
+            "<< /Type /StructElem /S /Span /P 5 0 R /Pg PG1 /K << /Type /MCR /Stm 3 0 R /MCID 1 >> >>",
+        ],
+        ("[7 0 R 8 0 R]", "[7 0 R 8 0 R]"),
+        &[true],
+    );
+    let (report, out) = redact(&bytes);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let document = Document::open_with_limits(out, Limits::DEFAULT).expect("it opens");
+    let catalog = document.catalog().expect("a catalog");
+    let root = document.get_key(&catalog, "StructTreeRoot");
+    let top = document.get_key(root.as_dict().expect("a root"), "K");
+    let top = top.as_array().expect("the root's /K");
+    assert_eq!(top.len(), 2, "nothing is split: {top:?}");
+    let element = document.resolve(&top[0]);
+    let element = element.as_dict().expect("an element");
+    for key in ["Phoneme", "ActualText", "Alt", "E", "T"] {
+        assert!(element.get(key).is_none(), "{key}: {element:?}");
+    }
+    assert!(
+        element.get("PhoneticAlphabet").is_some(),
+        "the alphabet names no content and is kept"
+    );
 }
