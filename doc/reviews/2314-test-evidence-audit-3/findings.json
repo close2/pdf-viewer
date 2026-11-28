@@ -1,0 +1,255 @@
+[
+ {
+  "id": "2314-T01",
+  "kind": "expected-value-from-another-implementation",
+  "severity": "medium",
+  "clauses": [
+   "TN 5176 Table 23",
+   "TN 5177 §3.1 (width)",
+   "ISO 32000-2 §9.9"
+  ],
+  "summary": "a_real_nominal_width_is_floored_as_the_evaluator_adds_it asserts that a Private DICT nominalWidthX written as the real 495.5 reads 495. TN 5176 makes the operand a number and states no flooring; the floor is read-fonts' behaviour, which nominal_width's own doc comment names as the reason.",
+  "source": "TN 5176 Table 23: nominalWidthX is a number (reals permitted, operand 30); a charstring's width is nominalWidthX plus its first operand. The nibbles 4 9 5 a 5 f decode to 495.5 (scripts/recompute.py).",
+  "code": "crates/pdf-font/src/cff_scale_tests.rs:162; reason at crates/pdf-font/src/cff.rs:2445-2458",
+  "evidence": "Read at source. The doc comment: 'read-fonts adds the operand floored to a whole unit to every charstring width it evaluates'. The test's own comment calls 495 'the floor the charstring evaluator adds', i.e. the dependency's behaviour, not the note's.",
+  "change": "First a failing test: a charstring with width operand 4.5 under nominalWidthX 495.5 has advance 500.0 (TN 5176 Table 23 + TN 5177's width rule). If read-fonts floors, that is a dependency defect to report upstream and a documented departure (ADR) here, with the test renamed to say it pins the dependency, not the note. TN 5176/5177 are not held in doc/md either (2314-D04).",
+  "fix_group": "G1 font evidence",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2314-T02",
+  "kind": "citation-does-not-support-assertion",
+  "severity": "medium",
+  "clauses": [
+   "XFA 3.3 ch. 25 p1062",
+   "XFA 3.3 p1068"
+  ],
+  "summary": "a_name_the_form_does_not_hold_is_an_error_not_a_zero cites 'Page 1062 lists an unknown accessor among the error exceptions'. Page 1062 names only NaN, +Inf and -Inf. The nearest held rule is p1068's (Max(UnitPrice[*]) with no occurrences raises an error exception), which is about a function's argument set, not a bare unresolved name. Whether 'Missing + 1' raises or evaluates with null is a calculation result a form shows.",
+  "source": "XFA 3.3 p1062: 'Should an intermediate expression yield an NaN, +Inf or -Inf, FormCalc will currently generate an error exception ...' (scripts/recompute.py prints it).",
+  "code": "crates/pdf-formcalc/tests/hybrid_form.rs:154-166",
+  "evidence": "Read at source and in doc/md/XFA-3_3.md lines 41164-41175 and 41405-41420.",
+  "change": "Find the clause that decides an unresolved accessor in FormCalc (XFA 3.3 ch. 25 'Accessors' and the SOM chapter's resolution failures). If none, record the error as a choice in an ADR and say so in the test; if the SOM chapter makes it null, the failing test is 'Missing + 1' evaluates to 1 with no exception.",
+  "fix_group": "G2 script and form citations",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2314-T03",
+  "kind": "weak-assertion",
+  "severity": "low",
+  "clauses": [
+   "ISO 32000-2 Table 383",
+   "RFC 5280 §6.1",
+   "§9.6.2.2"
+  ],
+  "summary": "Assertions that cannot fail or that the fixture contradicts: substituted.rs's second assertion 'cyrillic.is_none() || latin.is_some()' follows an assert!(latin.is_some()) and is a tautology; trust/tests.rs's the_search_stops_at_its_own_depth_bound describes the root offered as a candidate with an empty anchor set, while the code makes the leaf itself the anchor, and asserts examined 0, which no depth bound produces; unreadable_program_substitute.rs's three govdocs witnesses expect \"\", so contains(\"\") holds always.",
+  "source": "The test names claim a superset rule, a depth bound and a text the witness carries; none is reached.",
+  "code": "crates/pdf-font/src/substituted.rs:565-568; crates/pdf-signature/src/trust/tests.rs:727-749; crates/pdf-model/tests/unreadable_program_substitute.rs:236-275",
+  "evidence": "Read at source.",
+  "change": "substituted.rs: assert the Cyrillic code's answer (cyrillic.is_some() only if the chosen face's table is a superset - state which). trust: build a cycle (root as candidate, no anchor) and a chain past the bound, and assert the bound's own refusal. unreadable_program_substitute: state each witness's expected text or drop the empty strings.",
+  "fix_group": "G3 one-sided assertions",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2314-T04",
+  "kind": "weak-assertion",
+  "severity": "low",
+  "clauses": [
+   "ISO 32000-2 Table 383",
+   "TN 5176"
+  ],
+  "summary": "One-sided assertions where the standard fixes a value: print_field_consumer_spec_audit.rs's three tests only assert_ne two answers (Table 383's Role and Checked values are derivable); outline_style_spec_audit.rs:126 asserts only that four style masks differ, never which is italic or bold; policy_rules signer_attributes tests.rs:509 asserts assert_ne!(.., Met); eddsa.rs:444 checks the OIDs only against their own printing (RFC 8410 fixes 1.3.101.112/113); preserve.rs:2449's 'most significant byte first' uses a one-byte code; reference_page_label_limit_spec_audit.rs:173 accepts either outcome; file_specification_writer_audit.rs:154 and whole_population.rs:347 assert inside if-let/if-failed; fixtures.rs:318 named for a cost asserts only the value.",
+  "source": "Each clause named in the row fixes the value the test leaves open.",
+  "code": "crates/viewer-core/tests/print_field_consumer_spec_audit.rs:93,110,119; crates/viewer-ui/tests/outline_style_spec_audit.rs:126; crates/pdf-signature/src/policy_rules/signer_attributes/tests.rs:509; crates/pdf-signature/src/eddsa.rs:444; crates/pdf-transform/src/archive/preserve.rs:2449; crates/pdf-model/tests/reference_page_label_limit_spec_audit.rs:173; crates/pdf-model/tests/file_specification_writer_audit.rs:154; crates/pdf-transform/tests/archive/whole_population.rs:347; crates/pdf-script/tests/fixtures.rs:318",
+  "evidence": "print_field_consumer read at source; the rest by subagent read (class-*.tsv), not re-read.",
+  "change": "Replace each assert_ne/disjunction with the derived value: e.g. answer('cb','on',..) carries Checked on (Table 383); Ed25519's OID bytes are 06 03 2B 65 70; a two-byte code 0x0102 writes 01 02.",
+  "fix_group": "G3 one-sided assertions",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2314-T05",
+  "kind": "test-passes-when-input-absent",
+  "severity": "low",
+  "clauses": [
+   "CLAUDE.md principle 5",
+   "2311-T06"
+  ],
+  "summary": "More tests that return early, with an eprintln, when a corpus file, the pdf.js checkout, a machine font or a tool is absent, so they pass with nothing judged; 2311-T06 named the transform cases. New sites: pdf-font substitute.rs:2442,2456,2470,2483,2499, embed/cff.rs:1428,1455, stretch_cff_tests.rs:172; pdf-model jbig2.rs:152, inline_image_abbreviations.rs:73, linearized_cut_chain.rs:22, links.rs:32, type1.rs:144, silent_fonts.rs:168,429,522,590, refused_font_metrics.rs:77, path_construction.rs:454, page_tree_nodes.rs:326, save_round_trip.rs:1399, composite_fonts.rs:104, decode_arrays.rs:314, font_collections.rs:57, destinations.rs:41,107,253, outlines.rs:33,136, page_labels.rs:34, xfa_datasets.rs:119,150,182,209,234, jpeg2000.rs:453; pdf-signature tests/signatures.rs:1291; pdf-transform archive/machine_face.rs:129, split.rs:244; viewer-core accessibility_census.rs:2249,2341, archiving.rs:114, articles.rs:145, fragments.rs:131,862, headless.rs:9732, measuring.rs:381, preparation.rs:47,83,99, restriction_levels.rs:229,427; viewer-host drawn_ahead_in_strips.rs:136; viewer-ui chrome_over_a_magnified_page.rs:64, page_and_surround.rs:143.",
+  "source": "A test whose input is absent has judged nothing; reporting it as passed is a claim the run did not make.",
+  "code": "the files listed in the summary (paths under crates/<crate>/tests/ or src/)",
+  "evidence": "Subagent reads (class-*.tsv); a sample (substitute.rs, signatures.rs:1291, split.rs:244) re-read at source.",
+  "change": "One construction for the whole family, as 2311-T06 asks: a missing input fails, or the test is #[ignore] with the input named, or a gate counts skips. The first failing test is the gate: a run with doc/pdf.js absent reports N skipped rather than N passed.",
+  "fix_group": "G3 one-sided assertions",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2314-T06",
+  "kind": "comment-claims-wrong-encoding",
+  "severity": "low",
+  "clauses": [
+   "ISO 32000-2 Annex D Table D.2"
+  ],
+  "summary": "The comment says 'Code 0xE9 is eacute under WinAnsiEncoding and Odieresis under StandardEncoding'. Table D.2 gives StandardEncoding octal 351 (0xE9) to Oslash; Odieresis has no StandardEncoding code. The assertion holds either way, but the stated reason is false.",
+  "source": "Table D.2 rows: Oslash STD 351; Odieresis STD '-' (scripts/recompute.py).",
+  "code": "crates/pdf-transform/tests/archive/truetype_cmap.rs:463",
+  "evidence": "Read at source; recomputed by script.",
+  "change": "Say Oslash. A failing test is not needed; a one-line comment fix.",
+  "fix_group": "G5 quotations and citations",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2314-T07",
+  "kind": "expected-value-unsourced-or-choice-called-stated",
+  "severity": "low",
+  "clauses": [
+   "ISO 32000-2 Table 294",
+   "Table 307",
+   "XFA 3.3 Example 26.23"
+  ],
+  "summary": "Two values called stated that the text does not state: media_screen_background.rs:84 asserts Background::default() is black as 'the stated default', while Table 294's /B says 'Default value: implementation-defined' (media_viability.rs:1360 says 'this program's stated default' correctly); xfa/picture.rs:1360 asserts HH:MM of 18:00 parses to '18:00' under a header that follows 'page 1176's time input-parsing table', which prints '18' for that row, and does not say it departs.",
+  "source": "Table 294 /B (doc/md line 14458); XFA 3.3 Example 26.23 (doc/md/XFA-3_3.md:44693).",
+  "code": "crates/pdf-model/tests/media_screen_background.rs:96-100; crates/pdf-model/src/xfa/picture.rs:1356-1360",
+  "evidence": "Read at source. Whether the printed '18' is a typesetting slip (both are canonical times under ch. 24) is not decided here.",
+  "change": "media: 'this program's choice for an implementation-defined default (Table 294)'. picture: say the row departs from the printed '18' and why, or assert '18'.",
+  "fix_group": "G4 unmarked choices",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2314-T08",
+  "kind": "choice-not-marked",
+  "severity": "low",
+  "clauses": [
+   "2311-D04"
+  ],
+  "summary": "Choices pinned with no word that they are choices (adds to 2311-D04): substitute.rs:2533 FontWeight outside Table 120's 100..900 snapped to a class; util_members.rs:114 scand's two-digit-year pivot at 50 (Adobe reference not held); image_extent.rs:153,184 short image recovery; collection.rs:1353 missing values last both ways; uri.rs:394 non-absolute base; attachment.rs:897 tree key wins; media/deprecated.rs:807 FWPosition [0 1] as lower-left (Table 307 gives no vertical origin); outline.rs:522 section_at; rich_media.rs:1144 swapped Min/Max; media_viability.rs:1575 zero-width /D; xfa/canonical.rs:366 rejects '.', '1e', 2003-02-29; script_properties.rs:233 the /DA string; viewer-host sound/convert.rs:529-603; notdef_glyph.rs:611 a short hmtx read as skrifa reads it; integer_reals.rs:546 '1e40' called a real past its bound, while §7.3.3 admits no exponent form (the sibling test says it is not a number).",
+  "source": "Each named clause is silent or states otherwise; the test reads as a derivation.",
+  "code": "crates/pdf-font/src/substitute.rs:2533; crates/pdf-script/tests/util_members.rs:114; crates/pdf-model/tests/image_extent.rs:153,184; crates/pdf-model/src/collection.rs:1353; crates/pdf-model/src/uri.rs:394; crates/pdf-model/src/attachment.rs:897; crates/pdf-model/src/media/deprecated.rs:807; crates/pdf-model/src/outline.rs:522; crates/pdf-model/src/media/rich_media.rs:1144; crates/pdf-model/tests/media_viability.rs:1575; crates/pdf-model/src/xfa/canonical.rs:366; crates/pdf-model/tests/script_properties.rs:233; crates/viewer-host/src/sound/convert.rs:529-603; crates/pdf-transform/src/archive/fonts/notdef_glyph.rs:611; crates/pdf-transform/src/archive/integer_reals.rs:546",
+  "evidence": "Subagent reads; deprecated.rs:807, notdef_glyph.rs:611 and integer_reals.rs:546 re-read at source.",
+  "change": "One line per test naming the choice and its ADR; integer_reals: use a real spelled within §7.3.3's grammar past the bound (e.g. 400000000000000000000000000000000000000.0).",
+  "fix_group": "G4 unmarked choices",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2314-T09",
+  "kind": "ratchet-or-unexplained-bound",
+  "severity": "low",
+  "clauses": [
+   "2308-T01",
+   "2311-T08"
+  ],
+  "summary": "Corpus totals and bounds with no derivation: destinations.rs:41,107 and outlines.rs:33,136 pin corpus counts (55/49/6, 106/22, 176/26/150/343/305, 146/144/2); xmp.rs:56,142 floors (dc:title >= 100, Producer >= 290); type1.rs:88 KNOWN_DOCUMENTS=57; script_corpus.rs:473 and gwg_output_suite.rs:511 ratchets; extgstate_defaults_audit.rs:136 (<0.0021, >0.005); default_colour_spaces_audit.rs:238 (<40, >215); embed/type1c.rs:249 (x10); geospatial/mod.rs:587 latitude 45.1 within 0.1 where the exact inverse is 45.15348; micronesia.rs:147 azimuth 1e-5 against distance 2e-9.",
+  "source": "A count of a corpus is a fact about the corpus, not the standard; a band needs its reason.",
+  "code": "crates/pdf-model/tests/{destinations,outlines,xmp,type1,gwg_output_suite,extgstate_defaults_audit,default_colour_spaces_audit}.rs; crates/pdf-script/tests/script_corpus.rs:473; crates/pdf-font/src/embed/type1c.rs:249; crates/pdf-model/src/geospatial/mod.rs:587; crates/pdf-model/src/geospatial/projection/micronesia.rs:147",
+  "evidence": "Subagent reads; mod.rs:587's 45.15348 recomputed by the subagent from IOGP's TM inverse.",
+  "change": "Corpus pins: say they are change detectors (as raster_golden.rs does) or move them to state.sh. mod.rs:587: assert 45.15348 within the ADR 1587 budget. The rest: state the bound's reason.",
+  "fix_group": "G1 render and colour assertions",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2314-T10",
+  "kind": "expected-value-from-another-implementation",
+  "severity": "low",
+  "clauses": [
+   "CLAUDE.md principle 5"
+  ],
+  "summary": "render_real_pdf.rs:106 renders test_scenes::basic_pdf, a synthetic scene whose pixels are derivable, and judges it only by agreement with poppler, mupdf and ghostscript (and needs two of them installed). shadings.rs:944 justifies (237,28,36)/(46,49,146) as 'pinned against the reference renderers' (the corner-table question of 2308-D01).",
+  "source": "The scene is built in-tree; its expected pixels follow from §8.5 and §8.6 without another renderer.",
+  "code": "crates/pdf-model/tests/render_real_pdf.rs:106; crates/pdf-model/tests/shadings.rs:944",
+  "evidence": "render_real_pdf.rs read at source; shadings.rs by subagent.",
+  "change": "Keep the triangulation as printed corroboration and add a derived assertion on the scene's own pixels; shadings.rs joins 2308's G1 corner-table group.",
+  "fix_group": "G1 render and colour assertions",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2314-T11",
+  "kind": "fixture-state-impossible",
+  "severity": "low",
+  "clauses": [
+   "ISO 14289-1 §7.1"
+  ],
+  "summary": "a_column_publishes_one_page_node_per_page_and_no_identifier_twice expects the labels 'page 3 of 3' and 'page 4 of 3': the fixture's page count is inconsistent with the pages shown, and the test pins the impossible label.",
+  "source": "A page label of a page past the document's count is not a state a document can produce.",
+  "code": "crates/viewer-accessibility/tests/tree.rs:1179",
+  "evidence": "Read at source.",
+  "change": "Give the fixture a page count of at least 4 and assert 'page 3 of 4', 'page 4 of 4'.",
+  "fix_group": "G3 one-sided assertions",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2314-D01",
+  "kind": "misquotation",
+  "severity": "low",
+  "clauses": [
+   "RFC 5280 §4.2.1.10"
+  ],
+  "summary": "Two quotations of RFC 5280 are not its words: 'all addresses on a particular host' (the RFC: 'at a particular host'), and 'The constraint MUST be applied to the host part of the name' (no such sentence; the RFC: 'For URIs, the constraint applies to the host part of the name.'). The assertions agree with the RFC.",
+  "source": "doc/md/rfc/rfc5280.txt lines 2255 and 2273 (scripts/recompute.py).",
+  "code": "crates/pdf-signature/src/trust/names/tests.rs:28, :58",
+  "evidence": "Read at source; recomputed by script.",
+  "change": "Quote the RFC's sentences verbatim.",
+  "fix_group": "G5 quotations and citations",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2314-D02",
+  "kind": "instrument-gap",
+  "severity": "medium",
+  "clauses": [
+   "CLAUDE.md principle 5 'Quotation marks mean verbatim'",
+   "trap 13"
+  ],
+  "summary": "The quotation sweep of reviews 2308 and 2311 (quotes.py) read a src/ file only from its own #[cfg(test)] line, so a test module a parent includes with '#[cfg(test)] mod tests;' (src/**/tests.rs, *_tests.rs) was never read. Their 'all blockquotes matched' did not cover those files. The patched script (this review's scripts/quotes.py) reads them: over every crate, 4169 quotations, 0 blockquote misses, 64 inline misses in such module files, of which D01's two are real; most of the rest quote RFCs and ETSI texts the tree does not hold (D04).",
+  "source": "Calibrated: a planted blockquote ending in 'shall be pink' was reported, its true twin was not (trap 13).",
+  "code": "doc/reviews/2311-test-evidence-audit/scripts/quotes.py:28-33; doc/reviews/2314-test-evidence-audit-3/scripts/quotes.py",
+  "evidence": "Ran both; D01 is what the patched sweep found that the earlier one could not.",
+  "change": "If a conformance gate copies quotes.py's construction, give it the same reach; the failing test is a module file src/x/tests.rs with a planted misquote that the gate must name.",
+  "fix_group": "G5 quotations and citations",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2314-D03",
+  "kind": "citation-number-wrong",
+  "severity": "low",
+  "clauses": [
+   "ISO 16684-1 §7.1",
+   "Type 1 Font Format §7.2/7.3",
+   "IOGP 373-7-2 (2026 edition)"
+  ],
+  "summary": "Citations a reader cannot follow: xmp.rs:4273 says 'section 7.3.2' permits UTF-16 where the held ISO 16684-1 puts the encodings in §7.1 (§7.3 is 'Optional outer XML'); colour_paths.rs:273 says '0x40 is exactly 0.25 of 255' (it is 0.2510); composite_fonts.rs:104's comment names 'ACE' where the code reads 'ACI'; geospatial's refusal of EPSG method 1125 rests on the 2019 edition having no Azimuthal Equidistant section, while the held 2026 edition (doc/md/IOGP-373-07-02.md) has §3.6.3.3 - a note for round 2305, which owns geospatial/.",
+  "source": "Held texts as named.",
+  "code": "crates/pdf-model/src/xmp.rs:4273; crates/pdf-model/tests/colour_paths.rs:273; crates/pdf-model/tests/composite_fonts.rs:104; crates/pdf-model/src/geospatial/epsg/tests.rs:167",
+  "evidence": "xmp.rs, colour_paths.rs and IOGP read at source; composite_fonts by subagent.",
+  "change": "Correct each citation; geospatial: restate the refusal as an unbuilt method under the current edition.",
+  "fix_group": "G5 quotations and citations",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2314-D04",
+  "kind": "source-not-held",
+  "severity": "low",
+  "clauses": [
+   "CLAUDE.md principle 5"
+  ],
+  "summary": "Whole families of tests derive their values from texts the tree does not hold, so their citations and quotations cannot be checked against doc/md: Adobe's JavaScript for Acrobat API Reference (about 110 pdf-script tests, among them census_members.rs:155's printed 'String format: 314.159265358979'), TN 5176/5177 and the Type 1 Font Format (pdf-font's CFF and Type 1 tests), RFC 3161, 4055, 5480, 5652, 5755, 8017, 8410, FIPS 186-4, SEC 1, ETSI TS 119 312/612/615/172, PKITS (pdf-signature, pdf-pki), OpenType hmtx/OS-2, RIFF/ASF/SWF/AIFF and ISO/IEC 13818-1 (media). All are publicly published except 13818-1.",
+  "source": "The owner's rule that a test's value is derivable from the specification presumes the specification is where a reader can open it; A882 set the precedent of fetching public texts ourselves.",
+  "code": "doc/md/ (absent files)",
+  "evidence": "grep of doc/md for each; the subagents report each citation they could not open.",
+  "change": "Fetch the public texts into doc/ with their provenance, convert to doc/md, and rerun scripts/quotes.py over pdf-script, pdf-font, pdf-signature and pdf-pki.",
+  "fix_group": "G5 quotations and citations",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ }
+]
