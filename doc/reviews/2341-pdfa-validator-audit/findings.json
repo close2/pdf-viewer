@@ -1,0 +1,96 @@
+[
+ {
+  "id": "2341-A01",
+  "severity": "high",
+  "kind": "wrong-behaviour",
+  "clauses": [
+   "19005-4 6.1.3",
+   "32000-2 7.5.5"
+  ],
+  "principle": "CLAUDE.md principle 5; trap 8 (the corpus finds what documents contain); trap 5 (unsupported input stays loud)",
+  "summary": "file-structure/nothing-after-the-last-end-of-file-marker looks for %%EOF only in the file's last 64 bytes and returns with no finding when it is not there. A PDF/A-4 file with 64 or more bytes of anything after its last %%EOF, or with no %%EOF at all, passes. Inside the window, spaces, tabs, NUL bytes and any number of end-of-line markers after %%EOF pass too. ISO 32000-2 section 7.5.5 says the last line of the file shall contain only the end-of-file marker. The row is named by no test. The one veraPDF fixture that fails this clause carries 8 trailing bytes, so the corpus agrees with the window and cannot see past it.",
+  "code": "crates/pdf-archive/src/table/file_structure.rs:716-735 (tail_from = length - 64; `else { return; }` on no %%EOF; the whitespace and NUL allowance at :725-727); row at :225-231",
+  "evidence": "ISO 32000-2 section 7.5.5 (doc/md/ISO_32000-2_sponsored_EC3.md:2180): \"The last line of the file shall contain only the end-of-file marker, %%EOF.\" ISO 19005-4 section 6.1.3 forbids data after the last end-of-file marker, as section 7.5.5 describes it (paraphrased). doc/veraPDF-corpus/PDF_A-4/6.1 File structure/6.1.3 File trailer/veraPDF test suite 6-1-3-t03-fail-a.pdf ends `%%EOF\\nSomeData`, which is 8 bytes and inside the window. The 2341 census found no test that names the row or `nothing_after_the_end`.",
+  "first_test": "In crates/pdf-archive/src/table/file_structure.rs's tests, build a conforming PDF/A-4 fixture and append b\"\\n\" plus 100 bytes of `SomeData`. check(.., Target::Four(Flavour::Plain)) must fail this row; it passes on main. A twin that ends after one EOL following %%EOF must pass. A third twin with no %%EOF must fail.",
+  "fix_group": "G1 file-structure byte rules"
+ },
+ {
+  "id": "2341-A02",
+  "severity": "high",
+  "kind": "wrong-behaviour",
+  "clauses": [
+   "19005-2 6.1.7.1",
+   "19005-4 6.1.6.1"
+  ],
+  "principle": "CLAUDE.md principle 5: a test's expected value is derived from the clause; trap 9 (two readers agree because they share a gap)",
+  "summary": "file-structure/stream-length-matches-the-data compares /Length with the data pdf_syntax handed back. Its doc comment says the parser takes the declared /Length only where it is right. The parser accepts a declared length wherever `endstream` follows it after any amount of whitespace. So /Length is accepted when it counts the end-of-line marker before endstream, and when it stops short of whitespace the data ends with. It is also accepted when several end-of-line markers or blanks stand between the data and endstream. The clause fixes Length as the number of bytes from the LINE FEED after `stream` up to the end-of-line marker before `endstream`. All three shapes are non-conforming, and they pass at every part 2 and part 4 target. No test names the row. stream_keyword_line_endings looks only at the single byte before `endstream`, so it does not catch them either.",
+  "code": "crates/pdf-archive/src/table/file_structure.rs:1103-1127 (the premise at :1103-1106, the comparison at :1119); crates/pdf-syntax/src/parser.rs:590-596 and :822-845 (endstream_examined skips any whitespace before `endstream`); crates/pdf-archive/src/table/file_structure.rs:1172-1227 (stream_keyword_line_endings, one byte before endstream)",
+  "evidence": "ISO 19005-2 section 6.1.7.1 and ISO 19005-4 section 6.1.6.1 tie Length to the bytes after the LINE FEED following `stream` and before the EOL marker preceding `endstream` (paraphrased). parser.rs:823-845 trims every whitespace byte at the stated end and then asks starts_with(b\"endstream\"). The 2341 census found no test that names the row.",
+  "first_test": "In file_structure.rs's tests, build a stream `stream\\n` + b\"0 0 m\" + `\\nendstream` and state /Length 6, which counts the EOL. Make a second twin with `\\n\\n` before endstream and /Length 5. Both must fail stream-length-matches-the-data at Target::Two(Level::B) and Target::Four(Flavour::Plain), and on main both pass. The /Length 5 single-EOL twin must pass.",
+  "fix_group": "G1 file-structure byte rules"
+ },
+ {
+  "id": "2341-A03",
+  "severity": "medium",
+  "kind": "wrong-behaviour",
+  "clauses": [
+   "19005-2 6.6.4",
+   "19005-2 5.3",
+   "19005-2 5.4"
+  ],
+  "principle": "CLAUDE.md principle 5; the brief's 'are 2u/2a's extra requirements kept apart from 2b's'",
+  "summary": "At part 2, metadata/identification-conformance-level accepts any of A, B or U whatever the target. The exact level is required only at Level A (identification-declares-level-a). So a file that states B, checked at 2u, passes identification, although section 6.6.4 says a Level U conforming file shall state U. The same holds for a file stating U checked at 2b. The predicate's doc comment gives the reason as 'the level ... is decided by ... the target, which a predicate is not given', but every predicate receives Examination::target, and file_header reads exam.target. Part 4 is exact: identification-states-no-flavour, -declares-flavour-e and -declares-flavour-f bind each flavour to its value. The converter writes the right letter by construction (pdf-transform archive/prepare/metadata.rs:210-233), so only a third party's file is misjudged.",
+  "code": "crates/pdf-archive/src/table/metadata.rs:335-347 (rows); :1189-1218 (identification_conformance_level and the stale premise at :1191-1197); compare :384-406 (part 4's per-flavour rows)",
+  "evidence": "ISO 19005-2 section 6.6.4 requires a Level A file to state A, a Level B file to state B and a Level U file to state U (paraphrased). Clauses 5.3 and 5.4 exempt Levels B and U from 6.2.11.7 and 6.7 only, and section 6.6.4 is in neither exemption.",
+  "first_test": "In metadata.rs's tests, take a packet stating part 2 and conformance B. At Target::Two(Level::U) it must fail an identification row; it passes on main. The same packet at Target::Two(Level::B) must pass. What a Level A claim checked at 2b or 2u should give is Q1248's question; write that test after the answer.",
+  "fix_group": "G2 identification"
+ },
+ {
+  "id": "2341-A04",
+  "severity": "low",
+  "kind": "wrong-behaviour",
+  "clauses": [
+   "19005-4 6.1.3",
+   "19005-2 6.3.3",
+   "32000-2 7.3.10"
+  ],
+  "principle": "table::states' own contract ('Every rule that forbids a key ... asks through this'); the residue of 2282-B01, whose fix did not reach these sites",
+  "summary": "Four presence tests still use Dictionary::get. The first two misjudge files. A trailer `/Info 9 0 R` naming no object fails document-information-dictionary-needs-piece-info at PDF/A-4, which refuses a conforming file. A catalog `/PieceInfo 9 0 R` naming no object counts as a PieceInfo and licenses an Info, which accepts a non-conforming file. An appearance dictionary's `/N` naming no object is read as an appearance, both where extra appearance states are reported and in visible_widgets. Literal null is dropped by the parser, and a dangling /Encrypt is refused at open (2282 says so), so only a reference to a missing object reaches these sites.",
+  "code": "crates/pdf-archive/src/table/file_structure.rs:826, :831; crates/pdf-archive/src/table/interaction.rs:856, :1614",
+  "evidence": "ISO 32000-2 section 7.3.10 treats a reference to an undefined object as the null object, and section 7.3.7 treats a null entry as absent (quoted at crates/pdf-archive/src/table.rs:21-29). 2282-B01's site list (doc/reviews/2282-specification-audit-19005/findings.json) does not name these four.",
+  "first_test": "Extend pdfa_clause_6_spec_audit.rs::a_forbidden_key_naming_no_object_states_nothing_spec_audit with two cases. A PDF/A-4 fixture with trailer /Info pointing at a missing object must pass. The twin with an Info dictionary and catalog /PieceInfo pointing at a missing object must fail.",
+  "fix_group": "G3 null-reference residue"
+ },
+ {
+  "id": "2341-A05",
+  "severity": "low",
+  "kind": "wrong-behaviour",
+  "clauses": [
+   "19005-2 6.1.13"
+  ],
+  "principle": "trap 5: a bound that is reached must say so, not pass",
+  "summary": "The implementation-limit rows (integer-values, real-values, string-lengths, name-lengths) walk each object with for_each_value, which stops at MAX_VALUE_DEPTH = 64 without a word. The parser accepts nesting to max_depth 256. So a 33 000-byte string, a 200-byte name or a 1e39 real nested 65 to 256 levels deep is never looked at, and the file passes. For integers the repair log still catches values beyond i64, but not those between 2^31 and 2^63.",
+  "code": "crates/pdf-archive/src/table/file_structure.rs:1349-1358 (MAX_VALUE_DEPTH and the silent return); crates/pdf-syntax/src/parser.rs:54 (max_depth: 256)",
+  "evidence": "ISO 19005-2 section 6.1.13 bounds every integer, real, string and name the file contains, at whatever depth (paraphrased). The walker's cut-off is not recorded as a finding or as Unchecked.",
+  "first_test": "In file_structure.rs's tests, build an object of 70 nested arrays whose innermost element is a 200-byte name. name-lengths must fail at Target::Two(Level::B); it passes on main. If the bound stays, reaching it must record a finding that names the bound.",
+  "fix_group": "G1 file-structure byte rules"
+ },
+ {
+  "id": "2341-A06",
+  "severity": "low",
+  "kind": "test-evidence",
+  "clauses": [
+   "19005-2 6.1",
+   "19005-2 6.2.4",
+   "19005-4 6.1",
+   "19005-4 6.2.3",
+   "19005-4 6.2.4"
+  ],
+  "principle": "CLAUDE.md principle 5 (a test's expected value derived from the clause); trap 13 (an uncalibrated instrument's clean answer)",
+  "summary": "20 of the 198 Implemented rows are named by no test: no test file, no test module, and no call to their predicate from a test. A01 and A02 are two of them, which is how both survived. The rest are file-structure/crypt-filter-is-identity, indirect-object-syntax, inline-image-filters, and implementation-limits/integer-values, real-values, string-lengths, name-lengths, character-identifiers and graphics-state-nesting. Graphics has a-device-dependent-page-carries-an-output-intent, separation-alternate-spaces-obey-the-colour-rules (both parts), and indexed-and-pattern-base-spaces-obey-the-colour-rules (both parts). Fonts has cmap-uses-only-predefined-cmaps and charset-lists-every-glyph-in-the-program. Actions has no-optional-content-or-view-action and its engineering-files twin. The veraPDF corpus walk reports and does not gate (tests/corpus.rs's header), so it does not stand in for these tests.",
+  "code": "crates/pdf-archive/src/table/file_structure.rs:225, :302, :319, :505, :515, :537, :544, :552, :559, :589, :596; graphics.rs:225, :426, :462, :488, :497; fonts.rs:270, :338; interaction.rs:438, :445",
+  "evidence": "Census by a script over the 269 rows. A row counts as tested when its id or predicate name appears in crates/*/tests or after a `mod tests` line. Calibrated: graphics/only-operators-the-base-standard-defines is found at crates/pdf-transform/tests/archive.rs:1766, and implementation-limits/real-values was checked by hand to be named only in non-test code.",
+  "first_test": "For each row, write one pass/fail twin pair, with the expected value derived from the clause, in its tranche's tests module. The census re-run must print 0.",
+  "fix_group": "G4 the untested rows"
+ }
+]
