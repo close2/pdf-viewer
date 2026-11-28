@@ -1,0 +1,79 @@
+[
+ {
+  "id": "2333-K01",
+  "severity": "medium",
+  "kind": "cross-backend-disagreement",
+  "clauses": [
+   "8.7.4.5.4"
+  ],
+  "principle": "CLAUDE.md principle 5; the CPU backend is the correctness oracle",
+  "summary": "A radial shading whose two circles are identical (same centre, same nonzero radius) is drawn differently by the two backends. The GPU path and pdf_render::blend_parameter paint nothing. The CPU oracle hands the shading to tiny-skia, whose degenerate branch paints a disc in the first colour and everything outside it in the last colour. Under /Extend [true true] the CPU fills the whole clip with two flat colours; under [true false] it fills the disc.",
+  "code": "crates/render-cpu/src/shading.rs:96-110 (tiny_skia::RadialGradient for every non-cone); crates/render-cpu/src/shading.rs:936-939 (is_a_cone is false when dx = dy = dr = 0); tiny-skia-0.12.0 src/shaders/radial_gradient.rs:145-170 (Pad and equal radii: stops [0 first, 1 first, 1 last]); crates/pdf-render/src/shading.rs:1586-1590 (a == 0 and b == 0 answers None); raster/crates/raster-gpu/src/shaders/shading.wgsl:144-146 (returns -1, unpainted)",
+  "evidence": "ISO 32000-2 §8.7.4.5.4: \"The colour blend is based on a family of blend circles interpolated between the starting and ending circles\", \"Conceptually, all of the blend circles shall be painted in order of increasing values of s\", and \"if a point lies on more than one blend circle, its final colour shall be that of the last of the enclosing circles to be painted\". With c0 = c1 and r0 = r1, every blend circle for every s is the same circle. A point off that circle lies on no blend circle, so it receives no colour from the shading. The extensions give no other circle either: the smaller end continues \"as far as that value of s for which the radius of the blend circle r ( s ) = 0\", and r(s) is constant, so no extended circle ever reaches zero or grows to the BBox. Only the zero-area ring is defined, and that is what blend_parameter and the GPU shader compute. tiny-skia's branch comments that it is Skia's convention ('the final gradient will be the first color repeated from p=0 to 1, and then a hard stop'), which is another library's answer and not the clause's. The exact lane (is_a_cone) excludes the case because a = 0, and paints_nothing covers only r0 = r1 = 0 (review 2038's B71 and D61 were about that case, not this one).",
+  "first_test": "crates/render-cpu/tests/all/ (new, e.g. identical_radial_circles_spec_audit.rs): a 100x100 white page, 0 0 100 100 re W n /Sh0 sh, with /ShadingType 3 /ColorSpace /DeviceRGB /Coords [50 50 20 50 50 20] /Extend [true true] and a type 2 function C0 [1 0 0] C1 [0 0 1] /N 1. Expected from the clause: pixels (50,50) and (5,5) are (255,255,255). Today the CPU gives (255,0,0) at the centre and (0,0,255) at the corner. A twin under render-raster's hardware suite asserts the same white, so the two backends are held to one answer.",
+  "fix_group": "shading-radial"
+ },
+ {
+  "id": "2333-K02",
+  "severity": "medium",
+  "kind": "silent-drop",
+  "clauses": [
+   "8.7.4.5.5",
+   "8.7.4.5.6",
+   "8.7.4.5.7",
+   "8.7.4.5.8"
+  ],
+  "principle": "CLAUDE.md principle 1 (no silent error swallowing); trap 5",
+  "summary": "A malformed mesh stream ends the mesh in silence and the page reports itself complete. In a type 4 mesh, a first vertex with a nonzero edge flag, or flag 3, hits `_ => break`. In a type 6 or 7 mesh, a continuation with no previous patch does the same. A type 5 lattice that ends mid-row, and a type 4 stream that ends mid-triangle, drop the tail. Each draws the triangles read so far, which is a plausible partial gradient, and reports nothing. Mesh::truncated reports only the triangle and patch caps.",
+  "code": "crates/pdf-colour/src/mesh.rs:1019-1022 (type 4, `_ => break`); mesh.rs:1008-1014 (type 4, fewer than three vertices after flag 0); mesh.rs:1050-1052 (type 5, partial row); mesh.rs:1144-1145 (types 6/7, continuation with nothing to continue); mesh.rs:127 and 265 (truncated names only max_mesh_triangles / max_mesh_patches)",
+  "evidence": "ISO 32000-2 §8.7.4.5.5: \"The stream shall provide vertex data for a whole number of triangles with appropriate edge flags; otherwise, an error occurs.\" The code comments call these cases malformed (\"A continuation with nothing to continue is malformed\"), but it does not surface them. Review 2194's inventory of silent repairs lists no mesh rows, and reviews 2038, 2184 and 2307 to 2327 file none. A mesh whose second half is lost reads as a finished picture, which is the failure trap 5 describes.",
+  "first_test": "crates/pdf-model/tests/ (new, mesh_stream_errors_spec_audit.rs): a type 4 shading of two triangles whose fourth vertex carries flag 3, drawn by sh on a 40x40 page. Assert that the interpretation's report holds an entry naming the shading as malformed (or a repair record), and that the first triangle is still drawn. Today the report is empty. Controls: the same stream with flag 1 draws two triangles and reports nothing, and a type 5 stream one vertex short of its last row reports the same way.",
+  "fix_group": "mesh-errors"
+ },
+ {
+  "id": "2333-K03",
+  "severity": "low",
+  "kind": "silent-substitution",
+  "clauses": [
+   "8.6.6.3"
+  ],
+  "principle": "CLAUDE.md principle 1; trap 5",
+  "summary": "Indexed reads shorter, larger and nested tables in silence. A lookup string shorter than m x (hival + 1) bytes answers 0.0 for each missing component, which is a component value in the base space and not byte 0 scaled to the base's range: for a Lab base it is a* = b* = 0, where byte 0 would give -100. An hival above 255 and an Indexed base are accepted.",
+  "code": "crates/pdf-colour/src/colour/parsing.rs:312-350 (only Pattern is refused as a base; hival is any non-negative integer; no length check); crates/pdf-colour/src/colour/queries.rs:469-475 (`.unwrap_or(0.0)` past the table's end)",
+  "evidence": "§8.6.6.3: \"The colour table data shall be m × (hival + 1) bytes long\", \"hival shall be no greater than 255\", and the base \"shall not be a Pattern space or another Indexed space\". The parse comment quotes the last sentence but enforces only its first half. No repair class or Unsupported entry is raised for any of the three.",
+  "first_test": "crates/pdf-model/tests/ (new): [/Indexed /DeviceRGB 1 <FF0000>], a three-byte table where six are owed, painted with 1 sc. Expected: a repair record or an Unsupported entry naming the short table. Today the fill is black (0,0,0) with an empty report. A second case, [/Indexed [/Indexed /DeviceRGB 0 <00FF00>] 0 <00>], expects the space refused and reported like the Pattern base.",
+  "fix_group": "colour-space-validation"
+ },
+ {
+  "id": "2333-K04",
+  "severity": "low",
+  "kind": "silent-substitution",
+  "clauses": [
+   "8.6.6.4",
+   "8.6.6.5"
+  ],
+  "principle": "CLAUDE.md principle 1",
+  "summary": "A tint transform whose output count differs from its alternate space's component count is not checked at parse or at use. Missing components become 0.0 and extra ones are dropped, in silence. DeviceN colourant names are not checked for duplicates or for /All. The alternate is not checked against the special families.",
+  "code": "crates/pdf-colour/src/colour/separation.rs:195-214 (alternate and tint transform read with no count or family check); crates/pdf-colour/src/colour/to_rgb.rs:200 (missing outputs read as 0.0)",
+  "evidence": "§8.6.6.5 requires the names to \"all be different from one another, except for the name None\". §8.6.6.4 says the alternate \"may not be another special colour space\". Table 61's tint transform maps into the alternate's components, so a function of the wrong output arity describes no colour in it. A DeviceN whose function yields two outputs for a DeviceRGB alternate draws (r, g, 0) today, a colour the file did not state, with nothing reported.",
+  "first_test": "crates/pdf-model/tests/ (new): [/Separation /Spot /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [0 0] /C1 [1 1] /N 1 >>] with 1 scn. Expected: a report naming the arity mismatch. Today it paints (255,255,0) silently. Control: a three-output function draws (255,255,255) with no report.",
+  "fix_group": "colour-space-validation"
+ },
+ {
+  "id": "2333-K05",
+  "severity": "low",
+  "kind": "silent-substitution",
+  "clauses": [
+   "8.6.5.2",
+   "8.6.5.3",
+   "8.6.5.4",
+   "8.6.5.5"
+  ],
+  "principle": "CLAUDE.md principle 1",
+  "summary": "Two required entries of CIE-based spaces are substituted with no record. A CalGray, CalRGB or Lab space whose required /WhitePoint is absent, or not three positive numbers, is drawn against D50. A Y_W other than 1.0 is accepted as stated. An ICCBased stream's /N is never compared with the profile's own channel count when the profile parses.",
+  "code": "crates/pdf-colour/src/colour/entries.rs:65-71 (white_point: `.unwrap_or(D50)`, only positivity tested); crates/pdf-colour/src/colour/parsing.rs:150-195 (profile parsed, /N not read) and :234 (/N read only on the fallback)",
+  "evidence": "Tables 62 to 64 make WhitePoint required: \"The numbers XW and ZW shall be positive, and YW shall be equal to 1.0.\" Table 65: /N \"shall match the number of components actually in the ICC profile.\" The D50 choice is argued in the doc comment and is a reasonable substitute. The finding is that it is made silently, which the repair channel (ADR 3477) exists to prevent. A Y_W of 100 (a percent-scale white point) is used unnormalised.",
+  "first_test": "crates/pdf-model/tests/ (new): [/CalRGB << /Gamma [1 1 1] >>] (no WhitePoint) painted with 1 0 0 sc. Expect a repair record naming the substituted white point, with the pixel unchanged from today. Second case: an ICCBased stream with /N 3 over a one-channel grey profile. Expect a report of the mismatch.",
+  "fix_group": "colour-space-validation"
+ }
+]
