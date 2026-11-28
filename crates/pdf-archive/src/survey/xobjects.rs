@@ -1,6 +1,7 @@
 //! Nested content: a `Do` operator, a form, an image, an inline image, and the one place a nested stream is opened.
 
 use crate::finding::Where;
+use pdf_model::content::grammar::Spaces;
 use pdf_model::content::ledger::Route as Via;
 use pdf_model::content::reader::ContentReader;
 use pdf_model::content::reader::LOOKAHEAD;
@@ -12,7 +13,7 @@ use pdf_syntax::ObjectId;
 use pdf_syntax::Stream;
 
 use super::{
-    Context, MAX_FORM_DEPTH, MAX_OBSERVATIONS, MAX_STREAMS, Route, State, Walk,
+    Context, Leading, MAX_FORM_DEPTH, MAX_OBSERVATIONS, MAX_STREAMS, Route, State, Walk,
     jpeg2000_device_family,
 };
 
@@ -138,14 +139,25 @@ impl Walk<'_> {
         // A stream reached twice on one page draws the same marks twice, and following it once
         // is what stops a `/Resources` cycle from becoming an unbounded walk.
         let within = state.within;
+        // A form `XObject` reached by `Do` inherits the leading in force there (§8.10.1); every
+        // other stream starts from one the walk does not state (`doc/adr/3893`).
+        let leading = state.leading.stated().filter(|_| route == Via::Form);
         if let Some(id) = id {
             if let Some(earlier) = self.visited.get(&(page, id, within)) {
                 // The second route to the stream is not followed again, but it is remembered:
-                // a stream also reached some other way has another name for it to be changed at.
-                if !through_page_table
-                    && let Some(record) = earlier.and_then(|at| self.survey.streams.get_mut(at))
-                {
-                    record.through_page_table = false;
+                // a stream also reached some other way has another name for it to be changed at,
+                // and one invoked again under another leading starts from neither.
+                if let Some(record) = earlier.and_then(|at| self.survey.streams.get_mut(at)) {
+                    if !through_page_table {
+                        record.through_page_table = false;
+                    }
+                    if record.leading != leading {
+                        record.leading = None;
+                    }
+                    // As `as_drawn` reads streams the survey began in two states (ADR 3697).
+                    if record.began_in != state.spaces {
+                        record.began_in = Spaces::UNCOUNTED;
+                    }
                 }
                 return;
             }
@@ -167,6 +179,20 @@ impl Walk<'_> {
         if let Some(id) = id {
             self.visited.insert((page, id, within), origin.record);
         }
+        if let Some(record) = origin.record.and_then(|at| self.survey.streams.get_mut(at)) {
+            record.leading = leading;
+        }
+        let inheriting;
+        let starts_with = leading.map_or(Leading::Unstated, Leading::Stated);
+        let state = if state.leading == starts_with {
+            state
+        } else {
+            inheriting = State {
+                leading: starts_with,
+                ..state.clone()
+            };
+            &inheriting
+        };
         // A run like `12pt` is read whole, as the keyword ISO 32000-2 §7.2.3 makes it: section
         // 6.2.2 asks which operators the stream uses, not what a renderer salvages (ADR 2619).
         let mut reader = content.reader().with_runs_as_written();

@@ -288,6 +288,10 @@ pub static MAPPING: &[Mapped] = &[
     // program crosses as the file embeds it, and no restatement of it is proved to draw what this
     // reader drew, so the log adds only section 5.1 (ADR 3796).
     base("font/truetype-instructions-unstarted"),
+    // The same program with its instructions started and one glyph's own failing, that glyph drawn
+    // from its outline: the program crosses as embedded, so the log adds only section 5.1 (ADR
+    // 3894).
+    base("font/truetype-glyph-instructions-failed"),
     // The maps. Section 6.2.11.7.2's rows judge a `/ToUnicode` as read and exempt whole classes
     // of font from it, which a repair's place cannot tell, so a map this reader read past is
     // section 5.1's. Those the converter restates as read (ADR 3570) are also the row of section

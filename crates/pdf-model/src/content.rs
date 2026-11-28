@@ -1293,7 +1293,7 @@ fn separate_drawn(
 /// What is returned is the model's record of the separation and the page's display list drawn in
 /// it — the chromatic plane carrying the black plane and the spot planes
 /// (`pdf_render::DisplayList::set_separated`), or the one process plane carrying the spot planes
-/// (`pdf_render::DisplayList::set_spot_planes`) — with each colourant's step b) sampled
+/// beside its conversion onto the press (`pdf_render::DisplayList::set_spot_planes`) — with each colourant's step b) sampled
 /// ([`crate::colourants::SpotColourants::flat_curves`]) and §11.7.4.2's rule applied to every spot
 /// plane — "If the specified blend mode is not separable or not white-preserving, it shall apply
 /// only to process colour components, and the Normal blend mode shall be substituted for spot
@@ -1410,8 +1410,10 @@ fn separate(
             let Some(mut own) = lists.next() else {
                 return Err(NotSeparated::Nothing);
             };
-            own.set_press_conversion(own_onto_press(document, page, compositing, spot_press)?);
-            own.set_spot_planes(spot);
+            own.set_spot_planes(
+                own_onto_press(document, page, compositing, spot_press)?,
+                spot,
+            );
             own
         }
     };
@@ -2387,6 +2389,63 @@ fn complete(
     // annotation composites into the page group exactly as the content stream's marks do.
     interpreter.note_page_blending_space();
 
+    report_glyph_coverage(&mut interpreter);
+    report_unhinted_glyphs(document, &mut interpreter);
+
+    // Whether the page may keep the run it was drawn in. A four-component pair answers to
+    // every reason `blending_undrawable` names; a grey run answers to one — a group inside
+    // that changed the space with something compositing in it.
+    let drawable = match interpreter.compositing {
+        Compositing::Grey | Compositing::Calibrated(_) | Compositing::Additive(_) => {
+            !interpreter.nested_space_departed
+        }
+        Compositing::Device | Compositing::Luminosity(_) | Compositing::Subtractive(..) => {
+            interpreter.blending_undrawable().is_none()
+        }
+    };
+    (finished(document, interpreter), drawable)
+}
+
+/// Says, per font this interpretation loaded, which glyphs of a hint-reliant TrueType program
+/// were drawn from their stated outlines unhinted because their own instructions failed: each
+/// glyph once per font, on the page that first drew it, with the interpreter's reason for the
+/// first (`doc/adr/3894`).
+///
+/// Asked of the fonts once, after the page, and not of each glyph as it is shown: the launch
+/// gate's instruction count on `opt_demo.pdf` rose past its band with a check per glyph (ADR 3894
+/// has the measurement), and a font outside the family answers here without a lock.
+fn report_unhinted_glyphs(document: &Document, interpreter: &mut Interpreter<'_>) {
+    let mut notes = Vec::new();
+    for (key, font) in &interpreter.fonts {
+        let Some(Font::Program(program)) = font else {
+            continue;
+        };
+        let failed = program.take_instructions_failed(document);
+        let Some(first) = failed.first() else {
+            continue;
+        };
+        let which = match key {
+            FontKey::Referenced(id) => format!("font {id}"),
+            FontKey::NullSubstitute => "the face drawn for a null font".to_owned(),
+        };
+        notes.push(Unsupported::Font {
+            detail: format!(
+                "{which}: the instructions of glyph {} do not run ({}), so it is drawn from its \
+                 outline unhinted; {} glyph(s) of the program are drawn so",
+                first.glyph,
+                first.reason,
+                failed.len()
+            ),
+        });
+    }
+    for note in notes {
+        interpreter.note(note);
+    }
+}
+
+/// Says, per font the page showed text through, what its glyph coverage found: glyphs a repair
+/// or the evaluator could not draw, and a font that drew nothing.
+fn report_glyph_coverage(interpreter: &mut Interpreter<'_>) {
     // A font that drew *nothing* of what it was asked to show. Two ways to get there and one
     // condition: §9.10.2 gave the codes characters and the substitute face has none of them,
     // or the program — embedded or not — answers every code with no outline. Reported per font
@@ -2498,19 +2557,6 @@ fn complete(
         };
         interpreter.note(Unsupported::Font { detail });
     }
-
-    // Whether the page may keep the run it was drawn in. A four-component pair answers to
-    // every reason `blending_undrawable` names; a grey run answers to one — a group inside
-    // that changed the space with something compositing in it.
-    let drawable = match interpreter.compositing {
-        Compositing::Grey | Compositing::Calibrated(_) | Compositing::Additive(_) => {
-            !interpreter.nested_space_departed
-        }
-        Compositing::Device | Compositing::Luminosity(_) | Compositing::Subtractive(..) => {
-            interpreter.blending_undrawable().is_none()
-        }
-    };
-    (finished(document, interpreter), drawable)
 }
 
 /// Turns the interpreter's accumulated state into what a caller reads.

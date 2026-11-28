@@ -496,9 +496,10 @@ fn write_list(
             write_list(writer, black, false, budget.saturating_sub(writer.len()))?;
         }
         // §10.8.3's simulated press on a page whose group composites in one or three components:
-        // the list is its own process separation, in the device's components or leaving by a
-        // curve or a cube, and the spot planes ride beside it (`DisplayList::set_spot_planes`,
-        // ADR 1329). One shape per way out, each followed by the separation.
+        // the list is its own process separation, carried onto the press by the conversion
+        // written after the shape, and the spot planes ride beside it
+        // (`DisplayList::set_spot_planes`, ADR 1329, ADR 3895). One shape per way the list
+        // leaves off the press, a curve or a cube, each followed by the separation.
         (true, None, None, curve, cube) if list.separation().is_some() => {
             match (curve, cube) {
                 (Some(curve), _) => {
@@ -1388,6 +1389,9 @@ fn read_blending(
     list: &mut DisplayList,
     page: bool,
 ) -> Result<(), ProtocolError> {
+    // The spot planes a list of the group's own components carries, which wait for the press
+    // conversion read after the shape.
+    let mut spots = None;
     match reader.u8("a page's blending space")? {
         0 => {}
         // The pair, the curve and the cube are three shapes of one statement — §11.4.7's
@@ -1412,19 +1416,14 @@ fn read_blending(
         }
         2 => list.set_grey_curve(read_grey_curve(reader)?),
         3 => list.set_colour_cube(read_colour_cube(reader)?),
-        5 => {
-            let separation = read_separation(reader)?;
-            list.set_spot_planes(separation);
-        }
+        5 => spots = Some(read_separation(reader)?),
         6 => {
             list.set_grey_curve(read_grey_curve(reader)?);
-            let separation = read_separation(reader)?;
-            list.set_spot_planes(separation);
+            spots = Some(read_separation(reader)?);
         }
         7 => {
             list.set_colour_cube(read_colour_cube(reader)?);
-            let separation = read_separation(reader)?;
-            list.set_spot_planes(separation);
+            spots = Some(read_separation(reader)?);
         }
         value => {
             return Err(ProtocolError::Unrecognised {
@@ -1433,8 +1432,24 @@ fn read_blending(
             });
         }
     }
-    if page && let Some(conversion) = read_press_conversion(reader)? {
-        list.set_press_conversion(conversion);
+    let conversion = if page {
+        read_press_conversion(reader)?
+    } else {
+        None
+    };
+    // Spot planes beside a list of the group's own components print only on the press the
+    // conversion carries it onto, so the two arrive together or the list is one no interpreter
+    // builds (ADR 3895).
+    match (conversion, spots) {
+        (Some(conversion), Some(separation)) => list.set_spot_planes(conversion, separation),
+        (Some(conversion), None) => list.set_press_conversion(conversion),
+        (None, Some(_)) => {
+            return Err(ProtocolError::Unbuildable {
+                what: "a page's spot planes",
+                why: "no conversion carries the list they ride beside onto the simulated press",
+            });
+        }
+        (None, None) => {}
     }
     Ok(())
 }
@@ -2804,28 +2819,13 @@ mod tests {
         assert_eq!(back, list);
         assert_eq!(back.separation(), Some(&separation));
 
-        // And the three shapes of a page whose group composites in one or three components, the
-        // list its own process separation (ADR 1329): on the device's components, leaving by a
-        // curve, and leaving by a cube.
+        // And a page whose group composites in one or three components, carried onto the
+        // simulated press (ADR 3857): a cube of three components or a curve of one onto the
+        // press's four inks, and the press's conversion out, without the spot planes and with
+        // them (ADR 1329, ADR 3895) — on the device's components, leaving off the press by a
+        // curve, and by a cube.
         let curve = GreyCurve::new(Arc::from(vec![[0.0; 3], [0.5; 3], [1.0; 3]]))
             .expect("three samples is a curve");
-        for way_out in 0..3 {
-            let mut own = plane(0.5);
-            match way_out {
-                1 => own.set_grey_curve(curve.clone()),
-                2 => own.set_colour_cube(cube(0.75)),
-                _ => {}
-            }
-            own.set_spot_planes(separation.clone());
-            let bytes = encode(&own).expect("a list with no deferred producer");
-            let back = decode(&bytes).expect("what this encoder wrote");
-            assert_eq!(back, own, "way out {way_out}");
-            assert_eq!(back.separation(), Some(&separation));
-        }
-
-        // And the same page carried onto the simulated press (ADR 3857): a cube of three
-        // components or a curve of one onto the press's four inks, and the press's conversion
-        // out, with the spot planes and without.
         for (components, samples) in [(1usize, 2usize), (3, 8)] {
             let side = 2usize;
             let grid: Vec<[f32; 4]> = (0..samples)
@@ -2834,17 +2834,44 @@ mod tests {
             let inks = InkCube::new(components, side, Arc::from(grid)).expect("a grid of side two");
             let conversion = PressConversion::new(inks, a_blending_space());
             for spots in [false, true] {
-                let mut own = plane(0.5);
-                own.set_press_conversion(conversion.clone());
-                if spots {
-                    own.set_spot_planes(separation.clone());
+                for way_out in 0..3 {
+                    let mut own = plane(0.5);
+                    match way_out {
+                        1 => own.set_grey_curve(curve.clone()),
+                        2 => own.set_colour_cube(cube(0.75)),
+                        _ => {}
+                    }
+                    if spots {
+                        own.set_spot_planes(conversion.clone(), separation.clone());
+                    } else {
+                        own.set_press_conversion(conversion.clone());
+                    }
+                    let bytes = encode(&own).expect("a list with no deferred producer");
+                    let back = decode(&bytes).expect("what this encoder wrote");
+                    assert_eq!(
+                        back, own,
+                        "{components} component(s), spots {spots}, way out {way_out}"
+                    );
+                    assert_eq!(back.press_conversion(), Some(&conversion));
+                    assert_eq!(back.separation(), spots.then_some(&separation));
                 }
-                let bytes = encode(&own).expect("a list with no deferred producer");
-                let back = decode(&bytes).expect("what this encoder wrote");
-                assert_eq!(back, own, "{components} component(s), spots {spots}");
-                assert_eq!(back.press_conversion(), Some(&conversion));
             }
         }
+
+        // Spot planes beside a list of its own components with no conversion onto the press are
+        // refused on the way in: no interpreter builds that list, so only a hostile message can
+        // (ADR 3895): the shape 5 and its separation, then no press conversion.
+        let mut writer = Writer::new();
+        writer.u8(5);
+        write_separation(&mut writer, &separation, usize::MAX).expect("the separation encodes");
+        write_press_conversion(&mut writer, None);
+        let bytes = writer.finish();
+        let mut reader = Reader::new(&bytes);
+        let mut alone = plane(0.5);
+        assert!(matches!(
+            read_blending(&mut reader, &mut alone, true),
+            Err(ProtocolError::Unbuildable { .. })
+        ));
 
         // A spot plane that itself states a separation is refused on the way in: `write_list`
         // never writes one, so only a hostile message can.

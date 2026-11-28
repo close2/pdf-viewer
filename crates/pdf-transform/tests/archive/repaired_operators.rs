@@ -929,3 +929,110 @@ fn inline_image_data_past_its_filters_end_of_data_is_cut() {
         assert!(!text.contains("XYZ"), "{text}");
     }
 }
+
+/// A page whose content `page` invokes `/Fm0`, a form stating no `/Resources` (so §7.8.3 reads
+/// the page's) whose content is `form`.
+fn a_page_invoking_a_form(page: &[u8], form: &[u8]) -> Vec<u8> {
+    Conforming {
+        resources: "/Font << /F1 6 0 R >> /XObject << /Fm0 7 0 R >>".to_owned(),
+        contents: Some((String::new(), page.to_vec())),
+        objects: vec![HELVETICA.to_owned()],
+        binary_objects: vec![stream(
+            &format!(
+                "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Length {}",
+                form.len()
+            ),
+            form,
+        )],
+        ..Conforming::part_two()
+    }
+    .build()
+}
+
+/// The first page's form `/Fm0`, decoded, as text with each run of white space one space.
+fn form_text(output: &[u8]) -> String {
+    let written = Document::open(output.to_vec()).expect("the output opens");
+    let pages = pdf_model::Pages::new(&written);
+    let page = pages.get(0).expect("one page");
+    let table = written.get_key(&page.resources, "XObject");
+    let form = table
+        .as_dict()
+        .map(|table| written.get_key(table, "Fm0"))
+        .expect("the page names its form");
+    let data = form
+        .as_stream()
+        .and_then(|stream| written.decoded_stream_data(stream))
+        .expect("the form is a stream");
+    String::from_utf8_lossy(&data)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The form whose show follows a `T*`, `'` or `"` and then a cut: moved by the leading in force at
+/// the `Do`, `10 100` becomes `10 86` where that leading is 14.
+const MOVED_BY_THE_LEADING: [&[u8]; 3] = [b"T* (A) Tj", b"(A) '", b"1 2 (A) \""];
+
+/// The form's stream, `shown` after `10 100 Td` and then the cut a `q Q` makes.
+fn a_form_moving_by_the_leading(shown: &[u8]) -> Vec<u8> {
+    let mut form = b"10 100 Td ".to_vec();
+    form.extend_from_slice(shown);
+    form.extend_from_slice(b" q Q 0 -20 Td (B) Tj");
+    form
+}
+
+/// §8.10.1 has a form `XObject` inherit the graphics state in force at its `Do`, the text state's
+/// leading (Table 103) with it, so the survey carries the leading to the `Do` and the walk starts
+/// the form from it (`doc/adr/3893`): the `T*`, `'` or `"` in the form moves by the page's 14, and
+/// the text object added after the cut opens at `10 86`. A `q 30 TL Q` before the `Do` restores
+/// the 14 (§8.4.2). ADR 3558's proof by drawing both files holds the write.
+#[test]
+fn a_form_moves_by_the_leading_its_do_left_in_force() {
+    for page in [
+        &b"/F1 12 Tf 14 TL /Fm0 Do"[..],
+        b"/F1 12 Tf 14 TL q 30 TL Q /Fm0 Do",
+    ] {
+        for shown in MOVED_BY_THE_LEADING {
+            let source = a_page_invoking_a_form(page, &a_form_moving_by_the_leading(shown));
+            for target in [Target::Two(Level::B), Target::Four(Flavour::Plain)] {
+                let (output, losses) = as_shown(&source, target);
+                assert!(
+                    losses.iter().eq([Loss::ContentAsDrawn]),
+                    "{}",
+                    losses.words()
+                );
+                let text = form_text(&output);
+                assert!(
+                    text.contains("q Q BT 1 0 0 1 10 86 Tm 0 -20 Td (B) Tj ET"),
+                    "{}: {text}",
+                    String::from_utf8_lossy(shown)
+                );
+            }
+        }
+    }
+}
+
+/// Where the walk cannot state the leading a form is started with, the move by it stays unstated
+/// and nothing of the form is written (`doc/adr/3893`): a form invoked under two leadings, 14 and
+/// 20, starts from neither, and its class keeps its refusal by name; a `TL` this reader repaired —
+/// its operand a name, §7.8.2's wrong type — leaves the leading at the `Do` unknown, as ADR 3801's
+/// condition has it, and `as-shown` writes no file (the survey's own tests pin the leading each
+/// records).
+#[test]
+fn a_form_invoked_under_two_leadings_or_after_a_repaired_tl_states_no_move() {
+    let target = Target::Four(Flavour::Plain);
+    let form = a_form_moving_by_the_leading(b"T* (A) Tj");
+    let source = a_page_invoking_a_form(b"/F1 12 Tf 14 TL /Fm0 Do 20 TL /Fm0 Do", &form);
+    let (report, output) = convert_with_plan(&source, &under("as-shown", target));
+    assert!(output.is_none(), "as-shown writes no file");
+    let refused = refusals(&report);
+    assert!(
+        refused
+            .iter()
+            .any(|sentence| sentence.contains("model/text-operator-outside-a-text-object")),
+        "refused by the class's name: {refused:?}"
+    );
+    let source = a_page_invoking_a_form(b"/F1 12 Tf 14 TL /N TL /Fm0 Do", &form);
+    let (_, output) = convert_with_plan(&source, &under("as-shown", target));
+    assert!(output.is_none(), "as-shown writes no file");
+}

@@ -29,6 +29,44 @@ pub struct OutlineRefused {
     pub reason: String,
 }
 
+/// A glyph whose own instructions failed in the interpreter of a hint-reliant program, and which
+/// was drawn from its stated outline unhinted, with the interpreter's reason in its own words
+/// (`doc/adr/3894`).
+///
+/// Principle 1's "no silent error swallowing" for the one fallback the outline path makes: the
+/// glyph is drawn — the picture every glyph of the family drew before ADR 0727 — and this is what
+/// lets the page that showed it say which glyph and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstructionsFailed {
+    /// The glyph index in the program's own face.
+    pub glyph: u16,
+    /// The interpreter's error, as its `Display` states it.
+    pub reason: String,
+}
+
+/// The interpreter of a hint-reliant program, and the glyphs whose own instructions it could not
+/// run, each with the reason (`doc/adr/3894`).
+pub(super) struct Hinting {
+    /// The instance `fpgm` and `prep` were run into.
+    instance: HintingInstance,
+    /// The glyphs drawn unhinted because their instructions failed. Bounded by the glyphs the
+    /// program holds, as the outline cache beside it is.
+    failed: std::sync::Mutex<Failures>,
+    /// Where the program is in the file, set at load where the document is in hand, so that a
+    /// glyph's failure met later is logged at the program as the font's own failure is.
+    site: std::sync::OnceLock<pdf_syntax::Site>,
+}
+
+/// The glyphs a hint-reliant program's interpreter failed on, and how many of them were handed
+/// over already ([`LoadedFont::take_instructions_failed`]).
+#[derive(Default)]
+struct Failures {
+    /// Each glyph once, in the order its outline was built.
+    glyphs: Vec<InstructionsFailed>,
+    /// How many of `glyphs` were handed over.
+    told: usize,
+}
+
 impl LoadedFont {
     /// Returns the outline for a character code, with one em as one unit.
     ///
@@ -204,16 +242,31 @@ impl LoadedFont {
                 // grid-fit with the wrong instance. No class face is in the hint-reliant family
                 // anyway — that family is a document's own embedded program (ADR 0727).
                 match class.is_none().then(|| self.hinting(&glyphs)).flatten() {
-                    Some(instance) => {
-                        if outline
-                            .draw(DrawSettings::hinted(instance, false), &mut pen)
-                            .is_err()
+                    Some(hinting) => {
+                        // Pedantic, so that an instruction that fails is an error here: drawn
+                        // leniently, the interpreter stops at it and hands back the points as far
+                        // as the program had moved them, which are neither the outline `glyf`
+                        // states nor the one the program constructs, and nothing says it stopped
+                        // (`doc/adr/3894`).
+                        if let Err(error) =
+                            outline.draw(DrawSettings::hinted(&hinting.instance, true), &mut pen)
                         {
                             pen.path = Path::new();
                             pen.last = None;
                             outline
                                 .draw(unhinted(), &mut pen)
                                 .map_err(|error| refused(error.to_string()))?;
+                            // Drawn, and said: [`Self::take_instructions_failed`] hands it over.
+                            if matches!(error, skrifa::outline::DrawError::HintingFailed(_)) {
+                                let mut failures = failed(&hinting.failed);
+                                // Two threads may build one glyph's outline at once.
+                                if !failures.glyphs.iter().any(|met| met.glyph == glyph) {
+                                    failures.glyphs.push(InstructionsFailed {
+                                        glyph,
+                                        reason: error.to_string(),
+                                    });
+                                }
+                            }
                         }
                     }
                     None => {
@@ -264,13 +317,58 @@ impl LoadedFont {
             return;
         };
         let glyphs = font.outline_glyphs();
-        if glyphs.require_interpreter() && self.hinting(&glyphs).is_none() {
-            crate::repair::noted(
+        if !glyphs.require_interpreter() {
+            return;
+        }
+        match self.hinting(&glyphs) {
+            Some(hinting) => {
+                // not a repair: this runs once, at the font's load, so the cell is empty and the
+                // set cannot fail.
+                let _ = hinting.site.set(site());
+            }
+            None => crate::repair::noted(
                 document,
                 &crate::repair::TRUETYPE_INSTRUCTIONS_UNSTARTED,
                 site(),
+            ),
+        }
+    }
+
+    /// The glyphs whose own instructions failed since this was last asked, each drawn from its
+    /// stated outline unhinted, in the order they were met; and, where there are any, the program
+    /// logged once as `font/truetype-glyph-instructions-failed` at the site its load recorded,
+    /// since the outline path that met them holds no document (`doc/adr/3894`).
+    ///
+    /// Asked once per font at the end of a page rather than once per glyph shown, so a page pays
+    /// nothing per glyph for it: a glyph's outline is built once per font, so each failure is
+    /// handed over once, on the page that first drew it. Empty, without a lock, for every font
+    /// outside the hint-reliant family.
+    pub fn take_instructions_failed(
+        &self,
+        document: &pdf_syntax::Document,
+    ) -> Vec<InstructionsFailed> {
+        let Some(hinting) = self.hinting.get().and_then(Option::as_ref) else {
+            return Vec::new();
+        };
+        let new = {
+            let mut failures = failed(&hinting.failed);
+            let told = failures.told;
+            failures.told = failures.glyphs.len();
+            failures
+                .glyphs
+                .get(told..)
+                .map_or_else(Vec::new, <[_]>::to_vec)
+        };
+        if !new.is_empty()
+            && let Some(site) = hinting.site.get()
+        {
+            crate::repair::noted(
+                document,
+                &crate::repair::TRUETYPE_GLYPH_INSTRUCTIONS_FAILED,
+                *site,
             );
         }
+        new
     }
 
     /// The interpreter instance for a hint-reliant font program, built on first use.
@@ -288,7 +386,7 @@ impl LoadedFont {
     /// (`doc/todo/_scan-conversion.md`). [`Target::Mono`] and [`Engine::Interpreter`] are the
     /// combination [`OutlineGlyphCollection::require_interpreter`]'s own documentation
     /// prescribes for this family.
-    fn hinting(&self, glyphs: &OutlineGlyphCollection) -> Option<&HintingInstance> {
+    fn hinting(&self, glyphs: &OutlineGlyphCollection) -> Option<&Hinting> {
         self.hinting
             .get_or_init(|| {
                 if !glyphs.require_interpreter() {
@@ -306,6 +404,11 @@ impl LoadedFont {
                 // A program whose instructions do not start is drawn from its outlines unhinted,
                 // logged by `start_interpreter` at load (TRUETYPE_INSTRUCTIONS_UNSTARTED).
                 .ok()
+                .map(|instance| Hinting {
+                    instance,
+                    failed: std::sync::Mutex::new(Failures::default()),
+                    site: std::sync::OnceLock::new(),
+                })
             })
             .as_ref()
     }
@@ -452,6 +555,17 @@ fn without_point_contours(path: Path) -> Path {
         start = end.max(start.saturating_add(1));
     }
     if dropped { kept } else { path }
+}
+
+/// The glyphs a hint-reliant program's interpreter failed on, locked.
+///
+/// A poisoned lock is recovered rather than propagated: the record is only appended to and its
+/// count of glyphs handed over only moved forward, so a
+/// panic elsewhere leaves it as consistent as before, and [`outlines`] recovers the cache so too.
+fn failed(lock: &std::sync::Mutex<Failures>) -> std::sync::MutexGuard<'_, Failures> {
+    // not a repair: a poisoned lock is recovered, not a value of the file.
+    lock.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

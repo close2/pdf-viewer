@@ -1187,20 +1187,27 @@ impl DisplayList {
         self.separation = Some(Box::new(separation));
     }
 
-    /// States that this page is ISO 32000-2 §10.8.3's simulation of a press with spot inks whose
-    /// process separation is this list, in the space it already composites in — the device's, or
-    /// one of one or three components leaving by [`DisplayList::set_grey_curve`]'s curve or
-    /// [`DisplayList::set_colour_cube`]'s cube — and `separation` the spot planes beside it.
+    /// States that this page, whose group composites in one or three components, is ISO 32000-2
+    /// §10.8.3's simulation of a press with spot inks: `conversion` carries the list onto the
+    /// press's four inks as [`DisplayList::set_press_conversion`] does, and `separation` holds the
+    /// spot planes beside it.
     ///
     /// §11.7.3 passes a spot colour through a group "with no colour conversions performed" and
-    /// leaves the group's process components to the group's space, so a page whose group is not a
-    /// press is separated this way rather than through [`DisplayList::set_separated`]'s pair. A
-    /// backend composites the list as it would any other, puts step b)'s matte under it with
-    /// [`crate::separation::matte`] **before** the curve or the cube, and multiplies each spot
-    /// colourant in with [`crate::separation::resolve_over_device`] after them, before the medium.
-    /// One that cannot refuses the list by [`DisplayList::separation`], for `set_separated`'s
-    /// reason. ADR 1329.
-    pub fn set_spot_planes(&mut self, separation: crate::separation::SpotSeparation) {
+    /// leaves the group's process components to the group's space, so such a page is separated
+    /// this way rather than through [`DisplayList::set_separated`]'s pair; and §11.7.4.2 converts
+    /// the group's result "to the device colour space", the press's, before anything of the
+    /// device's acts on it. A backend therefore splits the list onto the press's pair and
+    /// multiplies each spot colourant in with [`crate::separation::resolve`], as for a page
+    /// carrying `set_separated`'s pair, before the medium. The two are set together because no
+    /// other route composes spot planes: a list of the group's own components has no press its
+    /// planes could print beside (ADR 3895). One that cannot refuses the list by
+    /// [`DisplayList::separation`], for `set_separated`'s reason. ADR 1329.
+    pub fn set_spot_planes(
+        &mut self,
+        conversion: crate::press_conversion::PressConversion,
+        separation: crate::separation::SpotSeparation,
+    ) {
+        self.set_press_conversion(conversion);
         for plane in separation.planes() {
             self.overprinting |= plane.overprinting;
         }

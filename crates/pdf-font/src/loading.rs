@@ -26,7 +26,7 @@ use crate::vertical::Downward;
 use crate::{cff, encoding, metrics, predefined, substitute, tounicode, type1};
 use pdf_render::{Path, PathCommand, Point};
 use pdf_syntax::{Dictionary, Document, Object};
-use skrifa::outline::{HintingInstance, OutlinePen};
+use skrifa::outline::OutlinePen;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -34,7 +34,7 @@ mod advances;
 mod codes;
 mod drawing;
 
-pub use drawing::OutlineRefused;
+pub use drawing::{InstructionsFailed, OutlineRefused};
 pub use substitution::UnreachedCode;
 
 /// Each glyph asked for: its outline, `None` for one with nothing to draw, or the evaluator's
@@ -998,7 +998,7 @@ pub struct LoadedFont {
     /// through [`skrifa::outline::Engine::Interpreter`] with [`Target::Mono`][mono].
     ///
     /// Built once because `require_interpreter` reads the name table and may checksum font
-    /// programs, and because [`HintingInstance::new`] runs the font's `fpgm` and `prep`
+    /// programs, and because [`skrifa::outline::HintingInstance::new`] runs the font's `fpgm` and `prep`
     /// programs — for the fonts in this family, the bulk of the machinery. `None` for every
     /// other font, which therefore draws exactly as before. Witness: page one of a crawled
     /// class list (`doc/checks/fixed-documents.toml`, `7803013.pdf`) whose embedded
@@ -1007,7 +1007,7 @@ pub struct LoadedFont {
     ///
     /// [tricky]: skrifa::outline::OutlineGlyphCollection::require_interpreter
     /// [mono]: skrifa::outline::Target::Mono
-    hinting: OnceLock<Option<HintingInstance>>,
+    hinting: OnceLock<Option<drawing::Hinting>>,
     /// §9.10.2's last resort: what the *program* calls each glyph it defines.
     ///
     /// Keyed by glyph index rather than by character code, which is what lets one table serve
@@ -2208,6 +2208,12 @@ mod simple_font_subtype_tests {
     /// the hint-reliant construction of ADR 0727's witness, reduced to one point. `family` goes
     /// into the name table, which is what `skrifa`'s `require_interpreter` reads; `fpgm` is
     /// prepended verbatim when given, so a test can hand the interpreter a program that cannot run.
+    fn instructed_sfnt(family: &str, fpgm: &[u8]) -> Vec<u8> {
+        // SVTCA[y]; PUSHB[0] 0 (the point); PUSHW[0] 6400 (100 units in F26Dot6); SHPIX.
+        instructed_sfnt_running(family, fpgm, &[0x00, 0xB0, 0x03, 0xB8, 0x19, 0x00, 0x38])
+    }
+
+    /// [`instructed_sfnt`] whose one glyph carries `instructions` as its own program.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_possible_wrap,
@@ -2215,7 +2221,7 @@ mod simple_font_subtype_tests {
         reason = "a fixture builder over a font of two glyphs: every quantity is a few \
                   hundred, and a wrong table is what the assertions exist to catch"
     )]
-    fn instructed_sfnt(family: &str, fpgm: &[u8]) -> Vec<u8> {
+    fn instructed_sfnt_running(family: &str, fpgm: &[u8], instructions: &[u8]) -> Vec<u8> {
         let be16 = |v: i32| (v as i16).to_be_bytes();
 
         let mut head = Vec::new();
@@ -2272,8 +2278,6 @@ mod simple_font_subtype_tests {
             glyph.extend_from_slice(&be16(v)); // bounds
         }
         glyph.extend_from_slice(&be16(3)); // endPtsOfContours
-        // SVTCA[y]; PUSHB[0] 0 (the point); PUSHW[0] 6400 (100 units in F26Dot6); SHPIX.
-        let instructions: &[u8] = &[0x00, 0xB0, 0x03, 0xB8, 0x19, 0x00, 0x38];
         glyph.extend_from_slice(&be16(instructions.len() as i32));
         glyph.extend_from_slice(instructions);
         glyph.extend_from_slice(&[0x01; 4]); // four on-curve points, long deltas
@@ -2424,6 +2428,68 @@ mod simple_font_subtype_tests {
         );
         let _ = top_of_a(&document, &dict);
         assert!(logged(&document).is_empty(), "{:?}", logged(&document));
+    }
+
+    /// A family font whose program starts but one of whose glyphs' own instructions fail draws
+    /// that glyph from its stated outline, and says so (`doc/adr/3894`).
+    ///
+    /// The glyph's program is `SHPIX` alone, which pops two values from an empty stack: the
+    /// TrueType instruction set gives it a count and a point, so the interpreter stops. The square
+    /// is drawn as `glyf` states it — its top at 0.4 em — rather than nothing, the failure is
+    /// typed with the glyph and the interpreter's reason and handed over once, the program logged
+    /// at its holder as it is; a glyph whose instructions run answers nothing.
+    #[test]
+    fn a_family_glyph_whose_instructions_fail_draws_its_stated_outline_and_says_so() {
+        let (document, dict) = crate::fixture::symbolic_font_with_binary_program(
+            "TrueType",
+            &instructed_sfnt_running("DFKai-SB", &[], &[0x38]),
+        );
+        let top = top_of_a(&document, &dict);
+        assert!(
+            (top - 0.4).abs() < 1e-3,
+            "the stated outline is drawn when the glyph's program cannot run: {top}"
+        );
+        assert!(
+            document.repairs().is_empty(),
+            "the font's own programs start: {:?}",
+            document.repairs()
+        );
+        let font = LoadedFont::load(&document, &dict, "F1").expect("the fixture font loads");
+        let code = crate::Code::single_byte(0x41);
+        assert!(
+            font.take_instructions_failed(&document).is_empty(),
+            "asked before drawing"
+        );
+        assert!(font.outline(code).is_some());
+        let failed = font.take_instructions_failed(&document);
+        let [failed] = failed.as_slice() else {
+            panic!("one glyph's failure is typed: {failed:?}");
+        };
+        assert_eq!(failed.glyph, 1);
+        assert!(failed.reason.contains("SHPIX"), "{}", failed.reason);
+        let logged: Vec<&str> = document
+            .repairs()
+            .into_iter()
+            .map(|repair| repair.class.name)
+            .collect();
+        assert_eq!(
+            logged,
+            [crate::repair::TRUETYPE_GLYPH_INSTRUCTIONS_FAILED.name]
+        );
+        assert!(font.outline(code).is_some());
+        assert!(
+            font.take_instructions_failed(&document).is_empty(),
+            "a failure is handed over once"
+        );
+
+        let (document, dict) = crate::fixture::symbolic_font_with_binary_program(
+            "TrueType",
+            &instructed_sfnt("DFKai-SB", &[]),
+        );
+        let font = LoadedFont::load(&document, &dict, "F1").expect("the fixture font loads");
+        assert!(font.outline(code).is_some());
+        assert_eq!(font.take_instructions_failed(&document), Vec::new());
+        assert!(document.repairs().is_empty(), "{:?}", document.repairs());
     }
 
     /// The program's own advance is a second number, and with no `/Widths` it is the one laid out.

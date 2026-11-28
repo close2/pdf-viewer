@@ -615,15 +615,6 @@ impl CpuRasterizer {
         if let Some((space, ink)) = pair {
             self.resolve_four_components(list, &mut pixmap, space, ink, whole)?;
         }
-        // Without a press, such a page's list is its own process separation, so step b)'s matte
-        // goes under it in its own components here, before the curve or the cube below takes it
-        // out of them (`pdf_render::separation`, ADR 1329).
-        let beside = list
-            .separation()
-            .filter(|_| list.blending().is_none() && onto_press.is_none());
-        if beside.is_some() {
-            pdf_render::separation_matte(pixmap.data_mut());
-        }
         // The same clause for a space of one component that reaches the device through a
         // curve (`CalGray`, an `ICCBased` 'GRAY' profile): the page composited its component
         // in every channel, and the curve is applied here, at the same point — before the
@@ -636,13 +627,6 @@ impl CpuRasterizer {
         // is applied at the same point. See `pdf_render::blending::ColourCube`.
         if let Some(cube) = list.colour_cube().filter(|_| onto_press.is_none()) {
             pdf_render::resolve_cube(pixmap.data_mut(), cube);
-        }
-        // And the spot planes multiplied into the device colour the process separation became —
-        // steps b) to d), before the medium as the pair's are.
-        if let Some(separation) = beside {
-            let spots = self.spot_planes(separation, whole)?;
-            let spots: Vec<&[u8]> = spots.iter().map(tiny_skia::Pixmap::data).collect();
-            pdf_render::resolve_separation_over_device(pixmap.data_mut(), &spots, separation);
         }
 
         // §11.4.7's page group is isolated, so the medium's colour is composited with the

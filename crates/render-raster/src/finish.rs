@@ -92,11 +92,6 @@ pub(crate) fn finish(
         .filter(|_| four_components.is_none());
     let one_component = list.grey_curve().filter(|_| onto_press.is_none());
     let three_components = list.colour_cube().filter(|_| onto_press.is_none());
-    // Without a press, such a page's list is its own process separation and the spot planes are
-    // multiplied into it after the curve or the cube (ADR 1329).
-    let beside = list
-        .separation()
-        .filter(|_| four_components.is_none() && onto_press.is_none());
     // §14.11.2.1's clip, which belongs to the page rather than to the medium. `None` for a
     // page-sized target, where the raster's own edge is already the boundary.
     let crop = pdf_render::crop_area(list, target);
@@ -158,21 +153,11 @@ pub(crate) fn finish(
                 None => pdf_render::resolve_blending(data, &ink, space),
             }
         }
-        // Step b)'s matte under the list in its own components, before the curve or the cube
-        // takes it out of them (`pdf_render::separation::matte`).
-        if beside.is_some() {
-            pdf_render::separation_matte(data);
-        }
         if let Some(curve) = one_component {
             pdf_render::resolve_grey(data, curve);
         }
         if let Some(cube) = three_components {
             pdf_render::resolve_cube(data, cube);
-        }
-        if let Some(separation) = beside {
-            let spots = spot_planes(separation, &mut draw)?;
-            let spots: Vec<&[u8]> = spots.iter().map(Vec::as_slice).collect();
-            pdf_render::resolve_separation_over_device(data, &spots, separation);
         }
         // The page's own ink is cut where §14.11.2.1 says it stops, before anything is put under
         // it: the crop is about what the page may show, and a pass that ran after the composite
