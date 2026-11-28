@@ -51,7 +51,7 @@ mod to_cmyk;
 mod to_rgb;
 
 pub use cie::cie_to_srgb;
-pub(crate) use cie::{D50, lab_to_xyz, xyz_d50_to_srgb, xyz_to_lab};
+pub(crate) use cie::{D50, lab_to_xyz, srgb_to_xyz_d50, xyz_d50_to_srgb, xyz_to_lab};
 pub use compositing::{Compositing, Plane};
 pub use conversion::{Conversion, ConversionContext, InkScale};
 pub use extended_srgb::{ExtendedEncoding, ExtendedSrgb};

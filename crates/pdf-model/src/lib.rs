@@ -60,6 +60,7 @@ pub mod media;
 pub use pdf_colour::mesh;
 pub mod metadata;
 pub mod named_page;
+pub use pdf_colour::print_conversion;
 pub mod navigation;
 pub mod optional_content;
 pub mod outline;

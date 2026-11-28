@@ -31,5 +31,6 @@ pub mod function;
 pub mod icc;
 pub mod mesh;
 pub mod planckian;
+pub mod print_conversion;
 pub mod shading;
 pub mod transfer;

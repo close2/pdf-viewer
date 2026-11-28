@@ -995,6 +995,13 @@ pub struct PrintPage {
     /// trap 5's rule wherever a page is produced. What the sheet's draw itself meets is not
     /// known when this is answered; [`Self::faults_after_drawing`] asks it.
     pub reports: Vec<String>,
+    /// The press the page is drawn through, where its output intent names a four-component
+    /// profile: what a spool that carries CMYK converts the page into (§14.11.5's Table 401, "the
+    /// output transformation uses the profile's 'from CIE' information"; ADR 3909).
+    ///
+    /// Carried and not applied: whether a job converts is the host's and the printer's to decide,
+    /// since a printer that takes no CMYK is handed RGB as every page is today.
+    pub press: Option<pdf_model::output_intent::PrintPress>,
     /// The page's type 4 functions, still watched once the host has drawn the sheet.
     pub(crate) after_drawing: pdf_model::content::AfterDrawing,
 }
