@@ -20,7 +20,7 @@
 //!
 //! # The method, and where each step is the Guidance Note's
 //!
-//! Guidance Note 7-2 section 4.3.1 builds a transformation between two geographic systems as a
+//! Guidance Note 7-2 section 4.4 builds a transformation between two geographic systems as a
 //! concatenation — geographic to geocentric, geocentric to geocentric, geocentric to geographic —
 //! and its table for the two-dimensional domain names the steps of the Position Vector method one
 //! by one:
@@ -30,7 +30,7 @@
 //!   of sea level (`ELLIPSOIDAL_HEIGHT`);
 //! - they become earth-centred Cartesian coordinates on the source ellipsoid, the longitude first
 //!   counted from Greenwich, as section 4.1.1 requires ([`super::Ellipsoid::geocentric`]);
-//! - the seven-parameter Helmert transformation of section 4.2.3 carries them to the target datum
+//! - the seven-parameter Helmert transformation of section 4.3.3 carries them to the target datum
 //!   ([`Helmert::apply`]);
 //! - section 4.1.1's reverse conversion on the target ellipsoid gives the latitude and longitude,
 //!   and the height is dropped (section 4.1.4).
@@ -38,13 +38,13 @@
 //! Each system's string states a transformation *out of* its own datum, so two systems meet on the
 //! datum one of them reaches — WGS 84, for two `TOWGS84` clauses — in that datum's geocentric
 //! coordinates: the source's parameters carry the point there, and the target's carry it back by
-//! section 4.2.3's own reversal, the same formula with the signs of the seven parameters changed.
+//! section 4.3.3's own reversal, the same formula with the signs of the seven parameters changed.
 //!
 //! # Two readings of OGC 01-009 this module rests on
 //!
 //! - **The rotation convention is the Position Vector one.** OGC 01-009 section 10.4's Bursa
 //!   Wolf formula writes its matrix with `-ez` above the diagonal in the first row and `+ez` below
-//!   it, which is Guidance Note 7-2 section 4.2.3's Position Vector matrix and not its Coordinate
+//!   it, which is Guidance Note 7-2 section 4.3.3's Position Vector matrix and not its Coordinate
 //!   Frame one; the Note's warning that the two differ only in the sign of the rotations is why
 //!   this is named rather than assumed. A bound CRS names its method, and a Coordinate Frame one
 //!   is held here with its rotations negated, the Note's `rPV = −rCF`.
@@ -74,7 +74,7 @@ pub(crate) const ARC_SECOND: f64 = std::f64::consts::PI / (180.0 * 3600.0);
 const WGS84_FIGURE: (f64, f64) = (6_378_137.0, 298.257_223_563);
 
 /// A seven-parameter Helmert transformation between two geocentric systems, in Guidance Note 7-2
-/// section 4.2.3's Position Vector convention.
+/// section 4.3.3's Position Vector convention.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Helmert {
     /// `tX`, `tY`, `tZ`: the translation added to the point's position vector, in metres.
@@ -115,7 +115,7 @@ impl Helmert {
         })
     }
 
-    /// The point's geocentric coordinates on the target system — section 4.2.3's Position Vector
+    /// The point's geocentric coordinates on the target system — section 4.3.3's Position Vector
     /// formula, `V_T = M · R · V_S + T` with `M = 1 + dS` and `R` the rotation matrix whose small
     /// angles the section writes out.
     #[must_use]
@@ -131,7 +131,7 @@ impl Helmert {
         ]
     }
 
-    /// The transformation in the other direction, by the reversal section 4.2.3 says the EPSG
+    /// The transformation in the other direction, by the reversal section 4.3.3 says the EPSG
     /// Dataset documents for the method: the same formula with the signs of the translation, the
     /// rotations and the scale difference changed. The section bounds the misclosure of a round
     /// trip so made at two centimetres in practical circumstances; the exact reverse is, in the
@@ -330,7 +330,7 @@ mod tests {
 
     #[test]
     fn the_position_vector_example_is_reproduced() {
-        // Guidance Note 7-2 section 4.2.3's example, WGS 72 to WGS 84: tZ = +4.5 m,
+        // Guidance Note 7-2 section 4.3.3's example, WGS 72 to WGS 84: tZ = +4.5 m,
         // rZ = +0.554″ = 0.000002685868 rad, dS = +0.219 ppm; the WGS 72 point
         // (3657660.66, 255768.55, 5201382.11) m is (3657660.78, 255778.43, 5201387.75) m on
         // WGS 84, printed to the centimetre — so within one centimetre, the last printed digit:
@@ -352,7 +352,7 @@ mod tests {
 
     #[test]
     fn the_coordinate_frame_example_is_the_position_vector_with_the_rotation_negated() {
-        // Section 4.2.3 states the same example in the Coordinate Frame convention with
+        // Section 4.3.3 states the same example in the Coordinate Frame convention with
         // rZ = −0.554″ and the same output. `TOWGS84` is the Position Vector convention (OGC
         // 01-009 section 10.4), so the Coordinate Frame parameters are stated here with their
         // rotation negated and give the same point: the convention is the sign, nothing else.
@@ -378,8 +378,8 @@ mod tests {
 
     #[test]
     fn three_parameters_are_the_geocentric_translations_example() {
-        // Section 4.2.4's example, WGS 84 to ED50 in the North Sea: tX = +84.87 m,
-        // tY = +96.49 m, tZ = +116.95 m, which section 4.2.4 calls the Helmert transformation with
+        // Section 4.3.6's example, WGS 84 to ED50 in the North Sea: tX = +84.87 m,
+        // tY = +96.49 m, tZ = +116.95 m, which section 4.3.6 calls the Helmert transformation with
         // no rotation and no scale — and OGC 01-009 section 7.3.18 lets a `TOWGS84` state only
         // those three.
         let helmert = Helmert::from_towgs84(&[84.87, 96.49, 116.95]).expect("three parameters");
@@ -387,7 +387,7 @@ mod tests {
         assert!((x - 3_771_878.84).abs() < 1e-6, "{x}");
         assert!((y - 140_349.83).abs() < 1e-6, "{y}");
         assert!((z - 5_124_421.30).abs() < 1e-6, "{z}");
-        // Section 4.2.4: the method is exactly reversible by the sign change.
+        // Section 4.3.6: the method is exactly reversible by the sign change.
         let [xs, ys, zs] = helmert.reversed().apply([x, y, z]);
         assert!((xs - 3_771_793.97).abs() < 1e-6 && (ys - 140_253.34).abs() < 1e-6);
         assert!((zs - 5_124_304.35).abs() < 1e-6);
@@ -417,14 +417,14 @@ mod tests {
 
     const WGS84: &str = r#"GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]]"#;
 
-    /// ED50 with section 4.2.4's North Sea parameters stated the way `TOWGS84` states them: from
+    /// ED50 with section 4.3.6's North Sea parameters stated the way `TOWGS84` states them: from
     /// ED50 *to* WGS 84, which is the example's WGS 84 to ED50 translation with its signs changed.
     const ED50: &str = r#"GEOGCS["ED50",DATUM["European_Datum_1950",SPHEROID["International 1924",6378388,297],TOWGS84[-84.87,-96.49,-116.95,0,0,0,0]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]"#;
 
     #[test]
     fn the_concatenation_reproduces_the_north_sea_translation_on_the_ground() {
         // Section 4.1.1's point, its height taken as zero as section 4.1.4 says a two-dimensional
-        // position is, carried by section 4.2.4's translation to ED50 and back to latitude and
+        // position is, carried by section 4.3.6's translation to ED50 and back to latitude and
         // longitude on the International 1924 ellipsoid, then back to WGS 84.
         let (wgs84, ed50) = (geographic(WGS84), geographic(ED50));
         let shown = transform(&wgs84, &ed50, north_sea()).expect("both datums reach WGS 84");

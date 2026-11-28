@@ -1,23 +1,23 @@
-//! Krovak, EPSG methods 9819, 1041, 1042 and 1043, by Guidance Note 7-2 sections 3.1.2.1 to
-//! 3.1.2.4's formulas.
+//! Krovak, EPSG methods 9819, 1041, 1042 and 1043, by Guidance Note 7-2 sections 3.4.2.1 to
+//! 3.4.2.4's formulas.
 //!
 //! The ellipsoid is carried to a Gaussian conformal sphere about the projection centre, the
 //! sphere is turned so that the cone's axis is its pole, and the oblique conic projection of the
 //! turned sphere gives the plane coordinates `Xp` and `Yp`: a southing and a westing. The North
 //! Orientated variants negate both grid coordinates after the false ones are added (sections
-//! 3.1.2.2 and 3.1.2.4); the Modified variants subtract section 3.1.2.3's polynomial in the plane
+//! 3.4.2.2 and 3.4.2.4); the Modified variants subtract section 3.4.2.3's polynomial in the plane
 //! coordinates about the evaluation point first.
 //!
 //! [`Projection::forward`] and [`Projection::inverse`] carry a Krovak grid point as the westing
 //! (or easting) first and the southing (or northing) second, the order the other methods' east-west
-//! and north-south axes take; section 3.1.2.1 writes the southing `X` and the westing `Y`.
+//! and north-south axes take; section 3.4.2.1 writes the southing `X` and the westing `Y`.
 
 use std::f64::consts::FRAC_PI_4;
 
 use super::{CONVERGED, LatLon, MAX_ITERATIONS, Method, Projection};
 use crate::geospatial::Refusal;
 
-/// Section 3.1.2.1's constants of the projection: `B`, `tO`, `n` and `rO`.
+/// Section 3.4.2.1's constants of the projection: `B`, `tO`, `n` and `rO`.
 struct Cone {
     /// `B`, the longitude's scale onto the conformal sphere.
     b: f64,
@@ -29,7 +29,7 @@ struct Cone {
     r_0: f64,
 }
 
-/// `D`, the pseudo-longitude on the turned sphere: section 3.1.2.1's `atan2(sin D1, cos D1)` of
+/// `D`, the pseudo-longitude on the turned sphere: section 3.4.2.1's `atan2(sin D1, cos D1)` of
 /// the conformal latitude `U`, the scaled longitude `V`, the pseudo-latitude `T` and the cone
 /// axis's co-latitude `αC`.
 fn pseudo_longitude(alpha: f64, u: f64, v: f64, t: f64) -> f64 {
@@ -48,7 +48,7 @@ impl Projection {
         }
     }
 
-    /// Whether this is one of section 3.1.2.3's modified methods.
+    /// Whether this is one of section 3.4.2.3's modified methods.
     fn krovak_modified(&self) -> bool {
         matches!(
             self.method,
@@ -79,7 +79,7 @@ impl Projection {
         }
     }
 
-    /// Section 3.1.2.3's `dX` and `dY` of plane coordinates `Xr` and `Yr` about the evaluation
+    /// Section 3.4.2.3's `dX` and `dY` of plane coordinates `Xr` and `Yr` about the evaluation
     /// point; the same polynomial serves both directions.
     fn krovak_correction(&self, xr: f64, yr: f64) -> (f64, f64) {
         let c = self.parameters.coefficients.map(Self::get);
@@ -102,7 +102,7 @@ impl Projection {
         (dx, dy)
     }
 
-    /// Sections 3.1.2.1 and 3.1.2.3's forward formulas, `delta` being λ − λO: the westing and the
+    /// Sections 3.4.2.1 and 3.4.2.3's forward formulas, `delta` being λ − λO: the westing and the
     /// southing, the false ones included.
     ///
     /// `D` is the section's `atan2(sin D1, cos D1)`, which it gives for a point past ±90° of
@@ -121,7 +121,7 @@ impl Projection {
                 / ((1.0 + e * s) / (1.0 - e * s)).powf(e * b / 2.0))
             .atan()
                 - FRAC_PI_4);
-        // Section 3.1.2.1's `V = B (λO − λ)`.
+        // Section 3.4.2.1's `V = B (λO − λ)`.
         let v = -b * delta;
         let t = (alpha.cos() * u.sin() + alpha.sin() * u.cos() * v.cos()).asin();
         let d = pseudo_longitude(alpha, u, v, t);
@@ -142,7 +142,7 @@ impl Projection {
         [yp - dy + false_easting, xp - dx + false_northing]
     }
 
-    /// Sections 3.1.2.1 and 3.1.2.3's reverse formulas, from the westing and the southing.
+    /// Sections 3.4.2.1 and 3.4.2.3's reverse formulas, from the westing and the southing.
     pub(super) fn krovak_inverse(&self, westing: f64, southing: f64) -> Result<LatLon, Refusal> {
         let p = &self.parameters;
         let e = self.ellipsoid.eccentricity();
@@ -191,7 +191,7 @@ impl Projection {
 mod tests {
     use super::pseudo_longitude;
 
-    /// Section 3.1.2.1's two forms of `D` on both sides of the ±90° its first is "satisfactory"
+    /// Section 3.4.2.1's two forms of `D` on both sides of the ±90° its first is "satisfactory"
     /// within: on the near side the printed `asin` is the `atan2`, and on the far side the `asin`
     /// is the mirror `π − D` of the point's own pseudo-longitude, which the `atan2` keeps
     /// (ADR 3876).

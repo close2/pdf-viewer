@@ -37,7 +37,7 @@
 //! is in the system the file names; the answer is a latitude on that system's own datum.
 //! §12.10.2's `/DCS` names the system positions are displayed in, and [`Geospatial::display`]
 //! reaches it — on the same datum as the same latitude, and on another through Guidance Note 7-2
-//! section 4.2.3's Helmert transformation with the parameters each datum's `TOWGS84` states, on
+//! section 4.3.3's Helmert transformation with the parameters each datum's `TOWGS84` states, on
 //! the owner's answer `doc/questions/A436`. The parameters between two datums are in no clause and
 //! no name, so a datum that states none is refused by both datums' names rather than guessed for
 //! (ADR 1958).
@@ -115,7 +115,7 @@ pub enum Refusal {
     #[error("the projection method {0:?} is not one this program evaluates")]
     UnsupportedMethod(String),
     /// A bound CRS's transformation method this tree does not carry, by the name the file gives
-    /// it: one outside the Helmert family of Guidance Note 7-2 sections 4.2.3 and 4.2.4, or one
+    /// it: one outside the Helmert family of Guidance Note 7-2 sections 4.3.3 and 4.3.6, or one
     /// that reads a grid of shifts from a file (ADR 1958).
     #[error("the datum transformation method {0:?} is not one this program evaluates")]
     UnsupportedTransformation(String),
@@ -239,7 +239,7 @@ pub enum Displayed {
 /// A position on the earth, in degrees of the file's own geographic system.
 ///
 /// The longitude counts from that system's own prime meridian, east positive, within −180..180
-/// (Guidance Note 7-2 section 1.4); for every system the census found, that meridian is
+/// (Guidance Note 7-2 section 1.2); for every system the census found, that meridian is
 /// Greenwich.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GeographicPosition {
@@ -573,13 +573,11 @@ mod tests {
             alone(4978).reference_system(),
             Err(Refusal::EpsgNotCarried(4978))
         );
+        // WGS 84 / Equi7 Europe, whose Azimuthal Equidistant was the last method of the table to
+        // be built, is answered by its code alone.
         assert!(matches!(
             alone(27704).reference_system(),
-            Err(Refusal::EpsgMethod {
-                code: 27704,
-                method_code: 1125,
-                ..
-            })
+            Ok(ReferenceSystem::Projected(_))
         ));
     }
 
@@ -798,8 +796,8 @@ mod tests {
         let shown = geospatial
             .display_position(position)
             .expect("a stated transformation");
-        // Guidance Note 7-2 section 4.3.1's steps written out: height zero (section 4.1.4), to
-        // geocentric on Clarke 1866 (section 4.1.1), the translation (section 4.2.4), and back on
+        // Guidance Note 7-2 section 4.4's steps written out: height zero (section 4.1.4), to
+        // geocentric on Clarke 1866 (section 4.1.1), the translation (section 4.3.6), and back on
         // WGS 84's ellipsoid.
         let clarke = Ellipsoid::new(6_378_206.4, 294.978_698_2).expect("Clarke 1866");
         let figure = Ellipsoid::new(6_378_137.0, 298.257_223_563).expect("WGS 84");

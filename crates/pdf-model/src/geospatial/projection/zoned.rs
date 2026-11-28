@@ -1,9 +1,9 @@
-//! Transverse Mercator Zoned Grid System, EPSG method 9824, by Guidance Note 7-2 section 3.2.3.2.
+//! Transverse Mercator Zoned Grid System, EPSG method 9824, by Guidance Note 7-2 section 3.5.3.3.
 //!
 //! A family of Transverse Mercator zones sharing every parameter but the central meridian, which
 //! each zone derives from its number, and the number prefixed to the easting in millions of
 //! metres. The section prints its modification against an older series form of the Transverse
-//! Mercator easting; the general formulas this module evaluates are section 3.2.3.1's, whose
+//! Mercator easting; the general formulas this module evaluates are section 3.5.3.1's, whose
 //! easting the prefix is added to (ADR 3879).
 //!
 //! The section says how a longitude finds its zone, and nothing of how an easting does. An
@@ -17,7 +17,7 @@ use std::f64::consts::TAU;
 use super::{GridPoint, LatLon, Method, Parameters, Projection};
 use crate::geospatial::Refusal;
 
-/// The easting's prefix: one zone is `10⁶` metres, section 3.2.3.2's `Z*10⁶`.
+/// The easting's prefix: one zone is `10⁶` metres, section 3.5.3.3's `Z*10⁶`.
 const ZONE_PREFIX: f64 = 1e6;
 
 impl Projection {
@@ -27,7 +27,7 @@ impl Projection {
         (TAU / Self::get(self.parameters.zone_width)).round()
     }
 
-    /// Section 3.2.3.2's `Z = [INT((λ – λI) / W) mod (360 / W)] + 1`, its `mod` the section's
+    /// Section 3.5.3.3's `Z = [INT((λ – λI) / W) mod (360 / W)] + 1`, its `mod` the section's
     /// `a − floor(a / b) × b`.
     ///
     /// `INT` is read as `floor`: it is the reading under which every longitude west of λI still
@@ -40,7 +40,7 @@ impl Projection {
         whole - (whole / count).floor() * count + 1.0
     }
 
-    /// The Transverse Mercator of zone `z`: section 3.2.3.2's `λO = λI + (Z W) – (W/2)` and the
+    /// The Transverse Mercator of zone `z`: section 3.5.3.3's `λO = λI + (Z W) – (W/2)` and the
     /// zoned system's other parameters.
     fn zone(&self, z: f64) -> Projection {
         let p = &self.parameters;

@@ -326,7 +326,7 @@ fn one_map(measure: &str) -> Vec<u8> {
 ///
 /// The map is a north-up rectangle of degrees, 47° N to 48° N and 8° E to 10° E, so the middle of
 /// the page is 47.5° N, 9° E exactly. The display system is UTM zone 32N, whose central meridian
-/// is 9° E: on it, IOGP Guidance Note 7-2 section 3.2.3.1's Transverse Mercator gives the false
+/// is 9° E: on it, IOGP Guidance Note 7-2 section 3.5.3.1's Transverse Mercator gives the false
 /// easting itself, 500 000 m, and a northing of the scale factor times the meridian arc,
 /// 0.9996 × 5 262 834.867 m = 5 260 729.733 m on GRS 1980 — the arc being the integral of the
 /// ellipsoid's meridional radius of curvature from the equator to 47.5°, which the test states

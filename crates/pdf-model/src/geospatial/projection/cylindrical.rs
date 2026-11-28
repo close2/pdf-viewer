@@ -1,4 +1,4 @@
-//! The normal cylindrical methods of Guidance Note 7-2 sections 3.2.5 and 3.2.6: Equidistant
+//! The normal cylindrical methods of Guidance Note 7-2 sections 3.5.5 and 3.5.6: Equidistant
 //! Cylindrical (EPSG 1028) and its spherical form (1029), and Lambert Cylindrical Equal Area
 //! (9835) and its spherical form (9834).
 //!
@@ -6,7 +6,7 @@
 //! "Map Projections - A Working Manual" by John P. Snyder for formulas and example", so the
 //! ellipsoidal equal-area formulas are that paper's normal aspect (equations 10-13 to 10-15 and
 //! 3-12 forward, 10-26 and 10-27 back), and the latitude returns from the authalic one by the
-//! paper's series 3-18, which section 3.3.2 prints too. The spherical forms take `R` as their
+//! paper's series 3-18, which section 3.6.2 prints too. The spherical forms take `R` as their
 //! sections say: the authalic sphere's `RA` for the equal-area one, and the conformal sphere's
 //! `RC` at ϕ1 for the equidistant one, where the figure is an ellipsoid.
 
@@ -14,7 +14,7 @@ use std::f64::consts::FRAC_PI_2;
 
 use super::{LatLon, Projection};
 
-/// Section 3.2.5's meridional arc `M / a` as a series in `e²`, to `e¹⁴`: row `j` holds the
+/// Section 3.5.5's meridional arc `M / a` as a series in `e²`, to `e¹⁴`: row `j` holds the
 /// coefficients of `e⁰` to `e¹⁴` multiplying ϕ (`j = 0`) or `sin 2jϕ`.
 ///
 /// Each fraction is the section's printed one; every one equals the term of the same power in the
@@ -93,7 +93,7 @@ const ARC: [[f64; 8]; 8] = [
     [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -6_435.0 / 234_881_024.0],
 ];
 
-/// Section 3.2.5's reverse series in the third flattening `n`, to `n⁷`: row `j − 1` holds the
+/// Section 3.5.5's reverse series in the third flattening `n`, to `n⁷`: row `j − 1` holds the
 /// coefficients of `n⁰` to `n⁷` multiplying `sin 2jµ`, as the section prints them.
 const FOOTPOINT: [[f64; 8]; 7] = [
     [
@@ -197,7 +197,7 @@ impl Projection {
         }
     }
 
-    /// Section 3.2.6.1's forward formulas, `E = FE + R (λ – λO) cos(ϕ1)` and
+    /// Section 3.5.6.1's forward formulas, `E = FE + R (λ – λO) cos(ϕ1)` and
     /// `N = FN + R sin(ϕ) / cos(ϕ1)`, less the false easting and northing.
     pub(super) fn spherical_cylindrical_equal_area_forward(
         &self,
@@ -212,7 +212,7 @@ impl Projection {
         )
     }
 
-    /// Section 3.2.6.1's reverse formulas, `ϕ = asin{[(N – FN) / R] cos(ϕ1)}` and
+    /// Section 3.5.6.1's reverse formulas, `ϕ = asin{[(N – FN) / R] cos(ϕ1)}` and
     /// `λ = λO + {[E – FE] / [R cos(ϕ1)]}`.
     pub(super) fn spherical_cylindrical_equal_area(&self, x: f64, y: f64) -> LatLon {
         let r = self.spherical_radius();
@@ -223,7 +223,7 @@ impl Projection {
         }
     }
 
-    /// Section 3.2.5's meridional arc `M` from the equator to a latitude, by its series.
+    /// Section 3.5.5's meridional arc `M` from the equator to a latitude, by its series.
     fn equidistant_arc(&self, latitude: f64) -> f64 {
         let e2 = self.ellipsoid.eccentricity_squared();
         let series = polynomial(&ARC[0], e2) * latitude
@@ -238,14 +238,14 @@ impl Projection {
         self.ellipsoid.semi_major_axis * series
     }
 
-    /// Section 3.2.5's `ν1 cos ϕ1`, the radius of the standard parallel.
+    /// Section 3.5.5's `ν1 cos ϕ1`, the radius of the standard parallel.
     fn parallel_radius(&self) -> f64 {
         let parallel = self.standard_parallel();
         let e2 = self.ellipsoid.eccentricity_squared();
         self.ellipsoid.semi_major_axis * parallel.cos() / (1.0 - e2 * parallel.sin().powi(2)).sqrt()
     }
 
-    /// Section 3.2.5's forward formulas, `E = FE + ν1 cos ϕ1 (λ – λO)` and `N = FN + M`, less
+    /// Section 3.5.5's forward formulas, `E = FE + ν1 cos ϕ1 (λ – λO)` and `N = FN + M`, less
     /// the false easting and northing.
     pub(super) fn equidistant_forward(&self, latitude: f64, delta: f64) -> (f64, f64) {
         (
@@ -254,7 +254,7 @@ impl Projection {
         )
     }
 
-    /// Section 3.2.5's reverse formulas: `λ = λO + X / (ν1 cos ϕ1)`, and ϕ by the series in `n`
+    /// Section 3.5.5's reverse formulas: `λ = λO + X / (ν1 cos ϕ1)`, and ϕ by the series in `n`
     /// from the rectifying latitude `µ = Y / [a (1 − e²/4 − …)]`, the arc series' first row.
     pub(super) fn equidistant(&self, x: f64, y: f64) -> LatLon {
         let e2 = self.ellipsoid.eccentricity_squared();
@@ -273,7 +273,7 @@ impl Projection {
         }
     }
 
-    /// Section 3.2.5.1's `R`: the sphere's radius, or on an ellipsoid the conformal sphere's at
+    /// Section 3.5.5.1's `R`: the sphere's radius, or on an ellipsoid the conformal sphere's at
     /// ϕ1, the implementation notes' `RC = a √(1 – e²) / (1 – e² sin² ϕ)`.
     fn equidistant_sphere_radius(&self) -> f64 {
         let parallel = self.standard_parallel();
@@ -281,14 +281,14 @@ impl Projection {
         self.ellipsoid.semi_major_axis * (1.0 - e2).sqrt() / (1.0 - e2 * parallel.sin().powi(2))
     }
 
-    /// Section 3.2.5.1's forward formulas, `E = FE + R (λ – λO) cos(ϕ1)` and `N = FN + R ϕ`,
+    /// Section 3.5.5.1's forward formulas, `E = FE + R (λ – λO) cos(ϕ1)` and `N = FN + R ϕ`,
     /// less the false easting and northing.
     pub(super) fn spherical_equidistant_forward(&self, latitude: f64, delta: f64) -> (f64, f64) {
         let r = self.equidistant_sphere_radius();
         (r * delta * self.standard_parallel().cos(), r * latitude)
     }
 
-    /// Section 3.2.5.1's reverse formulas, `ϕ = (N – FN) / R` and
+    /// Section 3.5.5.1's reverse formulas, `ϕ = (N – FN) / R` and
     /// `λ = λO + {[E – FE] / [R cos(ϕ1)]}`.
     ///
     /// A northing past the pole's gives a latitude past it, which the caller refuses.

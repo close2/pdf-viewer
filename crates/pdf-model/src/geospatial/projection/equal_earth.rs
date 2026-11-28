@@ -1,10 +1,10 @@
-//! Equal Earth, EPSG method 1078, by Guidance Note 7-2 section 3.4.4's formulas.
+//! Equal Earth, EPSG method 1078, by Guidance Note 7-2 section 3.7.4's formulas.
 //!
 //! A pseudocylindrical equal-area projection: the latitude is carried to the authalic sphere
 //! (radius `Rq`, latitude `β`), then to the parametric angle `θ = asin(sin β √3 / 2)`, and the
 //! northing is a polynomial in `θ` whose derivative is the easting's denominator. The reverse
 //! inverts that polynomial by the section's Newton iteration and returns from `β` by the series
-//! section 3.3.2 also prints, which needs no iteration.
+//! section 3.6.2 also prints, which needs no iteration.
 
 use std::f64::consts::FRAC_PI_2;
 
@@ -17,7 +17,7 @@ fn northing_polynomial(theta: f64) -> f64 {
     theta * (1.340_264 - 0.081_106 * t2 + t2 * t2 * t2 * (0.000_893 + 0.003_796 * t2))
 }
 
-/// Its derivative in `θ`, which section 3.4.4 prints as the easting's denominator,
+/// Its derivative in `θ`, which section 3.7.4 prints as the easting's denominator,
 /// `1.340264 − 0.243318 θ² + θ⁶ (0.006251 + 0.034164 θ²)`.
 fn derivative(theta: f64) -> f64 {
     let t2 = theta * theta;
@@ -25,7 +25,7 @@ fn derivative(theta: f64) -> f64 {
 }
 
 impl Projection {
-    /// Section 3.4.4's `Rq = a (qP / 2)^0.5`, the authalic sphere's radius, and `qP`.
+    /// Section 3.7.4's `Rq = a (qP / 2)^0.5`, the authalic sphere's radius, and `qP`.
     ///
     /// On a sphere `q` is `2 sin ϕ`, so `qP = 2`, `Rq = R` and `β = ϕ`: the section's spherical
     /// form is the same evaluation.
@@ -37,7 +37,7 @@ impl Projection {
         )
     }
 
-    /// Section 3.4.4's forward formulas, `delta` being λ − λO, less the false easting and
+    /// Section 3.7.4's forward formulas, `delta` being λ − λO, less the false easting and
     /// northing.
     pub(super) fn equal_earth_forward(&self, latitude: f64, delta: f64) -> (f64, f64) {
         let (r_q, q_pole) = self.equal_earth_sphere();
@@ -52,7 +52,7 @@ impl Projection {
         )
     }
 
-    /// Section 3.4.4's reverse formulas, from the easting and northing less the false ones.
+    /// Section 3.7.4's reverse formulas, from the easting and northing less the false ones.
     ///
     /// A northing past the pole's has no `θ` whose `asin{2 sin(θ) / √3}` is a latitude; the
     /// non-finite answer is refused by the caller.

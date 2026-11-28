@@ -134,10 +134,6 @@ repository and its source** — none a candidate, and none re-read:
   `capycrypt`, `ciphersuite`, `purecrypto` and `static-dh-ecdh`. None is RustCrypto's and none
   names an audit; the re-check above is what would bring one back.
 
-- §12.10.4 — a projected system whose method is past the eighteen built is refused by its number and
-  the method's name: 64 of the carried EPSG table's 5780 projected systems, over 29 methods, which
-  `doc/todo/79` orders (ADRs 3821 to 3823, the owner's `doc/questions/A1095`). Each built moves the row.
-
 ### 3. Hard rendering / architecture — a real build across several rounds
 
 The bucket is for a genuine model or rasteriser gap that only a build across several rounds closes;
@@ -304,10 +300,9 @@ exactly the rows `Ledger::is_aggregate` names and the frontier gate fails on any
 "Aggregate of the rows below" and the reason is the owing row's. They are not independently actionable
 — do not brief a round to *take* one; they flip when the last binding row flips.
 
-§12.10 — over the projected coordinate system row, the projection methods past the thirteen (ADR 3823).
-
-The four before it, §13.2 (its last leaf §13.2.5, ADR 3901), §12.6, §12.6.4 and §12.6.4.14, are
-`implemented`, the window holding the
+None is left. The last, §12.10, is `implemented` with §12.10.4, the last projection method a carried
+EPSG system states (ADR 3921). The four before it, §13.2 (its last leaf §13.2.5, ADR 3901), §12.6,
+then §12.6.4 and §12.6.4.14, are `implemented`, the window holding the
 association a rendition's stop, pause and resume act through (ADR 3433).
 
 

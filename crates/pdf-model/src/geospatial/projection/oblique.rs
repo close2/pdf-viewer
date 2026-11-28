@@ -1,5 +1,5 @@
 //! Hotine Oblique Mercator, variants A and B, EPSG methods 9812 and 9815, by Guidance Note 7-2
-//! section 3.2.4.1's formulas.
+//! section 3.5.4.1's formulas.
 //!
 //! The method projects the ellipsoid conformally onto an aposphere and that onto a cylinder
 //! touching it along the initial line, of azimuth αC through the projection centre (φC, λC). The
@@ -26,7 +26,7 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 
 use super::{LatLon, Method, Projection};
 
-/// Section 3.2.4.1's constants of the projection, which both directions and both variants share.
+/// Section 3.5.4.1's constants of the projection, which both directions and both variants share.
 struct Hotine {
     /// `B`, the aposphere's scale of longitude.
     b: f64,
@@ -42,7 +42,7 @@ struct Hotine {
     u_c: f64,
 }
 
-/// Section 3.2.4.1's isometric function `t` of a latitude, as the forward case and `tO` state it.
+/// Section 3.5.4.1's isometric function `t` of a latitude, as the forward case and `tO` state it.
 fn isometric(e: f64, latitude: f64) -> f64 {
     let s = latitude.sin();
     (FRAC_PI_4 - latitude / 2.0).tan() / ((1.0 - e * s) / (1.0 + e * s)).powf(e / 2.0)
@@ -60,7 +60,7 @@ impl Projection {
         (Self::get(self.parameters.azimuth) - FRAC_PI_2).abs() < 1e-12
     }
 
-    /// The constants, from the defining parameters (section 3.2.4.1).
+    /// The constants, from the defining parameters (section 3.5.4.1).
     fn hotine(&self) -> Hotine {
         let p = &self.parameters;
         let (phi_c, lambda_c) = (Self::get(p.origin_latitude), Self::get(p.origin_longitude));
@@ -105,7 +105,7 @@ impl Projection {
         }
     }
 
-    /// Section 3.2.4.1's forward case, `delta` being λ − λC: the rectified skew coordinates less
+    /// Section 3.5.4.1's forward case, `delta` being λ − λC: the rectified skew coordinates less
     /// the false ones.
     ///
     /// A pole has `t = 0` and an infinite `Q`, and a point where `U` reaches ±1 an infinite `v`;
@@ -144,7 +144,7 @@ impl Projection {
         )
     }
 
-    /// Section 3.2.4.1's reverse case, from the easting and northing less the false ones.
+    /// Section 3.5.4.1's reverse case, from the easting and northing less the false ones.
     pub(super) fn hotine_inverse(&self, x: f64, y: f64) -> LatLon {
         let constants = self.hotine();
         let gamma_c = Self::get(self.parameters.rectified_grid_angle);

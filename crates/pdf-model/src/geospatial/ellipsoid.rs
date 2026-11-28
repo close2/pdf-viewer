@@ -137,11 +137,11 @@ mod tests {
 
     #[test]
     fn the_derived_parameters_are_the_guidance_notes() {
-        // Guidance Note 7-2 section 3.2.3.1's example: Airy 1830, a = 6377563.396 m,
+        // Guidance Note 7-2 section 3.5.3.1's example: Airy 1830, a = 6377563.396 m,
         // 1/f = 299.32496, whence e² = 0.00667054.
         let airy = Ellipsoid::new(6_377_563.396, 299.324_96).expect("Airy 1830");
         assert!((airy.eccentricity_squared() - 0.006_670_54).abs() < 5e-9);
-        // Section 3.3.1.1's: Bessel 1841 at 52°09′22.178″N, where ρO = 6374588.71 and νO = 6390710.613.
+        // Section 3.6.1.1's: Bessel 1841 at 52°09′22.178″N, where ρO = 6374588.71 and νO = 6390710.613.
         let bessel = Ellipsoid::new(6_377_397.155, 299.152_81).expect("Bessel 1841");
         let origin = 0.910_296_727;
         assert!((bessel.meridian_radius(origin) - 6_374_588.71).abs() < 0.01);
@@ -164,7 +164,9 @@ mod tests {
         assert!((position.latitude - dms(53.0, 48.0, 33.820)).abs() < half);
         assert!((position.longitude - dms(2.0, 7.0, 46.380)).abs() < half);
         assert!((height - 73.0).abs() < 0.05);
-        // The section's intermediate latitude, 0.939151101 rad.
+        // The section's latitude in radians: the September 2019 revision prints 0.939151101 rad,
+        // which is what its formulas give (0.9391511015); the July 2026 revision prints
+        // 0.939151102, a rounding its own formulas do not reproduce (ADR 3924).
         assert!((position.latitude - 0.939_151_101).abs() < 5e-10);
         // The forward conversion of the printed position comes back to the example's
         // coordinates within what 0.0005″ is on the ground, about 1.5 cm.

@@ -1,6 +1,6 @@
 Status: complete
 Given: 2026-11-28, in conversation — transcribed by the round
-Owes: implement the remaining EPSG projection methods from doc/IOGP-373-07-02-2026-07-v74.pdf (1102 Lambert Conic Conformal 1SP variant B, 1125 Azimuthal Equidistant, and 1130 Local Orthographic) to close §12.10.4 (and §12.10) in the ledger, and refresh doc/md/IOGP-373-07-02.md if needed
+Owes: none — built in session 2305: methods 1102, 1125 and 1130 from v74's sections 3.4.1.3, 3.6.3.3 and 3.6.6, §12.10.4 and §12.10 `implemented`, `doc/md/IOGP-373-07-02.md` refreshed from v74 (ADRs 3921 to 3924)
 
 > Q1114: placed /home/cl/tmp/2026-11/373-07-2.pdf into doc/
 

@@ -1,6 +1,6 @@
 //! New Zealand Map Grid, EPSG method 9811.
 //!
-//! Guidance Note 7-2 section 3.4.1 prints no formulas: it describes the grid as a double
+//! Guidance Note 7-2 section 3.7.1 prints no formulas: it describes the grid as a double
 //! projection — a conformal projection of the ellipsoid, then a complex polynomial chosen by the
 //! Cauchy-Riemann equations so that lines of constant scale follow the islands — and names Land
 //! and Survey Technical Circular 1973/32 for the mathematics. The Dataset prints none either ("See

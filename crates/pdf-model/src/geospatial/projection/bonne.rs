@@ -1,4 +1,4 @@
-//! Bonne, EPSG methods 9827 and 9828, by Guidance Note 7-2 sections 3.1.4 and 3.1.4.1.
+//! Bonne, EPSG methods 9827 and 9828, by Guidance Note 7-2 sections 3.4.4 and 3.4.4.1.
 //!
 //! An equal-area pseudoconic projection: each parallel is an arc of a circle about the centre of
 //! the cone tangent at the origin's parallel, laid off at its true meridional distance, and each
@@ -11,22 +11,22 @@ use super::cassini::{footpoint_latitude, meridian_distance};
 use super::{LatLon, Projection};
 
 impl Projection {
-    /// Section 3.1.4's `m = cos ϕ / (1 – e² sin² ϕ)^0.5`.
+    /// Section 3.4.4's `m = cos ϕ / (1 – e² sin² ϕ)^0.5`.
     fn bonne_m(&self, latitude: f64) -> f64 {
         let e2 = self.ellipsoid.eccentricity_squared();
         latitude.cos() / (1.0 - e2 * latitude.sin().powi(2)).sqrt()
     }
 
-    /// Section 3.1.4's `a mO / sin ϕO`, the radius of the origin's parallel on its cone.
+    /// Section 3.4.4's `a mO / sin ϕO`, the radius of the origin's parallel on its cone.
     fn bonne_cone(&self) -> f64 {
         let origin = Self::get(self.parameters.origin_latitude);
         self.ellipsoid.semi_major_axis * self.bonne_m(origin) / origin.sin()
     }
 
-    /// Section 3.1.4's forward formulas, `delta` being λ − λO, less the false easting and
+    /// Section 3.4.4's forward formulas, `delta` being λ − λO, less the false easting and
     /// northing: `E = ρ sin T` and `N = a mO / sin ϕO − ρ cos T`.
     ///
-    /// The section's `M` is the series section 3.2.2 also prints, to `e⁶`.
+    /// The section's `M` is the series section 3.5.2 also prints, to `e⁶`.
     pub(super) fn bonne_forward(&self, latitude: f64, delta: f64) -> (f64, f64) {
         let a = self.ellipsoid.semi_major_axis;
         let e2 = self.ellipsoid.eccentricity_squared();
@@ -40,7 +40,7 @@ impl Projection {
         (rho * t.sin(), cone - rho * t.cos())
     }
 
-    /// Section 3.1.4's reverse formulas, from the easting and northing less the false ones.
+    /// Section 3.4.4's reverse formulas, from the easting and northing less the false ones.
     ///
     /// `ρ` takes the sign of ϕO, and so does the `atan2` that gives the longitude. At a pole
     /// `m = 0` and the section says to "use λ = λO"; a latitude within [`super::AT_THE_POLE`] of

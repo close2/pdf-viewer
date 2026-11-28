@@ -1,11 +1,11 @@
-//! Lambert Conic Near-Conformal, EPSG method 9817, by Guidance Note 7-2 section 3.1.1.6's
+//! Lambert Conic Near-Conformal, EPSG method 9817, by Guidance Note 7-2 section 3.4.1.7's
 //! formulas: the Army Map Service's one-parallel Lambert, its meridian arc a series in the third
 //! flattening `n` and its radius `M = kO (m + A m³)` truncated at the third order.
 //!
 //! The arc's five coefficients are the expansion of the rectifying radius `a (1 + n²/4 + n⁴/64)
 //! / (1 + n)` and its sine terms to `n⁵`; their first terms are `3an/2`, `15an²/16`, `35an³/48` and
 //! `315an⁴/512`, and the section's example prints them all to the digits it gives (A′ =
-//! 111131.8633 m a degree, B′ = 16300.64407 m). The arc agrees with section 3.2.2's to a fraction of
+//! 111131.8633 m a degree, B′ = 16300.64407 m). The arc agrees with section 3.5.2's to a fraction of
 //! a millimetre, which the tests check.
 
 use std::f64::consts::PI;
@@ -61,7 +61,7 @@ impl Projection {
         arc
     }
 
-    /// Section 3.1.1.6's forward formulas, `delta` being λ − λO, less the false easting and
+    /// Section 3.4.1.7's forward formulas, `delta` being λ − λO, less the false easting and
     /// northing: `M = kO (m + A m³)` from `m = s – sO`, `r = rO – M`, `θ = (λ – λO) sin ϕO`, and
     /// `E = r sin θ`, `N = M + r sin θ tan(θ/2)`.
     pub(super) fn near_conformal_forward(&self, latitude: f64, delta: f64) -> (f64, f64) {
@@ -77,7 +77,7 @@ impl Projection {
         )
     }
 
-    /// Section 3.1.1.6's reverse formulas, by the iteration it gives "\[i]f an exact solution is
+    /// Section 3.4.1.7's reverse formulas, by the iteration it gives "\[i]f an exact solution is
     /// required", so that the reverse undoes the forward rather than the section's one-step
     /// solution, which it says is accurate to 0.001″ within five degrees of the origin.
     ///
@@ -136,7 +136,7 @@ mod tests {
     use super::*;
     use crate::geospatial::ellipsoid::Ellipsoid;
 
-    /// Section 3.1.1.6's example, Deir ez Zor / Levant Zone, on Clarke 1880 (IGN).
+    /// Section 3.4.1.7's example, Deir ez Zor / Levant Zone, on Clarke 1880 (IGN).
     fn levant(origin: f64) -> Projection {
         let ellipsoid = Ellipsoid::new(6_378_249.2, 293.466_021_3).expect("Clarke 1880 (IGN)");
         let parameters = Parameters {

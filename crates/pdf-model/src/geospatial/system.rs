@@ -193,16 +193,16 @@ fn bound(node: &Node, noted: &mut Noted) -> Result<ReferenceSystem, Refusal> {
     Ok(source)
 }
 
-/// The Helmert family's three methods as Guidance Note 7-2 sections 4.2.3 and 4.2.4 name them,
+/// The Helmert family's three methods as Guidance Note 7-2 sections 4.3.3 and 4.3.6 name them,
 /// each by the EPSG codes the Note prints for its geocentric, two-dimensional and
-/// three-dimensional forms (section 4.3.1's tables).
+/// three-dimensional forms (section 4.4's tables).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shift {
-    /// Geocentric translations, three parameters (section 4.2.4).
+    /// Geocentric translations, three parameters (section 4.3.6).
     Translations,
-    /// The Position Vector transformation, seven (section 4.2.3).
+    /// The Position Vector transformation, seven (section 4.3.3).
     PositionVector,
-    /// The Coordinate Frame rotation, seven, the rotations of the opposite sign (section 4.2.3).
+    /// The Coordinate Frame rotation, seven, the rotations of the opposite sign (section 4.3.3).
     CoordinateFrame,
 }
 
@@ -279,7 +279,7 @@ const SHIFT_PARAMETERS: [&str; 7] = [
 /// ISO 19162 section 20.2.3 fixes the units the parameters are written in: a length in metres, an
 /// angle in arc-seconds, and a scale as a number relative to unity, so that 3.5 parts per million
 /// is written 1.0000035 — whence the scale difference is the stated number less one. A
-/// Coordinate Frame rotation is held with its rotations negated, Guidance Note 7-2 section 4.2.3's
+/// Coordinate Frame rotation is held with its rotations negated, Guidance Note 7-2 section 4.3.3's
 /// `rPV = −rCF`.
 fn abridged(
     transformation: &Node,
@@ -497,7 +497,7 @@ enum Role {
     ZoneWidth,
 }
 
-/// The EPSG codes of Krovak Modified's coefficients C1 to C10 (Guidance Note 7-2 section 3.1.2.3).
+/// The EPSG codes of Krovak Modified's coefficients C1 to C10 (Guidance Note 7-2 section 3.4.2.3).
 const COEFFICIENT_CODES: [i64; 10] = [1026, 1027, 1028, 1029, 1030, 1031, 1032, 1033, 1034, 1035];
 
 /// The same coefficients' names, normalised.
@@ -545,14 +545,17 @@ fn role(name: &str, code: Option<i64>) -> Option<Role> {
         "scalefactor"
         | "scalefactoratnaturalorigin"
         | "scalefactoroninitialline"
-        | "scalefactoronpseudostandardparallel" => Some(Role::Scale),
+        | "scalefactoronpseudostandardparallel"
+        | "scalefactoratprojectioncentre" => Some(Role::Scale),
         "falseeasting" | "eastingatfalseorigin" | "eastingatprojectioncentre" => {
             Some(Role::FalseEasting)
         }
         "falsenorthing" | "northingatfalseorigin" | "northingatprojectioncentre" => {
             Some(Role::FalseNorthing)
         }
-        "azimuthofinitialline" | "colatitudeofconeaxis" => Some(Role::Azimuth),
+        "azimuthofinitialline" | "colatitudeofconeaxis" | "azimuthatprojectioncentre" => {
+            Some(Role::Azimuth)
+        }
         "ellipsoidscalingfactor" => Some(Role::EllipsoidScale),
         "ordinate1ofevaluationpoint" => Some(Role::EvaluationPoint(0)),
         "ordinate2ofevaluationpoint" => Some(Role::EvaluationPoint(1)),
@@ -639,7 +642,22 @@ fn named_by_code(code: i64) -> Option<Named> {
         9811 => Some(Named::Exact(Method::NewZealandMapGrid)),
         9816 => Some(Named::Exact(Method::TunisiaMiningGrid)),
         1111 => Some(Named::Exact(Method::TransverseMercator3D)),
+        1102 => Some(Named::Exact(Method::LambertConicConformal1SpVariantB)),
+        1125 => Some(Named::Exact(Method::AzimuthalEquidistant)),
+        1130 => Some(Named::Exact(Method::LocalOrthographic)),
         _ => None,
+    }
+}
+
+/// A parameter's role, but for the Lambert 1SP variant B, which states a natural origin and a
+/// false origin both: its natural origin's latitude is its cone's one standard parallel (Guidance
+/// Note 7-2 section 3.4.1.3).
+fn variant_b_role(family: Named, name: &str, code: Option<i64>, role: Role) -> Role {
+    let natural_latitude = code == Some(8801) || normalised(name) == "latitudeofnaturalorigin";
+    if family == Named::Exact(Method::LambertConicConformal1SpVariantB) && natural_latitude {
+        Role::Parallel1
+    } else {
+        role
     }
 }
 
@@ -720,6 +738,11 @@ fn named(name: &str, code: Option<i64>) -> Option<Named> {
         "newzealandmapgrid" => Named::Exact(Method::NewZealandMapGrid),
         "tunisiamininggrid" => Named::Exact(Method::TunisiaMiningGrid),
         "transversemercator3d" => Named::Exact(Method::TransverseMercator3D),
+        "lambertconicconformal1spvariantb" => {
+            Named::Exact(Method::LambertConicConformal1SpVariantB)
+        }
+        "azimuthalequidistant" => Named::Exact(Method::AzimuthalEquidistant),
+        "localorthographic" => Named::Exact(Method::LocalOrthographic),
         _ => return None,
     })
 }
@@ -866,7 +889,8 @@ fn projected(node: &Node, noted: &mut Noted) -> Result<ProjectedSystem, Refusal>
         // where no EPSG code is stated, so the `let ... else` below returns
         // `Refusal::UnknownParameter`, which `Geospatial::reference_system` returns.
         let name = parameter.name().unwrap_or("");
-        let Some(role) = role(name, epsg_code(parameter, noted)) else {
+        let code = epsg_code(parameter, noted);
+        let Some(role) = role(name, code) else {
             // A parameter whose meaning this reader does not know is not silently dropped: the
             // methods here are fully defined by the roles above, so an extra one is a method
             // this reader would evaluate wrongly.
@@ -875,6 +899,7 @@ fn projected(node: &Node, noted: &mut Noted) -> Result<ProjectedSystem, Refusal>
                 parameter: name.to_owned(),
             });
         };
+        let role = variant_b_role(family, name, code, role);
         let value = parameter
             .number(1)
             .ok_or_else(|| missing("a parameter's value"))?;
@@ -920,7 +945,7 @@ fn projected(node: &Node, noted: &mut Noted) -> Result<ProjectedSystem, Refusal>
     let method = resolve(family, &method_name, &mut parameters, auxiliary_sphere)?;
     let ellipsoid = if family == Named::AuxiliarySphere {
         // ESRI's type 0 projects onto the sphere of the ellipsoid's semi-major axis, which is
-        // the Pseudo-Mercator's formula exactly (Guidance Note 7-2 section 3.2.1.2).
+        // the Pseudo-Mercator's formula exactly (Guidance Note 7-2 section 3.5.1.2).
         Ellipsoid::new(base.ellipsoid.semi_major_axis, 0.0)?
     } else {
         base.ellipsoid
@@ -1139,7 +1164,7 @@ mod tests {
         // Section 20.3's EXAMPLE 3, Amersfoort to ETRS89 by the Coordinate Frame method, its
         // rotations in arc-seconds and its scale relative to unity (section 20.2.3). The same
         // transformation stated as a `TOWGS84`, which is the Position Vector convention (OGC 01-009
-        // section 10.4), has the rotations negated — Guidance Note 7-2 section 4.2.3's
+        // section 10.4), has the rotations negated — Guidance Note 7-2 section 4.3.3's
         // `rPV = −rCF` — and the scale in parts per million; the two are one Helmert.
         let wkt = r#"BOUNDCRS[SOURCECRS[GEOGCRS["Amersfoort",DATUM["Amersfoort",ELLIPSOID["Bessel 1841",6377397.155,299.1528128]],CS[ellipsoidal,2],AXIS["latitude",north],AXIS["longitude",east],ANGLEUNIT["degree",0.0174532925199433]]],TARGETCRS[GEOGCRS["ETRS89",DATUM["European Terrestrial Reference System 1989",ELLIPSOID["GRS 1980",6378137,298.257222101]],CS[ellipsoidal,2],AXIS["latitude",north],AXIS["longitude",east],ANGLEUNIT["degree",0.0174532925199433]]],ABRIDGEDTRANSFORMATION["Amersfoort to ETRS89 (3)",METHOD["Coordinate Frame",ID["EPSG",1032]],PARAMETER["X-axis translation",565.2369,ID["EPSG",8605]],PARAMETER["Y-axis translation",50.0087,ID["EPSG",8606]],PARAMETER["Z-axis translation",465.658,ID["EPSG",8607]],PARAMETER["X-axis rotation",0.407,ID["EPSG",8608]],PARAMETER["Y-axis rotation",-0.351,ID["EPSG",8609]],PARAMETER["Z-axis rotation",1.870,ID["EPSG",8610]],PARAMETER["Scale difference",1.000004812,ID["EPSG",8611]]]]"#;
         let Ok(ReferenceSystem::Geographic(system)) = from_wkt(wkt) else {
@@ -1235,7 +1260,7 @@ mod tests {
         assert!((p.parallel_2.expect("φ2") - 60f64.to_radians()).abs() < 1e-15);
         assert!((system.linear_unit - 1.0).abs() < f64::EPSILON);
         // The origin itself is where the system's own parameters put it, within ADR 1587's
-        // budget of half a thousandth of a second: Guidance Note 7-2 section 3.1.3's latitude
+        // budget of half a thousandth of a second: Guidance Note 7-2 section 3.4.3's latitude
         // series stops at e⁶.
         let budget = 0.0005 / 3600.0;
         let origin = system.projection.inverse(0.0, 0.0).expect("the origin");
@@ -1295,7 +1320,7 @@ mod tests {
     fn esri_web_mercator_is_the_pseudo_mercator_by_either_name() {
         let auxiliary = r#"PROJCS["WGS_1984_Web_Mercator_Auxiliary_Sphere",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Mercator_Auxiliary_Sphere"],PARAMETER["False_Easting",0.0],PARAMETER["False_Northing",0.0],PARAMETER["Central_Meridian",0.0],PARAMETER["Standard_Parallel_1",0.0],PARAMETER["Auxiliary_Sphere_Type",0.0],UNIT["Meter",1.0]]"#;
         let sphere = r#"PROJCS["WGS_1984_Web_Mercator",GEOGCS["GCS_WGS_1984_Major_Auxiliary_Sphere",DATUM["D_WGS_1984_Major_Auxiliary_Sphere",SPHEROID["WGS_1984_Major_Auxiliary_Sphere",6378137.0,0.0]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Mercator"],PARAMETER["False_Easting",0.0],PARAMETER["False_Northing",0.0],PARAMETER["Central_Meridian",0.0],PARAMETER["Standard_Parallel_1",0.0],UNIT["Meter",1.0]]"#;
-        // Guidance Note 7-2 section 3.2.1.2's reverse example, through both spellings, to ADR
+        // Guidance Note 7-2 section 3.5.1.2's reverse example, through both spellings, to ADR
         // 1587's budget: the example's grid is printed to the centimetre.
         let budget = (0.0005f64 / 3600.0).to_radians();
         for wkt in [auxiliary, sphere] {
@@ -1314,7 +1339,7 @@ mod tests {
     #[test]
     fn the_newer_form_reads_units_per_parameter() {
         // ISO 19162 section 9.5's EXAMPLE 2 shape: NAD27 / Texas South Central in the newer
-        // form, the parameters of Guidance Note 7-2 section 3.1.1.1's example.
+        // form, the parameters of Guidance Note 7-2 section 3.4.1.1's example.
         let wkt = r#"PROJCRS["NAD27 / Texas South Central",
             BASEGEOGCRS["NAD27",DATUM["North American Datum 1927",
               ELLIPSOID["Clarke 1866",20925832.164,294.97869821,LENGTHUNIT["US survey foot",0.304800609601219]]],
