@@ -3416,18 +3416,34 @@ fn restated_dict(
     // by `reserve_slots` from the same list, and that page's slot is taken before this runs, so
     // every lookup below answers; a miss would add no reference and leave the copy outside the
     // tree, which the element's report already counts as part of its content.
-    for (path, copied) in &item.added {
-        let Some(at) = applied.iter().position(|page| page.page_id == copied.page) else {
-            continue;
-        };
-        let Some(stream) = form_slots.get(at).and_then(|forms| forms.get(copied.copy)) else {
-            continue;
-        };
+    let mut copy_of = |copied: &traces::Copied| {
+        let at = applied
+            .iter()
+            .position(|page| page.page_id == copied.page)?;
+        let stream = form_slots
+            .get(at)
+            .and_then(|forms| forms.get(copied.copy))?;
         let Object::Reference(page) = carry(assembly, document, &Object::Reference(copied.page), 0)
         else {
-            continue;
+            return None;
         };
-        traces::add_references(&mut dict, path, &[(page, *stream, copied.mcid)]);
+        Some((page, *stream, copied.mcid))
+    };
+    for (path, copied) in &item.added {
+        if let Some(reference) = copy_of(copied) {
+            traces::add_references(&mut dict, path, &[reference]);
+        }
+    }
+    // A split's new element took `null` where each copy's sequence goes (ADR 3925).
+    if !item.filled.is_empty()
+        && let Some(Object::Array(mut list)) = dict.remove("K")
+    {
+        for (position, copied) in &item.filled {
+            if let (Some(reference), Some(slot)) = (copy_of(copied), list.get_mut(*position)) {
+                *slot = traces::marked_content_reference(reference);
+            }
+        }
+        dict.insert(Name::new(&b"K"[..]), Object::Array(list));
     }
     if !item.kids_added.is_empty() {
         let mut kids = match dict.remove("Kids") {
@@ -3485,19 +3501,74 @@ struct Keyed {
     holder: Option<ObjectId>,
 }
 
+/// The parent tree's extension [`key_placement_copies`] writes, with where the tree is.
+struct Planned {
+    extension: parent_tree::Extension,
+    /// The object holding the structure tree root.
+    holder: ObjectId,
+    /// The structure tree root, as written.
+    tree: Dictionary,
+    /// The parent tree's root, and its object where it is one of its own.
+    parents: (Dictionary, Option<ObjectId>),
+}
+
+impl Planned {
+    /// Each copy given an entry of its own, as its page and the page's form edit.
+    fn keyed(&self, applied: &[AppliedPage]) -> HashSet<(ObjectId, usize)> {
+        self.extension
+            .keys
+            .iter()
+            .filter_map(|((index, edit), _)| applied.get(*index).map(|page| (page.page_id, *edit)))
+            .collect()
+    }
+
+    /// Writes into each copy's new entry the new element of a split under the sequence it names
+    /// (`traces::Moved`): the entry is the form's array, and the new element replaces the
+    /// producer's under that `/MCID` (ADR 3925).
+    fn name_new_elements(&mut self, applied: &[AppliedPage], moved: &[traces::Moved]) {
+        for item in moved {
+            let Some(index) = applied.iter().position(|page| page.page_id == item.page) else {
+                continue;
+            };
+            let Some(key) = self
+                .extension
+                .keys
+                .iter()
+                .find(|(at, _)| *at == (index, item.copy))
+                .map(|(_, key)| *key)
+            else {
+                continue;
+            };
+            let Some((_, Object::Array(entry))) = self
+                .extension
+                .pairs
+                .iter_mut()
+                .find(|(pair_key, _)| *pair_key == key)
+            else {
+                continue;
+            };
+            let Ok(mcid) = usize::try_from(item.mcid) else {
+                continue;
+            };
+            if entry.len() <= mcid {
+                entry.resize(mcid.saturating_add(1), Object::Null);
+            }
+            if let Some(slot) = entry.get_mut(mcid) {
+                *slot = Object::Reference(item.element);
+            }
+        }
+    }
+}
+
 /// Each copy of a form that states `/StructParents` given a key and an entry of its own in the
 /// structural parent tree (`parent_tree`): a placement's copy (ADR 1363, ADR 3846) and a page's
-/// copy of a form it does not own (ADR 1196, ADR 3849). The structure tree root in `restated` is
-/// restated, or added, with the new `/ParentTreeNextKey` and, where it holds the parent tree
-/// directly, the tree (with its new leaf, where it has `/Kids`, added once numbered: ADR 3850); a
-/// parent tree that is an object is answered to be restated. Nothing is keyed where the tree
-/// cannot be read or extended, and the copies keep the form's.
-fn key_placement_copies(
+/// copy of a form it does not own (ADR 1196, ADR 3849). `None` where the tree cannot be read or
+/// extended: nothing is keyed, and the copies keep the form's.
+fn plan_placement_keys(
     document: &Document,
     (root, catalog): (ObjectId, &Dictionary),
     applied: &[AppliedPage],
-    restated: &mut Vec<traces::Restated>,
-) -> Keyed {
+) -> Option<Planned> {
     let mut copies = Vec::new();
     for (index, page) in applied.iter().enumerate() {
         for (edit, form) in page.forms.iter().enumerate() {
@@ -3525,27 +3596,45 @@ fn key_placement_copies(
             });
         }
     }
-    let Some(stated) = catalog.get("StructTreeRoot").filter(|_| !copies.is_empty()) else {
-        return Keyed::default();
-    };
+    let stated = catalog
+        .get("StructTreeRoot")
+        .filter(|_| !copies.is_empty())?;
     let holder = stated.as_reference().unwrap_or(root);
     let tree = document.resolve(stated);
-    let Some(tree) = tree.as_dict() else {
-        return Keyed::default();
-    };
-    let Some(stated_parents) = tree.get("ParentTree") else {
-        return Keyed::default();
-    };
+    let tree = tree.as_dict()?;
+    let stated_parents = tree.get("ParentTree")?;
     let at = stated_parents.as_reference();
     let parents = document.resolve(stated_parents);
-    let Some(parents) = parents.as_dict() else {
-        return Keyed::default();
-    };
+    let parents = parents.as_dict()?;
     let stated_next = document.get_key(tree, "ParentTreeNextKey").as_integer();
-    let Some(extension) = parent_tree::extend(document, (parents, at), stated_next, &copies) else {
+    let extension = parent_tree::extend(document, (parents, at), stated_next, &copies)?;
+    Some(Planned {
+        extension,
+        holder,
+        tree: tree.clone(),
+        parents: (parents.clone(), at),
+    })
+}
+
+/// Writes [`plan_placement_keys`]' extension: the structure tree root in `restated` is restated,
+/// or added, with the new `/ParentTreeNextKey` and, where it holds the parent tree directly, the
+/// tree (with its new leaf, where it has `/Kids`, added once numbered: ADR 3850); a parent tree
+/// that is an object is answered to be restated.
+fn key_placement_copies(
+    document: &Document,
+    planned: Option<Planned>,
+    restated: &mut Vec<traces::Restated>,
+) -> Keyed {
+    let Some(Planned {
+        extension,
+        holder,
+        tree,
+        parents: (parents, at),
+    }) = planned
+    else {
         return Keyed::default();
     };
-    let (node, leaf) = parent_tree::with_pairs(document, parents, &extension.pairs);
+    let (node, leaf) = parent_tree::with_pairs(document, &parents, &extension.pairs);
     let detail = format!(
         "the structural parent tree given an entry of its own for each of {} copies of a \
          form, the copy's /StructParents its key",
@@ -3560,11 +3649,12 @@ fn key_placement_copies(
     } else {
         restated.push(traces::Restated {
             id: holder,
-            dict: tree.clone(),
+            dict: tree,
             detail,
             added: Vec::new(),
             kids_added: Vec::new(),
             parent_tree_kids: Vec::new(),
+            filled: Vec::new(),
         });
         let Some(item) = restated.last_mut() else {
             return Keyed::default();
@@ -3583,6 +3673,7 @@ fn key_placement_copies(
             added: Vec::new(),
             kids_added: Vec::new(),
             parent_tree_kids: Vec::new(),
+            filled: Vec::new(),
         })
     } else {
         item.dict
@@ -3648,13 +3739,25 @@ fn cut_traces(
                 .map(|(edit, form)| (page.page_id, edit, form.id))
         })
         .collect();
-    restated.extend(traces::elements(
+    // The copies' parent-tree keys come first, since an element is split only for copies that
+    // have an entry of their own to name the new element (ADR 3925); the new elements take
+    // numbers the source does not use, which `assembly.replace` below maps into the output.
+    let mut planned = plan_placement_keys(document, (root, catalog), applied);
+    let keyed_copies = planned
+        .as_ref()
+        .map_or_default(|planned| planned.keyed(applied));
+    let elements = traces::elements(
         document,
         (root, catalog),
         (&items, &placements),
         &gone_set,
-    ));
-    let mut keyed = key_placement_copies(document, (root, catalog), applied, &mut restated);
+        (&keyed_copies, document.xref().next_object_number()),
+    );
+    restated.extend(elements.restated);
+    if let Some(planned) = planned.as_mut() {
+        planned.name_new_elements(applied, &elements.moved);
+    }
+    let mut keyed = key_placement_copies(document, planned, &mut restated);
     let node = keyed.node.as_ref().map(|node| node.id);
     restated.extend(keyed.node.take());
     let mut restated_slots = Vec::new();
@@ -3728,6 +3831,7 @@ fn place_leaf(
             added: Vec::new(),
             kids_added: Vec::new(),
             parent_tree_kids: Vec::new(),
+            filled: Vec::new(),
         },
     ));
     Ok(true)

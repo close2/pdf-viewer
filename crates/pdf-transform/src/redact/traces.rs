@@ -15,15 +15,17 @@
 //! - **A field whose widget was removed** loses `/V`, `/RV` and `/DV`: the value is what the
 //!   widget drew in the region, and the default is the value a reset would draw there again.
 //! - **A structure element** marking a sequence the removal reached loses `/ActualText`, `/Alt`,
-//!   `/E` and `/T`, and every element above it loses the first three, which cover their whole
-//!   subtree (§14.9.4: the actual text "shall be used as a replacement, not a description, for
+//!   `/E`, `/Phoneme` and `/T`, and every element above it loses the first four, which cover their
+//!   whole subtree (§14.9.4: the actual text "shall be used as a replacement, not a description, for
 //!   the content"). Whether all of the element's content was removed or part of it is reported,
 //!   never decided silently: the choice the clause leaves — keep a part's description or drop it
 //!   — is taken on the side that leaks nothing. An element written directly inside its parent's
 //!   `/K` is restated inside the object that holds it (ADR 3809), or inside the structure tree
 //!   root where the catalog states the root directly (ADR 3845), and an element whose form
 //!   sequence is in a placement copy of the form gains a reference naming the copy by its own
-//!   number wherever the copy still holds the sequence (ADRs 3811 and 3846).
+//!   number wherever the copy still holds the sequence (ADRs 3811 and 3846). Where only pages'
+//!   copies of a form another page still draws whole hold what the removal reached, the element
+//!   is split instead, the producer's keeping its descriptions ([`split`], ADR 3925).
 //!
 //! **What the clause does not bind**: an outline item's title, a named destination, an embedded
 //! file, an optional content group's name, the document's own XMP packet and information
@@ -41,8 +43,18 @@ use pdf_model::content::Interpretation;
 use pdf_syntax::Document;
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId};
 
-use super::marked::{DESCRIBING, Reached};
+use super::marked::Reached;
 use super::{MAX_DEPTH, numbers, overlaps};
+
+mod split;
+
+pub(super) use split::Moved;
+
+/// The entries of a structure element that describe its content, and its subtree's (§14.7.2
+/// Table 355): §14.9.3's alternate description, §14.9.4's replacement text, §14.9.5's
+/// expansion, and §14.9.6's `/Phoneme`, which Table 355 makes "an exact replacement for content
+/// enclosed by the structure element and its children" as `/ActualText` is (ADR 3926).
+const ELEMENT_DESCRIBING: [&[u8]; 4] = [b"ActualText", b"Alt", b"E", b"Phoneme"];
 
 /// The entries of a field that hold or restore its value (Table 226, Table 228).
 const VALUE_ENTRIES: [&[u8]; 3] = [b"V", b"RV", b"DV"];
@@ -179,6 +191,9 @@ pub(super) struct Restated {
     /// parent tree `dict` states directly as its `/ParentTree`: the new leaf of a tree the
     /// structure tree root holds in itself (ADR 3850).
     pub(super) parent_tree_kids: Vec<ObjectId>,
+    /// Positions of `dict`'s `/K`, a split's new element's, that take a reference to a copy's
+    /// sequence once the copy has a number (ADR 3925): the walk writes `null` there.
+    pub(super) filled: Vec<(usize, Copied)>,
 }
 
 /// Adds to the element at `path` below `dict` one content item per `items` entry: a §14.7.5.2
@@ -194,20 +209,24 @@ pub(super) fn add_references(
             Some(Object::Null) | None => Vec::new(),
             Some(single) => vec![single],
         };
-        for (page, stream, mcid) in references {
-            let mut reference = Dictionary::new();
-            reference.insert(
-                Name::new(&b"Type"[..]),
-                Object::Name(Name::new(&b"MCR"[..])),
-            );
-            reference.insert(Name::new(&b"Pg"[..]), Object::Reference(*page));
-            reference.insert(Name::new(&b"Stm"[..]), Object::Reference(*stream));
-            reference.insert(Name::new(&b"MCID"[..]), Object::Integer(*mcid));
-            list.push(Object::Dictionary(reference));
-        }
+        list.extend(references.iter().copied().map(marked_content_reference));
         element.insert(Name::new(&b"K"[..]), Object::Array(list));
         Some(())
     });
+}
+
+/// A §14.7.5.2 marked-content reference to the sequence `/MCID` `mcid` of the stream `stream`
+/// drawn on `page`, all three in the output's numbering.
+pub(super) fn marked_content_reference((page, stream, mcid): (ObjectId, ObjectId, i64)) -> Object {
+    let mut reference = Dictionary::new();
+    reference.insert(
+        Name::new(&b"Type"[..]),
+        Object::Name(Name::new(&b"MCR"[..])),
+    );
+    reference.insert(Name::new(&b"Pg"[..]), Object::Reference(page));
+    reference.insert(Name::new(&b"Stm"[..]), Object::Reference(stream));
+    reference.insert(Name::new(&b"MCID"[..]), Object::Integer(mcid));
+    Object::Dictionary(reference)
 }
 
 /// `dict` without `keys`, and the keys it held among them, or `None` where it held none.
@@ -264,6 +283,7 @@ pub(super) fn field_values(document: &Document, removed: &HashSet<ObjectId>) -> 
                     added: Vec::new(),
                     kids_added: Vec::new(),
                     parent_tree_kids: Vec::new(),
+                    filled: Vec::new(),
                     detail: format!(
                         "field {}'s {} not written; its widget {} met the region and was removed",
                         field.number,
@@ -291,6 +311,13 @@ struct Marks {
     items: usize,
     whole: usize,
     reached: usize,
+    /// How many of the reached items are in a stream the removal edited where it is written —
+    /// the page's own content, a form the page owns, an annotation it took — rather than in a
+    /// page's copy of a form (ADR 1196, ADR 1363).
+    reached_in_place: usize,
+    /// Each copy the removal reached one of its sequences in, as the copy's page and the page's
+    /// form edit, with whether it took the sequence whole.
+    reached_copies: Vec<(ObjectId, usize, bool)>,
     /// The placement copies still holding one of its sequences, whole or in part (ADRs 3811
     /// and 3846).
     copies: Vec<Copied>,
@@ -309,12 +336,19 @@ pub(super) struct Copied {
     pub(super) mcid: i64,
 }
 
-/// An element's `/K`, as a list (Table 355: one content item or kid, or an array of them).
+/// An element's `/K`, as a list (Table 355: one content item or kid, or an array of them), each
+/// as written: a single kid named by reference stays a reference, so that its place is its own
+/// object and not a dictionary written in the holder.
 fn kids(document: &Document, dict: &Dictionary) -> Vec<Object> {
-    match document.get_key(dict, "K") {
-        Object::Array(items) => items.clone(),
-        Object::Null => Vec::new(),
-        other => vec![other],
+    match dict.get("K") {
+        Some(Object::Array(items)) => items.clone(),
+        Some(Object::Reference(id)) => match document.get(*id) {
+            Object::Array(items) => items,
+            Object::Null => Vec::new(),
+            _ => vec![Object::Reference(*id)],
+        },
+        Some(Object::Null) | None => Vec::new(),
+        Some(other) => vec![other.clone()],
     }
 }
 
@@ -417,7 +451,7 @@ fn marks_of(
     (place, page): (&Place, Option<ObjectId>),
     (items, placements): (&[Item], &[(ObjectId, usize, ObjectId)]),
     removed: &HashSet<ObjectId>,
-    children: &mut Vec<(Place, Dictionary)>,
+    children: &mut Vec<(Place, Dictionary, usize)>,
 ) -> Marks {
     // The form's own stream as written: a sequence reached in a placement copy is not in it.
     let reached = |page: Option<ObjectId>, stream: Option<ObjectId>, mcid: i64| {
@@ -434,6 +468,8 @@ fn marks_of(
     // draws it, and the copy holds it once.
     let mut seen: Vec<(ObjectId, usize, i64)> = Vec::new();
     let mut marks = Marks::default();
+    let mut reached_in_place = 0usize;
+    let mut reached_copies: Vec<(ObjectId, usize, bool)> = Vec::new();
     let mut count = |hit: Option<bool>| {
         marks.items = marks.items.saturating_add(1);
         if let Some(whole) = hit {
@@ -441,19 +477,25 @@ fn marks_of(
             marks.whole = marks.whole.saturating_add(usize::from(whole));
         }
     };
+    let mut in_place = |hit: Option<bool>| {
+        reached_in_place = reached_in_place.saturating_add(usize::from(hit.is_some()));
+        hit
+    };
     for (position, kid) in kids(document, dict).iter().enumerate() {
         match document.resolve(kid) {
             Object::Integer(mcid) => {
-                count(reached(page, None, mcid).map(|item| item.reached.whole));
+                count(in_place(
+                    reached(page, None, mcid).map(|item| item.reached.whole),
+                ));
             }
             Object::Dictionary(item) if item.get("MCID").is_some() => {
                 let at = item.get("Pg").and_then(Object::as_reference).or(page);
                 let stream = item.get("Stm").and_then(Object::as_reference);
                 let mcid = document.get_key(&item, "MCID").as_integer();
-                count(
+                count(in_place(
                     mcid.and_then(|mcid| reached(at, stream, mcid))
                         .map(|item| item.reached.whole),
-                );
+                ));
                 // A form written as copies — one per placement the region met differently (ADR
                 // 1363), or one for a page that does not own the form (ADR 1196): the sequence is
                 // in each copy too, one content item more for each, and a copy that still shows
@@ -473,6 +515,7 @@ fn marks_of(
                     }
                     seen.push(key);
                     count(Some(copied.reached.whole));
+                    reached_copies.push((copied.page, copy, copied.reached.whole));
                     if !copied.reached.whole {
                         copies.push(Copied {
                             page: copied.page,
@@ -501,19 +544,25 @@ fn marks_of(
             }
             Object::Dictionary(item) if item.get("Obj").is_some() => {
                 let object = item.get("Obj").and_then(Object::as_reference);
-                count(
+                count(in_place(
                     object
                         .is_some_and(|object| removed.contains(&object))
                         .then_some(true),
-                );
+                ));
             }
             Object::Dictionary(child) => {
-                children.extend(place.kid(kid, position).map(|place| (place, child)));
+                children.extend(
+                    place
+                        .kid(kid, position)
+                        .map(|place| (place, child, position)),
+                );
             }
             _ => {}
         }
     }
     marks.copies = copies;
+    marks.reached_in_place = reached_in_place;
+    marks.reached_copies = reached_copies;
     marks
 }
 
@@ -523,6 +572,95 @@ struct Restatement {
     keys: Vec<&'static [u8]>,
     whole: bool,
     copies: Vec<Copied>,
+    /// New elements to write into this element's `/K`, each after the kid at the position
+    /// given, by the stand-in number [`split`] gave it.
+    after: Vec<(usize, ObjectId)>,
+}
+
+/// The `wanted` entry for `place`, added where there is none, with `keys` to leave out and, where
+/// `marks` is given, whether every content item it marks was removed and the placement copies to
+/// name; answers its index.
+fn want(
+    wanted: &mut Vec<Restatement>,
+    place: &Place,
+    keys: &[&'static [u8]],
+    marks: Option<(bool, &[Copied])>,
+) -> usize {
+    let at = if let Some(at) = wanted.iter().position(|item| item.place == *place) {
+        at
+    } else {
+        wanted.push(Restatement {
+            place: place.clone(),
+            keys: Vec::new(),
+            whole: false,
+            copies: Vec::new(),
+            after: Vec::new(),
+        });
+        wanted.len().saturating_sub(1)
+    };
+    if let Some(item) = wanted.get_mut(at) {
+        for key in keys {
+            if !item.keys.contains(key) {
+                item.keys.push(key);
+            }
+        }
+        if let Some((whole, copies)) = marks {
+            item.whole |= whole;
+            item.copies.extend(copies.iter().copied());
+        }
+    }
+    at
+}
+
+/// Marks a producer's element inside a split's subtree to name each copy that still shows its
+/// content whole, the copies it was split for left to the new elements (ADR 3925).
+fn want_kept(
+    wanted: &mut Vec<Restatement>,
+    place: &Place,
+    marks: &Marks,
+    split_from: &HashSet<(ObjectId, usize)>,
+) {
+    let kept: Vec<Copied> = marks
+        .copies
+        .iter()
+        .filter(|copied| !split_from.contains(&(copied.page, copied.copy)))
+        .copied()
+        .collect();
+    if !kept.is_empty() {
+        want(wanted, place, &[], Some((false, &kept)));
+    }
+}
+
+/// Marks every ancestor of `place` to be written without the entries that describe its subtree.
+fn want_ancestors(wanted: &mut Vec<Restatement>, parents: &HashMap<Place, Place>, place: &Place) {
+    let mut at = parents.get(place);
+    let mut depth = 0;
+    while let Some(ancestor) = at
+        && depth < MAX_DEPTH
+    {
+        depth = depth.saturating_add(1);
+        want(wanted, ancestor, &ELEMENT_DESCRIBING, None);
+        at = parents.get(ancestor);
+    }
+}
+
+/// What [`elements`] restates of the structure tree.
+pub(super) struct Elements {
+    /// The objects written again, the new elements of a split among them (their ids the stand-in
+    /// numbers of [`split`]).
+    pub(super) restated: Vec<Restated>,
+    /// Each sequence of a page's copy whose parent-tree entry names a split's new element.
+    pub(super) moved: Vec<Moved>,
+}
+
+/// One element the walk found, with what it needs once every element has been read.
+struct Found {
+    place: Place,
+    marks: Marks,
+    /// The element as written, for a split's new element to be made from.
+    dict: Dictionary,
+    /// Its kids that are elements, by their index in the walk.
+    kids: Vec<usize>,
 }
 
 /// The structure elements whose content the removal reached, and their ancestors, each written
@@ -537,31 +675,169 @@ struct Restatement {
 /// edit and the form: an element marking a sequence of the form is given a reference to each
 /// copy that still holds the sequence, reached or not, so that the structure tree names every
 /// content item the copy's own parent-tree entry names (§14.7.5.4, ADR 3846).
+///
+/// An element the removal reached only in copies that `keyed` gives a parent-tree entry of their
+/// own, while the producer's form stays for what else draws it, is split instead ([`split`]):
+/// the new elements are numbered from `stand_in`, a number the source does not use.
 pub(super) fn elements(
     document: &Document,
     (catalog_id, catalog): (ObjectId, &Dictionary),
     (items, placements): (&[Item], &[(ObjectId, usize, ObjectId)]),
     removed: &HashSet<ObjectId>,
-) -> Vec<Restated> {
+    (keyed, stand_in): (&HashSet<(ObjectId, usize)>, u32),
+) -> Elements {
+    let nothing = || Elements {
+        restated: Vec::new(),
+        moved: Vec::new(),
+    };
     let Some(root) = catalog.get("StructTreeRoot") else {
-        return Vec::new();
+        return nothing();
     };
     let tree = document.resolve(root);
     let Some(tree) = tree.as_dict() else {
-        return Vec::new();
+        return nothing();
     };
-    // Breadth first from the root, each element with its place, the page it inherits and its
-    // parent's place.
-    let mut queue = root_kids(document, tree, root.as_reference().ok_or(catalog_id));
+    let Walked {
+        parents,
+        within,
+        found,
+    } = walk(
+        document,
+        (tree, root.as_reference().ok_or(catalog_id)),
+        (items, placements),
+        removed,
+    );
+
+    let mut wanted: Vec<Restatement> = Vec::new();
+    let mut new_elements: Vec<Restated> = Vec::new();
+    let mut moved: Vec<Moved> = Vec::new();
+    let mut next = stand_in;
+    // The copies each element inside a split's subtree was split for: its content in them is
+    // the new elements' (the walk's order puts a subtree's top before the rest of it).
+    let mut owned: HashMap<usize, HashSet<(ObjectId, usize)>> = HashMap::new();
+    let subject = split::Subject {
+        document,
+        items,
+        placements,
+        keyed,
+    };
+    for at in 0..found.len() {
+        let Some(Found {
+            place, marks, dict, ..
+        }) = found.get(at)
+        else {
+            continue;
+        };
+        if let Some(split_from) = owned.get(&at) {
+            want_kept(&mut wanted, place, marks, split_from);
+            continue;
+        }
+        if marks.reached == 0 {
+            if !marks.copies.is_empty() {
+                want(&mut wanted, place, &[], Some((false, &marks.copies)));
+            }
+            continue;
+        }
+        let subtree = split::subtree(&found, at);
+        // A split's new elements need numbers the source does not use.
+        let split = subject
+            .copies_split(&found, &subtree, dict)
+            .filter(|_| next < u32::MAX);
+        let Some(split_from) = split else {
+            let mut keys: Vec<&'static [u8]> = ELEMENT_DESCRIBING.to_vec();
+            keys.push(b"T");
+            want(
+                &mut wanted,
+                place,
+                &keys,
+                Some((marks.whole == marks.items, &marks.copies)),
+            );
+            want_ancestors(&mut wanted, &parents, place);
+            continue;
+        };
+        for member in &subtree {
+            owned.insert(*member, split_from.clone());
+        }
+        want_kept(&mut wanted, place, marks, &split_from);
+        let Some((container, position)) = within.get(place) else {
+            continue;
+        };
+        let parent = dict.get("P").cloned().unwrap_or(Object::Null);
+        // Where every copy the removal reached took what it held of the subtree whole, no copy
+        // holds any of its content, and the producer's elements still describe what the form
+        // shows: there is nothing to split off.
+        let Some(mirror) = subject.mirror(dict, parent, &split_from, &mut next) else {
+            continue;
+        };
+        let at = want(&mut wanted, container, &[], None);
+        if let Some(item) = wanted.get_mut(at) {
+            item.after.push((*position, mirror.top));
+        }
+        want_ancestors(&mut wanted, &parents, place);
+        moved.extend(mirror.moved);
+        for mut element in mirror.restated {
+            element.detail = format!(
+                "{} written for the content {} page copies of a form the removal reached still \
+                 hold of {}, which keeps its own for the form other pages draw",
+                element.detail,
+                split_from.len(),
+                place.named()
+            );
+            new_elements.push(element);
+        }
+    }
+    let mut restated = restate(document, &wanted, tree);
+    restated.extend(new_elements);
+    Elements { restated, moved }
+}
+
+/// What [`walk`] found of the structure tree.
+struct Walked {
+    /// Each element's parent, the root's kids having none.
+    parents: HashMap<Place, Place>,
+    /// The element whose `/K` holds each element, the root for the root's kids, and its position
+    /// there.
+    within: HashMap<Place, (Place, usize)>,
+    /// Every element, in the walk's order, a subtree's top before the rest of it.
+    found: Vec<Found>,
+}
+
+/// Every element of the structure tree `tree` (the root `Ok` names, or written in the catalog `Err`
+/// names), breadth first, with what its content items amount to against `items` ([`marks_of`]).
+fn walk(
+    document: &Document,
+    (tree, root): (&Dictionary, Result<ObjectId, ObjectId>),
+    (items, placements): (&[Item], &[(ObjectId, usize, ObjectId)]),
+    removed: &HashSet<ObjectId>,
+) -> Walked {
+    // Breadth first from the root, each element with its place, the page it inherits, its
+    // parent's place, and the element whose `/K` holds it (the root's for the root's kids) with
+    // its position there.
+    let (root_place, mut queue) = root_kids(document, tree, root);
     let mut seen: HashSet<Place> = HashSet::new();
     let mut parents: HashMap<Place, Place> = HashMap::new();
-    let mut marked: Vec<(Place, Marks)> = Vec::new();
-    // Elements the removal did not reach that only gain references to placement copies.
-    let mut named: Vec<(Place, Marks)> = Vec::new();
-    while let Some((place, dict, inherited, parent)) = queue.pop_front() {
+    let mut within: HashMap<Place, (Place, usize)> = HashMap::new();
+    // Every element, in the walk's order, and each one's kids by their index in it.
+    let mut found: Vec<Found> = Vec::new();
+    let mut index: HashMap<Place, usize> = HashMap::new();
+    while let Some(Queued {
+        place,
+        dict,
+        inherited,
+        parent,
+        position,
+    }) = queue.pop_front()
+    {
         if place.path.len() > MAX_DEPTH || !seen.insert(place.clone()) {
             continue;
         }
+        within.insert(
+            place.clone(),
+            (
+                parent.clone().unwrap_or_else(|| root_place.clone()),
+                position,
+            ),
+        );
         if let Some(parent) = parent {
             parents.insert(place.clone(), parent);
         }
@@ -575,70 +851,57 @@ pub(super) fn elements(
             removed,
             &mut children,
         );
-        queue.extend(
-            children
-                .into_iter()
-                .map(|(child, dict)| (child, dict, page, Some(place.clone()))),
-        );
-        if marks.reached > 0 {
-            marked.push((place, marks));
-        } else if !marks.copies.is_empty() {
-            named.push((place, marks));
+        queue.extend(children.into_iter().map(|(child, dict, position)| Queued {
+            place: child,
+            dict,
+            inherited: page,
+            parent: Some(place.clone()),
+            position,
+        }));
+        index.insert(place.clone(), found.len());
+        found.push(Found {
+            place,
+            marks,
+            dict,
+            kids: Vec::new(),
+        });
+    }
+    for at in 0..found.len() {
+        let parent = found
+            .get(at)
+            .and_then(|element| parents.get(&element.place))
+            .and_then(|parent| index.get(parent))
+            .copied();
+        if let Some(element) = parent.and_then(|parent| found.get_mut(parent)) {
+            element.kids.push(at);
         }
     }
-
-    let mut wanted: Vec<Restatement> = Vec::new();
-    let mut want = |place: &Place, keys: &[&'static [u8]], marks: Option<&Marks>| {
-        let at = if let Some(at) = wanted.iter().position(|item| item.place == *place) {
-            at
-        } else {
-            wanted.push(Restatement {
-                place: place.clone(),
-                keys: Vec::new(),
-                whole: false,
-                copies: Vec::new(),
-            });
-            wanted.len().saturating_sub(1)
-        };
-        if let Some(item) = wanted.get_mut(at) {
-            for key in keys {
-                if !item.keys.contains(key) {
-                    item.keys.push(key);
-                }
-            }
-            if let Some(marks) = marks {
-                item.whole |= marks.whole == marks.items;
-                item.copies.extend(marks.copies.iter().copied());
-            }
-        }
-    };
-    for (place, marks) in &marked {
-        let mut keys: Vec<&'static [u8]> = DESCRIBING.to_vec();
-        keys.push(b"T");
-        want(place, &keys, Some(marks));
-        let mut at = parents.get(place);
-        let mut depth = 0;
-        while let Some(ancestor) = at
-            && depth < MAX_DEPTH
-        {
-            depth = depth.saturating_add(1);
-            want(ancestor, &DESCRIBING, None);
-            at = parents.get(ancestor);
-        }
+    Walked {
+        parents,
+        within,
+        found,
     }
-    for (place, marks) in &named {
-        want(place, &[], Some(marks));
-    }
-    restate(document, &wanted, tree)
 }
 
-/// The structure tree root `tree`'s kids, each with its place: the root is the object `Ok`
-/// names, or is written directly in the catalog `Err` names (see [`Place`]).
+/// One element waiting in [`walk`].
+struct Queued {
+    place: Place,
+    dict: Dictionary,
+    /// The page its parent states or inherits.
+    inherited: Option<ObjectId>,
+    /// Its parent's place, `None` for a kid of the root.
+    parent: Option<Place>,
+    /// Its position in the `/K` that holds it.
+    position: usize,
+}
+
+/// The structure tree root `tree`'s place, and its kids, each with its place: the root is the
+/// object `Ok` names, or is written directly in the catalog `Err` names (see [`Place`]).
 fn root_kids(
     document: &Document,
     tree: &Dictionary,
     root: Result<ObjectId, ObjectId>,
-) -> VecDeque<(Place, Dictionary, Option<ObjectId>, Option<Place>)> {
+) -> (Place, VecDeque<Queued>) {
     let root_place = Place {
         holder: root.unwrap_or_else(|catalog| catalog),
         path: Vec::new(),
@@ -650,14 +913,25 @@ fn root_kids(
             root_place.kid(kid, position),
             document.resolve(kid).as_dict(),
         ) {
-            queue.push_back((place, dict.clone(), None, None));
+            queue.push_back(Queued {
+                place,
+                dict: dict.clone(),
+                inherited: None,
+                parent: None,
+                position,
+            });
         }
     }
-    queue
+    (root_place, queue)
 }
 
 /// Each holder of the `wanted` elements written again without their keys, with what to say. A
 /// holder whose elements stand in a root the catalog states directly is that root, `tree`.
+///
+/// A split's new element is written into its container's `/K` after the producer's element once
+/// every entry is left out, the deepest first and from the end of each `/K`, so that no place
+/// still to be written to moves; the placement copies to name, which are added after the output
+/// is numbered, have their places moved past each new element.
 fn restate(document: &Document, wanted: &[Restatement], tree: &Dictionary) -> Vec<Restated> {
     let mut holders: Vec<ObjectId> = wanted.iter().map(|item| item.place.holder).collect();
     holders.sort_by_key(|id| (id.number, id.generation));
@@ -677,6 +951,7 @@ fn restate(document: &Document, wanted: &[Restatement], tree: &Dictionary) -> Ve
         };
         let mut details = Vec::new();
         let mut added = Vec::new();
+        let mut insertions: Vec<(Vec<usize>, ObjectId)> = Vec::new();
         for item in wanted.iter().filter(|item| item.place.holder == holder) {
             added.extend(
                 item.copies
@@ -689,6 +964,15 @@ fn restate(document: &Document, wanted: &[Restatement], tree: &Dictionary) -> Ve
                      hold its content, whole or in part",
                     item.place.named(),
                     item.copies.len()
+                ));
+            }
+            for (position, id) in &item.after {
+                let mut at = item.place.path.clone();
+                at.push(*position);
+                insertions.push((at, *id));
+                details.push(format!(
+                    "{} given a new structure element in its /K, after the kid at {position}",
+                    item.place.named()
                 ));
             }
             let dropped = at_path(&mut dict, &item.place.path, &mut |element| {
@@ -711,6 +995,18 @@ fn restate(document: &Document, wanted: &[Restatement], tree: &Dictionary) -> Ve
                 dropped.join(" and ")
             ));
         }
+        insertions.sort_by(|a, b| b.0.cmp(&a.0));
+        for (at, id) in &insertions {
+            let Some((position, container)) = at.split_last() else {
+                continue;
+            };
+            let inserted = at_path(&mut dict, container, &mut |element| {
+                split::insert_after(document, element, *position, *id)
+            });
+            if inserted.is_some() {
+                split::shift(&mut added, container, *position);
+            }
+        }
         if !details.is_empty() {
             out.push(Restated {
                 id: holder,
@@ -719,6 +1015,7 @@ fn restate(document: &Document, wanted: &[Restatement], tree: &Dictionary) -> Ve
                 added,
                 kids_added: Vec::new(),
                 parent_tree_kids: Vec::new(),
+                filled: Vec::new(),
             });
         }
     }
