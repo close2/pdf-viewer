@@ -1,0 +1,122 @@
+[
+  {
+    "id": "2309-P01",
+    "severity": "high",
+    "kind": "gate-gap",
+    "summary": "The launch gate's clock figures (cold open, warm open, time to first page warm and cold, cold bring-up, the script stage) are judged at no merge: the post-merge train runs the counted half only, and there is no merge round to run t2-launch_path with clocks.",
+    "code": "tools/state.sh:508-517; ~/scratch/agent/postmerge.sh:66-68 (outside the tree)",
+    "rule": "CLAUDE.md principle 2: 'Perf gates run at every merge: cold open, time-to-first-page, page-turn latency, memory high-water ... A regression fails the gate.'",
+    "evidence": "state.sh's section_launch takes a clock hold but sets no PDFVIEWER_LAUNCH_CLOCKS, and its comment says the merge's t2-launch_path judges the clocks. Every train log since 20261120-0453 prints 'the figures with a clock in them are not measured' (e.g. postmerge/20261127-1513-0d67c32e.log:25). Clocked launch runs found in the round logs since the band retake: r2049 (2026-11-17), r2068 (2026-11-18), r2265 (2026-11-26, the script figure declined for load), r2302 (2026-11-28). So script_first_run_ms sat outside its band from about 2026-11-19 to 2026-11-28 with nothing judging it. turn_path does run under the train's clock walk, so page turn is not part of this finding.",
+    "first_measurement": "Count the clocked launch_path runs per merged commit since 2026-11-12, from the train logs and the round directories under ~/scratch/agent/r*/ (grep 'quickest of its own first-page children'). Then run one clocked launch_path on main in the train's hold, to see how often the train's load lets a figure be judged.",
+    "deferral": "Not a deferral. The train runs section_launch with PDFVIEWER_LAUNCH_CLOCKS set inside the clock hold it already takes. A figure declined for load prints 'not judged' as it does now, and the train's summary names each figure that was outside and judged. Q1130 asks the owner where the clocks are judged now that there is no merge round.",
+    "fix_group": "G2"
+  },
+  {
+    "id": "2309-P02",
+    "severity": "high",
+    "kind": "regression",
+    "summary": "script_first_run_ms on opt_demo has roughly doubled, from about 1.6 ms (inside 1.23 .. 1.92) to 2.7 to 3.7 ms. The step falls between the trees of r2068 (2026-11-18 02:13, at 373e7eb6a) and the train's first launch run (2026-11-20 04:53, at fcd1d05b).",
+    "code": "doc/checks/machines/epyc-7301-32-rx580-vulkan/launch-path.toml:99-100; crates/pdf-script/src/engine/bridge.rs:85-93; crates/pdf-script-worker/src/client.rs:965-990",
+    "rule": "CLAUDE.md principle 2: a regression fails the gate, so it is found, not re-banded.",
+    "evidence": "The band was taken 2026-11-09 at 775142862 (readings 1.458 to 1.593). Judged quickest of nine children: r2049/launch-2.log 1.460 (load 6.18) and launch-1.log 1.595 (load 14.78); r2068/launch3.log 1.590, in band. After the step: r2265/launch-walk-control.log 3.703 and launch-walk-switch.log 2.713 (both declined for load); r2302/launch-3.log 2.811, judged OUTSIDE. The counted half's per-child readings, which are not a quickest-of-nine and are not comparable to the band, move as well. The second and third children read 1.8 to 2.4 ms on 11-17 and 11-18, and 2.8 to 5.8 ms in every train log from 20261120-0453 on. spawn_ms did not move with it: band 1.97 .. 3.16, read 2.4 to 2.9 after the step. That points at the worker's first run rather than at the machine's process start. Commits in 373e7eb6a..fcd1d05b that touch the worker's closure (pdf-script, pdf-script-worker, pdf-formcalc, confined-transport, pdf-sandbox, Cargo.lock): dcb4b71ca (2026-11-18) adds bridge::matrix2d, which parses and evaluates the 83-line matrix2d.js in every realm's bridge::install, inside the first run's exchange. 64eac98ba and 892aa21ff change clippy form and doc comments only. 4a66dc26d, 7ae712974, 3527c59ab and a1220abd2 change pdf-sandbox's clock and in-process decode, which the script worker does not call (it uses lockdown only). The machine was rebooted on 2026-11-19 and zram swap was added the same day, both inside the same window, so the machine is the competing explanation.",
+    "first_measurement": "Build `--release -p pdf-script-worker --features engine --bins` at dcb4b71ca^ and at dcb4b71ca. In one clock hold, run launch_path on the opt_demo row alone, alternating the two workers through PDF_SCRIPT_WORKER's variable, three runs each, and compare the quickest-of-nine figures. If the two match, bisect 373e7eb6a..fcd1d05b (65 commits) the same way. A callgrind count of the worker's first run at the two commits answers the source question with no clock in it.",
+    "deferral": "If dcb4b71ca is confirmed: Matrix2D is defined lazily. A global accessor property evaluates matrix2d.js on the first read of `Matrix2D` and then replaces itself with the constructor, so a document that never names it pays nothing. If the step is the machine's: the owner's rule for re-taking a band applies, with the bisect's numbers as the evidence.",
+    "fix_group": "G1"
+  },
+  {
+    "id": "2309-P03",
+    "severity": "medium",
+    "kind": "gate-gap",
+    "summary": "The script stage has only clocks. Open and first frame each have a callgrind instruction count that no machine can move; the worker's first run has none, so a source regression in it cannot be told from machine noise without a quiet clock hold.",
+    "code": "crates/viewer-ui/tests/launch_path.rs:1304-1330, 4143-4180",
+    "rule": "CLAUDE.md principle 2 (startup is first-class), and launch-path.toml's own argument for open_kinstructions: a gate should band a quantity that does not contain the mechanism that moves it.",
+    "evidence": "The step in 2309-P02 was visible in every train log from 2026-11-20 and judged by nothing until r2302. The counted half prints three per-child readings that are banded nowhere.",
+    "first_measurement": "Run callgrind on pdf-script-worker serving opt_demo's first run, five times, and record the spread, as round 938 did for the open.",
+    "deferral": "Not a deferral. Add a counted figure: worker_first_run_kinstructions, banded by the open_kinstructions rule.",
+    "fix_group": "G2"
+  },
+  {
+    "id": "2309-P04",
+    "severity": "medium",
+    "kind": "gate-gap",
+    "summary": "No banded figure covers quorra's own window stages: arguments, the sound-helper lookup, Chrome::new, EventLoop::new, the window, the surface, the handling of Event::Opened, and the present. The only instrument named for them, `quorra --trace` under Xvfb, was last recorded on the notebook, before the VM.",
+    "code": "crates/viewer-ui/tests/launch_path.rs:22-24, 40-45, 1448; doc/performance.md:43-71",
+    "rule": "CLAUDE.md principle 2: time-to-first-page is a gate with a number, and 'nothing on the launch path waits for warmth' needs the whole path in view.",
+    "evidence": "launch_path's table leaves out 'winit's EventLoop::new, the window, the surface and the present' and 'the window's own handling of the open's events'. Its module comment names `quorra --trace` under Xvfb as the instrument for the rest. doc/performance.md's last whole-launch timeline is the 922nd session's (120.7 ms; arguments 0.3, chrome fonts 3.1, and so on), taken on the software adapter on the notebook. quorra-gtk and quorra-qt draw page one on the device in a real window under doc/checks/toolkit-launch.toml (ADR 2125); quorra, the primary binary, has no such row. 2309-P05 to P08 all sit in this unmeasured span.",
+    "first_measurement": "Run `quorra --trace` on opt_demo and on PDF20_AN001-BPC under the toolkit_launch harness's own X server on the RX 580, nine launches, and read the launch timeline's marks: arguments, chrome fonts, event loop, window, graphics instance, graphics device, document joined, first present.",
+    "deferral": "Not a deferral. Add a quorra row to the toolkit-launch harness (crates/viewer-host/tests/toolkit_launch), banded per machine as the GTK and Qt rows are.",
+    "fix_group": "G2"
+  },
+  {
+    "id": "2309-P05",
+    "severity": "medium",
+    "kind": "eager-work",
+    "summary": "Chrome::new parses the compiled-in chrome faces on the main thread before EventLoop::new, so it is serial in front of the window, surface and device chain. A default first frame draws no chrome text.",
+    "code": "crates/viewer-ui/src/bin/quorra.rs:406-412; crates/viewer-ui/src/chrome.rs:270-277; crates/viewer-ui/src/bin/quorra/overlays.rs:186, 208, 344, 540; crates/viewer-ui/src/bin/quorra/sidebar.rs:22",
+    "rule": "CLAUDE.md principle 2, 'Nothing eager. Anything not needed to show page one is deferred until first use.'",
+    "evidence": "The 'chrome fonts' mark read 2.2 ms and 3.1 ms in doc/performance.md's two whole-launch timelines (lines 51, 71). Chrome is used for the popup list, the choice list, a note's caret, the document strip (only with two or more documents) and the sidebar (hidden by default; the Sidebar default is closed). Each is reached on page one only where the document opens a popup, the page mode opens a panel, or a second document is named. quorra-confined already starts with `chrome: None` (quorra-confined.rs, about line 386).",
+    "first_measurement": "The 'chrome fonts' mark in `quorra --trace` on the RX 580 (2309-P04's harness), nine launches.",
+    "deferral": "Parse the faces on the instancing thread, or on a thread of their own, and join them at the first frame that asks for chrome. Alternatively, put each face in a OnceLock filled at first use. Keep the ordering the waker installation needs: wake_with is attached when the chrome arrives.",
+    "fix_group": "G3"
+  },
+  {
+    "id": "2309-P06",
+    "severity": "medium",
+    "kind": "eager-work",
+    "summary": "Event::Opened takes the panel's lists on the UI thread before the first Resize asks for page one's render. That walks the /EmbeddedFiles name tree, /AF and page one's rich-media assets, the external files, /Threads and /Collection, and decodes and parses the XMP /Metadata stream. Page one needs at most the title.",
+    "code": "crates/viewer-ui/src/bin/quorra/dispatch.rs:633-653; crates/viewer-ui/src/bin/quorra/app.rs:1608-1668; crates/viewer-ui/src/bin/quorra/window.rs:1095-1108; crates/viewer-core/src/viewer/answers.rs:520-545, 574",
+    "rule": "CLAUDE.md principle 2, 'Nothing eager' and 'Incremental parsing ... defers what page one does not need'.",
+    "evidence": "take_the_opening joins the document thread, starts the preparation thread, and calls receive(events) before the size reaches the core. Event::Opened calls gather, which calls take_the_lists: Query::Attachments, ExternalFiles, Articles, Collection and Properties. The outline is skipped while preparing, by ADR 1543, but the other five are not. answers.rs's own comment names 'the cost this adds to the launch path's Query::Attachments'. frame_kinstructions leaves 'the window's own handling of the open's events' out (launch_path.rs:33, 1448), so the cost is in no figure. It scales with the document: a portfolio or a file with many embedded files pays the whole name tree before page one.",
+    "first_measurement": "A callgrind count of App::gather, or a trace mark around take_the_lists, on doc/ISO_32000-2_sponsored_EC3.pdf and on a corpus document with a large /EmbeddedFiles tree.",
+    "deferral": "At Opened, take only what the first frame needs: the page mode, and the title where /DisplayDocTitle asks for it. Ask Attachments, ExternalFiles, Articles, Collection and Properties after Command::Presented, or on the preparation thread beside the outline, and restrip when they land. A page mode of UseAttachments, which opens that panel, asks for its list at once.",
+    "fix_group": "G3"
+  },
+  {
+    "id": "2309-P07",
+    "severity": "low",
+    "kind": "eager-work",
+    "summary": "The sound-helper lookup runs on the main thread before the document thread is started: an environment read, current_exe, and up to three stats. It is serial in front of the open, and page one does not need it.",
+    "code": "crates/viewer-ui/src/bin/quorra.rs:344, 372; crates/viewer-host/src/sound/window.rs:66-68; crates/pdf-sandbox/src/beside.rs:79-96",
+    "rule": "CLAUDE.md principle 2, 'Nothing eager'.",
+    "evidence": "This crept in with 7c9c86077 (2026-11-20) and e3fa90ccd (2026-11-23), ADR 3417. plays_here only decides Command::PlaysHere, which matters at a clip's first play and for 2309-P08's poster scan. The cost is a handful of system calls, likely tens of microseconds, but it delays Loading::start, and the document thread is half of the critical path.",
+    "first_measurement": "`strace -f -tt` of quorra's first two milliseconds on the RX 580, or the 'arguments' mark in `quorra --trace` with and without the lookup.",
+    "deferral": "Start Loading::start first and do the lookup after it. Alternatively, do the lookup inside the opening closure, before Command::PlaysHere, so that it runs on the document thread.",
+    "fix_group": "G3"
+  },
+  {
+    "id": "2309-P08",
+    "severity": "low",
+    "kind": "eager-work",
+    "summary": "The first Resize's visibility pass, where a sound helper is found, also scans every annotation on the placed pages for /Movie posters before page one's render. That half is uncounted, because the gate's child never says PlaysHere.",
+    "code": "crates/viewer-core/src/viewer/layout.rs:224; crates/viewer-core/src/viewer/navigation.rs:549-608; crates/viewer-core/src/interact/deprecated_media.rs:81-111",
+    "rule": "CLAUDE.md principle 2, 'Nothing eager'.",
+    "evidence": "visibility_of raises Table 197's /PV for each annotation on the arriving pages. That half is owed when the page becomes visible and is counted in frame_kinstructions. It then calls interact::posters, which fetches each annotation and tests /Subtype /Movie when Players::AlsoVideoHere is set. ADR 3854 moved rich-media work after the first present because page one pays nothing for it; the poster scan (627826201, 2026-11-24) stayed before it. launch_path.rs sends neither PlaysHere nor ShowsVideoHere, so the count does not contain the scan.",
+    "first_measurement": "frame_kinstructions on an annotation-heavy row with Command::PlaysHere(true) and ShowsVideoHere(true) sent before the open, against the row as it stands.",
+    "deferral": "Collect posters after Command::Presented, beside rich_media_presented. Keep the /PV raise where it is.",
+    "fix_group": "G3"
+  },
+  {
+    "id": "2309-P09",
+    "severity": "low",
+    "kind": "incremental-parsing",
+    "summary": "The open flattens the whole /PageLabels number tree to label page one, so a document that states one label range per page pays for every page.",
+    "code": "crates/viewer-core/src/open.rs:1124-1127; crates/pdf-model/src/page_label.rs:208-233",
+    "rule": "CLAUDE.md principle 2, 'a 500-page document must reach its first page no slower than a 5-page one'.",
+    "evidence": "This is deliberate and counted. The comment prices it at 1.6 M instructions on ISO 32000-2, against the outline's 35.5 M, and open_kinstructions contains it. The cost is linear in /Nums pairs, not in what page one needs. A number tree is sorted (§7.9.7), so page one's range is one descent.",
+    "first_measurement": "open_kinstructions on a synthetic document whose /PageLabels states one range per page at 5 and at 1000 pages.",
+    "deferral": "Look up page one's label by descending the number tree to the greatest key not above the page index, and flatten the tree on the first query that asks for another page's label.",
+    "fix_group": "G4"
+  },
+  {
+    "id": "2309-P10",
+    "severity": "medium",
+    "kind": "gate-gap",
+    "summary": "Cold bring-up and time to first page are taken with the driver's on-disk shader cache warm, so the launch after an install or a driver update, when the first frame compiles its pipelines, is in no figure.",
+    "code": "crates/viewer-ui/tests/launch_path.rs:26, 3532-3581; doc/adr/2283-the-bring-up-levers-are-priced-at-their-ceilings-and-none-is-built.md:19",
+    "rule": "CLAUDE.md principle 2: 'creating the device and compiling the pipelines is now part of time-to-first-page, so it is a number to measure and to keep small'; cold bring-up is its own gate.",
+    "evidence": "ADR 2283 measured the gate's first page rising from 54.7 ms to 68 ms with MESA_SHADER_CACHE_DISABLE=true, and ADR 2282 measured the two first-frame compiles at 55.1 to 57.6 ms and 2.4 to 2.7 ms uncached. Neither the harness nor the band files set or band that condition. 'Cold' here means a process that did nothing else, not a cold pipeline cache.",
+    "first_measurement": "launch_path's bring-up and first-page children with MESA_SHADER_CACHE_DISABLE=true on the RX 580, nine children, printed beside the cached figures.",
+    "deferral": "Not a deferral. Add a printed figure for the uncached first frame, and band it once its spread is known.",
+    "fix_group": "G2"
+  }
+]
