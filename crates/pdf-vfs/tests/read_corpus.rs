@@ -162,7 +162,6 @@ use pdf_transform::{Budget, MemorySinks, Plan, Policy, Secret, Source, apply};
 use pdf_vfs::layout::Kind;
 use pdf_vfs::worker::{InProcess, Worker, WorkerError, Workers};
 use pdf_vfs::{Config, ConfinedWorkers, DirEntry, FileBacking, Vfs};
-use rayon::prelude::{IntoParallelRefIterator, ParallelIterator};
 
 /// How many of a document's pages are read, `stat`ed and compared.
 ///
@@ -1482,20 +1481,30 @@ fn every_corpus_document_reads_as_the_layouts_own_generators_do() {
     }
 
     let tally = Mutex::new(Tally::default());
-    documents.par_iter().for_each(|document| {
-        let name = document.display.clone();
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            examine(document, &tally);
-        }));
-        if let Err(payload) = outcome {
-            let what = payload
-                .downcast_ref::<&str>()
-                .map(ToString::to_string)
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "non-string panic payload".to_owned());
-            record(&tally, |t| t.panicked.push((name, what)));
-        }
-    });
+    // Each document on a thread of its own rather than as an item of the pool's `par_iter`: a pool
+    // thread waiting on a document's nested work would run the next document on top of it, and
+    // the interpreter's depth bound counts one per stack — this walk overflowed one so (ADR 3912,
+    // review 2317's C01, ADR 3941).
+    pdf_model::own_threads::map(
+        &documents,
+        rayon::current_num_threads(),
+        || (),
+        |(), _, document| {
+            let name = document.display.clone();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                examine(document, &tally);
+            }));
+            if let Err(payload) = outcome {
+                let what = payload
+                    .downcast_ref::<&str>()
+                    .map(ToString::to_string)
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "non-string panic payload".to_owned());
+                record(&tally, |t| t.panicked.push((name, what)));
+            }
+        },
+    )
+    .expect("the walk's threads start");
     let elapsed = started.elapsed();
     let tally = tally.into_inner().expect("reported through the tally");
 

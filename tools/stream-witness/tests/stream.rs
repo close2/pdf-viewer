@@ -254,6 +254,51 @@ fn a_worker_that_stalls_is_ended_at_the_wall_clock_budget() {
     assert!(host.is_cancelled());
 }
 
+/// A worker that closes its output and keeps running is still ended, and a cancel from another
+/// thread is not held behind the host that found the output closed (review 2317's C02).
+///
+/// The contract is `Canceller::cancel`'s own: it "never blocks on the work being cancelled". The
+/// host reads the end of the worker's output while the process lives on, so whatever the host
+/// waits for next has to be the end of a process it has ended rather than one the worker chooses.
+#[cfg(unix)]
+#[test]
+fn a_worker_that_closes_its_output_and_keeps_running_is_still_ended() {
+    use std::sync::mpsc;
+    // The witness is the mute one under a name ending `-mute`, which a link gives it.
+    let named = std::env::temp_dir().join(format!("stream-witness-{}-mute", std::process::id()));
+    let _ = std::fs::remove_file(&named);
+    std::os::unix::fs::symlink(PROGRAM, &named).expect("a link to the witness");
+    let canceller = Canceller::new();
+    let started = Host::start(&named, MAGIC, &canceller);
+    let _ = std::fs::remove_file(&named);
+    let mut host = started.expect("the mute witness greets");
+    let (answered, answer) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = answered.send(host.exchange(PING, &[], None));
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    let (returned, cancel_returned) = mpsc::channel();
+    let cancelling = canceller.clone();
+    std::thread::spawn(move || {
+        cancelling.cancel();
+        let _ = returned.send(());
+    });
+    assert!(
+        cancel_returned.recv_timeout(Duration::from_secs(1)).is_ok(),
+        "a cancel waited behind the host's wait for a worker that had not ended"
+    );
+    let outcome = answer
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the exchange ends once its worker has been ended");
+    assert!(
+        matches!(
+            outcome,
+            Err(TransportError::Cancelled | TransportError::WorkerDied { .. })
+        ),
+        "{outcome:?}"
+    );
+}
+
 /// A malformed item mid-stream ends the worker, after the items before it were handed on.
 #[test]
 fn a_malformed_item_mid_stream_ends_the_worker() {

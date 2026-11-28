@@ -129,6 +129,8 @@ impl ConfinedWorkers {
         drop(whole);
         match kind {
             wire::FRAME_READY => Ok(Confined {
+                canceller: host.canceller(),
+                confinement: host.confinement(),
                 host: Mutex::new(host),
                 alive: AtomicBool::new(true),
             }),
@@ -161,6 +163,12 @@ pub struct Confined {
     /// The wire. Behind a mutex because [`Worker::ask`] takes `&self` — a `Vfs` is shared between
     /// a face's threads — and one worker answers one question at a time.
     host: Mutex<Host>,
+    /// The handle that ends the worker, taken once beside the wire rather than through its lock:
+    /// the lock is held for a whole exchange, which has no deadline, and the canceller is what
+    /// ends one (review 2317's C03, ADR 3944).
+    canceller: Canceller,
+    /// What the worker reported in its greeting, kept for the same reason.
+    confinement: pdf_sandbox::lockdown::Confinement,
     /// Whether it can still be asked anything. Set once, never cleared.
     alive: AtomicBool,
 }
@@ -174,10 +182,7 @@ impl Confined {
     /// everything.
     #[must_use]
     pub fn confinement(&self) -> pdf_sandbox::lockdown::Confinement {
-        self.host
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .confinement()
+        self.confinement
     }
 
     /// A handle another thread can end this worker with.
@@ -187,11 +192,11 @@ impl Confined {
     /// waiting on a render nobody wants any more; ending it makes the next operation on the mount
     /// start a fresh worker.
     #[must_use]
+    ///
+    /// Answered without the wire's lock, so it is there while a question is in flight — which is
+    /// when it is wanted.
     pub fn canceller(&self) -> Canceller {
-        self.host
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .canceller()
+        self.canceller.clone()
     }
 }
 
@@ -264,4 +269,89 @@ fn refusal(payload: &[u8]) -> WorkerError {
             "the confined generator refused, in words this build cannot read: {error}"
         ))
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    #![expect(
+        clippy::expect_used,
+        reason = "test code: a fixture that cannot be written has found no defect in the mount"
+    )]
+
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+
+    use confined_transport::{Canceller, Host, TransportError, greeting};
+    use pdf_sandbox::lockdown::{Confinement, LandlockLevel, SystemCalls};
+
+    use super::Confined;
+    use crate::wire;
+    use crate::worker::WorkerError;
+
+    /// A worker that greets as this mount's worker does and then answers nothing: a script that
+    /// writes the greeting and becomes `sleep`, holding its output open. It confines nothing and
+    /// says so, because the host's half is what is under test.
+    fn a_worker_that_never_answers() -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory =
+            std::env::temp_dir().join(format!("pdf-vfs-never-answers-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("a directory for the script");
+        let said = directory.join("greeting");
+        let unconfined = Confinement {
+            landlock: LandlockLevel::Unavailable,
+            address_space_limit: 0,
+            system_calls: SystemCalls::Unfiltered,
+        };
+        std::fs::write(&said, greeting::encode(wire::MAGIC, unconfined)).expect("the greeting");
+        let script = directory.join("worker");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\ncat '{}'\nexec sleep 60\n", said.display()),
+        )
+        .expect("the script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("the script runs");
+        script
+    }
+
+    /// The canceller is there while a question is in flight, and it ends the question (review
+    /// 2317's C03): what `Confined::canceller` documents a face holding it for.
+    #[test]
+    fn the_canceller_is_reached_while_a_question_is_in_flight() {
+        let script = a_worker_that_never_answers();
+        let host = Host::start(&script, wire::MAGIC, &Canceller::new()).expect("it greets");
+        let confined = Arc::new(Confined {
+            canceller: host.canceller(),
+            confinement: host.confinement(),
+            host: Mutex::new(host),
+            alive: AtomicBool::new(true),
+        });
+        let (answered, answer) = mpsc::channel();
+        let asking = Arc::clone(&confined);
+        std::thread::spawn(move || {
+            let _ = answered.send(asking.exchange(&[0]));
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let (handed, handle) = mpsc::channel();
+        let reaching = Arc::clone(&confined);
+        std::thread::spawn(move || {
+            let _ = handed.send(reaching.canceller());
+        });
+        let canceller = handle
+            .recv_timeout(Duration::from_secs(1))
+            .expect("the canceller is handed over while the question waits");
+        canceller.cancel();
+        let outcome = answer
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the question ends once the worker is cancelled");
+        assert!(
+            matches!(
+                outcome,
+                Err(WorkerError::Transport(TransportError::Cancelled))
+            ),
+            "{outcome:?}"
+        );
+        let _ = std::fs::remove_dir_all(script.parent().expect("the script's directory"));
+    }
 }

@@ -12,6 +12,13 @@
 //! [`ring::RING`] attaches a shared-memory ring (ADR 3513): it is answered with an empty
 //! [`ring::RING`] once mapped, and a second is answered with one byte, the number of descriptors
 //! that arrived beside it — which the confinement makes nought (ADR 3514).
+//!
+//! **Started under a name ending in [`MUTE`]** — a link to this program, which is what the host
+//! is given — it greets, closes its output and keeps running, answering nothing: the one way a
+//! worker can leave its host reading the end of a pipe from a process that has not ended (review
+//! 2317's C02, ADR 3943). That witness does not confine itself, and says so in its greeting: the
+//! confinement refuses the `dup3` that closes its output without an `unsafe` close, and what it
+//! shows is the host's half.
 
 #![forbid(unsafe_code)]
 
@@ -30,6 +37,8 @@ const MAGIC: &[u8; 8] = b"STRMWIT1";
 const PING: u8 = 1;
 /// A stream's request.
 const COUNT: u8 = 2;
+/// The suffix of the name that makes this program the witness that closes its output.
+const MUTE: &str = "-mute";
 /// Largest request this worker reads, in bytes.
 const MAX_REQUEST: usize = 64;
 
@@ -75,7 +84,13 @@ fn main() -> ExitCode {
         eprintln!("stream-witness: cannot close the descriptors it inherited: {error}");
         return ExitCode::FAILURE;
     }
-    match serve() {
+    let named = std::env::args_os().next().unwrap_or_default();
+    let served = if named.to_string_lossy().ends_with(MUTE) {
+        mute()
+    } else {
+        serve()
+    };
+    match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             // Standard error is a pipe the host reads.
@@ -129,6 +144,37 @@ fn serve() -> Result<(), std::io::Error> {
         }
     }
     Ok(())
+}
+
+/// Greets, closes the host's pipe and waits for the end of its input, which never comes while the
+/// host is reading.
+///
+/// The pipe is closed by pointing descriptor 1 at standard error, which `dup2` does in one call
+/// and in safe code: closing descriptor 1 outright is an `unsafe` call this crate forbids.
+#[cfg(unix)]
+fn mute() -> Result<(), std::io::Error> {
+    let unconfined = lockdown::Confinement {
+        landlock: lockdown::LandlockLevel::Unavailable,
+        address_space_limit: 0,
+        system_calls: lockdown::SystemCalls::Unfiltered,
+    };
+    let mut output = std::io::stdout().lock();
+    output.write_all(&greeting::encode(MAGIC, unconfined))?;
+    output.flush()?;
+    drop(output);
+    rustix::stdio::dup2_stdout(std::io::stderr())?;
+    let mut input = Input {
+        link: Link::stdin("stream-witness"),
+        arrived: Vec::new(),
+    };
+    while read_request(&mut input)?.is_some() {}
+    Ok(())
+}
+
+/// Where descriptor 1 cannot be moved off the pipe in safe code, there is no mute witness.
+#[cfg(not(unix))]
+fn mute() -> Result<(), std::io::Error> {
+    Err(std::io::Error::other("the mute witness is a Unix program"))
 }
 
 /// What a stream is run over: the worker's two pipes and the ring, if one is attached.
