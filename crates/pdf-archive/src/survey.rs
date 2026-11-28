@@ -582,6 +582,12 @@ pub struct OpenedStream {
     /// page's content and an annotation's appearance, the spaces in force at the `Do` for a form
     /// `XObject` (ISO 32000-2 §8.10.1). A stream reached on several pages has a record for each.
     pub began_in: Spaces,
+    /// The text leading Tl (§9.3.5) this walk began the stream with, in the single precision the
+    /// reader holds it in, where the walk can state it: for a form `XObject` reached by `Do`, the
+    /// leading in force at the `Do`, which §8.10.1 has the form inherit (`doc/adr/3893`). `None`
+    /// for every other stream, for a form whose invoking leading the walk does not state, and
+    /// for one invoked on the same page under two leadings.
+    pub leading: Option<f32>,
 }
 
 /// The profile stream of an `ICCBased` colour space: ISO 32000-2 §8.6.5.5, Table 66.
@@ -1229,6 +1235,71 @@ struct State {
     /// the pattern's parent content stream" — its colour spaces, and Annex Q.2's conditions with
     /// the rest of it (ADR 3790). `None` before a stream has begun.
     began: Option<Arc<State>>,
+    /// The text leading Tl (ISO 32000-2 §9.3.5) in the single precision the reader holds it in,
+    /// where the walk can state it, which a form `XObject` inherits with the rest of the state at
+    /// its `Do` (§8.10.1, `doc/adr/3893`). `None` where it cannot: in a stream whose invoking
+    /// leading the walk does not state, after a `TL` or `TD` the reader may not have run as
+    /// written, and once a stack deeper than the reader's has lost it.
+    leading: Leading,
+}
+
+/// What the walk knows of the text leading Tl (ISO 32000-2 §9.3.5), `doc/adr/3893`.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Leading {
+    /// Not stated: in a stream whose invoking leading the walk does not state, or after a `TL` or
+    /// `TD` the reader may not have run as written.
+    #[default]
+    Unstated,
+    /// The leading in force, in the single precision the reader holds it in.
+    Stated(f32),
+    /// Not stated for the rest of the stream: a `q` was met with as many states saved as the
+    /// reader keeps, past which the walk keeps no account of which `Q` restores what, so a `Q`
+    /// does not bring a leading back.
+    Lost,
+}
+
+impl Leading {
+    /// The leading, where the walk states it.
+    const fn stated(self) -> Option<f32> {
+        match self {
+            Self::Stated(value) => Some(value),
+            Self::Unstated | Self::Lost => None,
+        }
+    }
+}
+
+/// How many saved states the reader keeps (`pdf_model::content`'s `MAX_STATE_DEPTH`), past which
+/// it refuses a `q`, and so past which [`State::leading`] is no longer stated.
+const MOST_SAVED_LEADINGS: usize = 256;
+
+impl State {
+    /// §9.3.1 Table 103's `TL`: "Initial value: 0", the leading a page's content starts with.
+    const INITIAL_LEADING: Leading = Leading::Stated(0.0);
+
+    /// The leading after a `TL` (`moves` false) or a `TD` (`moves` true) whose last operands
+    /// are `numbers`, `None` where the reader may not have run it as written (`doc/adr/3893`).
+    fn set_leading(&mut self, moves: bool, numbers: Option<&[Option<f64>]>) {
+        if self.leading == Leading::Lost {
+            return;
+        }
+        // Table 106: `TD` sets the leading to `-ty`, the second of its two operands.
+        let operand = match (moves, numbers) {
+            (true, Some(&[_, ty])) => ty,
+            (false, Some(&[.., value])) => value,
+            _ => None,
+        };
+        // The reader narrows each operand to single precision (`pdf_model::content::run`).
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the reader's own narrowing, which the walk must match to state its leading"
+        )]
+        let narrowed = operand
+            .map(|value| value as f32)
+            .filter(|value| value.is_finite());
+        self.leading = narrowed.map_or(Leading::Unstated, |value| {
+            Leading::Stated(if moves { -value } else { value })
+        });
+    }
 }
 
 /// Which walk a stream is reached in: the page's own, or the one inside a soft mask's group whose
@@ -1364,7 +1435,13 @@ enum Operator {
     SetFont,
     /// `BT`, `ET`, `Td`, `TD`, `Tm` or `T*`: each begins or ends a text object or sets the text
     /// matrix from the line matrix, so no later glyph is placed from where a show left it.
-    Position,
+    Position {
+        /// Whether it is `TD`, which Table 106 gives "the same effect as this code: - t y TL
+        /// t x t y Td", so that it sets the text leading too.
+        sets_leading: bool,
+    },
+    /// `TL`, which sets the text leading (ISO 32000-2 §9.3.5).
+    SetLeading,
     /// `Tr`
     SetRenderMode,
     /// `Tj`, `TJ`, `'` or `"`.
@@ -1451,7 +1528,7 @@ impl Operator {
             Self::MarkedPoint => "DP",
             // `Tc` and `Tw` share the word the ledger's twin spells for the operators a walk does
             // not select a resource through.
-            Self::SetSpacing { .. } | Self::Position | Self::Other => {
+            Self::SetSpacing { .. } | Self::Position { .. } | Self::SetLeading | Self::Other => {
                 "an operator this walk ignores"
             }
         }
@@ -1578,7 +1655,11 @@ fn keyword(word: &[u8]) -> Option<Operator> {
         b"Q" => Operator::Restore,
         b"Tf" => Operator::SetFont,
         b"Tr" => Operator::SetRenderMode,
-        b"BT" | b"ET" | b"Td" | b"TD" | b"Tm" | b"T*" => Operator::Position,
+        b"BT" | b"ET" | b"Td" | b"Tm" | b"T*" => Operator::Position {
+            sets_leading: false,
+        },
+        b"TD" => Operator::Position { sets_leading: true },
+        b"TL" => Operator::SetLeading,
         b"Tj" | b"TJ" => Operator::Show {
             starts_line: false,
             sets_spacing: false,
@@ -1626,8 +1707,8 @@ fn keyword(word: &[u8]) -> Option<Operator> {
         // The rest of Table A.1, in the order the table prints them. Nothing here changes the
         // state this walk carries; they are listed so that the fall-through means what it says.
         b"BX" | b"c" | b"cm" | b"d" | b"d0" | b"d1" | b"EI" | b"EX" | b"h" | b"i" | b"ID"
-        | b"j" | b"J" | b"l" | b"m" | b"M" | b"MP" | b"n" | b"re" | b"TL" | b"Ts" | b"Tz"
-        | b"v" | b"w" | b"W" | b"W*" | b"y" => Operator::Other,
+        | b"j" | b"J" | b"l" | b"m" | b"M" | b"MP" | b"n" | b"re" | b"Ts" | b"Tz" | b"v" | b"w"
+        | b"W" | b"W*" | b"y" => Operator::Other,
         _ => return None,
     };
     Some(operator)
@@ -1849,6 +1930,11 @@ struct Operands<'a> {
     /// Whether the last operand is a name and another operand stands before it, which is where
     /// `BDC` names a property list (ADR 3396).
     named_property: bool,
+    /// The last two numbers, oldest first, `None` for one the reader does not read as a double:
+    /// what `TL` and `TD` set the leading from. `None` where the grammar found the operator not
+    /// run as written, every repair but §9.4.1's and §7.8.2's operands left over denying it (ADR
+    /// 3801).
+    setting_leading: Option<&'a [Option<f64>]>,
 }
 
 impl Operands<'_> {
@@ -2741,6 +2827,76 @@ mod tests {
         assert!(
             Survey::of(&inherited).page_is_transparent(0),
             "the form began at ca 0.5, and so does its pattern's cell"
+        );
+    }
+
+    /// The leading each form record states for `page`, the form `/Fm` being object 5.
+    fn form_leadings(page: &str) -> Vec<Option<f32>> {
+        let form = stream_object(
+            "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << >>",
+            "T* 0 0 1 1 re f",
+        );
+        let document = page_with(page, "/Resources << /XObject << /Fm 5 0 R >> >>", &[&form]);
+        Survey::of(&document)
+            .opened_streams()
+            .iter()
+            .filter(|opened| opened.what == "a form XObject")
+            .map(|opened| opened.leading)
+            .collect()
+    }
+
+    /// ISO 32000-2 §8.10.1 has a form inherit the graphics state at its `Do`, Table 103's text
+    /// leading with it (`doc/adr/3893`): 0 at a page's start, what `TL` sets, `-ty` after Table
+    /// 106's `TD`, what §8.4.2's `Q` restores, each in single precision; none after two leadings,
+    /// a `TL` the reader repaired (§7.8.2's wrong type, ADR 3801's condition) or one whose operand
+    /// is no number the lexer reads whole.
+    #[test]
+    fn a_form_records_the_leading_in_force_at_its_do() {
+        let cases: [(&str, &[Option<f32>]); 9] = [
+            ("/Fm Do", &[Some(0.0)]),
+            ("14 TL /Fm Do", &[Some(14.0)]),
+            ("1 2 14.5 TL /Fm Do", &[Some(14.5)]),
+            ("10 100 TD /Fm Do", &[Some(-100.0)]),
+            ("14 TL q 30 TL Q /Fm Do", &[Some(14.0)]),
+            ("0.1 TL /Fm Do", &[Some(0.1)]),
+            ("14 TL /Fm Do 20 TL /Fm Do", &[None]),
+            ("14 TL /N TL /Fm Do", &[None]),
+            ("14 TL 12pt TL /Fm Do", &[None]),
+        ];
+        for (page, expected) in cases {
+            assert_eq!(form_leadings(page), expected, "{page}");
+        }
+    }
+
+    /// A form nested in a form inherits the leading in force at the inner `Do`, which the outer
+    /// form's own `TL` set.
+    #[test]
+    fn a_nested_form_inherits_the_leading_its_parent_states() {
+        let inner = stream_object(
+            "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << >>",
+            "T* 0 0 1 1 re f",
+        );
+        let outer = stream_object(
+            "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /In 5 0 R              >> >>",
+            "7 TL /In Do",
+        );
+        let document = page_with(
+            "14 TL /Out Do",
+            "/Resources << /XObject << /Out 6 0 R >> >>",
+            &[&inner, &outer],
+        );
+        let leadings: Vec<_> = Survey::of(&document)
+            .opened_streams()
+            .iter()
+            .filter(|opened| opened.what == "a form XObject")
+            .map(|opened| (opened.object, opened.leading))
+            .collect();
+        assert_eq!(
+            leadings,
+            [
+                (Some(pdf_syntax::ObjectId::new(6, 0)), Some(14.0)),
+                (Some(pdf_syntax::ObjectId::new(5, 0)), Some(7.0)),
+            ]
         );
     }
 

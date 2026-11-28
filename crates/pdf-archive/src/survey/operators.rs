@@ -5,8 +5,8 @@ use pdf_model::content::reader::ContentReader;
 use pdf_syntax::{Dictionary, Object};
 
 use super::{
-    Context, DefaultSpace, DeviceFamily, Extent, MAX_NESTING, Observation, Operands, Operator,
-    Origin, PropertyList, Selected, State, Step, Walk, next_step,
+    Context, DefaultSpace, DeviceFamily, Extent, Leading, MAX_NESTING, MOST_SAVED_LEADINGS,
+    Observation, Operands, Operator, Origin, PropertyList, Selected, State, Step, Walk, next_step,
 };
 
 /// What a step is as an operand of the grammar's operators, or `None` for one that is not an
@@ -190,14 +190,24 @@ impl Walk<'_> {
                     if let Some(ledger) = &mut self.ledger {
                         ledger.operator(operator.label().as_bytes());
                     }
-                    match signature.map(|signature| grammar.operator(signature)) {
-                        Some(found) => {
-                            for class in found.classes() {
-                                reader.note_repair(class);
-                            }
+                    // ADR 3801's condition for stating the leading: the reader ran the operator
+                    // as written, which every repair but §9.4.1's text object and §7.8.2's
+                    // operands left over denies (`doc/adr/3893`).
+                    let as_written = if let Some(found) =
+                        signature.map(|signature| grammar.operator(signature))
+                    {
+                        for class in found.classes() {
+                            reader.note_repair(class);
                         }
-                        None => grammar.boundary(),
-                    }
+                        found.classes().all(|class| {
+                            class.name
+                                == pdf_model::repair::TEXT_OPERATOR_OUTSIDE_A_TEXT_OBJECT.name
+                                || class.name == pdf_model::repair::OPERANDS_LEFT_OVER.name
+                        })
+                    } else {
+                        grammar.boundary();
+                        false
+                    };
                     // A `d1` makes what this glyph invokes after it uncoloured too (§8.6.8).
                     state.uncoloured |= grammar.ignores_colour();
                     let context = Context {
@@ -233,6 +243,7 @@ impl Walk<'_> {
                             strings: &strings,
                             integer: numbers.last_integer,
                             nonzero: numbers.nonzero,
+                            setting_leading: as_written.then(|| numbers.last_two()),
                             strings_complete,
                             property: property.as_ref(),
                             named_property: last_was_name && operands_read >= 2,
@@ -298,7 +309,7 @@ impl Walk<'_> {
         displaced: &mut Option<super::MovingShow>,
     ) {
         match operator {
-            Operator::Position
+            Operator::Position { .. }
             | Operator::Show {
                 starts_line: true, ..
             } => *displaced = None,
@@ -347,6 +358,11 @@ impl Walk<'_> {
         }
         match *operator {
             Operator::Save => {
+                // Past the reader's own bound a `q` is refused there, and which `Q` restores what
+                // is no longer the walk's to say.
+                if stack.len() >= MOST_SAVED_LEADINGS {
+                    state.leading = Leading::Lost;
+                }
                 if stack.len() < MAX_NESTING {
                     stack.push(state.clone());
                 }
@@ -355,8 +371,18 @@ impl Walk<'_> {
             }
             Operator::Restore => {
                 if let Some(previous) = stack.pop() {
+                    let lost = state.leading == Leading::Lost;
                     *state = previous;
+                    if lost {
+                        state.leading = Leading::Lost;
+                    }
                 }
+            }
+            Operator::SetLeading => {
+                state.set_leading(false, operands.setting_leading);
+            }
+            Operator::Position { sets_leading: true } => {
+                state.set_leading(true, operands.setting_leading);
             }
             Operator::SetFont => {
                 if let Some(name) = operands.first() {
@@ -445,7 +471,10 @@ impl Walk<'_> {
                     self.note_language(&list, context.page);
                 }
             }
-            Operator::Position | Operator::Other => {}
+            Operator::Position {
+                sets_leading: false,
+            }
+            | Operator::Other => {}
         }
     }
 }
@@ -457,6 +486,11 @@ struct Numbers {
     last_integer: Option<i64>,
     /// Whether any number was other than zero.
     nonzero: bool,
+    /// The last two numbers, oldest first, each as the double the reader reads it as, or `None`
+    /// for an integer too large for `i64`: what `TL` and `TD` set the leading from.
+    recent: [Option<f64>; 2],
+    /// How many of `recent` hold a number.
+    held: usize,
 }
 
 impl Numbers {
@@ -464,16 +498,38 @@ impl Numbers {
     fn integer(&mut self, value: i64) {
         self.last_integer = Some(value);
         self.nonzero |= value != 0;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "the reader reads an integer operand as this double"
+        )]
+        self.keep(Some(value as f64));
     }
 
     /// A real operand.
     fn real(&mut self, value: f64) {
         self.nonzero |= value != 0.0;
+        self.keep(Some(value));
     }
 
     /// An integer operand too large for `i64`, which is never zero. It is no `Tr` mode either,
     /// so the last integer is left as it was, as it was when the lexer handed it over as a real.
     const fn wide_integer(&mut self) {
         self.nonzero = true;
+        self.keep(None);
+    }
+
+    /// Keeps `value` as the newest of the last two numbers.
+    const fn keep(&mut self, value: Option<f64>) {
+        if self.held < 2 {
+            self.recent[self.held] = value;
+            self.held = self.held.saturating_add(1);
+        } else {
+            self.recent = [self.recent[1], value];
+        }
+    }
+
+    /// The last two numbers, or fewer where fewer stood, oldest first.
+    fn last_two(&self) -> &[Option<f64>] {
+        &self.recent[..self.held]
     }
 }

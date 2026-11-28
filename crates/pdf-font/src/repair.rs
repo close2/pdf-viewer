@@ -67,6 +67,12 @@ classes! {
     TRUETYPE_INSTRUCTIONS_UNSTARTED = "font/truetype-instructions-unstarted", "ISO 32000-2 §9.9",
         "an embedded TrueType program of the family whose glyphs its instructions construct, whose \
          font or control value program does not run, was drawn from its outlines unhinted";
+    /// A glyph of a hint-reliant TrueType program whose own instructions do not run.
+    TRUETYPE_GLYPH_INSTRUCTIONS_FAILED = "font/truetype-glyph-instructions-failed",
+        "ISO 32000-2 §9.9",
+        "an embedded TrueType program of the family whose glyphs its instructions construct, one \
+         of whose glyphs' own instructions do not run, was drawn with that glyph from its \
+         outline unhinted";
     /// A `/FontFile2` or `/FontFile3` holding a TrueType collection rather than one font.
     COLLECTION_CUT_TO_ONE_FACE = "font/collection-cut-to-one-face", "ISO 32000-2 §9.9",
         "an embedded program that is a TrueType collection was read as the one face its \

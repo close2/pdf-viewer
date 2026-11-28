@@ -29,6 +29,7 @@ impl Walk<'_> {
         let blending = self.page_group(page, index, own);
         let state = State {
             blending: blending.clone(),
+            leading: State::INITIAL_LEADING,
             ..State::default()
         };
         let origin = self.open_record(
@@ -77,6 +78,7 @@ impl Walk<'_> {
                 own_resources,
                 through_page_table,
                 began_in: Spaces::INITIAL,
+                leading: None,
             });
             self.survey.streams.len().saturating_sub(1)
         });
@@ -162,6 +164,7 @@ impl Walk<'_> {
         };
         let state = State {
             blending: blending.clone(),
+            leading: State::INITIAL_LEADING,
             ..State::default()
         };
         for annotation in &annotations {

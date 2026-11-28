@@ -104,7 +104,9 @@
 //! the one added. A `Td` or `TD` from a matrix the walk can state is composed onto it as the reader
 //! composes it (Table 106), so the matrix stays stated (`doc/adr/3736`). Where the walk cannot
 //! state the matrix — a glyph's width moved the text matrix past the line matrix, or a `T*`, `'`
-//! or `"` moved it by the leading — no object is added and the class keeps its refusal. The proof by drawing both files decides as for an operator written out, and the loss
+//! or `"` moved it by a leading the walk cannot state (`doc/adr/3801`; a form's is the one the
+//! survey states at its `Do`, `doc/adr/3893`) — no object is added and the class keeps its
+//! refusal. The proof by drawing both files decides as for an operator written out, and the loss
 //! is `content-as-drawn`: no byte of the producer's is removed, but which matrix the text is drawn
 //! by outside a text object is this reader's reading, not the standard's (`doc/adr/3661`).
 
@@ -487,10 +489,7 @@ fn write_places(
     for (id, resources) in hexadecimal::streams(document, &pages, survey) {
         walk = match (walked, follows.get(&id)) {
             (Some(previous), Some(before)) if previous == *before => walk.into_the_next_stream(),
-            _ => Walk::starting_in(
-                began_in.get(&id).copied().unwrap_or(Spaces::INITIAL),
-                page_content.contains(&id),
-            ),
+            _ => Walk::beginning(began_in.get(&id).copied(), page_content.contains(&id)),
         };
         walked = Some(id);
         let object = document.get(id);
@@ -552,25 +551,30 @@ fn write_places(
     Ok(out)
 }
 
-/// The colour spaces each stream the survey opened began in, so that this walk judges a colour
-/// operator against the space the reader draws it in: a form `XObject` inherits the spaces in
-/// force at its `Do` (ISO 32000-2 §8.10.1, `doc/adr/3697`). A stream the survey began in two
-/// states — a form painted on two pages under different spaces — is judged against neither
-/// ([`Spaces::UNCOUNTED`]), so none of its colour operators is written. A page's own `/Contents`
-/// is in no entry and starts in §8.4.1's initial state.
-fn streams_began_in(survey: Option<&Survey>) -> BTreeMap<ObjectId, Spaces> {
-    let mut out: BTreeMap<ObjectId, Spaces> = BTreeMap::new();
+/// The colour spaces and the text leading each stream the survey opened began in, so that this
+/// walk judges a colour operator against the space the reader draws it in and moves by the leading
+/// the reader holds: a form `XObject` inherits both from the state in force at its `Do` (ISO
+/// 32000-2 §8.10.1, `doc/adr/3697`, `doc/adr/3893`). A stream the survey began in two states — a
+/// form painted under different spaces or leadings — is judged against neither
+/// ([`Spaces::UNCOUNTED`], no leading), so none of its colour operators is written and no move by
+/// its leading is stated. A page's own `/Contents` is in no entry and starts in §8.4.1's initial
+/// state.
+fn streams_began_in(survey: Option<&Survey>) -> BTreeMap<ObjectId, (Spaces, Option<f32>)> {
+    let mut out: BTreeMap<ObjectId, (Spaces, Option<f32>)> = BTreeMap::new();
     for opened in survey.map_or(&[][..], Survey::opened_streams) {
         let Some(id) = opened.object else {
             continue;
         };
         out.entry(id)
-            .and_modify(|spaces| {
+            .and_modify(|(spaces, leading)| {
                 if *spaces != opened.began_in {
                     *spaces = Spaces::UNCOUNTED;
                 }
+                if *leading != opened.leading {
+                    *leading = None;
+                }
             })
-            .or_insert(opened.began_in);
+            .or_insert((opened.began_in, opened.leading));
     }
     out
 }
@@ -1047,7 +1051,8 @@ struct Walk {
 #[derive(Default)]
 struct Leading {
     /// The leading in force, in the single precision the reader holds it in; `None` where it
-    /// cannot be stated: in a stream that inherits the invoking state's (§8.10.1), after a `TL`
+    /// cannot be stated: in a stream that inherits an invoking state's the survey does not state
+    /// (§8.10.1), after a `TL`
     /// or `TD` this reader may not have run as written, or once more states were saved than the
     /// walk keeps.
     held: Option<f32>,
@@ -1063,6 +1068,16 @@ impl Leading {
     const fn initial() -> Self {
         Self {
             held: Some(0.0),
+            saved: Vec::new(),
+            lost: false,
+        }
+    }
+
+    /// A stream that inherits the invoking state's leading (§8.10.1): `held` where the survey
+    /// states the leading in force at the `Do` (`doc/adr/3893`), none otherwise.
+    const fn inherited(held: Option<f32>) -> Self {
+        Self {
+            held,
             saved: Vec::new(),
             lost: false,
         }
@@ -1314,19 +1329,27 @@ const MOST_STARTS: usize = 64;
 const MOST_SECTIONS: usize = 1024;
 
 impl Walk {
-    /// The walk at the start of a stream that begins in `spaces` ([`streams_began_in`]): a page's
-    /// content with §9.3.1's initial leading (`page`), any other stream with the one in force where
-    /// it was invoked, which the walk does not state.
-    fn starting_in(spaces: Spaces, page: bool) -> Self {
+    /// The walk at the start of a stream that begins in `spaces` with `leading`
+    /// ([`streams_began_in`]): a page's content with §9.3.1's initial leading, a form with the one
+    /// in force at its `Do` where the survey states it.
+    fn starting_in(spaces: Spaces, leading: Leading) -> Self {
         Self {
             grammar: Grammar::starting_in(spaces),
-            leading: if page {
-                Leading::initial()
-            } else {
-                Leading::default()
-            },
+            leading,
             ..Self::default()
         }
+    }
+
+    /// The walk at the start of a stream the survey began in `began`, its spaces and leading
+    /// where it opened the stream: a page's own content (`page`) from §9.3.1's initial leading.
+    fn beginning(began: Option<(Spaces, Option<f32>)>, page: bool) -> Self {
+        let (spaces, leading) = began.unwrap_or((Spaces::INITIAL, None));
+        let leading = if page {
+            Leading::initial()
+        } else {
+            Leading::inherited(leading)
+        };
+        Self::starting_in(spaces, leading)
     }
 
     /// The walk at the start of the next stream of the same page's content.

@@ -762,9 +762,9 @@ through "the enclosing transparency group or page" whatever its space, so a page
 `/DeviceRGB`, `/DeviceGray`, `CalGray`, `CalRGB` or `ICCBased` is separated too: its process
 separation is the page in its own space, where a spot mark paints the components white
 (`Compositing::paint_beside`, the run's `Interpreter::spots_beside`), and the list carries the spot
-planes beside it (`DisplayList::set_spot_planes`); the matte goes under it in its own components
-before its curve or cube and the planes are multiplied in after (`separation::matte`,
-`resolve_over_device`). No process name is the device's on such a page or inside such a group on a
+planes beside the conversion that carries it onto the press's four inks
+(`DisplayList::set_spot_planes`, ADR 3857, ADR 3895), where they are multiplied in as a press page's
+are (`separation::resolve`). No process name is the device's on such a page or inside such a group on a
 spot plane (`DeviceSpots::outside_native`). The spot planes are held to the process plane by
 `DisplayList::shape_digest`, so a group drawn in a space of its own no longer gives a page up; a run
 in the simulated press takes its four components as the space in force; a press that cannot hold a
