@@ -231,7 +231,7 @@ impl Walk<'_> {
     /// reader resets at the beginning of such a group's execution, and a soft mask's group is evaluated from the initial graphics state,
     /// text state included, under its own coordinate system (§11.6.5.1), which is what the
     /// interpreter runs it under.
-    fn enter_frame(
+    pub(super) fn enter_frame(
         &mut self,
         resources: Dictionary,
         ctm: Transform,
@@ -266,7 +266,7 @@ impl Walk<'_> {
 
     /// Puts the enclosing stream's state back, returning the form's edits, the graphics states
     /// its edits name and the resources its names were resolved in.
-    fn leave_frame(
+    pub(super) fn leave_frame(
         &mut self,
         saved: Frame,
         entered: Entered,

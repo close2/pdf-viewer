@@ -236,9 +236,11 @@
 //! (path construction and the cut), `frames` (`Do`, forms and the frame a stream runs in),
 //! `images` (the plans that clear an image's samples), `inline` (the inline image splice),
 //! `graphics_state` (`gs` and soft masks), `regions` (the region in the stream's space) and
-//! `marked` (marked-content sequences the removal reaches); `forms`, `located`, `mesh`, `paths`,
-//! `shading` and `type3` are the constructions those concerns call, `overlay` draws Table 195's
-//! `/RO` once they are done, and `traces` finds what else in the file describes the region.
+//! `marked` (marked-content sequences the removal reaches) and `tiling` (a tiling pattern's cell
+//! under the region, ADR 3946); `forms`, `located`, `mesh`, `paths`, `shading` and `type3` are the
+//! constructions those concerns call, `overlay` draws Table 195's `/RO` once they are done,
+//! `traces` finds what else in the file describes the region, and `verify` reads the written file
+//! back before anything is reported (ADR 3945).
 
 mod deep;
 mod forms;
@@ -256,9 +258,11 @@ mod paths;
 mod regions;
 mod shading;
 mod text;
+mod tiling;
 mod traces;
 mod type3;
 mod undrawn;
+mod verify;
 mod xfa;
 
 use std::collections::{HashMap, HashSet};
@@ -294,6 +298,12 @@ const STALE_PAGE_ENTRIES: [&[u8]; 4] = [b"PieceInfo", b"LastModified", b"Thumb",
 /// §14.5's `/PieceInfo` and Table 93's `/LastModified` (ADR 3717), and its §14.3.2 `/Metadata`
 /// packet (ADR 3725).
 const STALE_FORM_ENTRIES: [&[u8]; 3] = [b"PieceInfo", b"LastModified", b"Metadata"];
+
+/// The entries of an image `XObject` whose samples the removal destroyed that describe the
+/// samples before it: its §14.3.2 `/Metadata` packet, which may hold a thumbnail of the picture
+/// and words about it, and §14.11.7's `/OPI`, a proxy's link to the original it stands for
+/// (2324-D05, ADR 3948).
+const STALE_IMAGE_ENTRIES: [&[u8]; 2] = [b"Metadata", b"OPI"];
 
 /// One document's `/Redact` annotations applied, and the result written as a new file.
 #[derive(Debug, Clone, PartialEq)]
@@ -372,6 +382,8 @@ pub(crate) fn run(
     let mut departures: Vec<(usize, String)> = Vec::new();
     let mut invalidated: Vec<(Option<usize>, String)> = Vec::new();
     let mut removals: Vec<(Option<usize>, String)> = Vec::new();
+    let mut checks: Vec<verify::Check> = Vec::new();
+    let mut image_entries: Vec<(usize, String)> = Vec::new();
 
     for index in 0..pages.len() {
         let Some((page, page_id)) = pages
@@ -400,10 +412,23 @@ pub(crate) fn run(
                 // the region's content already gone, and the forms are drawn over it.
                 let stated = regions.iter().map(|region| &region.overlay);
                 let after = overlay::after_removal(document, &page.resources, edit.content, stated);
+                checks.push(verify::Check {
+                    index,
+                    boxes: regions
+                        .iter()
+                        .flat_map(|region| region.boxes.iter().copied())
+                        .collect(),
+                    removed_end: after.removed_end,
+                });
                 departures.extend(after.departure.map(|why| (index.saturating_add(1), why)));
                 invalidated.extend(
                     stale_entries(document, &page.dict, &edit.forms)
                         .map(|what| (Some(index.saturating_add(1)), what)),
+                );
+                image_entries.extend(
+                    stale_image_entries(document, &images)
+                        .into_iter()
+                        .map(|what| (index.saturating_add(1), what)),
                 );
                 let removed = removed_with(document, &page.dict, &regions, index, &mut removals);
                 if edit.described > 0 {
@@ -443,7 +468,14 @@ pub(crate) fn run(
     // so the producer's covered marks are not left in the file for pages that only inherit the
     // name (ADR 3861).
     undrawn::adopt(document, &mut applied, &counts);
-    let written = write_document(document, root, &mut applied, plan, sinks, protect)?;
+    let written = write_document(
+        document,
+        root,
+        &mut applied,
+        (plan, &checks),
+        sinks,
+        protect,
+    )?;
     if written.dangling {
         report.warnings.push(Warning {
             source: plan.source,
@@ -468,6 +500,16 @@ pub(crate) fn run(
     });
     let catalog = written.catalog_pieces;
     report_departures(report, plan.source, departures, invalidated, catalog);
+    for (page, what) in image_entries {
+        report.departures.push(Departure {
+            source: plan.source,
+            page: Some(page),
+            detail: format!(
+                "§14.3.2 and §12.5.6.23: {what} not written; each described the samples the \
+                 removal destroyed"
+            ),
+        });
+    }
     removals.extend(written.restated.into_iter().map(|detail| (None, detail)));
     report_traces(report, plan.source, removals, written.survivors);
     Ok(())
@@ -626,6 +668,32 @@ fn stale_entries<'a>(
         })
     });
     page_phrase.into_iter().chain(form_phrases)
+}
+
+/// What each image whose samples the removal destroyed stated of them before it, and is written
+/// without ([`STALE_IMAGE_ENTRIES`]), one phrase per image.
+fn stale_image_entries(document: &Document, images: &[ClearedImage]) -> Vec<String> {
+    let mut ids: Vec<ObjectId> = images.iter().map(|image| image.id).collect();
+    ids.sort_by_key(|id| id.number);
+    ids.dedup();
+    ids.into_iter()
+        .filter_map(|id| {
+            let object = document.get(id);
+            let stream = object.as_stream()?;
+            let stated: Vec<String> = STALE_IMAGE_ENTRIES
+                .iter()
+                .filter(|key| {
+                    stream
+                        .dict
+                        .iter()
+                        .any(|(name, value)| name.as_bytes() == **key && *value != Object::Null)
+                })
+                .map(|key| format!("/{}", String::from_utf8_lossy(key)))
+                .collect();
+            (!stated.is_empty())
+                .then(|| format!("image XObject {}'s {}", id.number, stated.join(" and ")))
+        })
+        .collect()
 }
 
 /// One image `XObject` whose samples the removal destroyed: its object, the re-encoded
@@ -972,6 +1040,9 @@ struct PageEdit {
     /// How many inline images (§8.9.7) this page spliced — each had its region samples
     /// destroyed in the content stream, so each counts among the report's destroyed images.
     inline_images: usize,
+    /// How many of those a read-back walk found spliced differently from the written file
+    /// (`verify`).
+    inline_held: usize,
     /// How many painted paths (§8.5) this page cut to the region's complement.
     paths: usize,
     /// The form `XObject`s whose own content streams the removal edited (§8.10).
@@ -1113,16 +1184,35 @@ fn plan_page(
     regions: &[Redaction],
     (counts, image_samples): (&HashMap<u32, usize>, u64),
 ) -> Result<PageEdit, String> {
+    let content = page.content(document);
+    let boxes: Vec<[f32; 4]> = regions
+        .iter()
+        .flat_map(|region| region.boxes.iter().copied())
+        .collect();
+    walk_page(
+        document,
+        page,
+        &boxes,
+        (counts, image_samples),
+        (&content, false),
+    )
+}
+
+/// [`plan_page`]'s walk of one content stream under the region boxes in default user space:
+/// the page's own content, or — where `reading_back` — the part of a written page's content
+/// that comes before the `/RO` forms drawn over the region (`verify`).
+fn walk_page(
+    document: &Document,
+    page: &Page,
+    boxes: &[[f32; 4]],
+    (counts, image_samples): (&HashMap<u32, usize>, u64),
+    (content, reading_back): (&[u8], bool),
+) -> Result<PageEdit, String> {
     let draw = crate::render::page_to_draw(page, None, false);
     let interpretation = interpret(document, &draw);
     let base = base_transform(page);
-    let region_boxes: Vec<[f32; 4]> = regions
-        .iter()
-        .flat_map(|region| region.boxes.iter())
-        .map(|user| map_box(base, *user))
-        .collect();
+    let region_boxes: Vec<[f32; 4]> = boxes.iter().map(|user| map_box(base, *user)).collect();
 
-    let content = page.content(document);
     let mut walk = Walk::new(
         document,
         page,
@@ -1131,7 +1221,8 @@ fn plan_page(
         counts,
     );
     walk.image_samples = image_samples;
-    let (edit, outcomes) = walk.run(&content)?;
+    walk.reading_back = reading_back;
+    let (edit, outcomes) = walk.run(content)?;
     // A form the region meets differently at two of its placements is one stream asked to be
     // written two ways; the first walk finds which, and a second writes each placement's own
     // (ADR 1363).
@@ -1141,8 +1232,9 @@ fn plan_page(
     } else {
         let mut walk = Walk::new(document, page, &interpretation, region_boxes, counts);
         walk.image_samples = image_samples;
+        walk.reading_back = reading_back;
         walk.split = split;
-        walk.run(&content)?.0
+        walk.run(content)?.0
     };
     edit.runs = traces::removed_runs(&interpretation, &edit.removed_codes);
     Ok(edit)
@@ -1994,6 +2086,15 @@ struct Walk<'a> {
     /// The most samples a `JPXDecode` image is decoded to at full resolution
     /// ([`RedactPlan::image_samples`]).
     image_samples: u64,
+    /// Whether this walk reads a written file back (`verify`) rather than plans a removal: the
+    /// stream walked stops before the `/RO` forms drawn over the region, whose codes the
+    /// interpreter placed after it; a shading's located data is not asked for again, because the
+    /// cut that destroyed it is rewritten by every walk; and an inline image counts as still held
+    /// only where its splice would change it.
+    reading_back: bool,
+    /// How many inline images meeting the region a read-back walk would splice differently from
+    /// how the written file holds them.
+    inline_held: usize,
     /// Every placement of a form `XObject` that is an object, in the order the walk reached it,
     /// with the edited stream it asked for or `None` where the region left it alone — what the
     /// first walk of a page learns, and a form whose placements disagree is split by (ADR 1363).
@@ -2071,6 +2172,8 @@ impl<'a> Walk<'a> {
             forms_open: Vec::new(),
             inside_shared: 0,
             image_samples: ORDINARY_JPX_SAMPLES,
+            reading_back: false,
+            inline_held: 0,
             form_outcomes: Vec::new(),
             split: HashMap::new(),
             placements: HashMap::new(),
@@ -2093,7 +2196,12 @@ impl<'a> Walk<'a> {
     /// outcome, or a refusal by name.
     fn run(mut self, content: &[u8]) -> Result<(PageEdit, FormOutcomes), String> {
         self.run_stream(content)?;
-        if self.code_index != self.quads.len() {
+        let outrun = if self.reading_back {
+            self.code_index > self.quads.len()
+        } else {
+            self.code_index != self.quads.len()
+        };
+        if outrun {
             return Err(format!(
                 "the content walk found {} code(s) where the interpreter placed {}; the page is \
                  refused rather than cut against a walk the interpreter does not confirm",
@@ -2109,6 +2217,7 @@ impl<'a> Walk<'a> {
                 removed: self.removed,
                 clears: self.clears,
                 inline_images: self.inline_cleared,
+                inline_held: self.inline_held,
                 paths: self.paths_cut,
                 forms: self.form_edits,
                 states: self.added_states,
@@ -2677,73 +2786,13 @@ fn cleared_image_samples(
         .first()
         .ok_or_else(|| "no placement to clear".to_owned())?;
     let layout = first.layout;
-    // All placements of one object read the same image, so any one's samples are the object's;
-    // a codec-free image reads its packed samples from the stream instead. Either way the
-    // placements' regions are unioned onto the samples below.
-    let (mut samples, written) = match &first.source {
-        Source::Packed => {
-            let image = document
-                .image_stream(stream)
-                .ok_or_else(|| "the image no longer decodes to samples".to_owned())?;
-            if image.codec.is_some() {
-                return Err(
-                    "the image is behind a codec whose samples this removal does not re-encode"
-                        .to_owned(),
-                );
-            }
-            (image.data.to_vec(), Described::Carried)
-        }
-        Source::Filtered(data) => (data.to_vec(), Described::Filtered { bits: layout.bits }),
-        Source::Own(decoded) => (
-            decoded.samples.to_vec(),
-            Described::Own {
-                layout,
-                own: Arc::clone(&decoded.own),
-            },
-        ),
-    };
-    let stride = row_stride(layout).ok_or_else(|| "the image grid overflows".to_owned())?;
-    let expected = stride
-        .checked_mul(layout.height)
-        .ok_or_else(|| "the image grid overflows".to_owned())?;
-    if samples.len() < expected {
-        return Err("the image sample data is shorter than its declared grid".to_owned());
-    }
-    // The opacity channel is one component on the picture's grid, at the picture's own written
-    // depth.
-    let mut opacity = match &first.source {
-        Source::Own(decoded) => decoded.opacity.as_ref().map(|alpha| {
-            (
-                alpha.to_vec(),
-                ImageLayout {
-                    components: 1,
-                    bits: decoded.own.bits,
-                    ..layout
-                },
-            )
-        }),
-        Source::Packed | Source::Filtered(_) => None,
-    };
-    for clear in placements {
-        clear_region(
-            &mut samples,
-            stride,
-            clear.layout,
-            (clear.ctm, &clear.regions),
-            clear.fill.as_deref(),
-        );
-        if let Some((channel, channel_layout)) = opacity.as_mut() {
-            let stride =
-                row_stride(*channel_layout).ok_or_else(|| "the image grid overflows".to_owned())?;
-            clear_region(
-                channel,
-                stride,
-                *channel_layout,
-                (clear.ctm, &clear.regions),
-                None,
-            );
-        }
-    }
+    let Grid {
+        mut samples,
+        written,
+        mut opacity,
+        stride,
+    } = image_grid(document, stream, placements)?;
+    clear_placements(&mut samples, opacity.as_mut(), stride, placements)?;
     if let Source::Own(decoded) = &first.source
         && decoded.own.written_as_jpx()
     {
@@ -2774,6 +2823,134 @@ fn cleared_image_samples(
         written,
         opacity,
     })
+}
+
+/// An image's samples on the grid its placements address, before any is cleared.
+struct Grid {
+    samples: Vec<u8>,
+    written: Described,
+    /// §7.4.9's opacity channel and its layout, where the codestream carried one.
+    opacity: Option<(Vec<u8>, ImageLayout)>,
+    stride: usize,
+}
+
+/// The samples [`cleared_image_samples`] clears: the stream's own for a codec-free image, the
+/// ones decoded at planning time for a codec image.
+fn image_grid(
+    document: &Document,
+    stream: &Stream,
+    placements: &[ImageClear],
+) -> Result<Grid, String> {
+    let first = placements
+        .first()
+        .ok_or_else(|| "no placement to clear".to_owned())?;
+    let layout = first.layout;
+    // All placements of one object read the same image, so any one's samples are the object's;
+    // a codec-free image reads its packed samples from the stream instead. Either way the
+    // placements' regions are unioned onto the samples below.
+    let (samples, written) = match &first.source {
+        Source::Packed => {
+            let image = document
+                .image_stream(stream)
+                .ok_or_else(|| "the image no longer decodes to samples".to_owned())?;
+            if image.codec.is_some() {
+                return Err(
+                    "the image is behind a codec whose samples this removal does not re-encode"
+                        .to_owned(),
+                );
+            }
+            (image.data.to_vec(), Described::Carried)
+        }
+        Source::Filtered(data) => (data.to_vec(), Described::Filtered { bits: layout.bits }),
+        Source::Own(decoded) => (
+            decoded.samples.to_vec(),
+            Described::Own {
+                layout,
+                own: Arc::clone(&decoded.own),
+            },
+        ),
+    };
+    let stride = row_stride(layout).ok_or_else(|| "the image grid overflows".to_owned())?;
+    let expected = stride
+        .checked_mul(layout.height)
+        .ok_or_else(|| "the image grid overflows".to_owned())?;
+    if samples.len() < expected {
+        return Err("the image sample data is shorter than its declared grid".to_owned());
+    }
+    // The opacity channel is one component on the picture's grid, at the picture's own written
+    // depth.
+    let opacity = match &first.source {
+        Source::Own(decoded) => decoded.opacity.as_ref().map(|alpha| {
+            (
+                alpha.to_vec(),
+                ImageLayout {
+                    components: 1,
+                    bits: decoded.own.bits,
+                    ..layout
+                },
+            )
+        }),
+        Source::Packed | Source::Filtered(_) => None,
+    };
+    Ok(Grid {
+        samples,
+        written,
+        opacity,
+        stride,
+    })
+}
+
+/// Clears every placement's region on the samples and on the opacity channel beside them.
+fn clear_placements(
+    samples: &mut [u8],
+    mut opacity: Option<&mut (Vec<u8>, ImageLayout)>,
+    stride: usize,
+    placements: &[ImageClear],
+) -> Result<(), String> {
+    for clear in placements {
+        clear_region(
+            samples,
+            stride,
+            clear.layout,
+            (clear.ctm, &clear.regions),
+            clear.fill.as_deref(),
+        );
+        if let Some((channel, channel_layout)) = opacity.as_deref_mut() {
+            let stride =
+                row_stride(*channel_layout).ok_or_else(|| "the image grid overflows".to_owned())?;
+            clear_region(
+                channel,
+                stride,
+                *channel_layout,
+                (clear.ctm, &clear.regions),
+                None,
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Whether clearing the placements' regions would change a sample of the image as it stands:
+/// the read-back of a written file (`verify`) asks it of every image the region meets, so a
+/// sample that survived anywhere under the region is found, whatever value it was destroyed to.
+fn region_still_held(
+    document: &Document,
+    stream: &Stream,
+    placements: &[ImageClear],
+) -> Result<bool, String> {
+    let Grid {
+        samples,
+        mut opacity,
+        stride,
+        ..
+    } = image_grid(document, stream, placements)?;
+    let before = (
+        samples.clone(),
+        opacity.as_ref().map(|(channel, _)| channel.clone()),
+    );
+    let mut samples = samples;
+    clear_placements(&mut samples, opacity.as_mut(), stride, placements)?;
+    Ok(before.0 != samples || before.1 != opacity.map(|(channel, _)| channel))
 }
 
 /// Clears every sample whose centre lies in a region box under one placement: to the domain's
@@ -3144,7 +3321,7 @@ fn write_document(
     document: &Document,
     root: ObjectId,
     applied: &mut [AppliedPage],
-    plan: &RedactPlan,
+    (plan, checks): (&RedactPlan, &[verify::Check]),
     sinks: &dyn Sinks,
     protect: Option<&Protect>,
 ) -> Result<Written, Refusal> {
@@ -3171,7 +3348,7 @@ fn write_document(
             .replace(0, page.page_id)
             .map_err(|error| Refusal::Assembly(error.to_string()))?;
     }
-    let (mut replaced, mut restated_slots, restated_tree, copy_keys) =
+    let (mut replaced, mut restated_slots, restated_tree, copy_keys, kept_appearances) =
         cut_traces(&mut assembly, document, (root, &catalog), applied)?;
     // A structure tree root the catalog states directly, restated, is written into the catalog,
     // which is then replaced rather than copied (ADR 3845).
@@ -3320,7 +3497,8 @@ fn write_document(
             .map_err(|error| Refusal::Assembly(error.to_string()))?;
     }
 
-    let survivors = look_outside(&assembly, document, root, applied, &replaced);
+    let mut survivors = look_outside(&assembly, document, root, applied, &replaced);
+    survivors.extend(kept_appearances);
 
     let version = document
         .version()
@@ -3332,18 +3510,34 @@ fn write_document(
         label: None,
         title: None,
     });
-    let mut writer = sinks.open(&expanded.name).map_err(|error| Refusal::Sink {
-        name: expanded.name.clone(),
-        error,
-    })?;
+    // The file is written in memory first and read back (`verify`): what reaches the sink is a
+    // file the removal's own walk found nothing left in, and a file it did find something in is
+    // refused before a byte of it is written (ADR 3945).
+    let mut bytes: Vec<u8> = Vec::new();
     let written = Protect::write(
         protect,
         &assembly,
         version,
         Options::new(Form::of(document)),
-        &mut writer,
+        &mut bytes,
     )
     .map_err(|error| Refusal::Assembly(format!("{}: {error}", expanded.name)))?;
+    let image_samples = plan.image_samples.unwrap_or(ORDINARY_JPX_SAMPLES);
+    verify::written(&bytes, protect, checks, image_samples).map_err(|found| {
+        Refusal::Assembly(format!(
+            "§12.5.6.23: {}: the written file was read back and {found}; it is refused rather \
+             than reported as a redaction",
+            expanded.name
+        ))
+    })?;
+    let mut writer = sinks.open(&expanded.name).map_err(|error| Refusal::Sink {
+        name: expanded.name.clone(),
+        error,
+    })?;
+    writer.write_all(&bytes).map_err(|error| Refusal::Sink {
+        name: expanded.name.clone(),
+        error,
+    })?;
     writer.flush().map_err(|error| Refusal::Sink {
         name: expanded.name.clone(),
         error,
@@ -3478,13 +3672,15 @@ fn removed_annotations(applied: &[AppliedPage]) -> HashSet<ObjectId> {
 }
 
 /// What [`cut_traces`] replaced, each slot it reserved with what goes into it, a structure tree
-/// root the catalog states directly, restated, for the catalog to be written with, and each
-/// placement copy's own parent-tree key, by its page's index and the page's form edit.
+/// root the catalog states directly, restated, for the catalog to be written with, each
+/// placement copy's own parent-tree key, by its page's index and the page's form edit, and each
+/// widget outside the region whose appearance still draws a removed value (`traces`).
 type Cut = (
     HashSet<ObjectId>,
     Vec<(ObjectId, traces::Restated)>,
     Option<traces::Restated>,
     Vec<((usize, usize), i64)>,
+    Vec<String>,
 );
 
 /// What [`key_placement_copies`] restates of the structure tree.
@@ -3728,7 +3924,7 @@ fn cut_traces(
             })
         })
         .collect();
-    let mut restated = traces::field_values(document, &gone_set);
+    let (mut restated, kept_appearances) = traces::field_values(document, &gone_set);
     let placements: Vec<(ObjectId, usize, ObjectId)> = applied
         .iter()
         .flat_map(|page| {
@@ -3775,9 +3971,9 @@ fn cut_traces(
         restated_slots.push((slot, item));
     }
     if !place_leaf(assembly, &mut keyed, node, (&mut restated_slots, &mut tree))? {
-        return Ok((replaced, restated_slots, tree, Vec::new()));
+        return Ok((replaced, restated_slots, tree, Vec::new(), kept_appearances));
     }
-    Ok((replaced, restated_slots, tree, keyed.keys))
+    Ok((replaced, restated_slots, tree, keyed.keys, kept_appearances))
 }
 
 /// Gives the parent tree's new leaf a slot and its reference a place after every producer kid:
@@ -4701,6 +4897,7 @@ fn build_cleared_image(
                 // and that page keeps its own base and its own variants — the same position that
                 // page's un-destroyed samples are already in.
                 b"Filter" | b"DecodeParms" | b"DP" | b"Length" | b"Alternates" => {}
+                key if STALE_IMAGE_ENTRIES.contains(&key) => {}
                 _ => {
                     dict.insert(
                         key.clone(),
@@ -4796,6 +4993,7 @@ fn own_dictionary(
         let dropped = match key.as_bytes() {
             b"Filter" | b"DecodeParms" | b"DP" | b"Length" | b"Alternates"
             | b"BitsPerComponent" | b"Decode" => true,
+            key if STALE_IMAGE_ENTRIES.contains(&key) => true,
             b"SMaskInData" => !own.written_as_jpx(),
             b"ColorSpace" => !stated,
             b"SMask" | b"Mask" => image.opacity.is_some(),

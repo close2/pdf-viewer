@@ -1,0 +1,114 @@
+//! The written file read back before the redaction is reported, ISO 32000-2 §12.5.6.23.
+//!
+//! > Interactive PDF processors that support redaction annotations shall provide a mechanism for
+//! > applying content removal, and they shall remove all traces of the specified content.
+//!
+//! The removal decides what to take from the source, and the serialiser decides how the result is
+//! laid out in bytes; a fault in either, or in the seam between them, would leave in the written
+//! file what the region covered, and every other check in this module reads the source. So the
+//! bytes that would go to the sink are opened again, and each redacted page is walked once more
+//! under its own region, exactly as the removal walked the source, in the page's content before
+//! the `/RO` forms drawn over it and in every form it draws: no code the output places may meet the
+//! region, and no sample of an image or an inline image under it may differ from what clearing it
+//! would leave. Anything found refuses the output instead of reporting it written (2324-D09,
+//! ADR 3945).
+//!
+//! **Text and image data are what is read back; a cut is not.** A painted path's cut and a
+//! shading's destroyed located data are geometry the walk writes anew each time it meets them, so
+//! walking them again proves nothing about the file; ADR 1195's margin proof is their check.
+//!
+//! **What this check cannot see is the same as what the removal cannot see**, because it is the
+//! removal's own walk: a carrier the walk does not enter is unread by both. What it adds is that
+//! the walk's verdict is taken from the written file rather than assumed to have reached it.
+
+use std::collections::HashMap;
+
+use pdf_model::Pages;
+use pdf_syntax::object::ObjectId;
+use pdf_syntax::{Document, Limits};
+
+use super::{ImageClear, reference_counts, region_still_held, walk_page};
+use crate::Protect;
+
+/// One redacted page of the written file and the region it was redacted under.
+pub(super) struct Check {
+    /// The page's index, which the rewrite keeps.
+    pub(super) index: usize,
+    /// The region boxes, in default user space.
+    pub(super) boxes: Vec<[f32; 4]>,
+    /// Where the content the removal wrote ends and the `/RO` forms drawn over it begin.
+    pub(super) removed_end: usize,
+}
+
+/// Reads the written bytes back and returns, for the first page that still holds what its region
+/// covered, what it holds.
+pub(super) fn written(
+    bytes: &[u8],
+    protect: Option<&Protect>,
+    checks: &[Check],
+    image_samples: u64,
+) -> Result<(), String> {
+    if checks.is_empty() {
+        return Ok(());
+    }
+    let document = match protect {
+        Some(protect) => Document::open_with_password(
+            bytes.to_vec(),
+            Limits::DEFAULT,
+            protect.owner_password.reveal(),
+        ),
+        None => Document::open_with_limits(bytes.to_vec(), Limits::DEFAULT),
+    }
+    .map_err(|error| format!("the written file does not open again: {error}"))?;
+    let counts = reference_counts(&document);
+    let pages = Pages::new(&document);
+    for check in checks {
+        let shown = check.index.saturating_add(1);
+        let page = pages
+            .get(check.index)
+            .ok_or_else(|| format!("the written file has no page {shown}"))?;
+        let content = page.content(&document);
+        let removed = content.get(..check.removed_end).ok_or_else(|| {
+            format!("page {shown}'s written content is shorter than the content the removal wrote")
+        })?;
+        let again = walk_page(
+            &document,
+            &page,
+            &check.boxes,
+            (&counts, image_samples),
+            (removed, true),
+        )
+        .map_err(|why| format!("page {shown} could not be walked again: {why}"))?;
+        if again.removed > 0 {
+            return Err(format!(
+                "page {shown} still places {} code(s) in the region",
+                again.removed
+            ));
+        }
+        if again.inline_held > 0 {
+            return Err(format!(
+                "page {shown} still holds {} inline image(s) with samples the region covered",
+                again.inline_held
+            ));
+        }
+        let mut grouped: HashMap<ObjectId, Vec<ImageClear>> = HashMap::new();
+        for clear in again.clears {
+            grouped.entry(clear.image_id).or_default().push(clear);
+        }
+        for (id, placements) in grouped {
+            let object = document.get(id);
+            let stream = object
+                .as_stream()
+                .ok_or_else(|| format!("image object {} is not a stream", id.number))?;
+            if region_still_held(&document, stream, &placements)
+                .map_err(|why| format!("image object {}: {why}", id.number))?
+            {
+                return Err(format!(
+                    "page {shown} draws image object {} with samples the region covered",
+                    id.number
+                ));
+            }
+        }
+    }
+    Ok(())
+}

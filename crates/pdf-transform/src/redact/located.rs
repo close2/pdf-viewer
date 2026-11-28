@@ -222,6 +222,9 @@ impl Walk<'_> {
     }
 
     fn request(&mut self, category: Category, name: &[u8], entry: &Object, to_display: Transform) {
+        if self.reading_back {
+            return;
+        }
         let key = match entry {
             Object::Reference(id) => Key::Object(*id),
             _ => Key::Direct {

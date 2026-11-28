@@ -51,6 +51,9 @@ impl Walk<'_> {
         // ends at `EI` itself so that separator crosses the output byte for byte with the rest of
         // the surrounding stream. Trimming the white space back off `resume` finds it.
         let end = end_of_ei(content, bi_start, scan.resume);
+        if self.reading_back && content.get(bi_start..end) != Some(replacement.as_slice()) {
+            self.inline_held = self.inline_held.saturating_add(1);
+        }
         self.edits.push((bi_start, end, replacement));
         self.inline_cleared = self.inline_cleared.saturating_add(1);
         Ok(())
