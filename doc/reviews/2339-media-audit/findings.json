@@ -1,0 +1,118 @@
+[
+ {
+  "id": "2339-U01",
+  "severity": "medium",
+  "kind": "wrong-behaviour",
+  "clauses": [
+   "13.2.3.3",
+   "13.4"
+  ],
+  "principle": "CLAUDE.md principle 5, clause 13 entry: video opened 'with interlaced H.264 left on the hand-off by name'; RFC 0015 section 6; ADR 3526 item 3",
+  "summary": "A field-coded (interlaced or MBAFF) H.264 clip is never handed to this machine's player. The worker answers FRAME_INTERLACED, the host maps it to MediaError::Interlaced, and VideoPlayer ends the clip with Seen::HandOn, whose sentence says 'the clip is this machine's own player's'. No window acts on HandOn: quorra, GTK, Qt, the C ABI and the native window only print or say Seen::sentence(). The clip is said to be handed on, and nothing is handed. The poster path refuses the same clip with a sentence and no hand-off.",
+  "code": "crates/viewer-host/src/video.rs:1398-1401 (Interlaced -> stop_saying(Seen::HandOn(..))); crates/viewer-host/src/video.rs:255-256 (HandOn documented as 'is the machine's player's'); crates/viewer-ui/src/bin/quorra/pictures.rs:101, crates/viewer-gtk/src/host/pictures.rs:122, crates/viewer-qt/src/host/pictures.rs:43, crates/viewer-ffi/src/window/pictures.rs:66, crates/viewer-host/src/native_window.rs:1352 (each only says the sentence); crates/viewer-host/src/video/poster.rs:317-321; crates/pdf-model/src/media/container.rs:216-219 ('is refused or handed on by the player, by name')",
+  "evidence": "ADR 3526 lines 40-42: interlaced H.264 'is VideoError::Interlaced, said by name and handed to this machine's own player'. RFC 0015 section 6: 'interlaced video stays on the hand-off, said by name, never a silent region'. grep for HandOn across crates/ finds only its definition, its sentence arm, the one construction at video.rs:1398 and one test match in viewer-host/tests/audio_in_use.rs:1374; no window branches on it. There is a second cost. A clip played here has clip.temporary_file set to None (crates/pdf-model/src/media.rs:619-621, 'This player writes no file'), so a hand-off added later would bypass Table 286's /TF unless the permission is read again.",
+  "first_test": "crates/viewer-host/src/video/tests.rs (new test an_interlaced_clip_is_handed_to_the_machines_player): drive VideoPlayer with a worker answer of MediaError::Interlaced and assert it yields a hand-off request carrying the clip's file and its Table 286 /TF reasons, not just Seen::HandOn. A window-level twin in viewer-ui's headless tests feeds a field-coded fixture from crates/pdf-media-worker/tests/h264_conformance.rs's held list and expects a Handing::Ask at the default level.",
+  "fix_group": "media-hand-on"
+ },
+ {
+  "id": "2339-U02",
+  "severity": "medium",
+  "kind": "rendition-chosen-against-the-clause",
+  "clauses": [
+   "13.2.2",
+   "13.2.3.3",
+   "13.2.4.2"
+  ],
+  "principle": "ISO 32000-2 §13.2.3.3: 'the renditions in the array shall be evaluated and the first viable media rendition, if any, shall be played'; §13.2.2 viability is relative to the player",
+  "summary": "The judgement decides from Table 285's /CT alone whether this program's own player takes a clip. Any audio/wav, audio/mp4 or 3GPP type counts, and so do video/mp4, video/quicktime and video/3gpp under AlsoVideoHere. Viability is then judged for that player. The worker reads only some codings: PCM, IEEE float, A-law and µ-law WAVE; AAC (object type 0x40) in MP4; progressive H.264. Every other coding is judged viable and then refused at play time. That includes ADPCM or MP3-in-WAVE, MP3 or ALAC in MP4, and H.263, MPEG-4 Part 2, HEVC, Sorenson or Cinepak in a QuickTime or 3GPP file. The refusal reaches the reader as '... was not played'. The clip is not handed to this machine's player, which the same window would have used for an unlisted type, and the selector's later renditions are never evaluated, because the walk ended at the first 'viable' one.",
+  "code": "crates/pdf-model/src/media.rs:655-669 (played_here: content_type(..) and Data::Embedded only); crates/pdf-model/src/media/container.rs:208-234 (is_mp4_sound, is_mp4_video, is_played_here by type string); crates/pdf-model/src/media/container.rs:131-141 (video/quicktime and the 3GPP types in the base-media family); crates/pdf-media-worker/src/wave.rs:259-270 (format tags other than 1, 3, 6, 7 refused); crates/pdf-media-worker/src/aac.rs:80-86 (object type other than 0x40 refused); crates/viewer-host/src/sound.rs:755-765 ('was not played'); crates/viewer-core/src/interact.rs:611-637 (report.chosen() is the one clip played)",
+  "evidence": "Walk::rendition (media.rs:448-534) returns true at the first media rendition whose verdict is Ok and the selector's any() stops there, so a decode-time refusal cannot reach the next rendition. The hand-off for the same clip is judged by unhonourable(), which has no codec condition. A selector [MR(video/quicktime, Cinepak), MR(video/mp4, H.264)] therefore plays nothing, in a window that would have played the second rendition. The legacy movies that §13.4 and Table 285's QuickTime examples describe are the common case.",
+  "first_test": "crates/viewer-host/tests/rendition_operations.rs (new test a_coding_the_worker_refuses_falls_to_the_next_rendition): a selector of two MRs, the first an embedded audio/wav whose fmt tag is 0x0002 (ADPCM), the second a PCM audio/wav. Assert that the second is played, or that the first is handed to the machine's player at the reader's level. Today the window says 'was not played' and stops.",
+  "fix_group": "media-hand-on"
+ },
+ {
+  "id": "2339-U03",
+  "severity": "medium",
+  "kind": "security",
+  "clauses": [
+   "13.2.4.2"
+  ],
+  "principle": "CLAUDE.md principle 3 and the clause 13 entry (the media file handed to this machine's own player, ask by default); viewer-host policy/launched.rs's own rule: 'this reader starts no program a document names'",
+  "summary": "An embedded clip whose /CT is not in MEDIA_ENDINGS is written as a file named 'clip', with no ending, and is handed through the portal to this machine's opener. The opener then chooses the handler from the file's content. Before the hand-over, the only screen is begins_as_a_program, which checks seven magic prefixes (ELF, MZ, #!, Mach-O). RUN_BY_HANDLERS is the module's own list of kinds a handler runs rather than shows, and 'desktop' is named there as 'the one that matters most'. That list is tested only against a file ending, and this file has none. A clip whose bytes are a desktop entry ('[Desktop Entry]' ... 'Exec=') or a Java archive (a zip with a manifest) passes every check, and its kind is then decided by content sniffing.",
+  "code": "crates/viewer-host/src/policy/media.rs:204-218 (only begins_as_a_program before Handed::Written); crates/viewer-host/src/policy/media.rs:684-694 (written and opened with no further check); crates/viewer-host/src/policy/media.rs:845-849 and 872-888 (an unlisted type gets 'clip', 'which the opener reads by its content'); crates/viewer-host/src/policy/launched.rs:36-48 (RUN_BY_HANDLERS, '.desktop ... xdg-open starts the application a .desktop entry names'), 52-60 (EXECUTABLE_STARTS)",
+  "evidence": "Handed::File goes through launched::program, which tests the permissions, the prefixes and the ending (policy/media.rs:695-706). Handed::Written gets only the prefixes. The extensionless name is ADR 3202's choice, and it is argued against a document choosing the handler by name. It was not weighed against the handler being chosen by content. This round ran no desktop session, so it did not confirm which handler a given portal backend picks for an extensionless desktop entry. The finding is that the boundary does not screen the kinds its own module names. At the default level the person is asked first, and at warn and open nobody is.",
+  "first_test": "crates/viewer-host/src/policy/media.rs tests (new test a_clip_whose_content_is_a_desktop_entry_is_not_handed): hand_media with Handed::Written { file_name: file_name_for(Some(\"application/x-desktop\")), bytes: b\"[Desktop Entry]\\nType=Application\\nExec=true\\n\" } through a recording Opener. Expect Err naming the kind, and no open_file call. A twin uses a zip whose first entry is META-INF/MANIFEST.MF.",
+  "fix_group": "media-hand-off-boundary"
+ },
+ {
+  "id": "2339-U04",
+  "severity": "medium",
+  "kind": "scope-claim-decayed",
+  "clauses": [
+   "13.2.4.2"
+  ],
+  "principle": "CLAUDE.md principle 5 (an exclusion is revisited by argument, never by attrition; a scope claim decays); the clause 13 entry as amended by A946 and A1006",
+  "summary": "A rendition whose Table 285 /D is a form XObject is judged viable and then not played, with the note that 'playing is excluded by CLAUDE.md principle 5's clause 13 entry'. ADR 1960 put the form XObject on the excluded list because, when it was written, playing was excluded. The entry now admits audio and video decoded and presented by this program, and it excludes only the playing of video beyond that and 3D. A form XObject clip is neither. §13.2.4.2 makes this processor its player ('the associated player is implicitly the interactive PDF processor, and the form XObject shall be rendered as if it were any other data type'), and the screen annotation's rectangle, Table 291's /F fit and /D duration, and the page renderer all exist. Whether it is in scope is the owner's to say, so the round asks Q1240.",
+  "code": "crates/viewer-core/src/interact.rs:624-633 (the Data::Form note); crates/viewer-core/src/viewer/media.rs:209 (Data::Form => return None); crates/pdf-model/src/media.rs:1314-1321 (Data::Form recognised); crates/pdf-model/src/media.rs:1255 (players() skipped for a form)",
+  "evidence": "ADR 1960 section 2, second bullet: 'Table 285's form XObject goes on the excluded list', argued from 'presenting content over time', which was then the excluded act. CLAUDE.md's clause 13 entry today excludes 'the playing of video and the rendering of 3D artwork' and admits 'audio and video decoded and presented by this program'. The note's sentence still cites the older exclusion as though it held unchanged.",
+  "first_test": "crates/viewer-core/tests (new test a_form_xobject_clip_is_drawn_in_its_screen_annotation, written after A1240): a rendition action whose MR's /C names an MCD with /D a form XObject that fills its BBox red, and /AN a screen annotation. Expect the red form drawn in the annotation's rectangle under /F 0, and no 'excluded' note.",
+  "fix_group": "media-scope"
+ },
+ {
+  "id": "2339-U05",
+  "severity": "low",
+  "kind": "stale-claim",
+  "clauses": [
+   "13.2.3.1",
+   "13.2.3",
+   "13.2.3.2",
+   "13.2.3.3"
+  ],
+  "principle": "CLAUDE.md 'Where knowledge lives' (a comment carries the current reason); ISO 32000-2 Table 279 /P",
+  "summary": "Table 279's /P is always judged unmet, 'because this program plays §13.2's renditions, sounds and movies but supports no version of them fully (the 13.2.5 row is partial)'. The 13.2.5 row is implemented, and so is every 13.2 row. The premise the verdict rests on is gone, so a rendition that states /P [/1.5] is non-viable on a reason the tree no longer holds. The ledger notes for 13.2.3, 13.2.3.1, 13.2.3.2 and 13.2.3.3 still say each rendition is 'judged for the one player this program has, the hand-off', and ADR 1960's '/P (this program fully supports no version of constructs it does not play)' has the same premise.",
+  "code": "crates/pdf-model/src/media.rs:1433-1440 (the /P arm and its comment); doc/conformance/ledger.toml rows 13.2.3, 13.2.3.1, 13.2.3.2, 13.2.3.3 (notes)",
+  "evidence": "Table 279 /P: 'the version of multimedia constructs fully supported by the interactive PDF processor shall be within the specified range'. Every 13.2.x ledger row reads implemented; the 13.2.5 row's note says '§13.2.5's Table 291 /F 3 scrolling interface included (ADR 3901)'. Which version this processor fully supports, given 13.6 and 13.7 are partly excluded, is a reading for the fix round to write down. The finding is that the reason now given is false.",
+  "first_test": "crates/pdf-model/src/media.rs tests (new test a_version_criterion_is_judged_against_the_constructs_supported): an MR with /MH << /C << /P [/1.5] >> >> over an embedded PCM WAVE and Players::AlsoHere. The expected verdict is the one the fix round's reading of 'multimedia constructs fully supported' gives, and the reason string must not cite a partial 13.2.5 row.",
+  "fix_group": "media-ledger-sweep"
+ },
+ {
+  "id": "2339-U06",
+  "severity": "low",
+  "kind": "unanswerable-criterion",
+  "clauses": [
+   "13.2.3.1"
+  ],
+  "principle": "CLAUDE.md principle 3's shape (the answer asked once, in a place a host can supply); ISO 32000-2 Table 279 /A, /C, /O, /S, /D, /Z",
+  "summary": "Table 279's /A, /C, /O and /S ('shall match the user's preference for whether to hear audio descriptions / see text captions / hear audio overdubs / see subtitles') and /D and /Z (a monitor's depth and size) are unmet in every window, because media::Processor has no field through which a host could state them. A common authoring pattern is a selector of two renditions, one with /C true and one with /C false. It plays nothing anywhere, whatever the reader prefers. For /D and /Z, Processor.screens already tells the judgement which monitor specifiers a host can find, but the criterion still says 'a host has not stated'.",
+  "code": "crates/pdf-model/src/media.rs:82-90 (Processor: language, players, screens); crates/pdf-model/src/media.rs:1393-1411 (the A/C/O/S and D/Z arms); crates/pdf-model/src/media/screen.rs:26-38 (Screens)",
+  "evidence": "ADR 1960 argues 'a criterion whose fact nobody stated is one this processor cannot show to be met', and that reasoning stands while nothing is stated. The defect is that the tree gives no host a place to state these facts. /L got such a place (--interface-language), and these six did not.",
+  "first_test": "crates/pdf-model/src/media.rs tests (new test a_caption_preference_a_host_states_selects_its_rendition): an SR of [MR /MH << /C << /C true >> >>, MR /MH << /C << /C false >> >>] judged with a Processor whose stated caption preference is false. Expect the second chosen. Today neither is.",
+  "fix_group": "media-ledger-sweep"
+ },
+ {
+  "id": "2339-U07",
+  "severity": "low",
+  "kind": "security",
+  "clauses": [],
+  "principle": "RFC 0015 section 4.7 ('the worker is assumed compromised' on the host's receiving side); CLAUDE.md principle 3",
+  "summary": "Every sentence the media worker sends crosses to the reader unescaped. That covers a refusal, a track reply's note and a run end's sentence. wire::sentence() converts with from_utf8_lossy and only cuts the length, so C0 and C1 control characters, ESC included, reach println!(\"note: {}\") in quorra and the say() of the other windows. A compromised worker can therefore write terminal control sequences to the reader's terminal. The worker's own sentences escape what the file wrote (mp4::four), so an honest worker does not do this. The host still does not check.",
+  "code": "crates/pdf-media-worker/src/wire.rs:840-849 (sentence); crates/pdf-media-worker/src/wire.rs:343 (track note); crates/pdf-media-worker/src/client.rs:415, 534, 615 (refusals); crates/viewer-ui/src/bin/quorra/pictures.rs:52 and dispatch.rs:1357 (println of the sentence)",
+  "evidence": "decode_track and decode_video_track bound the note's length (MAX_SENTENCE_BYTES) but not its characters. The host side of the wire's other checks follows 'a compromised worker does not keep its budget' (RFC 0015 section 4.4), and the text is the one field that does not follow it.",
+  "first_test": "crates/pdf-media-worker/src/wire.rs tests (new test a_sentence_carries_no_control_character): sentence(b\"bad\\x1b]0;title\\x07\\x9b2J\") contains no char for which char::is_control is true, and the fuzz target over decode_track asserts the same of the note.",
+  "fix_group": "media-hand-off-boundary"
+ },
+ {
+  "id": "2339-U08",
+  "severity": "low",
+  "kind": "wrong-order-and-latency",
+  "clauses": [
+   "13.4"
+  ],
+  "principle": "ITU-T H.264 Annex C (C.4.5 bumping, memory_management_control_operation 5); CLAUDE.md principle 2 (measured latency)",
+  "summary": "A session's output order is the picture order count, and it is reset only at an IDR. An MMCO 5 mid-sequence also resets the count, and pictures before and after it are then sorted together and shown out of order. The module comment names this case and leaves it unhandled. The fixed hold of 16 pictures, used in place of the stream's max_num_reorder_frames or max_dec_frame_buffering, means the first picture leaves the worker only after 17 access units have been decoded, or at an IDR or the stream's end. Every start, every resume from a sync sample and every Table 306 poster pays that decode before its first picture, and no figure prices it.",
+  "code": "crates/pdf-media-worker/src/video.rs:10-24 (the documented choice), 44 (REORDER_FRAMES), 219-249 (access_unit, finish, next_out); crates/viewer-host/src/video/poster.rs:307-312 (first picture stops at the first handed on)",
+  "evidence": "The module comment says 'Holding the bound rather than the stream's own max_num_reorder_frames costs latency and memory and never order', and 'a stream whose memory management operation 5 resets the order count mid-sequence is the case it does not see'. The cost is written down and not measured, and the MMCO 5 case is a known wrong order. Both stand against principle 2's 'decided by measurement'.",
+  "first_test": "Measurement first: crates/pdf-media-worker/tests/video.rs, the time from FRAME_VIDEO_MOVIE to the first picture for a 1080-line fixture with max_num_reorder_frames 0, with the hold at 16 and at the VUI's value. Then a conformance stream with MMCO 5 from the H.264 suite already held, asserting increasing presentation order across the reset.",
+  "fix_group": "media-h264-output"
+ }
+]
