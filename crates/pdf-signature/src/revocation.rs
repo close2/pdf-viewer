@@ -325,6 +325,31 @@ pub enum Undetermined {
     /// nothing about how long its responder retains a notice (RFC 6960 section 4.4.4).
     #[error("the OCSP response covering that certificate states no archive cutoff")]
     NoArchiveCutoff,
+    /// The latest material about the certificate puts it on hold: RFC 5280 section 5.3.1's
+    /// `certificateHold`, the one reason that may be lifted.
+    ///
+    /// ETSI EN 319 102-1 clause 5.2.6.4 step 4) c) makes a certificate "determined to be on hold"
+    /// INDETERMINATE with the sub-indication `TRY_LATER`, and returns the suspension time — not a
+    /// revocation, and not an absence of material either (review 2319 G07, ADR 3939).
+    #[error(
+        "the latest revocation material about that certificate puts it on hold, a suspension that may yet be lifted or made a revocation, from {} seconds after the epoch",
+        .since.unix_seconds()
+    )]
+    OnHold {
+        /// When the hold took effect, as the material states it.
+        since: Instant,
+    },
+    /// A CRL states an issuing distribution point, so it may speak for only part of its issuer's
+    /// certificates, and a certificate it does not list has an unknown status.
+    ///
+    /// Section 5.2.5 requires the extension to be critical, and the critical case is
+    /// [`Self::UnrecognisedCriticalExtension`]; an issuer that marked it otherwise has still scoped
+    /// its list, and reading the list as complete would make a certificate outside the scope good
+    /// (review 2319 G08).
+    #[error(
+        "a revocation list states an issuing distribution point, which may limit it to part of its issuer's certificates, so a certificate it does not list has an unknown status"
+    )]
+    ScopedByDistributionPoint,
 }
 
 /// What this program can say about RFC 5280 section 6.1.3 (a)(3) — "the certificate is not
@@ -409,7 +434,8 @@ pub struct CertificateList<'a> {
     pub signature_parameters: Option<Value<'a>>,
     /// `signatureValue`'s octets.
     pub signature: &'a [u8],
-    /// The first critical `crlExtensions` entry this reader does not recognise.
+    /// The first critical `crlExtensions` entry this reader does not recognise, or the issuing
+    /// distribution point however it is marked.
     ///
     /// Section 5.2.5's instruction is what this is for, and it is quoted in the module comment:
     /// an unsupported critical CRL extension makes "the status of any certificate not listed on
@@ -1069,7 +1095,11 @@ fn entry_extensions(
     Ok((reason, invalid_from))
 }
 
-/// The first critical `crlExtensions` entry this reader does not recognise.
+/// `id-ce-issuingDistributionPoint`, `{ id-ce 28 }` — 2.5.29.28 (RFC 5280 section 5.2.5).
+const ISSUING_DISTRIBUTION_POINT: &[u8] = &[0x55, 0x1D, 0x1C];
+
+/// The first critical `crlExtensions` entry this reader does not recognise, or the issuing
+/// distribution point whether or not it is marked critical.
 ///
 /// Two are recognised because a path validator reads them elsewhere and neither changes a scope:
 /// `cRLNumber` (section 5.2.3) and `authorityKeyIdentifier` (section 5.2.1). Everything else
@@ -1096,7 +1126,9 @@ fn unrecognised_critical<'a>(container: &Value<'a>) -> Result<Option<&'a [u8]>, 
         let Some(extension) = extension_parts(&entry)? else {
             continue;
         };
-        if extension.critical
+        // The issuing distribution point is reported whatever its criticality says: it scopes the
+        // list, and a scope this reader does not process is the same unknown either way.
+        if (extension.critical || extension.id == ISSUING_DISTRIBUTION_POINT)
             && extension.id != CRL_NUMBER
             && extension.id != AUTHORITY_KEY_IDENTIFIER
         {
@@ -1194,13 +1226,27 @@ impl<'a> Material<'a> {
     #[must_use]
     pub fn read(crls: &[&'a [u8]], ocsps: &[&'a [u8]]) -> Self {
         let mut material = Self::none();
+        // **One copy of each item is read, whatever the arrays repeat** (review 2313 S03). Every
+        // list is verified and searched for every certificate of every path asked about, so a
+        // store naming one list a thousand times would cost a thousand verifications per question
+        // and add nothing: the same bytes state the same status. Equal bytes are the test, which
+        // catches one object named twice and two objects holding one encoding alike.
+        let mut seen: std::collections::HashSet<&[u8]> = std::collections::HashSet::new();
         for &bytes in crls {
+            if !seen.insert(bytes) {
+                continue;
+            }
             match certificate_list(bytes) {
                 Ok(list) => material.lists.push(list),
                 Err(refusal) => material.refused.push(refusal),
             }
         }
+        // A second set, because the same bytes asked as a response are a second question.
+        let mut seen: std::collections::HashSet<&[u8]> = std::collections::HashSet::new();
         for &bytes in ocsps {
+            if !seen.insert(bytes) {
+                continue;
+            }
             match ocsp_response(bytes) {
                 Ok(response) => material.responses.push(response),
                 Err(refusal) => material.refused.push(refusal),
@@ -1219,10 +1265,21 @@ impl<'a> Material<'a> {
     ///
     /// What lets §12.8.4's store and §12.8.3.3.2's attribute be one supply: the clauses put the
     /// material in two places and a verifier needs whichever of them the producer used.
-    pub fn absorb(&mut self, mut other: Self) {
-        self.lists.append(&mut other.lists);
-        self.responses.append(&mut other.responses);
-        self.refused.append(&mut other.refused);
+    ///
+    /// An item already held is not added again, for [`Self::read`]'s reason: a producer that put
+    /// one list in both places has supplied it once.
+    pub fn absorb(&mut self, other: Self) {
+        for list in other.lists {
+            if !self.lists.contains(&list) {
+                self.lists.push(list);
+            }
+        }
+        for response in other.responses {
+            if !self.responses.contains(&response) {
+                self.responses.push(response);
+            }
+        }
+        self.refused.extend(other.refused);
     }
 }
 
@@ -1530,24 +1587,93 @@ fn answer(
     } else {
         &[]
     };
+    // **Every applicable instance is asked, and the latest issued one decides** — ETSI EN
+    // 319 102-1 clause 5.2.6.4 step 4): "Whenever the SVA is in possession of multiple applicable
+    // instances of revocation data for a certificate, the SVA shall use the latest issued instance
+    // that is known to contain revocation status information about the certificate." Its NOTE 4
+    // gives the case: a list that is still fresh but predates the revocation must not decide where
+    // a later one says so. The first answer in the file's order is not that (review 2319 G04,
+    // ADR 3939).
+    let mut answers: Vec<(Instant, Revocation)> = Vec::new();
     for response in responses {
         match from_response(subject, response, material, at, issuance) {
-            Ok(Some(answer)) => return answer,
+            Ok(Some(answer)) => answers.push(answer),
             Ok(None) => {}
             Err(why) => note(why),
         }
     }
     for list in lists {
         match from_list(subject, list, at, issuance) {
-            Ok(Some(answer)) => return answer,
+            Ok(Some(answer)) => answers.push(answer),
             Ok(None) => {}
             Err(why) => note(why),
         }
     }
-    Revocation::Unknown {
-        why: best.unwrap_or(Undetermined::NotCovered),
-        position: subject.position,
+    decide(
+        &answers,
+        subject.position,
+        best.unwrap_or(Undetermined::NotCovered),
+    )
+}
+
+/// The answer about one certificate from every instance that answered, or `otherwise` where none
+/// did: [`latest`]'s choice, with a hold said as the suspension it is.
+fn decide(
+    answers: &[(Instant, Revocation)],
+    position: usize,
+    otherwise: Undetermined,
+) -> Revocation {
+    match latest(answers) {
+        Some(Revocation::Revoked {
+            at: since,
+            reason: Some(RevocationReason::CertificateHold),
+            ..
+        }) => Revocation::Unknown {
+            why: Undetermined::OnHold { since },
+            position,
+        },
+        Some(answer) => answer,
+        None => Revocation::Unknown {
+            why: otherwise,
+            position,
+        },
     }
+}
+
+/// Which of the instances that answered about one certificate decides, each with the instant it
+/// was issued at (a CRL's `thisUpdate`, an OCSP `SingleResponse`'s `thisUpdate`).
+///
+/// **The latest issued**, by EN 319 102-1 clause 5.2.6.4 step 4), with one rule ahead of it: a
+/// revocation for any reason but `certificateHold` stands whatever was issued after it. RFC 5280
+/// section 5.3.1 makes the hold the one reversible reason — a held certificate "may be released"
+/// by `removeFromCRL` — so a later instance that does not list a revoked certificate contradicts
+/// its issuer rather than lifting anything, and the contradiction is not resolved in the
+/// certificate's favour. Equal instants rank a revocation above a hold and a hold above a good
+/// answer, so the answer never depends on the order the document listed its material.
+fn latest(answers: &[(Instant, Revocation)]) -> Option<Revocation> {
+    let held = |answer: &Revocation| {
+        matches!(
+            answer,
+            Revocation::Revoked {
+                reason: Some(RevocationReason::CertificateHold),
+                ..
+            }
+        )
+    };
+    let severity = |answer: &Revocation| match answer {
+        Revocation::Revoked { .. } if held(answer) => 1_u8,
+        Revocation::Revoked { .. } => 2,
+        _ => 0,
+    };
+    let key = |(issued, answer): &(Instant, Revocation)| (issued.unix_seconds(), severity(answer));
+    let permanent = answers
+        .iter()
+        .filter(|(_, answer)| severity(answer) == 2)
+        .max_by_key(|answer| key(answer))
+        .cloned();
+    permanent
+        .or_else(|| answers.iter().max_by_key(|answer| key(answer)).cloned())
+        .map(|(_, answer)| answer)
 }
 
 /// The worse of two answers, which is how a path's status is composed from its certificates'.
@@ -1576,7 +1702,7 @@ fn from_list(
     list: &CertificateList<'_>,
     at: Instant,
     issuance: Issuance,
-) -> Result<Option<Revocation>, Undetermined> {
+) -> Result<Option<(Instant, Revocation)>, Undetermined> {
     // Section 6.3.3 (b)(1), under the assumed distribution point: "verify that the CRL issuer
     // matches the certificate issuer."
     if list.issuer != subject.issuer {
@@ -1618,17 +1744,23 @@ fn from_list(
         if entry.reason == Some(RevocationReason::RemoveFromCrl) {
             return Ok(None);
         }
-        return Ok(Some(Revocation::Revoked {
-            at: entry.revoked_at,
-            invalid_from: entry.invalid_from,
-            reason: entry.reason,
-            from: Evidence::CertificateRevocationList,
-            position: subject.position,
-        }));
+        return Ok(Some((
+            list.this_update,
+            Revocation::Revoked {
+                at: entry.revoked_at,
+                invalid_from: entry.invalid_from,
+                reason: entry.reason,
+                from: Evidence::CertificateRevocationList,
+                position: subject.position,
+            },
+        )));
     }
     // Section 5.2.5, quoted in the module comment: an unsupported critical extension makes "the
     // status of any certificate not listed on this CRL" unknown. Checked *here* rather than at the
     // top, because a certificate the list does name is named whatever its scope says.
+    if list.unrecognised_critical == Some(ISSUING_DISTRIBUTION_POINT) {
+        return Err(Undetermined::ScopedByDistributionPoint);
+    }
     if let Some(oid) = list.unrecognised_critical {
         return Err(Undetermined::UnrecognisedCriticalExtension(
             x509::dotted(oid).unwrap_or_else(|| "an unreadable object identifier".to_owned()),
@@ -1644,10 +1776,13 @@ fn from_list(
         return Err(Undetermined::Stale);
     }
     if issuance.fresh_after.is_some() {
-        return Ok(Some(Revocation::Good {
-            from: Evidence::CertificateRevocationList,
-            covered: 1,
-        }));
+        return Ok(Some((
+            list.this_update,
+            Revocation::Good {
+                from: Evidence::CertificateRevocationList,
+                covered: 1,
+            },
+        )));
     }
     let Some(next_update) = list.next_update else {
         return Err(Undetermined::Stale);
@@ -1665,10 +1800,13 @@ fn from_list(
     if at.unix_seconds() > next_update.unix_seconds() {
         return Err(Undetermined::Stale);
     }
-    Ok(Some(Revocation::Good {
-        from: Evidence::CertificateRevocationList,
-        covered: 1,
-    }))
+    Ok(Some((
+        list.this_update,
+        Revocation::Good {
+            from: Evidence::CertificateRevocationList,
+            covered: 1,
+        },
+    )))
 }
 
 /// What one OCSP response says about one certificate, or `Ok(None)` where it says nothing.
@@ -1678,7 +1816,7 @@ fn from_response(
     material: &Material<'_>,
     at: Instant,
     issuance: Issuance,
-) -> Result<Option<Revocation>, Undetermined> {
+) -> Result<Option<(Instant, Revocation)>, Undetermined> {
     let Some(single) = response
         .responses
         .iter()
@@ -1692,13 +1830,16 @@ fn from_response(
     // host's input this program has no route for, the same shape as a trust anchor (ADR 1039).
     authorised(subject, response, material)?;
     match single.status {
-        CertStatus::Revoked { at: when, reason } => Ok(Some(Revocation::Revoked {
-            at: when,
-            invalid_from: None,
-            reason,
-            from: Evidence::OcspResponse,
-            position: subject.position,
-        })),
+        CertStatus::Revoked { at: when, reason } => Ok(Some((
+            single.this_update,
+            Revocation::Revoked {
+                at: when,
+                invalid_from: None,
+                reason,
+                from: Evidence::OcspResponse,
+                position: subject.position,
+            },
+        ))),
         // Section 2.2: "unknown" indicates "that the responder doesn't know about the certificate
         // being requested", which is not a statement that it is good.
         CertStatus::Unknown => Err(Undetermined::NotCovered),
@@ -1735,10 +1876,13 @@ fn from_response(
                     }
                 }
             }
-            Ok(Some(Revocation::Good {
-                from: Evidence::OcspResponse,
-                covered: 1,
-            }))
+            Ok(Some((
+                single.this_update,
+                Revocation::Good {
+                    from: Evidence::OcspResponse,
+                    covered: 1,
+                },
+            )))
         }
     }
 }

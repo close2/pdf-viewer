@@ -3589,6 +3589,44 @@ pub fn field_mdp(document: &Document) -> Vec<FieldMdp> {
     out
 }
 
+/// The `FieldMDP` transforms `signature` itself states, in the order its `/Reference` array
+/// gives them.
+///
+/// [`field_mdp`] answers for the whole document, which is what stops this reader editing a locked
+/// field; detection is per signature, because §12.8.2.4's sentence is about one recipient's:
+/// "any modifications to specific form fields shall invalidate that recipient's signature"
+/// (review 2319 G02).
+#[must_use]
+pub fn field_mdp_of(document: &Document, signature: &Signature) -> Vec<FieldMdp> {
+    let mut out = Vec::new();
+    for_each_signed_field(document, |_field, dict| {
+        if read(document, dict).as_ref() != Some(signature) {
+            return;
+        }
+        let references = document.get_key(dict, "Reference");
+        for reference in references.as_array().unwrap_or_default() {
+            let resolved = document.resolve(reference);
+            let Some(reference) = resolved.as_dict() else {
+                continue;
+            };
+            let is_field_mdp = document
+                .get_key(reference, "TransformMethod")
+                .as_name()
+                .is_some_and(|method| method.as_bytes() == b"FieldMDP");
+            if is_field_mdp
+                && let Some(parameters) = document.get_key(reference, "TransformParams").as_dict()
+                && let Some(selection) = read_selection(document, parameters)
+            {
+                out.push(FieldMdp {
+                    selection,
+                    data: reference.get("Data").and_then(Object::as_reference),
+                });
+            }
+        }
+    });
+    out
+}
+
 /// Every signature field in this document that **has been signed**, as its field dictionary and
 /// the signature dictionary that signed it.
 ///

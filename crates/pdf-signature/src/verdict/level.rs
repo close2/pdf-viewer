@@ -234,6 +234,8 @@ pub struct Asked<'a, 'm> {
     pub signature: &'a Signature,
     /// §12.8.1's first question's answer.
     pub integrity: &'a Integrity,
+    /// What the signature binds beside its digest: its range and the changes after it.
+    pub binding: &'a super::Binding,
     /// Its second question's answer.
     pub authenticity: &'a Authenticity,
     /// The trusted lists the host supplied.
@@ -282,6 +284,7 @@ pub fn determine(valid: &Valid, asked: &Asked<'_, '_>) -> Option<Level> {
     let total_passed = Anchored::listed(&trust, listing.as_ref().clone()).is_some_and(|anchored| {
         Verdict::reached(
             asked.integrity,
+            asked.binding,
             asked.authenticity,
             &anchored,
             // REQ-4.2-03 c) i): the status is checked, and an unknown one is not accepted.
