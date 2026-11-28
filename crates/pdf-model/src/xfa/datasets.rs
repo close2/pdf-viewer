@@ -133,6 +133,11 @@ impl Datasets {
         &self.tree
     }
 
+    /// The `xfa:data` element, where the packet holds one.
+    pub(crate) fn data(&self) -> Option<usize> {
+        self.data
+    }
+
     /// The record: the first data group under `xfa:data`, which the root subform binds whatever
     /// the two are named (chapter 4 page 182).
     fn record(&self) -> Option<usize> {

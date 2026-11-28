@@ -1,9 +1,10 @@
 # 78 — XFA's dynamic half: page one of the `/NeedsRendering` documents, priced
 
-Status: **scheduled** — measured, and the construction accepted: the owner's answer `doc/questions/A840`
-(2026-11-13) lifts XFA's dynamic half from `CLAUDE.md`'s exclusions as the near-side construction *a page laid
-out by a producer's own XFA template* (ADR 2876, `doc/scope-ratifications.md`). It is built **after the ISO
-32000-2 ledger rows reach their final states**, in section 4's order, under section 5's first requirement.
+Status: **in progress** — the merge's first slice is built (ADR 3917) and page one's cost is measured
+(section 6, ADR 3918). The owner's answer `doc/questions/A840` (2026-11-13) lifts XFA's dynamic half from
+`CLAUDE.md`'s exclusions as the near-side construction *a page laid out by a producer's own XFA template* (ADR
+2876, `doc/scope-ratifications.md`), and `A1122` (2026-11-28) starts it while §12.10.4 waits on Q1114 alone.
+It is built in section 4's order, under section 5's first requirement.
 ADR 2837 is the measurement's method.
 Priority: the owner's, A840: "agree on 1 and 2".
 Instrument: `crates/pdf-model/examples/xfa_dynamic_census.rs` (this tree's own reader: Table 29's
@@ -111,10 +112,13 @@ The static half (RFC 0011 section 5, ADR 2380) built the parts a layout would re
 the layout:
 
 - `pdf_model::xfa`: the template's containers (`subform`, `subformSet`, `field`, `exclGroup`,
-  `area`, `pageSet`, `pageArea`), `bind` (direct, `global`, `dataRef`, `none`), `occur`'s test, the
-  `datasets` packet read and written, pictures and locales, `config`, calculations and validations
-  — the Form DOM as far as a field's value; **no instance is created by data**, no `draw`, no
-  geometry, no `para`, `font`, `border` or `margin` is read.
+  `area`, `pageSet`, `pageArea`), `bind` (direct, `global`, `dataRef`, `none`), `occur`'s bounds and
+  each container's `presence`, the `datasets` packet read and written, pictures and locales,
+  `config`, calculations and validations; no `draw`, no geometry, no `para`, `font`, `border` or
+  `margin` is read.
+- `pdf_model::xfa::merge`: the merge's first slice, section 4a (ADR 3917) — `FormDom::merge`,
+  `xfa::merged(document)` and `FormDom::from_xdp(bytes)` (the `xfa_merge` fuzz target), under a node
+  budget. Nothing on the launch path calls it.
 - `pdf-script` and `pdf-formcalc`: both script languages run, but over the AcroForm object model
   (ADR 1989), at the reader's level and `off` by default; **no XFA SOM object model** —
   `xfa.resolveNode`, `presence`, `instanceManager`, `xfa.layout` — exists for a template script.
@@ -164,6 +168,36 @@ past the first content area, one or two rounds.
 - **Resource budgets.** A layout loop — an overflow leader that never fits, a `keep` chain longer
   than a content area — needs a budget, and the fuzzer a new target.
 
+## 4a. The merge, slice by slice
+
+**Built (ADR 3917)**, in `consumeData` mode, each rule with a test naming its XFA 3.3
+page: instances by `occur` (`initial` in an empty merge, `min` then one per further match below `max`
+with data; pages 337–346), a subform to a data group and a field to a data value (181, 198), same-named
+siblings paired in order and a bound node not bound again (185, 200), the direct and then the ancestor
+match (181–185), transparent containers (193–194), `bind`'s `once`, `none`, `global` and `dataRef`
+(`$data.`, `$record.`, `$.`, a bare name, `[n]`, `[*]`; 176, 199–200, 349), an exclusion group's short and
+long formats (196–197), `subformSet`'s three relations (349–353), and `xfa:dataNode` (150). The defaults of
+`occur` are a reading (ADR 3917). No script runs (ADR 3919).
+
+**The second round**, what the first declines out loud or leaves out:
+- instances dragged in by their contents' indirect matches, the greedy match of pages 341–347
+  (Examples 9.6 and 9.9). The sampled forms reach it: nine of the 62 merged declare it
+  (`FormDom::declined`);
+- the sibling match (pages 185–187), the scope match that ascends through a data group's siblings;
+- data nodes created by the merge: a `dataRef` naming an absent node, with its ancestors and `[*]`'s
+  next instance (page 199), and attributes matched as data values (step 3, page 202);
+- several records under `xfa:data`, each bound in turn (page 182's current record), and a global's
+  index matched to the record's (page 247).
+
+**The third round**:
+- re-normalisation (step 4, pages 203–210), and the `datasets` writer's appends made to agree with
+  it;
+- `matchTemplate` mode (page 172), the data description (chapter 5), relational data (page 988);
+- the instance manager `_name` and its `occur` copy (page 354), which the script object model reads;
+- bind to properties, `setProperty` and `bindItems` (step 5, pages 210–213), and the template's
+  default values in an empty merge (pages 182 and 213), which the template read whole (section 4's
+  first row) supplies.
+
 ## 5. The order, and the first requirement
 
 The owner accepted the construction (`doc/questions/A840`, items 1 and 2) and it is built in section 4's
@@ -180,3 +214,42 @@ layout processor starts.
 
 Until the build lands the tree does what A639 says: a `/NeedsRendering` document shows the page its
 producer wrote for processors that decline, every window says why, and §K.1's permission is taken out loud.
+
+## 6. Page one's cost, measured
+
+`crates/pdf-model/examples/xfa_merge_cost.rs` was run on 2026-11-28 over the 64 documents of section 1 that
+have the flag set: the 53 fetched and the 11 held. 62 state a resource the merge reads, and two state the flag
+with no `/XFA`. The machine was shared with three other lanes, and each row is the second of two runs.
+*Today's page one* is the document opened and page one interpreted into a display list. This is the
+producer's own page, and rasterising it is left out of both columns. *The merge* is
+`xfa::merged`: the packets decoded and parsed, the template read, and the data merged. *Alone* is
+`FormDom::merge` over what `Resource::read` read. Memory is the peak resident set above the open's,
+each stage in a process of its own.
+
+| document | open + page one today, ms | merge, ms | of it the merge alone, ms | Form DOM nodes (bound) | page one MiB | merge MiB |
+|---|---|---|---|---|---|---|
+| `xfa_dhl_shipment` | 1.06 | 53.07 | 0.54 | 663 (336) | 3.02 | 26.29 |
+| `MOZILLA-1671648-0` | 2.49 | 44.87 | 0.45 | 461 (386) | 3.06 | 16.39 |
+| `xfa_filled_imm1344e` | 1.03 | 31.31 | 0.45 | 499 (372) | 2.80 | 18.45 |
+| `xfa_issue13679` | 1.19 | 29.57 | 0.89 | 1 024 (654) | 2.96 | 16.25 |
+| `xfa_bug1718740` | 1.30 | 20.37 | 0.74 | 632 (572) | 2.70 | 11.00 |
+| `4605385` | 1.00 | 5.01 | 0.06 | 68 (54) | 3.07 | 2.86 |
+| `xfa_bug1716047` (empty merge) | 1.11 | 2.23 | 0.01 | 44 (0) | 2.91 | 1.24 |
+| `0100888` (empty merge) | 1.02 | 1.29 | 0.01 | 53 (0) | 2.84 | 0.91 |
+| `issue14130` (no `datasets`) | 1.12 | 0.09 | — | 4 (0) | 2.96 | 0.29 |
+| **all 62: median / max** | **1.17 / 2.62** | **6.97 / 53.07** | **0.10 / 6.17** | | **2.90 / 3.39** | **4.16 / 26.29** |
+
+**Verdict.** The merge itself fits page one. Its median is 0.1 ms, a tenth of interpreting the producer's page
+it would replace, and its worst is 6 ms. Reading the resource does not fit as easily.
+It costs up to 53 ms and 26 MiB on the government and shipping forms, 20 to 50 times today's page
+one. Nearly all of that is decoding and parsing packets of a megabyte and more and reading the template. Page one cannot avoid it,
+because section 2's processing model needs the whole template and the whole data before the first
+content area. This is about the size of the device bring-up that `CLAUDE.md` already puts on
+time-to-first-page. So the read and the merge belong on a thread of their own, started at the open
+of a `/NeedsRendering` document and running beside the bring-up. The launch path would defer
+everything else the resource holds: `config`, `localeSet`, the pictures, the validations and
+calculations, and the `datasets` writer. It would also defer every page past the first content
+area. A document without the flag reads no packet, as today. The layout and the scripts are not
+priced here. Section 2 says page one needs both, and each will be measured the same way when it is
+built. Nothing is wired onto the launch path in this round.
+

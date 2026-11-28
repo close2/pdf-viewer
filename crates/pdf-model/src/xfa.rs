@@ -85,6 +85,7 @@ mod canonical;
 mod config;
 mod datasets;
 mod locale;
+mod merge;
 mod package;
 mod picture;
 mod redaction;
@@ -101,10 +102,11 @@ pub use calculate::{
 pub use config::Config;
 pub use datasets::{Change, Datasets, Kept};
 pub use locale::LocaleSet;
+pub use merge::{Declined, FormDom, MAX_FORM_NODES, Matched, MergeError};
 pub use package::{Content, Packaged, Packaging};
 pub use redaction::{Redacted, Rewritten, redacted};
 pub use submit::FormBody;
-pub use template::{Language, Override, Template};
+pub use template::{Language, Override, Presence, Template};
 pub use xml::XmlError;
 
 /// The largest XFA packet this module decodes.
@@ -318,6 +320,77 @@ impl Resource {
             Err(error) => LocaleSet::unreadable(error.to_string()),
         }
     }
+}
+
+/// The Form DOM of `document`'s XFA resource: its template merged with its `datasets` packet, or
+/// an empty merge where the resource holds none (XFA 3.3 chapter 4 page 172; ADR 3917). `None`
+/// where the document states no resource in either of §K.2's forms.
+///
+/// Nothing on the launch path calls this: page one's cost of it is `doc/todo/78` section 5's
+/// measurement, and the layout that would read it is not built.
+///
+/// # Errors
+///
+/// [`MergeError`]: a template packet that will not read, or a merge that refuses.
+pub fn merged(document: &Document) -> Option<Result<FormDom, MergeError>> {
+    // not a repair: an unreadable catalog declines (None), as `Resource::read` does.
+    let catalog = document.catalog().ok()?;
+    let form = document.get_key(&catalog, "AcroForm");
+    let form = form.as_dict()?;
+    Some(match form.get("XFA")?.clone() {
+        Object::Reference(id) => match document.get(id) {
+            Object::Stream(_) => merged_stream(document, id),
+            Object::Array(packets) => merged_packets(document, &packets),
+            _ => return None,
+        },
+        Object::Array(packets) => merged_packets(document, &packets),
+        _ => return None,
+    })
+}
+
+fn merged_stream(document: &Document, id: ObjectId) -> Result<FormDom, MergeError> {
+    let (text, tree) = packet(document, id, "XDP")?;
+    let template = tree
+        .child(0, "template")
+        .or_else(|| tree.first("template"))
+        .ok_or(ResourceError::Missing("template"))?;
+    let template = read_template(document, id, &tree, template);
+    let datasets = tree
+        .first("datasets")
+        .map(|at| Datasets::new(text, tree, at));
+    FormDom::merge(&template, datasets.as_ref())
+}
+
+fn merged_packets(document: &Document, packets: &[Object]) -> Result<FormDom, MergeError> {
+    let named = |wanted: &str| {
+        packets
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .find_map(|pair| match pair {
+                [Object::String(name), Object::Reference(id)]
+                    if pdf_syntax::text_string(name) == wanted =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+    };
+    let template_id = named("template").ok_or(ResourceError::Missing("template"))?;
+    let (_, tree) = packet(document, template_id, "template")?;
+    let root = tree
+        .first("template")
+        .ok_or(ResourceError::Missing("template"))?;
+    let template = read_template(document, template_id, &tree, root);
+    let datasets = match named("datasets") {
+        Some(id) => {
+            let (text, tree) = packet(document, id, "datasets")?;
+            tree.first("datasets")
+                .map(|at| Datasets::new(text, tree, at))
+        }
+        None => None,
+    };
+    FormDom::merge(&template, datasets.as_ref())
 }
 
 /// Logs what reading the `localeSet` packet in stream `id` read past: a `locale` with no `name`,

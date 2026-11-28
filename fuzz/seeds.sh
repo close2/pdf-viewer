@@ -312,6 +312,24 @@ seeds = {
 for name, data in seeds.items():
     open(sys.argv[1] + "/" + name, "wb").write(data)' "$root/$t"
         ;;
+    # XDP documents shaped like XFA 3.3's own merge examples: repeated subforms with data, an
+    # empty merge's `initial`, explicit and global references, and a choice set.
+    xfa_merge)
+        python3 -I -c 'import sys
+T = "<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template>%s</template>%s</xdp:xdp>"
+D = "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data>%s</xfa:data></xfa:datasets>"
+seeds = {
+    "members": T % ("<subform name=\"Members\"><field name=\"Date\"/><subform name=\"Member\"><occur min=\"1\" max=\"20\"/><field name=\"First\"/></subform></subform>",
+                    D % "<Members><Date>d</Date><Member><First>a</First></Member><Member><First>b</First></Member></Members>"),
+    "initial": T % ("<subform name=\"j\"><subform name=\"s\"><occur initial=\"2\"/><subform name=\"e\"><occur initial=\"3\"/><field name=\"n\"/></subform></subform></subform>", ""),
+    "refs": T % ("<subform name=\"r\"><subform name=\"s\"><occur min=\"0\" max=\"-1\"/><bind match=\"dataRef\" ref=\"$.s[*]\"/><field name=\"l\"/></subform><field name=\"g\"><bind match=\"global\"/></field></subform>",
+                 D % "<r><s><l>1</l></s><s><l>2</l></s></r><g>x</g>"),
+    "choice": T % ("<subform name=\"p\"><subformSet relation=\"choice\"><subform name=\"a\"/><subform name=\"b\"/></subformSet><exclGroup name=\"x\"><field name=\"m\"/></exclGroup></subform>",
+                   D % "<p><b><c>1</c></b><x>M</x></p>"),
+}
+for name, text in seeds.items():
+    open(sys.argv[1] + "/" + name, "w").write(text)' "$root/$t"
+        ;;
     # Annex O's fragments arrive with a request, never in a file, so the seeds are the fragments
     # this tree's own reader and its tests state.
     fragment)
