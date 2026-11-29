@@ -316,6 +316,26 @@ pub fn saved(document: &Path, bytes: &[u8]) -> Result<String, String> {
     Ok(format!("saved {} bytes to {}", bytes.len(), path.display()))
 }
 
+/// [`saved`], for an update a **confined worker** computed: written only where its bytes begin
+/// with the document's own as it is on disk now, which §7.5.6 makes every update do, and which
+/// the host checks without reading either as a PDF (review 2385's W01, ADR 4039). A worker that
+/// answered with anything else has been compromised or has a defect, and its bytes are not written.
+///
+/// # Errors
+///
+/// The sentence to say, where nothing was written.
+pub fn saved_update(document: &Path, update: &[u8]) -> Result<String, String> {
+    let original = pdf_syntax::file::FileBytes::on_disk(document).map_err(|error| {
+        format!(
+            "cannot read {} to check the update: {error}",
+            document.display()
+        )
+    })?;
+    confined_transport::untrusted::appended(original.len(), |range| original.read(range), update)
+        .map_err(|refusal| format!("{refusal}; nothing was written"))?;
+    saved(document, update)
+}
+
 /// Whether a file's name or its first bytes say it runs rather than shows — the media hand-off's
 /// two tests, `RUN_BY_HANDLERS` and `EXECUTABLE_STARTS`.
 fn is_a_program(name: &str, bytes: &[u8]) -> bool {
@@ -348,7 +368,7 @@ mod tests {
 
     use viewer_core::Extraction;
 
-    use super::{extracted, extraction_target, file_name, saved};
+    use super::{extracted, extraction_target, file_name, saved, saved_update};
 
     /// A directory of its own under the system's temporary one, empty.
     fn scratch(test: &str) -> PathBuf {
@@ -362,6 +382,30 @@ mod tests {
 
     fn read(path: &Path) -> Vec<u8> {
         std::fs::read(path).expect("the file is there")
+    }
+
+    /// Review 2385's W01: a worker's update that does not begin with the document is not written,
+    /// and one that does is written as [`saved`] writes it.
+    #[test]
+    fn a_worker_s_update_is_written_only_where_it_appends_to_the_document() {
+        let directory = scratch("worker-update");
+        let document = directory.join("form.pdf");
+        std::fs::write(&document, b"%PDF-1.7 original").expect("the document");
+        let refused = saved_update(&document, b"%PDF-1.7 the worker's own file")
+            .expect_err("a file of the worker's composition is refused");
+        assert!(
+            refused.contains("prefix") && refused.contains("nothing was written"),
+            "{refused}"
+        );
+        assert!(!directory.join("form.edited.pdf").exists());
+        let said =
+            saved_update(&document, b"%PDF-1.7 original\nappended").expect("an append is written");
+        assert!(said.contains("form.edited.pdf"), "{said}");
+        assert_eq!(
+            read(&directory.join("form.edited.pdf")),
+            b"%PDF-1.7 original\nappended"
+        );
+        assert_eq!(read(&document), b"%PDF-1.7 original");
     }
 
     /// Two `ZUGFeRD` invoices in one folder both carry `factur-x.xml`: the second save takes the

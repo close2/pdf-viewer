@@ -96,6 +96,7 @@ pub mod lockdown;
 #[cfg(target_os = "linux")]
 mod lockdown_linux;
 mod protocol;
+pub mod untrusted;
 mod worker;
 
 // The processor-time allowance a host waits for a confined worker's answer under (ADR 3133), public

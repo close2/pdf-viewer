@@ -401,34 +401,17 @@ impl Vfs {
     /// its side of RFC 0003 section 6's line. A worker that answered with anything else has
     /// either been compromised or has a defect, and either way its answer is not written.
     fn check_appended(&self, bytes: &[u8]) -> Result<(), VfsError> {
-        /// How much is compared at a time, so that a large document is not held twice.
-        const WINDOW: usize = 1 << 16;
-
         let original = self.backing.bytes().map_err(|error| VfsError::Backing {
             document: self.backing.describe(),
             error,
         })?;
-        let length = original.len();
-        let refuse = |detail: &str| {
-            VfsError::Worker(WorkerError::Refused(format!(
-                "the update this worker computed does not have the document as its prefix ({detail}), \
-             and §7.5.6 makes an update \"appended to the end of the file, leaving its original \
-             contents intact\"; nothing was written"
-            )))
-        };
-        if bytes.len() < length {
-            return Err(refuse("it is shorter than the file"));
-        }
-        let mut at = 0;
-        while at < length {
-            let end = at.saturating_add(WINDOW).min(length);
-            let window = original.read(at..end);
-            if bytes.get(at..end) != Some(window.as_ref()) {
-                return Err(refuse("they differ inside the file's own bytes"));
-            }
-            at = end;
-        }
-        Ok(())
+        // The one check every host makes of a worker's update (ADR 4039).
+        confined_transport::untrusted::appended(original.len(), |range| original.read(range), bytes)
+            .map_err(|refusal| {
+                VfsError::Worker(WorkerError::Refused(format!(
+                    "{refusal}; nothing was written"
+                )))
+            })
     }
 
     /// The row a path names, for a **write** — which admits two paths a read does not.

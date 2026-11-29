@@ -297,6 +297,10 @@ struct Host {
     /// `--ignore-restrictions`, `Off` for every operation where they set none. Kept for
     /// [`Self::reader`]'s reason: every worker is told them before its document (ADR 3042).
     restrictions: viewer_core::RestrictionPolicy,
+    /// How many saves the reader asked for that no `Event::Saved` has answered yet. A worker's
+    /// `Saved` is written only while one is owed, so a worker cannot write beside the document
+    /// unasked (review 2385's W01, ADR 4039).
+    saves_owed: usize,
     /// §12.7.4.2's qualified name of the text field the keyboard is in, or nothing (ADR 1592).
     typing: Option<String>,
     /// The modifiers held: Shift turns §12.5.1's Tab round, and Control makes S the save.
@@ -400,6 +404,7 @@ impl Host {
             faces,
             reader: viewer_host::ReaderWords::default(),
             restrictions: viewer_core::RestrictionPolicy::default(),
+            saves_owed: 0,
             typing: None,
             modifiers: winit::keyboard::ModifiersState::empty(),
             measuring: viewer_host::Measuring::default(),

@@ -46,6 +46,9 @@ pub mod greeting;
 pub mod link;
 pub mod ring;
 pub mod stream;
+/// The host-side escape and update check, which live in `pdf-sandbox` because its own host reads a
+/// worker's sentence too; every other host reaches them here.
+pub use pdf_sandbox::untrusted;
 mod supervision;
 
 #[cfg(not(unix))]

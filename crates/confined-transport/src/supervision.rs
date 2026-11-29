@@ -288,10 +288,12 @@ fn listen(mut stderr: std::process::ChildStderr, said: &Arc<LastWords>) {
                 let Some(chunk) = buffer.get(..read) else {
                     break;
                 };
-                // Still the operator's. Losing the terminal copy would trade one silence for
-                // another.
-                let _ = std::io::stderr().write_all(chunk);
-                said.push(&String::from_utf8_lossy(chunk));
+                // Still the operator's, since losing the terminal copy would trade one silence
+                // for another — but escaped, because the worker chose these bytes and a terminal
+                // obeys an escape sequence (review 2385's W02, ADR 4040).
+                let shown = crate::untrusted::lines(chunk);
+                let _ = std::io::stderr().write_all(shown.as_bytes());
+                said.push(&shown);
             }
         }
     }
@@ -369,7 +371,34 @@ pub enum ProgramMissing {
 
 #[cfg(test)]
 mod tests {
-    use super::LastWords;
+    use super::{LastWords, listen};
+    use std::sync::Arc;
+
+    /// Review 2385's W02: a worker that writes an OSC 52 (the clipboard) and a right-to-left
+    /// override to its standard error leaves last words with neither in them, only their escapes.
+    /// A real child, so that what is tested is what `listen` reads from a pipe.
+    #[cfg(unix)]
+    #[test]
+    fn a_dying_worker_s_escape_sequences_reach_its_last_words_escaped() {
+        let mut child = std::process::Command::new("sh")
+            .args([
+                "-c",
+                r"printf '\033]52;c;aGk=\007dying \342\200\256here\n' >&2",
+            ])
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("sh runs");
+        let stderr = child.stderr.take().expect("piped");
+        let words = Arc::new(LastWords::default());
+        listen(stderr, &words);
+        child.wait().expect("sh ends");
+        let kept = words.take().expect("the worker said something");
+        assert!(
+            !kept.chars().any(crate::untrusted::escaped),
+            "no control or bidi character in {kept:?}"
+        );
+        assert_eq!(kept, r"\u{1b}]52;c;aGk=\u{7}dying \u{202e}here");
+    }
 
     #[test]
     fn a_tail_is_kept_and_joined_into_one_sentence() {

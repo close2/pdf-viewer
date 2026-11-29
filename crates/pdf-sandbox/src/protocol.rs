@@ -859,8 +859,9 @@ pub(crate) fn parse_response(
     let malformed = |detail: String| SandboxError::Malformed { detail };
 
     match shape.status {
+        // The worker's sentence, escaped and bounded: it reaches a person (review 2385's W02).
         STATUS_ERROR => Err(SandboxError::Undecodable {
-            detail: String::from_utf8_lossy(payload).into_owned(),
+            detail: crate::untrusted::sentence(payload, crate::untrusted::SENTENCE_BYTES),
         }),
         STATUS_BILEVEL => parse_bilevel(payload),
         STATUS_RASTER => {
@@ -1031,8 +1032,8 @@ fn parse_bilevel(payload: &[u8]) -> Result<Decoded, SandboxError> {
     let stopped_by = rest
         .get(4..after_stopped_by)
         .ok_or_else(|| malformed("truncated shortfall".to_owned()))?;
-    let stopped_by =
-        (!stopped_by.is_empty()).then(|| String::from_utf8_lossy(stopped_by).into_owned());
+    let stopped_by = (!stopped_by.is_empty())
+        .then(|| crate::untrusted::sentence(stopped_by, crate::untrusted::SENTENCE_BYTES));
     let rest = rest
         .get(after_stopped_by..)
         .ok_or_else(|| malformed("truncated samples".to_owned()))?;
@@ -1100,6 +1101,34 @@ fn dimensions(payload: &[u8]) -> Result<(u32, u32, &[u8]), SandboxError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review 2385's W02: a worker's error sentence reaches the host escaped and bounded.
+    #[test]
+    fn a_worker_s_error_sentence_is_escaped_and_bounded() {
+        let payload = b"bad\x1b]52;c;aGk=\x07 \xe2\x80\xae".to_vec();
+        let shape = ResponseShape {
+            status: STATUS_ERROR,
+            payload_len: payload.len(),
+        };
+        match parse_response(shape, &payload) {
+            Err(SandboxError::Undecodable { detail }) => {
+                assert!(!detail.chars().any(crate::untrusted::escaped), "{detail:?}");
+                assert_eq!(detail, "bad\\u{1b}]52;c;aGk=\\u{7} \\u{202e}");
+            }
+            other => panic!("an undecodable answer, not {other:?}"),
+        }
+        let long = vec![b'x'; 1 << 20];
+        let shape = ResponseShape {
+            status: STATUS_ERROR,
+            payload_len: long.len(),
+        };
+        match parse_response(shape, &long) {
+            Err(SandboxError::Undecodable { detail }) => {
+                assert!(detail.len() <= crate::untrusted::SENTENCE_BYTES);
+            }
+            other => panic!("an undecodable answer, not {other:?}"),
+        }
+    }
 
     #[test]
     fn a_greeting_round_trips() {

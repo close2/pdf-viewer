@@ -183,6 +183,9 @@ pub mod wheel;
 
 pub use arrangement::next_layout;
 pub use clock::{Clock, face, face_target};
+/// The host-side escape and the update check every host applies to a confined worker's words
+/// and bytes (review 2385, ADRs 4039 and 4040).
+pub use confined_transport::untrusted;
 pub use copying::{ContentOrder, Copied, copied};
 pub use cursor::Under;
 pub use documents::{Arrivals, Arriving, Close, Documents, Named};

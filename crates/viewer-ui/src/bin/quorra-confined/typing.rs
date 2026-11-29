@@ -55,7 +55,7 @@ impl Host {
         }
         // Control and S is the save, from the page or from a field.
         if self.modifiers.control_key() && matches!(key, Key::Character("s" | "S")) {
-            self.dispatch(Command::Save);
+            self.ask_to_save();
             return Typed::Taken;
         }
         let Some(field) = self.typing.clone() else {
@@ -191,12 +191,31 @@ impl Host {
         );
     }
 
-    /// Writes §7.5.6's update beside the file, as the flagship does and with its writer
-    /// (ADR 4031).
-    pub(crate) fn write_saved(&self, bytes: &[u8]) {
-        match viewer_host::saving::saved(&self.path, bytes) {
-            Ok(said) => eprintln!("{said}"),
-            Err(refusal) => eprintln!("note: {refusal}"),
+    /// Sends the reader's save to the worker, and owes its answer one write.
+    pub(crate) fn ask_to_save(&mut self) {
+        if self.stopped.is_some() {
+            return;
+        }
+        self.saves_owed = self.saves_owed.saturating_add(1);
+        self.dispatch(Command::Save);
+    }
+
+    /// Writes §7.5.6's update beside the file with the flagship's writer (ADR 4031), and answers
+    /// the sentence to say — **on the worker's word for nothing** (review 2385's W01, ADR 4039):
+    /// only while a save the reader asked for is owed, and only where the bytes begin with the
+    /// document's own, which `viewer_host::saving::saved_update` checks.
+    pub(crate) fn write_saved(&mut self, bytes: &[u8]) -> String {
+        let Some(owed) = self.saves_owed.checked_sub(1) else {
+            return format!(
+                "note: the confined viewer sent a saved document of {} bytes that this window never \
+                 asked for, and nothing was written",
+                bytes.len()
+            );
+        };
+        self.saves_owed = owed;
+        match viewer_host::saving::saved_update(&self.path, bytes) {
+            Ok(said) => said,
+            Err(refusal) => format!("note: {refusal}"),
         }
     }
 }

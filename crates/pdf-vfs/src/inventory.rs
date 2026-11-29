@@ -283,9 +283,38 @@ fn images(
     page: usize,
 ) -> Result<std::collections::BTreeMap<String, Vec<u8>>, VfsError> {
     match current.worker.ask(&Query::ExtractImages { page })? {
-        Answer::Files(files) => Ok(files),
+        Answer::Files(files) => {
+            if let Some(name) = files.keys().find(|name| !an_image_name(name)) {
+                return Err(VfsError::Worker(crate::worker::WorkerError::Refused(
+                    format!(
+                        "the worker named an image of page {} {:?}, which is not a name this \
+                     directory may hold, and its answer was refused",
+                        page.saturating_add(1),
+                        confined_transport::untrusted::said(
+                            name,
+                            confined_transport::untrusted::SENTENCE_BYTES
+                        )
+                    ),
+                )));
+            }
+            Ok(files)
+        }
         other => Err(VfsError::Worker(mismatch(&other, "files"))),
     }
+}
+
+/// Whether a name the worker gave an extracted image is one this directory may list and the cache
+/// may key: the name [`safe_name`] would make of it, unchanged, not hidden, and with nothing a
+/// terminal would obey (review 2385's W04, ADR 4042).
+///
+/// The names are `pdf_transform::images`'s own, from its pattern and the page's numbers, so an
+/// honest worker's pass; attachments' names are a document's and are made safe instead, but an
+/// image name that needed making safe is a worker that did not run that code, and its answer is
+/// not used.
+fn an_image_name(name: &str) -> bool {
+    safe_name(name) == name
+        && !name.starts_with('.')
+        && !name.chars().any(confined_transport::untrusted::escaped)
 }
 
 /// A name a directory can hold, from a name a document wrote.
