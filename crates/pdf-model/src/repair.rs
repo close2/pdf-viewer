@@ -218,6 +218,11 @@ classes! {
     ANNOTATION_ENTRY_UNUSABLE = "model/annotation-entry-unusable", "ISO 32000-2 §12.5.2",
         "an annotation entry of a type or value its table does not give it was read as absent, \
          or a number outside its range as the nearer end of it";
+    /// A free text annotation with no `/DA`, which Table 177 requires of it.
+    FREE_TEXT_DEFAULT_APPEARANCE_FROM_FORM = "model/free-text-default-appearance-from-form",
+        "ISO 32000-2 §12.5.6.6",
+        "a free text annotation with no /DA, which Table 177 requires, was laid out with the \
+         interactive form's /DA";
     /// An interactive form dictionary, or a field's entry, of a type or value its table does not
     /// give it.
     FIELD_ENTRY_UNUSABLE = "model/field-entry-unusable", "ISO 32000-2 §12.7",

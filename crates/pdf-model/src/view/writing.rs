@@ -4,7 +4,7 @@
 //! The producer's bytes stay in the file. This module appends new objects and a new
 //! cross-reference section, and reads the document it appends to without changing it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pdf_signature::signature::Operation;
 use pdf_syntax::{Dictionary, Document, Name, Object, ObjectId};
@@ -346,6 +346,9 @@ impl ViewState {
     /// stating changes nobody made. Table 234's `/I` goes, as it goes for a typed value, because it
     /// describes the value the reset replaced.
     fn write_resets(&self, document: &Document, update: &mut Update) {
+        // The ancestors whose inherited `/V` a reset removes, and the fields this pass writes.
+        let mut cleared = BTreeMap::new();
+        let mut written = BTreeSet::new();
         for widget in &self.reset {
             let widget = *widget;
             // [`Self::forget_statements`] keeps the four statements disjoint; a later one is
@@ -373,10 +376,11 @@ impl ViewState {
                 }
                 // The field states no `/V` of its own, so the value it shows is a nonterminal
                 // ancestor's, and removing that entry is the only removal the sentence can mean.
+                // The ancestor's other fields inherit it too, so it is removed once the pass
+                // knows which of them it reached ([`Self::keep_inherited`]).
                 None if document.get_key(&field, "V").is_null() => {
-                    if let Some((owner, mut stated)) = value_owner(document, id, field.clone()) {
-                        stated.remove("V");
-                        update.put(owner, Object::Dictionary(stated));
+                    if let Some((owner, stated)) = value_owner(document, id, field.clone()) {
+                        cleared.entry(owner).or_insert(stated);
                     }
                 }
                 None => {
@@ -386,6 +390,7 @@ impl ViewState {
             crate::rich_text::write_beside(document, &dict, default.as_ref(), &mut field);
             field.remove("I");
             update.put(id, Object::Dictionary(field));
+            written.insert(id);
             update.write_appearance(
                 document,
                 widget,
@@ -404,6 +409,49 @@ impl ViewState {
                 );
             }
             update.stamp_annotation(document, widget);
+        }
+        for (owner, stated) in cleared {
+            let mut stated = update.current(document, owner).unwrap_or(stated);
+            self.keep_inherited(document, update, &stated, &written);
+            stated.remove("V");
+            update.put(owner, Object::Dictionary(stated));
+        }
+    }
+
+    /// Writes an ancestor's `/V` onto each field below it that inherits it and that a reset of
+    /// another field is about to take it from.
+    ///
+    /// §12.7.6.3 resets "selected interactive form fields", and §12.7.4.1 makes a nonterminal
+    /// field's `/V` the value of every terminal field below it that states none. Removing it for
+    /// the one field a reset reached would remove it for siblings the action did not select, so
+    /// each of those keeps the value it showed, stated on itself — the value the file already gave
+    /// it, moved one dictionary down, rather than one this program chose. A field this pass wrote,
+    /// or a later pass writes a value of its own onto, is left to that write.
+    fn keep_inherited(
+        &self,
+        document: &Document,
+        update: &mut Update,
+        owner: &Dictionary,
+        written: &BTreeSet<ObjectId>,
+    ) {
+        let value = document.get_key(owner, "V").clone();
+        let restated: BTreeSet<ObjectId> = self
+            .edited
+            .keys()
+            .chain(self.imported.keys())
+            .filter_map(|widget| {
+                let dict = document.get(*widget).as_dict().cloned()?;
+                Some(holder(document, *widget, dict).0)
+            })
+            .collect();
+        for field in inheriting_fields(document, owner) {
+            if written.contains(&field) || restated.contains(&field) {
+                continue;
+            }
+            if let Some(mut current) = update.current(document, field) {
+                current.insert(Name::new(&b"V"[..]), value.clone());
+                update.put(field, Object::Dictionary(current));
+            }
         }
     }
 
@@ -1220,10 +1268,10 @@ impl Update {
     /// the file, and the difference is only whether the next reader has to do it again.
     ///
     /// The bytes are the ones this program would *draw*, from
-    /// [`crate::appearance::for_saving`], so a saved file shows what the viewer showed. Two
-    /// things are deliberately kept from whatever stream was there: its dictionary, so that
-    /// `/Matrix` and anything else its producer stated survives, and its object number, so the
-    /// update replaces one object rather than adding one and orphaning another.
+    /// [`crate::appearance::for_saving`], so a saved file shows what the viewer showed. The
+    /// dictionary of whatever stream was there is kept, so that `/Matrix` and anything else its
+    /// producer stated survives; its object number is not, because another widget may draw it
+    /// (ADR 3953). A stored `/R` or `/D` is rewritten beside `/N` or removed (ADR 3954).
     ///
     /// A widget this cannot produce a stream for — and one it can produce only part of — goes on
     /// [`Self::owed`], which is what Table 224's flag is for and what [`Written::unconstructed`]
@@ -1257,34 +1305,44 @@ impl Update {
                 return;
             }
         };
-        if built.report.is_some() {
+        if built.normal.report.is_some() {
             self.owed.push(widget);
         }
 
-        let added = built.existing.is_none();
-        let stream_id = match &built.existing {
-            Some((id, _)) => *id,
-            None => self.allocate(),
+        // A new object rather than the producer's number, for the reason [`Self::write_states`]
+        // gives: one stream may be every blank field's appearance in a generated form, and §7.5.6's
+        // update replacing it would draw this value in all of them (ADR 3953).
+        let normal = self.allocate();
+        let stream = self.form_stream(built.normal);
+        self.put(normal, stream);
+        let Some(mut widget_dict) = self.current(document, widget) else {
+            return;
         };
-        let stream = self.form_stream(built);
-        self.put(stream_id, stream);
-
-        if added {
-            // A widget that had no `/AP` needs one pointing at the stream just written. Table
-            // 170's `/N` is "the annotation's normal appearance"; a widget with one state has it
-            // as the stream itself rather than as a subdictionary of states.
-            let Some(mut widget_dict) = self.current(document, widget) else {
-                return;
-            };
-            let mut appearances = document
-                .get_key(&widget_dict, "AP")
-                .as_dict()
-                .cloned()
-                .unwrap_or_default();
-            appearances.insert(Name::new(&b"N"[..]), Object::Reference(stream_id));
-            widget_dict.insert(Name::new(&b"AP"[..]), Object::Dictionary(appearances));
-            self.put(widget, Object::Dictionary(widget_dict));
+        let mut appearances = document
+            .get_key(&widget_dict, "AP")
+            .as_dict()
+            .cloned()
+            .unwrap_or_default();
+        // Table 170's `/N` is "the annotation's normal appearance"; a widget with one state has it
+        // as the stream itself rather than as a subdictionary of states.
+        appearances.insert(Name::new(&b"N"[..]), Object::Reference(normal));
+        for (key, rebuilt) in built.others {
+            match rebuilt {
+                Some(rebuilt) => {
+                    let id = self.allocate();
+                    let stream = self.form_stream(rebuilt);
+                    self.put(id, stream);
+                    appearances.insert(Name::new(key.as_bytes()), Object::Reference(id));
+                }
+                None => {
+                    appearances.remove(key);
+                }
+            }
         }
+        // Written onto the widget itself, because an appearance dictionary held indirectly may be
+        // another widget's too.
+        widget_dict.insert(Name::new(&b"AP"[..]), Object::Dictionary(appearances));
+        self.put(widget, Object::Dictionary(widget_dict));
     }
 
     /// Writes a toggling button's constructed states as its appearance dictionary's (ADR 1676).
@@ -1339,7 +1397,7 @@ impl Update {
     /// A built appearance as the form `XObject` §8.10.2 defines, its dictionary the one it replaces
     /// where there was one.
     fn form_stream(&mut self, built: crate::appearance::SavedStream) -> Object {
-        let mut stream_dict = built.existing.map_or_default(|(_, dict)| dict);
+        let mut stream_dict = built.replaces.unwrap_or_default();
         // §8.10.2's three required entries, plus the resources §12.7.4.3 builds from `/DR`.
         stream_dict.insert(
             Name::new(&b"Type"[..]),
@@ -1428,6 +1486,49 @@ fn value_owner(
         }
     }
     None
+}
+
+/// The terminal fields below `owner` that inherit its `/V`, by §12.7.4.1: each kid that states a
+/// partial name and no `/V` of its own, followed down to the fields whose kids are widgets. A kid
+/// reached twice is read once, so a `/Kids` cycle ends (ADR 2448).
+fn inheriting_fields(document: &Document, owner: &Dictionary) -> Vec<ObjectId> {
+    let kids = |dict: &Dictionary| -> Vec<ObjectId> {
+        document
+            .get_key(dict, "Kids")
+            .as_array()
+            .map_or_default(|kids| kids.iter().filter_map(Object::as_reference).collect())
+    };
+    let named = |id: ObjectId| {
+        document
+            .get(id)
+            .as_dict()
+            .filter(|dict| dict.get("T").is_some())
+            .cloned()
+    };
+    let mut seen = BTreeSet::new();
+    let mut found = Vec::new();
+    let mut pending = kids(owner);
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(dict) = named(id) else {
+            continue;
+        };
+        if !document.get_key(&dict, "V").is_null() {
+            continue;
+        }
+        let below: Vec<ObjectId> = kids(&dict)
+            .into_iter()
+            .filter(|kid| named(*kid).is_some())
+            .collect();
+        if below.is_empty() {
+            found.push(id);
+        } else {
+            pending.extend(below);
+        }
+    }
+    found
 }
 
 /// §12.8.2.3's withdrawal: the object to rewrite so that `/UR3` is gone, if it has to go.
@@ -1720,13 +1821,8 @@ fn write_retyped_appearance(
         return !unwritten && built.report.is_none();
     };
     let resources = promote_resource_streams(update, resources);
-    let existing = document
-        .get_key(dict, "AP")
-        .as_dict()
-        .and_then(|appearances| appearances.get("N").cloned())
-        .as_ref()
-        .and_then(Object::as_reference);
-    let id = existing.unwrap_or_else(|| update.allocate());
+    // A new object, as a widget's is (ADR 3953): another note may name the producer's stream.
+    let id = update.allocate();
     update.put(
         id,
         crate::appearance::form_xobject(rect, resources, content),

@@ -1703,6 +1703,26 @@ fn a_list_boxs_selected_options_are_highlighted_behind_their_text() {
     );
 }
 
+/// §12.7.5.4 makes each element of `/Opt` "a text string that shall be displayed", one option of
+/// the list; a label holding a line break is still one row, so the options after it keep their rows
+/// and the highlight stays on the option the value selects (review 2332, M05; ADR 3956).
+#[test]
+fn a_list_box_label_with_a_line_break_keeps_one_row() {
+    let rows = |options: &str| {
+        let (reports, raster) = draw(choice_field(&format!("/V (Gamma) /Opt [{options}]")));
+        (reports, highlighted_rows(&raster))
+    };
+    let (_, plain) = rows("(Alpha) (Gamma)");
+    let (reports, broken) = rows("(Al\\npha) (Gamma)");
+    assert!(!plain.is_empty(), "the control marks its selection");
+    assert_eq!(
+        broken, plain,
+        "the second option's highlight is where it is without the break: {reports:?}"
+    );
+    let (_, text) = read_back(choice_field("/Opt [(Al\\npha) (Gamma)]"));
+    assert_eq!(text.lines().count(), 2, "two options, two rows: {text:?}");
+}
+
 /// Table 234's `/TI`: "the index in the Opt array of the first option visible in the list".
 ///
 /// The entry only means something where the array is longer than the box shows, which is what
