@@ -65,7 +65,9 @@ pub enum RowAction {
         on: bool,
         /// Table 99's `/Locked`: "\[t]he state of a locked group cannot be changed through the
         /// user interface of an interactive PDF processor." A locked row's switch is built
-        /// insensitive, which is the platform's own way of saying the same thing.
+        /// insensitive, which is the platform's own way of saying the same thing. Set only where
+        /// the reader's level for the lock is `on`; at the other three the switch is live and the
+        /// level is asked when it is pressed (ADR 4008).
         locked: bool,
     },
     /// §7.11.4: take this embedded file out — [`viewer_core::Command::Extract`].

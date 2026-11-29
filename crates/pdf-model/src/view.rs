@@ -254,6 +254,11 @@ pub struct ViewState {
         reason = "verbatim quotations: Table 193 and Table 194 spell MediaBox without backticks"
     )]
     paper: Option<TargetMedia>,
+    /// Whether the reader's level lets a press and a keyboard reach a field or an annotation the
+    /// document marks read-only — [`AnnotationView::past_read_only`] for every annotation. A
+    /// property of the host rather than of the document, as `paper` is, and `false` until a host
+    /// says otherwise, so a state no host touched obeys the file (ADR 4007).
+    past_read_only: ReadOnlyReach,
     /// Whether §10.8.3's separation simulation is what the output being produced is to look like.
     ///
     /// The sixth thing in this struct that is a property of the *host* rather than of the
@@ -976,6 +981,22 @@ pub struct AnnotationView<'a> {
     /// `None` is a document with no `/OCProperties`, where §8.11.4.2 makes every `/OC` inert, and
     /// a caller that asks about the file alone. ADR 3966.
     pub layers: Option<&'a OptionalContent>,
+    /// Whether the reader's level for [`crate::restriction::Operation::ChangeReadOnly`] is other
+    /// than `on`, so that Table 227's and Table 167's `ReadOnly` do not keep this annotation from
+    /// a press or a keyboard. `false`, the flags obeyed, for a caller that asks about the file
+    /// alone; [`ViewState::reach_read_only`] is the host's (ADR 4007).
+    pub past_read_only: bool,
+}
+
+/// Whether the host has lifted the document's read-only flags, as [`ViewState`] holds it: a
+/// two-state value rather than a fifth flag in a struct of them (ADR 4007).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ReadOnlyReach {
+    /// The flags bind, which is a state no host has spoken to.
+    #[default]
+    Obeyed,
+    /// The reader's level is not `on`, so a press, a keyboard and a fill reach past them.
+    Lifted,
 }
 
 /// §12.5.6.22's target media, and how the page is placed on it.
@@ -1151,6 +1172,7 @@ impl ViewState {
             audience: Audience::NONE,
             purpose: Purpose::View,
             paper: None,
+            past_read_only: ReadOnlyReach::Obeyed,
             separation_simulation: false,
             guidelines: false,
             null_font_substitute: false,

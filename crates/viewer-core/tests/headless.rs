@@ -2811,6 +2811,17 @@ fn a_visible_pages_list_mode_keeps_the_groups_the_page_reaches() {
 #[test]
 fn a_locked_group_reaches_a_host_and_its_switch_is_refused() {
     let mut viewer = Viewer::new(200, 100, 1.0);
+    // The lock is the reader's to obey at four levels and `off` by default (ADR 4008); this is
+    // the level at which a host is told it and the core refuses the switch.
+    let policy = viewer_core::RestrictionPolicy::default().with(
+        pdf_model::restriction::Operation::SwitchLockedLayer,
+        RestrictionLevel::On,
+    );
+    viewer
+        .handle(Command::Restrict(viewer_core::RestrictionScope::Window(
+            policy,
+        )))
+        .for_each(drop);
     viewer
         .handle(Command::Open {
             id: DOCUMENT,

@@ -1267,8 +1267,11 @@ pub enum Layer {
         /// > The state of a locked group cannot be changed through the user interface of an
         /// > interactive PDF processor.
         ///
-        /// Carried rather than acted on: a panel that offers the switch anyway is the thing
-        /// the clause forbids, and a panel is not this crate.
+        /// **As the reader's level stands**: `true` only where the document locks the group and
+        /// the reader's level for `pdf_model::restriction::Operation::SwitchLockedLayer` is
+        /// `on`, so a panel builds the switch insensitive exactly where a press would be refused.
+        /// At `off`, `ask` and `warn` the switch is live and [`crate::Command::SetGroup`] is
+        /// answered at that level (ADR 4008).
         locked: bool,
     },
     /// A collection of entries, with the optional label the clause allows.

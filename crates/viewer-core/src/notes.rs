@@ -791,6 +791,20 @@ pub(crate) fn restricted(
                 "this document asks that its print scaling not be changed (ISO 32000-2 §12.2, \
                  Table 147's /Enforce names /PrintScaling) — {tail}"
             ),
+            // Table 227's and Table 167's flag, each by its own table (ADR 4007).
+            Restriction::FieldReadOnly => format!(
+                "this field is marked read-only (ISO 32000-2 §12.7.4.1, Table 227 bit 1 \
+                 ReadOnly) — {tail}"
+            ),
+            Restriction::AnnotationReadOnly => format!(
+                "this annotation is marked read-only (ISO 32000-2 §12.5.3, Table 167 bit 7 \
+                 ReadOnly) — {tail}"
+            ),
+            // Table 99's entry (ADR 4008).
+            Restriction::LayerLocked => format!(
+                "this layer is locked by the document's optional content configuration \
+                 (ISO 32000-2 §8.11.4.3, Table 99's /Locked) — {tail}"
+            ),
         })
         .collect()
 }

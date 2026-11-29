@@ -309,6 +309,22 @@ pub struct Viewer {
     reference_refusals: Vec<pdf_model::reference::Refusal>,
 }
 
+/// Says to a document's view state whether the reader's level for Table 227's and Table 167's
+/// `ReadOnly` lifts them: anything but `on`, at which a press, a keyboard and a fill reach a
+/// read-only field or annotation and the edit is asked at that level (ADR 4007).
+fn reach_read_only(open: &mut Open, window: crate::RestrictionPolicy) {
+    let level = window
+        .under(open.restrictions)
+        .level(pdf_model::restriction::Operation::ChangeReadOnly);
+    if open
+        .view
+        .reach_read_only(level != crate::RestrictionLevel::On)
+    {
+        // What responds to the pointer is part of what a hover draws (ADR 3413).
+        open.stale();
+    }
+}
+
 /// A file held for §7.6.4.1's password, with the two names it is about.
 #[derive(Debug)]
 struct Hold {
@@ -461,14 +477,20 @@ impl Viewer {
             // document departs from them in, for as long as it is open. A document-scoped policy
             // with nothing focused has nothing to attach to and does nothing, which is the answer
             // every other document-scoped command gives.
-            Command::Restrict(scope) => match scope {
-                crate::RestrictionScope::Window(policy) => self.restrictions = policy,
-                crate::RestrictionScope::Document(departures) => {
-                    if let Some(open) = self.focused_mut() {
-                        open.restrictions = departures;
+            Command::Restrict(scope) => {
+                match scope {
+                    crate::RestrictionScope::Window(policy) => self.restrictions = policy,
+                    crate::RestrictionScope::Document(departures) => {
+                        if let Some(open) = self.focused_mut() {
+                            open.restrictions = departures;
+                        }
                     }
                 }
-            },
+                let window = self.restrictions;
+                for open in self.documents.values_mut() {
+                    reach_read_only(open, window);
+                }
+            }
             Command::Copy => self.copy(events),
             Command::Print(printing) => self.print(printing, events),
             Command::Archive(asked) => self.archive(asked, events),
@@ -771,16 +793,7 @@ impl Viewer {
                     self.report_the_document(events);
                 }
             }
-            Command::SetGroup { group, on } => {
-                let Some(open) = self.focused_mut() else {
-                    return;
-                };
-                if open.view.set_group(group, on) {
-                    // §8.11 decides what is *drawn*, so a switch invalidates the display list
-                    // and not merely the pixels.
-                    open.stale();
-                }
-            }
+            Command::SetGroup { group, on } => self.set_group(group, on, events),
             Command::Pointer { at, action } => self.pointer(at, action, events),
             Command::Supply { purpose, bytes } => self.supply(purpose, bytes.as_deref(), events),
             Command::Respond {

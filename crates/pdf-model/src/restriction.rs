@@ -348,6 +348,36 @@ pub enum Operation {
     /// default at `warn` (`doc/questions/A834`, item 2; ADR 2840). Table 22 states no position for
     /// it, so [`Operation::bit`] answers `None`.
     OverridePreference,
+    /// Changing what the document marks read-only: filling in a field that sets Table 227 bit 1,
+    /// or retyping an annotation that sets Table 167 bit 7 (§12.5.3). The first is ISO 32000-2
+    /// §12.7.4.1's:
+    ///
+    /// > If set, an interactive PDF processor shall not allow a user to change the value of the
+    /// > field.
+    ///
+    /// The file's flag is the document limiting what its reader does, so `CLAUDE.md` makes
+    /// obeying it the reader's to set at four levels, and the owner set this one's default at
+    /// `on`, so that a calculated field stays out of reach until a reader chooses otherwise
+    /// (`doc/questions/A1156`, ADR 4007). **One operation for both flags**, because Table 167's
+    /// bit 7 row has a widget's function taken by its form field's `ReadOnly` — they are one
+    /// request in two places, and a reader who turned one off and not the other would meet the
+    /// same field refused or not by which of its dictionaries said so. Asked beside the edit's own
+    /// operation, never instead of it: a read-only field in a document Table 22 forbids filling
+    /// is two restrictions. The flag depends on what scripts did, so [`asserted`] never returns
+    /// it; [`read_only`] does. Table 22 states no position for it.
+    ChangeReadOnly,
+    /// Switching an optional content group a configuration locks — §8.11.4.3's Table 99
+    /// `/Locked`:
+    ///
+    /// > An array of optional content groups that shall be locked when this configuration is
+    /// > applied. The state of a locked group cannot be changed through the user interface of an
+    /// > interactive PDF processor.
+    ///
+    /// A document deciding which layers its reader may switch is a restriction on the reader,
+    /// four levels and `off` by default like the others (`doc/questions/A1156`, ADR 4008). The
+    /// document's own actions are not the user interface and are not asked: §12.6.4.13's
+    /// `SetOCGState` switches a locked group whatever the level. [`locked`] states it.
+    SwitchLockedLayer,
 }
 
 impl Operation {
@@ -370,6 +400,8 @@ impl Operation {
             Self::HandOverMedia => "handing a media clip to a player",
             Self::Save => "saving the document",
             Self::OverridePreference => "changing a viewer preference the document enforces",
+            Self::ChangeReadOnly => "changing what the document marks read-only",
+            Self::SwitchLockedLayer => "switching a layer the document locks",
         }
     }
 
@@ -405,7 +437,12 @@ impl Operation {
             Self::Extract => Bit::Extract,
             Self::Assemble if revision >= 3 => Bit::Assemble,
             Self::Modify | Self::Assemble => Bit::Modify,
-            Self::Process | Self::HandOverMedia | Self::Save | Self::OverridePreference => {
+            Self::Process
+            | Self::HandOverMedia
+            | Self::Save
+            | Self::OverridePreference
+            | Self::ChangeReadOnly
+            | Self::SwitchLockedLayer => {
                 return None;
             }
         })
@@ -571,6 +608,60 @@ pub enum Restriction {
     /// [`crate::viewer_preferences::ViewerPreferences::enforce_print_scaling`] holds, which
     /// applies that condition (ADR 2840).
     PrintScalingEnforced,
+    /// §12.7.4.1's Table 227 bit 1, `ReadOnly`, on the field being filled in — in the file, or
+    /// as a script or an import of the form's data set it (ADRs 1603, 3965). Asserted against
+    /// [`Operation::ChangeReadOnly`] by [`read_only`] (ADR 4007).
+    FieldReadOnly,
+    /// §12.5.3's Table 167 bit 7, `ReadOnly`, on the annotation being retyped:
+    ///
+    /// > If set, do not allow the annotation to interact with the user.
+    ///
+    /// Asserted against [`Operation::ChangeReadOnly`] by [`read_only`] (ADR 4007).
+    AnnotationReadOnly,
+    /// §8.11.4.3's Table 99 `/Locked`, naming the group being switched. Asserted against
+    /// [`Operation::SwitchLockedLayer`] by [`locked`] (ADR 4008).
+    LayerLocked,
+}
+
+/// What a field's or an annotation's own read-only flag asserts against
+/// [`Operation::ChangeReadOnly`], as the view state stands.
+///
+/// Not part of [`asserted`], because the flag is not the file's alone: a script's `readonly` and
+/// an import's Table 249 flags are the document changing its own flag, and both are the view
+/// state's (ADRs 1603, 3965). The caller hands the list to [`Level::verdict`] at the reader's
+/// level for [`Operation::ChangeReadOnly`], as [`media`]'s caller does (ADR 4007).
+///
+/// A field is read-only where any of its widgets is, since §12.7.4.1 shares one value between
+/// them; an annotation is read-only where its own `/F`, as a script left it, sets bit 7.
+#[must_use]
+pub fn read_only(
+    document: &Document,
+    view: &crate::view::ViewState,
+    field: Option<&str>,
+    annotation: Option<pdf_syntax::ObjectId>,
+) -> Vec<Restriction> {
+    let mut out = Vec::new();
+    if field.is_some_and(|field| view.field_read_only(document, field)) {
+        out.push(Restriction::FieldReadOnly);
+    }
+    if annotation.is_some_and(|annotation| view.annotation_read_only(document, annotation)) {
+        out.push(Restriction::AnnotationReadOnly);
+    }
+    out
+}
+
+/// What Table 99's `/Locked` asserts against [`Operation::SwitchLockedLayer`] for one group, in
+/// the configuration the view state has applied.
+///
+/// Not part of [`asserted`] for [`read_only`]'s reason: which configuration is applied is the view
+/// state's (ADR 4008).
+#[must_use]
+pub fn locked(view: &crate::view::ViewState, group: pdf_syntax::ObjectId) -> Vec<Restriction> {
+    if view.group_locked(group) {
+        vec![Restriction::LayerLocked]
+    } else {
+        Vec::new()
+    }
 }
 
 /// What §13.2.4.2's Table 286 `/TF` asserts against [`Operation::HandOverMedia`] in this document.
@@ -753,7 +844,9 @@ const fn certification_binds(operation: Operation) -> bool {
         | Operation::Process
         | Operation::HandOverMedia
         | Operation::Save
-        | Operation::OverridePreference => false,
+        | Operation::OverridePreference
+        | Operation::ChangeReadOnly
+        | Operation::SwitchLockedLayer => false,
         Operation::Modify | Operation::FillInForm | Operation::Annotate => true,
     }
 }
@@ -802,7 +895,9 @@ fn certification_permits(level: Modification, operation: Operation) -> bool {
         | Operation::Process
         | Operation::HandOverMedia
         | Operation::Save
-        | Operation::OverridePreference => true,
+        | Operation::OverridePreference
+        | Operation::ChangeReadOnly
+        | Operation::SwitchLockedLayer => true,
         Operation::Modify => matches!(level, Modification::Unknown(_)),
         Operation::FillInForm | Operation::Annotate => match level {
             Modification::None => false,

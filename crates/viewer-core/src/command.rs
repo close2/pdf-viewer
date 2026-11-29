@@ -1407,12 +1407,14 @@ impl RestrictionLevel {
 /// apart, and a person forced to choose the stricter of the two would have had a restriction
 /// imposed on them by the shape of this type (ADR 1144).
 ///
-/// **Every entry but one is [`RestrictionLevel::Off`] by default.** See that variant for the
+/// **Every entry but two is [`RestrictionLevel::Off`] by default.** See that variant for the
 /// owner's sentence; the short form is that a restriction the reader did not ask for is somebody
-/// else's file deciding what the reader may do with it. **The one is `OverridePreference`**,
+/// else's file deciding what the reader may do with it. **The first is `OverridePreference`**,
 /// §12.2's `/Enforce`, whose default the owner set at [`RestrictionLevel::Warn`]
 /// (`doc/questions/A834`, item 2): the dialogue opens on the document's preference, the reader may
-/// change it, and the document's request is said (ADR 2840).
+/// change it, and the document's request is said (ADR 2840). **The second is `ChangeReadOnly`**,
+/// Table 227's and Table 167's `ReadOnly`, whose default the owner set at [`RestrictionLevel::On`]
+/// so that a calculated field is not typed over by accident (`doc/questions/A1156`, ADR 4007).
 ///
 /// **Total over `pdf_model::restriction::Operation`**, including the two operations this crate
 /// does not perform — `Print` and `Assemble` are `pdf_transform`'s verbs, and they are entries
@@ -1442,16 +1444,26 @@ pub struct RestrictionPolicy {
     hand_over_media: RestrictionLevel,
     save: RestrictionLevel,
     override_preference: RestrictionLevel,
+    change_read_only: RestrictionLevel,
+    switch_locked_layer: RestrictionLevel,
 }
 
 impl Default for RestrictionPolicy {
     /// [`RestrictionLevel::Off`] for every operation, and [`RestrictionLevel::Warn`] for §12.2's
     /// `/Enforce` — the owner's default for it (`doc/questions/A834`, ADR 2840).
     fn default() -> Self {
-        Self::uniform(RestrictionLevel::Off).with(
-            pdf_model::restriction::Operation::OverridePreference,
-            RestrictionLevel::Warn,
-        )
+        Self::uniform(RestrictionLevel::Off)
+            .with(
+                pdf_model::restriction::Operation::OverridePreference,
+                RestrictionLevel::Warn,
+            )
+            // Table 227's and Table 167's `ReadOnly`, `on` by the owner's choice so that a
+            // calculated field stays out of reach until the reader says otherwise
+            // (`doc/questions/A1156`, ADR 4007).
+            .with(
+                pdf_model::restriction::Operation::ChangeReadOnly,
+                RestrictionLevel::On,
+            )
     }
 }
 
@@ -1461,7 +1473,7 @@ impl RestrictionPolicy {
     /// The order is this type's own and is what the wire, the C ABI and a command line all
     /// enumerate in, so that the three cannot drift: a policy is six levels and this says which
     /// six and in what sequence.
-    pub const OPERATIONS: [pdf_model::restriction::Operation; 11] = {
+    pub const OPERATIONS: [pdf_model::restriction::Operation; 13] = {
         use pdf_model::restriction::Operation as O;
         [
             O::Extract,
@@ -1475,6 +1487,8 @@ impl RestrictionPolicy {
             O::HandOverMedia,
             O::Save,
             O::OverridePreference,
+            O::ChangeReadOnly,
+            O::SwitchLockedLayer,
         ]
     };
 
@@ -1493,6 +1507,8 @@ impl RestrictionPolicy {
             hand_over_media: level,
             save: level,
             override_preference: level,
+            change_read_only: level,
+            switch_locked_layer: level,
         }
     }
 
@@ -1512,6 +1528,8 @@ impl RestrictionPolicy {
             O::HandOverMedia => self.hand_over_media,
             O::Save => self.save,
             O::OverridePreference => self.override_preference,
+            O::ChangeReadOnly => self.change_read_only,
+            O::SwitchLockedLayer => self.switch_locked_layer,
         }
     }
 
@@ -1535,6 +1553,8 @@ impl RestrictionPolicy {
             O::HandOverMedia => self.hand_over_media = level,
             O::Save => self.save = level,
             O::OverridePreference => self.override_preference = level,
+            O::ChangeReadOnly => self.change_read_only = level,
+            O::SwitchLockedLayer => self.switch_locked_layer = level,
         }
         self
     }
@@ -1571,6 +1591,10 @@ impl RestrictionPolicy {
             O::Save => "save",
             // Table 147's own word for what the entry restricts.
             O::OverridePreference => "enforce",
+            // Table 227's and Table 167's own flag name, for both (ADR 4007).
+            O::ChangeReadOnly => "read-only",
+            // Table 99's entry is `/Locked` and its subject a layer (ADR 4008).
+            O::SwitchLockedLayer => "locked-layer",
         }
     }
 
@@ -1652,6 +1676,8 @@ pub struct RestrictionOverride {
     hand_over_media: Option<RestrictionLevel>,
     save: Option<RestrictionLevel>,
     override_preference: Option<RestrictionLevel>,
+    change_read_only: Option<RestrictionLevel>,
+    switch_locked_layer: Option<RestrictionLevel>,
 }
 
 impl RestrictionOverride {
@@ -1671,6 +1697,8 @@ impl RestrictionOverride {
         hand_over_media: None,
         save: None,
         override_preference: None,
+        change_read_only: None,
+        switch_locked_layer: None,
     };
 
     /// The level this document departs to for one operation, if it departs at all.
@@ -1692,6 +1720,8 @@ impl RestrictionOverride {
             O::HandOverMedia => self.hand_over_media,
             O::Save => self.save,
             O::OverridePreference => self.override_preference,
+            O::ChangeReadOnly => self.change_read_only,
+            O::SwitchLockedLayer => self.switch_locked_layer,
         }
     }
 
@@ -1716,6 +1746,8 @@ impl RestrictionOverride {
             O::HandOverMedia => self.hand_over_media = level,
             O::Save => self.save = level,
             O::OverridePreference => self.override_preference = level,
+            O::ChangeReadOnly => self.change_read_only = level,
+            O::SwitchLockedLayer => self.switch_locked_layer = level,
         }
         self
     }

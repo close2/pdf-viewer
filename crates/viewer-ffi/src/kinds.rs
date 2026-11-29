@@ -643,6 +643,13 @@ pub enum RestrictedKind {
     /// document enforces — today the print scaling `quorra_print`'s dialogue offers. The owner's
     /// default for it is `warn` (`doc/questions/A834`, ADR 2840).
     Enforce = 10,
+    /// §12.7.4.1's Table 227 bit 1 and §12.5.3's Table 167 bit 7, `ReadOnly`: filling in a field
+    /// or retyping an annotation the document marks read-only. Its default level is
+    /// [`RestrictKind::On`], the owner's (`doc/questions/A1156`, ADR 4007).
+    ReadOnly = 11,
+    /// §8.11.4.3's Table 99 `/Locked`: switching, from a layer panel, a group the configuration
+    /// locks — `quorra_set_group` (ADR 4008).
+    LockedLayer = 12,
 }
 
 impl RestrictedKind {
@@ -661,6 +668,8 @@ impl RestrictedKind {
             8 => Self::Media,
             9 => Self::Save,
             10 => Self::Enforce,
+            11 => Self::ReadOnly,
+            12 => Self::LockedLayer,
             _ => return None,
         })
     }
@@ -681,6 +690,8 @@ impl RestrictedKind {
             Self::Media => O::HandOverMedia,
             Self::Save => O::Save,
             Self::Enforce => O::OverridePreference,
+            Self::ReadOnly => O::ChangeReadOnly,
+            Self::LockedLayer => O::SwitchLockedLayer,
         }
     }
 }

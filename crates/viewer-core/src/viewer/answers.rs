@@ -78,7 +78,13 @@ impl Viewer {
             // note's fourteen take **481 ns**. Against ADR 0246's 3.66 ms to build the three
             // panel models those 988 rows go into, the clone is 2% of what a host does with it.
             Query::Outline => Answer::Outline(open.outline().clone()),
-            Query::Layers => Answer::Layers(layers(open)),
+            Query::Layers => Answer::Layers(layers(
+                open,
+                self.restrictions
+                    .under(open.restrictions)
+                    .level(pdf_model::restriction::Operation::SwitchLockedLayer)
+                    == crate::RestrictionLevel::On,
+            )),
             // The log's view rather than the file's (ADR 0814): a file attached this sitting is
             // in the list before anything is saved, and
             // one detached is out of it. `ViewState::attachments` says which home the list is.
@@ -395,7 +401,7 @@ pub(super) fn label(open: &Open, index: usize) -> Option<String> {
 ///
 /// A collection whose children all disappear disappears with them: §8.11.4.3 makes a label
 /// "non-selectable" and a heading over nothing is not what the clause asked to be displayed.
-fn layers(open: &Open) -> Vec<Layer> {
+fn layers(open: &Open, locks_stand: bool) -> Vec<Layer> {
     let Some(content) = open.view.optional_content() else {
         return Vec::new();
     };
@@ -419,6 +425,7 @@ fn layers(open: &Open) -> Vec<Layer> {
         content.presentation(),
         language.as_deref(),
         shown.as_ref(),
+        locks_stand,
     )
 }
 
@@ -426,13 +433,15 @@ fn layers(open: &Open) -> Vec<Layer> {
 ///
 /// `language` is the catalog's `/Lang`, which §14.9.2.1 gives "names for optional content
 /// groups" wherever an escape does not override it. `shown` is `None` where every group is
-/// displayed, and the set a page references where `/ListMode` is `VisiblePages`.
+/// displayed, and the set a page references where `/ListMode` is `VisiblePages`. `locks_stand` is
+/// whether the reader's level for Table 99's `/Locked` is `on` (ADR 4008).
 fn build_layers(
     open: &Open,
     content: &OptionalContent,
     entries: &[Presented],
     language: Option<&str>,
     shown: Option<&BTreeSet<ObjectId>>,
+    locks_stand: bool,
 ) -> Vec<Layer> {
     entries
         .iter()
@@ -460,7 +469,9 @@ fn build_layers(
                     // configured, and Table 99 does not say what it is. It reads as on, which is
                     // what content governed by no group is.
                     on: content.state(*group).unwrap_or(true),
-                    locked: content.is_locked(*group),
+                    // The lock as the reader's level stands: a host builds the switch
+                    // insensitive only where a press would be refused (ADR 4008).
+                    locked: content.is_locked(*group) && locks_stand,
                 })
             }
             Presented::Collection {
@@ -468,7 +479,7 @@ fn build_layers(
                 label_languages,
                 children,
             } => {
-                let children = build_layers(open, content, children, language, shown);
+                let children = build_layers(open, content, children, language, shown, locks_stand);
                 if shown.is_some() && children.is_empty() {
                     return None;
                 }
