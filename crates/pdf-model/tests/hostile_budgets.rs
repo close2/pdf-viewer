@@ -847,6 +847,101 @@ fn the_sixty_fourth_nested_form_draws_and_the_sixty_fifth_is_refused_by_name() {
     );
 }
 
+/// A fan-out of forms that mark nothing, `levels` deep, invoked by the page beside a form `/G` that
+/// fills a square.
+///
+/// Form *k* states `/F Do /F Do` with its `/F` the form one level down, and the last one is empty,
+/// so the page's one `/F Do` asks for 2^`levels` readings of streams that keep nothing — the shape
+/// review 2307's S04 names, which no memory bound sees because nothing is kept.
+fn fan_out_of_forms_that_mark_nothing(levels: usize, page_content: &str) -> Document {
+    let mut objects = String::new();
+    for level in 0..levels {
+        let number = level + 6;
+        let (resources, content) = if level + 1 == levels {
+            (String::new(), String::new())
+        } else {
+            (
+                format!(" /Resources << /XObject << /F {} 0 R >> >>", number + 1),
+                "/F Do /F Do".to_owned(),
+            )
+        };
+        let _ = write!(
+            objects,
+            "{number} 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 612 792]{resources} \
+             /Length {} >>\nstream\n{content}\nendstream\nendobj\n",
+            content.len()
+        );
+    }
+    let square = "0 0 0 rg 10 10 100 100 re f";
+    let _ = write!(
+        objects,
+        "5 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Length {} >>\n\
+         stream\n{square}\nendstream\nendobj\n",
+        square.len()
+    );
+    page(
+        page_content,
+        "<< /XObject << /F 6 0 R /G 5 0 R >> >>",
+        &objects,
+    )
+}
+
+/// A fan-out of forms that mark nothing is ended by name, and what the page draws after it is
+/// drawn (review 2307, S04; ADR 3929).
+///
+/// Forty levels of `/F Do /F Do` are 2^40 - 1 readings, which no depth bound sees and no memory bound
+/// sees either, because a form that keeps nothing charges nothing to `MAX_LIST_BYTES`. What ends it
+/// is the operators such readings spent, against `MAX_BARREN_OPERATIONS`: past it, a stream already
+/// found to keep nothing is not read again, so the fan-out unwinds in a few readings per level and
+/// the form `/G` after it — which marks — is still read and drawn. It ends in about five seconds
+/// under the `dev` profile on the gate machine under load (ADR 3929); thirty is what tells an end
+/// from 2^40 readings, which never end.
+#[test]
+fn a_fan_out_of_forms_that_mark_nothing_is_ended_by_name() {
+    let document = fan_out_of_forms_that_mark_nothing(40, "/F Do /G Do");
+    let page = pdf_model::Pages::new(&document)
+        .get(0)
+        .expect("the fixture has a page");
+    let started = std::time::Instant::now();
+    let interpretation = pdf_model::interpret(&document, &page);
+    let elapsed = started.elapsed();
+    let reported = format!("{:?}", interpretation.unsupported);
+    assert!(
+        reported.contains("MAX_BARREN_OPERATIONS"),
+        "the fan-out is ended by its bound, by name: {reported}"
+    );
+    assert!(
+        interpretation.display_list.command_count() > 0,
+        "the square the form after the fan-out fills is drawn"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(30),
+        "the fan-out ends: {elapsed:?}"
+    );
+}
+
+/// …and a fan-out of forms that mark nothing inside the bound reports nothing.
+///
+/// The control: twelve levels are 4 095 readings and 4 094 operators, far inside the bound, so a
+/// change that refused every form that keeps nothing would fail here.
+#[test]
+fn a_fan_out_of_forms_that_mark_nothing_inside_the_bound_reports_nothing() {
+    let document = fan_out_of_forms_that_mark_nothing(12, "/F Do /G Do");
+    let page = pdf_model::Pages::new(&document)
+        .get(0)
+        .expect("the fixture has a page");
+    let interpretation = pdf_model::interpret(&document, &page);
+    assert!(
+        interpretation.unsupported.is_empty(),
+        "nothing is refused: {:?}",
+        interpretation.unsupported
+    );
+    assert!(
+        interpretation.display_list.command_count() > 0,
+        "and the square is drawn"
+    );
+}
+
 /// A form drawn a second time inside itself is not a cycle when what it invokes changes, and it
 /// draws whole.
 ///

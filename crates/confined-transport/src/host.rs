@@ -462,6 +462,9 @@ impl Host {
     /// The header of the worker's next frame that is the caller's to read, after answering any
     /// resource request or notice that comes first.
     fn next_header(&mut self) -> Result<(u8, usize), TransportError> {
+        // Counted per frame waited for: past the bound a request is still answered, with nothing,
+        // and the broker is not called (ADR 3931).
+        let mut requests = 0usize;
         loop {
             let mut header = [0u8; frame::HEADER_LEN];
             self.read_exactly(&mut header)?;
@@ -471,7 +474,8 @@ impl Host {
             // an answer to anything the caller asked. The worker is blocked on this reply, so the
             // loop goes straight back to reading the frame that *is* the answer.
             if kind == frame::RESOURCE_REQUEST {
-                self.answer_a_resource_request(length)?;
+                requests = requests.saturating_add(1);
+                self.answer_a_resource_request(length, requests <= frame::MAX_RESOURCE_REQUESTS)?;
                 continue;
             }
             // A notice is not an answer either, and the worker is not waiting for one: it is handed
@@ -487,21 +491,29 @@ impl Host {
     /// Reads what a confined worker asked for, and hands it the resource or nothing.
     ///
     /// Nothing is the answer wherever this host has no [`Broker`], the request is longer than a
-    /// description can be, or the broker declines — and none of those is an error, because a
-    /// worker that is offered nothing draws the page without it.
-    fn answer_a_resource_request(&mut self, length: usize) -> Result<(), TransportError> {
+    /// description can be, the wait has already handed its broker
+    /// [`frame::MAX_RESOURCE_REQUESTS`] requests (`within` is false), or the broker declines — and
+    /// none of those is an error, because a worker that is offered nothing draws the page without
+    /// it.
+    fn answer_a_resource_request(
+        &mut self,
+        length: usize,
+        within: bool,
+    ) -> Result<(), TransportError> {
         let mut request = Vec::new();
         // The length is the worker's claim and the worker is the untrusted side here, so it is
         // bounded before it is allocated from — the same rule `read_payload` follows.
-        let provided =
-            if length > frame::MAX_RESOURCE_REQUEST || request.try_reserve_exact(length).is_err() {
-                self.discard(length)?;
-                None
-            } else {
-                request.resize(length, 0);
-                self.read_exactly(&mut request)?;
-                self.resources.as_ref().and_then(|broker| broker(&request))
-            };
+        let provided = if !within
+            || length > frame::MAX_RESOURCE_REQUEST
+            || request.try_reserve_exact(length).is_err()
+        {
+            self.discard(length)?;
+            None
+        } else {
+            request.resize(length, 0);
+            self.read_exactly(&mut request)?;
+            self.resources.as_ref().and_then(|broker| broker(&request))
+        };
 
         let Some(provided) = provided else {
             return self.write_frame(frame::RESOURCE_ANSWER, &[], None);
@@ -534,17 +546,34 @@ impl Host {
     }
 
     /// Reads a frame's payload, once its header has been recognised as a message.
+    ///
+    /// **The buffer grows as the bytes arrive, never to the length the header claims** (ADR 3931).
+    /// The length is the worker's statement, up to [`frame::MAX_MESSAGE`], and a buffer sized and
+    /// zero-filled to it before any byte arrived let a worker that wrote nine header bytes and
+    /// sixteen more cost its host two gibibytes (review 2307, S02). So each step reserves and fills
+    /// at most what has arrived so far, and at least `FIRST_STEP`, 64 KiB: what the host holds is at
+    /// most twice what the worker sent, plus one step. The cost is one copy of the buffer at each
+    /// doubling, a little under one more pass over a large frame than an exact reservation made.
     fn read_payload(&mut self, kind: u8, length: usize) -> Result<(u8, Vec<u8>), TransportError> {
+        /// The first step, and the smallest: a frame shorter than this is read in one.
+        const FIRST_STEP: usize = 64 * 1024;
+
         let mut payload = Vec::new();
-        if payload.try_reserve_exact(length).is_err() {
-            // Read past it rather than giving up on the pipe: the worker has written these bytes
-            // already, and leaving them there would make the next frame start in the middle of
-            // this one. Refusing this way costs the answer and keeps the worker.
-            self.discard(length)?;
-            return Err(TransportError::NoRoom { bytes: length });
+        while payload.len() < length {
+            let read = payload.len();
+            let step = length.saturating_sub(read).min(read.max(FIRST_STEP));
+            if payload.try_reserve(step).is_err() {
+                // Read past it rather than giving up on the pipe: the worker has written these
+                // bytes already, and leaving them there would make the next frame start in the
+                // middle of this one. Refusing this way costs the answer and keeps the worker.
+                self.discard(length.saturating_sub(read))?;
+                return Err(TransportError::NoRoom { bytes: length });
+            }
+            payload.resize(read.saturating_add(step), 0);
+            if let Some(unread) = payload.get_mut(read..) {
+                self.read_exactly(unread)?;
+            }
         }
-        payload.resize(length, 0);
-        self.read_exactly(&mut payload)?;
         Ok((kind, payload))
     }
 

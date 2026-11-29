@@ -6,8 +6,9 @@
 //! cancellation and budgets are tested against a process the kernel confines and a kill can end —
 //! a stall and a kill are not things a byte buffer can show (ADR 3502).
 //!
-//! Its vocabulary is two kinds. [`PING`] is answered with [`PING`] and `pong`, which is how a test
-//! shows the worker kept after a stream. A stream opened with [`COUNT`] carries a mode byte, a
+//! Its vocabulary is four kinds. [`PING`] is answered with [`PING`] and `pong`, which is how a test
+//! shows the worker kept after a stream. [`CLAIM`] and [`ASK`] are a subverted worker's two ways of
+//! making its host do work, for the host's own frame reading (`tests/host_frames.rs`). A stream opened with [`COUNT`] carries a mode byte, a
 //! count and an item size, each number four bytes big-endian; see [`Mode`]. And the transport's
 //! [`ring::RING`] attaches a shared-memory ring (ADR 3513): it is answered with an empty
 //! [`ring::RING`] once mapped, and a second is answered with one byte, the number of descriptors
@@ -39,6 +40,13 @@ const PING: u8 = 1;
 const COUNT: u8 = 2;
 /// The suffix of the name that makes this program the witness that closes its output.
 const MUTE: &str = "-mute";
+/// A request answered by a frame header claiming [`frame::MAX_MESSAGE`] bytes, sixteen of them, and
+/// the worker's exit: a subverted worker's claim, for the host's frame reading (review 2307, S02).
+const CLAIM: u8 = 3;
+/// A request carrying a four-byte count, answered by that many resource requests — each answer
+/// read before the next is asked — and then by [`PING`] carrying how many answers offered
+/// something (review 2307, S03).
+const ASK: u8 = 4;
 /// Largest request this worker reads, in bytes.
 const MAX_REQUEST: usize = 64;
 
@@ -113,6 +121,28 @@ fn serve() -> Result<(), std::io::Error> {
     while let Some((kind, payload)) = read_request(&mut input)? {
         match kind {
             PING => reply(&mut output, PING, b"pong")?,
+            CLAIM => {
+                let claim = usize::try_from(frame::MAX_MESSAGE).map_err(std::io::Error::other)?;
+                output.write_all(&frame::header(PING, claim))?;
+                output.write_all(&[0u8; 16])?;
+                output.flush()?;
+                return Ok(());
+            }
+            ASK => {
+                let count = payload
+                    .get(..4)
+                    .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+                    .map(u32::from_be_bytes)
+                    .ok_or_else(|| std::io::Error::other("an ask without its count"))?;
+                let mut offered = 0u32;
+                for _ in 0..count {
+                    reply(&mut output, frame::RESOURCE_REQUEST, b"a face")?;
+                    if !read_answer(&mut input)?.is_empty() {
+                        offered = offered.saturating_add(1);
+                    }
+                }
+                reply(&mut output, PING, &offered.to_be_bytes())?;
+            }
             ring::RING if held.is_some() => {
                 let arrived = u8::try_from(input.arrived.len()).unwrap_or(u8::MAX);
                 reply(&mut output, ring::RING, &[arrived])?;
@@ -308,6 +338,22 @@ fn decode_count(request: &[u8]) -> Result<(Mode, u32, usize), std::io::Error> {
     };
     let size = usize::try_from(number(5)?).map_err(std::io::Error::other)?;
     Ok((mode, number(1)?, size))
+}
+
+/// Reads the host's answer to a resource request, and returns its payload.
+fn read_answer(input: &mut impl Read) -> Result<Vec<u8>, std::io::Error> {
+    let mut header = [0u8; frame::HEADER_LEN];
+    input.read_exact(&mut header)?;
+    match frame::parse_header(header) {
+        Some((frame::RESOURCE_ANSWER, length)) if length <= MAX_REQUEST => {
+            let mut payload = vec![0u8; length];
+            input.read_exact(&mut payload)?;
+            Ok(payload)
+        }
+        _ => Err(std::io::Error::other(
+            "an answer to a resource request this worker cannot read",
+        )),
+    }
 }
 
 fn read_request(input: &mut impl Read) -> Result<Option<(u8, Vec<u8>)>, std::io::Error> {
