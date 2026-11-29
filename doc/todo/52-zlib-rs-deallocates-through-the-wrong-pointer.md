@@ -1,6 +1,6 @@
 # `zlib-rs` deallocates through a pointer its allocation was not made through
 
-Status: **filed upstream** (2026-11-29, https://github.com/trifectatechfoundation/zlib-rs/issues/615 ), and declined by the tests themselves with the reason beside each.
+Status: **fixed upstream in `zlib-rs` 0.6.9** (https://github.com/trifectatechfoundation/zlib-rs/pull/555, fixing #491; duplicate #615 closed 2026-11-29) — `Cargo.lock` already pins `zlib-rs` 0.6.9, and `filter::tests::flate_falls_back_to_raw_deflate` passes under Miri (both Stacked Borrows and Tree Borrows). Ready for step 4: verify the remaining `zlib-rs`-ignored tests in `crates/pdf-syntax/src/filter.rs` under Miri, remove their `#[cfg_attr(miri, ignore)]` attributes (keeping the bomb-size ignores), update `mod tests` doc comment, and delete this file.
 Priority: 52 — blocked on a dependency. Nothing in this tree can fix it.
 Corpus: — (every deflated stream runs this code; nothing has ever gone wrong at run time)
 Clauses: §7.4.4's `FlateDecode`, only as the caller.
