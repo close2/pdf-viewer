@@ -299,27 +299,31 @@ impl XrefTable {
 
     /// Files §7.5.7's compressed objects into a rebuilt table, and says how many it filed.
     ///
-    /// **Only where the number names nothing yet.** The scan's own entry is an object with a
-    /// header, written at the outermost level, and §7.5.7 says what that means when an object
-    /// stream also claims the number:
+    /// **The caller has already weighed each against an ordinary copy by file position**, which
+    /// is §7.5.6's rule for a file whose layering is lost — an update is appended, so the copy
+    /// further into the file is the more recent (review 2326 F08, ADR 4018):
+    ///
+    /// > When a PDF reader reads the PDF file, it shall build its cross-reference information in
+    /// > such a way that the most recent copy of each object shall be the one accessed from the
+    /// > PDF file.
+    ///
+    /// §7.5.7's sentence on a freed number reads the same under that rule, because the reuse it
+    /// permits is written by a later update:
     ///
     /// > If either an object stream or a compressed object is deleted and the object number is
     /// > freed, that object number shall be reused only for an ordinary (uncompressed) object
     /// > other than an object stream.
     ///
-    /// so a number in both places is a number the file freed and reused, and the ordinary object
-    /// is the live one. The alternative reading — that an object stream later in the file is a
-    /// newer revision of the same number — is what [`Document::recover_compressed_objects`] holds
-    /// the count of, so that a file exercising it is visible rather than assumed absent.
-    ///
-    /// [`Document::recover_compressed_objects`]: crate::Document::recover_compressed_objects
+    /// So in a table the scan built, what is offered replaces the scan's entry, because the scan
+    /// has no sections whose statements could outrank it. In a table whose chain was cut, a
+    /// number a section that was read describes is that section's and is not replaced.
     pub(crate) fn enter_compressed(
         &mut self,
         entries: impl IntoIterator<Item = (u32, Location)>,
     ) -> usize {
         let mut entered = 0_usize;
         for (number, location) in entries {
-            if self.describes(number) {
+            if !self.recovered_by_scan && self.describes(number) {
                 continue;
             }
             self.entries.insert(number, location);
@@ -1040,7 +1044,7 @@ pub fn rebuild(file: &FileBytes, limits: Limits, had_header: bool) -> SyntaxResu
     // refusing on the header alone rejects documents both poppler and mupdf recover and
     // read. The header is a diagnosis, not a gate: it only decides which error is reported
     // when nothing is found.
-    let mut table = scan_for_objects(input, limits);
+    let (mut table, stream_data) = scan(input, limits);
     table.recovered_by_scan = true;
     table.note(&repair::XREF_REBUILT, Site::WholeFile);
 
@@ -1059,7 +1063,7 @@ pub fn rebuild(file: &FileBytes, limits: Limits, had_header: bool) -> SyntaxResu
     // A scanned table has no trailer, so find one. Without `/Root` the document cannot be
     // navigated, and the scan is the last chance to locate it.
     if table.trailer.get("Root").is_none()
-        && let Some(dict) = find_trailer_by_scan(input, limits)
+        && let Some(dict) = find_trailer_by_scan(input, limits, &stream_data)
     {
         table.merge_trailer(&dict);
     }
@@ -1172,6 +1176,7 @@ fn read_from_startxref(
             break;
         };
         table.note_section(&section, next);
+        let trailer_unread = section.trailer_unread();
         read_position = read_position.saturating_add(1);
         budget = budget.saturating_sub(section.entries.in_use.len());
         named_and_unread = false;
@@ -1224,6 +1229,14 @@ fn read_from_startxref(
             }
         }
 
+        // A trailer that did not read states no `/Prev`, and nothing says the chain ends here:
+        // §7.5.6 links every update to the section before it through that entry, so the older
+        // sections are unreached rather than absent, and their numbers go to their own headers
+        // as an unreadable `/Prev`'s do (review 2326 F03, ADR 4017).
+        if trailer_unread {
+            named_and_unread = true;
+            break;
+        }
         let Some(stated) = section.trailer.get("Prev") else {
             break;
         };
@@ -1309,6 +1322,16 @@ struct Section {
     /// The repairs reading this section needed, recorded by the chain's reader at the
     /// section's offset (ADR 3477).
     repaired: Vec<&'static RepairClass>,
+}
+
+impl Section {
+    /// Whether this section's trailer could not be read, so that what it says of the sections
+    /// before it is unknown rather than nothing.
+    fn trailer_unread(&self) -> bool {
+        self.repaired
+            .iter()
+            .any(|class| class.name == repair::TRAILER_UNREADABLE.name)
+    }
 }
 
 /// How many bytes a cross-reference section's window starts with.
@@ -2229,15 +2252,33 @@ fn last_startxref_from(input: &[u8], from: usize) -> Option<usize> {
 /// Finds a `trailer` keyword at or after `offset` and parses its dictionary, beside how many
 /// bytes of `input` the search and the parse looked at — the whole input where no keyword was
 /// found, which is what has a window of a file on disk grown.
+///
+/// **The search stops at the next `startxref`.** §7.5.5 puts a section's trailer before the
+/// `startxref` that ends its update, so a `trailer` past it is the next update's — and that one's
+/// `/Prev` names this same section, which made a missing keyword read as a cycle and end the
+/// chain as though it were whole (review 2326 F03, ADR 4017).
 fn find_trailer_from(input: &[u8], offset: usize, limits: Limits) -> (Option<Dictionary>, usize) {
-    let Some(haystack) = input.get(offset..) else {
+    let Some(rest) = input.get(offset..) else {
         return (None, input.len());
     };
+    let update_end = rest
+        .windows(b"startxref".len())
+        .position(|window| window == b"startxref");
+    // Where no `startxref` follows, the whole input was looked at, which is what has a window
+    // of a file on disk grown to where one might.
+    let looked = update_end.map_or(input.len(), |end| {
+        offset
+            .saturating_add(end)
+            .saturating_add(b"startxref".len())
+    });
+    // not a repair: `update_end` is a position inside `rest`, so the slice is always there, and
+    // where no `startxref` follows the search runs to the end of the input as it always has.
+    let haystack = rest.get(..update_end.unwrap_or(rest.len())).unwrap_or(rest);
     let Some(found) = haystack
         .windows(b"trailer".len())
         .position(|window| window == b"trailer")
     else {
-        return (None, input.len());
+        return (None, looked);
     };
     let at = offset
         .saturating_add(found)
@@ -2255,10 +2296,27 @@ fn find_trailer_from(input: &[u8], offset: usize, limits: Limits) -> (Option<Dic
 ///
 /// Used only after a scan, where the layered structure is already lost. The last one is
 /// taken because in an incrementally-updated file it is the newest.
-fn find_trailer_by_scan(input: &[u8], limits: Limits) -> Option<Dictionary> {
+///
+/// A `trailer` inside the data of a stream the scan stepped over is the stream's bytes, for
+/// [`scan`]'s reason: an attached PDF's trailer is not this file's (ADR 4015).
+fn find_trailer_by_scan(
+    input: &[u8],
+    limits: Limits,
+    stream_data: &[(usize, usize)],
+) -> Option<Dictionary> {
+    let inside_data = |at: usize| {
+        let index = stream_data.partition_point(|(from, _)| *from <= at);
+        index
+            .checked_sub(1)
+            .and_then(|index| stream_data.get(index))
+            .is_some_and(|(_, end)| at < *end)
+    };
     let found = input
         .windows(b"trailer".len())
-        .rposition(|window| window == b"trailer")?;
+        .enumerate()
+        .rev()
+        .find(|(at, window)| *window == b"trailer" && !inside_data(*at))
+        .map(|(at, _)| at)?;
     Parser::at(input, found.saturating_add(b"trailer".len()), limits)
         .parse_object()
         // A trailer that does not parse leaves the table scanned, recorded as `XREF_REBUILT`.
@@ -2357,25 +2415,124 @@ fn find_catalog_by_scan(input: &[u8], limits: Limits, table: &XrefTable) -> Opti
 /// it when *one* entry of an otherwise working table is disproved by the object at its offset,
 /// which is a repair of one number rather than of a file. It carries no trailer — [`rebuild`] is
 /// what adds one — because a caller that already has a trailer must keep it.
+///
+/// **A header inside a stream's data is not an object of the file** — `scan` has the clause and
+/// the rule (review 2326 F01, ADR 4015).
 #[must_use]
 pub fn scan_for_objects(input: &[u8], limits: Limits) -> XrefTable {
-    let mut table = XrefTable::default();
-    let mut latest: BTreeMap<u32, usize> = BTreeMap::new();
-    // Which of those objects is an object stream, asked while the parsed object is in hand
-    // rather than by parsing the file a second time. A number whose *last* definition is not
-    // an object stream is not one, which is why this is a map keyed the same way as `latest`
-    // rather than a set that only grows.
-    let mut streams: BTreeMap<u32, usize> = BTreeMap::new();
+    scan(input, limits).0
+}
 
+/// One candidate header the scan parsed, kept until every stream's extent is known.
+struct Candidate {
+    start: usize,
+    number: u32,
+    object_stream: bool,
+    /// Where the object's stream data begins and where an `endstream` the parser found or
+    /// `/Length` confirmed ends it; `None` for an object that is no stream, or whose data runs to
+    /// the end of the input with no `endstream` after it.
+    data: Option<(usize, usize)>,
+    /// The number an indirect `/Length` names, which only the other candidates can answer.
+    length_from: Option<u32>,
+    /// The object's value where it is a non-negative integer: what an indirect `/Length` reads.
+    integer: Option<usize>,
+}
+
+/// [`scan_for_objects`]'s table, beside the extents of the streams whose data it stepped over.
+///
+/// ISO 32000-2 §7.3.8.1 says what a stream's bytes are:
+///
+/// > A stream shall consist of a dictionary followed by zero or more bytes bracketed between the
+/// > keywords stream (followed by newline) and endstream
+///
+/// so an `N G obj` inside them — an uncompressed PDF attached as an embedded file, an FDF's body,
+/// a portfolio member — is the stream's data and no object of this file, and a candidate that
+/// starts inside a stream the scan accepted is passed over. Taking it let an attachment that
+/// reuses its host's object numbers replace the host's catalog and pages (review 2326 F01).
+///
+/// **The extent is the one the file states where the file can be shown to state it.** A direct
+/// `/Length` that `endstream` confirms is what the parser already reads. An indirect one is
+/// §7.3.8.2's normal case and the parser cannot resolve it; here it is read from the last
+/// candidate bearing the number it names, and taken only where `endstream` follows the stated
+/// end. Otherwise the parser's search for the first `endstream` stands, which ends no later than
+/// the data does. A stream with no `endstream` after it at all steps over nothing, because data
+/// that runs to the end of the file is a damaged stream, and taking it at its word would hide
+/// every object after it. ADR 4015.
+///
+/// Two passes rather than one because an indirect `/Length` is usually written after its
+/// stream, so its value is not known when the stream's header is met.
+fn scan(input: &[u8], limits: Limits) -> (XrefTable, Vec<(usize, usize)>) {
+    let mut candidates = Vec::new();
     for start in object_header_offsets(input) {
         let mut parser = Parser::at(input, start, limits);
-        if let Ok((id, object)) = parser.parse_indirect_object() {
-            latest.insert(id.number, start);
-            if is_object_stream(&object) {
-                streams.insert(id.number, start);
-            } else {
-                streams.remove(&id.number);
-            }
+        let Ok((id, object)) = parser.parse_indirect_object() else {
+            continue;
+        };
+        let data = object.as_stream().and_then(|stream| {
+            let from = parser.stream_data_at()?;
+            let end = from.saturating_add(stream.data.len());
+            crate::parser::endstream_examined(input, end)
+                .0
+                .then_some((from, end))
+        });
+        candidates.push(Candidate {
+            start,
+            number: id.number,
+            object_stream: is_object_stream(&object),
+            data,
+            length_from: object
+                .as_stream()
+                .and_then(|stream| stream.dict.get("Length"))
+                .and_then(Object::as_reference)
+                .map(|length| length.number),
+            // not a repair: only an integer that can be a length is one an indirect `/Length`
+            // reads; any other value names no extent, and the stream keeps the parser's.
+            integer: object
+                .as_integer()
+                .and_then(|value| usize::try_from(value).ok()),
+        });
+    }
+
+    let integers: BTreeMap<u32, usize> = candidates
+        .iter()
+        .filter_map(|candidate| Some((candidate.number, candidate.integer?)))
+        .collect();
+    for candidate in &mut candidates {
+        let (Some((from, _)), Some(length)) = (
+            candidate.data,
+            candidate
+                .length_from
+                .and_then(|number| integers.get(&number)),
+        ) else {
+            continue;
+        };
+        let stated_end = from.saturating_add(*length);
+        if stated_end <= input.len() && crate::parser::endstream_examined(input, stated_end).0 {
+            candidate.data = Some((from, stated_end));
+        }
+    }
+
+    let mut table = XrefTable::default();
+    let mut latest: BTreeMap<u32, usize> = BTreeMap::new();
+    // Which of those objects is an object stream. A number whose *last* definition is not an
+    // object stream is not one, which is why this is a map keyed the same way as `latest` rather
+    // than a set that only grows.
+    let mut streams: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut stepped_over = Vec::new();
+    let mut data_until = 0_usize;
+    for candidate in candidates {
+        if candidate.start < data_until {
+            continue;
+        }
+        latest.insert(candidate.number, candidate.start);
+        if candidate.object_stream {
+            streams.insert(candidate.number, candidate.start);
+        } else {
+            streams.remove(&candidate.number);
+        }
+        if let Some((from, end)) = candidate.data {
+            data_until = end;
+            stepped_over.push((from, end));
         }
     }
 
@@ -2391,7 +2548,7 @@ pub fn scan_for_objects(input: &[u8], limits: Limits) -> XrefTable {
         .collect();
     ordered.sort_unstable();
     table.object_streams = ordered.into_iter().map(|(_, number)| number).collect();
-    table
+    (table, stepped_over)
 }
 
 /// Whether a parsed object is Table 16's object stream.

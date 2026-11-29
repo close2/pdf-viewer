@@ -1257,16 +1257,17 @@ fn a_rebuild_enters_the_objects_an_object_stream_names() {
     );
 }
 
-/// ISO 32000-2 §7.5.7: an ordinary object outranks an object stream's claim on its number.
+/// ISO 32000-2 §7.5.7: an ordinary object written after an object stream outranks its claim on
+/// the number.
 ///
 /// > If either an object stream or a compressed object is deleted and the object number is
 /// > freed, that object number shall be reused only for an ordinary (uncompressed) object other
 /// > than an object stream.
 ///
-/// So a number a rebuild finds at the outermost level *and* inside an object stream is a number
-/// the file freed and reused, and the ordinary object is the live one. The fixture writes the
-/// reuse the clause describes — object 4 as a string after the object stream that used to hold
-/// the page — and the entry the scan made must survive the recovery.
+/// The fixture writes the reuse the clause describes — object 4 as a string after the object
+/// stream that used to hold the page — and the entry the scan made must survive the recovery,
+/// because the copy further into the file is the newer (§7.5.6, ADR 4018). The other order is
+/// `reader_review_2326.rs`'s `a_rebuilt_update_reads_the_copy_further_into_the_file`.
 #[test]
 fn a_scanned_object_outranks_an_object_streams_claim_on_its_number() {
     let rebuilt = open_rebuilt(packed_document(false, true, ""));

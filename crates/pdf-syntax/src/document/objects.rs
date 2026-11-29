@@ -296,7 +296,14 @@ impl Document {
                 }
             }
             Location::InStream { stream, .. } => {
-                let expanded = self.expand_object_stream(stream)?;
+                // A stream that cannot be opened — itself compressed, located nowhere, not a
+                // stream, refused by its filters or its `/N` — takes every member with it, and
+                // the member the entry located is lost to that, which is a repair to say rather
+                // than §7.3.10's ordinary null of an undefined number (review 2326 F05, ADR 4016).
+                let Some(expanded) = self.expand_object_stream(stream) else {
+                    self.record_repair(&repair::OBJECT_STREAM_UNREADABLE, Site::Object(id));
+                    return None;
+                };
                 // A member is found by the number the stream's own header pairs with it, and
                 // the entry's index is not consulted. Where the stream holds no member of this
                 // number the entry pointed at the wrong stream, and handing back the member at

@@ -339,6 +339,10 @@ classes! {
     /// An object stream member that does not parse, or lies past the decoded data.
     OBJECT_STREAM_MEMBER_LOST = "syntax/object-stream-member-lost", "ISO 32000-2 §7.5.7",
         "an object stream member that does not parse or lies past the data was read as null";
+    /// A compressed object whose object stream cannot be opened.
+    OBJECT_STREAM_UNREADABLE = "syntax/object-stream-unreadable", "ISO 32000-2 §7.5.7",
+        "an object placed in an object stream that is itself compressed, located nowhere, not a \
+         stream, or refused was read as null";
     /// Compressed objects entered into a rebuilt table from their streams' own headers.
     OBJECT_STREAM_MEMBERS_ENUMERATED = "syntax/object-stream-members-enumerated",
         "ISO 32000-2 §7.5.7",

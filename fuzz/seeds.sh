@@ -86,7 +86,8 @@ seed() {
     # and each keeps the smallest document (or object) of each shape the script states.
     page | document | serialize | lexer | object | linearize)
         documents | python3 "$here/seed_page.py" "$t" "$root/$t" - > /dev/null
-        # Review 2307's budget files, which no document on the disk states (ADRs 3949, 3950).
+        # Review 2307's budget files and review 2326's reader shapes, which no document on the
+        # disk states (ADRs 3949, 3950, 4015 to 4018).
         if [ "$t" = document ]; then
             cp --update=none "$tree"/crates/pdf-syntax/tests/hostile/*.pdf "$root/$t/"
         fi

@@ -1758,7 +1758,7 @@ fn family_members(family: &str, style: Style) -> Vec<&'static MachineFace> {
 /// The face this machine offers for a description, as a file a broker can open and the face in it.
 ///
 /// **This is the resource port's matcher, and it is the same walk everything else here uses.**
-/// `crate::provider::open_a_face` is a decode, this call, and a `File::open`; there is no second
+/// `crate::provider::open_a_face` is a decode, this call, and a `std::fs::File::open`; there is no second
 /// implementation of "which face answers this description" for a confined worker to disagree with
 /// an unconfined one about (`doc/todo/59`).
 ///
