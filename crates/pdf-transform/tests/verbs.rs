@@ -1441,5 +1441,13 @@ fn a_redaction_with_a_refused_page_writes_a_file_only_when_asked() {
         "page one is redacted"
     );
     assert!(stderr.contains("NOT a redacted copy"), "{stderr}");
+    // 2387-Y17: standard output carries no name, so a partial output is not written there.
+    let (status, stdout, stderr) = run(&dir, &["redact", "in.pdf", "--partial-output", "-o", "-"]);
+    assert_eq!(status, 1, "a usage error: {stderr}");
+    assert!(stdout.is_empty(), "nothing is written to standard output");
+    assert!(
+        stderr.contains("standard output carries no name"),
+        "{stderr}"
+    );
     std::fs::remove_dir_all(&dir).expect("removable");
 }

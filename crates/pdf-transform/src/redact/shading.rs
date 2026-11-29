@@ -18,6 +18,7 @@ use pdf_render::Transform;
 use pdf_render::geom::Point;
 use pdf_syntax::object::{Name, Object};
 
+use super::located::Category;
 use super::{Operand, Walk, cut_to_complement, mapping, overlaps, paths};
 
 impl Walk<'_> {
@@ -73,6 +74,7 @@ impl Walk<'_> {
         if let Some(extent) = extent
             && !self.regions.iter().any(|region| overlaps(*region, extent))
         {
+            self.drawn_unasked(Category::Shading, &name);
             return Ok(());
         }
         // The data the shading locates in the region alone are destroyed where they are stated

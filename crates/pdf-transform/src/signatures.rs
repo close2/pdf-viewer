@@ -9,8 +9,8 @@
 //! A file [`pdf_syntax::serialize()`] or [`pdf_syntax::linearize`] wrote is never the file a
 //! signature was computed over: its objects are renumbered and its offsets moved, so a
 //! signature dictionary's `/ByteRange` names unrelated bytes in it. So **every verb that writes a
-//! whole file removes every signature field's `/V`** — `split`, `merge`, `pages` and `optimize`
-//! alike — and names each field in a warning: the field crosses, the signature dictionary it
+//! whole file removes every signature field's `/V`** — `split`, `merge`, `pages`, `optimize` and
+//! `redact` alike (ADR 4036) — and names each field in a warning: the field crosses, the signature dictionary it
 //! named does not, and the output states no signature rather than one every validating reader
 //! reports broken.
 //!

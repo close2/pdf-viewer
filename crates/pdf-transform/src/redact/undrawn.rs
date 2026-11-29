@@ -354,10 +354,8 @@ fn drawn(
         let Some(page) = pages.get(index) else {
             continue;
         };
-        let own = page
-            .id
-            .and_then(|id| copies_by_page.get(&id))
-            .unwrap_or(&none);
+        let redacted = page.id.and_then(|id| copies_by_page.get(&id));
+        let own = redacted.unwrap_or(&none);
         let page_resources = [(*page.resources).clone()];
         let root = index.saturating_mul(2);
         search.stream(&page.content(document), &page_resources, (root, own), 0);
@@ -369,6 +367,17 @@ fn drawn(
             let Some(annotation) = annotation.as_dict() else {
                 continue;
             };
+            // A redacted page is written without its `/Redact` annotations, and the `/RO` drawn
+            // over its region is carried through the page's own copies like every other entry of
+            // its resources (`build_page`), so neither draws an original a copy stands for
+            // (2387-Y13, ADR 4038).
+            let is_redact = document
+                .get_key(annotation, "Subtype")
+                .as_name()
+                .is_some_and(|subtype| subtype.as_bytes() == b"Redact");
+            if redacted.is_some() && is_redact {
+                continue;
+            }
             for key in ["AP", "RO"] {
                 if let Some(value) = annotation.get(key) {
                     let target = (root.saturating_add(1), &none);

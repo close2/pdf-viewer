@@ -655,7 +655,7 @@ fn copy_closure_with(
 ///   (§12.8.2.2, §12.8.2.3, Table 263).
 /// - The interactive form dictionary with Table 225's bit 2 cleared where no signature is left —
 ///   the catalog's own edit where the dictionary is direct in it.
-fn unsigned_objects(
+pub(crate) fn unsigned_objects(
     document: &Document,
     root: ObjectId,
     unsigning: &Unsigning,
@@ -741,7 +741,7 @@ fn copy_document(
 }
 
 /// The warnings for every signature the rewritten file no longer states ([`unsigned_objects`]).
-fn report_unsigning(
+pub(crate) fn report_unsigning(
     document: &Document,
     root: ObjectId,
     unsigning: &Unsigning,

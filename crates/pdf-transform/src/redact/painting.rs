@@ -6,6 +6,7 @@
 
 use pdf_syntax::object::{Dictionary, Name, Object};
 
+use super::located::Category;
 use super::{
     ARC_TOLERANCE, ArrayElement, Operand, PathObject, Walk, admits_a_cut, cut_to_complement,
     mapping, overlaps, paths, plain_numbers, split_open, split_subpaths,
@@ -185,7 +186,16 @@ impl Walk<'_> {
             ]
         };
         if !self.regions.iter().any(|region| overlaps(*region, widened)) {
-            // The path is nowhere near a redaction: its bytes cross the output untouched.
+            // The path is nowhere near a redaction: its bytes cross the output untouched, and a
+            // pattern it paints in is drawn as the producer wrote it.
+            if fill.is_some()
+                && let Some(name) = self.graphics.fill_pattern.clone()
+            {
+                self.drawn_unasked(Category::Pattern, &name);
+            }
+            if stroked && let Some(name) = self.graphics.stroke_pattern.clone() {
+                self.drawn_unasked(Category::Pattern, &name);
+            }
             return Ok(());
         }
         admits_a_cut(&path)?;

@@ -254,6 +254,39 @@ impl Walk<'_> {
         }
     }
 
+    /// Records that a draw through this stream's resources painted the entry `name` of
+    /// `category` and asked for none of its data destroyed — a draw outside every region.
+    ///
+    /// Only a direct entry of the page's own resources is recorded, reached from the page's
+    /// content or a form that states no `/Resources` (§7.8.3): it is the one
+    /// [`Walk::override_fallen_back`] would replace in the page's resources, and an entry named by
+    /// reference keeps its own object for every draw that asked for nothing.
+    pub(super) fn drawn_unasked(&mut self, category: Category, name: &[u8]) {
+        if self.reading_back
+            || !self.forms_open.iter().all(|form| {
+                self.document
+                    .get(*form)
+                    .as_stream()
+                    .is_some_and(|stream| stream.dict.get("Resources").is_none())
+            })
+        {
+            return;
+        }
+        let table = self.document.get_key(&self.resources, category.key());
+        let direct = table
+            .as_dict()
+            .and_then(|table| table.get_by_name(&Name::new(name)))
+            .is_some_and(|entry| entry.as_reference().is_none());
+        if direct
+            && !self
+                .unasked_draws
+                .iter()
+                .any(|(known, named)| *known == category && named.as_slice() == name)
+        {
+            self.unasked_draws.push((category, name.to_vec()));
+        }
+    }
+
     /// Names, in the page's own resources, the replacement of each entry a form drew from them.
     ///
     /// A form that states no `/Resources` resolves its names in the page's (§7.8.3, ADR 0255), so
@@ -261,6 +294,13 @@ impl Walk<'_> {
     /// unless the page's resources do as well they carry the producer's entry, with every stream
     /// it names, wherever the page is written (ADR 3873). An entry the page's own content replaced
     /// already keeps the page's replacement, which is the one its draws need.
+    ///
+    /// An entry something else drew through the page's resources outside every region keeps the
+    /// producer's entry there: the replacement's data were destroyed where the form placed them,
+    /// and under that other placement the destroyed data would land outside the region, on a mark
+    /// the annotation did not identify (2391-Y05, ADR 4038). The form's copy still names the
+    /// replacement in resources of its own ([`super::build_form`]), and the producer's entry stays
+    /// for the draw that shows it, as the module's rule keeps it for any placement elsewhere.
     pub(super) fn override_fallen_back(&mut self) {
         let fallen: Vec<(Category, Vec<u8>, Key)> = self
             .located
@@ -282,6 +322,13 @@ impl Walk<'_> {
             })
             .collect();
         for (category, name, key) in fallen {
+            if self
+                .unasked_draws
+                .iter()
+                .any(|(known, named)| *known == category && *named == name)
+            {
+                continue;
+            }
             if !self
                 .added_overrides
                 .iter()

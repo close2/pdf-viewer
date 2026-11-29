@@ -23,7 +23,9 @@
 //! - a cell drawn **more than once** whose images the region meets refuses the page: one image
 //!   object cannot be destroyed under the region and kept in the tiles outside it. A cell holding
 //!   only paths is the pattern itself, repeated at every tile the area shows, and is kept as it
-//!   is: what lies under the region is the same marks the tiles outside it show;
+//!   is where some tile lies clear of every region: what lies under the region is the same marks
+//!   that tile shows. Where every tile meets the region, no tile shows them elsewhere, and a cell
+//!   whose own marks meet the region refuses the page as a cell drawn once does;
 //! - a cell that shows **text**, an **inline image**, a **shading** or a **form** under the region
 //!   refuses the page: the walk is held to the interpreter's placed codes, which a cell's text is
 //!   not among, and the rest would need the cell rewritten.
@@ -112,7 +114,11 @@ impl Walk<'_> {
         if let Some(why) = drawn {
             return Err(refuse(why));
         }
-        match self.walk_cell(entry, stream, &data, (&under, tiles.len() > 1))? {
+        // A cell's paths are the pattern itself only where some tile clear of every region shows
+        // all of them; a cell whose every tile meets the region shows its marks nowhere else
+        // (2387-Y16).
+        let repeated = (tiles.len() > 1, tiles.len() > under.len());
+        match self.walk_cell(entry, stream, &data, (&under, repeated))? {
             Some(why) => Err(refuse(why)),
             None => Ok(()),
         }
@@ -126,7 +132,7 @@ impl Walk<'_> {
         entry: &Object,
         stream: &Stream,
         data: &[u8],
-        (under, repeated): (&[Transform], bool),
+        (under, (repeated, shown_elsewhere)): (&[Transform], (bool, bool)),
     ) -> Result<Option<&'static str>, String> {
         let pattern_id = entry.as_reference();
         if pattern_id.is_some_and(|id| self.forms_open.contains(&id)) {
@@ -181,10 +187,15 @@ impl Walk<'_> {
         rewritten |= self.located.len() > located_before;
         self.located.truncate(located_before);
         let cleared = self.clears.len() > clears_before;
-        let why = if repeated {
-            cleared.then_some(
+        let why = if repeated && cleared {
+            Some(
                 "its cell draws an image under the region and is drawn in more than one tile, and \
                  one image cannot be destroyed under the region and kept in the tiles outside it",
+            )
+        } else if repeated {
+            (rewritten && !shown_elsewhere).then_some(
+                "its cell's own marks meet the region in every tile the painted area shows, so no \
+                 tile outside the region shows them, and this removal does not rewrite a cell",
             )
         } else {
             rewritten.then_some(
