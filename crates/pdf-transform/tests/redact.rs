@@ -10126,3 +10126,470 @@ fn a_cleared_image_loses_its_metadata_and_its_opi_link() {
         report.departures
     );
 }
+
+/// 2387-Y01: a page written as a direct dictionary in `/Kids` has no object number for the
+/// redaction to replace. Its `/Redact` is either applied or the page is refused by name; it is
+/// never passed over, which would write the covered text under the name of a redacted copy
+/// (§12.5.6.23, A834, A1188, ADR 4035).
+#[test]
+fn a_page_written_directly_in_kids_is_refused_by_name_rather_than_passed_over() {
+    let content = "BT /F1 12 Tf 20 50 Td (SECRETX) Tj ET";
+    let objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] \
+         /Resources << /Font << /F1 5 0 R >> >> /Contents 3 0 R /Annots [4 0 R] >>] /Count 1 >>"
+            .to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len() + 1
+        ),
+        "<< /Type /Annot /Subtype /Redact /Rect [10 40 150 66] >>".to_owned(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    let bytes = assemble(&objects);
+    let (report, _) = redact(&bytes);
+    assert_eq!(refused_pages(&report), vec![1], "{:#?}", report.refused);
+    assert!(
+        report
+            .refused
+            .iter()
+            .any(|declined| declined.page == Some(1) && declined.detail.contains("direct object")),
+        "the refusal says why: {:#?}",
+        report.refused
+    );
+}
+
+/// A file of these object bodies, numbered from one, whose trailer states
+/// `/ID [<AAAAAAAA> <BBBBBBBB>]`.
+fn identified(objects: &[String]) -> Vec<u8> {
+    let bytes = assemble(objects);
+    let text = String::from_utf8(bytes).expect("the fixture is ASCII");
+    text.replace(
+        "/Root 1 0 R >>",
+        "/Root 1 0 R /ID [<AAAAAAAA> <BBBBBBBB>] >>",
+    )
+    .into_bytes()
+}
+
+/// Two pages: the first carries a signed signature field merged with its widget, the second the
+/// text a `/Redact` covers; the catalog states `/SigFlags 3` and a §12.8.2.2 certification through
+/// `/Perms`.
+///
+/// Objects: 1 catalog, 2 pages, 3 and 4 the pages, 5 the empty content, 6 the field, 7 the
+/// signature, 8 the covered content, 9 the font, 10 the `/Redact`.
+fn signed_with_a_region() -> Vec<u8> {
+    let content = "BT /F1 12 Tf 20 50 Td (SECRETX) Tj ET";
+    identified(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] /SigFlags 3 >> \
+         /Perms << /DocMDP 7 0 R >> >>"
+            .to_owned(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> \
+         /Contents 5 0 R /Annots [6 0 R] >>"
+            .to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 9 0 R \
+         >> >> /Contents 8 0 R /Annots [10 0 R] >>"
+            .to_owned(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_owned(),
+        "<< /FT /Sig /T (Approval) /V 7 0 R /Type /Annot /Subtype /Widget \
+         /Rect [0 0 0 0] /F 132 /P 3 0 R >>"
+            .to_owned(),
+        "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
+         /ByteRange [0 10 20 10] /Contents <00112233> /Reference [<< /Type /SigRef \
+         /TransformMethod /DocMDP /TransformParams << /Type /TransformParams /P 2 /V /1.2 >> >>] \
+         >>"
+        .to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len() + 1
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        "<< /Type /Annot /Subtype /Redact /Rect [10 40 150 66] >>".to_owned(),
+    ])
+}
+
+/// 2387-Y19: a redaction writes a whole file, so it removes every signature it cannot keep as
+/// `split`, `merge`, `pages` and `optimize` do (§12.8.1, ADR 3969): the field crosses without its
+/// `/V`, the catalog without `/Perms`, Table 225's bit 2 is cleared, and the field is named.
+#[test]
+fn a_redacted_file_states_no_signature_and_says_so() {
+    let (report, out) = redact(&signed_with_a_region());
+    let document = Document::open_with_limits(out, Limits::DEFAULT).expect("it opens");
+    let catalog = document.catalog().expect("a catalog");
+    let form = document.get_key(&catalog, "AcroForm");
+    let form = form.as_dict().expect("the form crosses");
+    let fields = document.get_key(form, "Fields");
+    let field = document.resolve(&fields.as_array().expect("its fields")[0]);
+    let field = field.as_dict().expect("a field");
+    assert!(
+        field.get("V").is_none(),
+        "§12.8.1: no output states a signature computed over another file's bytes"
+    );
+    assert_eq!(
+        document.get_key(form, "SigFlags").as_integer(),
+        Some(1),
+        "Table 225: bit 1 stays (the field crosses) and bit 2 goes (no signature does)"
+    );
+    assert!(
+        catalog.get("Perms").is_none(),
+        "§12.8.2.2's certification does not cross"
+    );
+    assert!(
+        report.warnings.iter().any(
+            |warning| warning.detail.contains("§12.8.1") && warning.detail.contains("Approval")
+        ),
+        "the removal is named: {:#?}",
+        report.warnings
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.detail.contains("/Perms")),
+        "the certification's removal is named: {:#?}",
+        report.warnings
+    );
+}
+
+/// 2387-Y20: a redaction rewrites one document, so it keeps that document's permanent identifier
+/// and states a new changing one (§14.4, ADR 3971).
+#[test]
+fn a_redacted_file_keeps_its_permanent_identifier() {
+    let (_, out) = redact(&signed_with_a_region());
+    let document = Document::open_with_limits(out, Limits::DEFAULT).expect("it opens");
+    let id = document.trailer().get("ID").cloned().expect("an /ID");
+    let id = id.as_array().expect("an array of two strings");
+    assert_eq!(
+        id[0].as_string(),
+        Some(&[0xAA_u8, 0xAA, 0xAA, 0xAA][..]),
+        "§14.4: the permanent identifier is the source's"
+    );
+    assert_ne!(
+        id[1].as_string(),
+        Some(&[0xBB_u8, 0xBB, 0xBB, 0xBB][..]),
+        "§14.4: the changing identifier is new"
+    );
+}
+
+/// 2391-Y04: [`a_tagged_form_shared_by_two_pages`] with both elements under one parent whose
+/// `/ActualText` states the words of both. The page's copy of the form loses the first element's
+/// sequence whole, so the producer's elements are kept for the other page, and the parent, which
+/// the copy's kept sequence still reaches through its element's `/P`, still described the removed
+/// words. An ancestor's description goes wherever the removal reached a descendant (§14.9.4,
+/// ADR 3925).
+#[test]
+fn an_ancestor_of_an_element_a_copy_lost_whole_loses_its_description() {
+    let bytes = String::from_utf8(a_tagged_form_shared_by_two_pages())
+        .expect("the fixture is ASCII")
+        .replace(
+            "/K [10 0 R 11 0 R] /ParentTree 12 0 R /ParentTreeNextKey 3",
+            "/K [14 0 R] /ParentTree 12 0 R /ParentTreeNextKey 3",
+        )
+        .replace("/S /Span /P 9 0 R", "/S /Span /P 14 0 R");
+    let at = bytes.find("xref\n").expect("a table");
+    let mut objects_text = bytes[..at].to_owned();
+    let _ = writeln!(
+        objects_text,
+        "14 0 obj << /Type /StructElem /S /P /P 9 0 R /K [10 0 R 11 0 R] /ActualText (AAAA BBBB) \
+         /Alt (AAAA BBBB) >> endobj"
+    );
+    let mut offsets = Vec::new();
+    let mut from = 0;
+    while let Some(found) = objects_text[from..].find(" 0 obj ") {
+        let start = objects_text[..from + found]
+            .rfind('\n')
+            .map_or(0, |newline| newline + 1);
+        offsets.push(start);
+        from = from + found + 7;
+    }
+    let xref_at = objects_text.len();
+    let size = offsets.len() + 1;
+    let _ = write!(objects_text, "xref\n0 {size}\n0000000000 65535 f \n");
+    for offset in &offsets {
+        let _ = writeln!(objects_text, "{offset:010} 00000 n ");
+    }
+    let _ = write!(
+        objects_text,
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n"
+    );
+    let (report, out) = redact(objects_text.as_bytes());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let document = Document::open_with_limits(out, Limits::DEFAULT).expect("it opens");
+    let catalog = document.catalog().expect("a catalog");
+    let root = document.get_key(&catalog, "StructTreeRoot");
+    let root = root.as_dict().expect("a root");
+    let top = document.get_key(root, "K");
+    let parent = match &top {
+        Object::Array(items) => document.resolve(&items[0]),
+        other => document.resolve(other),
+    };
+    let parent = parent.as_dict().expect("the parent");
+    assert!(
+        parent.get("ActualText").is_none() && parent.get("Alt").is_none(),
+        "§14.9.4: the parent's description named the removed words: {parent:?}"
+    );
+}
+
+/// 2391-Y05: [`a_direct_shading_a_form_without_resources_paints_from_the_page_keeps_no_covered_samples`]
+/// with the page's own content drawing the same entry too, a quarter the size and clear of the
+/// region. The form's copy names the replacement in resources of its own, and the page's
+/// dictionary keeps the producer's entry for the page's own draw, whose circles the region never
+/// met: no mark outside the region changes (§7.8.3, §12.5.6.23, ADR 4038).
+#[test]
+fn a_direct_shading_the_page_also_draws_clear_of_the_region_keeps_the_producers_for_the_page() {
+    let mut objects = sampled_radial("false false");
+    let shading = String::from_utf8(objects.remove(0)).expect("the fixture is ASCII");
+    let bytes = two_pages_naming(
+        (
+            &format!("<< /XObject << /Fm1 8 0 R >> /Shading << /Sh0 {shading} >> >>"),
+            "q 0.25 0 0 0.25 0 0 cm 0 0 200 200 re W n /Sh0 sh Q /Fm1 Do",
+        ),
+        ("<< >>", "0 0 1 rg 20 20 50 50 re f"),
+        &[
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            objects.remove(0),
+            stream_object(
+                "/Type /XObject /Subtype /Form /BBox [0 0 200 200]",
+                b"q 60 60 80 80 re W n /Sh0 sh Q",
+            ),
+        ],
+    );
+    let (report, out) = redact(&bytes);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(
+        output_function_samples(&out),
+        the_sample_table(),
+        "the page's own /Sh0 is the producer's, for the page's own draw"
+    );
+    held_outside_and_blank_inside(&bytes, &out, [80.0, 80.0, 120.0, 120.0], &[]);
+    second_page_unchanged(&bytes, &out);
+}
+
+/// The objects of [`an_overlay_naming_the_edited_form_draws_the_page_s_copy`]: a page drawing
+/// `/Fm0`, whose `SECRETX` a `/Redact` covers, with a `/RO` form drawing `/Fm0` again; and, where
+/// `shared`, a second page drawing `/Fm0` too, so the producer's form is kept for it.
+fn overlay_over_an_edited_form(shared: bool) -> Vec<u8> {
+    let kids = if shared { "[3 0 R 9 0 R]" } else { "[3 0 R]" };
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!(
+            "<< /Type /Pages /Kids {kids} /Count {} >>",
+            1 + usize::from(shared)
+        )
+        .into_bytes(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm0 \
+          6 0 R >> >> /Contents 4 0 R /Annots [5 0 R] >>"
+            .to_vec(),
+        stream_object("", b"/Fm0 Do"),
+        b"<< /Type /Annot /Subtype /Redact /Rect [10 40 150 66] /RO 8 0 R >>".to_vec(),
+        stream_object(
+            "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 7 0 R \
+             >> >>",
+            b"BT /F1 12 Tf 20 50 Td (SECRETX) Tj ET",
+        ),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        stream_object(
+            "/Type /XObject /Subtype /Form /BBox [0 0 140 26] /Resources << /XObject << /Fm0 6 0 \
+             R >> >>",
+            b"q 1 0 0 1 -10 -40 cm /Fm0 Do Q",
+        ),
+    ];
+    if shared {
+        objects.push(
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << \
+              /Fm0 6 0 R >> >> /Contents 4 0 R >>"
+                .to_vec(),
+        );
+    }
+    assemble_bytes(&objects)
+}
+
+/// 2387-Y13: a `/RO` form whose resources name the form the removal edited is drawn through the
+/// page's copy of that form, so it places no covered word over the region. Where nothing else
+/// draws the producer's form, the copy takes its place, and the report does not say the original
+/// was kept: the `/Redact` annotation, which the output does not carry, draws nothing an original
+/// is kept for (§12.5.6.23, Table 195, ADR 3861, ADR 4038).
+#[test]
+fn an_overlay_naming_the_edited_form_draws_the_page_s_copy() {
+    let (report, out) = redact(&overlay_over_an_edited_form(false));
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert!(report.departures.is_empty(), "{:#?}", report.departures);
+    assert!(
+        !report
+            .warnings
+            .iter()
+            .any(|warning| warning.detail.contains("as a copy of its own")),
+        "no original is kept, so none is reported kept: {:#?}",
+        report.warnings
+    );
+    assert!(contains(&out, b"/OverlayRO1 Do"), "the overlay is drawn");
+    // With a second page drawing the form, the producer's form is kept for it, and the overlay
+    // still draws the copy.
+    let (report, mut outputs) = redact_asking(
+        &overlay_over_an_edited_form(true),
+        None,
+        OnRefusal::WriteNothing,
+    );
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let document =
+        Document::open_with_limits(outputs.remove(0).1, Limits::DEFAULT).expect("it opens");
+    let first = pdf_model::Pages::new(&document).get(0).expect("page one");
+    let text = pdf_model::interpret(&document, &first).text;
+    assert!(
+        !text.contains("SECRETX"),
+        "the redacted page places no covered word: {text:?}"
+    );
+}
+
+/// 2387-Y14: a font only the region used, held in a `/Resources` object both pages name, cannot be
+/// written without its `/Encoding` from this page alone — the other page may draw it — so it is
+/// named in a warning rather than passed as clean (§12.5.6.23, ADR 4037).
+#[test]
+fn a_font_only_the_region_used_in_shared_resources_is_named() {
+    let bytes = two_pages_naming(
+        ("6 0 R", "BT /F1 12 Tf 85 95 Td (X) Tj ET"),
+        ("6 0 R", "0 0 1 rg 20 20 50 50 re f"),
+        &[
+            b"<< /Font << /F1 7 0 R >> >>".to_vec(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Helvetica /Encoding << \
+              /Differences [88 /X] >> >>"
+                .to_vec(),
+        ],
+    );
+    // The font crosses with its `/Differences`, which is what the warning names, so the
+    // whole-file scan `redact` runs would find the removed word in it by design.
+    let (report, _) = redact_asking(&bytes, None, OnRefusal::WriteNothing);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert!(
+        report.warnings.iter().any(|warning| warning.page == Some(1)
+            && warning.detail.contains("object 7")
+            && warning.detail.contains("drew only inside the region")),
+        "{:#?}",
+        report.warnings
+    );
+}
+
+/// 2387-Y15: the search for copies of the removed text elsewhere reads every object the catalog
+/// reaches, however long the chain to it. Seventy outline items in one `/Next` chain, the fortieth
+/// titled with the covered text, put it some eighty references from the catalog; it is named
+/// (§12.3.3, §12.5.6.23, ADR 4037).
+#[test]
+fn a_removed_word_in_a_late_outline_title_is_named() {
+    let content = "BT /F1 12 Tf 20 50 Td (SECRETX) Tj ET";
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 7 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 6 0 R \
+         >> >> /Contents 4 0 R /Annots [5 0 R] >>"
+            .to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len() + 1
+        ),
+        "<< /Type /Annot /Subtype /Redact /Rect [10 40 150 66] >>".to_owned(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        "<< /Type /Outlines /First 8 0 R /Last 77 0 R /Count 70 >>".to_owned(),
+    ];
+    for item in 0..70 {
+        let number = 8 + item;
+        let title = if item == 39 {
+            "SECRETX".to_owned()
+        } else {
+            format!("Item {item}")
+        };
+        let prev = if item == 0 {
+            String::new()
+        } else {
+            format!(" /Prev {} 0 R", number - 1)
+        };
+        let next = if item == 69 {
+            String::new()
+        } else {
+            format!(" /Next {} 0 R", number + 1)
+        };
+        objects.push(format!("<< /Title ({title}) /Parent 7 0 R{prev}{next} >>"));
+    }
+    // The title crosses as the producer wrote it, which is what the warning names.
+    let (report, _) = redact_asking(&assemble(&objects), None, OnRefusal::WriteNothing);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.detail.contains("object 47 at")),
+        "{:#?}",
+        report.warnings
+    );
+}
+
+/// 2387-Y16: a cell of paths is kept as the pattern itself only where a tile outside the region
+/// shows the same marks. A fill the region covers whole shows no tile elsewhere, so the cell's
+/// paths under the region are the region's own marks, which this removal does not rewrite in a
+/// cell: the page is refused by name (§8.7.3.1, §12.5.6.23, ADR 3946).
+#[test]
+fn a_repeated_cell_every_tile_of_which_meets_the_region_refuses_the_page() {
+    let cell = "0 g 0 0 m 20 0 l 10 20 l h f";
+    let objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Pattern << /P1 6 0 \
+         R >> >> /Contents 4 0 R /Annots [5 0 R] >>"
+            .to_owned(),
+        "<< /Length 37 >>\nstream\n/Pattern cs /P1 scn 81 81 38 38 re f\nendstream".to_owned(),
+        "<< /Type /Annot /Subtype /Redact /Rect [80 80 120 120] >>".to_owned(),
+        format!(
+            "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20] \
+             /XStep 20 /YStep 20 /Resources << >> /Length {} >>\nstream\n{cell}\nendstream",
+            cell.len() + 1
+        ),
+    ];
+    let (report, _) = redact(&assemble(&objects));
+    assert_eq!(refused_pages(&report), vec![1], "{:#?}", report.refused);
+    assert!(
+        report.refused[0].detail.contains("tiling pattern /P1"),
+        "{}",
+        report.refused[0].detail
+    );
+}
+
+/// 2387-Y18: a cleared image is written without Table 87's `/PtData`, whose §12.10.5 point data
+/// may describe the picture under the region, and keeps its `/Measure`, whose scale and units the
+/// removal does not change; the departure names what was left out (§12.5.6.23, ADR 3948).
+#[test]
+fn a_cleared_image_loses_its_point_data_and_keeps_its_measure() {
+    let samples = distinct_samples();
+    let mut base = image_object("ASCIIHexDecode", hex(&samples).as_bytes());
+    let at = base
+        .windows(4)
+        .position(|window| window == b">>\ns")
+        .expect("the dictionary ends before the stream");
+    base.splice(
+        at..at,
+        b"/Measure << /Type /Measure /Subtype /GEO /Bounds [0 0 0 1 1 1 1 0] /GCS << /Type \
+          /GEOGCS /EPSG 4326 >> /GPTS [0 0 0 1 1 1 1 0] >> /PtData << /Type /PtData /Subtype \
+          /Cloud /Names [/LAT /LON /SECRETX] /XPTS [[1 2 3]] >> "
+            .iter()
+            .copied(),
+    );
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im1 6 \
+          0 R >> >> /Contents 4 0 R /Annots [5 0 R] >>"
+            .to_vec(),
+        b"<< /Length 33 >>\nstream\nq 100 0 0 100 50 50 cm /Im1 Do Q\nendstream".to_vec(),
+        b"<< /Type /Annot /Subtype /Redact /Rect [50 50 100 150] >>".to_vec(),
+        base,
+    ];
+    let (report, out) = redact(&assemble_bytes(&objects));
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert!(!contains(&out, b"/PtData"), "the image states no /PtData");
+    assert!(contains(&out, b"/Measure"), "the image keeps its /Measure");
+    assert!(
+        report.departures.iter().any(|departure| departure
+            .detail
+            .contains("image XObject 6's /PtData not written")),
+        "{:#?}",
+        report.departures
+    );
+}

@@ -12,6 +12,7 @@ use pdf_render::geom::Point;
 use pdf_syntax::object::{Dictionary, Name, Object};
 use std::sync::Arc;
 
+use super::located::Category;
 use super::{
     ArrayElement, Codes, CompositeCodes, Operand, Type3Marks, Walk, bbox_of_points, linear,
     mapping, narrow, numbers, overlaps, plain_numbers, split_codes, write_number, write_pdf_string,
@@ -83,6 +84,20 @@ impl Walk<'_> {
     /// Records that a code was shown in the current font, inside a region or outside every one,
     /// so that a font only the region used is known (2324-D11, ADR 3962).
     fn shown_in_font(&mut self, inside: bool) {
+        // A code kept outside every region shows the pattern its glyphs are painted in as the
+        // producer wrote it (2391-Y05).
+        if !inside {
+            if FILLING_MODES.contains(&self.text_mode)
+                && let Some(name) = self.graphics.fill_pattern.clone()
+            {
+                self.drawn_unasked(Category::Pattern, &name);
+            }
+            if STROKING_MODES.contains(&self.text_mode)
+                && let Some(name) = self.graphics.stroke_pattern.clone()
+            {
+                self.drawn_unasked(Category::Pattern, &name);
+            }
+        }
         if let Some(font) = self.font {
             if inside {
                 self.fonts_inside.insert(font);

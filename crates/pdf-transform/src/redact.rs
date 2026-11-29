@@ -289,8 +289,12 @@ use pdf_syntax::lexer::{Lexer, Token};
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId, Stream};
 use pdf_syntax::serialize::{Assembly, Form, Options, flate_encode};
 
-use crate::optimize::{catalog_of, copy_closure, refuse_a_source_a_copy_would_carry_broken};
+use crate::optimize::{
+    catalog_of, copy_closure, refuse_a_source_a_copy_would_carry_broken, report_unsigning,
+    unsigned_objects,
+};
 use crate::pattern::{Fill, Pattern};
+use crate::signatures::Unsigning;
 use crate::{Declined, Departure, Origin, Output, Protect, Refusal, Report, Sinks, Warning};
 
 /// The deepest a reference chain is followed when carrying a replaced page's entries.
@@ -309,9 +313,12 @@ const STALE_FORM_ENTRIES: [&[u8]; 3] = [b"PieceInfo", b"LastModified", b"Metadat
 
 /// The entries of an image `XObject` whose samples the removal destroyed that describe the
 /// samples before it: its §14.3.2 `/Metadata` packet, which may hold a thumbnail of the picture
-/// and words about it, and §14.11.7's `/OPI`, a proxy's link to the original it stands for
-/// (2324-D05, ADR 3948).
-const STALE_IMAGE_ENTRIES: [&[u8]; 2] = [b"Metadata", b"OPI"];
+/// and words about it, §14.11.7's `/OPI`, a proxy's link to the original it stands for
+/// (2324-D05, ADR 3948), and Table 87's `/PtData`, §12.10.5's extended data attached to points of
+/// the picture, those under the region among them (2387-Y18). Table 87's `/Measure` is kept: its
+/// scale and units describe the image's coordinates, which the removal does not move, not its
+/// samples.
+const STALE_IMAGE_ENTRIES: [&[u8]; 3] = [b"Metadata", b"OPI", b"PtData"];
 
 /// One document's `/Redact` annotations applied, and the result written as a new file.
 #[derive(Debug, Clone, PartialEq)]
@@ -441,16 +448,31 @@ pub(crate) fn run(
     let mut refused_pages: Vec<usize> = Vec::new();
 
     for index in 0..pages.len() {
-        let Some((page, page_id)) = pages
-            .get(index)
-            .and_then(|page| page.id.map(|id| (page, id)))
-        else {
+        let Some(page) = pages.get(index) else {
             continue;
         };
         let regions = redactions(document, &page);
         if regions.is_empty() {
             continue;
         }
+        // A page stated directly in its parent's `/Kids` has no object number, and the removal
+        // writes a redacted page by replacing its object (ADR 1196). Table 30 makes each kid "an
+        // indirect reference", so such a page is refused by name, under A1188's default of
+        // writing nothing, rather than passed over with its region's content intact (ADR 4035).
+        let Some(page_id) = page.id else {
+            refused_pages.push(index.saturating_add(1));
+            report.refused.push(Declined {
+                source: plan.source,
+                page: Some(index.saturating_add(1)),
+                subject: "§12.5.6.23 redaction".to_owned(),
+                detail: "§7.7.3.2: this page is a direct object in its parent's /Kids, where \
+                         Table 30 states an indirect reference, so no object number names it \
+                         for the redacted page to replace; its /Redact annotations were not \
+                         applied"
+                    .to_owned(),
+            });
+            continue;
+        };
         let image_samples = plan.image_samples.unwrap_or(ORDINARY_JPX_SAMPLES);
         match plan_page(document, &page, &regions, (&counts, image_samples)) {
             Ok(edit) => {
@@ -494,6 +516,27 @@ pub(crate) fn run(
                 );
                 if !stripped.is_empty() {
                     removals.push((Some(index.saturating_add(1)), stripped_phrase(&stripped)));
+                }
+                // 2387-Y14: a font only the region used that could not be written without its
+                // program — held where other content may draw it, or a Type 3 font whose glyph
+                // procedures are the page's marks — is named rather than passed as clean.
+                let kept: Vec<ObjectId> = edit
+                    .fonts_only_in_region
+                    .iter()
+                    .filter(|id| !stripped.contains(id))
+                    .filter(|id| {
+                        document.get(**id).as_dict().is_some_and(|font| {
+                            describes_its_glyphs(document, font) || is_type3(document, font)
+                        })
+                    })
+                    .copied()
+                    .collect();
+                if !kept.is_empty() {
+                    report.warnings.push(Warning {
+                        source: plan.source,
+                        page: Some(index.saturating_add(1)),
+                        detail: kept_fonts_phrase(&kept),
+                    });
                 }
                 if edit.removed > 0 && edit.runs.is_empty() {
                     // 2324-D08: the search for copies elsewhere reads the removed codes as text,
@@ -581,14 +624,17 @@ pub(crate) fn run(
             ),
         });
     }
+    let unsigning = Unsigning::of(document);
     let written = write_document(
         document,
         root,
         &mut applied,
         (plan, &checks, !refused_pages.is_empty()),
+        &unsigning,
         sinks,
         protect,
     )?;
+    report_unsigning(document, root, &unsigning, plan.source, report);
     if !refused_pages.is_empty() {
         report.warnings.push(Warning {
             source: plan.source,
@@ -790,6 +836,31 @@ fn fonts_only_the_region_used(
     only.sort_by_key(|id| (id.number, id.generation));
     only.dedup();
     only
+}
+
+/// Whether a font is §9.6.4's Type 3, whose glyphs are content streams of its own.
+fn is_type3(document: &Document, font: &Dictionary) -> bool {
+    document
+        .get_key(font, "Subtype")
+        .as_name()
+        .is_some_and(|subtype| subtype.as_bytes() == b"Type3")
+}
+
+/// The warning for fonts only the region used that are written with what describes their glyphs
+/// (ADR 4037): their program, `/ToUnicode` and `/Differences` may name the removed codes.
+fn kept_fonts_phrase(fonts: &[ObjectId]) -> String {
+    let objects = fonts
+        .iter()
+        .map(|id| format!("object {}", id.number))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "§12.5.6.23: the font(s) {objects} drew only inside the region on this page, and were \
+         written as the producer wrote them, with whatever names or maps their glyphs: each is \
+         held where other content may draw it (a form's, an inherited or a shared resource \
+         dictionary) or is a Type 3 font, so its program could not be taken from this page \
+         alone"
+    )
 }
 
 /// Whether a font that is not Type 3 holds anything [`font_without_program`] leaves out.
@@ -2497,6 +2568,9 @@ struct Walk<'a> {
     located: Vec<(located::Key, located::Request)>,
     /// The entries of this stream's resources those destructions replace.
     added_overrides: Overrides,
+    /// The direct entries of the page's own resources a draw outside every region painted
+    /// ([`Walk::drawn_unasked`]), which keep the producer's entry there.
+    unasked_draws: Vec<(located::Category, Vec<u8>)>,
     /// Graphics states naming a copy of a soft mask's group, which this stream's resources gain.
     added_masks: AddedMasks,
     /// The `/ExtGState` entry the last `gs` named, which a soft mask's group copy is restated from.
@@ -2570,6 +2644,7 @@ impl<'a> Walk<'a> {
             added_forms: Vec::new(),
             located: Vec::new(),
             added_overrides: Vec::new(),
+            unasked_draws: Vec::new(),
             added_masks: Vec::new(),
             current_state: None,
             stream_base: base_transform(page),
@@ -3717,14 +3792,27 @@ fn write_document(
     root: ObjectId,
     applied: &mut [AppliedPage],
     (plan, checks, partial): (&RedactPlan, &[verify::Check], bool),
+    unsigning: &Unsigning,
     sinks: &dyn Sinks,
     protect: Option<&Protect>,
 ) -> Result<Written, Refusal> {
     let mut assembly = Assembly::new(vec![document]);
+    // §14.4: the redacted file is the same document with content removed, so its permanent
+    // identifier is the source's and only the changing one is new (ADR 3971, ADR 4036).
+    assembly.set_permanent_identifier(pdf_syntax::serialize::permanent_identifier(document));
+    // §12.8.1: a signature was computed over the source's bytes, which this file is not, so
+    // every signed field crosses without its `/V` and the catalog without `/Perms`, as every
+    // other whole-file verb writes them (`signatures`, ADR 3969, ADR 4036). An edited catalog is
+    // replaced rather than copied, so `/Perms` is never walked.
+    let mut unsigned = unsigned_objects(document, root, unsigning);
+    let unsigned_catalog = unsigned.remove(&root);
+    let catalog = match &unsigned_catalog {
+        Some(Object::Dictionary(edited)) => edited.clone(),
+        _ => document.get(root).as_dict().cloned().unwrap_or_default(),
+    };
     // §14.5: the document's content changed with any page's, so the catalog's private data is
     // dropped where a page was redacted (ADR 3717). The catalog is then replaced rather than
     // copied, so that its `/PieceInfo` is never walked and nothing only it reached is written.
-    let catalog = document.get(root).as_dict().cloned().unwrap_or_default();
     let catalog_pieces = !applied.is_empty() && catalog.get("PieceInfo").is_some();
     // §12.5.6.23 and §K.2: a removed widget's field value leaves the XFA packets too, or `/XFA`
     // goes whole (`xfa`, ADR 3789). Where it goes whole from an interactive form dictionary the
@@ -3734,10 +3822,11 @@ fn write_document(
     let needs_rendering = xfa.is_whole() && catalog.get("NeedsRendering").is_some();
     let direct_form =
         xfa.is_whole() && matches!(catalog.get("AcroForm"), Some(Object::Dictionary(_)));
-    let replaced_root = (catalog_pieces || needs_rendering || direct_form)
-        .then(|| assembly.replace(0, root))
-        .transpose()
-        .map_err(|error| Refusal::Assembly(error.to_string()))?;
+    let replaced_root =
+        (catalog_pieces || needs_rendering || direct_form || unsigned_catalog.is_some())
+            .then(|| assembly.replace(0, root))
+            .transpose()
+            .map_err(|error| Refusal::Assembly(error.to_string()))?;
     for page in applied.iter_mut() {
         page.placed = assembly
             .replace(0, page.page_id)
@@ -3801,6 +3890,19 @@ fn write_document(
             .replace(0, *id)
             .map_err(|error| Refusal::Assembly(error.to_string()))?;
         stripped_fonts.push((slot, *id));
+    }
+    // A signed field, and an indirect interactive form dictionary whose `/SigFlags` changes,
+    // take their own slots, so every reference the closure copies reaches the edit. One another
+    // removal already restated keeps that restatement.
+    let mut unsigned_slots: Vec<(ObjectId, Object)> = Vec::new();
+    for (id, edited) in unsigned {
+        if assembly.copied(0, id).is_some() {
+            continue;
+        }
+        let slot = assembly
+            .replace(0, id)
+            .map_err(|error| Refusal::Assembly(error.to_string()))?;
+        unsigned_slots.push((slot, edited));
     }
     let Slots {
         replacements,
@@ -3906,6 +4008,12 @@ fn write_document(
 
     for (slot, id) in stripped_fonts {
         let object = font_without_program(&mut assembly, document, id)?;
+        assembly
+            .place(slot, object)
+            .map_err(|error| Refusal::Assembly(error.to_string()))?;
+    }
+    for (slot, edited) in unsigned_slots {
+        let object = carry(&mut assembly, document, &edited, 0);
         assembly
             .place(slot, object)
             .map_err(|error| Refusal::Assembly(error.to_string()))?;

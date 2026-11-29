@@ -485,6 +485,15 @@ fn run(io: &mut dyn World, given: Vec<String>) -> Result<Exit, Failure> {
             "--report=json and -o - both want stdout".to_owned(),
         ));
     }
+    // A partial redaction is told apart by its NOT-FULLY-REDACTED name (ADR 3961), which standard
+    // output does not carry, so the two are not asked for together (2387-Y17).
+    if to_stdout && arguments.switch("--partial-output") {
+        return Err(Failure::Usage(
+            "--partial-output and -o -: a partial redaction is named NOT-FULLY-REDACTED, and \
+             standard output carries no name"
+                .to_owned(),
+        ));
+    }
     let mut plan = plan(io, &arguments, output)?;
     let or_else = or_else_target(&arguments, &plan)?;
     let sources = open_inputs(io, &arguments, &plan)?;

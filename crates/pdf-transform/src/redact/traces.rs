@@ -856,6 +856,10 @@ pub(super) fn elements(
             owned.insert(*member, split_from.clone());
         }
         want_kept(&mut wanted, place, marks, &split_from);
+        // An ancestor's `/Alt`, `/ActualText` and `/E` describe the subtree's words together, the
+        // removed ones among them, whether a copy is split off below or every reached copy took
+        // the subtree whole (ADR 3925, 2391-Y04).
+        want_ancestors(&mut wanted, &parents, place);
         let Some((container, position)) = within.get(place) else {
             continue;
         };
@@ -870,7 +874,6 @@ pub(super) fn elements(
         if let Some(item) = wanted.get_mut(at) {
             item.after.push((*position, mirror.top));
         }
-        want_ancestors(&mut wanted, &parents, place);
         moved.extend(mirror.moved);
         for mut element in mirror.restated {
             element.detail = format!(
@@ -1237,8 +1240,8 @@ fn strings_hold(object: &Object, runs: &[String], depth: usize) -> bool {
 /// makes an embedded file stream's `/Type` optional, and a script (§12.6.4.17's `/JS` as a
 /// stream), an XFA packet, a kept annotation's appearance and a `/PieceInfo` data stream state none
 /// at all. `path` is the object's first path from the catalog, which names the key it was reached
-/// by.
-fn is_text_data(document: &Document, dict: &Dictionary, path: &str) -> bool {
+/// by, and `draws` whether that path passed through a key that draws a page.
+fn is_text_data(document: &Document, dict: &Dictionary, path: &str, draws: bool) -> bool {
     let named = |key: &str| document.get_key(dict, key);
     if named("Type")
         .as_name()
@@ -1257,24 +1260,67 @@ fn is_text_data(document: &Document, dict: &Dictionary, path: &str) -> bool {
         .next()
         .unwrap_or_default()
         .trim_end_matches("[]");
-    let draws_a_page = [
-        "/XObject",
-        "/Pattern",
-        "/Shading",
-        "/CharProcs",
-        "/ColorSpace",
-    ]
-    .iter()
-    .any(|key| path.contains(key));
-    !(draws_a_page
+    !(draws
         || matches!(
             last,
             "/Contents" | "/FontFile" | "/FontFile2" | "/FontFile3" | "/Thumb"
         ))
 }
 
+/// The resource keys whose values draw a page rather than state text about it ([`is_text_data`]).
+const DRAWING_KEYS: [&str; 5] = ["XObject", "Pattern", "Shading", "CharProcs", "ColorSpace"];
+
+/// The longest path a place is named by; past it the path keeps its end, which names the keys the
+/// object was last reached by, and says that its start was left out.
+const PATH_SHOWN: usize = 512;
+
+/// One step of the search's path from the catalog: what it names, and whether any key on it draws
+/// a page.
+#[derive(Clone)]
+struct Path {
+    text: String,
+    draws: bool,
+}
+
+impl Path {
+    /// The path one key further on.
+    fn key(&self, key: &str) -> Self {
+        Self {
+            text: shown(format!("{} /{key}", self.text)),
+            draws: self.draws || DRAWING_KEYS.contains(&key),
+        }
+    }
+
+    /// The path one array element further on.
+    fn element(&self) -> Self {
+        Self {
+            text: shown(format!("{}[]", self.text)),
+            draws: self.draws,
+        }
+    }
+}
+
+/// `text`, or its last [`PATH_SHOWN`] bytes after an ellipsis where it is longer.
+fn shown(text: String) -> String {
+    if text.len() <= PATH_SHOWN {
+        return text;
+    }
+    let mut start = text.len().saturating_sub(PATH_SHOWN);
+    while !text.is_char_boundary(start) {
+        start = start.saturating_add(1);
+    }
+    format!("\u{2026}{}", text.get(start..).unwrap_or_default())
+}
+
 /// Each place, outside the region, of the objects the output carries unchanged that still holds
 /// one of `runs`: one phrase each, naming the object and its path from the catalog.
+///
+/// Every object the catalog or `/Info` reaches is read once, however long the chain to it: an
+/// outline is a `/Next` chain as long as the document has items (§12.3.3), so a bound on the
+/// number of references followed would leave its later titles unread (2387-Y15, ADR 4037). The
+/// seen set ends the walk, since each object enters the queue once. [`MAX_DEPTH`] bounds only the
+/// nesting of direct objects inside one object, which the parser already bounds, and a value
+/// below it is named as not read rather than passed over.
 pub(super) fn survivors(
     document: &Document,
     root: ObjectId,
@@ -1285,16 +1331,29 @@ pub(super) fn survivors(
         return Vec::new();
     }
     // Each object's first path from the catalog (or the trailer's `/Info`), breadth first.
-    let mut paths: HashMap<ObjectId, String> = HashMap::new();
-    let mut queue: VecDeque<(Object, String, usize)> = VecDeque::new();
-    queue.push_back((Object::Reference(root), String::new(), 0));
+    let start = Path {
+        text: String::new(),
+        draws: false,
+    };
+    // `depth` counts direct nesting inside the object last resolved, and starts again at each.
+    let mut queue: VecDeque<(Object, Path, usize, bool)> = VecDeque::new();
+    queue.push_back((Object::Reference(root), start.clone(), 0, false));
     if let Some(info) = document.trailer().get("Info") {
-        queue.push_back((info.clone(), "trailer /Info".to_owned(), 0));
+        let info_path = Path {
+            text: "trailer /Info".to_owned(),
+            ..start
+        };
+        queue.push_back((info.clone(), info_path, 0, true));
     }
     let mut out = Vec::new();
     let mut seen: HashSet<ObjectId> = HashSet::new();
-    while let Some((object, path, depth)) = queue.pop_front() {
-        if depth >= MAX_DEPTH || path.len() > 512 {
+    while let Some((object, path, depth, information)) = queue.pop_front() {
+        if depth >= MAX_DEPTH {
+            out.push(format!(
+                "whatever lies past {MAX_DEPTH} nested direct objects at {}, which the search \
+                 did not read",
+                path.text
+            ));
             continue;
         }
         let next = depth.saturating_add(1);
@@ -1305,16 +1364,15 @@ pub(super) fn survivors(
                 }
                 let resolved = document.get(id);
                 if written(id) {
-                    paths.insert(id, path.clone());
-                    let place = if path.is_empty() {
+                    let place = if path.text.is_empty() {
                         "the catalog"
                     } else {
-                        &path
+                        &path.text
                     };
                     if strings_hold(&resolved, runs, 0) {
                         out.push(format!("object {} at {place}", id.number));
                     } else if let Some(stream) = resolved.as_stream()
-                        && is_text_data(document, &stream.dict, &path)
+                        && is_text_data(document, &stream.dict, &path.text, path.draws)
                         && let Some(data) = document.decoded_stream_data(stream)
                         && readings(&data)
                             .iter()
@@ -1323,26 +1381,26 @@ pub(super) fn survivors(
                         out.push(format!("the stream object {} at {place}", id.number));
                     }
                 }
-                queue.push_back((resolved, path, next));
+                queue.push_back((resolved, path, 0, false));
             }
             Object::Array(items) => {
                 for item in &items {
-                    queue.push_back((item.clone(), format!("{path}[]"), next));
+                    queue.push_back((item.clone(), path.element(), next, false));
                 }
             }
             Object::Dictionary(dict) => {
-                if depth == 0 && strings_hold(&Object::Dictionary(dict.clone()), runs, 0) {
+                if information && strings_hold(&Object::Dictionary(dict.clone()), runs, 0) {
                     out.push("the information dictionary at trailer /Info".to_owned());
                 }
                 for (key, value) in dict.iter() {
                     let key = String::from_utf8_lossy(key.as_bytes());
-                    queue.push_back((value.clone(), format!("{path} /{key}"), next));
+                    queue.push_back((value.clone(), path.key(&key), next, false));
                 }
             }
             Object::Stream(stream) => {
                 for (key, value) in stream.dict.iter() {
                     let key = String::from_utf8_lossy(key.as_bytes());
-                    queue.push_back((value.clone(), format!("{path} /{key}"), next));
+                    queue.push_back((value.clone(), path.key(&key), next, false));
                 }
             }
             _ => {}
