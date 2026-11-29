@@ -253,6 +253,7 @@ pub static MAPPING: &[Mapped] = &[
     // file states it, and the output's own check refuses by the class's name (ADR 3765).
     base("model/outline-entry-unusable"),
     base("model/page-label-entry-unusable"),
+    no_row("model/page-label-past-a-bound", A_BOUND_OF_THIS_READER),
     base("model/soft-mask-backdrop-unusable"),
     // A requirement's `/Penalty` and a media criterion's `/L`: dictionaries outside content, so
     // the whole-file rewrite carries the entry as the file states it, and the output's own check

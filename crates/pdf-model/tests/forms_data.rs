@@ -281,19 +281,150 @@ fn an_imported_xfdf_value_is_the_one_that_is_drawn() {
     assert!(reports.is_empty(), "{reports:?}");
 }
 
-/// An FDF field with no `/V` at all still *replaces*, so the widget is left with no value —
-/// the same state §12.7.6.3's reset leaves a field with no `/DV` in, and drawn the same way.
+/// The value a saved copy of the document gives the field `name`, or `None` where it states none.
+fn saved_value(document: &Document, view: &ViewState) -> Option<String> {
+    let written = view.save(document).expect("the view saves");
+    let saved = Document::open(written.bytes).expect("the saved file opens");
+    let catalog = saved.catalog().expect("the saved file has a catalog");
+    let form = saved.get_key(&catalog, "AcroForm");
+    let form = form.as_dict()?;
+    let list = saved.get_key(form, "Fields");
+    list.as_array()?.iter().find_map(|field| {
+        let field = saved.resolve(field);
+        let field = field.as_dict()?;
+        let name = saved.get_key(field, "T");
+        (name.as_string().map(pdf_syntax::text_string).as_deref() == Some("name")).then(|| {
+            saved
+                .get_key(field, "V")
+                .as_string()
+                .map(pdf_syntax::text_string)
+        })?
+    })
+}
+
+/// ISO 32000-2 §12.7.8.3.2 replaces "the values of the entries in the FDF field dictionary"
+/// with those "of the corresponding entries" in the target field, and Table 249 makes `/V`
+/// optional: an FDF field that only changes Table 227's flags states no value, so the field's
+/// own value stands and only its flags change.
 #[test]
-fn an_imported_field_with_no_value_empties_the_one_it_names() {
+fn an_fdf_field_with_only_setff_leaves_the_value_standing() {
     let document = Document::open(form()).expect("the fixture is a valid PDF");
     let mut view = ViewState::of(&document);
-    let data = FormsData::read(&fdf("<< /Fields [ << /T (name) >> ] >>")).expect("an FDF catalog");
+    let data = FormsData::read(&fdf("<< /Fields [ << /T (name) /SetFf 1 >> ] >>"))
+        .expect("an FDF catalog");
     assert_eq!(view.import(&document, &data).widgets, 1);
 
     let (after, reports) = drawn(&document, &view);
-    assert!(!after.contains("stored"), "{after:?}");
-    assert!(!after.contains("factory"), "not the /DV either: {after:?}");
+    assert!(after.contains("stored"), "the value stands: {after:?}");
     assert!(reports.is_empty(), "{reports:?}");
+    // Table 227 bit 1, ReadOnly, which the import did state: a person may no longer type.
+    assert_eq!(
+        view.set_field(&document, "name", &Entered::Text("typed".to_owned())),
+        0,
+        "the imported ReadOnly bit holds"
+    );
+    assert_eq!(saved_value(&document, &view).as_deref(), Some("stored"));
+}
+
+/// What a person typed is the field's value too, and an import that states no value replaces
+/// none of it — whichever of Table 249's other entries it states.
+#[test]
+fn a_typed_value_survives_an_import_that_states_no_value() {
+    for entries in ["/SetFf 4096", "/F 4", "/Opt [(a) (b)]", "/V null"] {
+        let document = Document::open(form()).expect("the fixture is a valid PDF");
+        let mut view = ViewState::of(&document);
+        assert_eq!(
+            view.set_field(&document, "name", &Entered::Text("typed".to_owned())),
+            1
+        );
+        let data = FormsData::read(&fdf(&format!(
+            "<< /Fields [ << /T (name) {entries} >> ] >>"
+        )))
+        .expect("an FDF catalog");
+        assert_eq!(view.import(&document, &data).widgets, 1, "{entries}");
+        let (after, _) = drawn(&document, &view);
+        assert!(after.contains("typed"), "{entries}: {after:?}");
+        assert_eq!(
+            saved_value(&document, &view).as_deref(),
+            Some("typed"),
+            "{entries}"
+        );
+    }
+}
+
+/// An `/AP`-only FDF field — Table 249's push-button appearance — states no value either.
+#[test]
+fn an_appearance_only_import_keeps_the_value() {
+    let document = Document::open(form()).expect("the fixture is a valid PDF");
+    let mut view = ViewState::of(&document);
+    let bytes = "%FDF-1.2\n1 0 obj\n<< /FDF << /Fields [ << /T (name) /AP << /N 2 0 R >> >> ] >> \
+                 >>\nendobj\n2 0 obj\n<< /Length 0 >>\nstream\n\nendstream\nendobj\n\
+                 trailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    let fdf = Document::open(bytes.as_bytes().to_vec()).expect("an FDF file");
+    let data = FormsData::read(&fdf).expect("an FDF catalog");
+    assert_eq!(view.import(&document, &data).widgets, 1);
+    assert_eq!(saved_value(&document, &view).as_deref(), Some("stored"));
+}
+
+/// Two imports are two statements, and the later one replaces only what it states: a value
+/// one file gave stays beside the flags the next one changes, and a reset's `/DV` stays too.
+#[test]
+fn a_valueless_import_keeps_an_earlier_import_and_a_reset() {
+    let document = Document::open(form()).expect("the fixture is a valid PDF");
+    let mut view = ViewState::of(&document);
+    let first = FormsData::read(&fdf("<< /Fields [ << /T (name) /V (imported) >> ] >>"))
+        .expect("an FDF catalog");
+    view.import(&document, &first);
+    let second = FormsData::read(&fdf("<< /Fields [ << /T (name) /SetFf 1 >> ] >>"))
+        .expect("an FDF catalog");
+    view.import(&document, &second);
+    assert!(drawn(&document, &view).0.contains("imported"));
+    assert_eq!(saved_value(&document, &view).as_deref(), Some("imported"));
+
+    let mut view = ViewState::of(&document);
+    let reset = pdf_model::action::Action::ResetForm(pdf_model::action::ResetForm {
+        fields: None,
+        exclude: false,
+    });
+    view.perform(&document, &reset);
+    view.import(&document, &second);
+    assert!(drawn(&document, &view).0.contains("factory"), "the /DV");
+    assert_eq!(saved_value(&document, &view).as_deref(), Some("factory"));
+}
+
+/// The way an FDF file empties a field is to state the empty value: `/V ()` is a text string
+/// with no characters, and it replaces what the field held.
+#[test]
+fn an_empty_value_is_the_import_that_empties_a_field() {
+    let document = Document::open(form()).expect("the fixture is a valid PDF");
+    let mut view = ViewState::of(&document);
+    let data =
+        FormsData::read(&fdf("<< /Fields [ << /T (name) /V () >> ] >>")).expect("an FDF catalog");
+    view.import(&document, &data);
+    let (after, _) = drawn(&document, &view);
+    assert!(!after.contains("stored"), "{after:?}");
+    assert!(!after.contains("factory"), "{after:?}");
+}
+
+/// XFDF 3.0's `field` element has the content model `( field* | value* | (value? &
+/// value-richtext?) )`, and its `value` "corresponds to the V key in the FDF field dictionary":
+/// a `<field>` with no `<value>` states no `/V`, and the target's value — the file's and a
+/// person's alike — stands.
+#[test]
+fn an_xfdf_field_with_no_value_keeps_the_target_value() {
+    let xfdf = "<xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><fields><field name=\"name\"/>\
+                </fields></xfdf>";
+    let document = Document::open(form()).expect("the fixture is a valid PDF");
+    let mut view = ViewState::of(&document);
+    let data = pdf_model::xfdf::read(xfdf.as_bytes()).expect("well-formed XFDF");
+    view.import(&document, &data);
+    assert!(drawn(&document, &view).0.contains("stored"));
+
+    let mut view = ViewState::of(&document);
+    view.set_field(&document, "name", &Entered::Text("typed".to_owned()));
+    view.import(&document, &data);
+    assert!(drawn(&document, &view).0.contains("typed"));
+    assert_eq!(saved_value(&document, &view).as_deref(), Some("typed"));
 }
 
 /// The two clauses that replace a field's value are two statements about the same thing, so
@@ -1849,5 +1980,120 @@ fn an_fdf_popup_and_reply_are_linked_by_reference_when_placed() {
     assert_eq!(
         added[2].dict.get("IRT"),
         Some(&pdf_syntax::Object::Reference(added[0].id))
+    );
+}
+
+/// A page holding a list box whose `/Opt` pairs an export value with each option, and a radio
+/// set whose `/Opt` names each button's export value while `/AP` names its states `/0` and `/1`.
+fn form_with_export_values() -> Document {
+    let body = "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R /AcroForm \
+         << /Fields [5 0 R 6 0 R] /DR << /Font << /Helv 7 0 R >> >> >> >>\nendobj\n\
+         2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+         3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] \
+         /Resources << >> /Contents 4 0 R /Annots [5 0 R 8 0 R 9 0 R] >>\nendobj\n\
+         4 0 obj\n<< /Length 0 >>\nstream\n\nendstream\nendobj\n\
+         5 0 obj\n<< /Type /Annot /Subtype /Widget /Rect [20 40 180 90] /F 4 /FT /Ch \
+         /T (list) /Opt [[(e1) (One)] [(e2) (Two)]] /V (Two) /DA (/Helv 12 Tf 0 g) >>\nendobj\n\
+         6 0 obj\n<< /FT /Btn /Ff 49152 /T (radio) /Opt [(Yes) (No)] /V /0 \
+         /Kids [8 0 R 9 0 R] >>\nendobj\n\
+         7 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica \
+         /Encoding /WinAnsiEncoding >>\nendobj\n\
+         8 0 obj\n<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [20 10 30 20] /F 4 \
+         /AS /0 /AP << /N << /0 10 0 R /Off 10 0 R >> >> >>\nendobj\n\
+         9 0 obj\n<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [40 10 50 20] /F 4 \
+         /AS /Off /AP << /N << /1 10 0 R /Off 10 0 R >> >> >>\nendobj\n\
+         10 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 0 >>\nstream\n\
+         \nendstream\nendobj\n";
+    Document::open(rebuilt(body)).expect("the fixture is a valid PDF")
+}
+
+/// This program's own FDF export of the whole form, read back as §12.7.8 reads any FDF file.
+fn exported(document: &Document, view: &ViewState) -> FormsData {
+    let source = "%PDF-2.0\n1 0 obj\n<< /Type /Catalog >>\nendobj\n\
+         2 0 obj\n<< /S /SubmitForm /F << /FS /URL /F (https://example.invalid/cgi) >> \
+         /Flags 0 >>\nendobj\ntrailer\n<< /Root 1 0 R /Size 3 >>\n";
+    let holder = Document::open(source.as_bytes().to_vec()).expect("the action parses");
+    let read = pdf_model::action::read(
+        &holder,
+        &pdf_syntax::Object::Reference(pdf_syntax::ObjectId::new(2, 0)),
+    );
+    let action = read
+        .into_iter()
+        .find_map(|action| match action {
+            pdf_model::action::Action::SubmitForm(action) => Some(action),
+            _ => None,
+        })
+        .expect("Table 239's action is read");
+    let submission =
+        pdf_model::submission::compose(document, view, &action, None).expect("composes");
+    let fdf = Document::open(submission.body).expect("the export is an FDF file");
+    FormsData::read(&fdf).expect("an FDF catalog")
+}
+
+/// The fields page one hands a host, by partial name.
+fn field<'a>(
+    fields: &'a [pdf_model::form::FormField],
+    name: &str,
+) -> &'a pdf_model::form::FormField {
+    fields
+        .iter()
+        .find(|field| field.partial == name)
+        .expect("the field is on page one")
+}
+
+/// §12.7.5.4: an `/Opt` pair's first element is "the export value that shall be used when
+/// exporting interactive form field data from the document", and `/V` names the second. So an
+/// import of what this program exported reads an export value back as the option it names, and
+/// export then import selects the option the form had selected.
+#[test]
+fn a_choice_exported_and_imported_selects_the_same_option() {
+    let document = form_with_export_values();
+    let data = exported(&document, &ViewState::of(&document));
+    let mut view = ViewState::of(&document);
+    view.import(&document, &data);
+
+    let pages = pdf_model::Pages::new(&document);
+    let page = pages.get(0).expect("page one");
+    let fields = pdf_model::form::fields(&document, &page, &view);
+    let choice = match &field(&fields, "list").control {
+        pdf_model::form::Control::Choice(choice) => Some(choice),
+        _ => None,
+    }
+    .expect("a list box");
+    assert_eq!(choice.selected, [1], "the option (Two) is selected again");
+
+    let saved = Document::open(view.save(&document).expect("saves").bytes).expect("opens");
+    let list = saved.get(pdf_syntax::ObjectId::new(5, 0));
+    let value = saved.get_key(list.as_dict().expect("the field"), "V");
+    assert_eq!(
+        value.as_string().map(pdf_syntax::text_string).as_deref(),
+        Some("Two")
+    );
+}
+
+/// Table 230's `/Opt` for a radio set: "[e]ach entry shall be a text string representing the on
+/// state of the corresponding widget annotation", and a button that is on is exported by it. An
+/// import of that string turns on the widget whose position it holds, under that widget's own
+/// state name.
+#[test]
+fn a_radio_group_with_opt_survives_export_and_import() {
+    let document = form_with_export_values();
+    let data = exported(&document, &ViewState::of(&document));
+    let mut view = ViewState::of(&document);
+    view.import(&document, &data);
+
+    let pages = pdf_model::Pages::new(&document);
+    let page = pages.get(0).expect("page one");
+    let fields = pdf_model::form::fields(&document, &page, &view);
+    let radio = field(&fields, "radio");
+    let on: Vec<bool> = radio.widgets.iter().map(|widget| widget.on).collect();
+    assert_eq!(on, [true, false], "the first button is on again");
+
+    let saved = Document::open(view.save(&document).expect("saves").bytes).expect("opens");
+    let parent = saved.get(pdf_syntax::ObjectId::new(6, 0));
+    let value = saved.get_key(parent.as_dict().expect("the field"), "V");
+    assert_eq!(
+        value.as_name().map(|name| name.as_bytes().to_vec()),
+        Some(b"0".to_vec())
     );
 }

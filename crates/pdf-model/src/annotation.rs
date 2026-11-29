@@ -951,6 +951,9 @@ pub(crate) fn present(
     if is_watermark(document, annotation) {
         return false;
     }
+    if hidden_by_optional_content(document, annotation, view.layers) {
+        return false;
+    }
     let stated = flags_as_stated(document, annotation);
     let flags = view
         .flags
@@ -971,6 +974,32 @@ pub(crate) fn present(
         return false;
     }
     flags & FLAG_READ_ONLY == 0 || is_widget(document, annotation)
+}
+
+/// Whether §8.11.3.3 hides this annotation under the configuration `layers` describes.
+///
+/// > If an annotation contains an OC entry, it shall be visible for screen or print only if the
+/// > flags have the appropriate settings and the group or membership dictionary indicates it
+/// > shall be visible.
+///
+/// An annotation that is not visible is not there for interaction either. §8.11.3.1, NOTE 2:
+///
+/// > Tools to select and move annotations need to honour the current on-screen visibility of
+/// > annotations when performing cursor tracking and mouse-click processing.
+///
+/// So the interaction §12.5.3's `Hidden` withdraws — a press, a hover, the focus — is withdrawn
+/// by the same visibility here. A visibility expression past the bound or malformed is answered as the
+/// interpreter answers it, visible, and it is the interpreter that reports it. `None` for a
+/// document with no `/OCProperties`, which §8.11.4.2 makes ignore every `/OC`. ADR 3966.
+pub(crate) fn hidden_by_optional_content(
+    document: &Document,
+    annotation: &Dictionary,
+    layers: Option<&crate::optional_content::OptionalContent>,
+) -> bool {
+    let (Some(layers), Some(oc)) = (layers, annotation.get("OC")) else {
+        return false;
+    };
+    layers.visibility(document, oc) == crate::optional_content::Visibility::Hidden
 }
 
 fn is_widget(document: &Document, annotation: &Dictionary) -> bool {
@@ -1013,7 +1042,8 @@ fn field_read_only(
         0
     });
     let flags = match view.value {
-        crate::view::FieldValue::Imported { flags, .. } => flags.applied_to(stated),
+        crate::view::FieldValue::Imported { flags, .. }
+        | crate::view::FieldValue::Edited { flags, .. } => flags.applied_to(stated),
         _ => stated,
     };
     flags & 1 != 0

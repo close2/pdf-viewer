@@ -685,6 +685,34 @@ impl FlagChange {
         }
     }
 
+    /// This change, then `later` over what it left: the one change the two make together.
+    ///
+    /// Two imports are two statements about the same flag word, and the later one replaces only
+    /// what it states (ADR 3965) — so a later `/SetFf` keeps an earlier one's bits, and a later
+    /// `/Ff` replaces them all. For two modifications the clear mask drops the bits the later one
+    /// sets, which is what makes `(((e | s1) & !c1) | s) & !c` the single `(e | S) & !C`.
+    #[must_use]
+    pub fn then(self, later: Self) -> Self {
+        match (self, later) {
+            (earlier, Self::Unchanged) => earlier,
+            (_, Self::Replace(flags)) => Self::Replace(flags),
+            (Self::Unchanged, modify @ Self::Modify { .. }) => modify,
+            (Self::Replace(flags), Self::Modify { set, clear }) => {
+                Self::Replace((flags | set) & !clear)
+            }
+            (
+                Self::Modify {
+                    set: earlier_set,
+                    clear: earlier_clear,
+                },
+                Self::Modify { set, clear },
+            ) => Self::Modify {
+                set: (earlier_set & !earlier_clear) | set,
+                clear: (earlier_clear & !set) | clear,
+            },
+        }
+    }
+
     /// Whether this change leaves every flag word it is applied to alone.
     #[must_use]
     pub fn is_unchanged(self) -> bool {
@@ -1712,9 +1740,11 @@ fn read_annotation(
 pub struct Import {
     /// Table 249's `/V`, which replaces the target field's own.
     ///
-    /// `None` where the FDF field states no value, which §12.7.8.3.2's "replace" makes a field
-    /// whose value is removed — the same state §12.7.6.3's reset leaves a field with no `/DV`
-    /// in, and drawn the same way.
+    /// `None` where the FDF field states no value, which replaces none: §12.7.8.3.2's "the
+    /// values of the entries in the FDF field dictionary" replace "those of the corresponding
+    /// entries", and Table 249 makes `/V` optional, so the target's value — the file's, a
+    /// person's, an earlier import's or a reset's — stands (ADR 3965). A `/V` of `null` is the
+    /// same as none (§7.3.9); a field is emptied by stating the empty value.
     pub value: Option<Object>,
     /// `/F`, `/SetF` and `/ClrF` over §12.5.3's annotation flags.
     pub annotation_flags: FlagChange,
@@ -1832,6 +1862,30 @@ pub fn match_fields(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`FlagChange::then`] is the two changes applied one after the other, for every pair of
+    /// shapes and every flag word over three bits.
+    #[test]
+    fn two_flag_changes_compose_into_one() {
+        let mut shapes = vec![FlagChange::Unchanged];
+        for bits in 0..8 {
+            shapes.push(FlagChange::Replace(bits));
+            for clear in 0..8 {
+                shapes.push(FlagChange::Modify { set: bits, clear });
+            }
+        }
+        for earlier in &shapes {
+            for later in &shapes {
+                for word in 0..8 {
+                    assert_eq!(
+                        earlier.then(*later).applied_to(word),
+                        later.applied_to(earlier.applied_to(word)),
+                        "{earlier:?} then {later:?} over {word}"
+                    );
+                }
+            }
+        }
+    }
 
     /// Builds an FDF file from a body, with the header §12.7.8.2.2 states and the trailer
     /// §12.7.8.2.4 does — and deliberately without a cross-reference table, which §12.7.8.1

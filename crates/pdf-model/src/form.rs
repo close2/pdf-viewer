@@ -366,6 +366,9 @@ pub struct Choice {
 /// FDF import replaced answers with the imported value, and one §12.7.6.3 reset answers with `/DV`
 /// — the same four statements about a value the drawing path resolves, asked in the same order.
 ///
+/// A widget its `/OC` hides under the view's optional content configuration is not in the list:
+/// §8.11.3.3 makes it invisible, and a host's control over it would show it again (ADR 3966).
+///
 /// An empty list for a document with no `/AcroForm`, for a page with no widget on it, and for a
 /// form whose `/Fields` array is not an array. §12.7.3 makes that entry required, and a form
 /// without it has described no field.
@@ -386,6 +389,14 @@ pub fn fields(document: &Document, page: &Page, view: &ViewState) -> Vec<FormFie
     let mut order: Vec<String> = Vec::new();
     let mut grouped: BTreeMap<String, Vec<(ObjectId, usize)>> = BTreeMap::new();
     for widget in on_page {
+        // §8.11.3.3: a widget its `/OC` hides under the view's configuration is not on the page
+        // for a person, so no host lays a control over it (ADR 3966).
+        let object = document.get(widget);
+        if object.as_dict().is_some_and(|dict| {
+            crate::annotation::hidden_by_optional_content(document, dict, view.optional_content())
+        }) {
+            continue;
+        }
         let Some((name, index)) = by_widget.get(&widget) else {
             // A widget annotation the field tree does not reach: §12.7.4.2 makes a dictionary
             // with no `/T` "simply a Widget annotation", and one whose `/Parent` chain names no

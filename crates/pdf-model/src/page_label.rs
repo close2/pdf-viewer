@@ -22,6 +22,17 @@
 
 use pdf_syntax::{Dictionary, Document, Object, tree};
 
+/// The most times the letters style repeats its letter; a larger value is numbered in decimal,
+/// and the bound is logged (ADR 3967).
+///
+/// Table 161 bounds `/St` below by 1 and nowhere above, so the budget is this program's
+/// (`CLAUDE.md` principle 3): `/S /A /St 4294967295` is a conforming range whose letters run to
+/// 165 million characters and whose Roman numerals to 4.3 million. With this bound and
+/// [`Style::largest`]'s 3999 for Roman numerals, no numeric portion is longer than sixty-four
+/// characters, and a label list at this reader's page-tree bound of 2^20 pages holds at most
+/// 64 MiB of numerals; ranges of letters end at their 1664th page.
+const MAX_LETTER_REPEATS: u32 = 64;
+
 /// The numbering styles Table 161's `/S` defines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Style {
@@ -49,6 +60,36 @@ impl Style {
             b"a" => Self::Letters { upper: false },
             _ => return None,
         })
+    }
+
+    /// The largest value this style writes; a larger one is written in decimal (ADR 3967).
+    ///
+    /// Decimal writes every value `/St` can hold, in at most ten characters. The subtractive
+    /// Roman notation's seven numerals end at 3999, whose longest spelling below it is the
+    /// fifteen characters of `MMMDCCCLXXXVIII`; past it the notation has no symbol and only a run
+    /// of `M` grows. Letters repeat one letter `(value - 1) / 26 + 1` times, so
+    /// [`MAX_LETTER_REPEATS`] of them end at the value 26 times that.
+    fn largest(self) -> u32 {
+        match self {
+            Self::Decimal => u32::MAX,
+            Self::Roman { .. } => 3999,
+            Self::Letters { .. } => 26 * MAX_LETTER_REPEATS,
+        }
+    }
+
+    /// The numeric portion of a label: `value` in this style up to [`Self::largest`], and in
+    /// Table 161's decimal style past it (ADR 3967).
+    fn numeral(self, value: u32) -> String {
+        if self.within_the_bound(value) {
+            self.render(value)
+        } else {
+            Self::Decimal.render(value)
+        }
+    }
+
+    /// Whether this style writes `value` itself rather than handing it to decimal.
+    fn within_the_bound(self, value: u32) -> bool {
+        value <= self.largest()
     }
 
     /// Renders one number in this style.
@@ -235,7 +276,43 @@ impl PageLabels {
         // sorted here rather than refused, because the ranges' *order* is the only thing that
         // decides which one a page falls in and nothing else in the file states it.
         ranges.sort_by_key(|range| range.first);
-        Self { ranges }
+        let labels = Self { ranges };
+        if labels.passes_a_bound(document, &catalog) {
+            document.record_repair(
+                &crate::repair::PAGE_LABEL_PAST_A_BOUND,
+                pdf_syntax::Site::WholeFile,
+            );
+        }
+        labels
+    }
+
+    /// Whether a page of the document is numbered past [`Style::largest`] of its range's style,
+    /// which [`Self::label`] writes in decimal instead (ADR 3967).
+    ///
+    /// A range's last page is the one before the next range's first, and the last range's is the
+    /// last of the page tree root's `/Count`. Each style's rendering grows with the value, so the
+    /// range's last value is the one asked about.
+    fn passes_a_bound(&self, document: &Document, catalog: &Dictionary) -> bool {
+        let root = document.get_key(catalog, "Pages");
+        // not a repair: a count the page tree reads and logs itself, asked here only to bound
+        // the last range; a document stating none labels its first range's first page.
+        let count = root
+            .as_dict()
+            .and_then(|root| document.get_key(root, "Count").as_integer())
+            .unwrap_or(0);
+        self.ranges.iter().enumerate().any(|(at, range)| {
+            let Some(style) = range.style else {
+                return false;
+            };
+            let end = self
+                .ranges
+                .get(at.saturating_add(1))
+                .map_or(count, |next| next.first);
+            // not a repair: an offset this program computes from page indices.
+            let offset = u32::try_from(end.saturating_sub(range.first).saturating_sub(1))
+                .unwrap_or(if end > range.first { u32::MAX } else { 0 });
+            !style.within_the_bound(range.start.saturating_add(offset))
+        })
     }
 
     /// The label for a page index, or `None` where the document states none.
@@ -261,7 +338,7 @@ impl PageLabels {
             // not a repair: an offset this program computes from page indices, not a value the file
             // states.
             let offset = u32::try_from(index.saturating_sub(range.first)).unwrap_or(0);
-            label.push_str(&style.render(range.start.saturating_add(offset)));
+            label.push_str(&style.numeral(range.start.saturating_add(offset)));
         }
         Some(label)
     }
@@ -286,7 +363,16 @@ impl PageLabels {
                 // Every page of a range with no style is labelled by its prefix alone.
                 None => rest.is_empty().then_some(range.first)?,
                 Some(style) => {
-                    let value = style.parse(rest)?;
+                    // The decimal spelling a value past the bound is labelled with, and only
+                    // for such a value (ADR 3967).
+                    let value = style
+                        .parse(rest)
+                        .filter(|value| style.within_the_bound(*value))
+                        .or_else(|| {
+                            Style::Decimal
+                                .parse(rest)
+                                .filter(|value| !style.within_the_bound(*value))
+                        })?;
                     range
                         .first
                         .checked_add(i64::from(value.checked_sub(range.start)?))?
@@ -389,6 +475,57 @@ mod tests {
         assert_eq!(labels.index_of("A-7", pages), None, "below the range's /St");
         assert_eq!(labels.index_of("MI", pages), None, "past the last page");
         assert_eq!(labels.index_of("Index", pages), Some(40));
+    }
+
+    /// A one-page document whose `/PageLabels` states one range, `range`.
+    fn labelled(range: &str) -> pdf_syntax::Document {
+        let body = format!(
+            "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [0 {range}] >> \
+             >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+             3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>\nendobj\n\
+             trailer\n<< /Root 1 0 R /Size 4 >>\n%%EOF\n"
+        );
+        pdf_syntax::Document::open(body.into_bytes()).expect("the fixture opens")
+    }
+
+    /// Table 161 bounds `/St` below by 1 and nowhere above, so `/S /A /St 4294967295` is a
+    /// conforming range whose first label is 165 million letters. The numeric portion is held to
+    /// `MAX_NUMERIC_CHARACTERS`, past which the page is numbered in Table 161's decimal style and
+    /// the bound is logged on the repair channel (ADR 3967).
+    #[test]
+    fn a_huge_start_does_not_build_a_huge_label() {
+        for (range, expected) in [
+            ("<< /S /A /St 4294967295 >>", "4294967295"),
+            ("<< /S /r /P (p-) /St 4294967295 >>", "p-4294967295"),
+        ] {
+            let document = labelled(range);
+            let labels = PageLabels::read(&document);
+            let label = labels.label(0).expect("page one is labelled");
+            assert_eq!(label, expected, "{range}");
+            assert!(
+                document
+                    .repairs()
+                    .iter()
+                    .any(|repair| repair.class.name == "model/page-label-past-a-bound"),
+                "{range}: the bound is said"
+            );
+            assert_eq!(
+                labels.index_of(&label, 1),
+                Some(0),
+                "{range}: and it inverts"
+            );
+        }
+        // Inside the bound nothing changes and nothing is said.
+        let document = labelled("<< /S /A /St 27 >>");
+        assert_eq!(PageLabels::read(&document).label(0).as_deref(), Some("AA"));
+        assert!(
+            !document
+                .repairs()
+                .iter()
+                .any(|repair| repair.class.name.starts_with("model/page-label")),
+            "{:?}",
+            document.repair_classes()
+        );
     }
 
     /// The clause's own example: "a document with pages labelled i, ii, iii, iv, 1, 2, 3, A-8,
