@@ -1,6 +1,6 @@
 # `zlib-rs` deallocates through a pointer its allocation was not made through
 
-Status: **owed upstream**, and declined by the tests themselves with the reason beside each.
+Status: **filed upstream** (2026-11-29, https://github.com/trifectatechfoundation/zlib-rs/issues/615 ), and declined by the tests themselves with the reason beside each.
 Priority: 52 — blocked on a dependency. Nothing in this tree can fix it.
 Corpus: — (every deflated stream runs this code; nothing has ever gone wrong at run time)
 Clauses: §7.4.4's `FlateDecode`, only as the caller.
