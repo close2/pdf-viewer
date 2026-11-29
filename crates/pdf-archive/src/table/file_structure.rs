@@ -708,29 +708,34 @@ fn file_header(exam: &Examination<'_>, findings: &mut Findings) {
     }
 }
 
-/// ISO 19005-4 section 6.1.3.
+/// ISO 19005-4 section 6.1.3, through ISO 32000-2 §7.5.5.
 ///
 /// Part 2 says the same thing in a NOTE rather than a requirement, which is why this binds part
 /// 4 alone: a NOTE states no obligation, and a row that bound part 2 on one would be inventing a
 /// rule.
+///
+/// The clause forbids data after the last end-of-file marker "as described in" §7.5.5, and that
+/// clause places the marker:
+///
+/// > The last line of the file shall contain only the end-of-file marker, %%EOF.
+///
+/// So the file ends with the marker, or with the marker and the one end-of-line marker that ends
+/// its line (§7.2.3: a CARRIAGE RETURN, a LINE FEED, or the two together). Anything else after it
+/// — a second end-of-line marker, a space, a NUL, data of any length — is a line or a byte that is
+/// not the marker, and a file that has no marker at its end has no last line that holds one. The
+/// rule reads the end of the file itself, so how far past the marker the data runs does not
+/// matter (ADR 3977).
 fn nothing_after_the_end(exam: &Examination<'_>, findings: &mut Findings) {
-    let document = exam.document;
-    let length = document.bytes().len();
-    let tail_from = length.saturating_sub(64);
-    let tail = document.bytes().read(tail_from..length);
-    let Some(at) = tail.windows(5).rposition(|window| window == b"%%EOF") else {
-        // A file with no end-of-file marker at all is a different failure, and `pdf-syntax`
-        // reports it; this rule is about what follows one.
-        return;
-    };
-    let after = tail.get(at.saturating_add(5)..).unwrap_or_default();
-    if !after
-        .iter()
-        .all(|byte| matches!(byte, b'\r' | b'\n' | b' ' | b'\t' | 0))
-    {
+    /// Every ending the clause admits, longest first only for legibility: each is tested whole.
+    const ENDINGS: [&[u8]; 4] = [b"%%EOF\r\n", b"%%EOF\r", b"%%EOF\n", b"%%EOF"];
+    let bytes = exam.document.bytes();
+    let length = bytes.len();
+    let tail = bytes.read(length.saturating_sub(ENDINGS[0].len())..length);
+    if !ENDINGS.iter().any(|ending| tail.ends_with(ending)) {
         findings.record(
             Where::file(),
-            "bytes other than an end-of-line marker follow the last %%EOF",
+            "the file does not end with its end-of-file marker, alone or followed by one \
+             end-of-line marker",
         );
     }
 }
@@ -823,12 +828,12 @@ fn document_information_dictionary_needs_piece_info(
     findings: &mut Findings,
 ) {
     let document = exam.document;
-    if document.trailer().get("Info").is_none() {
+    if !states(document, document.trailer(), "Info") {
         return;
     }
     let carries_piece_info = document
         .catalog()
-        .is_ok_and(|catalog| catalog.get("PieceInfo").is_some());
+        .is_ok_and(|catalog| states(document, &catalog, "PieceInfo"));
     if !carries_piece_info {
         findings.record(
             Where::file().named("Info"),
@@ -1101,9 +1106,23 @@ pub const EXTERNAL_DATA_KEYS: [&str; 4] = ["F", "FFilter", "FDecodeParms", "FDec
 
 /// ISO 19005-2 section 6.1.7.1, ISO 19005-4 section 6.1.6.1.
 ///
-/// Asked of the reader rather than of the bytes: `pdf_syntax` takes the declared `/Length` where
-/// it is right and finds the real end of the data where it is wrong, so a disagreement between
-/// the entry and the data it handed back *is* the disagreement the clause forbids.
+/// **A bytes rule.** Both clauses tie Length to bytes in the file: those following the LINE FEED
+/// after the `stream` keyword and preceding the end-of-line marker before `endstream`. So the
+/// bytes standing at the stated end are an end-of-line marker and then the keyword, and nothing
+/// else. The data `pdf_syntax` handed back cannot answer that: for viewing, the parser confirms a
+/// stated length wherever `endstream` follows it after any whitespace, so a Length that counts the
+/// end-of-line marker, or stops short of blanks the data ends with, or leaves a second marker
+/// uncounted, reads the same as a right one (ADR 3978).
+///
+/// A CARRIAGE RETURN the Length counts, followed by a LINE FEED and the keyword, is read as data
+/// ending in that byte and the LINE FEED as the marker: ISO 32000-2 §7.3.8.1 has the stream
+/// dictionary specify "the exact number of bytes", and the stated count is the only witness of
+/// where binary data ends.
+///
+/// Where the bytes cannot be read — the object is not at an offset the cross-reference table
+/// gives, its dictionary runs past [`WIDE_STREAM_HEADER_WINDOW`], or no LINE FEED follows the
+/// keyword to count from — the entry is held to the data the parser read instead, which is the
+/// most that can be asked of it there.
 ///
 /// Skipped where the file is encrypted, because a decrypted stream is not the length its bytes
 /// were, and an encrypted file has already failed section 6.1.3.
@@ -1116,14 +1135,60 @@ fn stream_length_matches_the_data(exam: &Examination<'_>, findings: &mut Finding
         let Some(stated) = document.get_key(&stream.dict, "Length").as_integer() else {
             return;
         };
-        let actual = i64::try_from(stream.data.len()).unwrap_or(i64::MAX);
-        if stated != actual {
+        let place = || Where::object(id).named("Length");
+        let Some(data_from) = stream_data_start(document, id) else {
+            let actual = i64::try_from(stream.data.len()).unwrap_or(i64::MAX);
+            if stated != actual {
+                findings.record(
+                    place(),
+                    format!("a stream states a Length of {stated} and carries {actual} bytes"),
+                );
+            }
+            return;
+        };
+        let Ok(count) = usize::try_from(stated) else {
+            findings.record(place(), format!("a stream states a Length of {stated}"));
+            return;
+        };
+        let at = data_from.saturating_add(count);
+        let after = document
+            .bytes()
+            .read(at..at.saturating_add(STATED_END.len()));
+        let ends = [&b"\r\nendstream"[..], b"\nendstream", b"\rendstream"]
+            .iter()
+            .any(|ending| after.starts_with(ending));
+        if !ends {
             findings.record(
-                Where::object(id).named("Length"),
-                format!("a stream states a Length of {stated} and carries {actual} bytes"),
+                place(),
+                format!(
+                    "a stream states a Length of {stated}, and the bytes after that many are not \
+                     an end-of-line marker and the endstream keyword"
+                ),
             );
         }
     });
+}
+
+/// The longest run of bytes [`stream_length_matches_the_data`] admits at a stream's stated end.
+const STATED_END: &[u8] = b"\r\nendstream";
+
+/// Where a stream object's data begins in the file: just after the LINE FEED that follows its
+/// `stream` keyword, alone or after a CARRIAGE RETURN.
+///
+/// `None` where [`stream_keyword_end`] cannot find the keyword, and where no LINE FEED follows
+/// it — a keyword followed by a CARRIAGE RETURN alone or by a space, which section 6.1.7.1's
+/// other sentence and ISO 32000-2 §7.3.8.1 forbid, leaves no LINE FEED for Length to count from.
+fn stream_data_start(document: &Document, id: ObjectId) -> Option<usize> {
+    let Some(Location::Offset(start)) = document.xref().location(id.number) else {
+        return None;
+    };
+    let opens = stream_keyword_end(document, start, id)?;
+    let follows = document.bytes().read(opens..opens.saturating_add(2));
+    match (follows.first(), follows.get(1)) {
+        (Some(b'\n'), _) => Some(opens.saturating_add(1)),
+        (Some(b'\r'), Some(b'\n')) => Some(opens.saturating_add(2)),
+        _ => None,
+    }
 }
 
 /// How many bytes are read at a stream object's header, looking for its `stream` keyword.
@@ -1349,20 +1414,31 @@ fn document_signature_states_no_digest(exam: &Examination<'_>, findings: &mut Fi
 /// How deep a value is followed when a rule looks inside every object in the file.
 ///
 /// A document controls how deeply its own arrays and dictionaries nest, so the descent is
-/// bounded rather than trusted. Reaching the bound stops the descent, which under-reports —
-/// this crate's standing direction of error.
-const MAX_VALUE_DEPTH: u32 = 64;
+/// bounded rather than trusted — and the bound is the one the parser already applied when it
+/// built the objects, one level past it so that the object itself counts. Nothing the parser
+/// accepted lies beyond it, so ISO 19005-2 section 6.1.13's limits reach every value the file
+/// holds, at whatever depth, and no value is passed for being too deep to look at (ADR 3980).
+fn value_depth_bound(document: &Document) -> u32 {
+    u32::try_from(document.limits().max_depth)
+        .unwrap_or(u32::MAX)
+        .saturating_add(1)
+}
 
 /// Visits every value inside one object, saying which dictionary key it was found under.
 ///
 /// The key is what several of section 6.1.13's limits need — a name is as much a name for being a
 /// dictionary's key as for being its value — and it is `None` for an array's element and for the
 /// object handed in.
-fn for_each_value(object: &Object, depth: u32, visit: &mut impl FnMut(Option<&Name>, &Object)) {
+fn for_each_value(
+    object: &Object,
+    depth: u32,
+    bound: u32,
+    visit: &mut impl FnMut(Option<&Name>, &Object),
+) {
     if depth == 0 {
         visit(None, object);
     }
-    if depth >= MAX_VALUE_DEPTH {
+    if depth >= bound {
         return;
     }
     let deeper = depth.saturating_add(1);
@@ -1370,19 +1446,19 @@ fn for_each_value(object: &Object, depth: u32, visit: &mut impl FnMut(Option<&Na
         Object::Array(items) => {
             for item in items {
                 visit(None, item);
-                for_each_value(item, deeper, visit);
+                for_each_value(item, deeper, bound, visit);
             }
         }
         Object::Dictionary(dict) => {
             for (key, value) in dict.iter() {
                 visit(Some(key), value);
-                for_each_value(value, deeper, visit);
+                for_each_value(value, deeper, bound, visit);
             }
         }
         Object::Stream(stream) => {
             for (key, value) in stream.dict.iter() {
                 visit(Some(key), value);
-                for_each_value(value, deeper, visit);
+                for_each_value(value, deeper, bound, visit);
             }
         }
         _ => {}
@@ -1394,8 +1470,9 @@ fn for_each_object_value(
     exam: &Examination<'_>,
     mut visit: impl FnMut(ObjectId, Option<&Name>, &Object),
 ) {
+    let bound = value_depth_bound(exam.document);
     for (id, object) in exam.objects() {
-        for_each_value(object, 0, &mut |key, value| visit(*id, key, value));
+        for_each_value(object, 0, bound, &mut |key, value| visit(*id, key, value));
     }
 }
 
@@ -1946,7 +2023,7 @@ fn for_each_bound_name(
     depth: u32,
     visit: &mut impl FnMut(BoundName, &Name),
 ) {
-    if depth >= MAX_VALUE_DEPTH {
+    if depth >= value_depth_bound(document) {
         return;
     }
     let deeper = depth.saturating_add(1);
@@ -3009,11 +3086,12 @@ mod tests {
 
     use super::{
         LARGEST_INTEGER, LONGEST_NAME, LONGEST_STRING, SMALLEST_INTEGER,
-        cross_reference_keyword_line_endings, for_each_value, hexadecimal_string_digits,
-        hexadecimal_string_holds_only_digits, page_tree_holds_a_page_it_counts,
+        cross_reference_keyword_line_endings, document_information_dictionary_needs_piece_info,
+        for_each_value, hexadecimal_string_digits, hexadecimal_string_holds_only_digits,
+        name_lengths, nothing_after_the_end, page_tree_holds_a_page_it_counts,
         page_tree_kids_name_dictionaries, page_tree_node_count_is_an_integer,
         page_tree_node_kids_is_an_array, page_tree_root_states_no_parent, shortened,
-        stream_keyword_line_endings,
+        stream_keyword_line_endings, stream_length_matches_the_data,
     };
 
     /// Builds a dictionary from pairs, for the small hand-made objects the tests walk.
@@ -3036,7 +3114,7 @@ mod tests {
         ]));
         let mut keys = Vec::new();
         let mut integers = Vec::new();
-        for_each_value(&object, 0, &mut |key, value| {
+        for_each_value(&object, 0, 8, &mut |key, value| {
             if let Some(key) = key {
                 keys.push(String::from_utf8_lossy(key.as_bytes()).into_owned());
             }
@@ -3146,6 +3224,175 @@ mod tests {
             "<< /Length 15 >>\nstream\r\nendstream x\r\n\r\nendstream",
         ]);
         assert!(judged(&awkward, stream_keyword_line_endings).met());
+    }
+
+    /// The bytes [`document_of`] writes for these objects, with `trailer` added to its trailer
+    /// dictionary and `tail` in place of its last line.
+    fn file_ending(objects: &[&str], trailer: &str, tail: &[u8]) -> Vec<u8> {
+        use std::fmt::Write as _;
+        let mut out = String::from("%PDF-2.0\n");
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            let number = index.saturating_add(1);
+            let _ = writeln!(out, "{number} 0 obj\n{body}\nendobj");
+        }
+        let start = out.len();
+        let size = objects.len().saturating_add(1);
+        let _ = write!(out, "xref\n0 {size}\n0000000000 65535 f \n");
+        for offset in &offsets {
+            let _ = writeln!(out, "{offset:010} 00000 n ");
+        }
+        let _ = write!(
+            out,
+            "trailer << /Size {size} /Root 1 0 R /ID [<AA> <BB>]{trailer} >>\nstartxref\n{start}\n"
+        );
+        let mut bytes = out.into_bytes();
+        bytes.extend_from_slice(tail);
+        bytes
+    }
+
+    /// What one predicate said about one document held to `target`.
+    fn judged_at(
+        document: &Document,
+        target: Target,
+        rule: fn(&Examination<'_>, &mut Findings),
+    ) -> Findings {
+        let mut findings = Findings::default();
+        rule(&Examination::new(document, target), &mut findings);
+        findings
+    }
+
+    /// ISO 19005-4 section 6.1.3 forbids data after the last end-of-file marker as ISO 32000-2
+    /// §7.5.5 describes it, and that clause makes the marker the whole of the file's last line.
+    /// The line's own end-of-line marker is the most that may follow it; a second one is a line
+    /// of its own, and a space or a NUL is a byte of the marker's line that is not the marker.
+    #[test]
+    fn only_one_end_of_line_marker_may_follow_the_last_end_of_file_marker() {
+        let plain = Target::Four(crate::target::Flavour::Plain);
+        let verdict = |tail: &[u8]| {
+            let bytes = file_ending(&["<< /Type /Catalog >>"], "", tail);
+            let document = Document::open(bytes).expect("the fixture opens");
+            judged_at(&document, plain, nothing_after_the_end).seen()
+        };
+        for conforming in [
+            &b"%%EOF"[..],
+            b"%%EOF\n",
+            b"%%EOF\r",
+            b"%%EOF\r\n",
+            b"%%EOF\n%%EOF\n",
+        ] {
+            assert_eq!(verdict(conforming), 0, "{}", conforming.escape_ascii());
+        }
+        let some_data = |count: usize| {
+            let mut tail = b"%%EOF\n".to_vec();
+            tail.extend(b"SomeData".iter().copied().cycle().take(count));
+            tail
+        };
+        for failing in [
+            b"".to_vec(),
+            b"%%EOF\n\n".to_vec(),
+            b"%%EOF\r\n\r\n".to_vec(),
+            b"%%EOF ".to_vec(),
+            b"%%EOF\t\n".to_vec(),
+            b"%%EOF\0".to_vec(),
+            b"%%EOF\n\0\0\0".to_vec(),
+            some_data(8),
+            some_data(64),
+            some_data(1000),
+        ] {
+            assert_eq!(verdict(&failing), 1, "{}", failing.escape_ascii());
+        }
+    }
+
+    /// ISO 19005-4 section 6.1.3's `/Info` and `/PieceInfo`, read as ISO 32000-2 §7.3.10 reads a
+    /// reference to an object that is not there: as the null object, which §7.3.7 makes the
+    /// same as an absent entry.
+    #[test]
+    fn an_info_or_piece_info_naming_no_object_states_nothing() {
+        let plain = Target::Four(crate::target::Flavour::Plain);
+        let verdict = |objects: &[&str], trailer: &str| {
+            let bytes = file_ending(objects, trailer, b"%%EOF\n");
+            let document = Document::open(bytes).expect("the fixture opens");
+            judged_at(
+                &document,
+                plain,
+                document_information_dictionary_needs_piece_info,
+            )
+            .seen()
+        };
+        let info = "<< /ModDate (D:20200101000000Z) >>";
+        assert_eq!(
+            verdict(&["<< /Type /Catalog >>"], " /Info 9 0 R"),
+            0,
+            "an Info naming no object states no information dictionary"
+        );
+        assert_eq!(
+            verdict(
+                &["<< /Type /Catalog /PieceInfo 9 0 R >>", info],
+                " /Info 2 0 R"
+            ),
+            1,
+            "a PieceInfo naming no object licenses nothing"
+        );
+        assert_eq!(
+            verdict(
+                &["<< /Type /Catalog /PieceInfo << >> >>", info],
+                " /Info 2 0 R"
+            ),
+            0
+        );
+    }
+
+    /// ISO 19005-2 section 6.1.7.1 and ISO 19005-4 section 6.1.6.1 count Length from the line
+    /// feed after `stream` to the end-of-line marker before `endstream`, so the bytes at the
+    /// stated end are one end-of-line marker and the keyword — whatever the parser would have
+    /// tolerated in their place.
+    #[test]
+    fn a_stream_length_ends_at_the_end_of_line_marker_before_endstream() {
+        let verdict = |stream: &str, target: Target| {
+            let document = document_of(&["<< /Type /Catalog >>", stream]);
+            judged_at(&document, target, stream_length_matches_the_data).seen()
+        };
+        for target in [
+            Target::Two(crate::target::Level::B),
+            Target::Four(crate::target::Flavour::Plain),
+        ] {
+            for conforming in [
+                "<< /Length 5 >>\nstream\n0 0 m\nendstream",
+                "<< /Length 5 >>\nstream\r\n0 0 m\r\nendstream",
+                "<< /Length 5 >>\nstream\n0 0 m\rendstream",
+                "<< /Length 0 >>\nstream\n\nendstream",
+            ] {
+                assert_eq!(
+                    verdict(conforming, target),
+                    0,
+                    "{conforming:?} at {target:?}"
+                );
+            }
+            for failing in [
+                // The end-of-line marker before endstream counted as data.
+                "<< /Length 6 >>\nstream\n0 0 m\nendstream",
+                // Two end-of-line markers, one of them uncounted data.
+                "<< /Length 5 >>\nstream\n0 0 m\n\nendstream",
+                // Blanks the data ends with, left out of the count.
+                "<< /Length 5 >>\nstream\n0 0 m  \nendstream",
+                // A Length longer than the data.
+                "<< /Length 9 >>\nstream\n0 0 m\nendstream",
+            ] {
+                assert_eq!(verdict(failing, target), 1, "{failing:?} at {target:?}");
+            }
+        }
+    }
+
+    /// ISO 19005-2 section 6.1.13 bounds every name the file holds, however deep it is nested,
+    /// and the walk reaches every depth the parser built.
+    #[test]
+    fn a_long_name_nested_seventy_arrays_deep_is_still_judged() {
+        let name = "N".repeat(200);
+        let nested = format!("{}/{name}{}", "[".repeat(70), "]".repeat(70));
+        let document = document_of(&[&format!("<< /Type /Catalog /Deep {nested} >>")]);
+        assert_eq!(judged(&document, name_lengths).seen(), 1);
     }
 
     /// The same fixture as [`document_of`], with what stands after the `xref` keyword chosen.

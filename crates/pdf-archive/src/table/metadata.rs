@@ -333,7 +333,8 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
     },
     Requirement {
         id: "metadata/identification-conformance-level",
-        asks: "The identification schema shall state a conformance level of A, B or U.",
+        asks: "The identification schema shall state a conformance level of A, B or U, and no \
+               level below the one the file is held to.",
         clauses: Clauses::only_two("6.6.4"),
         applies: Applies::Always,
         check: Check::Implemented(identification_conformance_level),
@@ -1190,24 +1191,50 @@ fn identification_part_four(exam: &Examination<'_>, findings: &mut Findings) {
 
 /// ISO 19005-2 section 6.6.4.
 ///
-/// The level a *particular* file has to state is decided by clause 5 and therefore by the target,
-/// which a predicate is not given — so this row checks the claim's shape, and
-/// [`identification_declares_level_a`] is the one level whose exact value a row can bind to,
-/// because `Applies::FromLevel(Level::A)` on a part-2-only clause reaches Level A and nothing
-/// else.
+/// The clause gives each level its own letter — a Level A file states A, a Level B file B, a
+/// Level U file U — and clauses 5.3 and 5.4 exempt Levels B and U from sections 6.2.11.7 and 6.7
+/// only, so the letter binds at every level. The level a file is held to is the target's, which
+/// every predicate is given; a letter below it is a claim to less than the target.
+///
+/// A letter *above* the target — A or U at 2b, A at 2u — is `doc/questions/Q1248`'s question
+/// (does a higher claim meet a lower target?), and until its answer this row passes it: both of
+/// that question's options fail a lower claim and differ only on a higher one (ADR 3979).
 fn identification_conformance_level(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     let packet = document_packet(document);
     let place = || Where::file().named("pdfaid:conformance");
     match stated(packet.as_ref(), "conformance") {
-        Stated::Text(text) if matches!(text.trim(), "A" | "B" | "U") => {}
-        Stated::Text(text) => findings.record(
-            place(),
-            format!(
-                "the file claims a conformance level of {} rather than A, B or U",
-                short(text)
-            ),
-        ),
+        Stated::Text(text) => {
+            let claimed = match text.trim() {
+                "A" => Level::A,
+                "B" => Level::B,
+                "U" => Level::U,
+                _ => {
+                    findings.record(
+                        place(),
+                        format!(
+                            "the file claims a conformance level of {} rather than A, B or U",
+                            short(text)
+                        ),
+                    );
+                    return;
+                }
+            };
+            if let Target::Two(held) = exam.target
+                && claimed < held
+            {
+                findings.record(
+                    place(),
+                    format!(
+                        "the file claims Level {} and is held to Level {}, which section 6.6.4 \
+                         has a file state as {}",
+                        text.trim(),
+                        level_letter(held),
+                        level_letter(held)
+                    ),
+                );
+            }
+        }
         Stated::NotSimple => findings.record(
             place(),
             "the identification schema's conformance level is not a simple value",
@@ -1216,7 +1243,16 @@ fn identification_conformance_level(exam: &Examination<'_>, findings: &mut Findi
     }
 }
 
-/// ISO 19005-2 section 6.6.4, for the one level of part 2 a row can bind to exactly.
+/// The letter ISO 19005-2 section 6.6.4 has a file of this level state.
+const fn level_letter(level: Level) -> &'static str {
+    match level {
+        Level::A => "A",
+        Level::B => "B",
+        Level::U => "U",
+    }
+}
+
+/// ISO 19005-2 section 6.6.4, for Level A, whose letter is the one no other target asks for.
 fn identification_declares_level_a(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     let packet = document_packet(document);
@@ -3981,6 +4017,51 @@ mod tests {
         let exam = Examination::new(document, Target::Four(Flavour::Plain));
         predicate(&exam, &mut findings);
         findings.seen()
+    }
+
+    /// How many places a predicate found with the file held to `target`.
+    fn found_at(
+        predicate: fn(&Examination<'_>, &mut Findings),
+        document: &Document,
+        target: Target,
+    ) -> usize {
+        let mut findings = Findings::default();
+        predicate(&Examination::new(document, target), &mut findings);
+        findings.seen()
+    }
+
+    /// ISO 19005-2 section 6.6.4 binds each level to its own letter, and clauses 5.3 and 5.4
+    /// exempt neither Level B nor Level U from it: a file stating a level below the one it is
+    /// held to has not stated that level.
+    #[test]
+    fn a_part_two_claim_below_the_target_level_fails_identification() {
+        let claiming = |level: &str| {
+            document(&packet(
+                "http://www.aiim.org/pdfa/ns/id/",
+                &format!(
+                    "<pdfaid:part>2</pdfaid:part>\n\
+                     <pdfaid:conformance>{level}</pdfaid:conformance>"
+                ),
+            ))
+        };
+        let held = |level: &str, target: Level| {
+            found_at(
+                identification_conformance_level,
+                &claiming(level),
+                Target::Two(target),
+            )
+        };
+        assert_eq!(held("B", Level::U), 1, "B is not U");
+        assert_eq!(held("B", Level::A), 1, "B is not A");
+        assert_eq!(held("U", Level::A), 1, "U is not A");
+        assert_eq!(held("B", Level::B), 0);
+        assert_eq!(held("U", Level::U), 0);
+        assert_eq!(held("A", Level::A), 0);
+        // A claim above the target is doc/questions/Q1248's question, and until its answer the
+        // row reads it as it did: both of that question's options agree only on the cases above.
+        assert_eq!(held("A", Level::B), 0);
+        assert_eq!(held("U", Level::B), 0);
+        assert_eq!(held("A", Level::U), 0);
     }
 
     /// The population readers say what the rows say, over the bytes a converter holds.
