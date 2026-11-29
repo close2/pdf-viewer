@@ -199,7 +199,8 @@ mod tests {
         let Some(Object::Stream(program)) = descriptor.get("FontFile3") else {
             panic!("a program");
         };
-        let program = super::super::decoded_program(program).expect("decodes");
+        let program =
+            super::super::decoded_program(program, pdf_syntax::Limits::default()).expect("decodes");
         // The second offset is one past the name's end, the first being 1.
         let length = usize::from(program[8]).saturating_sub(1);
         [

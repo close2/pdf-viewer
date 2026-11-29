@@ -454,10 +454,48 @@ pub(super) struct FirstScan {
     y_at: Option<usize>,
     /// Where the scan's entropy-coded data begins, after its header.
     data_starts: usize,
-    /// Every stuffed byte and restart marker inside the data, in order.
-    inside: Vec<ScanMarker>,
+    /// The restart markers inside the data, in order, as far as the frame has room for them.
+    ///
+    /// **Restart markers only, and at most one for each of the frame's MCUs** (review 2313 S02,
+    /// ADR 3952). A stuffed `FF 00` is a byte of data (T.81 F.1.2.3), which the cut removes as it
+    /// copies, so recording each one cost 24 bytes for every two of input — twelve times a
+    /// `DCTDecode` stream, before `MAX_SAMPLES` had read the grid. A restart marker ends an
+    /// interval of at least one MCU (B.2.4.4's `Ri`), so a frame of `m` MCUs states at most `m`,
+    /// one after its last interval included; past that, [`Self::restarts_overflow`]
+    /// says so and the walk records nothing more, which bounds the vector by the grid the decode
+    /// is bounded by in its turn.
+    restarts: Vec<ScanMarker>,
+    /// Whether the scan held more restart markers than [`Self::restarts`] has room for.
+    restarts_overflow: bool,
+    /// Whether a stuffed `00` followed fill bytes (`FF FF 00`), which the cut does not take.
+    filled_stuffing: bool,
     /// The marker that ends the scan, or `None` where the data ends first.
     ends: Option<ScanMarker>,
+}
+
+/// How many restart markers a frame whose header at `y_at` states its grid can hold: one for each
+/// of its MCUs, with an MCU never smaller than one 8 x 8 block (T.81 A.2), and a `Y` of zero —
+/// T.81 B.2.5's `DNL` — read as the most lines [`MAX_SAMPLES`] admits at that width.
+fn restart_room(data: &[u8], y_at: Option<usize>) -> usize {
+    let field = |at: usize| -> Option<u64> {
+        Some(u64::from(u16::from_be_bytes([
+            *data.get(at)?,
+            *data.get(at.checked_add(1)?)?,
+        ])))
+    };
+    let Some((lines, width)) = y_at.and_then(|at| Some((field(at)?, field(at.checked_add(2)?)?)))
+    else {
+        return 0;
+    };
+    let lines = if lines == 0 {
+        // not a repair: a width of zero holds no MCU, so it has room for no marker.
+        MAX_SAMPLES.checked_div(width).unwrap_or(0).min(65_535)
+    } else {
+        lines
+    };
+    let mcus = width.div_ceil(8).saturating_mul(lines.div_ceil(8));
+    // not a repair: a count past the address space is no bound this walk can reach.
+    usize::try_from(mcus).unwrap_or(usize::MAX)
 }
 
 /// Walks a codestream's marker segments to its first scan and that scan's entropy-coded data
@@ -504,13 +542,18 @@ pub(super) fn first_scan(data: &[u8]) -> Option<FirstScan> {
                 // The first scan's entropy-coded data: inside it, `FF` is followed only by a
                 // stuffed `00` or a restart marker. The next marker is what ends the scan.
                 let data_starts = at;
-                let mut inside = Vec::new();
+                let room = restart_room(data, y_at);
+                let mut restarts = Vec::new();
+                let mut restarts_overflow = false;
+                let mut filled_stuffing = false;
                 loop {
                     let Some(opens) = next_ff_byte(data, at) else {
                         return Some(FirstScan {
                             y_at,
                             data_starts,
-                            inside,
+                            restarts,
+                            restarts_overflow,
+                            filled_stuffing,
                             ends: None,
                         });
                     };
@@ -524,15 +567,21 @@ pub(super) fn first_scan(data: &[u8]) -> Option<FirstScan> {
                         resumes: at.checked_add(1)?,
                     };
                     at = marker.resumes;
-                    if !matches!(marker.code, 0x00 | 0xD0..=0xD7) {
-                        return Some(FirstScan {
-                            y_at,
-                            data_starts,
-                            inside,
-                            ends: Some(marker),
-                        });
+                    match marker.code {
+                        0x00 => filled_stuffing |= marker.resumes != opens.saturating_add(2),
+                        0xD0..=0xD7 if restarts.len() < room => restarts.push(marker),
+                        0xD0..=0xD7 => restarts_overflow = true,
+                        _ => {
+                            return Some(FirstScan {
+                                y_at,
+                                data_starts,
+                                restarts,
+                                restarts_overflow,
+                                filled_stuffing,
+                                ends: Some(marker),
+                            });
+                        }
                     }
-                    inside.push(marker);
                 }
             }
         }
@@ -1044,6 +1093,9 @@ pub fn banded_decodes(data: &[u8], band_lines: u32) -> BandedDecodes {
         at_rows,
     }
 }
+
+#[cfg(test)]
+mod hostile;
 
 #[cfg(test)]
 mod tests {

@@ -172,7 +172,7 @@ impl Huffman {
 
 /// A big-endian reader over entropy-coded data with its stuffing removed, which can say where it
 /// is to the bit.
-struct Bits<'a> {
+pub(super) struct Bits<'a> {
     bytes: &'a [u8],
     /// The next byte to load; past the end, zeros are loaded and counted.
     next: usize,
@@ -184,7 +184,7 @@ struct Bits<'a> {
 
 impl<'a> Bits<'a> {
     /// A reader at bit `at` of `bytes`.
-    fn at(bytes: &'a [u8], at: u64) -> Self {
+    pub(super) fn at(bytes: &'a [u8], at: u64) -> Self {
         let mut bits = Self {
             bytes,
             // not a repair: an index or a shift of this reader's own bit reader, not a value the
@@ -242,7 +242,7 @@ impl<'a> Bits<'a> {
     }
 
     /// Where the reader is, in bits from the start of the data.
-    fn position(&self) -> u64 {
+    pub(super) fn position(&self) -> u64 {
         u64::try_from(self.next)
             // not a repair: an index or a shift of this reader's own bit reader, not a value the
             // file states.
@@ -334,13 +334,13 @@ struct FirstBlock {
 
 /// Where one MCU row begins, and its first block of each component.
 #[derive(Debug, Clone)]
-struct RowStart {
+pub(super) struct RowStart {
     bit: u64,
     first: Vec<FirstBlock>,
 }
 
 /// The frame as the cut needs it.
-struct Frame<'a> {
+pub(super) struct Frame<'a> {
     data: &'a [u8],
     /// The bytes before the scan header, and where in them the frame header states `Y`.
     header: std::ops::Range<usize>,
@@ -348,7 +348,7 @@ struct Frame<'a> {
     /// The scan header segment, marker included.
     scan: std::ops::Range<usize>,
     /// The scan's entropy-coded data, its stuffing removed.
-    entropy: Vec<u8>,
+    pub(super) entropy: Vec<u8>,
     width: u32,
     lines: u32,
     mcu_lines: u32,
@@ -392,7 +392,7 @@ pub(super) fn decode_at(
         return None;
     }
     let bands = restart::plan_rows((frame.mcu_rows, frame.mcu_lines), 1, band_lines)?;
-    let (rows, end) = pass(&frame)?;
+    let (rows, end) = pass(&frame, &mut Bits::at(&frame.entropy, 0))?;
     // Every band's first DC values are re-coded before any band is decoded, so that a table
     // without the code one needs declines the cut rather than wasting the bands begun before it.
     let encodable = bands.iter().all(|band| {
@@ -437,7 +437,7 @@ struct FrameHeader {
 
 /// Reads the marker segments up to the scan, or `None` for any codestream the module comment
 /// declines.
-fn read<'a>(data: &'a [u8], scan: &FirstScan) -> Option<Frame<'a>> {
+pub(super) fn read<'a>(data: &'a [u8], scan: &FirstScan) -> Option<Frame<'a>> {
     if data.get(..2)? != [0xFF, 0xD8] {
         return None;
     }
@@ -613,23 +613,31 @@ fn admit<'a>(
 
 /// The scan's entropy-coded data with every stuffed `00` taken out, or `None` where an `FF` in it
 /// is anything but a stuffed pair — a restart marker, or fill bytes before one.
+///
+/// The walk records no stuffed pair (ADR 3952), so they are found here, in the one copy the cut
+/// makes anyway: with no restart marker and no fill byte in the scan, every `FF` in its data is
+/// followed by the stuffed `00` this drops.
 fn unstuffed(data: &[u8], scan: &FirstScan) -> Option<Vec<u8>> {
-    let end = scan.ends.as_ref().map_or(data.len(), |marker| marker.opens);
-    let mut entropy = Vec::with_capacity(end.checked_sub(scan.data_starts)?);
-    let mut from = scan.data_starts;
-    for marker in &scan.inside {
-        if marker.code != 0x00 || marker.resumes != marker.opens.checked_add(2)? {
-            return None;
-        }
-        entropy.extend_from_slice(data.get(from..=marker.opens)?);
-        from = marker.resumes;
+    if !scan.restarts.is_empty() || scan.restarts_overflow || scan.filled_stuffing {
+        return None;
     }
     if let Some(marker) = &scan.ends
         && marker.code != 0xD9
     {
         return None;
     }
-    entropy.extend_from_slice(data.get(from..end)?);
+    let end = scan.ends.as_ref().map_or(data.len(), |marker| marker.opens);
+    let scanned = data.get(scan.data_starts..end)?;
+    let mut entropy = Vec::with_capacity(scanned.len());
+    let mut stuffed = false;
+    for &byte in scanned {
+        if stuffed {
+            stuffed = false;
+            continue;
+        }
+        entropy.push(byte);
+        stuffed = byte == 0xFF;
+    }
     Some(entropy)
 }
 
@@ -659,8 +667,10 @@ fn extend(value: u64, size: u32) -> i32 {
     reason = "`coefficient` stays at most 64 + 16 by the checks after each step, and a run is at \
               most 15"
 )]
-fn pass(frame: &Frame<'_>) -> Option<(Vec<RowStart>, u64)> {
-    let mut bits = Bits::at(&frame.entropy, 0);
+pub(super) fn pass(frame: &Frame<'_>, bits: &mut Bits<'_>) -> Option<(Vec<RowStart>, u64)> {
+    // not a repair: a failed conversion declines the cut and the stream is decoded whole; no value
+    // is substituted.
+    let carried = u64::try_from(frame.entropy.len()).ok()?.checked_mul(8)?;
     let mut predictions = vec![0i32; frame.components.len()];
     // not a repair: a failed conversion declines the cut and the stream is decoded whole; no value
     // is substituted.
@@ -684,7 +694,7 @@ fn pass(frame: &Frame<'_>) -> Option<(Vec<RowStart>, u64)> {
             {
                 for block in 0..component.blocks {
                     let opens = bits.position();
-                    let size = u32::from(dc.decode(&mut bits)?);
+                    let size = u32::from(dc.decode(bits)?);
                     if size > 11 {
                         return None;
                     }
@@ -698,7 +708,7 @@ fn pass(frame: &Frame<'_>) -> Option<(Vec<RowStart>, u64)> {
                     }
                     let mut coefficient = 1u32;
                     while coefficient < 64 {
-                        let symbol = ac.decode(&mut bits)?;
+                        let symbol = ac.decode(bits)?;
                         let (run, size) = (u32::from(symbol >> 4), u32::from(symbol & 0x0F));
                         if size == 0 {
                             if run != 15 {
@@ -721,11 +731,16 @@ fn pass(frame: &Frame<'_>) -> Option<(Vec<RowStart>, u64)> {
             }
         }
         rows.push(RowStart { bit, first });
+        // Past the data the reader loads zeros, and a table whose all-zero code is a symbol would
+        // decode the rest of the frame out of them before the end was compared. The position only
+        // grows, so a row ending past the data is the same refusal as the frame's end past it,
+        // reached a row after the data ran out rather than a frame after (review 2313 S07, ADR
+        // 3952).
+        if bits.position() > carried {
+            return None;
+        }
     }
     let end = bits.position();
-    // not a repair: a failed conversion declines the cut and the stream is decoded whole; no value
-    // is substituted.
-    let carried = u64::try_from(frame.entropy.len()).ok()?.checked_mul(8)?;
     (end <= carried).then_some((rows, end))
 }
 
@@ -853,7 +868,8 @@ mod tests {
             .expect("the whole frame decodes");
             let scan = super::super::first_scan(data).expect("a scan");
             let frame = super::read(data, &scan).unwrap_or_else(|| panic!("{name} is admitted"));
-            let (rows, end) = super::pass(&frame).unwrap_or_else(|| panic!("{name} passes"));
+            let (rows, end) = super::pass(&frame, &mut Bits::at(&frame.entropy, 0))
+                .unwrap_or_else(|| panic!("{name} passes"));
             assert_eq!(rows.len(), usize::try_from(frame.mcu_rows).expect("rows"));
             let mut cut = 0;
             for lines in [8, 16, 24, 40, 64] {

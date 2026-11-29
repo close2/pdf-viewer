@@ -58,11 +58,38 @@ fn object_stream_pairs(data: &[u8], first: usize, count: i64) -> Option<(Vec<(u3
     Some((pairs, damaged))
 }
 
+/// Why an object stream the table locates holds no object any entry can reach.
+///
+/// Recorded beside the expanded streams, once per stream, because each is a fact about the
+/// stream's bytes that the next entry naming it would find again at the same cost: the decoded-data
+/// cache keeps no stream past [`super::DECODED_BUDGET`], so without the record each of up to
+/// [`crate::xref::MAX_XREF_ENTRIES`] type 2 entries into one stream that inflates to
+/// [`crate::Limits::max_stream_len`] and then fails decoded it anew (review 2307 S06, ADR 3950).
+/// The repairs each failure logs are logged on the first reading, which is the one that sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ExpansionFailure {
+    /// The object at the table's offset does not parse, or is not a stream.
+    NotAStream,
+    /// The stream's filter chain refused (`STREAM_DATA_UNDECODABLE` where it is the file's).
+    Undecodable,
+    /// Table 16's required `/First` is absent or not a non-negative integer.
+    NoFirst,
+    /// The header is refused whole: an `/N` past the entry budget ([`object_stream_pairs`]).
+    HeaderRefused,
+}
+
+/// What one object stream number came to: its objects, or why there are none.
+pub(super) type Expansion = Result<Arc<BTreeMap<u32, Object>>, ExpansionFailure>;
+
 impl Document {
     /// Expands an object stream into its contained objects.
+    ///
+    /// `None` where the stream holds no object any entry can reach; a failure past the table's
+    /// location is remembered as its [`ExpansionFailure`], so it is reached once.
     pub(super) fn expand_object_stream(&self, number: u32) -> Option<Arc<BTreeMap<u32, Object>>> {
         if let Some(cached) = read(&self.expanded_streams).get(&number) {
-            return Some(Arc::clone(cached));
+            // not a repair: a failure is the refusal it was the first time, logged then.
+            return cached.as_ref().ok().map(Arc::clone);
         }
 
         let Location::Offset(offset) = self.object_stream_location(number)? else {
@@ -71,9 +98,21 @@ impl Document {
             return None;
         };
 
-        let (stream_id, object) = self.parse_at(offset)?;
-        let stream = object.as_stream()?;
-        let decoded = self.decoded_stream_data_reported(stream).ok()?;
+        let expansion = self.expansion_at(offset, number);
+        // not a repair: a failure is remembered as the refusal it was, and nothing stands in for
+        // the objects; `expansion_at` logged the repair that names it.
+        let objects = expansion.as_ref().ok().map(Arc::clone);
+        write(&self.expanded_streams).insert(number, expansion);
+        objects
+    }
+
+    /// [`Self::expand_object_stream`]'s reading of the object stream at `offset`.
+    fn expansion_at(&self, offset: usize, number: u32) -> Expansion {
+        let (stream_id, object) = self.parse_at(offset).ok_or(ExpansionFailure::NotAStream)?;
+        let stream = object.as_stream().ok_or(ExpansionFailure::NotAStream)?;
+        let decoded = self
+            .decoded_stream_data_reported(stream)
+            .map_err(|_| ExpansionFailure::Undecodable)?;
         let data = decoded.data;
 
         let header_repair = || {
@@ -90,9 +129,10 @@ impl Document {
             .and_then(|value| usize::try_from(value).ok())
         else {
             header_repair();
-            return None;
+            return Err(ExpansionFailure::NoFirst);
         };
-        let (pairs, header_damaged) = object_stream_pairs(&data, first, count)?;
+        let (pairs, header_damaged) =
+            object_stream_pairs(&data, first, count).ok_or(ExpansionFailure::HeaderRefused)?;
         if header_damaged {
             header_repair();
         }
@@ -184,9 +224,7 @@ impl Document {
             record.streams.insert(number);
         }
 
-        let expanded = Arc::new(objects);
-        write(&self.expanded_streams).insert(number, Arc::clone(&expanded));
-        Some(expanded)
+        Ok(Arc::new(objects))
     }
 
     /// Where object stream `number` begins: the table's entry, or, for a number the table's
@@ -216,7 +254,11 @@ impl Document {
     /// read to find that out.
     fn object_stream_members(&self, number: u32) -> Option<(Vec<u32>, usize)> {
         if let Some(cached) = read(&self.expanded_streams).get(&number) {
-            return Some((cached.keys().copied().collect(), 0));
+            // not a repair: a stream that failed to expand names no member here either.
+            return cached
+                .as_ref()
+                .ok()
+                .map(|objects| (objects.keys().copied().collect(), 0));
         }
 
         let Location::Offset(offset) = self.object_stream_location(number)? else {

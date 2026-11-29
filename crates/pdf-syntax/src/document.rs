@@ -136,8 +136,10 @@ pub struct Document {
     /// with the generation the file defines it at: a reference naming the number at another
     /// generation names an undefined object (ISO 32000-2 §7.3.10).
     cache: RwLock<BTreeMap<u32, (u16, Object)>>,
-    /// Object streams already expanded, keyed by the stream's object number.
-    expanded_streams: RwLock<BTreeMap<u32, Arc<BTreeMap<u32, Object>>>>,
+    /// Object streams already expanded, keyed by the stream's object number — and those that
+    /// failed to expand, so that a failure costs one decode however many entries name the stream
+    /// (ADR 3950).
+    expanded_streams: RwLock<BTreeMap<u32, object_streams::Expansion>>,
     /// Object numbers currently being loaded **on each thread**, so that a self-referential
     /// file cannot recurse. See [`Document::get`], and [`Document::begin_loading`] for why
     /// the set is per thread rather than per document.

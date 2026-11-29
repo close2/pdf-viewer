@@ -50,7 +50,8 @@ pub enum FilterRefusal {
     /// trap 5: a prefix handed over as though it were the stream is a plausible-looking
     /// fallback, and only the report tells a short page from a sparse one.
     Corrupt,
-    /// The decoded data passed [`Limits::max_stream_len`].
+    /// The decoded data passed [`Limits::max_stream_len`]: one stage's, or a chain's summed over
+    /// its stages ([`ChainBudget`]).
     ///
     /// **Kept apart from [`Self::Corrupt`] because the two are opposite statements about the
     /// same bytes**: a corrupt stream gave everything it had, and this one had more to give.
@@ -295,6 +296,68 @@ pub fn decode_with_parms_reported(
         data: unpredicted,
         damage: decoded.damage,
     })
+}
+
+/// One [`Limits::max_stream_len`] for every stage of one `/Filter` chain, ISO 32000-2 §7.3.8.2
+/// Table 5.
+///
+/// > Multiple filters shall be specified in the order in which they are to be applied.
+///
+/// Each stage's output is the next stage's input, so a chain of `n` expanding stages is `n`
+/// decodes. Charged per stage, the bound let a chain decode `n` times it — up to the 2^20 entries
+/// [`Limits::max_array_len`] admits in `/Filter` — while holding two such buffers at once. So
+/// the bound is the chain's: every byte any stage emits is charged against it, and a stage is run
+/// under what the stages before it left. The sum rather than the largest stage, because the sum
+/// is the work, and a conforming chain's earlier stages are no larger than its last one by more
+/// than a stored or ASCII encoding's constant factor (ADR 3949, review 2307 S05).
+///
+/// The encoded bytes are not charged: they are the file's, already held, and §7.3.8.2's
+/// `/Length` is bounded by the same number where the parser reads them.
+#[derive(Debug, Clone, Copy)]
+pub struct ChainBudget {
+    /// The limits the chain was asked under; their `max_stream_len` is the chain's whole budget.
+    limits: Limits,
+    /// What the stages run so far have emitted.
+    spent: usize,
+}
+
+impl ChainBudget {
+    /// A chain's budget, none of it spent.
+    #[must_use]
+    pub const fn new(limits: Limits) -> Self {
+        Self { limits, spent: 0 }
+    }
+
+    /// Runs the chain's next stage, [`decode_with_parms_reported`], under what is left of the
+    /// budget, and charges its output.
+    ///
+    /// # Errors
+    ///
+    /// [`FilterRefusal`] as the stage answers it, except that a stage past what is left is
+    /// [`FilterRefusal::TooLarge`] naming the *chain's* bound: the number the caller set is the
+    /// one the chain passed, and the remainder the stage happened to be given is not a bound
+    /// anybody stated.
+    pub fn decode_stage(
+        &mut self,
+        filter: &[u8],
+        data: &[u8],
+        parms: Option<&Dictionary>,
+    ) -> Result<Decoded, FilterRefusal> {
+        let left = Limits {
+            max_stream_len: self.limits.max_stream_len.saturating_sub(self.spent),
+            ..self.limits
+        };
+        match decode_with_parms_reported(filter, data, parms, left) {
+            Ok(stage) => {
+                self.spent = self.spent.saturating_add(stage.data.len());
+                Ok(stage)
+            }
+            Err(FilterRefusal::TooLarge { .. }) => Err(FilterRefusal::TooLarge {
+                limit: self.limits.max_stream_len,
+            }),
+            Err(why) => Err(why),
+        }
+    }
 }
 
 /// §7.4.4.4's predictor as one stage's Table 8 parameters state it, every value checked.

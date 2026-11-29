@@ -2013,7 +2013,7 @@ fn recompressed(
 
     let mut data: std::sync::Arc<[u8]> = std::sync::Arc::clone(&source.data);
     let mut stop = chain.len();
-    let limits = document.limits();
+    let mut budget = crate::filter::ChainBudget::new(document.limits());
     for (index, (filter, stage_parms)) in chain.iter().enumerate() {
         if crate::filter::is_image_codec(filter) {
             stop = index;
@@ -2022,9 +2022,9 @@ fn recompressed(
         if filter.as_slice() == b"Crypt" {
             return None;
         }
-        let stage =
-            crate::filter::decode_with_parms_reported(filter, &data, stage_parms.as_ref(), limits)
-                .ok()?;
+        let stage = budget
+            .decode_stage(filter, &data, stage_parms.as_ref())
+            .ok()?;
         if stage.damage.is_some_and(crate::Damage::questions_the_bytes) {
             return None;
         }
