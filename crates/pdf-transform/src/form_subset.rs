@@ -1,0 +1,230 @@
+//! Which of a source's form fields cross into an output that holds only some of its pages.
+//!
+//! ISO 32000-2 §12.7.4.1 builds a form as a tree: Table 224's `/Fields` names the root fields,
+//! a field's `/Kids` names its children, and a terminal field's children are its widget
+//! annotations — or the field and its one widget are a single dictionary, as §12.7.2 permits.
+//! The tree is the document's, not a page's, so copying a page's widgets drags every field of
+//! the form into the output through `/Parent`, `/Kids` and `/Fields`, values included.
+//!
+//! The standard does not say which fields an output of some pages holds: Table 224 makes
+//! `/Fields` "the document's root fields", and a field with no widget is still a field. The rule
+//! here is the owner's, `doc/questions/A1227`: **a field crosses where at least one of its
+//! widgets sits on a page the output holds**, and its non-terminal ancestors cross with it, so
+//! that its fully qualified name (§12.7.4.2) is the one the source gave it. A kept field's
+//! `/Kids` lose the widgets on pages left behind and the kids that did not cross; `/CO` keeps
+//! the fields that crossed; and every field that did not is named in the report (ADR 4023).
+//!
+//! A widget sits on a page where that page's `/Annots` lists it: Table 30 makes `/Annots` "an
+//! array of annotation dictionaries that shall contain indirect references to all annotations
+//! associated with the page", and Table 166's `/P` is optional, so the page's array is the
+//! statement that binds.
+//!
+//! **An output that holds every page of its source prunes nothing.** The question was whether a
+//! piece carries the fields of pages it does not hold, and such an output holds them all; a
+//! field with no widget at all — a hidden value a calculation reads — belongs to no page, so a
+//! rotation or a reordering keeps it where a split of some pages does not.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use pdf_syntax::Document;
+use pdf_syntax::object::{Object, ObjectId};
+
+use crate::merge::{MAX_FIELD_DEPTH, printable};
+
+/// What crosses of one source's interactive form.
+#[derive(Debug, Default)]
+pub(crate) struct FormSubset {
+    /// The field and widget objects that do not cross; a reference to one is written as
+    /// §7.3.10's null.
+    pruned: BTreeSet<ObjectId>,
+    /// The fields that cross with fewer `/Kids` than the source states, and the kids that stay.
+    kids: BTreeMap<ObjectId, Vec<Object>>,
+    /// The fully qualified name of every field that does not cross, in walk order.
+    names: Vec<Vec<u8>>,
+    /// How many references outside the field tree named a field or widget that did not cross.
+    nulls: u64,
+}
+
+impl FormSubset {
+    /// The subset of `document`'s form that an output holding the pages `carried`, of the
+    /// document's `all_pages`, keeps.
+    pub(crate) fn of(
+        document: &Document,
+        all_pages: &BTreeSet<ObjectId>,
+        carried: &BTreeSet<ObjectId>,
+    ) -> Self {
+        let mut subset = Self::default();
+        if all_pages.is_subset(carried) {
+            return subset;
+        }
+        let Ok(catalog) = document.catalog() else {
+            return subset;
+        };
+        let form = document.get_key(&catalog, "AcroForm");
+        let Some(form) = form.as_dict() else {
+            return subset;
+        };
+        let roots = document.get_key(form, "Fields");
+        let Some(roots) = roots.as_array() else {
+            return subset;
+        };
+        let mut walk = Walk {
+            document,
+            shown: shown_annotations(document, carried),
+            verdict: BTreeMap::new(),
+            subset: &mut subset,
+        };
+        for root in roots {
+            walk.field(root, &[], 0);
+        }
+        let verdict = walk.verdict;
+        subset.pruned = verdict
+            .into_iter()
+            .filter_map(|(id, kept)| (!kept).then_some(id))
+            .collect();
+        subset
+    }
+
+    /// Whether this object is a field or widget that does not cross.
+    pub(crate) fn prunes(&self, id: ObjectId) -> bool {
+        self.pruned.contains(&id)
+    }
+
+    /// Counts one reference written as null because it named an object that did not cross.
+    pub(crate) fn count_null(&mut self) {
+        self.nulls = self.nulls.saturating_add(1);
+    }
+
+    /// The `/Kids` a kept field crosses with, where it loses some.
+    pub(crate) fn kids_of(&self, id: ObjectId) -> Option<&[Object]> {
+        self.kids.get(&id).map(Vec::as_slice)
+    }
+
+    /// Table 224's `/Fields` or `/CO`, less the entries that do not cross.
+    ///
+    /// An entry written direct is kept as stated: both arrays are "of references" in Table 224,
+    /// and a field no widget's `/Parent` can name is not one this rule can place on a page.
+    pub(crate) fn filter(&self, entries: &[Object]) -> Vec<Object> {
+        entries
+            .iter()
+            .filter(|entry| !entry.as_reference().is_some_and(|id| self.prunes(id)))
+            .cloned()
+            .collect()
+    }
+
+    /// The report's line naming every field that did not cross, where any did not.
+    pub(crate) fn warning(&self, output: &str) -> Option<String> {
+        if self.names.is_empty() {
+            return None;
+        }
+        let named = self
+            .names
+            .iter()
+            .map(|name| format!("\"{}\"", printable(name)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut line = format!(
+            "§12.7.4.1: {} form field(s) have no widget on a page {output} holds and were not \
+             carried (doc/questions/A1227): {named}",
+            self.names.len()
+        );
+        if self.nulls > 0 {
+            let _ = write!(
+                line,
+                "; {} reference(s) elsewhere named one of them or its widgets and were written as \
+                 §7.3.10's null",
+                self.nulls
+            );
+        }
+        Some(line)
+    }
+}
+
+/// Every annotation the pages `carried` list in their `/Annots`.
+fn shown_annotations(document: &Document, carried: &BTreeSet<ObjectId>) -> BTreeSet<ObjectId> {
+    let mut shown = BTreeSet::new();
+    for page in carried {
+        let annotations = document.get_key_of(*page, "Annots");
+        let Some(annotations) = annotations.as_ref().map(|value| document.resolve(value)) else {
+            continue;
+        };
+        for annotation in annotations.as_array().unwrap_or_default() {
+            if let Some(id) = annotation.as_reference() {
+                shown.insert(id);
+            }
+        }
+    }
+    shown
+}
+
+/// One walk of a form's field tree, deciding each object once.
+struct Walk<'a> {
+    /// The source.
+    document: &'a Document,
+    /// The annotations the carried pages list.
+    shown: BTreeSet<ObjectId>,
+    /// Each field and widget walked, and whether it crosses.
+    verdict: BTreeMap<ObjectId, bool>,
+    /// What the walk is building.
+    subset: &'a mut FormSubset,
+}
+
+impl Walk<'_> {
+    /// Whether one entry of a `/Fields` or `/Kids` array crosses, deciding its descendants too.
+    fn field(&mut self, entry: &Object, prefix: &[u8], depth: usize) -> bool {
+        // A direct entry is carried as stated (`FormSubset::filter`), and so is anything this
+        // walk cannot read as a field or a widget.
+        let Some(id) = entry.as_reference() else {
+            return true;
+        };
+        if let Some(kept) = self.verdict.get(&id) {
+            return *kept;
+        }
+        // Marked kept while its descendants are walked, so that a `/Kids` cycle back to it
+        // never prunes it: a cycle is a malformation this walk stops, not a reason to drop data.
+        self.verdict.insert(id, true);
+        let object = self.document.get(id);
+        let Some(dict) = object.as_dict() else {
+            return true;
+        };
+        let Some(partial) = dict.get("T").and_then(Object::as_string) else {
+            // §12.7.4.2: "[a] field dictionary that does not have a partial field name ( T
+            // entry) of its own shall not be considered a field but simply a Widget annotation."
+            let shown = self.shown.contains(&id);
+            self.verdict.insert(id, shown);
+            return shown;
+        };
+        // Past the bound `merge` reports as cut, a field crosses as it did before this rule.
+        if depth >= MAX_FIELD_DEPTH {
+            return true;
+        }
+        let mut name = prefix.to_vec();
+        if !name.is_empty() {
+            name.push(b'.');
+        }
+        name.extend_from_slice(partial);
+
+        let kids = self.document.get_key(dict, "Kids");
+        let kids = kids.as_array().unwrap_or_default();
+        let kept = if kids.is_empty() {
+            // A terminal field merged with its one widget (§12.7.2), or a field with no widget.
+            self.shown.contains(&id)
+        } else {
+            let staying: Vec<Object> = kids
+                .iter()
+                .filter(|kid| self.field(kid, &name, depth.saturating_add(1)))
+                .cloned()
+                .collect();
+            if !staying.is_empty() && staying.len() < kids.len() {
+                self.subset.kids.insert(id, staying.clone());
+            }
+            !staying.is_empty()
+        };
+        self.verdict.insert(id, kept);
+        if !kept {
+            self.subset.names.push(name);
+        }
+        kept
+    }
+}
