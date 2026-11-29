@@ -29,6 +29,7 @@ mod annotations;
 mod cloudy_border_audit;
 mod file_attachment_icon_audit;
 mod free_text_annotation_spec_audit;
+mod free_text_own_table_audit;
 mod freetext_cloud_border_spec_audit;
 mod ink_annotation_spec_audit;
 mod line_caption_spec_audit;

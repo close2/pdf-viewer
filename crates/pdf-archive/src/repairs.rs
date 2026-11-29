@@ -203,6 +203,7 @@ pub static MAPPING: &[Mapped] = &[
     // rewrites that restate a page and to the output's own check (ADR 3750).
     base("model/page-annots-not-an-array"),
     base("model/annotation-entry-unusable"),
+    base("model/free-text-default-appearance-from-form"),
     base("model/field-entry-unusable"),
     // A group's required `/Name` absent, outside content: the whole-file rewrite carries the group
     // as the file states it, and the output's own check refuses by the class's name (ADR 3669).

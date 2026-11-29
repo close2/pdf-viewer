@@ -1204,8 +1204,8 @@ pub(crate) enum ForSaving {
     /// replacing `/AP` with one stream would destroy the states it selects from. A push button
     /// holds no value at all (§12.7.5.2.2) and a signature field's is a dictionary (§12.7.5.5).
     Selected,
-    /// The stream to write.
-    Stream(SavedStream),
+    /// The streams to write.
+    Stream(SavedAppearance),
     /// A check box's or radio button's states, each constructed, for a widget whose script set
     /// the glyph its on state draws (ADR 1676).
     States(SavedStates),
@@ -1224,7 +1224,16 @@ pub(crate) struct SavedStates {
     pub states: Vec<(Name, SavedStream)>,
 }
 
-/// The appearance stream itself, and what to write it over.
+/// A text or choice widget's appearances once its value has changed.
+pub(crate) struct SavedAppearance {
+    /// Table 170's `/N`.
+    pub normal: SavedStream,
+    /// Table 170's `/R` and `/D`, where the widget states them: each regenerated from its own
+    /// stream, or `None` where it is to be removed and so default to `/N` (ADR 3954).
+    pub others: Vec<(&'static str, Option<SavedStream>)>,
+}
+
+/// One appearance stream, and the dictionary of the stream it stands in for.
 pub(crate) struct SavedStream {
     /// The stream's own bytes, uncompressed.
     pub content: Vec<u8>,
@@ -1232,12 +1241,13 @@ pub(crate) struct SavedStream {
     pub resources: Dictionary,
     /// §8.10.2's `/BBox`, in the space the bytes are written in.
     pub bbox: [f32; 4],
-    /// The stream dictionary this replaces, when the widget already had one.
+    /// The dictionary of the stream this stands in for, when the widget already had one.
     ///
     /// Carried so that the entries §8.10.2 and §12.5.5 read from it — `/Type`, `/Subtype`,
     /// `/Matrix`, and anything else its producer stated — survive a rewrite of its marks. Only
-    /// the bytes and what describes the bytes are replaced.
-    pub existing: Option<(pdf_syntax::ObjectId, Dictionary)>,
+    /// the bytes and what describes the bytes are replaced. The stream itself is not: the new
+    /// one is a new object, because another annotation may name the old (ADR 3953).
+    pub replaces: Option<Dictionary>,
     /// What the clause asked for and did not get, for the caller to say.
     pub report: Option<String>,
 }
@@ -1291,46 +1301,32 @@ pub(crate) fn for_saving(
         .filter(|_| !constructed_for_script);
 
     if let Some(stored) = stored {
-        // §12.5.5 reads the stream's own `/BBox`; §12.7.4.3 states the one to use when it has
-        // none, and `crate::annotation` argues why that extension rather than a refusal.
-        // A `/BBox` present and not four numbers is read as absent, `FORM_BBOX_UNUSABLE`.
-        let stated_bbox = crate::annotation::rectangle(document, &stored.dict, "BBox");
-        if stated_bbox.is_none() && stored.dict.get("BBox").is_some() {
-            document.record_repair(
-                &crate::repair::FORM_BBOX_UNUSABLE,
-                pdf_syntax::Site::WholeFile,
-            );
-        }
-        let bbox = stated_bbox.unwrap_or([0.0, 0.0, rect[2] - rect[0], rect[3] - rect[1]]);
-        // A saved file is read by somebody who is not typing into it, so its appearance is the
-        // formatted one whatever the field's state here (ADR 1579).
-        let view = crate::view::AnnotationView {
-            value,
-            displayed,
-            ..crate::view::AnnotationView::default()
-        };
-        let fonts = LayoutFonts::new(document);
-        let Some(regenerated) = regenerate(document, annotation, &stored, bbox, view, &fonts)
+        let Some(normal) =
+            regenerated_for_saving(document, annotation, &stored, rect, value, displayed, names)
         else {
             return ForSaving::Owed;
         };
-        // A value set in a face from this machine is saved with the face subset and embedded;
-        // where its licence forbids that, the flag Table 224 gives a writer for an appearance it
-        // did not provide is the honest answer (ADR 1425).
-        let Ok(resources) = variable_text::for_a_file_in(document, &regenerated.resources, names)
-        else {
-            return ForSaving::Owed;
-        };
-        return ForSaving::Stream(SavedStream {
-            content: regenerated.content,
-            resources,
-            bbox,
-            existing: normal
-                .as_ref()
-                .and_then(Object::as_reference)
-                .map(|id| (id, stored.dict.clone())),
-            report: regenerated.report,
-        });
+        // Table 170 gives `/R` and `/D` "Default value: the value of the N entry", so each stored
+        // one is a stream a reader draws on hover and on press, and it shows the value it was
+        // written with. Each is regenerated from its own stream, as the drawing path splices
+        // the value into whichever state it shows; one that cannot be is removed, so that it
+        // defaults to the `/N` just built (ADR 3954).
+        let appearances = document.get_key(annotation, "AP").as_dict().cloned();
+        let others = ["R", "D"]
+            .into_iter()
+            .filter_map(|key| {
+                let entry = appearances.as_ref()?.get(key)?.clone();
+                let stream = document.resolve(&entry).as_stream().cloned();
+                let rebuilt = stream.and_then(|stream| {
+                    regenerated_for_saving(document, annotation, &stream, rect, value, displayed, names)
+                        // A state that drew all of itself before and would draw only part now is
+                        // better left to `/N`, whose shortfall the caller already reports.
+                        .filter(|rebuilt| rebuilt.report.is_none())
+                });
+                Some((key, rebuilt))
+            })
+            .collect();
+        return ForSaving::Stream(SavedAppearance { normal, others });
     }
 
     // With no stream to splice into, the appearance is built from Table 192's characteristics
@@ -1362,12 +1358,73 @@ pub(crate) fn for_saving(
     else {
         return ForSaving::Owed;
     };
-    ForSaving::Stream(SavedStream {
-        content,
+    // A stored `/R` or `/D` beside no stored `/N` was drawn with the old value too, and with
+    // nothing of its own to splice into it goes, to default to the `/N` constructed here.
+    let appearances = document.get_key(annotation, "AP").as_dict().cloned();
+    let others = ["R", "D"]
+        .into_iter()
+        .filter(|key| {
+            appearances
+                .as_ref()
+                .is_some_and(|stated| stated.get(key).is_some())
+        })
+        .map(|key| (key, None))
+        .collect();
+    ForSaving::Stream(SavedAppearance {
+        normal: SavedStream {
+            content,
+            resources,
+            bbox: rect,
+            replaces: None,
+            report: constructed.report,
+        },
+        others,
+    })
+}
+
+/// One stored appearance stream of a widget with the field's value spliced into it, as
+/// [`for_saving`] writes it, or `None` where it cannot be.
+fn regenerated_for_saving(
+    document: &Document,
+    annotation: &Dictionary,
+    stored: &pdf_syntax::Stream,
+    rect: [f32; 4],
+    value: FieldValue<'_>,
+    displayed: Option<&crate::view::Displayed>,
+    names: &mut SubsetNames,
+) -> Option<SavedStream> {
+    // §12.5.5 reads the stream's own `/BBox`; §12.7.4.3 states the one to use when it has
+    // none, and `crate::annotation` argues why that extension rather than a refusal.
+    // A `/BBox` present and not four numbers is read as absent, `FORM_BBOX_UNUSABLE`.
+    let stated_bbox = crate::annotation::rectangle(document, &stored.dict, "BBox");
+    if stated_bbox.is_none() && stored.dict.get("BBox").is_some() {
+        document.record_repair(
+            &crate::repair::FORM_BBOX_UNUSABLE,
+            pdf_syntax::Site::WholeFile,
+        );
+    }
+    let bbox = stated_bbox.unwrap_or([0.0, 0.0, rect[2] - rect[0], rect[3] - rect[1]]);
+    // A saved file is read by somebody who is not typing into it, so its appearance is the
+    // formatted one whatever the field's state here (ADR 1579).
+    let view = crate::view::AnnotationView {
+        value,
+        displayed,
+        ..crate::view::AnnotationView::default()
+    };
+    let fonts = LayoutFonts::new(document);
+    let regenerated = regenerate(document, annotation, stored, bbox, view, &fonts)?;
+    // A value set in a face from this machine is saved with the face subset and embedded;
+    // where its licence forbids that, the flag Table 224 gives a writer for an appearance it
+    // did not provide is the honest answer (ADR 1425).
+    // not a repair: a face that cannot be written is that function's own refusal, which leaves the
+    // widget owing its appearance.
+    let resources = variable_text::for_a_file_in(document, &regenerated.resources, names).ok()?;
+    Some(SavedStream {
+        content: regenerated.content,
         resources,
-        bbox: rect,
-        existing: None,
-        report: constructed.report,
+        bbox,
+        replaces: Some(stored.dict.clone()),
+        report: regenerated.report,
     })
 }
 
@@ -1457,7 +1514,7 @@ fn toggling_states(
                 content,
                 resources,
                 bbox: rect,
-                existing: None,
+                replaces: None,
                 report: constructed.report,
             },
         ));
@@ -4229,10 +4286,22 @@ fn list_box_options(
         .get(top..)
         .unwrap_or_default()
         .iter()
-        .map(|option| option.label.as_str())
-        .collect::<Vec<&str>>()
+        .map(|option| one_row(&option.label))
+        .collect::<Vec<String>>()
         .join("\n");
     Some((shown, selected))
+}
+
+/// A list box option's label as one row of the list.
+///
+/// §12.7.5.4 makes each `/Opt` element "a text string that shall be displayed" as one option, and
+/// the rows are joined with line breaks for the layout, which also reads a break inside a label
+/// as the end of a row. So a carriage return, a line feed or the pair inside a label is drawn as
+/// one space: the clause states no rendering of a break inside an option, and a space is the
+/// choice that keeps every option on its own row and the highlight on the option the value
+/// selects (ADR 3956).
+fn one_row(label: &str) -> String {
+    label.replace("\r\n", " ").replace(['\r', '\n'], " ")
 }
 
 /// Lays out whatever text the field behind a widget states, if any.
@@ -5592,13 +5661,26 @@ fn free_text_layout(
     if text.is_empty() && asked == Asked::default() {
         return Ok(None);
     }
-    let form = interactive_form_or_empty(document);
-    let sources = [annotation, &form];
-    let Some(default_appearance) = variable_text::bytes(document, &sources, "DA") else {
-        return Err(Refusal::Text(Owed::NoFont));
-    };
+    // Table 177 is the note's own table: its `/DA` is required and its `/Q` has "Default value: 0
+    // (left-justified)". Table 224's `/DA` and `/Q` are defaults for variable text *fields*, so
+    // the form's `/Q` is not read here, and its `/DA` only as the repair of a note that states
+    // none, said on the repair channel (ADR 3955).
+    let default_appearance =
+        if let Some(stated) = variable_text::bytes(document, &[annotation], "DA") {
+            stated
+        } else {
+            let form = interactive_form_or_empty(document);
+            let Some(borrowed) = variable_text::bytes(document, &[&form], "DA") else {
+                return Err(Refusal::Text(Owed::NoFont));
+            };
+            document.record_repair(
+                &crate::repair::FREE_TEXT_DEFAULT_APPEARANCE_FROM_FORM,
+                pdf_syntax::Site::WholeFile,
+            );
+            borrowed
+        };
     let resources = default_resources(document);
-    let quadding = Quadding::read(document, &sources);
+    let quadding = Quadding::read(document, &[annotation]);
     // Table 177's `/RC` and `/DS`, the text's formatting (ADRs 1634, 1635).
     let root = crate::rich_text::root_style(document, &resources, &default_appearance);
     if let Some(chosen) =
