@@ -508,3 +508,49 @@ fn the_batches_section_counts_the_paths_a_body_names_outside_the_tree() {
          scratchpad/"
     );
 }
+
+/// What `tools/state.sh` prints and exits with after one `run` of `script`.
+fn one_run(script: &str) -> (Option<i32>, String) {
+    let output = Command::new("bash")
+        .arg(repository_root().join("tools/state.sh"))
+        .args([
+            "--run-one",
+            "a clock gate",
+            "^gate:",
+            "--",
+            "sh",
+            "-c",
+            script,
+        ])
+        .output()
+        .expect("bash runs tools/state.sh");
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+    )
+}
+
+/// **A clock gate that judged nothing is neither green nor a failure, and says so by name**
+/// (review 2346, Q03; ADR 3958). The turn gate's "33 figures banded, 0 judged" exited 0 and the
+/// train read it as a pass; `not_judged.rs` now ends such a run with 3 and a `NOT JUDGED` line,
+/// and this is what the script makes of the pair. A 3 without the line is an ordinary failure, so a
+/// gate cannot be read as unjudged by its status alone.
+#[test]
+fn a_gate_that_judged_nothing_exits_three_and_is_named_not_judged() {
+    let (code, said) = one_run("echo 'gate: NOT JUDGED — 0 of 33 judged'; exit 3");
+    assert_eq!(code, Some(3), "{said}");
+    assert!(
+        said.contains("✗ the gate exited 3: NOT JUDGED"),
+        "the section names it: {said}"
+    );
+
+    let (code, said) = one_run("echo 'gate: 2 outside'; exit 3");
+    assert_eq!(code, Some(3), "{said}");
+    assert!(
+        !said.contains("NOT JUDGED"),
+        "a 3 with no NOT JUDGED line is a failure: {said}"
+    );
+
+    let (code, said) = one_run("echo 'gate: 33 judged'");
+    assert_eq!(code, Some(0), "{said}");
+}

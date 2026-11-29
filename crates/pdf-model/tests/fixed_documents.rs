@@ -244,14 +244,39 @@ fn assign(row: &mut Partial, key: &str, value: &str, at: usize) -> Result<(), St
     // closure cannot parse both.
     let unreadable = |what: &str| format!("line {at}'s {what} is not a number");
     match key {
-        "path" => row.path = Some(quoted()?),
-        "why" => row.why = Some(quoted()?),
-        "page" => row.page = Some(value.parse().map_err(|_| unreadable("page"))?),
-        "session" => row.session = Some(value.parse().map_err(|_| unreadable("session"))?),
-        "reports" => row.reports = Some(list(value, at)?),
-        "ink" => row.ink = Some(band(value, at)?),
-        other => return Err(format!("line {at} states an unknown key `{other}`")),
+        "path" => once(&mut row.path, quoted()?, key, at),
+        "why" => once(&mut row.why, quoted()?, key, at),
+        "page" => once(
+            &mut row.page,
+            value.parse().map_err(|_| unreadable("page"))?,
+            key,
+            at,
+        ),
+        "session" => once(
+            &mut row.session,
+            value.parse().map_err(|_| unreadable("session"))?,
+            key,
+            at,
+        ),
+        "reports" => once(&mut row.reports, list(value, at)?, key, at),
+        "ink" => once(&mut row.ink, band(value, at)?, key, at),
+        other => Err(format!("line {at} states an unknown key `{other}`")),
     }
+}
+
+/// Sets a field of the row being built, refusing a field the row has already stated.
+///
+/// A key stated twice is how a row whose `[[document]]` header was left out reads: its fields
+/// land on the row above, and assigning over them would drop that row from the check without a
+/// word (review 2346, Q05).
+fn once<T>(field: &mut Option<T>, value: T, key: &str, at: usize) -> Result<(), String> {
+    if field.is_some() {
+        return Err(format!(
+            "line {at} states `{key}` a second time in one row; is a [[document]] header missing \
+             above it?"
+        ));
+    }
+    *field = Some(value);
     Ok(())
 }
 
@@ -506,6 +531,17 @@ mod tests {
         let text = "[[document]]\npath = \"a.pdf\"\ncolour = \"blue\"\n";
         let error = rows(text).expect_err("an unknown key is refused");
         assert!(error.contains("colour"), "{error}");
+    }
+
+    /// A key stated twice in one row is refused by line, rather than replacing the first: the
+    /// shape a missing `[[document]]` header leaves, which dropped two rows unseen (review 2346,
+    /// Q05).
+    #[test]
+    fn a_key_stated_twice_in_one_row_is_an_error() {
+        let text = "[[document]]\npath = \"a.pdf\"\npage = 1\npath = \"b.pdf\"\n";
+        let error = rows(text).expect_err("a repeated key is refused");
+        assert!(error.contains("line 4"), "{error}");
+        assert!(error.contains("`path`"), "{error}");
     }
 
     /// A row missing a field is a row nobody can run, and the message says which field.

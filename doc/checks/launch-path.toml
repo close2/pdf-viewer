@@ -389,8 +389,10 @@ calibration_document = "doc/PDF20_AN001-BPC.pdf"
 # What the device costs in *allocated* memory, in the same process that has done nothing else.
 #
 # **The driver's, so it is printed and not banded as this program's** (ADR 2667). It is the share
-# of every row's first page that the device takes before the reader does anything, and each row's
-# `peak_anon_mib` is now judged beyond it, from the same run. What it is made of was measured on
+# of every row's first page that the device takes before the reader does anything. Each row's
+# `peak_anon_mib` is judged beyond its own child's device, read in that child once the device is
+# up, as the median of nine such children (ADR 3957): this figure, from a child of its own, moved
+# as a block between runs and moved three rows with it (review 2346, Q01). What it is made of was measured on
 # the server VM from the child's own `/proc/self/smaps`: 9.3 MiB of which 5.4 are the pages the
 # dynamic loader wrote relocating Debian's `libLLVM.so.19.1`, which RADV links, and 0.5 more the
 # other libraries of the driver's chain; the notebook's read 5.3 under Arch's Mesa 26.2.4 and 6.4

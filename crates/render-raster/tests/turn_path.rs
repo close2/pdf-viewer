@@ -100,6 +100,10 @@ mod gpu_lock;
 mod gpu_lock_hook;
 #[path = "../../../tools/conformance/test-support/machine_bands.rs"]
 mod machine_bands;
+#[path = "../../../tools/conformance/test-support/not_judged.rs"]
+mod not_judged;
+#[path = "../../../tools/conformance/test-support/physical_cores.rs"]
+mod physical_cores;
 
 use std::path::PathBuf;
 use std::process::Command as Child;
@@ -613,22 +617,11 @@ fn performance_cores() -> Option<(String, usize)> {
     Some((list.join(","), count))
 }
 
-/// The machine's physical core count, which is the load average a child may start under — the
-/// launch gate's `the_load_ceiling` and its argument.
+/// The physical cores this process may run on, which is the load average a child may start under
+/// — the launch gate's `the_load_ceiling` and its argument ([`physical_cores`], ADR 3959).
 fn load_ceiling() -> f64 {
-    let mut seen = std::collections::BTreeSet::new();
-    for cpu in 0..1024_usize {
-        let topology = format!("/sys/devices/system/cpu/cpu{cpu}/topology");
-        let (Ok(core), Ok(package)) = (
-            std::fs::read_to_string(format!("{topology}/core_id")),
-            std::fs::read_to_string(format!("{topology}/physical_package_id")),
-        ) else {
-            break;
-        };
-        seen.insert((package.trim().to_owned(), core.trim().to_owned()));
-    }
-    u32::try_from(seen.len())
-        .ok()
+    physical_cores::this_process_may_run_on()
+        .and_then(|cores| u32::try_from(cores).ok())
         .filter(|&cores| cores > 0)
         .map_or(f64::INFINITY, f64::from)
 }
@@ -998,6 +991,23 @@ fn the_turn_path_stays_inside_its_bands() {
         "none of the check file's pages is here, so nothing was measured"
     );
     assert!(tally.failures.is_empty(), "{}", tally.failures.join("\n"));
+    // **A run that judged none of its banded figures is not a pass** (review 2346, Q03; ADR
+    // 3958): it measured the machine, and it ends in a status of its own so the train can tell it
+    // from a green run as well as from a red one.
+    if tally.banded > 0 && tally.judged == 0 {
+        not_judged::exit(
+            "turn path",
+            &format!(
+                "0 of {} banded figures judged: {}",
+                tally.banded,
+                if declined.is_empty() {
+                    "no child of any row was fit, and each row's line above says why".to_owned()
+                } else {
+                    declined.join("; ")
+                }
+            ),
+        );
+    }
 }
 
 /// What a run has judged so far.
