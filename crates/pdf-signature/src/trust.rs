@@ -618,6 +618,11 @@ pub enum Trust {
         /// name, each by the position of the certificate it answered about: clause 9.5's "OCSP
         /// responder keys" for every certificate on the path, not the target's alone (ADR 3057).
         responders: Vec<Responder>,
+        /// The issue instant of the revocation information that decided the target
+        /// certificate's status — ETSI EN 319 102-1 clause 5.2.6.4 step 4)'s latest issued
+        /// instance, [`revocation::status_within_issued`] — or `None` where none answered about
+        /// it: what ETSI TS 119 172-4 REQ-4.5-01 i) measures the freshness of (ADR 4013).
+        revocation_issued: Option<Instant>,
     },
     /// No path from the signer's certificate to any supplied anchor could be built.
     ///
@@ -849,6 +854,7 @@ pub fn validate_constrained<'p, 'c: 'p>(
                 revocation: Revocation::NotChecked,
                 keys: Vec::new(),
                 responders: Vec::new(),
+                revocation_issued: None,
             },
             path: Vec::new(),
             policies: Policies::default(),
@@ -868,6 +874,7 @@ pub fn validate_constrained<'p, 'c: 'p>(
         steps: 0,
         first_refusal: None,
         revocation: Revocation::NotChecked,
+        revocation_issued: None,
         responders: Vec::new(),
         policies: Policies::default(),
     };
@@ -881,6 +888,7 @@ pub fn validate_constrained<'p, 'c: 'p>(
                 revocation: search.revocation,
                 keys: CertifiedKey::of_path(&validated),
                 responders: std::mem::take(&mut search.responders),
+                revocation_issued: search.revocation_issued,
             },
             path: validated,
             policies: search.policies,
@@ -933,6 +941,9 @@ struct Search<'p, 'c: 'p> {
     /// Written by [`Self::walk`] on the one path that passes, so a prospective path that was
     /// refused for some other reason leaves nothing behind here.
     revocation: Revocation,
+    /// The issue instant of the instance that decided the target's status on the path that
+    /// validated, written as [`Self::revocation`] is.
+    revocation_issued: Option<Instant>,
     /// The delegated responders of the material's responses about the path that validated,
     /// written as [`Self::revocation`] is.
     responders: Vec<Responder>,
@@ -1027,6 +1038,7 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
             }
         };
         let mut responders = Vec::new();
+        let mut target_issued = None;
         for (index, certificate) in path.iter().rev().enumerate() {
             // One certificate looked at, whether it passes or not: `examined` is the cost this
             // search paid, which is what a bound is about, rather than the number that passed.
@@ -1058,15 +1070,16 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
                     issuer_key_usage: working_issuer_key_usage,
                     position: last.saturating_sub(index),
                 };
-                revocation = revocation::worst(
-                    revocation,
-                    revocation::status_within(
-                        &subject,
-                        self.material,
-                        self.at,
-                        self.inputs.revocation_issuance,
-                    ),
+                let (answer, issued) = revocation::status_within_issued(
+                    &subject,
+                    self.material,
+                    self.at,
+                    self.inputs.revocation_issuance,
                 );
+                if subject.position == 0 {
+                    target_issued = issued;
+                }
+                revocation = revocation::worst(revocation, answer);
                 // ETSI TS 119 312 clause 9.5's responder keys. The authorisation is checked a
                 // second time here rather than threaded out of the status decision, which keeps
                 // `status_within` one answer; a path holds a handful of responses, so the cost is
@@ -1105,6 +1118,7 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
         let target = path.first().ok_or(PathRefusal::IssuerNameDoesNotChain)?;
         self.policies = constraints.wrap_up(target, path.len(), &self.inputs)?;
         self.revocation = revocation;
+        self.revocation_issued = target_issued;
         self.responders = responders;
         Ok(())
     }

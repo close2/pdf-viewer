@@ -45,10 +45,12 @@
 //! - **REQ-4.2-03 f)**: a suite this tree cannot verify does not invalidate the signature; the
 //!   result is indeterminate and a warning names the suite and says it is not supported
 //!   ([`Cryptography::NotSupported`]).
+//! - **i)**, the freshness of the revocation status information used about the signing
+//!   certificate, with respect to the best signature time ([`Report::freshness`], ADR 4013).
 //!
-//! Items e), g) and i) are the report's other sentences already: the signed data is what
+//! Items e), g) and j) are the report's other sentences already: the signed data is what
 //! `/ByteRange` covers and §12.8.1's first question reports, g)'s overall status is the verdict
-//! and [`super::Level`], and i) is optional.
+//! and [`super::Level`], and j) is optional.
 //!
 //! # Revocation times are the material's statements
 //!
@@ -352,6 +354,38 @@ pub struct Report {
     /// h)'s potential security issues of [`Self::cryptography`]'s suite, against ETSI TS 119 312
     /// at the best signature time and at [`Asked::now`]; `None` where no suite was reached.
     pub security: Option<ts_119_312::Assessment>,
+    /// i): the freshness of the revocation status information used about the signing
+    /// certificate, against the best signature time; `None` where no such information decided
+    /// its status — no material, or none that answered about it.
+    pub freshness: Option<Freshness>,
+}
+
+/// REQ-4.5-01 i): the freshness value of the revocation status information used to determine the
+/// signing certificate's status, with respect to the best signature time (ADR 4013).
+///
+/// The information used is ETSI EN 319 102-1 clause 5.2.6.4 step 4)'s latest issued instance, and
+/// its issue instant is a CRL's `thisUpdate` or an OCSP `SingleResponse`'s `thisUpdate` — the
+/// instant clause 5.2.5.4 step 2) compares with the best signature time less a maximum, which is
+/// how TS 119 172-4 REQ-4.2-03 c) ii)'s two rule sets measure it. The value is the signed distance
+/// between the two, so a reader can hold it against either set's maximum, or against NOTE 4's
+/// suggestion of information published at least a day after the best signature time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Freshness {
+    /// When the information used was issued.
+    pub issued: Instant,
+    /// The best signature time it is measured against.
+    pub best_signature_time: Instant,
+}
+
+impl Freshness {
+    /// Seconds from the best signature time to the issue: positive where the information was
+    /// issued after the best signature time, negative where before.
+    #[must_use]
+    pub const fn seconds_after_best_signature_time(&self) -> i64 {
+        self.issued
+            .unix_seconds()
+            .saturating_sub(self.best_signature_time.unix_seconds())
+    }
 }
 
 /// What [`Report::of`] reads.
@@ -388,6 +422,10 @@ pub struct Asked<'a, 'm> {
     /// ([`super::Valid::responders`]): clause 9.5's responder keys. Empty where no path is
     /// handed in.
     pub responders: &'a [Responder],
+    /// The issue instant of the revocation information that decided the signing certificate's
+    /// status on that path ([`super::Valid::revocation_issued`]): i)'s subject. `None` where none
+    /// did, or no path is handed in.
+    pub revocation_issued: Option<Instant>,
 }
 
 /// A time-stamp token's own keys, for TS 119 312 clause 9.5: its unit's and, where the token's
@@ -471,6 +509,10 @@ impl Report {
             attributes: cms.as_ref().map_or_default(attributes),
             cryptography,
             security,
+            freshness: asked.revocation_issued.map(|issued| Freshness {
+                issued,
+                best_signature_time: asked.when.at(),
+            }),
         }
     }
 }

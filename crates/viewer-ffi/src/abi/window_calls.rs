@@ -295,6 +295,44 @@ pub unsafe extern "C" fn quorra_settings_accept_unknown_revocation(
     Status::Ok.code()
 }
 
+/// Whether a signature is called valid even where ETSI TS 119 312 no longer admits its
+/// cryptographic suite at its best signature time, as `--accept-phased-out-suites` says it is
+/// (ADR 4011). A new handle withholds the word, the owner's default (`doc/questions/A1172`).
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_settings_accept_phased_out_suites(
+    settings: *mut Stated,
+    accept: bool,
+) -> c_int {
+    let Some(settings) = settings.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    settings.accept_phased_out_suites(accept);
+    Status::Ok.code()
+}
+
+/// Whether a signature's EU qualified level is decided under ETSI TS 119 172-4's
+/// `id-etsi-sarc-realTimeReq` applicability rules, as `--real-time-revocation` says it is (ADRs
+/// 4003, 4012). A new handle decides it under `id-etsi-sarc-realTimeNotReq`.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_settings_real_time_revocation(
+    settings: *mut Stated,
+    required: bool,
+) -> c_int {
+    let Some(settings) = settings.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    settings.real_time_revocation(required);
+    Status::Ok.code()
+}
+
 /// Whether the host draws a clip's pictures itself, from [`quorra_window_picture`] (RFC 0015
 /// section 6, ADR 3578): a window opened under `settings` then plays a clip's sound through the
 /// sound helper found beside the host's program and shows its pictures, where the helper is there,

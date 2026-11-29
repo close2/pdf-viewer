@@ -1438,7 +1438,7 @@ pub struct Subject<'c> {
 /// function was asked. The answer for a path is the worst of these, which [`worst`] composes.
 #[must_use]
 pub fn status(subject: &Subject<'_>, material: &Material<'_>, at: Instant) -> Revocation {
-    answer(subject, material, at, None, Issuance::default())
+    answer(subject, material, at, None, Issuance::default()).0
 }
 
 /// [`status`], with a good answer taken only from material whose issuance meets `issuance`.
@@ -1454,6 +1454,22 @@ pub fn status_within(
     at: Instant,
     issuance: Issuance,
 ) -> Revocation {
+    answer(subject, material, at, None, issuance).0
+}
+
+/// [`status_within`], with the instant the instance that decided was issued at — a CRL's
+/// `thisUpdate`, an OCSP `SingleResponse`'s `thisUpdate` — or `None` where no instance answered.
+///
+/// ETSI EN 319 102-1 clause 5.2.6.4 step 4) is which instance that is, the latest issued; ETSI TS
+/// 119 172-4 V1.2.1 REQ-4.5-01 i) asks the report to state its freshness against the best
+/// signature time ([`crate::verdict::applicability::Report::freshness`], ADR 4013).
+#[must_use]
+pub fn status_within_issued(
+    subject: &Subject<'_>,
+    material: &Material<'_>,
+    at: Instant,
+    issuance: Issuance,
+) -> (Revocation, Option<Instant>) {
     answer(subject, material, at, None, issuance)
 }
 
@@ -1553,23 +1569,27 @@ pub fn status_issued(
     evidence: Evidence,
     issuance: Issuance,
 ) -> Revocation {
-    answer(subject, material, at, Some(evidence), issuance)
+    answer(subject, material, at, Some(evidence), issuance).0
 }
 
-/// [`status`], or [`status_issued`] where `only` names the kind of material asked.
+/// [`status`], or [`status_issued`] where `only` names the kind of material asked, with the
+/// issue instant of the instance that decided where one did.
 fn answer(
     subject: &Subject<'_>,
     material: &Material<'_>,
     at: Instant,
     only: Option<Evidence>,
     issuance: Issuance,
-) -> Revocation {
+) -> (Revocation, Option<Instant>) {
     let asks = |kind: Evidence| only.is_none_or(|only| only == kind);
     if material.is_empty() {
-        return Revocation::Unknown {
-            why: Undetermined::NoMaterial,
-            position: subject.position,
-        };
+        return (
+            Revocation::Unknown {
+                why: Undetermined::NoMaterial,
+                position: subject.position,
+            },
+            None,
+        );
     }
     let mut best: Option<Undetermined> = None;
     let mut note = |why: Undetermined| {
@@ -1619,26 +1639,36 @@ fn answer(
 }
 
 /// The answer about one certificate from every instance that answered, or `otherwise` where none
-/// did: [`latest`]'s choice, with a hold said as the suspension it is.
+/// did: [`latest`]'s choice, with a hold said as the suspension it is, and the chosen instance's
+/// issue instant.
 fn decide(
     answers: &[(Instant, Revocation)],
     position: usize,
     otherwise: Undetermined,
-) -> Revocation {
+) -> (Revocation, Option<Instant>) {
     match latest(answers) {
-        Some(Revocation::Revoked {
-            at: since,
-            reason: Some(RevocationReason::CertificateHold),
-            ..
-        }) => Revocation::Unknown {
-            why: Undetermined::OnHold { since },
-            position,
-        },
-        Some(answer) => answer,
-        None => Revocation::Unknown {
-            why: otherwise,
-            position,
-        },
+        Some((
+            issued,
+            Revocation::Revoked {
+                at: since,
+                reason: Some(RevocationReason::CertificateHold),
+                ..
+            },
+        )) => (
+            Revocation::Unknown {
+                why: Undetermined::OnHold { since },
+                position,
+            },
+            Some(issued),
+        ),
+        Some((issued, answer)) => (answer, Some(issued)),
+        None => (
+            Revocation::Unknown {
+                why: otherwise,
+                position,
+            },
+            None,
+        ),
     }
 }
 
@@ -1652,7 +1682,7 @@ fn decide(
 /// its issuer rather than lifting anything, and the contradiction is not resolved in the
 /// certificate's favour. Equal instants rank a revocation above a hold and a hold above a good
 /// answer, so the answer never depends on the order the document listed its material.
-fn latest(answers: &[(Instant, Revocation)]) -> Option<Revocation> {
+fn latest(answers: &[(Instant, Revocation)]) -> Option<(Instant, Revocation)> {
     let held = |answer: &Revocation| {
         matches!(
             answer,
@@ -1673,9 +1703,7 @@ fn latest(answers: &[(Instant, Revocation)]) -> Option<Revocation> {
         .filter(|(_, answer)| severity(answer) == 2)
         .max_by_key(|answer| key(answer))
         .cloned();
-    permanent
-        .or_else(|| answers.iter().max_by_key(|answer| key(answer)).cloned())
-        .map(|(_, answer)| answer)
+    permanent.or_else(|| answers.iter().max_by_key(|answer| key(answer)).cloned())
 }
 
 /// The worse of two answers, which is how a path's status is composed from its certificates'.

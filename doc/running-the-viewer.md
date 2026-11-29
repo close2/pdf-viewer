@@ -400,7 +400,13 @@ target/release/quorra --reader-name Ada --reader-organisation Acme --interface-l
 `--trust-anchors <dir>` names the certification authorities a signature's path may end at —
 §12.8.1's third question, which is asked only once somebody names one (ADR 1039) — and
 `--accept-unknown-revocation` acts on a verdict whose revocation the file's own §12.8.4 material
-does not settle. `--reference-files <dir>` supplies the documents a §8.10.4 reference `XObject` may
+does not settle. Beside every signature whose path reached an anchor the verdict says ETSI TS 119
+312's assessment of its cryptographic suite, and a suite TS 119 312 no longer admits at the best
+signature time (MD5, SHA-1, an RSA modulus under 1 900 bits, one whose phase-out had passed) is not
+called valid; `--accept-phased-out-suites` calls it valid and says so (`doc/questions/A1172`, ADR
+4011). `--real-time-revocation` decides a listed signature's EU qualified level under ETSI TS
+119 172-4's `id-etsi-sarc-realTimeReq` rules, revocation information at most 24 hours old, rather
+than the default `id-etsi-sarc-realTimeNotReq` (ADRs 4003, 4012). `--reference-files <dir>` supplies the documents a §8.10.4 reference `XObject` may
 import a page from, matched by §14.4's identifier and never by its path (ADR 1101).
 `--reader-name`, `--reader-title`, `--reader-organisation` (each repeatable) and
 `--interface-language <tag>` answer §8.11.4.4's `User` and `Language` categories (ADR 1106). Each

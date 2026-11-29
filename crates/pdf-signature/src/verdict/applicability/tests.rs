@@ -294,6 +294,7 @@ fn the_report_over_a_signature_holds_each_item_in_the_clauses_order() {
         lists: &[],
         path: &[],
         responders: &[],
+        revocation_issued: None,
     });
     assert_eq!(report.scope, Scope::EuQualifiedUsingTrustedLists);
     assert_eq!(
@@ -420,6 +421,7 @@ fn the_authorities_keys_are_asked_by_clause_9_5_in_the_report() {
         lists: &[],
         path: &path,
         responders: &[],
+        revocation_issued: None,
     });
     let security = report.security.expect("a suite was reached");
     let clause_9_5: Vec<&Issue> = security
@@ -601,6 +603,7 @@ fn every_tokens_imprint_hash_is_asked_of_table_1_in_the_report() {
         lists: &[],
         path: &[],
         responders: &[],
+        revocation_issued: None,
     });
     assert_eq!(
         report
@@ -727,6 +730,7 @@ fn the_report_asks_the_unit_of_each_token_it_takes_as_a_time() {
             lists: &[],
             path: &[],
             responders: &[],
+            revocation_issued: None,
         });
         report
             .security
@@ -967,6 +971,7 @@ fn token_path_report(
         lists: &[],
         path: &[],
         responders: &[],
+        revocation_issued: None,
     });
     let established = report.times.iter().any(|timing| {
         timing.kind == TimeKind::DocumentTimestamp
@@ -1114,6 +1119,7 @@ fn stamped_report(
         lists,
         path: &[],
         responders: &[],
+        revocation_issued: None,
     });
     let stamp = report
         .times

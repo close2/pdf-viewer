@@ -713,6 +713,22 @@ impl Rule {
             Self::SignerKeyLifetime => "clause 9.3",
         }
     }
+
+    /// Whether the rule asks about a component of the signature's own suite — its digest, its
+    /// algorithm, its curve, their combination or its key's size — rather than about a time
+    /// period or another party's key.
+    #[must_use]
+    pub const fn is_the_suites(self) -> bool {
+        match self {
+            Self::HashFunctions
+            | Self::SignatureAlgorithms
+            | Self::Curves
+            | Self::SignatureSuites
+            | Self::RsaKeySizes
+            | Self::DsaKeySizes => true,
+            Self::EqualLengths | Self::TimeStampImprints | Self::SignerKeyLifetime => false,
+        }
+    }
 }
 
 /// What one table says about one component of the suite.
@@ -835,6 +851,32 @@ pub enum Issue {
         /// The certified key.
         certified: KeyRole,
     },
+}
+
+impl Issue {
+    /// Whether the issue withholds the word *valid* under [`crate::verdict::SuiteConstraint::
+    /// PhasedOutWithheld`] (`doc/questions/A1172`, ADR 4011): a component of the signature's own
+    /// suite that no row admits, or whose row's phase-out had passed by the best signature time.
+    ///
+    /// Annex A's introduction says why an unlisted component is not merely unmentioned: the
+    /// algorithms of the referenced documents that show weaknesses or are broken are left out of
+    /// its tables, which is where MD5, SHA-1 and an RSA modulus under 1 900 bits stand. A phase-out
+    /// passed only by the instant of validation does not withhold, because the signature was made
+    /// while the mechanism was still admitted; nor does clause 7.3's length rule, which qualifies a
+    /// recommendation rather than phasing anything out, nor any of clause 9's periods, which are
+    /// about other instants and other keys. Each of those is still reported.
+    #[must_use]
+    pub const fn withholds(&self) -> bool {
+        match *self {
+            Self::NotListed(rule)
+            | Self::PhasedOut {
+                rule,
+                by: Moment::BestSignatureTime,
+                ..
+            } => rule.is_the_suites(),
+            _ => false,
+        }
+    }
 }
 
 /// Whose key clause 9.3 or 9.5 asks about.
@@ -1026,6 +1068,13 @@ impl Assessment {
             }
         }
         Self { components, issues }
+    }
+
+    /// The first issue that withholds the word under the default constraint ([`Issue::withholds`]),
+    /// where there is one.
+    #[must_use]
+    pub fn withholding(&self) -> Option<&Issue> {
+        self.issues.iter().find(|issue| issue.withholds())
     }
 
     /// Clause 9.2: "A hash function used to compute the imprint of a message placed in a

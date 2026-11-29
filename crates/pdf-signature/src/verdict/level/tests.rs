@@ -851,3 +851,54 @@ const DIRECTLY_LISTED_SIGNATURE: &str = "\
     0cff12005c1baf96e8b3792920abbc8f6db598715535ee4651e3351c2c308e08cdb2f38ba6e94ecaa36e255dac0a9bd0\
     c35d7654daaacadd2175e2aca4a844fae54999b5f70fb786720c492cc60142c294eac4b032cb804e44f951a7b40ae0a7\
     7cf7b36efa07e0c142740525ffea9d35507fdbb74ca2e71c85b0ee2eae52da377f065433";
+
+/// ETSI TS 119 172-4 V1.2.1 REQ-4.5-01 i) (ADR 4013): the revocation information that decided the
+/// signing certificate's status is [`CADES_CRL_DAY`], issued at 2026-11-30T12:00:00Z, so its
+/// freshness against a best signature time of [`LISTED_AT`] is twelve hours before it. With no
+/// material, nothing decided and there is no freshness.
+#[test]
+fn the_freshness_of_the_revocation_information_used_is_measured_from_the_best_signature_time() {
+    use crate::verdict::applicability::Freshness;
+    let valid_under = |crl: Option<&str>| {
+        let (document, signature) = crate::verdict::tests::opened(
+            crate::verdict::tests::fixtures::document(CADES_SIGNATURE),
+        );
+        let root = crate::x509_fixtures::hex(CADES_ROOT);
+        let parsed = [crate::x509::parse(&root).expect("the root parses")];
+        let crl = crl.map(crate::x509_fixtures::hex);
+        let crls: Vec<&[u8]> = crl.iter().map(Vec::as_slice).collect();
+        let material = Material::read(&crls, &[]);
+        let trust = signature.trust_under(
+            &TrustAnchors::of(&parsed),
+            &material,
+            LISTED_AT,
+            KeyUse::Unstated,
+            &PathInputs::default(),
+        );
+        let anchored = Anchored::of(&trust).expect("the path reaches the root");
+        Verdict::reached(
+            &signature.integrity(document.bytes()),
+            &crate::verdict::Binding::whole(),
+            &signature.authenticity(document.bytes()),
+            &anchored,
+            Acceptance::UnknownRevocationAccepted,
+            Timestamps::None,
+            crate::verdict::BestSignatureTime::now(LISTED_AT),
+        )
+        .valid()
+        .expect("valid: the CRL lists nothing")
+        .clone()
+    };
+    let issued = valid_under(Some(CADES_CRL_DAY)).revocation_issued();
+    // 2026-11-30T12:00:00Z.
+    assert_eq!(
+        issued,
+        Some(crate::x509::Instant::from_unix_seconds(1_796_040_000))
+    );
+    let freshness = Freshness {
+        issued: issued.expect("a CRL decided"),
+        best_signature_time: LISTED_AT,
+    };
+    assert_eq!(freshness.seconds_after_best_signature_time(), -43_200);
+    assert_eq!(valid_under(None).revocation_issued(), None);
+}

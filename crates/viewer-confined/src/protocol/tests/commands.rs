@@ -171,6 +171,8 @@ fn every_carried_command_round_trips() {
             )
             // The host's choice, not the default, so that a wire which dropped it would show.
             .under(pdf_signature::trusted_list::Rules::RealTimeRequired),
+            // Likewise the host's choice rather than the default (ADR 4011).
+            suites: pdf_signature::verdict::SuiteConstraint::PhasedOutAccepted,
         }),
         Command::Restrict(RestrictionScope::Window(RestrictionPolicy::uniform(
             RestrictionLevel::Warn,

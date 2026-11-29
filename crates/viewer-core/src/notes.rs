@@ -889,6 +889,7 @@ fn signatures(
             when,
             acceptance: trust.acceptance,
             rules: trust.lists.rules(),
+            suites: trust.suites,
             timestamps,
             copies,
             lists,
@@ -973,6 +974,8 @@ struct Asked<'a> {
     /// The applicability rules an EU qualified level is decided under (ETSI TS 119 172-4 clause
     /// 4.1).
     rules: pdf_signature::trusted_list::Rules,
+    /// What the host accepts of a suite ETSI TS 119 312 does not admit (ADR 4011).
+    suites: pdf_signature::verdict::SuiteConstraint,
     /// What §12.8.5's chain contributes, computed once for the document.
     timestamps: pdf_signature::verdict::Timestamps,
     /// The policy documents a host fetched, which §12.8.3.4.4's constraints are enforced from
@@ -1143,6 +1146,15 @@ fn anchors_note(
             "and this reader was told to accept a signature whose revocation status it could not \
              determine — §12.8.4's material in the file answers what it answers, and what it does \
              not answer is being passed over by your instruction rather than by this program"
+                .to_owned(),
+        );
+    }
+    if trust.suites == pdf_signature::verdict::SuiteConstraint::PhasedOutAccepted {
+        notes.push(
+            "and this reader was told to call a signature valid even where ETSI TS 119 312 no \
+             longer admits its cryptographic suite — each suite's assessment is still said beside \
+             its signature, and the word is being given there by your instruction rather than by \
+             this program"
                 .to_owned(),
         );
     }
@@ -2819,23 +2831,25 @@ fn verdicts(
         asked.material,
         asked.supplied,
     ));
+    // **ETSI TS 119 312's assessment, for every signature whose path reached an anchor** — a
+    // company's own as much as a listed one — and the owner's default constraint applied to it
+    // (`doc/questions/A1172`, ADR 4011). The report is asked here, before the constraint can take
+    // the `Valid` away, so a withheld word still has its reason said in full beside it.
+    let suite_report = verdict
+        .valid()
+        .map(|valid| report_on(signature, &authenticity, valid, asked));
+    let verdict = verdict.under_suites(
+        suite_report
+            .as_ref()
+            .and_then(|report| report.security.as_ref()),
+        asked.suites,
+    );
     // **Which instant the path was asked about, and on whose word** — said whichever answer it is,
     // because "valid" without it reads as *valid now* and that is the one thing this program never
     // establishes. §12.8.4.2's own reason for a document security store is that a signature
     // outlives its certificate, so the instant is what decides whether an expired certificate or a
     // later revocation stops the word (ETSI EN 319 102-1 clause 5.5.4).
-    let asked_at = format!(
-        ", as of {} seconds after the epoch, which {}",
-        asked.when.at().unix_seconds(),
-        match asked.when.proof() {
-            Proof::ADocumentTimestamp => "a document timestamp over it established (§12.8.4.2)",
-            Proof::ThisSignaturesTimestampAttribute =>
-                "this signature's own timestamp attribute established (§12.8.3.4.8)",
-            // Every other answer, this build's one and any a later one adds: nothing proved the
-            // signature existed earlier, so the instant is simply the clock the host supplied.
-            _ => "is the clock this reader was given, nothing having proven an earlier moment",
-        }
-    );
+    let asked_at = asked_at(asked.when);
     let mut report = Vec::new();
     notes.push(match &verdict {
         pdf_signature::verdict::Verdict::Valid(valid) => {
@@ -2853,31 +2867,31 @@ fn verdicts(
                     rules: asked.rules,
                 },
             );
-            if level.is_some() {
-                report =
-                    applicability_sentences(&pdf_signature::verdict::applicability::Report::of(
-                        &pdf_signature::verdict::applicability::Asked {
-                            signature,
-                            authenticity: &authenticity,
-                            when: valid.when(),
-                            chain: asked.chain,
-                            index: asked.index,
-                            material: asked.material,
-                            anchors: asked.anchors,
-                            now: asked.now,
-                            signatures: asked.signatures,
-                            lists: asked.lists,
-                            path: valid.keys(),
-                            responders: valid.responders(),
-                        },
-                    ));
+            // REQ-4.5-01's whole report where a level was determined, which says the suite
+            // among its items; the suite alone otherwise.
+            if let Some(suite_report) = &suite_report {
+                report = if level.is_some() {
+                    applicability_sentences(suite_report)
+                } else {
+                    suite_sentence(suite_report, "ETSI TS 119 312")
+                        .into_iter()
+                        .collect()
+                };
             }
             valid_sentence(valid, level.as_ref(), &asked_at)
         }
-        pdf_signature::verdict::Verdict::Reserved(reservation) => format!(
-            "that signature is not called valid here{asked_at}, and this is the first thing that \
-             stopped it: {reservation}"
-        ),
+        pdf_signature::verdict::Verdict::Reserved(reservation) => {
+            // A path that reached an anchor and was stopped by its suite: the assessment is said.
+            if let Some(suite_report) = &suite_report {
+                report = suite_sentence(suite_report, "ETSI TS 119 312")
+                    .into_iter()
+                    .collect();
+            }
+            format!(
+                "that signature is not called valid here{asked_at}, and this is the first thing \
+                 that stopped it: {reservation}"
+            )
+        }
     });
     notes.extend(report);
     // ETSI TS 119 172-4 REQ-4.2-03 f), wherever lists were asked: a suite this program cannot
@@ -3300,7 +3314,6 @@ fn level_sentence(level: Option<&pdf_signature::verdict::Level>) -> String {
 /// (`doc/questions/A855`, ADR 2897); h)'s potential security issues are the assessment against
 /// ETSI TS 119 312's tables, each naming the table or clause that failed (ADR 2896).
 fn applicability_sentences(report: &pdf_signature::verdict::applicability::Report) -> Vec<String> {
-    use pdf_signature::verdict::applicability::Cryptography;
     let mut sentences = vec![format!(
         "The level above comes from the check ETSI TS 119 172-4 REQ-4.5-01 a) names, in its \
          words: \"{}\" — \"{}\"",
@@ -3309,6 +3322,7 @@ fn applicability_sentences(report: &pdf_signature::verdict::applicability::Repor
     )];
     sentences.push(signer_sentence(&report.signer));
     sentences.push(times_sentence(&report.times));
+    sentences.push(freshness_sentence(report.freshness.as_ref()));
     sentences.push(attributes_sentence(&report.attributes));
     sentences.extend(
         report
@@ -3318,24 +3332,80 @@ fn applicability_sentences(report: &pdf_signature::verdict::applicability::Repor
             .enumerate()
             .map(|(index, assertion)| assertion_sentence(index.saturating_add(1), assertion)),
     );
-    if let Cryptography::Suite {
+    sentences.extend(suite_sentence(report, "REQ-4.5-01 h)"));
+    sentences
+}
+
+/// The instant a path was asked about and on whose word, as the clause a verdict's sentence ends
+/// with.
+fn asked_at(when: BestSignatureTime) -> String {
+    format!(
+        ", as of {} seconds after the epoch, which {}",
+        when.at().unix_seconds(),
+        match when.proof() {
+            Proof::ADocumentTimestamp => "a document timestamp over it established (§12.8.4.2)",
+            Proof::ThisSignaturesTimestampAttribute =>
+                "this signature's own timestamp attribute established (§12.8.3.4.8)",
+            // Every other answer, this build's one and any a later one adds: nothing proved the
+            // signature existed earlier, so the instant is simply the clock the host supplied.
+            _ => "is the clock this reader was given, nothing having proven an earlier moment",
+        }
+    )
+}
+
+/// ETSI TS 119 172-4 REQ-4.5-01's report on a signature whose path reached an anchor: the whole
+/// of it where a level was determined, its suite and ETSI TS 119 312's assessment otherwise.
+fn report_on(
+    signature: &pdf_signature::signature::Signature,
+    authenticity: &pdf_signature::signature::Authenticity,
+    valid: &pdf_signature::verdict::Valid,
+    asked: &Asked<'_>,
+) -> pdf_signature::verdict::applicability::Report {
+    pdf_signature::verdict::applicability::Report::of(
+        &pdf_signature::verdict::applicability::Asked {
+            signature,
+            authenticity,
+            when: valid.when(),
+            chain: asked.chain,
+            index: asked.index,
+            material: asked.material,
+            anchors: asked.anchors,
+            now: asked.now,
+            signatures: asked.signatures,
+            lists: asked.lists,
+            path: valid.keys(),
+            responders: valid.responders(),
+            revocation_issued: valid.revocation_issued(),
+        },
+    )
+}
+
+/// The suite a signature was made with and ETSI TS 119 312's assessment of it, citing `clause` —
+/// REQ-4.5-01 h) inside the EU report, TS 119 312 itself beside any other anchored signature
+/// (`doc/questions/A1172`). `None` where the report reached no suite.
+fn suite_sentence(
+    report: &pdf_signature::verdict::applicability::Report,
+    clause: &str,
+) -> Option<String> {
+    use pdf_signature::verdict::applicability::Cryptography;
+    let Cryptography::Suite {
         digest,
         family,
         key_bits,
     } = &report.cryptography
-    {
-        let mut sentence = format!(
-            "It was made with {} under {} with a {key_bits}-bit key (REQ-4.5-01 h))",
-            digest.name(),
-            family.name()
-        );
-        if let Some(assessment) = &report.security {
-            sentence.push_str(". ");
-            sentence.push_str(&security_sentence(assessment));
-        }
-        sentences.push(sentence);
+    else {
+        return None;
+    };
+    let mut sentence = format!(
+        "It was made with {} under {} with a {key_bits}-bit key ({clause})",
+        digest.name(),
+        family.name()
+    );
+    if let Some(assessment) = &report.security {
+        sentence.push_str(". ");
+        sentence.push_str(&security_sentence(assessment));
     }
-    sentences
+    Some(sentence)
 }
 
 /// REQ-4.5-01 h)'s potential security issues, against ETSI TS 119 312, each naming the table or
@@ -3699,6 +3769,26 @@ fn listed_words(
         "its authority is listed as the time-stamping service {} (REQ-4.5-01 d) i), ETSI TS 119 \
          615 clause 4.3)",
         services.join("; ")
+    )
+}
+
+/// REQ-4.5-01 i): how long before or after the best signature time the revocation information
+/// that decided the signing certificate's status was issued (ADR 4013).
+fn freshness_sentence(
+    freshness: Option<&pdf_signature::verdict::applicability::Freshness>,
+) -> String {
+    let Some(freshness) = freshness else {
+        return "No revocation status information decided the signing certificate's status, so \
+                there is no freshness to state (REQ-4.5-01 i))"
+            .to_owned();
+    };
+    let seconds = freshness.seconds_after_best_signature_time();
+    format!(
+        "The revocation status information that decided the signing certificate's status was \
+         issued {} seconds after the epoch, {} seconds {} the best signature time (REQ-4.5-01 i))",
+        freshness.issued.unix_seconds(),
+        seconds.unsigned_abs(),
+        if seconds < 0 { "before" } else { "after" }
     )
 }
 
@@ -5158,6 +5248,7 @@ mod tests {
             ),
             acceptance: pdf_signature::verdict::Acceptance::RevocationMustBeGood,
             lists: pdf_signature::trusted_list::Lists::none(),
+            suites: pdf_signature::verdict::SuiteConstraint::default(),
         };
         let said = about(&document, &trust).notes.join("\n");
 
@@ -5574,6 +5665,7 @@ mod tests {
             anchors: pdf_signature::trust::Supply::of(Vec::new(), "no directory".to_owned(), at),
             acceptance: pdf_signature::verdict::Acceptance::RevocationMustBeGood,
             lists: pdf_signature::trusted_list::Lists::of(lists, "the tests".to_owned()),
+            suites: pdf_signature::verdict::SuiteConstraint::default(),
         };
         let published = about(&document, &policy_of(Vec::new())).published;
         let copies = [super::FetchedCopy {
@@ -5805,6 +5897,7 @@ mod tests {
                     .collect(),
                 "the directory a test named".to_owned(),
             ),
+            suites: pdf_signature::verdict::SuiteConstraint::default(),
         };
         let said = |trust: &crate::TrustPolicy| {
             let reading = trust
@@ -6196,6 +6289,11 @@ mod tests {
                 with_clause_9_5(&mut assessment);
                 assessment
             }),
+            // REQ-4.5-01 i): information issued fifty seconds before the best signature time.
+            freshness: Some(pdf_signature::verdict::applicability::Freshness {
+                issued: Instant::from_unix_seconds(150),
+                best_signature_time: Instant::from_unix_seconds(200),
+            }),
         }
     }
 
@@ -6228,6 +6326,9 @@ mod tests {
             "the best signature time 200 (fixed by this signature's timestamp attribute)",
             "signed — commitment-type-indication (ETSI EN 319 122-1), committing to proof of \
              origin; unsigned — 1.2.3.5",
+            "The revocation status information that decided the signing certificate's status \
+             was issued 150 seconds after the epoch, 50 seconds before the best signature time \
+             (REQ-4.5-01 i))",
             "SHA256 under RSA (PKCS #1 v1.5) with a 2048-bit key (REQ-4.5-01 h)). Against ETSI TS \
              119 312 V2.1.1 (2026-06), its potential security issues: ",
             "Table 2, clause 6.2.1 lists its signature algorithm RSA-PKCS#1v1_5 as legacy, phased \

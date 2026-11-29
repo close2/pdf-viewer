@@ -1,7 +1,7 @@
 //! The reader's policy words, read the same way by every window that takes them.
 //!
-//! [`crate::policy`] states the words — [`TRUST_ANCHORS`] and [`ACCEPT_UNKNOWN_REVOCATION`] for
-//! §12.8.1's third question, [`REFERENCE_FILES`] for §8.10.4's target documents,
+//! [`crate::policy`] states the words — [`TRUST_ANCHORS`], [`ACCEPT_UNKNOWN_REVOCATION`],
+//! [`ACCEPT_PHASED_OUT_SUITES`] and [`REAL_TIME_REVOCATION`] for §12.8.1's third question, [`REFERENCE_FILES`] for §8.10.4's target documents,
 //! [`READER_NAME`], [`READER_TITLE`], [`READER_ORGANISATION`] and [`INTERFACE_LANGUAGE`] for
 //! §8.11.4.4's two categories about the reader, [`SCRIPTS`] for RFC 0008 section 6.3's level, and
 //! [`RECIPIENT_CERTIFICATE`] and [`RECIPIENT_KEY`] for §7.6.5.1's match — and what each value
@@ -21,10 +21,10 @@ use std::path::PathBuf;
 use viewer_core::Command;
 
 use crate::policy::{
-    ACCEPT_UNKNOWN_REVOCATION, INTERFACE_LANGUAGE, READER_NAME, READER_ORGANISATION, READER_TITLE,
-    RECIPIENT_CERTIFICATE, RECIPIENT_KEY, REFERENCE_FILES, SCRIPTS, Scripts, TRUST_ANCHORS,
-    TRUSTED_LISTS, audience, now, recipient_key, reference_files, scripting, scripts,
-    trust_anchors, trusted_lists,
+    ACCEPT_PHASED_OUT_SUITES, ACCEPT_UNKNOWN_REVOCATION, INTERFACE_LANGUAGE, READER_NAME,
+    READER_ORGANISATION, READER_TITLE, REAL_TIME_REVOCATION, RECIPIENT_CERTIFICATE, RECIPIENT_KEY,
+    REFERENCE_FILES, SCRIPTS, Scripts, TRUST_ANCHORS, TRUSTED_LISTS, audience, now, recipient_key,
+    reference_files, scripting, scripts, trust_anchors, trusted_lists,
 };
 
 /// What a person typed of the reader's policy words.
@@ -40,6 +40,10 @@ pub struct ReaderWords {
     pub trusted_lists: Option<PathBuf>,
     /// Whether [`ACCEPT_UNKNOWN_REVOCATION`] was typed.
     pub accept_unknown_revocation: bool,
+    /// Whether [`ACCEPT_PHASED_OUT_SUITES`] was typed.
+    pub accept_phased_out_suites: bool,
+    /// Whether [`REAL_TIME_REVOCATION`] was typed.
+    pub real_time_revocation: bool,
     /// The directory [`REFERENCE_FILES`] named: §8.10.4's target documents.
     pub reference_files: Option<PathBuf>,
     /// Every value of [`READER_NAME`], in the order typed — Table 100's `Ind`.
@@ -64,7 +68,8 @@ pub struct ReaderWords {
 }
 
 /// The reader's words that decide whom this reader believes: [`TRUST_ANCHORS`],
-/// [`TRUSTED_LISTS`] and [`ACCEPT_UNKNOWN_REVOCATION`].
+/// [`TRUSTED_LISTS`], [`ACCEPT_UNKNOWN_REVOCATION`], [`ACCEPT_PHASED_OUT_SUITES`] and
+/// [`REAL_TIME_REVOCATION`].
 ///
 /// **Apart from [`ReaderWords`] because a window keeps them after its first document**: the
 /// directory [`TRUSTED_LISTS`] names is one a window may fetch into (`doc/todo/77` item 4, ADR
@@ -78,6 +83,10 @@ pub struct Trusting {
     pub trusted_lists: Option<PathBuf>,
     /// Whether [`ACCEPT_UNKNOWN_REVOCATION`] was typed.
     pub accept_unknown_revocation: bool,
+    /// Whether [`ACCEPT_PHASED_OUT_SUITES`] was typed.
+    pub accept_phased_out_suites: bool,
+    /// Whether [`REAL_TIME_REVOCATION`] was typed.
+    pub real_time_revocation: bool,
 }
 
 impl Trusting {
@@ -92,6 +101,17 @@ impl Trusting {
             self.accept_unknown_revocation,
         );
         let (lists, lists_refused) = trusted_lists(self.trusted_lists.as_deref());
+        // The applicability rules travel with the lists they are applied with (ADR 4003).
+        let lists = lists.under(if self.real_time_revocation {
+            pdf_signature::trusted_list::Rules::RealTimeRequired
+        } else {
+            pdf_signature::trusted_list::Rules::RealTimeNotRequired
+        });
+        trust.suites = if self.accept_phased_out_suites {
+            pdf_signature::verdict::SuiteConstraint::PhasedOutAccepted
+        } else {
+            pdf_signature::verdict::SuiteConstraint::PhasedOutWithheld
+        };
         // A verdict through a list, and ETSI TS 119 615 clause 4.1's "has passed", are asked at
         // the instant the anchors carry; with no anchor directory named the anchors carry none,
         // so the lists bring this machine's clock with them.
@@ -128,9 +148,9 @@ impl ReaderWords {
          [--reader-organisation <organisation>] [--interface-language <tag>] \
          [--scripts off|ask|warn|on] [--archive <target>:<profile>] \
          [--archive-profiles <dir>] [--recipient-certificate <file>] \
-         [--recipient-key <file>]";
+         [--recipient-key <file>] [--accept-phased-out-suites] [--real-time-revocation]";
 
-    /// Takes `word` if it is one of the thirteen, reading the value after it from `rest`.
+    /// Takes `word` if it is one of the fifteen, reading the value after it from `rest`.
     ///
     /// `Ok(false)` where `word` is none of them, which leaves it to the window's own parser.
     ///
@@ -148,6 +168,10 @@ impl ReaderWords {
     ) -> Result<bool, String> {
         if word == ACCEPT_UNKNOWN_REVOCATION {
             self.accept_unknown_revocation = true;
+        } else if word == ACCEPT_PHASED_OUT_SUITES {
+            self.accept_phased_out_suites = true;
+        } else if word == REAL_TIME_REVOCATION {
+            self.real_time_revocation = true;
         } else if word == TRUST_ANCHORS {
             self.trust_anchors = Some(directory(
                 TRUST_ANCHORS,
@@ -225,7 +249,7 @@ impl ReaderWords {
         Ok(true)
     }
 
-    /// The three words [`Command::Trust`] is read from, kept by a window that reads them again:
+    /// The five words [`Command::Trust`] is read from, kept by a window that reads them again:
     /// once its trusted lists have been fetched ([`crate::trusted_list_fetch::Refresher`]).
     #[must_use]
     pub fn trusting(&self) -> Trusting {
@@ -233,6 +257,8 @@ impl ReaderWords {
             trust_anchors: self.trust_anchors.clone(),
             trusted_lists: self.trusted_lists.clone(),
             accept_unknown_revocation: self.accept_unknown_revocation,
+            accept_phased_out_suites: self.accept_phased_out_suites,
+            real_time_revocation: self.real_time_revocation,
         }
     }
 
@@ -438,5 +464,40 @@ mod tests {
             read(&["--accept-unknown-revocation", "doc.pdf"]).expect("a flag and a document");
         assert!(words.accept_unknown_revocation);
         assert_eq!(left, ["doc.pdf"]);
+    }
+
+    /// The suite word and the real-time word take no value either, and each reaches the policy
+    /// `Command::Trust` carries — the suite constraint on the policy, the rule set on its lists
+    /// (ADRs 4011, 4012); untyped, both are the defaults.
+    #[test]
+    fn the_suite_and_real_time_words_reach_the_trust_policy() {
+        let (untyped, _) = read(&["doc.pdf"]).expect("a document");
+        let (policy, _) = untyped.trusting().policy();
+        assert_eq!(
+            policy.suites,
+            pdf_signature::verdict::SuiteConstraint::PhasedOutWithheld
+        );
+        assert_eq!(
+            policy.lists.rules(),
+            pdf_signature::trusted_list::Rules::RealTimeNotRequired
+        );
+        let (words, left) = read(&[
+            "--accept-phased-out-suites",
+            "--real-time-revocation",
+            "doc.pdf",
+        ])
+        .expect("two flags and a document");
+        assert!(words.accept_phased_out_suites && words.real_time_revocation);
+        assert_eq!(left, ["doc.pdf"]);
+        let (policy, refused) = words.trusting().policy();
+        assert_eq!(refused, Vec::<String>::new());
+        assert_eq!(
+            policy.suites,
+            pdf_signature::verdict::SuiteConstraint::PhasedOutAccepted
+        );
+        assert_eq!(
+            policy.lists.rules(),
+            pdf_signature::trusted_list::Rules::RealTimeRequired
+        );
     }
 }

@@ -209,14 +209,14 @@ pub use password::{Ask, Asking, Supplied, Wording};
 /// 1738): re-exported so that a window needs no dependency of its own on the crate that read it.
 pub use pdf_signature::policy::PublishedPolicy;
 pub use policy::{
-    ACCEPT_UNKNOWN_REVOCATION, AnchorRefusal, EMBEDDED_DOCUMENTS, EmbeddedDocuments,
-    IGNORE_RESTRICTIONS, INTERFACE_LANGUAGE, ImportRefusal, LINK_SCHEMES, LINKS, Link, Links,
-    MACHINE_FONTS, MACHINE_FONTS_VARIABLE, OPENING_EMBEDDED, Opening, READER_NAME,
-    READER_ORGANISATION, READER_TITLE, REFERENCE_FILES, REMOTE_DOCUMENTS, RESTRICTIONS,
-    RUNNING_SCRIPTS, ReferenceRefusal, Remote, RemoteDocuments, SCRIPTS, SCRIPTS_PINNED,
-    SEPARATIONS, SUBMISSIONS, SUBMIT_SCHEMES, Scripts, Sending, Settings, Submissions,
-    TRUST_ANCHORS, TRUSTED_LISTS, URI_HANDLER, Unpacking, answered, answered_through, asked_for,
-    asked_to_fetch, asked_to_open, asked_to_open_embedded, asked_to_open_remote,
+    ACCEPT_PHASED_OUT_SUITES, ACCEPT_UNKNOWN_REVOCATION, AnchorRefusal, EMBEDDED_DOCUMENTS,
+    EmbeddedDocuments, IGNORE_RESTRICTIONS, INTERFACE_LANGUAGE, ImportRefusal, LINK_SCHEMES, LINKS,
+    Link, Links, MACHINE_FONTS, MACHINE_FONTS_VARIABLE, OPENING_EMBEDDED, Opening, READER_NAME,
+    READER_ORGANISATION, READER_TITLE, REAL_TIME_REVOCATION, REFERENCE_FILES, REMOTE_DOCUMENTS,
+    RESTRICTIONS, RUNNING_SCRIPTS, ReferenceRefusal, Remote, RemoteDocuments, SCRIPTS,
+    SCRIPTS_PINNED, SEPARATIONS, SUBMISSIONS, SUBMIT_SCHEMES, Scripts, Sending, Settings,
+    Submissions, TRUST_ANCHORS, TRUSTED_LISTS, URI_HANDLER, Unpacking, answered, answered_through,
+    asked_for, asked_to_fetch, asked_to_open, asked_to_open_embedded, asked_to_open_remote,
     asked_to_run_scripts, asked_to_submit, audience, chosen_reads, embedded_declined,
     embedded_documents, embedded_note, fetch_note, guidelines_note, handable_uri,
     import_is_fetched, link, link_through, links, may_choose_file, may_fetch_import,

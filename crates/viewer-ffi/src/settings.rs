@@ -10,7 +10,8 @@
 //! hands each word to [`Stated::take`], which is the reading the four windows' own command lines
 //! go through (`viewer_host::policy::Words::take`), and a host with a settings page sets a policy
 //! at a level with [`Stated::set`] and states each of the reader's other words with
-//! [`Stated::state`], [`Stated::accept_unknown_revocation`] and [`Stated::archive`].
+//! [`Stated::state`], [`Stated::accept_unknown_revocation`], [`Stated::accept_phased_out_suites`],
+//! [`Stated::real_time_revocation`] and [`Stated::archive`].
 
 use crate::kinds::{LevelKind, PolicyKind, ReaderKind, RestrictKind, RestrictedKind};
 use crate::status::Status;
@@ -145,6 +146,18 @@ impl Stated {
         self.words.accept_unknown_revocation(accept);
     }
 
+    /// Whether a signature is called valid where ETSI TS 119 312 no longer admits its suite, as
+    /// `--accept-phased-out-suites` says it is (ADR 4011).
+    pub const fn accept_phased_out_suites(&mut self, accept: bool) {
+        self.words.accept_phased_out_suites(accept);
+    }
+
+    /// Whether the EU qualified level is decided under the 24-hour `id-etsi-sarc-realTimeReq`
+    /// rules, as `--real-time-revocation` says it is (ADR 4012).
+    pub const fn real_time_revocation(&mut self, required: bool) {
+        self.words.real_time_revocation(required);
+    }
+
     /// The conversion the archive key asks for, as indices into `quorra_archive_target`'s and
     /// `quorra_archive_profile`'s lists — the chooser's own, as `--archive` names them; either
     /// negative for none, so that the key puts up the chooser.
@@ -270,6 +283,8 @@ mod tests {
         by_number.state(4, "Acme").expect("an organisation");
         by_number.state(5, "es-MX").expect("a language");
         by_number.accept_unknown_revocation(true);
+        by_number.accept_phased_out_suites(true);
+        by_number.real_time_revocation(true);
         by_number
             .archive(0, 0)
             .expect("the first target and profile");
@@ -282,6 +297,8 @@ mod tests {
             Ok(1),
             "a flag leaves the word after it"
         );
+        assert_eq!(by_word.take("--accept-phased-out-suites", None), Ok(1));
+        assert_eq!(by_word.take("--real-time-revocation", None), Ok(1));
         assert_ne!(by_number.words(), by_word.words(), "no conversion yet");
         let mut choosing = viewer_host::archiving::Choosing::starting_on(None);
         choosing.set_target(0);

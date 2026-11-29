@@ -70,6 +70,18 @@ internal static unsafe partial class Native
 
     [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    internal static partial int quorra_settings_accept_phased_out_suites(
+        nint settings,
+        [MarshalAs(UnmanagedType.U1)] bool accept);
+
+    [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    internal static partial int quorra_settings_real_time_revocation(
+        nint settings,
+        [MarshalAs(UnmanagedType.U1)] bool required);
+
+    [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     internal static partial int quorra_settings_archive(nint settings, int target, int profile);
 
     [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]

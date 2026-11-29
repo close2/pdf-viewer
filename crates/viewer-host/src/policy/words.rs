@@ -126,6 +126,18 @@ impl Words {
         self.reader.accept_unknown_revocation = accept;
     }
 
+    /// Whether a signature is called valid where ETSI TS 119 312 no longer admits its suite
+    /// (`super::ACCEPT_PHASED_OUT_SUITES`).
+    pub const fn accept_phased_out_suites(&mut self, accept: bool) {
+        self.reader.accept_phased_out_suites = accept;
+    }
+
+    /// Whether the EU qualified level is decided under the 24-hour `id-etsi-sarc-realTimeReq`
+    /// rules (`super::REAL_TIME_REVOCATION`).
+    pub const fn real_time_revocation(&mut self, required: bool) {
+        self.reader.real_time_revocation = required;
+    }
+
     /// The conversion the archive key asks for, or none for the chooser (ADR 1954).
     pub fn archive(&mut self, chosen: Option<viewer_core::Archiving>) {
         self.reader.archive = chosen;

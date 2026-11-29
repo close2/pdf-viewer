@@ -2200,7 +2200,8 @@ typedef struct quorra_owed quorra_owed;
  * quorra_settings_take and quorra_settings_take_next read a command-line word as quorra,
  * quorra-gtk, quorra-qt and quorra-confined read theirs, so a host with a command line takes the
  * same words with the same refusals; quorra_settings_set and quorra_settings_restrict set the same
- * levels by number, and quorra_settings_reader, _accept_unknown_revocation and _archive state the
+ * levels by number, and quorra_settings_reader, _accept_unknown_revocation,
+ * _accept_phased_out_suites, _real_time_revocation and _archive state the
  * reader's other words — the anchors, the target documents, who is reading, the conversion the
  * archive key asks for (ADR 2156). A new handle states none of them.
  */
@@ -2234,7 +2235,8 @@ int32_t quorra_settings_set(quorra_settings *settings, uint32_t policy, uint32_t
 int32_t quorra_settings_restrict(quorra_settings *settings, uint32_t operation, uint32_t level);
 /* One command-line word: `*taken` is true where it was --restrictions=, --ignore-restrictions,
  * --links=, --remote-documents=, --embedded-documents=, --submissions=, --separations= or
- * --accept-unknown-revocation and is now in force, false where it is none of them.
+ * --accept-unknown-revocation, --accept-phased-out-suites or --real-time-revocation and is now in
+ * force, false where it is none of them.
  * QUORRA_WRONG_KIND where it names no level its word takes, or wants the word after it, with the
  * sentence every window prints from quorra_settings_refusal. */
 int32_t quorra_settings_take(quorra_settings *settings, const char *word, bool *taken);
@@ -2263,6 +2265,12 @@ int32_t quorra_settings_refusal(const quorra_settings *settings, char *out, size
 int32_t quorra_settings_reader(quorra_settings *settings, uint32_t word, const char *value);
 /* Whether a revocation status nobody could establish is accepted (--accept-unknown-revocation). */
 int32_t quorra_settings_accept_unknown_revocation(quorra_settings *settings, bool accept);
+/* Whether a signature is called valid where ETSI TS 119 312 no longer admits its suite at its
+ * best signature time (--accept-phased-out-suites); a new handle withholds the word. */
+int32_t quorra_settings_accept_phased_out_suites(quorra_settings *settings, bool accept);
+/* Whether the EU qualified level is decided under ETSI TS 119 172-4's 24-hour
+ * id-etsi-sarc-realTimeReq rules (--real-time-revocation); a new handle uses realTimeNotReq. */
+int32_t quorra_settings_real_time_revocation(quorra_settings *settings, bool required);
 /* The conversion the archive key asks for (--archive), as indices into quorra_archive_target's
  * and quorra_archive_profile's lists; either negative for none, which puts up the chooser.
  * QUORRA_OUT_OF_RANGE past either list; nothing changes. */

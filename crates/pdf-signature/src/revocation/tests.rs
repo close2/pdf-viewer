@@ -713,17 +713,22 @@ fn the_latest_issued_answer_decides_and_a_revocation_is_not_lifted_by_a_later_go
     const T: i64 = 1_780_000_000;
     let revoked = |answers: &[(Instant, Revocation)]| {
         matches!(
-            decide(answers, 0, Undetermined::NotCovered),
+            decide(answers, 0, Undetermined::NotCovered).0,
             Revocation::Revoked { .. }
         )
     };
     let mut answers = two_answers(T, T + DAY, Some(RevocationReason::KeyCompromise));
     assert!(revoked(&answers), "a good response before a revoking list");
+    // The instance that decided is the one whose issue instant is returned (ADR 4013).
+    let issued = Some(Instant::from_unix_seconds(T + DAY));
+    assert_eq!(decide(&answers, 0, Undetermined::NotCovered).1, issued);
     answers.reverse();
     assert!(
         revoked(&answers),
         "the same two, listed the other way round"
     );
+    assert_eq!(decide(&answers, 0, Undetermined::NotCovered).1, issued);
+    assert_eq!(decide(&[], 0, Undetermined::NotCovered).1, None);
     // A revocation is not reversible (RFC 5280 section 5.3.1), so a later good answer is the
     // issuer contradicting itself and does not win.
     let mut answers = two_answers(T + DAY, T, None);
@@ -733,7 +738,7 @@ fn the_latest_issued_answer_decides_and_a_revocation_is_not_lifted_by_a_later_go
     // A hold is: the later good answer decides, and the earlier hold does not.
     let answers = two_answers(T + DAY, T, Some(RevocationReason::CertificateHold));
     assert!(matches!(
-        decide(&answers, 0, Undetermined::NotCovered),
+        decide(&answers, 0, Undetermined::NotCovered).0,
         Revocation::Good { .. }
     ));
 }
@@ -746,7 +751,7 @@ fn a_certificate_on_hold_is_undetermined_and_a_compromised_one_revoked() {
     const T: i64 = 1_780_000_000;
     let [_, held] = two_answers(T, T, Some(RevocationReason::CertificateHold));
     assert_eq!(
-        decide(&[held], 0, Undetermined::NotCovered),
+        decide(&[held], 0, Undetermined::NotCovered).0,
         Revocation::Unknown {
             why: Undetermined::OnHold {
                 since: Instant::from_unix_seconds(T)
@@ -756,7 +761,7 @@ fn a_certificate_on_hold_is_undetermined_and_a_compromised_one_revoked() {
     );
     let [_, compromised] = two_answers(T, T, Some(RevocationReason::KeyCompromise));
     assert!(matches!(
-        decide(&[compromised], 0, Undetermined::NotCovered),
+        decide(&[compromised], 0, Undetermined::NotCovered).0,
         Revocation::Revoked { .. }
     ));
 }
