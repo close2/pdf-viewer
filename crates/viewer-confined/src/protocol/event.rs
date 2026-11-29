@@ -227,12 +227,14 @@ pub(super) fn encode_event(event: &Event) -> Result<Vec<u8>, Uncarried> {
                 .u8(k::EXTRACTED)
                 .document(*document)
                 // What asked for the file, which decides whether the host on the other side of
-                // this pipe may write it without a person: Annex O's `ef` is a URI's sentence and
-                // a click is a person's. One byte, and the decode below refuses any other value
+                // this pipe may write it without a person: Annex O's `ef` is a URI's sentence, a
+                // click on an annotation is an offer, and a choice in the files panel is a
+                // person's (ADR 4032). One byte, and the decode below refuses any other value
                 // rather than guessing at the safer one.
                 .u8(match asked {
                     Extraction::Asked => 0,
                     Extraction::Fragment => 1,
+                    Extraction::Activated => 2,
                 })
                 .str(name)
                 .bytes(bytes)
@@ -579,6 +581,7 @@ pub(super) fn decode_event(bytes: &[u8]) -> Result<Event, ProtocolError> {
             asked: match reader.u8("what asked for an attachment")? {
                 0 => Extraction::Asked,
                 1 => Extraction::Fragment,
+                2 => Extraction::Activated,
                 value => {
                     return Err(ProtocolError::Unrecognised {
                         what: "what asked for an attachment",

@@ -59,6 +59,14 @@ pub(super) const EXECUTABLE_STARTS: [&[u8]; 7] = [
     b"\xcf\xfa\xed\xfe",
 ];
 
+/// Whether bytes begin as an executable or a script does: the test the media hand-off and a saved
+/// attachment's sentence both ask (`crate::saving`).
+pub(crate) fn begins_as_a_program(bytes: &[u8]) -> bool {
+    EXECUTABLE_STARTS
+        .iter()
+        .any(|start| bytes.starts_with(start))
+}
+
 /// What this reader does when a launch action names a file that is a document and not a PDF.
 ///
 /// `CLAUDE.md` principle 3's four levels over the one act [`launched`] decides.

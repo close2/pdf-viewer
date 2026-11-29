@@ -191,12 +191,12 @@ impl Host {
         );
     }
 
-    /// Writes §7.5.6's update beside the file, as the flagship does.
+    /// Writes §7.5.6's update beside the file, as the flagship does and with its writer
+    /// (ADR 4031).
     pub(crate) fn write_saved(&self, bytes: &[u8]) {
-        let path = self.path.with_extension("edited.pdf");
-        match std::fs::write(&path, bytes) {
-            Ok(()) => eprintln!("saved {} bytes to {}", bytes.len(), path.display()),
-            Err(error) => eprintln!("note: cannot write {}: {error}", path.display()),
+        match viewer_host::saving::saved(&self.path, bytes) {
+            Ok(said) => eprintln!("{said}"),
+            Err(refusal) => eprintln!("note: {refusal}"),
         }
     }
 }

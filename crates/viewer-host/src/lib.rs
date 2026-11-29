@@ -168,6 +168,7 @@ pub mod printing;
 pub mod reader;
 pub mod report;
 pub mod restriction;
+pub mod saving;
 pub mod script_asks;
 pub mod script_timers;
 pub mod sound;

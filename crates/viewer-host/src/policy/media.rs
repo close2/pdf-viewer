@@ -210,7 +210,7 @@ pub fn handing(
             let Some(file_name) = file_name_for(content_type) else {
                 return Handing::Refuse(declined(document, &name, &unnamed_type(content_type)));
             };
-            if begins_as_a_program(&bytes) {
+            if super::launched::begins_as_a_program(&bytes) {
                 return Handing::Refuse(declined(
                     document,
                     &name,
@@ -848,13 +848,6 @@ fn new_private_directory(path: &Path) -> std::io::Result<()> {
 #[cfg(not(unix))]
 fn new_private_directory(path: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new().create(path)
-}
-
-/// Whether a clip's bytes begin as an executable or a script does — `launched`'s test.
-fn begins_as_a_program(bytes: &[u8]) -> bool {
-    super::launched::EXECUTABLE_STARTS
-        .iter()
-        .any(|start| bytes.starts_with(start))
 }
 
 /// The registered media types this reader hands an embedded clip to this machine's player as, and

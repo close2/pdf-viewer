@@ -543,6 +543,35 @@ pub fn attachments(document: &Document) -> Vec<Attachment> {
     out
 }
 
+/// The entry §7.7.4's `/EmbeddedFiles` tree files under `key`, and no other file.
+///
+/// Table 205's `/N` is "\[t]he name of the file in the `EmbeddedFiles` name tree" and Table 153's
+/// `/D` "identifies an entry in the `EmbeddedFiles` name tree", so both are looked up here, by the
+/// tree's key, rather than in [`attachments`]: that list also holds §14.13's associated files
+/// under the names their specifications show, and a file whose `/UF` happens to equal a key is
+/// not the entry the key names (ADR 4033).
+///
+/// `None` where the tree has no such key, or where the entry it names carries no embedded file
+/// stream.
+#[must_use]
+pub fn named(document: &Document, key: &str) -> Option<Attachment> {
+    // not a repair: a lookup answering "no such entry" where there is no catalog to hold a tree;
+    // the catalog's own absence is said where the document is opened.
+    let catalog = document.catalog().ok()?;
+    let names = document.get_key(&catalog, "Names");
+    let embedded = document.get_key(names.as_dict()?, "EmbeddedFiles");
+    let (bytes, value) = tree::name_pairs(embedded.as_dict()?, &|object| document.resolve(object))
+        .into_iter()
+        .take(MAX_ATTACHMENTS)
+        .find(|(bytes, _)| pdf_syntax::text_string(bytes) == key)?;
+    let resolved = document.resolve(&value);
+    read(
+        document,
+        resolved.as_dict()?,
+        pdf_syntax::text_string(&bytes),
+    )
+}
+
 /// The embedded file §12.5.6.15's file attachment annotation names, with its own description.
 ///
 /// ISO 32000-2 §12.5.6.15:

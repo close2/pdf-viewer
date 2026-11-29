@@ -97,40 +97,28 @@ impl App {
     /// Writes an extracted embedded file beside the document.
     ///
     /// **Rule 2 in the other direction**: the core produced the bytes and the host decides where
-    /// they go. Beside the open document and nowhere else, which is the mirror of the policy
-    /// §12.7.6.4's import takes — and the file's own name is a string *the document wrote*, so
-    /// only its last component is used and a name that is a path, is empty, or is `..` is
-    /// refused rather than followed. §7.11.4 states no policy at all, because a policy is a
-    /// property of the processor.
+    /// they go — beside the open document and nowhere else, which is the mirror of the policy
+    /// §12.7.6.4's import takes. `viewer_host::saving::extracted` is the one writer every window
+    /// uses: the name cleaned, a new file never over anything, and never the document (ADR 4031).
     pub(crate) fn write_extracted(&self, asked: viewer_core::Extraction, name: &str, bytes: &[u8]) {
-        // §O.2.1's own sentence, decided once for all three hosts in `viewer_host::policy`: a URI
-        // that named a file is not a person who asked for one.
-        if let Err(refusal) = viewer_host::may_write_extracted(asked) {
-            println!("note: {refusal}");
-            return;
-        }
-        let stem = Path::new(name).file_name();
-        let Some(stem) = stem.filter(|stem| !stem.is_empty()) else {
-            println!("note: the embedded file's name {name:?} is not a file name");
-            return;
-        };
-        let path = self.directory.clone().unwrap_or_default().join(stem);
-        match std::fs::write(&path, bytes) {
-            Ok(()) => println!("extracted {} bytes to {}", bytes.len(), path.display()),
-            Err(error) => println!("note: cannot write {}: {error}", path.display()),
+        match viewer_host::saving::extracted(
+            asked,
+            self.directory.as_deref(),
+            Some(&self.path),
+            name,
+            bytes,
+        ) {
+            Ok(said) => println!("{said}"),
+            Err(refusal) => println!("note: {refusal}"),
         }
     }
 
-    /// §7.5.6's update, written beside the document rather than over it.
-    ///
-    /// Rule 2 in one method: the core produced the bytes and the host owns the filesystem.
-    /// `.edited.pdf` appended rather than the file replaced, because overwriting somebody's
-    /// document is a decision this program has not been given.
+    /// §7.5.6's update, written beside the document rather than over it or an earlier update, by
+    /// the writer every window uses (ADR 4031).
     pub(crate) fn write_saved(&self, bytes: &[u8]) {
-        let path = self.path.with_extension("edited.pdf");
-        match std::fs::write(&path, bytes) {
-            Ok(()) => println!("saved {} bytes to {}", bytes.len(), path.display()),
-            Err(error) => println!("note: cannot write {}: {error}", path.display()),
+        match viewer_host::saving::saved(&self.path, bytes) {
+            Ok(said) => println!("{said}"),
+            Err(refusal) => println!("note: {refusal}"),
         }
     }
 

@@ -1116,10 +1116,11 @@ impl EmbeddedGoTo {
                     }
                     lineage.pop();
                 }
+                // Table 205's `/N` is "\[t]he name of the file in the `EmbeddedFiles` name tree",
+                // so the tree is asked for that key and nothing else is: a file of the same
+                // display name elsewhere is not the child the action names (ADR 4033).
                 TargetStep::NamedChild(name) => {
-                    let attachment = crate::attachment::attachments(&current)
-                        .into_iter()
-                        .find(|attachment| attachment.name == *name)
+                    let attachment = crate::attachment::named(&current, name)
                         .ok_or_else(|| TargetError::NoSuchChild(name.clone()))?;
                     lineage.push(Arc::new(open_embedded(&current, &attachment)?));
                 }
@@ -1196,6 +1197,10 @@ fn attached_file(
     crate::attachment::of_annotation(document, dict)
 }
 
+/// What a `GoToE` says of a `/T` step whose `/R` is absent or neither of Table 205's two values.
+const UNREADABLE_STEP: &str = "GoToE: a /T step states no /R, or one other than Table 205's P and \
+                               C, so the document the action names cannot be found";
+
 /// Tables 204 and 205, read into [`EmbeddedGoTo`].
 ///
 /// `None` where `/D` is absent, which the table makes required: an action naming no destination
@@ -1205,24 +1210,38 @@ fn embedded_go_to(document: &Document, dict: &Dictionary) -> Option<Action> {
     if destination.is_null() {
         return None;
     }
+    // Every way a chain can fail to be read to its end is a refusal, never a shorter path: a
+    // shortened path lands in an intermediate document and resolves `/D` there, which is a
+    // different document from the one the action names. Table 205 makes `/R` "(Required)" with
+    // the values `P` and `C`, so a step with no `/R` or another value states no step at all, and
+    // a chain still going at `MAX_TARGET_DEPTH` is one this reader will not walk to its end.
     let mut path = Vec::new();
     let mut target = document.get_key(dict, "T").as_dict().cloned();
-    for _ in 0..MAX_TARGET_DEPTH {
-        let Some(step) = target else { break };
+    while let Some(step) = target {
+        if path.len() >= MAX_TARGET_DEPTH {
+            return Some(Action::Refused(
+                "GoToE: the /T chain runs past the 32 steps this reader walks, so the document it \
+                 names is not reached and no intermediate one is shown in its place",
+            ));
+        }
         let relationship = document.get_key(&step, "R");
         let Some(relationship) = relationship.as_name() else {
-            break;
+            return Some(Action::Refused(UNREADABLE_STEP));
         };
         match relationship.as_bytes() {
             b"P" => path.push(TargetStep::Parent),
             b"C" => match child_step(document, &step) {
                 Some(child) => path.push(child),
                 // A `/R /C` naming neither a name nor a page-and-annotation pair states no
-                // child; the path stops here rather than silently skipping an element, because
-                // a shortened path would land in the wrong document.
-                None => return Some(Action::Refused(refused(b"GoToE")?)),
+                // child.
+                None => {
+                    return Some(Action::Refused(
+                        "GoToE: a /T step with /R /C names no child — neither /N nor /P and /A — \
+                         so the document the action names cannot be found",
+                    ));
+                }
             },
-            _ => break,
+            _ => return Some(Action::Refused(UNREADABLE_STEP)),
         }
         target = document.get_key(&step, "T").as_dict().cloned();
     }
@@ -2853,6 +2872,56 @@ mod tests {
                 page: AttachmentPage::Named("start".to_owned()),
                 annotation: AttachmentIndex::Name("the file".to_owned())
             })
+        );
+    }
+
+    /// A `/T` chain that cannot be read to its end is refused, never cut short: Table 205 makes
+    /// `/R` required with the two values `P` and `C`, so a step with no `/R`, an `/R` of any other
+    /// value, or a chain still going past the depth this reader walks would leave the path in an
+    /// intermediate document — the result the `/R /C` arm with no child already refuses.
+    #[test]
+    fn a_target_chain_cut_short_is_refused() {
+        let refused = |target: &str| {
+            let document =
+                document(&[format!("<< /Type /Action /S /GoToE /D (d) /T {target} >>").as_str()]);
+            let catalog = document.get(ObjectId::new(1, 0));
+            let read = read(&document, &catalog);
+            assert!(
+                matches!(read.as_slice(), [Action::Refused(_)]),
+                "{target} reads as {read:?}"
+            );
+        };
+
+        refused("<< /R /C /N (a.pdf) /T << /R /X /N (b.pdf) >> >>");
+        refused("<< /R /C /N (a.pdf) /T << /N (b.pdf) >> >>");
+        let mut deep = "<< /R /P >>".to_owned();
+        for _ in 0..super::MAX_TARGET_DEPTH {
+            deep = format!("<< /R /P /T {deep} >>");
+        }
+        refused(&deep);
+    }
+
+    /// Table 205's `/N` is "\[t]he name of the file in the `EmbeddedFiles` name tree", so a child is
+    /// looked up by its key in that tree and nowhere else: a catalog `/AF` file whose `/UF`
+    /// happens to equal the key is not the tree's entry, and a tree entry with no embedded file
+    /// stream is no child to open.
+    #[test]
+    fn a_named_child_is_the_tree_entry_and_not_a_file_of_the_same_name() {
+        let document = document(&[
+            "<< /Type /Action /S /GoToE /D (d) /T << /R /C /N (a.pdf) >> \
+             /Names << /EmbeddedFiles << /Names [(a.pdf) 2 0 R] >> >> /AF [3 0 R] >>",
+            "<< /Type /Filespec /F (a.pdf) >>",
+            "<< /Type /Filespec /UF (a.pdf) /EF << /F 4 0 R >> >>",
+            "<< /Type /EmbeddedFile /Length 8 >>\nstream\n%PDF-1.7\nendstream",
+        ]);
+        let catalog = document.get(ObjectId::new(1, 0));
+        let target = match read(&document, &catalog).as_slice() {
+            [Action::GoToE(target)] => target.clone(),
+            other => panic!("one embedded go-to, got {other:?}"),
+        };
+        assert_eq!(
+            target.target_in(&[std::sync::Arc::new(document)]).err(),
+            Some(TargetError::NoSuchChild("a.pdf".to_owned()))
         );
     }
 

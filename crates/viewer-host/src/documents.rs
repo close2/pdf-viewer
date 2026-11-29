@@ -527,19 +527,21 @@ impl Named {
     /// ISO 32000-2 §O.2.1's `ef` opens an embedded file out of the document's `/EmbeddedFiles` name
     /// tree, and that file has no path on this machine: its bytes are the holding document's. What it is given is a name beside the holding document — the directory
     /// §12.7.6.4's import and a save resolve against — made of the last component of the name the
-    /// document filed it under, because that name is a string the *document* wrote (§7.11.4's
-    /// `/F` is "a platform-dependent encoding") and a name that is a path is not followed. A name
-    /// with no last component — empty, or `..` — is given the key's own words, which is a choice:
-    /// no clause says what an embedded file with no usable name is called.
+    /// document filed it under, cleaned by [`crate::saving::file_name`] as a saved attachment's is,
+    /// because that name is a string the *document* wrote (§7.11.4's `/F` is "a platform-dependent
+    /// encoding") and a name that is a path is not followed. A name with no file name in it —
+    /// empty, or `..` — is called `embedded file`, which is a choice: no clause says what an
+    /// embedded file with no usable name is called. A save from its tab goes through
+    /// [`crate::saving::saved`], so it never writes over the container's own update (ADR 4031).
     #[must_use]
     pub fn embedded(
         directory: Option<&std::path::Path>,
         name: &str,
         fragment: Option<String>,
     ) -> Self {
-        let single = std::path::Path::new(name).file_name().map_or_else(
-            || std::path::PathBuf::from("embedded file"),
-            std::path::PathBuf::from,
+        let single = crate::saving::file_name(name).map_or_else(
+            |_refused| std::path::PathBuf::from("embedded file"),
+            |cleaned| std::path::PathBuf::from(cleaned.name),
         );
         Self {
             path: directory.map_or_else(|| single.clone(), |directory| directory.join(&single)),
