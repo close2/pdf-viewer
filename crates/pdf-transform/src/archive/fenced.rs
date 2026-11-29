@@ -41,7 +41,18 @@ pub(super) const STRAY_BYTES: &str = "file-structure/hexadecimal-string-holds-on
 /// name that is not UTF-8 (ISO 19005-2 section 6.1.8), and a transfer function other than the
 /// identity, stated by a graphics state's `/TR` or `/TR2` or by a halftone (ISO 19005-2 section
 /// 6.2.5, ISO 19005-4 section 6.2.5).
-pub(super) const ROWS: [&str; 9] = [
+///
+/// **And the four page-only faults the owner's answer A1176 adds** (`doc/adr/3996`): an inline
+/// image under `LZWDecode` or `Crypt` (ISO 19005-2 section 6.1.10, ISO 19005-4 section 6.1.9), an
+/// `ri` operand naming no intent ISO 32000-2 defines (ISO 19005-2 section 6.2.6) where
+/// `content-as-drawn` did not write it as the intent §8.6.5.8 draws, a composite font whose `CMap`
+/// is neither embedded nor predefined (ISO 19005-2 section 6.2.11.3.3, ISO 19005-4 section
+/// 6.2.10.3.3), and a content stream nesting `q` past ISO 19005-2 section 6.1.13's limit. A limit
+/// an *object* passes is not a page's, and keeps its refusal. A value written in a content stream
+/// past the same subclause's bounds is not here yet: `super::integer_reals` answers its integers
+/// losing nothing, and is prepared after these pages are chosen, so a photograph taken here would
+/// take pages the lossless rewrite keeps (`doc/adr/3996`).
+pub(super) const ROWS: [&str; 14] = [
     OPERATORS,
     "graphics/inline-image-interpolation-is-off",
     STRAY_BYTES,
@@ -51,7 +62,25 @@ pub(super) const ROWS: [&str; 9] = [
     TRANSFER,
     SECOND_TRANSFER,
     HALFTONE_TRANSFER,
+    INLINE_IMAGE_FILTERS,
+    RENDERING_INTENT_OPERATOR,
+    CMAP_EMBEDDED,
+    CMAP_PREDEFINED,
+    "implementation-limits/graphics-state-nesting",
 ];
+
+/// ISO 19005-2 section 6.1.10's and ISO 19005-4 section 6.1.9's inline image filter row.
+pub(super) const INLINE_IMAGE_FILTERS: &str = "file-structure/inline-image-filters";
+
+/// ISO 19005-2 section 6.2.6's row for the `ri` operator's operand.
+pub(super) const RENDERING_INTENT_OPERATOR: &str =
+    "graphics/rendering-intent-operator-names-one-of-four";
+
+/// The row whose places name a composite font naming a `CMap` neither embedded nor predefined.
+const CMAP_EMBEDDED: &str = "fonts/cmap-embedded-or-predefined";
+
+/// The row whose places name an embedded `CMap` whose `/UseCMap` names one that is not predefined.
+const CMAP_PREDEFINED: &str = "fonts/cmap-uses-only-predefined-cmaps";
 
 /// What the failed fenced rows hold on the document's pages.
 #[derive(Debug, Default)]
@@ -157,10 +186,16 @@ pub(super) fn pages(
                     Some(pages) => pages,
                     None => continue,
                 }
-            } else if row == TYPE3_WIDTHS {
+            } else if row == RENDERING_INTENT_OPERATOR
+                && drawn.is_some_and(super::as_drawn::Drawn::intents_written)
+            {
+                // Written as the intent §8.6.5.8 draws, which keeps the page's text and takes the
+                // photograph's place (`super::as_drawn`, `doc/adr/3997`).
+                continue;
+            } else if row == TYPE3_WIDTHS || row == CMAP_EMBEDDED || row == CMAP_PREDEFINED {
                 // Restated in the procedures where the profile granted that loss, which keeps the
                 // pages' text and takes their place (`super::type3_widths`, `doc/adr/2907`).
-                if type3_restated {
+                if row == TYPE3_WIDTHS && type3_restated {
                     continue;
                 }
                 let reached =
@@ -450,10 +485,13 @@ fn with_font_parts(document: &Document, mut reached: BTreeSet<ObjectId>) -> BTre
 /// The row whose places name a Type 3 font rather than a page (ISO 19005-4 section 6.2.10.5).
 const TYPE3_WIDTHS: &str = "fonts/type3-glyph-procedures-state-their-width";
 
-/// The pages a Type 3 width row's faults are on, or `None` where they are not all known.
+/// The pages a Type 3 width row's or a `CMap` row's faults are on, or `None` where they are not all
+/// known.
 ///
 /// ISO 19005-4 section 6.2.10.5's glyph procedure width is reported at its font, which no page
-/// holds, so the pages are the ones whose resources reach the font; the validator keeps every
+/// holds, and the `CMap` rows at the font or at the `CMap` stream it names; so the pages are the ones
+/// whose resources reach the object, and every one of them is photographed, which leaves the
+/// object in no page of the output (A1176, `doc/adr/3996`). The validator keeps every
 /// object it named past the places it lists (`pdf_archive::Named`), and a font written directly
 /// in a resource dictionary is reported at its page. A font an annotation's appearance reaches
 /// keeps the refusal, as an operator there does, because a photograph leaves `/Annots` (ADR

@@ -17292,6 +17292,10 @@ mod state_fonts;
 #[path = "archive/unreferenced_resources.rs"]
 mod unreferenced_resources;
 
+#[path = "archive/content_stream_photographs.rs"]
+mod content_stream_photographs;
+#[path = "archive/every_loss_stated.rs"]
+mod every_loss_stated;
 #[path = "archive/packet_pages.rs"]
 mod packet_pages;
 #[path = "archive/packet_removed.rs"]

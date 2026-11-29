@@ -113,6 +113,31 @@ pub(super) fn stray_bytes_written(
     })
 }
 
+/// ISO 19005-2 section 6.2.6's row for an `ri` operand naming no intent ISO 32000-2 defines, where
+/// the profile grants `content-as-drawn` and `super::super::as_drawn` wrote every such operand as
+/// `RelativeColorimetric`, the intent §8.6.5.8 says a processor uses for a name it does not
+/// recognise, where the page draws the same (owner answer A1176, `doc/adr/3997`). The producer's
+/// name is gone, which is the loss. `None` elsewhere, and the photograph is asked next.
+pub(super) fn intents_written(
+    judgement: &Judgement,
+    authorised: Authorisations,
+    prepared: &Prepared,
+) -> Option<Decision> {
+    (judgement.id == crate::archive::fenced::RENDERING_INTENT_OPERATOR
+        && authorised.grants(Loss::ContentAsDrawn)
+        && prepared
+            .as_drawn
+            .as_ref()
+            .is_ok_and(crate::archive::as_drawn::Drawn::intents_written))
+    .then(|| {
+        answer_of(
+            Answer::Loses(Loss::ContentAsDrawn, Rewrite::RunWrittenAsDrawn),
+            authorised,
+            prepared,
+        )
+    })
+}
+
 /// This family's rows of [`super::REFUSED_BY_NAME`].
 pub(super) const REFUSED_BY_NAME: &[(&str, Because)] = &[
     // ISO 19005-2 section 6.7.3.2 asks for space characters *inside show strings*, which is the
@@ -160,7 +185,9 @@ const CONTENT_STREAM_IS_THE_PRODUCERS: &str = "this requirement is failed by byt
      doc/pdf-a-conversion-limits.md section 5.2. The two exceptions are closed: doc/questions/A50's list \
      of operator spellings the standard itself documents as equivalent, applied only where a \
      deprecation rule names one, and doc/questions/A978's inline image /I written false under the \
-     loss image-smoothing — and this is neither";
+     loss image-smoothing — and this is neither. A profile granting page-as-image photographs the \
+     page at PDF/A-2b and PDF/A-4, which leaves the stream out of the output (doc/questions/A1176); \
+     PDF/A-2u and PDF/A-2a keep this refusal, because a photograph's page has no text";
 
 /// Why an unrecognised `ri` operand is not restated, where an `/RI` entry's answer differs.
 const RENDERING_INTENT_OPERAND: &str = "the rendering intent operator's operand names an intent \
@@ -169,7 +196,9 @@ const RENDERING_INTENT_OPERAND: &str = "the rendering intent operator's operand 
      this verb carries byte for byte, which is ADR 0816's fence. The same name in a graphics \
      state's RI entry or an image dictionary's Intent entry is not refused for this reason: that \
      is an object, and doc/pdf-a-conversion-limits.md's own answer for it is a rewrite nobody \
-     has built";
+     has built. A profile granting content-as-drawn writes the operand as RelativeColorimetric \
+     where the page draws the same, and one granting page-as-image photographs the page at \
+     PDF/A-2b and PDF/A-4 (doc/questions/A1176)";
 
 /// The row whose repair ISO 32000-2 §7.3.4.3 states the result of.
 pub(super) const ODD_HEXADECIMAL_DIGITS: &str = "file-structure/hexadecimal-string-digits";

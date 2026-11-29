@@ -352,7 +352,7 @@ pub(super) const REFUSED_BY_NAME: &[(&str, Because)] = &[
     ),
     (
         "implementation-limits/graphics-state-nesting",
-        Because::NotThisTarget(IMPLEMENTATION_LIMITS),
+        Because::NotThisTarget(LIMITS_IN_A_CONTENT_STREAM),
     ),
     (
         "implementation-limits/integer-values",
@@ -422,6 +422,15 @@ pub(in crate::archive) const IMPLEMENTATION_LIMITS: &str = "ISO 19005-2 section 
      — its section 6.1 runs to 6.1.12 — so a large-format drawing, a deeply nested content \
      stream or a 40-colourant DeviceN space can be PDF/A-4 and cannot be PDF/A-2. Ask for \
      PDF/A-4";
+
+/// Why a limit a content stream exceeds is refused where no photograph took its page (A1176).
+const LIMITS_IN_A_CONTENT_STREAM: &str = "ISO 19005-2 section 6.1.13 sets a hard limit a content \
+     stream of this document exceeds — its q and Q nesting, or a number, string or name written \
+     in it — and meeting it inside the stream is an edit to what the page says. A profile \
+     granting page-as-image photographs every page holding such a stream at PDF/A-2b, which \
+     leaves the stream out of the output (doc/questions/A1176); PDF/A-2u and PDF/A-2a keep this \
+     refusal, because a photograph's page has no text. ISO 19005-4 states no implementation-limits \
+     subclause at all, so the document can be PDF/A-4 as it is. Ask for PDF/A-4";
 
 /// What an operator is told when `/Info` moves into the XMP packet.
 ///

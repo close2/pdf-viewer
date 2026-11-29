@@ -46,8 +46,10 @@ use super::recovered::{NotHeld, RecoveredCatalog, RecoveredStructure};
 use super::report::{AttachmentAnswer, AttachmentOutcome};
 
 mod fonts;
+mod requirements;
 
 pub(super) use fonts::{FontsStated, entries as font_entries};
+pub(super) use requirements::{RequirementStated, entries as requirement_entries};
 
 /// The most objects one statement lists.
 ///

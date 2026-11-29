@@ -288,7 +288,7 @@ const DANGLING: [&str; 3] = [
 ///
 /// The objects keep their numbers and entries, so a catalog that named no page tree still names
 /// none; only the strings and streams are ciphertext.
-fn encrypted(bytes: &[u8]) -> Vec<u8> {
+pub(super) fn encrypted(bytes: &[u8]) -> Vec<u8> {
     use pdf_syntax::serialize::{Assembly, Form, Options};
     let source = Document::open_with_limits(bytes.to_vec(), Limits::DEFAULT).expect("it opens");
     let mut assembly = Assembly::new(vec![&source]);

@@ -2258,6 +2258,32 @@ fn check_rows(
     Ok(())
 }
 
+/// The losses `append-statement` states at `site` by the places the validator found the source
+/// failing it, where the page lists no record of the site's own (`doc/adr/3995`).
+///
+/// `Some` exactly where the decision table answers the requirement with one loss whatever the
+/// document holds, so that the page's `Loss:` line is true of every document that fails it. Not
+/// at the sites whose page lists records of their own ([`steps::stated_by_its_records`],
+/// [`DERIVABLE`]) or whose keeping step is the packet's or the information dictionary's, which
+/// list what that step removed.
+pub(in crate::archive) fn stated_by_requirement(site: &str) -> Option<Losses> {
+    if steps::stated_by_its_records(site)
+        || DERIVABLE.contains(&site)
+        || PRESERVABLE_PACKETS.contains(&site)
+        || PRESERVABLE_INFORMATION.contains(&site)
+        || decision::conditional(site).is_some()
+    {
+        return None;
+    }
+    REMEDIES
+        .iter()
+        .find(|remedy| remedy.requirement == site)
+        .and_then(|remedy| match remedy.answer {
+            Answer::Loses(loss, _) => Some(Losses::one(loss)),
+            _ => None,
+        })
+}
+
 /// The two answers `doc/adr/1285` and `doc/adr/1286` refuse by name rather than read and ignore.
 ///
 /// A `preserve` that keeps the object where it is has no second mechanism, so a row naming a
@@ -2275,16 +2301,33 @@ fn check_what_moves_nothing(row: &Row) -> Result<(), ConfigError> {
     // operator row, whose runs are reported one at a time (`doc/adr/2638`), and at the Type 3 width
     // row, whose widths are reported one glyph procedure at a time (`doc/adr/2917`), and refused by
     // name at every other.
-    if row.states_the_loss
-        && !DERIVABLE.contains(&row.site.as_str())
-        && !keeps_per_object(row)
-        && !statement_hands_on(&row.site)
-    {
+    //
+    // **And as a site's own first step, at every site whose `discard` takes a loss the decision
+    // table names** (`doc/adr/3995`): the page lists the requirement, the loss and every place the
+    // validator found the source failing it, so every loss a profile takes can be stated. A site
+    // whose answer loses nothing is a stated rewrite, which A1177 keeps off the page, and a site
+    // whose loss each document decides is passed over until the page is composed after the
+    // decisions; both carry their sentence into the report.
+    let site = row.site.as_str();
+    let stated_here = DERIVABLE.contains(&site)
+        || keeps_per_object(row)
+        || steps::stated_by_its_records(site)
+        || (row.remedy == Kind::Discard && stated_by_requirement(site).is_some());
+    if row.states_the_loss && !stated_here {
+        let why = if row.remedy != Kind::Discard {
+            steps::STATED_ONLY_PER_OBJECT
+        } else if decision::conditional(site).is_some_and(|answer| !answer.losses().is_empty()) {
+            steps::A_LOSS_DECIDED_PER_DOCUMENT
+        } else if decision::answered_without_authorisation(site) {
+            steps::A_STATED_REWRITE_IS_NO_LOSS
+        } else {
+            steps::NO_LOSS_TO_STATE
+        };
         return Err(ConfigError::NotBuiltThatWay {
             line: row.line,
             site: row.site.clone(),
             asked: format!("the step {:?}", steps::APPEND_STATEMENT),
-            why: steps::STATED_ONLY_PER_OBJECT,
+            why,
         });
     }
     if row.shipped_cmaps && row.site == UNEMBEDDABLE_CHAIN {
@@ -3590,6 +3633,92 @@ mod tests {
                 .iter()
                 .find(|site| site.requirement == "graphics/image-interpolation-is-off")
                 .is_some_and(|site| site.shapes.is_empty())
+        );
+    }
+
+    /// Reads `try = ["append-statement", "discard"]` at `site` at the first target that binds it,
+    /// with the reason the statement step was passed over, where it was.
+    fn stating(site: &str) -> Option<(Configuration, Target, Option<&'static str>)> {
+        let target = Target::ALL
+            .into_iter()
+            .find(|target| requirement_binds(site, *target))?;
+        let text = format!("[site.\"{site}\"]\ntry = [\"append-statement\", \"discard\"]\n");
+        let config = Configuration::read(&text, target).ok()?;
+        let why = config
+            .skipped()
+            .into_iter()
+            .find(|skipped| skipped.step == steps::APPEND_STATEMENT)
+            .map(|skipped| skipped.why);
+        Some((config, target, why))
+    }
+
+    #[test]
+    fn every_loss_a_discard_takes_has_a_stated_fate_and_a_stated_rewrite_stays_off_the_page() {
+        // `doc/adr/3995` (2320-L06) and the owner's A1177: every requirement the decision table
+        // answers with a loss whatever the document holds is listed on the statement page, by
+        // records of its own or by the places the source failed it at; one whose loss each
+        // document decides is passed over by that sentence; and one whose answer is a rewrite
+        // that loses nothing — ADR 3913's removal of stray XMP character data among them — is
+        // passed over by A1177's, never listed. The population is the decision table's.
+        let mut by_requirement = 0_usize;
+        for remedy in REMEDIES {
+            let site = remedy.requirement;
+            let Some((config, target, why)) = stating(site) else {
+                continue;
+            };
+            let per_document =
+                decision::conditional(site).is_some_and(|answer| !answer.losses().is_empty());
+            match remedy.answer {
+                Answer::Loses(loss, _) if !per_document => {
+                    let own_records = steps::stated_by_its_records(site)
+                        || DERIVABLE.contains(&site)
+                        || PRESERVABLE_PACKETS.contains(&site)
+                        || PRESERVABLE_INFORMATION.contains(&site);
+                    if own_records {
+                        continue;
+                    }
+                    assert_eq!(
+                        stated_by_requirement(site),
+                        Some(Losses::one(loss)),
+                        "{site}"
+                    );
+                    assert_eq!(why, None, "{site}: the step is admitted");
+                    by_requirement += 1;
+                    assert!(
+                        config.preservations(target).iter().any(|preservation| {
+                            preservation.site == site && preservation.statement.is_some()
+                        }),
+                        "{site}: the plan carries the statement"
+                    );
+                }
+                Answer::Loses(..) => {
+                    assert_eq!(stated_by_requirement(site), None, "{site}");
+                    assert_eq!(why, Some(steps::A_LOSS_DECIDED_PER_DOCUMENT), "{site}");
+                }
+                Answer::Mechanical(_) | Answer::Stated(..) | Answer::OrStated(..) => {
+                    assert_eq!(stated_by_requirement(site), None, "{site}");
+                    // A row waiting on bytes the caller supplies is answered without a loss
+                    // only once they are given, and is no stated rewrite until then.
+                    let expected = if decision::answered_without_authorisation(site) {
+                        steps::A_STATED_REWRITE_IS_NO_LOSS
+                    } else {
+                        steps::NO_LOSS_TO_STATE
+                    };
+                    if !per_document {
+                        assert_eq!(why, Some(expected), "{site}");
+                    }
+                }
+                _ => assert_eq!(stated_by_requirement(site), None, "{site}"),
+            }
+        }
+        assert!(by_requirement > 20, "{by_requirement}");
+        // ADR 3913's removal, named: the row whose stray character data is cut is a stated
+        // rewrite, so no profile lists it on the page (A1177).
+        let stray = "metadata/xmp-character-data-only-in-simple-values";
+        assert_eq!(stated_by_requirement(stray), None);
+        assert_eq!(
+            stating(stray).and_then(|(_, _, why)| why),
+            Some(steps::A_STATED_REWRITE_IS_NO_LOSS)
         );
     }
 

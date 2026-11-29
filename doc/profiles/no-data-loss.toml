@@ -12,10 +12,10 @@
 # operator who has a converter writes their own profile with base = "no-data-loss" and a
 # derive:<tool>:attach row (doc/rfc/0014 section 6).
 #
-# At a presentation site the answer is try = ["append-statement", "discard"]. This version sets
-# append-statement's page at the two embedded-file rows only (config/steps.rs), so at every other
-# site the first step is passed over with its sentence and the loss is taken as discard takes it,
-# named in the report and in xmpMM:History, until the page is built there. The three
+# At a presentation site the answer is try = ["append-statement", "discard"]. The page lists
+# every loss such a site takes (doc/adr/3995); a site whose loss each document decides, or whose
+# answer loses nothing (A1177), passes the first step over with its sentence, and the loss or the
+# rewrite is named in the report and in xmpMM:History. The three
 # transfer-function sites keep keep-everything's answer, because a transfer function decides what
 # a screen shows and no shipped profile authorises its removal (doc/adr/1964).
 

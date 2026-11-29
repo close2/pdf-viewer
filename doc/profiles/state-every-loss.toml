@@ -12,14 +12,25 @@
 # packet a page lays out is left off that page and listed (doc/adr/2682); every other information site keeps, else stops, until the
 # executor carries the second step there (doc/rfc/0014 section 3, config/steps.rs).
 #
-# At a presentation site the answer is try = ["append-statement", "discard"]. This version sets
-# append-statement's page at the two embedded-file rows, the three halftone rows, the ActualText row,
-# the font row, the operator row and the Type 3 width row (config/steps.rs, doc/adr/2562,
-# doc/adr/2600, doc/adr/2638, doc/adr/2892, doc/adr/2917), where a page that cannot be composed hands its objects to
-# discard; at every other site the first step is passed over with its sentence and the loss is
-# taken as discard takes it, named in the report and in xmpMM:History, until the page is built there. The three
-# transfer-function sites keep keep-everything's answer, because a transfer function decides what
-# a screen shows and no shipped profile authorises its removal (doc/adr/1964).
+# At a presentation site the answer is try = ["append-statement", "discard"]. The page lists every
+# loss such a site takes (doc/adr/3995): the embedded-file rows, the three halftone rows, the
+# ActualText row, the font row, the operator row and the Type 3 width row list records of their
+# own (doc/adr/2562, doc/adr/2600, doc/adr/2638, doc/adr/2892, doc/adr/2917), and every other site
+# whose discard takes the loss the decision table names lists the requirement, the loss and each
+# place the source failed it at. A page that cannot be composed hands its objects to discard, said
+# in the report. Two kinds of site pass the first step over with its sentence: a site whose loss
+# each document decides (the field appearances, the stream filters, the base standard's repairs),
+# whose loss is named in the report and in xmpMM:History, and a site whose answer loses nothing.
+#
+# A stated rewrite is not a loss this page lists, by the owner's answer A1177 (Q1177, Option 2):
+# a rewrite the decision table answers as stated, rather than as a loss — among them ADR 3913's
+# removal of character data standing outside every simple value of a producer's XMP packet — is
+# named in the report and in xmpMM:History, and stays off the appended page, under this profile
+# and every other. The page states what was lost; a stated rewrite is the converter saying what it
+# wrote, and the owner drew the line there.
+#
+# The three transfer-function sites keep keep-everything's answer, because a transfer function
+# decides what a screen shows and no shipped profile authorises its removal (doc/adr/1964).
 
 [profile]
 name = "state-every-loss"
@@ -101,8 +112,10 @@ try = ["append-statement", "discard"]
 [site."annotations/appearance-dictionary-holds-only-normal"]
 try = ["append-statement", "discard"]
 
+# A widget's or a field's action is behaviour the window does not show, and as-if-printed and
+# as-shown both discard it; this profile discards it and states it (2320-L07, doc/adr/3995).
 [site."forms/no-action-on-widget-or-field"]
-remedy = "stop"
+try = ["append-statement", "discard"]
 
 [site."forms/no-action-on-widget-or-field".target."4f"]
 remedy = "preserve"
@@ -114,6 +127,32 @@ try = ["append-statement", "discard"]
 
 [site."forms/no-needs-rendering"]
 remedy = "discard"
+
+# The actions ISO 19005-2 section 6.5 and ISO 19005-4 section 6.6 forbid: behaviour, which none of
+# the window's marks carry, so each is discarded and stated (doc/adr/3995).
+[site."actions/no-launch-multimedia-or-form-actions"]
+try = ["append-statement", "discard"]
+
+[site."actions/no-deprecated-set-state-or-no-op-actions"]
+try = ["append-statement", "discard"]
+
+[site."actions/no-javascript-action"]
+try = ["append-statement", "discard"]
+
+[site."actions/no-optional-content-or-view-action"]
+try = ["append-statement", "discard"]
+
+[site."actions/optional-content-or-view-action-only-in-engineering-files"]
+try = ["append-statement", "discard"]
+
+[site."actions/named-action-is-page-navigation"]
+try = ["append-statement", "discard"]
+
+[site."actions/no-additional-actions-dictionary"]
+try = ["append-statement", "discard"]
+
+[site."actions/additional-actions-outside-widgets-hold-only-annotation-triggers"]
+try = ["append-statement", "discard"]
 
 [site."file-structure/no-encryption"]
 try = ["append-statement", "discard"]
