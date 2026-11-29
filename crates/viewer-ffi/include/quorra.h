@@ -224,6 +224,14 @@ extern "C" {
  * the document enforces — today the print scaling quorra_print's dialogue offers. Its default level
  * is QUORRA_RESTRICT_WARN, the owner's (doc/questions/A834, ADR 2840). */
 #define QUORRA_RESTRICTED_ENFORCE 10u
+/* ISO 32000-2 §12.7.4.1's Table 227 bit 1 and §12.5.3's Table 167 bit 7, ReadOnly: filling in a
+ * field or retyping an annotation the document marks read-only. Its default level is
+ * QUORRA_RESTRICT_ON, the owner's (doc/questions/A1156, ADR 4007). */
+#define QUORRA_RESTRICTED_READ_ONLY 11u
+/* ISO 32000-2 §8.11.4.3's Table 99 /Locked: switching a group the configuration locks with
+ * quorra_set_group. quorra_panel_action's locked is set only where this level is
+ * QUORRA_RESTRICT_ON (ADR 4008). */
+#define QUORRA_RESTRICTED_LOCKED_LAYER 12u
 
 /* §12.8.1's third question: what a reader does where the document's own §12.8.4 material settles
  * nothing about revocation. Nothing computes a clean answer out of an absent one either way — RFC

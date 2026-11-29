@@ -869,7 +869,8 @@ impl Restrictions {
 /// because opening a document is the first thing any of them does (ADR 1167). Table 286's media
 /// hand-off is asked wherever a rendition action is activated, which every window does through
 /// `viewer_core` (ADR 1961), and an XFA form's declined save wherever a window saves, which is
-/// `viewer_core`'s save in every window (ADR 2763).
+/// `viewer_core`'s save in every window (ADR 2763). A read-only field or annotation is reached
+/// by the same edits, and a locked layer by every window's layer panel (ADRs 4007, 4008).
 #[must_use]
 pub const fn inert(operation: Operation) -> &'static str {
     match operation {
@@ -882,7 +883,9 @@ pub const fn inert(operation: Operation) -> &'static str {
         | Operation::Process
         | Operation::HandOverMedia
         | Operation::Save
-        | Operation::OverridePreference => "",
+        | Operation::OverridePreference
+        | Operation::ChangeReadOnly
+        | Operation::SwitchLockedLayer => "",
         Operation::Assemble => INERT,
     }
 }

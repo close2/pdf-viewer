@@ -32,9 +32,7 @@ impl Open {
         dropped: Option<(usize, (f32, f32))>,
     ) -> Option<Done> {
         match edit {
-            crate::command::Edit::SetField { field, value } => {
-                Some(Done::SetField { field, value })
-            }
+            crate::command::Edit::SetField { field, value } => Some(Done::filled(field, value)),
             crate::command::Edit::ChooseFile {
                 field,
                 pathname,
@@ -45,6 +43,7 @@ impl Open {
                 pathname,
                 bytes,
                 mime,
+                past_read_only: false,
             }),
             crate::command::Edit::Detach { name } => Some(Done::Detach { name }),
             crate::command::Edit::Attach {
@@ -183,8 +182,15 @@ impl Open {
             Done::Detach { name } => {
                 self.view.detach(&self.document, name);
             }
-            Done::SetField { field, value } => {
+            Done::SetField {
+                field,
+                value,
+                past_read_only,
+            } => {
+                let level = self.view.reaches_read_only();
+                self.view.reach_read_only(*past_read_only);
                 self.view.set_field(&self.document, field, value);
+                self.view.reach_read_only(level);
             }
             // The sentence a refusal carries was said when the commit was made; a replay
             // reaches the same outcome and has nobody new to tell.
@@ -199,7 +205,10 @@ impl Open {
                 pathname,
                 bytes,
                 mime,
+                past_read_only,
             } => {
+                let level = self.view.reaches_read_only();
+                self.view.reach_read_only(*past_read_only);
                 self.view.choose_file(
                     &self.document,
                     field,
@@ -209,6 +218,7 @@ impl Open {
                         bytes: bytes.as_ref().to_vec(),
                     },
                 );
+                self.view.reach_read_only(level);
             }
             Done::Markup {
                 pages,

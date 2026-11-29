@@ -77,10 +77,25 @@ impl ViewState {
     /// a panel that wants to distinguish them has [`OptionalContent::is_locked`] and
     /// [`OptionalContent::state`].
     pub fn set_group(&mut self, group: ObjectId, on: bool) -> bool {
+        if self.group_locked(group) {
+            return false;
+        }
+        self.set_group_past_lock(group, on)
+    }
+
+    /// [`Self::set_group`] for a group `/Locked` names, once the reader's level has let the switch
+    /// through.
+    ///
+    /// Table 99's lock is the document limiting what its reader does, so whether it stands is the
+    /// reader's to set at four levels: the host asks
+    /// [`crate::restriction::Operation::SwitchLockedLayer`] of [`crate::restriction::locked`]
+    /// first and calls this where the verdict was not a refusal (ADR 4008). Otherwise the same
+    /// switch, radio-button collections included.
+    pub fn set_group_past_lock(&mut self, group: ObjectId, on: bool) -> bool {
         let Some(content) = self.optional_content.as_mut() else {
             return false;
         };
-        if content.is_locked(group) || content.state(group).is_none_or(|was| was == on) {
+        if content.state(group).is_none_or(|was| was == on) {
             return false;
         }
         content.apply(&[(group, if on { Change::On } else { Change::Off })], true);
@@ -88,5 +103,13 @@ impl ViewState {
         // — so it is recomputed here rather than left holding the value the change replaced.
         self.reapply_usage();
         true
+    }
+
+    /// Whether the configuration applied names this group in Table 99's `/Locked`.
+    #[must_use]
+    pub fn group_locked(&self, group: ObjectId) -> bool {
+        self.optional_content
+            .as_ref()
+            .is_some_and(|content| content.is_locked(group))
     }
 }

@@ -911,6 +911,10 @@ pub(crate) fn interacts(
 /// `scripted` replaces the field's bit 1 as the file and an import state it, since a script's
 /// property stands over the file's flag (ADR 1603); the annotation's own bits are read either
 /// way, so a script's `readonly = false` does not show a hidden widget. ADR 3413.
+///
+/// Neither `ReadOnly` is read where [`crate::view::AnnotationView::past_read_only`] holds: the
+/// reader's level for [`crate::restriction::Operation::ChangeReadOnly`] is not `on`, and the
+/// interaction the flag withholds is the restriction the reader lifted (ADR 4007).
 #[must_use]
 pub(crate) fn interacts_under(
     document: &Document,
@@ -922,6 +926,7 @@ pub(crate) fn interacts_under(
     // the file states.
     present(document, annotation, view)
         && !(is_widget(document, annotation)
+            && !view.past_read_only
             && scripted.unwrap_or_else(|| field_read_only(document, annotation, view)))
 }
 
@@ -973,7 +978,22 @@ pub(crate) fn present(
     if flags & FLAG_NO_VIEW != 0 && flags & FLAG_TOGGLE_NO_VIEW == 0 {
         return false;
     }
-    flags & FLAG_READ_ONLY == 0 || is_widget(document, annotation)
+    view.past_read_only || flags & FLAG_READ_ONLY == 0 || is_widget(document, annotation)
+}
+
+/// Whether Table 167 bit 7, `ReadOnly`, is set on a non-widget annotation, under the change an
+/// import made to its `/F`. The row has a widget's bit 7 ignored, its function taken by the field's
+/// own `ReadOnly`, so it is `false` there and Table 227 answers instead (ADR 4007).
+pub(crate) fn read_only(
+    document: &Document,
+    annotation: &Dictionary,
+    view: crate::view::AnnotationView<'_>,
+) -> bool {
+    let stated = flags_as_stated(document, annotation);
+    let flags = view
+        .flags
+        .map_or(stated, |change| change.applied_to(stated));
+    flags & FLAG_READ_ONLY != 0 && !is_widget(document, annotation)
 }
 
 /// Whether §8.11.3.3 hides this annotation under the configuration `layers` describes.

@@ -485,6 +485,15 @@ fn the_argument_enumerations(expected: &mut BTreeMap<String, i64>) {
             "QUORRA_RESTRICTED_ENFORCE",
             viewer_ffi::RestrictedKind::Enforce,
         ),
+        // Table 227's and Table 167's `ReadOnly`, and Table 99's `/Locked` (ADRs 4007, 4008).
+        (
+            "QUORRA_RESTRICTED_READ_ONLY",
+            viewer_ffi::RestrictedKind::ReadOnly,
+        ),
+        (
+            "QUORRA_RESTRICTED_LOCKED_LAYER",
+            viewer_ffi::RestrictedKind::LockedLayer,
+        ),
     ] {
         expected.insert(name.to_owned(), kind as i64);
     }

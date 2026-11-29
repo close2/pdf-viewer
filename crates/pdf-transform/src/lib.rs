@@ -1827,6 +1827,20 @@ fn describe_restriction(operation: Operation, restriction: Restriction) -> Strin
             "its viewer preferences' /Enforce names /PrintScaling (ISO 32000-2 §12.2, Table 147)"
                 .to_owned()
         }
+        // A field's, an annotation's and a layer's own lock, each asked by the window whose
+        // person fills, retypes or switches it; no verb of this suite does any of the three
+        // (ADRs 4007, 4008).
+        Restriction::FieldReadOnly => {
+            "the field is marked ReadOnly (ISO 32000-2 §12.7.4.1, Table 227 bit 1)".to_owned()
+        }
+        Restriction::AnnotationReadOnly => {
+            "the annotation is marked ReadOnly (ISO 32000-2 §12.5.3, Table 167 bit 7)".to_owned()
+        }
+        Restriction::LayerLocked => {
+            "its optional content configuration's /Locked names the layer (ISO 32000-2 \
+             §8.11.4.3, Table 99)"
+                .to_owned()
+        }
     }
 }
 

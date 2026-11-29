@@ -675,6 +675,10 @@ pub(crate) enum Done {
         field: String,
         /// The value: characters, §12.7.5.4's chosen options, or nothing.
         value: pdf_model::view::Entered,
+        /// Whether the reader's level let this fill past Table 227's `ReadOnly`, as it stood when
+        /// the edit was made, so that a replay after the level changed reaches what happened
+        /// rather than what the new level would allow (ADR 4007).
+        past_read_only: bool,
     },
     /// §12.7.4.3's commit of what was typed into a field: Table 199's `/K` in its commit form,
     /// then `/V`, then Table 224's `/CO` (ADR 1592).
@@ -709,6 +713,8 @@ pub(crate) enum Done {
         bytes: pdf_model::attachment::filing::Payload,
         /// Table 44's media type, where the host knew one.
         mime: Option<String>,
+        /// [`Done::SetField`]'s, for the pathname the fill writes (ADR 4007).
+        past_read_only: bool,
     },
     /// §12.5.6.10's markup, over quadrilaterals in **default user space**.
     Markup {
@@ -779,6 +785,18 @@ pub(crate) enum Done {
 }
 
 impl Done {
+    /// A fill of a field, not yet past any read-only flag: [`crate::Viewer`] marks it so once the
+    /// reader's level has let it through (ADR 4007).
+    pub(crate) const fn filled(field: String, value: pdf_model::view::Entered) -> Self {
+        Self::SetField {
+            field,
+            value,
+            past_read_only: false,
+        }
+    }
+}
+
+impl Done {
     /// Whether applying or unapplying this entry moves the list `Query::Attachments` answers.
     ///
     /// What `Event::AttachmentsChanged` is sent for, and a file attached to a *page* counts:
@@ -807,6 +825,13 @@ pub(crate) struct Committed {
 pub(crate) enum Held {
     /// An edit, resolved.
     Edit(Done),
+    /// A switch of a layer Table 99's `/Locked` names, held for the reader's answer (ADR 4008).
+    Layer {
+        /// The optional content group.
+        group: ObjectId,
+        /// The state asked for.
+        on: bool,
+    },
     /// A document read and not yet processed — §12.11.6, held before anything else opening one
     /// does (ADR 1167).
     ///

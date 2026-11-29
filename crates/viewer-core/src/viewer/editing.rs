@@ -245,6 +245,15 @@ impl Viewer {
             return;
         }
         let standing = self.standing(id, operation, field_of(&edit), annotation_of(&edit));
+        // Table 227's and Table 167's `ReadOnly`, asked at their own level beside the edit's own
+        // operation: both are restrictions, and the stricter verdict is the one carried out
+        // (ADR 4007).
+        let past = self.read_only_standing(id, field_of(&edit), annotation_of(&edit));
+        let past_read_only = past.is_some();
+        let (operation, standing) = match past {
+            Some(past) => stricter((operation, standing), past),
+            None => (operation, standing),
+        };
         if let Standing::Refuse(refused) = standing {
             events.push(refused);
             return;
@@ -291,9 +300,22 @@ impl Viewer {
         // What was *done*, rather than what was asked for: `Edit::Markup` names its target as
         // "what is selected", and a replay after the selection moved would mark up something
         // else. See `open::Done`.
-        let Some(done) = open.resolve(edit, drag, dropped) else {
+        let Some(mut done) = open.resolve(edit, drag, dropped) else {
             return;
         };
+        // A refusal returned above, so a read-only restriction asserted here is one the reader's
+        // level let through.
+        if let crate::open::Done::SetField {
+            past_read_only: past,
+            ..
+        }
+        | crate::open::Done::ChooseFile {
+            past_read_only: past,
+            ..
+        } = &mut done
+        {
+            *past = past_read_only;
+        }
         // Characters the field's script refuses change nothing, so they are said rather than
         // logged, for the reason a duplicate attachment is (ADR 1592).
         if !matches!(standing, Standing::Refuse(_)) && said_instead(id, open, &done, events) {
@@ -371,6 +393,12 @@ impl Viewer {
                 self.process(document, fragment.as_deref(), events);
             }
             crate::open::Held::Edit(done) => commit(document, open, done, events),
+            // The locked layer the person was asked about: the `yes` releases the switch.
+            crate::open::Held::Layer { group, on } => {
+                if open.view.set_group_past_lock(group, on) {
+                    open.stale();
+                }
+            }
             // The save the person was asked about, whose `preSave` already ran: what the `yes`
             // releases is the writing and what follows it (ADR 2763).
             crate::open::Held::Save => Self::write(document, open, events),
@@ -447,6 +475,55 @@ impl Viewer {
     /// come after the person has dragged somewhere else, and what goes ahead on a `yes` has to be
     /// what they were asked about. Nothing selected is nothing copied and nothing said — a
     /// question about an empty copy would be a question about nothing.
+    /// §8.11.4.3's switch from a layer panel, asked of the reader's level where Table 99's
+    /// `/Locked` names the group (ADR 4008).
+    ///
+    /// The four verdicts are [`Self::edit`]'s: a refusal is said rather than dropped, which is
+    /// the switch a panel offered doing nothing visible otherwise.
+    pub(super) fn set_group(&mut self, group: ObjectId, on: bool, events: &mut Vec<Event>) {
+        use pdf_model::restriction::Operation;
+
+        let Some(id) = self.focused else { return };
+        let Some(open) = self.focused() else { return };
+        let level = self
+            .restrictions
+            .under(open.restrictions)
+            .level(Operation::SwitchLockedLayer)
+            .level();
+        let verdict = level.verdict(pdf_model::restriction::locked(&open.view, group));
+        let standing = Self::worded(id, Operation::SwitchLockedLayer, verdict);
+        let Some(open) = self.documents.get_mut(&id) else {
+            return;
+        };
+        let switch = |open: &mut Open| {
+            // §8.11 decides what is *drawn*, so a switch invalidates the display list and not
+            // merely the pixels.
+            if open.view.set_group_past_lock(group, on) {
+                open.stale();
+            }
+        };
+        match standing {
+            Standing::Refuse(refused) => events.push(refused),
+            Standing::Proceed => switch(open),
+            Standing::Warn(notes) => {
+                switch(open);
+                events.push(Event::Warned {
+                    document: id,
+                    operation: Operation::SwitchLockedLayer,
+                    notes,
+                });
+            }
+            Standing::Ask(notes) => {
+                open.asking = Some(crate::open::Held::Layer { group, on });
+                events.push(Event::Asking {
+                    document: id,
+                    operation: Operation::SwitchLockedLayer,
+                    notes,
+                });
+            }
+        }
+    }
+
     pub(super) fn copy(&mut self, events: &mut Vec<Event>) {
         use pdf_model::restriction::Operation;
 
@@ -544,17 +621,43 @@ impl Viewer {
     /// Separate from [`Self::standing`] because §12.11.6 is asked of a document that is not in
     /// this viewer yet: the level is the window's, there is nothing focused to read it from, and
     /// the wording of all four verdicts must still be the one wording (ADR 1167).
-    pub(super) fn verdict_of(
+    /// What the reader's level for [`pdf_model::restriction::Operation::ChangeReadOnly`] says of
+    /// an edit to a field or an annotation, where the document marks either read-only; `None`
+    /// where it marks neither (ADR 4007).
+    fn read_only_standing(
+        &self,
         id: DocumentId,
-        level: pdf_model::restriction::Level,
-        document: &pdf_syntax::Document,
-        operation: pdf_model::restriction::Operation,
         field: Option<&str>,
         annotation: Option<ObjectId>,
+    ) -> Option<(pdf_model::restriction::Operation, Standing)> {
+        use pdf_model::restriction::Operation;
+        let open = self.focused()?;
+        let restrictions =
+            pdf_model::restriction::read_only(&open.document, &open.view, field, annotation);
+        if restrictions.is_empty() {
+            return None;
+        }
+        let level = self
+            .restrictions
+            .under(open.restrictions)
+            .level(Operation::ChangeReadOnly)
+            .level();
+        Some((
+            Operation::ChangeReadOnly,
+            Self::worded(id, Operation::ChangeReadOnly, level.verdict(restrictions)),
+        ))
+    }
+
+    /// One verdict, worded for a person: [`Self::verdict_of`]'s second half, for a caller that
+    /// gathered the restrictions itself.
+    pub(super) fn worded(
+        id: DocumentId,
+        operation: pdf_model::restriction::Operation,
+        verdict: pdf_model::restriction::Verdict,
     ) -> Standing {
         use crate::notes::{Standing as Worded, restricted};
         use pdf_model::restriction::Verdict;
-        match pdf_model::restriction::decide(level, document, operation, field, annotation) {
+        match verdict {
             Verdict::Proceed => Standing::Proceed,
             Verdict::Refuse(restrictions) => Standing::Refuse(Event::Refused {
                 document: id,
@@ -568,6 +671,21 @@ impl Viewer {
                 Standing::Ask(restricted(operation, &restrictions, Worded::Asked))
             }
         }
+    }
+
+    pub(super) fn verdict_of(
+        id: DocumentId,
+        level: pdf_model::restriction::Level,
+        document: &pdf_syntax::Document,
+        operation: pdf_model::restriction::Operation,
+        field: Option<&str>,
+        annotation: Option<ObjectId>,
+    ) -> Standing {
+        Self::worded(
+            id,
+            operation,
+            pdf_model::restriction::decide(level, document, operation, field, annotation),
+        )
     }
 
     /// The shapes covering a range of the value of the field at a viewport point.
@@ -877,6 +995,33 @@ fn xfa_invalid(id: DocumentId, invalid: Vec<Vec<String>>) -> impl Iterator<Item 
     })
 }
 
+/// The stricter of two verdicts on one edit, with the operation it is about: a refusal over a
+/// question, a question over a warning, a warning over going ahead (ADR 4007).
+///
+/// Where both are of one kind the edit's own operation names it and the sentences of both are
+/// carried, so that a person asked once is told every restriction the answer releases.
+fn stricter(
+    (first, mine): (pdf_model::restriction::Operation, Standing),
+    (second, theirs): (pdf_model::restriction::Operation, Standing),
+) -> (pdf_model::restriction::Operation, Standing) {
+    match (mine, theirs) {
+        (refused @ Standing::Refuse(_), _) => (first, refused),
+        (_, refused @ Standing::Refuse(_)) => (second, refused),
+        (Standing::Ask(mut notes), Standing::Ask(more)) => {
+            notes.extend(more);
+            (first, Standing::Ask(notes))
+        }
+        (Standing::Warn(mut notes), Standing::Warn(more)) => {
+            notes.extend(more);
+            (first, Standing::Warn(notes))
+        }
+        (asked @ Standing::Ask(_), _) => (first, asked),
+        (_, asked @ Standing::Ask(_)) => (second, asked),
+        (warned @ Standing::Warn(_), Standing::Proceed) => (first, warned),
+        (Standing::Proceed, theirs) => (second, theirs),
+    }
+}
+
 /// Which of §7.6.4.1's operations an [`crate::Edit`] is.
 ///
 /// The one place a host's vocabulary is mapped onto the standard's, so that the two enums stay
@@ -1137,6 +1282,7 @@ fn refused_keystroke(open: &Open, done: &crate::open::Done) -> Option<String> {
     let crate::open::Done::SetField {
         field,
         value: value @ pdf_model::view::Entered::Text(typed),
+        past_read_only,
     } = done
     else {
         return None;
@@ -1156,6 +1302,7 @@ fn refused_keystroke(open: &Open, done: &crate::open::Done) -> Option<String> {
     // Tried only for a one-call script, which runs in this tree without the runner: a script the
     // runner runs would run twice for one keystroke, once here on the copy (ADR 1787).
     let mut trial = open.view.clone();
+    trial.reach_read_only(*past_read_only);
     if trial.set_field(&open.document, field, value) > 0 {
         return None;
     }

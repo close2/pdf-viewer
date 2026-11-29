@@ -150,6 +150,7 @@ impl ViewState {
             scripted: self.scripted(annotation),
             snapshot: self.shows_snapshot(annotation),
             layers: self.optional_content.as_ref(),
+            past_read_only: self.reaches_read_only(),
         }
     }
 
@@ -186,9 +187,47 @@ impl ViewState {
                 purpose: self.purpose,
                 paper: self.paper,
                 layers: self.optional_content.as_ref(),
+                past_read_only: self.reaches_read_only(),
                 ..AnnotationView::default()
             },
         }
+    }
+
+    /// Sets whether a press, a keyboard and [`Self::set_field`] reach what the document marks
+    /// read-only: `true` where the reader's level for
+    /// [`crate::restriction::Operation::ChangeReadOnly`] is not `on`.
+    ///
+    /// Table 227's bit 1 and Table 167's bit 7 each say the annotation shall not "interact with
+    /// the user", and that is the same restriction as the refused fill, so it is lifted where the
+    /// reader lifted the fill's: a field a person may fill is one a person can click into. The
+    /// level is the host's; this state only carries it (ADR 4007). Answers whether it changed.
+    pub fn reach_read_only(&mut self, past: bool) -> bool {
+        let reach = if past {
+            super::ReadOnlyReach::Lifted
+        } else {
+            super::ReadOnlyReach::Obeyed
+        };
+        let changed = self.past_read_only != reach;
+        self.past_read_only = reach;
+        changed
+    }
+
+    /// Whether [`Self::reach_read_only`] last lifted the document's read-only flags.
+    #[must_use]
+    pub fn reaches_read_only(&self) -> bool {
+        self.past_read_only == super::ReadOnlyReach::Lifted
+    }
+
+    /// Whether §12.5.3's Table 167 bit 7, `ReadOnly`, is set on this annotation as the view state
+    /// stands — the file's `/F` under the change an import made to it. `false` for a widget,
+    /// whose bit 7 "shall be ignored", its function being Table 227's (ADR 4007).
+    #[must_use]
+    pub fn annotation_read_only(&self, document: &Document, annotation: ObjectId) -> bool {
+        let resolved = document.get(annotation);
+        let Some(dict) = resolved.as_dict() else {
+            return false;
+        };
+        crate::annotation::read_only(document, dict, self.annotation(annotation))
     }
 }
 

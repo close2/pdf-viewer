@@ -881,6 +881,8 @@ fn operation_code(operation: Operation) -> u8 {
         Operation::HandOverMedia => 8,
         Operation::Save => 9,
         Operation::OverridePreference => 10,
+        Operation::ChangeReadOnly => 11,
+        Operation::SwitchLockedLayer => 12,
     }
 }
 
@@ -898,6 +900,8 @@ fn operation_of(code: u8) -> Result<Operation, WireError> {
         8 => Ok(Operation::HandOverMedia),
         9 => Ok(Operation::Save),
         10 => Ok(Operation::OverridePreference),
+        11 => Ok(Operation::ChangeReadOnly),
+        12 => Ok(Operation::SwitchLockedLayer),
         value => Err(WireError::Unrecognised {
             what: "an operation",
             value,

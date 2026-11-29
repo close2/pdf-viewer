@@ -222,6 +222,24 @@ impl ViewState {
         held.push(property);
     }
 
+    /// Whether Table 227's `ReadOnly` reaches any widget of this field, as the view state stands:
+    /// a script's `readonly` over the file's flag, and an import's Table 249 flags over the
+    /// file's (ADRs 1603, 3965). `false` for a name the document has no field for.
+    #[must_use]
+    pub fn field_read_only(&self, document: &Document, name: &str) -> bool {
+        let table = widgets_by_field_name(document);
+        let Some(widgets) = table.get(name) else {
+            return false;
+        };
+        let scripted = self.script_read_only(name);
+        widgets.iter().any(|widget| {
+            // not a repair: a script's override of the read-only flag when one has set it, else
+            //   the file's own flag stands; nothing is replaced.
+            scripted
+                .unwrap_or_else(|| is_read_only(document, *widget, self.imported_flags(*widget)))
+        })
+    }
+
     /// Sets the value of every widget of one field, the way a person typing into it does.
     ///
     /// §12.7.4.2 makes a field's identity its *fully qualified name*, and §12.7.4.1 lets one
@@ -235,7 +253,8 @@ impl ViewState {
     ///
     /// Returns how many widgets took the value. Zero means the document has no field of that
     /// name — a caller's mistake rather than a document's — that every widget of it is Table 227's
-    /// `ReadOnly`, which is the document refusing, that [`Entered::Chosen`] named §12.7.5.4's
+    /// `ReadOnly` and the host has not lifted the flag through [`Self::reach_read_only`] (the
+    /// reader's level for it is the host's to ask first, ADR 4007), that [`Entered::Chosen`] named §12.7.5.4's
     /// options on a field that is not one of §12.7.5.4's, which is a caller's mistake again, or
     /// that the field's keystroke script refused the characters or the selection — Table 199's
     /// `/K` "may check the added text for validity and reject or modify it", which is the document
@@ -323,7 +342,9 @@ impl ViewState {
         // §12.7.6.3's reset and §12.7.8's import — both of those are the *document* changing
         // its own value, and neither is a user.
         // A script's `readonly` is the document changing its own flag, and it stands over the
-        // file's either way (ADR 1603).
+        // file's either way (ADR 1603). The flag is a restriction on the reader, so it binds only
+        // where the reader's level for it is `on`: the host asks the level before the fill and
+        // says through `reach_read_only` whether it was lifted (ADR 4007).
         let read_only = self.script_read_only(name);
         let taking: Vec<ObjectId> = widgets
             .iter()
@@ -331,7 +352,8 @@ impl ViewState {
             // not a repair: a script's override of the read-only flag when one has set it, else
             //   the file's own flag stands; nothing is replaced.
             .filter(|widget| {
-                !read_only.unwrap_or_else(|| {
+                self.reaches_read_only()
+                    || !read_only.unwrap_or_else(|| {
                     is_read_only(document, *widget, self.imported_flags(*widget))
                 })
             })

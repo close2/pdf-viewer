@@ -106,6 +106,10 @@ internal static partial class Native
 
     internal const uint QUORRA_RESTRICTED_ENFORCE = 10;
 
+    internal const uint QUORRA_RESTRICTED_READ_ONLY = 11;
+
+    internal const uint QUORRA_RESTRICTED_LOCKED_LAYER = 12;
+
     internal const uint QUORRA_ACCEPT_REVOCATION_MUST_BE_GOOD = 0;
     internal const uint QUORRA_ACCEPT_UNKNOWN_REVOCATION = 1;
 

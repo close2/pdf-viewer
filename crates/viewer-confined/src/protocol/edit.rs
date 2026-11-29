@@ -221,6 +221,8 @@ pub(super) fn operation_code(operation: Operation) -> u8 {
         Operation::HandOverMedia => 8,
         Operation::Save => 9,
         Operation::OverridePreference => 10,
+        Operation::ChangeReadOnly => 11,
+        Operation::SwitchLockedLayer => 12,
     }
 }
 
@@ -238,6 +240,8 @@ pub(super) fn operation_of(reader: &mut Reader<'_>) -> Result<Operation, Protoco
         8 => Operation::HandOverMedia,
         9 => Operation::Save,
         10 => Operation::OverridePreference,
+        11 => Operation::ChangeReadOnly,
+        12 => Operation::SwitchLockedLayer,
         value => {
             return Err(ProtocolError::Unrecognised {
                 what: "an operation",
