@@ -107,6 +107,16 @@ pub enum Asked {
         /// What would be handed over.
         handed: crate::Handed,
     },
+    /// §12.7.6.4's file beside the document, answered by reading it and supplying it (ADR 3991).
+    Import {
+        /// Which purpose asked — the import itself, or Table 253's target root inside it — so
+        /// that the answer goes back to the right one.
+        purpose: Purpose,
+        /// The file as the *document* named it.
+        name: String,
+    },
+    /// Table 29's `/PageMode /FullScreen`, answered by presenting full screen (ADR 3991).
+    FullScreen,
     /// RFC 0008 section 6.3's one question per document, answered by
     /// `viewer_core::Command::AnswerScripts` (ADR 1616).
     Scripts {
@@ -130,6 +140,8 @@ impl Asked {
             Self::Embedded { .. } => crate::Subject::Embedded,
             Self::Scripts { .. } => crate::Subject::Scripts,
             Self::Media { .. } => crate::Subject::Media,
+            Self::Import { .. } => crate::Subject::Import,
+            Self::FullScreen => crate::Subject::FullScreen,
         }
     }
 }
@@ -248,6 +260,8 @@ pub(super) fn answer<W: NativeWindow + ?Sized>(window: &mut W, about: Asked, pro
         // Clause 13: the act is the host's own, starting this machine's player on a file a document
         // supplied, so the answer decides whether it is handed over at all (ADR 3201).
         Asked::Media { id, handed } => media_answered(window, id, handed, proceed),
+        // §12.7.6.4's file and Table 29's full screen, the two acts ADR 3991 gave levels to.
+        about @ (Asked::Import { .. } | Asked::FullScreen) => acted(window, about, proceed),
         Asked::LaunchedDocument { name, path } => {
             if proceed {
                 window.hand_launched_over(&name, &path, &crate::policy::handed(&name));
@@ -548,12 +562,90 @@ fn start_fetch<W: NativeWindow + ?Sized>(
     }
 }
 
-/// §12.7.6.4's file, under the narrowest policy that performs the action.
+/// §12.7.6.4's file, at the level the window holds and under the narrowest policy that performs
+/// the action.
 ///
-/// No level: the clause makes performing an import a `shall` and what is admitted is the one rule
-/// `crate::policy::read_import` states — a relative path to a file in or below the open document's
-/// directory. A refusal is said rather than swallowed (trap 5).
+/// The level decides whether the act happens at all (`doc/questions/A1157`, ADR 3991), and what is
+/// admitted is still the one rule `crate::policy::read_import` states at every level — a relative
+/// path to a file in or below the open document's directory. A refusal is told rather than
+/// swallowed (trap 5), so it reaches the status line in full screen too (ADR 3981).
 fn import<W: NativeWindow + ?Sized>(
+    window: &mut W,
+    purpose: Purpose,
+    name: &str,
+    queue: &mut VecDeque<Command>,
+) {
+    match crate::policy::importing(name, window.state().restrictions.import_data()) {
+        crate::policy::Importing::Read(warned) => {
+            if let Some(warned) = warned {
+                window.tell(&warned);
+            }
+            read_and_supply(window, purpose, name, queue);
+        }
+        crate::policy::Importing::Ask(question) => window.ask(
+            Asked::Import {
+                purpose,
+                name: name.to_owned(),
+            },
+            &question,
+        ),
+        crate::policy::Importing::Refuse(why) => {
+            window.tell(&why);
+            queue.push_back(Command::Supply {
+                purpose,
+                bytes: None,
+            });
+        }
+    }
+}
+
+/// The person's answer about one of the two acts ADR 3991 gave levels to.
+fn acted<W: NativeWindow + ?Sized>(window: &mut W, about: Asked, proceed: bool) {
+    match about {
+        // §12.7.6.4: the act is reading a file on this machine, so a `no` supplies nothing and the
+        // core says the import declined.
+        Asked::Import { purpose, name } => import_answered(window, purpose, &name, proceed),
+        // Table 29: a `yes` presents the document full screen as the catalog asked, and a `no`
+        // leaves it in the window.
+        Asked::FullScreen => full_screen_answered(window, proceed),
+        _ => {}
+    }
+}
+
+/// The person's answer to §12.7.6.4's question: a `yes` reads the file, a `no` supplies nothing so
+/// the core says the import declined (ADR 3991).
+fn import_answered<W: NativeWindow + ?Sized>(
+    window: &mut W,
+    purpose: Purpose,
+    name: &str,
+    proceed: bool,
+) {
+    let mut queue = VecDeque::new();
+    if proceed {
+        read_and_supply(window, purpose, name, &mut queue);
+    } else {
+        window.say(&crate::policy::import_declined(name));
+        queue.push_back(Command::Supply {
+            purpose,
+            bytes: None,
+        });
+    }
+    window.drain(queue);
+}
+
+/// The person's answer to Table 29's question: a `yes` presents the document full screen, a `no`
+/// leaves it in the window and says so (ADR 3991).
+fn full_screen_answered<W: NativeWindow + ?Sized>(window: &mut W, proceed: bool) {
+    if proceed {
+        window.enter_the_documents_full_screen();
+    } else {
+        window.say(&crate::policy::full_screen_declined());
+    }
+}
+
+/// Reads §12.7.6.4's file under `crate::policy::read_import`'s rule and supplies it, or says why
+/// not and supplies nothing.
+fn read_and_supply<W: NativeWindow + ?Sized>(
     window: &mut W,
     purpose: Purpose,
     name: &str,

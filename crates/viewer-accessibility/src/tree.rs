@@ -84,10 +84,16 @@
 //! # What a page that is not tagged says
 //!
 //! 885 of this project's 974 corpus documents state no structure tree at all, and §14.7 leaves a
-//! producer free to say nothing. What crosses then is one node saying so, in this program's own
-//! words — not silence, and **not** an invented structure over the text layer: reading order is
-//! precisely what §14.7 exists to state, and a reader that guessed one would be presenting a
-//! guess in the place a person is entitled to expect the author's answer.
+//! producer free to say nothing. What crosses then is a sentence saying so, in this program's own
+//! words, and **the page's text in an order the standard itself defines** rather than one this
+//! reader guesses (`doc/questions/A1193`, ADR 3993): §14.8.2.5.1's page content order, the
+//! sequence the content stream draws in, or §12.4.3's article order where a thread has beads on
+//! the page. The text is runs directly under the page node, so the caret interface reaches it,
+//! and the sentence says which order it is in and that the author did not state it as a reading
+//! order. **No structure is invented over it**: no paragraph, no heading and no role, because
+//! logical order is precisely what §14.7 exists to state, and a guessed one would be presented in
+//! the place a person is entitled to expect the author's answer. The same text in the same order is
+//! what a sighted reader selects and copies.
 //!
 //! **A tagged document's page with no elements says something else** (ADR 1393): the document
 //! states a structure (§14.7.2) and none of it reaches this page, and where its `/MarkInfo` claims
@@ -314,6 +320,18 @@ pub struct PageView<'a> {
 /// nodes changed — would be a second model of the page kept beside the first one.
 #[must_use]
 pub fn build(view: &DocumentView) -> TreeUpdate {
+    build_drawn(view, &[])
+}
+
+/// [`build`], with each untagged page's text in the order the page draws it
+/// (`doc/questions/A1193`, ADR 3993).
+///
+/// `drawn` is indexed as [`DocumentView::shown`] is, and an entry that is missing or `None`
+/// publishes what [`build`] publishes. Separate from [`PageView`] so that a caller with no text to
+/// give — a test of the structure, a host drawing the tree before the page is read — states nothing
+/// about it, and `viewer_core::PageStructure::drawn` says when there is text.
+#[must_use]
+pub fn build_drawn(view: &DocumentView, drawn: &[Option<&viewer_core::DrawnText>]) -> TreeUpdate {
     let mut nodes: Vec<(NodeId, Node)> = Vec::new();
     let mut children: Vec<NodeId> = Vec::new();
 
@@ -335,7 +353,8 @@ pub fn build(view: &DocumentView) -> TreeUpdate {
         });
         let before = nodes.len();
         let mut allocated: u64 = 0;
-        let roots = elements(shown, band, &mut nodes, &mut allocated);
+        let text = drawn.get(slot).copied().flatten();
+        let roots = elements(shown, text, band, &mut nodes, &mut allocated);
         // §14.8.2.5's order as somewhere a caret may be *put*, which is the other half of the
         // interface ADR 0394 gave this node: `accesskit_atspi_common`'s `set_caret_offset` and
         // `set_selection` both raise [`Action::SetTextSelection`] on whatever carries the text,
@@ -425,6 +444,7 @@ fn page_name(view: &PageView, of: usize) -> String {
 /// runs off the identifiers the elements' runs already took.
 fn elements(
     view: &PageView,
+    drawn: Option<&viewer_core::DrawnText>,
     band: Band,
     out: &mut Vec<(NodeId, Node)>,
     allocated: &mut u64,
@@ -555,7 +575,7 @@ fn elements(
     }
 
     if view.nodes.is_empty() {
-        unstructured(view, band, out, &mut roots, allocated);
+        unstructured(view, drawn, band, out, &mut roots, allocated);
     } else if !view.widgets.is_empty() {
         // **A tagged page's widgets that no element names come after its elements** (ADR 1381).
         // Table 368 asks the producer for a `Form` element per widget of the real content; where
@@ -580,13 +600,14 @@ fn widget_nodes(
         widgets: &[],
         ..*view
     };
-    elements(&widgets, band.widgets(), out, allocated)
+    elements(&widgets, None, band.widgets(), out, allocated)
 }
 
 /// What a page with no elements publishes in place of §14.7's: one sentence saying why, and its
 /// widget annotations (ADR 1369).
 fn unstructured(
     view: &PageView,
+    drawn: Option<&viewer_core::DrawnText>,
     band: Band,
     out: &mut Vec<(NodeId, Node)>,
     roots: &mut Vec<NodeId>,
@@ -594,9 +615,23 @@ fn unstructured(
 ) {
     let id = band.element(0);
     let mut sentence = Node::new(Role::Label);
-    say(&mut sentence, silence(view.tagging));
+    let drawn = drawn.filter(|_| view.tagging == viewer_core::Tagging::Untagged);
+    say(
+        &mut sentence,
+        drawn.map_or_else(
+            || silence(view.tagging),
+            |text| in_drawing_order(text.order),
+        ),
+    );
     out.push((id, sentence));
     roots.push(id);
+    // **The page's text, as runs directly under the page node** (`doc/questions/A1193`, ADR
+    // 3993): the same runs a tagged element's text is, so the caret interface reaches them, and no
+    // node between them and the page, because a node there would be a paragraph or a heading
+    // this page never stated. The sentence above says which order they are in.
+    if let Some(text) = drawn {
+        roots.extend(line_runs(&text.lines, band, allocated, out));
+    }
     // **Its fields are not text, and they are published** (ADR 1369). A widget is content a
     // person acts on, and §12.5.1's click is one definition for the mouse and for this bus
     // (ADR 0425); what the page lacks is a reading order, and the order these arrive in is
@@ -640,6 +675,25 @@ fn silence(tagging: viewer_core::Tagging) -> &'static str {
         viewer_core::Tagging::Untagged => {
             "this document states no logical structure (ISO 32000-2 §14.7), so this reader can \
              offer no reading order for the page's text"
+        }
+    }
+}
+
+/// What an untagged page says before its text, in this program's words: that the document states
+/// no logical structure, which order the text is in instead, and that the author did not state it
+/// as a reading order (`doc/questions/A1193`, ADR 3993).
+const fn in_drawing_order(order: viewer_core::DrawnOrder) -> &'static str {
+    match order {
+        viewer_core::DrawnOrder::PageContent => {
+            "this document states no logical structure (ISO 32000-2 §14.7); the page's text \
+             follows in the order the page draws it, §14.8.2.5.1's page content order, which the \
+             document's author did not state as a reading order"
+        }
+        viewer_core::DrawnOrder::ArticleThreads => {
+            "this document states no logical structure (ISO 32000-2 §14.7); the page's text \
+             follows in the order of the document's article threads (§12.4.3), bead by bead, and \
+             then what no bead covers in the order the page draws it; neither is a reading order \
+             the author stated for the page"
         }
     }
 }

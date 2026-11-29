@@ -2499,6 +2499,10 @@ pub enum PolicyKind {
     LaunchedDocuments = 6,
     /// Clause 13's media file handed to this machine's player (ADR 3201).
     MediaFiles = 7,
+    /// §12.7.6.4's import of a file beside the document (ADR 3991).
+    ImportData = 8,
+    /// Table 29's `/PageMode /FullScreen` obeyed (ADR 3991).
+    FullScreen = 9,
 }
 
 impl PolicyKind {
@@ -2514,6 +2518,8 @@ impl PolicyKind {
             5 => Self::Separations,
             6 => Self::LaunchedDocuments,
             7 => Self::MediaFiles,
+            8 => Self::ImportData,
+            9 => Self::FullScreen,
             _ => return None,
         })
     }
@@ -2531,6 +2537,8 @@ impl PolicyKind {
             Self::Separations => Policy::Separations,
             Self::LaunchedDocuments => Policy::LaunchedDocuments,
             Self::MediaFiles => Policy::MediaFiles,
+            Self::ImportData => Policy::ImportData,
+            Self::FullScreen => Policy::FullScreen,
         }
     }
 }

@@ -699,6 +699,27 @@ pub enum Command {
         /// The `/EmbeddedFiles` key.
         name: String,
     },
+    /// Open the revision signature `signature` of document `of` signed, as its own read-only
+    /// document `id` (`doc/questions/A1198`, ADR 3992).
+    ///
+    /// ISO 32000-2 §12.8.1 NOTE 1 states what the signed prefix is for: "if the signature is
+    /// valid, the state of the document can be recreated as it existed at the time of signing".
+    /// `pdf_signature::revision::Comparison` already opens that prefix as an immutable
+    /// `pdf_syntax::Document`; this opens the same bytes the way [`Self::Open`] opens any file, so
+    /// it is drawn by the ordinary page path, and nothing is written.
+    ///
+    /// `signature` counts as [`crate::Query::Signatures`] lists them. Answered with
+    /// [`crate::Event::Opened`] and a [`crate::Event::Reported`] note naming the signature, or
+    /// with [`crate::Event::OpenFailed`] saying why the revision cannot be shown. Every edit and
+    /// save on `id` is then [`crate::Event::Refused`].
+    OpenSignedRevision {
+        /// The identity the new document takes.
+        id: DocumentId,
+        /// The open document whose signature it is.
+        of: DocumentId,
+        /// Which of its signatures, from zero.
+        signature: usize,
+    },
     /// Write §7.5.6's incremental update for everything the log holds.
     ///
     /// Answered with [`crate::Event::Saved`] carrying the bytes, or with

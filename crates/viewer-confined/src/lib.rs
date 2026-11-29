@@ -648,6 +648,9 @@ pub enum Reply {
     /// The trusted lists the focused document's bound signature policies reference, by location.
     /// See [`viewer_core::Query::TrustedListReferences`].
     TrustedListReferences(Vec<String>),
+    /// The focused document's signatures, one sentence each. See
+    /// [`viewer_core::Query::Signatures`].
+    Signatures(Vec<String>),
     /// §12.3.3's outline, whole.
     Outline(pdf_model::outline::Outline),
     /// §8.11.4.3's layers, in `/Order`.

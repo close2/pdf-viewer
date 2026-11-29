@@ -160,7 +160,8 @@ pub const EXCLUDED: &[Excluded] = &[
         holder: Holder::Doc,
         members: &["print", "getPrintParams"],
         kind: Member::Method,
-        reason: "prints, which RFC 0004 builds under its own policy",
+        reason: "prints, which `doc/questions/A193` keeps in Tier 2 with every call that leaves \
+                 the process: a printer is another program (ADR 3991)",
     },
     Excluded {
         holder: Holder::Doc,

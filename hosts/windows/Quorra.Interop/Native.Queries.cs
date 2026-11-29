@@ -96,4 +96,19 @@ internal static unsafe partial class Native
         byte* @out,
         nuint cap,
         nuint* needed);
+
+    // The focused document's signatures, each named in one sentence, in the order
+    // QUORRA_ACT_SIGNED_REVISION opens their signed revisions (ADR 3992).
+    [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    internal static partial int quorra_signatures(nint viewer, nuint* count);
+
+    [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    internal static partial int quorra_signature(
+        nint viewer,
+        nuint index,
+        byte* @out,
+        nuint cap,
+        nuint* needed);
 }

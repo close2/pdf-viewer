@@ -82,6 +82,9 @@ struct PageReading {
     widgets: Vec<viewer_core::AccessibilityNode>,
     /// Which of four answers `nodes` is (ADR 1393).
     tagging: viewer_core::Tagging,
+    /// An untagged page's text in page content or article order, as
+    /// `viewer_core::PageStructure::drawn` answers it (ADR 3993).
+    drawn: Option<viewer_core::DrawnText>,
     /// What the page could not draw.
     reports: Vec<String>,
     /// §9.10.2's count of codes nothing could name.
@@ -168,6 +171,7 @@ impl Reading {
                 nodes: structure.nodes,
                 widgets: structure.widgets,
                 tagging: structure.tagging,
+                drawn: structure.drawn,
             })
             .collect();
         Self {
@@ -232,6 +236,13 @@ impl Reading {
             .iter()
             .map(|page| page.readback.unnamed.total())
             .sum()
+    }
+
+    /// Each shown page's untagged text, indexed as the view's pages are, for
+    /// [`crate::tree::build_drawn`] (ADR 3993).
+    #[must_use]
+    pub fn drawn(&self) -> Vec<Option<&viewer_core::DrawnText>> {
+        self.shown.iter().map(|page| page.drawn.as_ref()).collect()
     }
 
     /// The borrowed view [`crate::tree::build`] takes, assembled from what this owns.

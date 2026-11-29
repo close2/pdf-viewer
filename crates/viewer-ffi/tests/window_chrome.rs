@@ -89,8 +89,17 @@ fn document_chrome_and_presentation_do_not_leak_across_tabs() {
         window_ui: 0,
         other_windows: 0,
     };
-    let mut window =
-        Window::open(&hidden, None, viewer_host::policy::Words::default()).expect("open");
+    // The reader lets a document take the whole screen without asking, so that the catalog's
+    // `FullScreen` is obeyed on opening: what is tested is that it stays its tab's (ADR 3991's
+    // default would put a question first).
+    let mut words = viewer_host::policy::Words::default();
+    words
+        .set(
+            viewer_host::policy::Policy::FullScreen,
+            viewer_host::policy::Level::Proceed,
+        )
+        .expect("a four-level act");
+    let mut window = Window::open(&hidden, None, words).expect("open");
     window.resize(80, 80, 1.0).expect("resize");
     settles(&mut window, restricted);
     window.open_beside(&ordinary);

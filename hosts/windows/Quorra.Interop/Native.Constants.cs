@@ -244,7 +244,8 @@ internal static partial class Native
     internal const uint QUORRA_ACT_SEPARATIONS = 21;
     internal const uint QUORRA_ACT_GUIDELINES = 22;
     internal const uint QUORRA_ACT_TRUSTED_LISTS = 23;
-    internal const uint QUORRA_ACT_COUNT = 24;
+    internal const uint QUORRA_ACT_SIGNED_REVISION = 24;
+    internal const uint QUORRA_ACT_COUNT = 25;
 
     internal const uint QUORRA_CONTROL_ENTRY = 0;
     internal const uint QUORRA_CONTROL_CHECK = 1;
@@ -498,6 +499,8 @@ internal static partial class Native
     internal const uint QUORRA_POLICY_SEPARATIONS = 5;
     internal const uint QUORRA_POLICY_LAUNCHED_DOCUMENTS = 6;
     internal const uint QUORRA_POLICY_MEDIA_FILES = 7;
+    internal const uint QUORRA_POLICY_IMPORT_DATA = 8;
+    internal const uint QUORRA_POLICY_FULL_SCREEN = 9;
     internal const uint QUORRA_LEVEL_REFUSE = 0;
     internal const uint QUORRA_LEVEL_ASK = 1;
     internal const uint QUORRA_LEVEL_WARN = 2;

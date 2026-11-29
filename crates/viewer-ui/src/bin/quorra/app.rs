@@ -84,6 +84,15 @@ pub(crate) enum Pending {
         /// Where `viewer_host::resolve_import` put it, which is what would be handed over.
         path: PathBuf,
     },
+    /// §12.7.6.4's file beside the document, read and supplied on a `yes` (ADR 3991).
+    Import {
+        /// Which purpose asked, so that the answer goes back to the right one.
+        purpose: viewer_core::Purpose,
+        /// The file as the *document* named it.
+        name: String,
+    },
+    /// Table 29's `/PageMode /FullScreen`, presented on a `yes` (ADR 3991).
+    FullScreen,
     /// Clause 13's media file, answered by handing it to this machine's player (ADR 3201), or by
     /// playing a sound in this window (ADR 3301).
     Media {
@@ -189,6 +198,9 @@ pub(crate) struct App {
     /// The documents a reader named that are still to open beside this one — the command line's
     /// later paths and the ones typed after Ctrl + O — one at a time (`viewer_host::Arrivals`).
     pub(crate) arrivals: viewer_host::Arrivals,
+    /// How many signed revisions Shift with `o` has opened in this window, which says which
+    /// signature the next press takes (ADR 3992).
+    pub(crate) signed_shown: usize,
     /// Whether the next of [`App::arrivals`] may start, which the loop answers when it next waits.
     ///
     /// A flag rather than a call because every place a document settles is inside a pump, and
@@ -890,6 +902,7 @@ impl App {
             ),
             // The command line's later documents wait here until page one is on the screen
             // (`CLAUDE.md` section 2): each goes behind the first, which is the one this launch is for.
+            signed_shown: 0,
             arrivals: {
                 let mut arrivals = viewer_host::Arrivals::new();
                 for named in also {
@@ -1727,13 +1740,39 @@ impl App {
             return;
         };
         self.presenting = viewer_host::Presenting::opening(opening, &preferences);
+        // Table 29's `FullScreen` is the document's request and the level is the reader's
+        // (`doc/questions/A1157`, ADR 3991).
+        let mut asked = None;
+        if self.presenting.full_screen() {
+            match viewer_host::policy::entering_full_screen(self.restrictions.full_screen()) {
+                viewer_host::Entering::Enter(said) => {
+                    if let Some(said) = said {
+                        println!("note: {said}");
+                    }
+                }
+                viewer_host::Entering::Stay(said) => {
+                    self.presenting.hold();
+                    println!("note: {said}");
+                }
+                viewer_host::Entering::Ask(question) => {
+                    self.presenting.hold();
+                    asked = Some(question);
+                }
+            }
+        }
         // A document arriving in front of one that was presenting — a link's new window, or the
         // file replacing it in place — takes the window under its own mode (ADR 2300 §3).
         if self.presentation.is_some() {
             self.bring_the_presentation_forward();
         }
         self.report_unobeyable_chrome();
-        self.show_page_mode(opening.mode);
+        if let Some(question) = asked {
+            self.put_a_question(Pending::FullScreen, &question);
+        } else if self.presenting.full_screen()
+            || opening.mode != pdf_model::viewer_preferences::PageMode::FullScreen
+        {
+            self.show_page_mode(opening.mode);
+        }
         if opening.layout != PageLayout::SinglePage {
             println!(
                 "note: this document opens in the {:?} page layout (§7.7.2) — press l for the \

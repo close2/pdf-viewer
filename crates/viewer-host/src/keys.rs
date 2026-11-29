@@ -89,6 +89,9 @@
 //!   modifier this table reads; the standard names no key for it and keeps no history (ADR 2805).
 //! - **Shift with `t` fetches the European Union's trusted lists** ([`WindowAct::TrustedLists`]),
 //!   on the letter they are named after; `t` alone stays §12.5.6.6's free text (ADR 2886).
+//! - **Shift with `o` opens a signature's signed revision** ([`WindowAct::SignedRevision`]): `o`
+//!   opens the panel of what the document holds, and the shifted letter opens what it held when
+//!   it was signed; the standard names no key for it (ADR 3992).
 //! - **While a presentation is running, the three keys that ask for chrome mean nothing.** §7.7.2's
 //!   Table 29 states `FullScreen` as
 //!
@@ -459,6 +462,15 @@ pub enum WindowAct {
     /// and what crosses the boundary is [`viewer_core::Command::Trust`] read again from the
     /// directory once the refresh is in. ADR 2886.
     TrustedLists,
+    /// Open the next of the document's signatures' signed revisions in a tab of its own, titled
+    /// with the signature and read-only (`doc/questions/A1198`, ADR 3992).
+    ///
+    /// **A window act rather than a [`Command`] although it ends in one**, for
+    /// [`Self::OpenDocument`]'s reason: the tab and its name are the strip's to hand out, and what
+    /// crosses is [`viewer_core::Command::OpenSignedRevision`] under the name the strip reserved.
+    /// Each press takes the next signature in [`viewer_core::Query::Signatures`]' order, wrapping
+    /// round to the first.
+    SignedRevision,
 }
 
 /// Whether a draw the window has already warned about is still running.
@@ -629,6 +641,7 @@ pub fn meaning(key: Key, held: Modifiers, mode: Mode, waiting: Waiting) -> Optio
         // visible", so the three keys that ask for chrome ask for nothing while one is running.
         Key::F | Key::Slash | Key::O | Key::Question | Key::R if presenting => return None,
         Key::F | Key::Slash => Meaning::Window(WindowAct::Find),
+        Key::O if shift => Meaning::Window(WindowAct::SignedRevision),
         Key::O => Meaning::Window(WindowAct::Panel),
         Key::Question => Meaning::Window(WindowAct::Notices),
         // The menu is chrome too, and for `Question`'s reason it asks for nothing while a
@@ -1330,6 +1343,17 @@ mod tests {
                 Some(Meaning::Window(WindowAct::TrustedLists))
             ));
         }
+        // Shift with `o` opens a signature's signed revision and `o` alone the panel; neither
+        // means anything while a presentation runs, which shows no other window (ADR 3992).
+        assert!(matches!(
+            meaning(Key::O, Modifiers::SHIFT, Mode::Reading, Waiting::Nothing),
+            Some(Meaning::Window(WindowAct::SignedRevision))
+        ));
+        assert!(matches!(
+            meaning(Key::O, Modifiers::NONE, Mode::Reading, Waiting::Nothing),
+            Some(Meaning::Window(WindowAct::Panel))
+        ));
+        assert!(meaning(Key::O, Modifiers::SHIFT, Mode::Presenting, Waiting::Nothing).is_none());
         // The window's history of views on the shifted arrows that turn pages, in both modes
         // (ADR 2805).
         for mode in [Mode::Reading, Mode::Presenting] {
@@ -1345,7 +1369,7 @@ mod tests {
         for key in Key::ALL {
             if matches!(
                 key,
-                Key::Tab | Key::P | Key::S | Key::A | Key::T | Key::Left | Key::Right
+                Key::Tab | Key::P | Key::S | Key::A | Key::T | Key::O | Key::Left | Key::Right
             ) {
                 continue;
             }

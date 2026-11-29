@@ -30,6 +30,10 @@ impl Viewer {
         use crate::notes::{Standing as Worded, restricted};
         use pdf_model::restriction::{Operation, Restriction, Verdict};
         let Some(id) = self.focused else { return };
+        if let Some(refused) = self.read_only(id, Operation::Save) {
+            events.push(refused);
+            return;
+        }
         let Some(policy) = self
             .focused()
             .map(|open| self.restrictions.under(open.restrictions))
@@ -236,6 +240,10 @@ impl Viewer {
     pub(super) fn edit(&mut self, edit: crate::command::Edit, events: &mut Vec<Event>) {
         let Some(id) = self.focused else { return };
         let operation = operation_of(&edit);
+        if let Some(refused) = self.read_only(id, operation) {
+            events.push(refused);
+            return;
+        }
         let standing = self.standing(id, operation, field_of(&edit), annotation_of(&edit));
         if let Standing::Refuse(refused) = standing {
             events.push(refused);

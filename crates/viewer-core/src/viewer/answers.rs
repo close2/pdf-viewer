@@ -272,6 +272,7 @@ impl Viewer {
             Query::TrustedListReferences => {
                 Answer::TrustedListReferences(&open.about(&self.trust).references)
             }
+            Query::Signatures => Answer::Signatures(crate::viewer::signed_revision::named(open)),
         }
     }
 }

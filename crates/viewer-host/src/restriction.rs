@@ -93,6 +93,10 @@ pub enum Subject {
     Scripts,
     /// Clause 13's media file, which would be handed to this machine's player (ADR 3201).
     Media,
+    /// §12.7.6.4's file beside the document, which would be read into its form (ADR 3991).
+    Import,
+    /// Table 29's `/PageMode /FullScreen`, which would take the whole screen (ADR 3991).
+    FullScreen,
 }
 
 impl Subject {
@@ -110,6 +114,8 @@ impl Subject {
             Self::Embedded => "Open this embedded document?",
             Self::Scripts => "Run this document's scripts?",
             Self::Media => "Play this media clip?",
+            Self::Import => "Read this file into the form?",
+            Self::FullScreen => "Open this document full screen?",
         }
     }
 }
@@ -191,16 +197,22 @@ pub enum Act {
     LaunchedDocuments,
     /// Clause 13's media file handed to this machine's player (ADR 3201).
     HandingMedia,
+    /// §12.7.6.4's import of a file beside the document into its form (ADR 3991).
+    ImportingData,
+    /// Table 29's `/PageMode /FullScreen` obeyed when the document opens (ADR 3991).
+    EnteringFullScreen,
 }
 
 impl Act {
     /// Every act, in the order the menu offers them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Submitting,
         Self::OpeningEmbedded,
         Self::RunningScripts,
         Self::LaunchedDocuments,
         Self::HandingMedia,
+        Self::ImportingData,
+        Self::EnteringFullScreen,
     ];
 
     /// The act's name, which heads its levels and begins the sentence about each.
@@ -212,6 +224,8 @@ impl Act {
             Self::RunningScripts => RUNNING_SCRIPTS,
             Self::LaunchedDocuments => "opening a launched document in another program",
             Self::HandingMedia => "handing a media clip to this machine's player",
+            Self::ImportingData => "reading a file beside the document into its form",
+            Self::EnteringFullScreen => "taking the whole screen when a document opens",
         }
     }
 
@@ -233,6 +247,13 @@ impl Act {
                 "ISO 32000-2 §13.2.4.2's clip, §13.3's sound and §13.4's movie, given to the \
                  desktop's opener; this reader plays none itself"
             }
+            Self::ImportingData => {
+                "ISO 32000-2 §12.7.6.4's import-data action; only a file in or below the \
+                 document's directory"
+            }
+            Self::EnteringFullScreen => {
+                "ISO 32000-2 Table 29's /PageMode FullScreen; Escape always leaves"
+            }
         }
     }
 }
@@ -253,6 +274,10 @@ pub enum ActLevel {
     LaunchedDocuments(LaunchedDocuments),
     /// A level of [`Act::HandingMedia`].
     MediaFiles(MediaFiles),
+    /// A level of [`Act::ImportingData`].
+    ImportedData(crate::ImportedData),
+    /// A level of [`Act::EnteringFullScreen`].
+    FullScreen(crate::FullScreen),
 }
 
 impl ActLevel {
@@ -265,6 +290,8 @@ impl ActLevel {
             Self::Scripts(_) => Act::RunningScripts,
             Self::LaunchedDocuments(_) => Act::LaunchedDocuments,
             Self::MediaFiles(_) => Act::HandingMedia,
+            Self::ImportedData(_) => Act::ImportingData,
+            Self::FullScreen(_) => Act::EnteringFullScreen,
         }
     }
 
@@ -277,6 +304,8 @@ impl ActLevel {
             Self::Scripts(level) => level.as_str(),
             Self::LaunchedDocuments(level) => level.as_str(),
             Self::MediaFiles(level) => level.as_str(),
+            Self::ImportedData(level) => level.as_str(),
+            Self::FullScreen(level) => level.as_str(),
         }
     }
 }
@@ -471,7 +500,9 @@ pub fn told(level: ActLevel) -> Option<Command> {
         ActLevel::Submissions(_)
         | ActLevel::EmbeddedDocuments(_)
         | ActLevel::LaunchedDocuments(_)
-        | ActLevel::MediaFiles(_) => None,
+        | ActLevel::MediaFiles(_)
+        | ActLevel::ImportedData(_)
+        | ActLevel::FullScreen(_) => None,
         ActLevel::Scripts(level) => Some(Command::Scripts(crate::policy::scripting(level))),
     }
 }
@@ -532,6 +563,8 @@ pub struct Restrictions {
     /// What a media clip may be handed to this machine's player at — `ask` until a person picks
     /// another (ADR 3201).
     media: MediaFiles,
+    import_data: crate::ImportedData,
+    full_screen: crate::FullScreen,
 }
 
 impl Restrictions {
@@ -553,6 +586,8 @@ impl Restrictions {
             scripts: Scripts::Off,
             launched: LaunchedDocuments::Ask,
             media: MediaFiles::Ask,
+            import_data: crate::ImportedData::Ask,
+            full_screen: crate::FullScreen::Ask,
         }
     }
 
@@ -587,6 +622,18 @@ impl Restrictions {
         self.media
     }
 
+    /// The level §12.7.6.4's import of a file beside the document is at (ADR 3991).
+    #[must_use]
+    pub const fn import_data(self) -> crate::ImportedData {
+        self.import_data
+    }
+
+    /// The level Table 29's `/PageMode /FullScreen` is obeyed at (ADR 3991).
+    #[must_use]
+    pub const fn full_screen(self) -> crate::FullScreen {
+        self.full_screen
+    }
+
     /// Sets one act's level, which is what a [`Row::ActLevel`] comes to. What the viewer is told
     /// of it, where it is told anything, is [`told`]'s.
     pub const fn set(&mut self, level: ActLevel) {
@@ -596,6 +643,8 @@ impl Restrictions {
             ActLevel::Scripts(level) => self.scripts = level,
             ActLevel::LaunchedDocuments(level) => self.launched = level,
             ActLevel::MediaFiles(level) => self.media = level,
+            ActLevel::ImportedData(level) => self.import_data = level,
+            ActLevel::FullScreen(level) => self.full_screen = level,
         }
     }
 
@@ -608,6 +657,8 @@ impl Restrictions {
             Act::RunningScripts => Scripts::ALL.map(ActLevel::Scripts),
             Act::LaunchedDocuments => LaunchedDocuments::ALL.map(ActLevel::LaunchedDocuments),
             Act::HandingMedia => MediaFiles::ALL.map(ActLevel::MediaFiles),
+            Act::ImportingData => crate::ImportedData::ALL.map(ActLevel::ImportedData),
+            Act::EnteringFullScreen => crate::FullScreen::ALL.map(ActLevel::FullScreen),
         };
         let stands = match act {
             Act::Submitting => ActLevel::Submissions(self.submissions),
@@ -615,6 +666,8 @@ impl Restrictions {
             Act::RunningScripts => ActLevel::Scripts(self.scripts),
             Act::LaunchedDocuments => ActLevel::LaunchedDocuments(self.launched),
             Act::HandingMedia => ActLevel::MediaFiles(self.media),
+            Act::ImportingData => ActLevel::ImportedData(self.import_data),
+            Act::EnteringFullScreen => ActLevel::FullScreen(self.full_screen),
         };
         levels
             .into_iter()

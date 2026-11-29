@@ -108,7 +108,9 @@ mod viewer;
 pub mod secret;
 pub mod transition;
 
-pub use accessibility::{AccessibilityNode, Character, LineAlignment, TableCell, TextLine, places};
+pub use accessibility::{
+    AccessibilityNode, Character, DrawnOrder, DrawnText, LineAlignment, TableCell, TextLine, places,
+};
 pub use command::{
     Answered, Archiving, AttachHome, Command, Committing, Declined, Edit, Fidelity, Find,
     FindDirection, FocusMove, Oversize, PageTarget, PointerAction, PresentationMode, Printing,

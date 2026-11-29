@@ -1446,6 +1446,8 @@ a signature is valid**, and with one the sentence that does says whose anchors m
 mutating anything**, because §7.5.6 makes a signed revision a byte prefix of the file: the prefix
 is opened as a second immutable `Document` and the two are diffed object by object, each change
 ranked by which *entries* the update wrote rather than by what the object is (ADRs 1043, 1049).
+Shift with `o` opens that prefix in a read-only tab titled with the signature, drawn by the ordinary
+page path, every edit and save on it refused (§12.8.1 NOTE 1, ADR 3992).
 **All three of §12.8.2's transform methods are read, scoped by their own parameters, and ranked on
 that comparison** — `/DocMDP` against Table 257's `/P`, `FieldMDP` against Table 259's `/Action` and
 `/Fields`, and `UR` against Table 258's rights, which are a *grant* rather than a restriction, so a
@@ -1498,7 +1500,9 @@ it and its raised or lowered position — `/TextPosition`, else the sign of `/Ba
 superscript or a subscript, a choice the clause leaves — on its runs, where AT-SPI publishes the
 underline and the line-through (ADR 2384); a C caller reads the same three through
 `quorra_structure_style`, an unstated colour as an absence rather than black (ADR 2422). An untagged page says that it is one rather than being given an
-invented reading order, and its widget annotations cross as controls a client can press, named by
+invented reading order, then gives its text as runs in §14.8.2.5.1's page content order — or §12.4.3's
+article order where a thread has beads on the page — saying that the author did not state it as a
+reading order (ADR 3993), and its widget annotations cross as controls a client can press, named by
 Table 226's `/TU` and in §12.5.1's tab order (ADR 1369); a tagged page's widget its structure left
 out crosses the same way, after the structure's own nodes (ADR 1381). A client's click on a text field or a choice gives the keyboard to that field in all three windows (ADR 1566), and each window tells the bridge whether it has the keyboard, so a client following the active window reaches the page (ADR 1565). A tagged document's page its
 structure reaches nothing on says that instead of the untagged sentence, and names the producer's

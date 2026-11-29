@@ -95,6 +95,10 @@ impl App {
             };
             let id = arriving.id;
             let fragment = arriving.named.fragment.clone();
+            if let Some((of, signature)) = arriving.signed() {
+                self.dispatch(Command::OpenSignedRevision { id, of, signature });
+                return;
+            }
             match arriving.bytes() {
                 Ok(bytes) => {
                     self.dispatch(Command::Open {

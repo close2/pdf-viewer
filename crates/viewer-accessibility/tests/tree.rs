@@ -1703,3 +1703,107 @@ fn a_ruby_assembly_keeps_its_base_and_annotation_roles_and_order() {
     assert_eq!(annotation.role(), Role::RubyAnnotation);
     assert_eq!(annotation.label(), Some("かん"));
 }
+
+/// One line of drawn text, each character a ten-pixel box along `y`.
+fn drawn_line(text: &str, y: f32) -> TextLine {
+    let mut x = 0.0_f32;
+    let characters = text
+        .chars()
+        .map(|character| {
+            let bounds = [x, y, x + 10.0, y + 12.0];
+            x += 10.0;
+            Character {
+                bytes: character.len_utf8(),
+                bounds,
+            }
+        })
+        .collect();
+    TextLine {
+        text: text.to_owned(),
+        characters,
+    }
+}
+
+/// An untagged page's text crosses as runs directly under the page node, after a sentence saying
+/// which order they are in and that the author did not state it as a reading order; no node is put
+/// between them and the page (`doc/questions/A1193`, ADR 3993).
+#[test]
+fn an_untagged_pages_text_is_runs_under_the_page_in_the_order_the_page_draws_it() {
+    let drawn = viewer_core::DrawnText {
+        order: viewer_core::DrawnOrder::PageContent,
+        lines: vec![drawn_line("Later", 100.0), drawn_line("Sooner", 900.0)],
+    };
+    let update = tree::build_drawn(
+        &DocumentView {
+            window: "a window",
+            document: "a document",
+            pages: 1,
+            viewport: (800.0, 1000.0),
+            origin: (0.0, 0.0),
+            shown: &[view(&[], &[])],
+        },
+        &[Some(&drawn)],
+    );
+    let page = node(&update, NodeId(2)).clone();
+    let below: Vec<Node> = page
+        .children()
+        .iter()
+        .map(|id| node(&update, *id).clone())
+        .collect();
+    assert_eq!(
+        below.len(),
+        3,
+        "the sentence and one run per line: {below:?}"
+    );
+    let sentence = below[0].value().unwrap_or_default();
+    assert!(sentence.contains("no logical structure"), "{sentence}");
+    assert!(
+        sentence.contains("the order the page draws it"),
+        "{sentence}"
+    );
+    assert!(sentence.contains("14.8.2.5.1"), "{sentence}");
+    assert!(sentence.contains("did not state"), "{sentence}");
+    let runs: Vec<(Role, Option<&str>)> = below[1..]
+        .iter()
+        .map(|run| (run.role(), run.value()))
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            (Role::TextRun, Some("Later")),
+            (Role::TextRun, Some("Sooner"))
+        ]
+    );
+
+    // The same page with no text to give says what it said before.
+    let silent = built(view(&[], &[]));
+    let note = node(&silent, NodeId(16)).value().unwrap_or_default();
+    assert!(!note.contains("draws it"), "{note}");
+    assert_eq!(node(&silent, NodeId(2)).children().len(), 1);
+}
+
+/// Where a thread covers the page, the sentence names §12.4.3's article order instead.
+#[test]
+fn an_untagged_page_in_article_order_says_so() {
+    let drawn = viewer_core::DrawnText {
+        order: viewer_core::DrawnOrder::ArticleThreads,
+        lines: vec![drawn_line("Sooner", 900.0)],
+    };
+    let update = tree::build_drawn(
+        &DocumentView {
+            window: "a window",
+            document: "a document",
+            pages: 1,
+            viewport: (800.0, 1000.0),
+            origin: (0.0, 0.0),
+            shown: &[view(&[], &[])],
+        },
+        &[Some(&drawn)],
+    );
+    let sentence = node(&update, NodeId(16)).value().unwrap_or_default();
+    assert!(sentence.contains("article threads (§12.4.3)"), "{sentence}");
+    assert!(
+        sentence.contains("neither is a reading order the author stated"),
+        "{sentence}"
+    );
+}

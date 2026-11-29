@@ -327,6 +327,12 @@ struct Census {
     untagged_honest: usize,
     /// An untagged page answered with structure — ADR 0214's decision, broken.
     invented: Vec<(String, String)>,
+    /// Untagged pages whose text is published in the order the page draws it
+    /// (`doc/questions/A1193`, ADR 3993), how many of those in §12.4.3's article order, and how
+    /// many characters a caret can stand on across them.
+    untagged_drawn: usize,
+    untagged_threaded: usize,
+    untagged_drawn_characters: usize,
     /// Untagged pages publishing at least one widget annotation, and how many widgets in all.
     ///
     /// ADR 1369's capability: a field on an untagged page is a control a client can press, named
@@ -435,8 +441,61 @@ struct Census {
 }
 
 impl Census {
+    /// [`Self::absorb`]'s share for the untagged pages' drawn text (ADR 3993).
+    fn absorb_drawn(&mut self, from: &Self) {
+        self.untagged_drawn = self.untagged_drawn.saturating_add(from.untagged_drawn);
+        self.untagged_threaded = self
+            .untagged_threaded
+            .saturating_add(from.untagged_threaded);
+        self.untagged_drawn_characters = self
+            .untagged_drawn_characters
+            .saturating_add(from.untagged_drawn_characters);
+    }
+
+    /// An untagged page's text in drawing order, counted, and checked for the two ways it could be
+    /// wrong: text on a page that states a structure, which would put a second order beside the
+    /// author's, and a line whose characters and text disagree (ADR 3993).
+    fn drawn(&mut self, drawn: &[viewer_core::DrawnText], tagged: bool, where_: &str) {
+        let Some(text) = drawn.first() else {
+            return;
+        };
+        if tagged {
+            self.invented.push((
+                where_.to_owned(),
+                "a page of a document with a /StructTreeRoot answered with drawing-order text"
+                    .to_owned(),
+            ));
+            return;
+        }
+        self.untagged_drawn = self.untagged_drawn.saturating_add(1);
+        if text.order == viewer_core::DrawnOrder::ArticleThreads {
+            self.untagged_threaded = self.untagged_threaded.saturating_add(1);
+        }
+        for line in &text.lines {
+            self.untagged_drawn_characters = self
+                .untagged_drawn_characters
+                .saturating_add(line.characters.len());
+            let stated: usize = line
+                .characters
+                .iter()
+                .map(|character| character.bytes)
+                .sum();
+            if stated != line.text.len() {
+                self.inconsistent_lines.push((
+                    where_.to_owned(),
+                    format!(
+                        "an untagged page's line's characters state {stated} byte(s) and its \
+                         text is {}",
+                        line.text.len()
+                    ),
+                ));
+            }
+        }
+    }
+
     /// Folds one document's census into the population's.
     fn absorb(&mut self, from: Self) {
+        self.absorb_drawn(&from);
         self.documents = self.documents.saturating_add(from.documents);
         self.refused_open.extend(from.refused_open);
         self.with_structure = self.with_structure.saturating_add(from.with_structure);
@@ -1079,6 +1138,11 @@ fn examine(path: &Path) -> Census {
 /// Every page where the document states a structure tree; page one otherwise — the untagged
 /// population's whole question is answered by any one of its pages, and asking a thousand of them
 /// would buy the same answer a thousand times.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one page's answer counted into every population in one pass, which is what keeps \
+              the populations over the same pages"
+)]
 fn sweep(
     census: &mut Census,
     document: &Document,
@@ -1101,6 +1165,7 @@ fn sweep(
         // rather than by position is what makes a page answered under another page's number read
         // as the silence it would be, instead of passing as this page's tree.
         let mut taggings: Vec<Tagging> = Vec::new();
+        let mut drawn: Vec<viewer_core::DrawnText> = Vec::new();
         let (nodes, published): (Vec<AccessibilityNode>, Vec<AccessibilityNode>) = shown
             .into_iter()
             .filter(|structure| structure.page == index)
@@ -1108,6 +1173,7 @@ fn sweep(
                 (Vec::new(), Vec::new()),
                 |(mut nodes, mut widgets), structure| {
                     taggings.push(structure.tagging);
+                    drawn.extend(structure.drawn);
                     nodes.extend(structure.nodes);
                     widgets.extend(structure.widgets);
                     (nodes, widgets)
@@ -1118,6 +1184,7 @@ fn sweep(
         census.tagging(&taggings, tree.is_some(), nodes.is_empty(), &where_);
         census.named_forms(&nodes, &published, &where_);
         census.titles(&nodes);
+        census.drawn(&drawn, tree.is_some(), &where_);
         let Some(tree) = tree else {
             census.untagged_pages = census.untagged_pages.saturating_add(1);
             if widgets > 0 {
@@ -1325,6 +1392,18 @@ fn report_drawn_as(census: &Census) {
     );
 }
 
+/// The untagged pages that publish their text in drawing order (ADR 3993).
+fn report_drawing_order(census: &Census) {
+    println!(
+        "untagged pages publishing their text in drawing order: {} of {} ({} in article order, \
+         {} character(s))",
+        census.untagged_drawn,
+        census.untagged_pages,
+        census.untagged_threaded,
+        census.untagged_drawn_characters
+    );
+}
+
 /// Prints the whole census, in the order the counts were argued for.
 fn report(census: &Census, files: usize, seconds: f64) {
     println!(
@@ -1403,6 +1482,7 @@ fn report(census: &Census, files: usize, seconds: f64) {
         &census.inconsistent_lines,
     );
     report_drawn_as(census);
+    report_drawing_order(census);
     println!(
         "untagged pages answering the honest empty tree: {} of {}",
         census.untagged_honest, census.untagged_pages
@@ -1783,6 +1863,13 @@ fn whole_population_floors(census: &Census, specifications: &[String]) {
             "untagged pages answering honestly, whole population",
             census.untagged_honest,
             902,
+        );
+        // ADR 3993's count, new with it: the untagged pages whose text crosses in drawing order.
+        // The rest of the 902 draw no text a caret could stand on.
+        gate_ratchet::floor(
+            "untagged pages publishing their text in drawing order, whole population",
+            census.untagged_drawn,
+            598,
         );
         // ADR 1369's two counts, new with it, over the whole population.
         gate_ratchet::floor(
@@ -2268,6 +2355,46 @@ fn the_census_reads_a_tagged_document_as_structured_and_answering() {
         census.with_lines > 0 && census.characters > 0,
         "a tagged page that draws text answers with somewhere for a caret to stand"
     );
+}
+
+/// An untagged document through the whole census, un-ignored: its page publishes its text in the
+/// order the page draws it, and nothing else (`doc/questions/A1193`, ADR 3993).
+///
+/// `tracemonkey.pdf` states no `/StructTreeRoot` and no `/Threads`, so its first page is in
+/// §14.8.2.5.1's page content order. What is pinned is the shape: the page is counted untagged,
+/// still answers no element, and carries text a caret can stand on.
+#[test]
+fn the_census_reads_an_untagged_document_in_drawing_order() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../doc/pdf.js/test/pdfs/tracemonkey.pdf");
+    if !path.exists() {
+        println!("skipped: the doc/pdf.js submodule is not checked out");
+        return;
+    }
+    let census = examine(&path);
+    assert_eq!(census.with_structure, 0, "the document states no tree");
+    assert!(
+        census.untagged_pages > 0,
+        "its pages are in the untagged population"
+    );
+    assert_eq!(
+        census.untagged_honest, census.untagged_pages,
+        "and each still answers no element"
+    );
+    assert_eq!(census.invented, [] as [(String, String); 0]);
+    assert_eq!(
+        census.untagged_drawn, census.untagged_pages,
+        "every untagged page that draws text publishes it"
+    );
+    assert_eq!(
+        census.untagged_threaded, 0,
+        "the document states no article thread"
+    );
+    assert!(
+        census.untagged_drawn_characters > 0,
+        "and a caret has somewhere to stand"
+    );
+    assert_eq!(census.inconsistent_lines, [] as [(String, String); 0]);
 }
 
 /// And a tagged document whose page encloses something this program refused, un-ignored.

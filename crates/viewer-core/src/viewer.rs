@@ -46,6 +46,7 @@ mod pointer;
 mod printing;
 mod scripts;
 mod search;
+mod signed_revision;
 
 pub use self::anticipation::{Anticipated, Anticipating, Foreseen, ReadOut, Reader};
 use self::editing::{form_selection, opened_list};
@@ -691,6 +692,9 @@ impl Viewer {
             Command::Undo => self.move_cursor(-1, events),
             Command::Redo => self.move_cursor(1, events),
             Command::Save => self.save(events),
+            Command::OpenSignedRevision { id, of, signature } => {
+                self.open_signed_revision(id, of, signature, events);
+            }
             Command::Extract { name } => self.extract(&name, Extraction::Asked, None, events),
             Command::Select(selection) => {
                 let viewport = self.viewport;

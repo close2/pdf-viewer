@@ -87,12 +87,18 @@ use pdf_signature::verdict::Acceptance;
 use pdf_signature::x509::Instant;
 use viewer_core::{Extraction, Purpose, ReferenceFiles, TrustPolicy};
 
+mod document_acts;
 mod launched;
 mod media;
 mod recipient;
 mod settings;
 mod words;
 
+pub use document_acts::{
+    Entering, FULL_SCREEN, FullScreen, IMPORT_DATA, ImportedData, Importing,
+    asked_to_enter_full_screen, asked_to_import, entering_full_screen, full_screen,
+    full_screen_declined, import_declined, imported_data, importing,
+};
 pub use launched::{
     LAUNCHED_DOCUMENTS, Launched, LaunchedDocuments, RUN_BY_HANDLERS, asked_to_hand_over,
     hand_over, handed, handed_to, launched, launched_documents,
@@ -1809,6 +1815,12 @@ pub struct Settings {
     pub launched_documents: LaunchedDocuments,
     /// What clause 13's media file handed to this machine's player does ([`MEDIA_FILES`]).
     pub media_files: MediaFiles,
+    /// What this window does when §12.7.6.4's import-data action names a file beside the
+    /// document ([`IMPORT_DATA`], ADR 3991).
+    pub import_data: ImportedData,
+    /// What this window does when Table 29's `/PageMode` asks for `FullScreen` ([`FULL_SCREEN`],
+    /// ADR 3991).
+    pub full_screen: FullScreen,
 }
 
 /// The word a person types to say which PDFs beside their own this reader will parse.

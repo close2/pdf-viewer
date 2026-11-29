@@ -38,6 +38,8 @@ mod chrome;
 #[cfg(test)]
 mod chrome_tests;
 #[cfg(test)]
+mod document_acts_tests;
+#[cfg(test)]
 mod held_tests;
 #[cfg(test)]
 mod hold_tests;
@@ -958,6 +960,7 @@ impl Window {
             // The level, the question and the refresh's thread are the shared trait's, so the
             // caller is owed a question or a sentence and never the act (ADR 2886).
             WindowAct::TrustedLists => self.fetch_trusted_lists(),
+            WindowAct::SignedRevision => self.show_signed_revision(),
             // What `w` sends is what this page's controls measured, so the window carries it out
             // from the caller's last measure, as `viewer-qt` does from its own (ADR 2169).
             WindowAct::FitControls => self.fit_the_controls(),

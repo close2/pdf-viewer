@@ -499,6 +499,29 @@ impl Named {
         }
     }
 
+    /// The name of signature `signature`'s signed revision of the document at `path`, which is
+    /// the tab's title: it names the signature as `viewer_core::Query::Signatures` does and says
+    /// that the tab shows the document as signed (`doc/questions/A1198`, ADR 3992).
+    ///
+    /// In the document's own directory, so that what the view resolves against is what the
+    /// document does; nothing is written under it, because the view is read-only. A `/` in a
+    /// signer's name would make the title a path, so it is written as U+2215 instead.
+    #[must_use]
+    pub fn signed_revision(path: &std::path::Path, signature: &str) -> Self {
+        let file = path.file_name().map_or_else(
+            || "document".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let title = format!("{file} as {signature} signed it (read-only)").replace('/', "\u{2215}");
+        Self {
+            path: path.parent().map_or_else(
+                || std::path::PathBuf::from(&title),
+                |directory| directory.join(&title),
+            ),
+            fragment: None,
+        }
+    }
+
     /// A document that came out of another one, named where its tab and its sentences can say so.
     ///
     /// ISO 32000-2 §O.2.1's `ef` opens an embedded file out of the document's `/EmbeddedFiles` name
@@ -549,9 +572,19 @@ pub struct Arriving {
     /// What the file was supplied to the core for, where it is a file a document named that asked
     /// for §7.6.4.1's password — the purpose [`Arrivals::cancel`] declines it under.
     supplied_for: Option<viewer_core::Purpose>,
+    /// The document and the signature whose signed revision this is, where it is one
+    /// (`doc/questions/A1198`, ADR 3992): opened by `viewer_core::Command::OpenSignedRevision`
+    /// rather than by `Command::Open`, from the prefix the core holds.
+    signed: Option<(DocumentId, usize)>,
 }
 
 impl Arriving {
+    /// The document and the signature whose signed revision this is, where it is one.
+    #[must_use]
+    pub const fn signed(&self) -> Option<(DocumentId, usize)> {
+        self.signed
+    }
+
     /// The bytes to open it from: the ones held, or the file its path names.
     ///
     /// One function for the first open and §7.6.4.1's second attempt, so that a document held in
@@ -568,6 +601,15 @@ impl Arriving {
     }
 }
 
+/// One document waiting for a tab: its name, whether it opens behind, the bytes held for it, and
+/// the signature whose signed revision it is, where it is one.
+type Waiting = (
+    Named,
+    bool,
+    Option<pdf_syntax::FileBytes>,
+    Option<(DocumentId, usize)>,
+);
+
 /// The documents a window has been asked to open beside the one showing, one at a time.
 ///
 /// **One at a time because a document may ask a question on its way in** — §7.6.4.1's password,
@@ -579,7 +621,7 @@ impl Arriving {
 pub struct Arrivals {
     /// What is still to be opened, in the order it was named, whether each goes behind, and the
     /// bytes of one held in memory.
-    waiting: std::collections::VecDeque<(Named, bool, Option<pdf_syntax::FileBytes>)>,
+    waiting: std::collections::VecDeque<Waiting>,
     /// The one being opened.
     now: Option<Arriving>,
     /// §12.6.4.3's file, under the name held out to `viewer_core::Command::Beside` for it.
@@ -622,7 +664,21 @@ impl Arrivals {
     /// `behind` is whether the tab in front stays in front once it has opened: `true` for the
     /// command line's later paths, `false` for a file a person has just chosen, who asked to read it.
     pub fn wait(&mut self, named: Named, behind: bool) {
-        self.waiting.push_back((named, behind, None));
+        self.waiting.push_back((named, behind, None, None));
+    }
+
+    /// Queues the revision signature `signature` of `of` signed, as a tab of its own named
+    /// `named`, in front (`doc/questions/A1198`, ADR 3992). `bytes` are `of`'s own where the
+    /// window keeps a tab's file; what is opened is the prefix the core holds.
+    pub fn wait_signed(
+        &mut self,
+        named: Named,
+        bytes: Option<pdf_syntax::FileBytes>,
+        of: DocumentId,
+        signature: usize,
+    ) {
+        self.waiting
+            .push_back((named, false, bytes, Some((of, signature))));
     }
 
     /// Adds a document held in memory to the end of the queue.
@@ -634,7 +690,7 @@ impl Arrivals {
     /// in front comes to the front, because a reader following that URI asked to read it, and one
     /// named by a document opened behind stays behind with it.
     pub fn wait_held(&mut self, named: Named, bytes: pdf_syntax::FileBytes, behind: bool) {
-        self.waiting.push_back((named, behind, Some(bytes)));
+        self.waiting.push_back((named, behind, Some(bytes), None));
     }
 
     /// Holds a name out for a file a document named, and keeps the file beside it.
@@ -691,6 +747,7 @@ impl Arrivals {
             asking: crate::Asking::new(),
             held: Some(offered.bytes),
             supplied_for: Some(offered.purpose),
+            signed: None,
         });
         true
     }
@@ -743,7 +800,7 @@ impl Arrivals {
         if self.now.is_some() {
             return None;
         }
-        let (named, behind, held) = self.waiting.pop_front()?;
+        let (named, behind, held, signed) = self.waiting.pop_front()?;
         let arriving = Arriving {
             id: documents.reserve(),
             named,
@@ -751,6 +808,7 @@ impl Arrivals {
             asking: crate::Asking::new(),
             held,
             supplied_for: None,
+            signed,
         };
         Some(self.now.insert(arriving))
     }
@@ -798,6 +856,7 @@ impl Arrivals {
             asking: crate::Asking::new(),
             held: Some(offered.bytes),
             supplied_for: None,
+            signed: None,
         })
     }
 }
