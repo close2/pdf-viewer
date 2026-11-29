@@ -65,7 +65,7 @@ use pdf_transform::pages::{Angle, Edit, PagesPlan};
 use pdf_transform::pattern::Pattern;
 use pdf_transform::profiles::Contribution;
 use pdf_transform::range::Selection;
-use pdf_transform::redact::RedactPlan;
+use pdf_transform::redact::{OnRefusal, RedactPlan};
 use pdf_transform::render::{ImageFormat, RenderPlan, Sizing, parse_boundary};
 use pdf_transform::split::{Pieces, SplitPlan};
 use pdf_transform::update::{INFORMATION_KEYS, InfoEntry};
@@ -313,6 +313,7 @@ const KNOWN: &[&str] = &[
     "--cjk-pack",
     "--lgc-pack",
     "--image-samples",
+    "--partial-output",
     "--delete",
     "--rotate",
     "--move",
@@ -989,18 +990,7 @@ fn plan(io: &mut dyn World, arguments: &Arguments, output: Option<&str>) -> Resu
             arguments,
             names("optimize")?,
         )?)),
-        "redact" => Ok(Plan::Redact(RedactPlan {
-            source: 0,
-            names: names("redact")?,
-            image_samples: match arguments.parsed::<u64>(&["--image-samples"])? {
-                Some(0) => {
-                    return Err(Failure::Usage(
-                        "--image-samples 0: a budget must admit at least one sample".to_owned(),
-                    ));
-                }
-                other => other,
-            },
-        })),
+        "redact" => redact_plan(arguments, names("redact")?).map(Plan::Redact),
         "archive" => {
             let target = archive_target(arguments)?;
             archive_plan(io, arguments, names("archive")?, target, true).map(Plan::Archive)
@@ -1865,6 +1855,28 @@ fn output_intent_profile(
     Ok(Some(bytes.into()))
 }
 
+/// `redact`'s plan: `--image-samples` is the JPEG 2000 decode budget, and `--partial-output` asks
+/// for a file even where a page is refused (A1188, ADR 3961), which is otherwise not written.
+fn redact_plan(arguments: &Arguments, names: Pattern) -> Result<RedactPlan, Failure> {
+    Ok(RedactPlan {
+        source: 0,
+        names,
+        image_samples: match arguments.parsed::<u64>(&["--image-samples"])? {
+            Some(0) => {
+                return Err(Failure::Usage(
+                    "--image-samples 0: a budget must admit at least one sample".to_owned(),
+                ));
+            }
+            other => other,
+        },
+        on_refusal: if arguments.switch("--partial-output") {
+            OnRefusal::WritePartial
+        } else {
+            OnRefusal::WriteNothing
+        },
+    })
+}
+
 /// `optimize`: the knobs RFC 0002 section 6.5 names.
 ///
 /// The lossless default is every pass on, `--linearize` included when it is asked for: Annex F's
@@ -2558,6 +2570,10 @@ verbs:
                                      image is decoded to at full resolution; default
                                      67108864, the viewer's own. A larger one is refused,
                                      never reduced, since its grid is written back
+               --partial-output      where a page is refused, write the rest anyway, named
+                                     out.NOT-FULLY-REDACTED.pdf: the refused pages keep
+                                     their content under unapplied /Redact covers. Without
+                                     it a refused page writes no file at all
   archive      one document converted to ISO 19005 (PDF/A)   --to <target> -o out.pdf
   attachments  embedded files (ISO 32000-2 §7.11.4), from the name tree, the catalog's
                /AF and every page's file attachment annotations

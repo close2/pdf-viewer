@@ -107,6 +107,7 @@ fn redaction_writer_length_matches_independent_span_and_decoded_redaction_sample
             source: 0,
             names: "redacted.pdf".parse().expect("output name parses"),
             image_samples: None,
+            on_refusal: pdf_transform::redact::OnRefusal::WriteNothing,
         }),
         &[Source::new(source_bytes)],
         &sinks,

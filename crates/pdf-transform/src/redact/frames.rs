@@ -351,6 +351,8 @@ impl Walk<'_> {
             char_spacing: self.char_spacing,
             word_spacing: self.word_spacing,
             codes: self.codes.clone(),
+            font: self.font,
+            mode: self.text_mode,
         }
     }
 
@@ -362,5 +364,7 @@ impl Walk<'_> {
         self.char_spacing = state.char_spacing;
         self.word_spacing = state.word_spacing;
         self.codes = state.codes;
+        self.font = state.font;
+        self.text_mode = state.mode;
     }
 }

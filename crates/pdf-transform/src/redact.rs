@@ -27,6 +27,14 @@
 //! tracks. The walk is held to the interpreter by a **code count**: where the two disagree the
 //! page is refused rather than cut wrong (trap 13's calibration).
 //!
+//! **What that adjustment keeps is a trace, and it is kept by choice** (2324-D15, ADR 3964). One
+//! `TJ` number restores each removed run, so the run's total width is in the file, and the next
+//! kept glyph's position states the same width anyway. A short word such as a name or a number
+//! can be narrowed to a few candidates by its width, which is a published attack on redaction.
+//! §12.5.6.23 asks for the content's traces to be removed, and it states nothing about the
+//! layout of what is kept. This removal keeps the layout: the surviving text stays where its
+//! producer put it, and the width is what that choice costs.
+//!
 //! # Destroying image data (§12.5.6.23)
 //!
 //! §12.5.6.23: "If a portion of an image is contained in a redaction region, that portion of the
@@ -322,6 +330,52 @@ pub struct RedactPlan {
     /// refuses by name, and how much memory and time that may take is a decision about the
     /// machine the verb runs on, which is its operator's (`--image-samples`, ADR 1333).
     pub image_samples: Option<u64>,
+    /// What is written when the walk refuses a page: by default nothing at all (A1188, ADR 3961).
+    pub on_refusal: OnRefusal,
+}
+
+/// What a redaction writes when its walk refuses a page — when removal from that page cannot be
+/// shown to leave no trace, so its content would stand in the file under an unapplied `/Redact`
+/// cover.
+///
+/// §12.5.6.23 requires a processor applying a redaction to "remove all traces of the specified
+/// content", and the owner's `doc/questions/A834` reads that as removal, never cover. A file that
+/// holds one page's covered content as the producer wrote it is not a redacted copy, so by
+/// default it is not written: the owner's `doc/questions/A1188`. ADR 3961.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnRefusal {
+    /// No output reaches the sink. The report names each refused page and why, and one more
+    /// refusal names the output that was not written.
+    #[default]
+    WriteNothing,
+    /// The pages the walk could redact are redacted, and each refused page is written as the
+    /// file had it, its `/Redact` annotations still in place. The caller asked for this
+    /// deliberately. The output's name carries [`PARTIAL_MARK`] before its extension, and a
+    /// warning in the report lists the pages whose covers were not applied, so the file
+    /// cannot pass as a redacted copy.
+    WritePartial,
+}
+
+/// What a partial redaction's output name carries before its extension (`out.pdf` becomes
+/// `out.NOT-FULLY-REDACTED.pdf`), so that the name alone tells a reader the file is not a
+/// redacted copy (A1188, ADR 3961).
+pub const PARTIAL_MARK: &str = "NOT-FULLY-REDACTED";
+
+/// `name` with [`PARTIAL_MARK`] put before the extension of its last path component, or after
+/// it where that component has none: the name a partial redaction's output takes in place of
+/// `name` (A1188, ADR 3961). A broker that admits a confined worker's outputs by the `-o` pattern
+/// admits this one too where the partial output was asked for.
+#[must_use]
+pub fn partially_redacted_name(name: &str) -> String {
+    let file = name.rfind(['/', '\\']).map_or(0, |at| at.saturating_add(1));
+    match name.get(file..).and_then(|last| last.rfind('.')) {
+        Some(dot) if dot > 0 => {
+            let at = file.saturating_add(dot);
+            let (stem, extension) = name.split_at(at);
+            format!("{stem}.{PARTIAL_MARK}{extension}")
+        }
+        _ => format!("{name}.{PARTIAL_MARK}"),
+    }
 }
 
 /// Applies every `/Redact` annotation this document states and writes the redacted document.
@@ -384,6 +438,7 @@ pub(crate) fn run(
     let mut removals: Vec<(Option<usize>, String)> = Vec::new();
     let mut checks: Vec<verify::Check> = Vec::new();
     let mut image_entries: Vec<(usize, String)> = Vec::new();
+    let mut refused_pages: Vec<usize> = Vec::new();
 
     for index in 0..pages.len() {
         let Some((page, page_id)) = pages
@@ -431,10 +486,34 @@ pub(crate) fn run(
                         .map(|what| (index.saturating_add(1), what)),
                 );
                 let removed = removed_with(document, &page.dict, &regions, index, &mut removals);
+                let stripped = fonts_only_the_region_used(
+                    document,
+                    &page.dict,
+                    &edit.fonts_only_in_region,
+                    &counts,
+                );
+                if !stripped.is_empty() {
+                    removals.push((Some(index.saturating_add(1)), stripped_phrase(&stripped)));
+                }
+                if edit.removed > 0 && edit.runs.is_empty() {
+                    // 2324-D08: the search for copies elsewhere reads the removed codes as text,
+                    // and where they read as none it has nothing to look for, which is said
+                    // rather than reported as a search that found nothing.
+                    report.warnings.push(Warning {
+                        source: plan.source,
+                        page: Some(index.saturating_add(1)),
+                        detail: format!(
+                            "§12.5.6.23: the {} code(s) removed read back as no words, so the rest \
+                             of the file could not be searched for copies of them",
+                            edit.removed
+                        ),
+                    });
+                }
                 if edit.described > 0 {
                     removals.push((Some(index.saturating_add(1)), described(edit.described)));
                 }
                 applied.push(AppliedPage {
+                    number: index.saturating_add(1),
                     removed,
                     reached: edit.reached,
                     runs: edit.runs,
@@ -449,15 +528,36 @@ pub(crate) fn run(
                     names: edit.names,
                     located_in_place: Vec::new(),
                     direct_in_place: Vec::new(),
+                    stripped_fonts: stripped,
                 });
             }
-            Err(skip) => report.refused.push(Declined {
-                source: plan.source,
-                page: Some(index.saturating_add(1)),
-                subject: "§12.5.6.23 redaction".to_owned(),
-                detail: skip,
-            }),
+            Err(skip) => {
+                refused_pages.push(index.saturating_add(1));
+                report.refused.push(Declined {
+                    source: plan.source,
+                    page: Some(index.saturating_add(1)),
+                    subject: "§12.5.6.23 redaction".to_owned(),
+                    detail: skip,
+                });
+            }
         }
+    }
+
+    // A1188: a refused page's content would be written as the producer wrote it, under a
+    // `/Redact` annotation that was not applied, so by default the output is not written at all.
+    if !refused_pages.is_empty() && plan.on_refusal == OnRefusal::WriteNothing {
+        report.refused.push(Declined {
+            source: plan.source,
+            page: None,
+            subject: "§12.5.6.23 redaction output".to_owned(),
+            detail: format!(
+                "no file was written: the redaction of page(s) {} was refused, and a file \
+                 holding their content under an unapplied /Redact cover is not a redacted copy; \
+                 a partial output is written only where one is asked for (--partial-output)",
+                page_list(&refused_pages)
+            ),
+        });
+        return Ok(());
     }
 
     // §12.5.6.23's destroyed images are the image XObjects cleared as new streams and the inline
@@ -468,14 +568,41 @@ pub(crate) fn run(
     // so the producer's covered marks are not left in the file for pages that only inherit the
     // name (ADR 3861).
     undrawn::adopt(document, &mut applied, &counts);
+    // 2324-D16: a copy that could not take its original's place leaves the original, the region's
+    // content in it, for whatever else draws it, and that is said (ADR 1196, ADR 3964).
+    for (page, kept) in shared_originals(&applied) {
+        report.warnings.push(Warning {
+            source: plan.source,
+            page: Some(page),
+            detail: format!(
+                "§12.5.6.23: {kept} was cleared on this page as a copy of its own, and its \
+                 original, which another page or appearance also draws, is written as the \
+                 producer wrote it, the content under this page's region included"
+            ),
+        });
+    }
     let written = write_document(
         document,
         root,
         &mut applied,
-        (plan, &checks),
+        (plan, &checks, !refused_pages.is_empty()),
         sinks,
         protect,
     )?;
+    if !refused_pages.is_empty() {
+        report.warnings.push(Warning {
+            source: plan.source,
+            page: None,
+            detail: format!(
+                "§12.5.6.23: {} is NOT a redacted copy: the /Redact annotations of page(s) {} \
+                 were not applied, and those pages are written as the source had them, their \
+                 covered content intact; it was written only because a partial output was asked \
+                 for",
+                written.name,
+                page_list(&refused_pages)
+            ),
+        });
+    }
     if written.dangling {
         report.warnings.push(Warning {
             source: plan.source,
@@ -512,7 +639,46 @@ pub(crate) fn run(
     }
     removals.extend(written.restated.into_iter().map(|detail| (None, detail)));
     report_traces(report, plan.source, removals, written.survivors);
+    if pictures_a_page_in_xmp(document, root) {
+        // 2324-D06: the search elsewhere reads words, and a thumbnail is a picture, so a page
+        // drawn in the document's own XMP is named rather than passed as clean (ADR 3725).
+        report.warnings.push(Warning {
+            source: plan.source,
+            page: None,
+            detail: "§12.5.6.23 and §14.3.2: the document's XMP metadata holds a thumbnail \
+                     (xmp:Thumbnails), which may picture a page as it was before the removal; it \
+                     was written as the producer wrote it"
+                .to_owned(),
+        });
+    }
     Ok(())
+}
+
+/// Whether the catalog's §14.3.2 metadata packet holds an XMP thumbnail: the `xmp:Thumbnails`
+/// property, whose `xmpGImg:image` is a picture of a page.
+fn pictures_a_page_in_xmp(document: &Document, root: ObjectId) -> bool {
+    let catalog = document.get(root);
+    let Some(catalog) = catalog.as_dict() else {
+        return false;
+    };
+    let metadata = document.get_key(catalog, "Metadata");
+    metadata
+        .as_stream()
+        .and_then(|stream| document.decoded_stream_data(stream))
+        .is_some_and(|packet| {
+            packet
+                .windows(b"Thumbnails".len())
+                .any(|window| window == b"Thumbnails")
+        })
+}
+
+/// Page numbers as the report writes them: `3, 7, 12`.
+fn page_list(pages: &[usize]) -> String {
+    pages
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The redaction's report of what else the removal took and of what it found outside the region
@@ -574,6 +740,206 @@ fn removed_with(
         boxes,
         annotations: removed_annotations,
     }
+}
+
+/// The fonts the removal took codes in that nothing else uses (2324-D11, ADR 3962): each shows
+/// no code outside the region on this page, is held by the page's own `/Resources` `/Font`, and
+/// is referred to once in the whole document, through holders that are each referred to once.
+///
+/// A font another page, a form's own resources, an appearance stream or the interactive form's
+/// `/DR` names is referred to more than once and is kept whole, because whatever else uses it
+/// draws its glyphs. A Type 3 font is kept too: its glyphs are content streams the font needs to
+/// remain a font (§9.6.4).
+fn fonts_only_the_region_used(
+    document: &Document,
+    page: &Dictionary,
+    fonts: &[ObjectId],
+    counts: &HashMap<u32, usize>,
+) -> Vec<ObjectId> {
+    let once = |object: &Object| {
+        object
+            .as_reference()
+            .is_none_or(|id| counts.get(&id.number) == Some(&1))
+    };
+    let Some(resources) = page.get("Resources").filter(|entry| once(entry)) else {
+        return Vec::new();
+    };
+    let resources = document.resolve(resources);
+    let Some(held) = resources
+        .as_dict()
+        .and_then(|resources| resources.get("Font"))
+        .filter(|entry| once(entry))
+    else {
+        return Vec::new();
+    };
+    let held = document.resolve(held);
+    let Some(held) = held.as_dict() else {
+        return Vec::new();
+    };
+    let mut only: Vec<ObjectId> = held
+        .iter()
+        .filter_map(|(_, entry)| entry.as_reference())
+        .filter(|id| fonts.contains(id) && counts.get(&id.number) == Some(&1))
+        .filter(|id| {
+            document
+                .get(*id)
+                .as_dict()
+                .is_some_and(|font| describes_its_glyphs(document, font))
+        })
+        .collect();
+    only.sort_by_key(|id| (id.number, id.generation));
+    only.dedup();
+    only
+}
+
+/// Whether a font that is not Type 3 holds anything [`font_without_program`] leaves out.
+fn describes_its_glyphs(document: &Document, font: &Dictionary) -> bool {
+    let subtype = document.get_key(font, "Subtype");
+    let subtype: Option<&[u8]> = subtype.as_name().map(Name::as_bytes);
+    if subtype == Some(&b"Type3"[..]) {
+        return false;
+    }
+    let descriptor_lists = |font: &Dictionary| {
+        let descriptor = document.get_key(font, "FontDescriptor");
+        descriptor.as_dict().is_some_and(|descriptor| {
+            ["FontFile", "FontFile2", "FontFile3", "CharSet", "CIDSet"]
+                .iter()
+                .any(|key| descriptor.get(key).is_some())
+        })
+    };
+    let descendants = document.get_key(font, "DescendantFonts");
+    font.get("ToUnicode").is_some()
+        || (subtype != Some(&b"Type0"[..]) && font.get("Encoding").is_some())
+        || descriptor_lists(font)
+        || descendants.as_array().is_some_and(|descendants| {
+            descendants.iter().any(|descendant| {
+                document
+                    .resolve(descendant)
+                    .as_dict()
+                    .is_some_and(descriptor_lists)
+            })
+        })
+}
+
+/// The report's phrase for the fonts written without their programs.
+fn stripped_phrase(fonts: &[ObjectId]) -> String {
+    let objects = fonts
+        .iter()
+        .map(|id| format!("object {}", id.number))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "the font(s) {objects} showed only text the removal took, and were written without their \
+         embedded programs, /Encoding, /CharSet, /CIDSet and /ToUnicode (§9.9, §9.10.3)"
+    )
+}
+
+/// A font only the region used (`fonts_only_the_region_used`), written without what describes
+/// its glyphs: the embedded program, `/ToUnicode`, a simple font's `/Encoding`, and the
+/// descriptor's `/CharSet` and `/CIDSet`, which list the glyphs by name and by CID. A subset program holds the region's glyphs and its
+/// `/ToUnicode` maps their codes back to the removed text, so either one restates it (§12.5.6.23
+/// "remove all traces of the specified content"). The font's other entries, which Table 109 and
+/// Table 119 require of it, are carried, so the codes left naming it still name a font.
+fn font_without_program(
+    assembly: &mut Assembly<'_>,
+    document: &Document,
+    id: ObjectId,
+) -> Result<Object, Refusal> {
+    let source = document.get(id);
+    let Some(font) = source.as_dict() else {
+        return Ok(carry(assembly, document, &source, 0));
+    };
+    let composite = document
+        .get_key(font, "Subtype")
+        .as_name()
+        .is_some_and(|subtype| subtype.as_bytes() == b"Type0");
+    let mut written = Dictionary::new();
+    for (key, value) in font.iter() {
+        let value = match key.as_bytes() {
+            b"ToUnicode" => continue,
+            // A simple font's `/Encoding` is optional (Table 109) and its `/Differences` name the
+            // glyphs; a Type 0 font's is its required `CMap` (Table 119), which names none.
+            b"Encoding" if !composite => continue,
+            b"FontDescriptor" => descriptor_without_program(assembly, document, value)?,
+            b"DescendantFonts" => {
+                let descendants = document.resolve(value);
+                let mut array = Vec::new();
+                for descendant in descendants.as_array().unwrap_or_default() {
+                    let resolved = document.resolve(descendant);
+                    let Some(cid_font) = resolved.as_dict() else {
+                        array.push(carry(assembly, document, descendant, 0));
+                        continue;
+                    };
+                    let mut copy = Dictionary::new();
+                    for (key, value) in cid_font.iter() {
+                        let value = if key.as_bytes() == b"FontDescriptor" {
+                            descriptor_without_program(assembly, document, value)?
+                        } else {
+                            carry(assembly, document, value, 0)
+                        };
+                        copy.insert(key.clone(), value);
+                    }
+                    let added = assembly
+                        .add(Object::Dictionary(copy))
+                        .map_err(|error| Refusal::Assembly(error.to_string()))?;
+                    array.push(Object::Reference(added));
+                }
+                Object::Array(array)
+            }
+            _ => carry(assembly, document, value, 0),
+        };
+        written.insert(key.clone(), value);
+    }
+    Ok(Object::Dictionary(written))
+}
+
+/// A font descriptor without the entries that hold or list its glyphs, as a new object: Table 109
+/// says a font's `/FontDescriptor` "shall be an indirect reference".
+fn descriptor_without_program(
+    assembly: &mut Assembly<'_>,
+    document: &Document,
+    value: &Object,
+) -> Result<Object, Refusal> {
+    let resolved = document.resolve(value);
+    let Some(descriptor) = resolved.as_dict() else {
+        return Ok(carry(assembly, document, value, 0));
+    };
+    let mut written = Dictionary::new();
+    for (key, value) in descriptor.iter() {
+        if matches!(
+            key.as_bytes(),
+            b"FontFile" | b"FontFile2" | b"FontFile3" | b"CharSet" | b"CIDSet"
+        ) {
+            continue;
+        }
+        written.insert(key.clone(), carry(assembly, document, value, 0));
+    }
+    let added = assembly
+        .add(Object::Dictionary(written))
+        .map_err(|error| Refusal::Assembly(error.to_string()))?;
+    Ok(Object::Reference(added))
+}
+
+/// Each page's images and forms the removal cleared in a copy of the page's own whose original
+/// the output still writes, because something else draws it: the page number and a phrase naming
+/// the object. A form drawn twice on one page whose placements differ is left out, because its
+/// original draws the same marks at the page's other placement, where the reader sees them.
+fn shared_originals(applied: &[AppliedPage]) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    for page in applied {
+        let at = page.number;
+        for image in page.images.iter().filter(|image| image.private) {
+            out.push((at, format!("the image object {}", image.id.number)));
+        }
+        for form in page
+            .forms
+            .iter()
+            .filter(|form| form.private && !form.placement_copy)
+        {
+            out.push((at, format!("the form object {}", form.id.number)));
+        }
+    }
+    out
 }
 
 /// The report's phrase for the property lists the walk restated (`marked`).
@@ -867,6 +1233,8 @@ fn clear_images(
 /// A page whose redactions were applied: the object it is, the slot it takes in the output, and
 /// the content stream with the removed bytes gone.
 struct AppliedPage {
+    /// The page's number, counted from 1.
+    number: usize,
     page_id: ObjectId,
     placed: ObjectId,
     content: Vec<u8>,
@@ -897,6 +1265,8 @@ struct AppliedPage {
     direct_in_place: Vec<undrawn::DirectEntry>,
     /// The text the removal took, in runs.
     runs: Vec<String>,
+    /// The fonts only the region used, written without their programs (`fonts_only_the_region_used`).
+    stripped_fonts: Vec<ObjectId>,
 }
 
 /// A redacted page's region, and the annotations removed with it.
@@ -1057,6 +1427,9 @@ struct PageEdit {
     described: usize,
     /// The text-layer index of each code the removal took.
     removed_codes: Vec<usize>,
+    /// The fonts the removal took codes in and that show no code outside the region on this
+    /// page (2324-D11, ADR 3962).
+    fonts_only_in_region: Vec<ObjectId>,
     /// The text those codes read back as, in runs (`traces::removed_runs`).
     runs: Vec<String>,
 }
@@ -1663,6 +2036,8 @@ struct TextState {
     char_spacing: f32,
     word_spacing: f32,
     codes: Option<Codes>,
+    font: Option<ObjectId>,
+    mode: f64,
 }
 
 impl Default for TextState {
@@ -1676,6 +2051,8 @@ impl Default for TextState {
             char_spacing: 0.0,
             word_spacing: 0.0,
             codes: None,
+            font: None,
+            mode: 0.0,
         }
     }
 }
@@ -2053,6 +2430,14 @@ struct Walk<'a> {
     word_spacing: f32,
     /// How the current font's codes are split and where they mark, from the last `Tf`.
     codes: Option<Codes>,
+    /// The font object the last `Tf` named, where its `/Font` entry is a reference.
+    font: Option<ObjectId>,
+    /// §9.3.6's text rendering mode, from the last `Tr`.
+    text_mode: f64,
+    /// The fonts a code shown outside every region was drawn in.
+    fonts_outside: HashSet<ObjectId>,
+    /// The fonts a code the removal took was drawn in.
+    fonts_inside: HashSet<ObjectId>,
     /// Graphics state dictionaries this stream's edits name and its resources must gain: the
     /// stroking alpha and overprint a surviving outline is filled under ([`Walk::restate_stroke`]).
     added_states: Vec<(Vec<u8>, Dictionary)>,
@@ -2157,6 +2542,10 @@ impl<'a> Walk<'a> {
             char_spacing: 0.0,
             word_spacing: 0.0,
             codes: None,
+            font: None,
+            text_mode: 0.0,
+            fonts_outside: HashSet::new(),
+            fonts_inside: HashSet::new(),
             added_states: Vec::new(),
             path: None,
             graphics: GraphicsState::default(),
@@ -2224,6 +2613,11 @@ impl<'a> Walk<'a> {
                 reached: self.reached,
                 described: self.described,
                 removed_codes: self.removed_codes,
+                fonts_only_in_region: self
+                    .fonts_inside
+                    .difference(&self.fonts_outside)
+                    .copied()
+                    .collect(),
                 runs: Vec::new(),
                 names: Names {
                     forms: self.added_forms,
@@ -2366,6 +2760,7 @@ impl<'a> Walk<'a> {
                 }
             }
             b"Tf" => self.select_font(operands)?,
+            b"Tr" => self.text_mode = plain_numbers(operands).first().copied().unwrap_or(0.0),
             b"Tz" => {
                 if let Some(scale) = plain_numbers(operands).first() {
                     #[expect(
@@ -3321,7 +3716,7 @@ fn write_document(
     document: &Document,
     root: ObjectId,
     applied: &mut [AppliedPage],
-    (plan, checks): (&RedactPlan, &[verify::Check]),
+    (plan, checks, partial): (&RedactPlan, &[verify::Check], bool),
     sinks: &dyn Sinks,
     protect: Option<&Protect>,
 ) -> Result<Written, Refusal> {
@@ -3394,6 +3789,18 @@ fn write_document(
                 xfa_details.push(detail);
             }
         }
+    }
+    // A font only the region used takes its own slot, so every reference the closure copies
+    // reaches the font written without its program (ADR 3962).
+    let mut stripped_fonts: Vec<(ObjectId, ObjectId)> = Vec::new();
+    for id in applied.iter().flat_map(|page| page.stripped_fonts.iter()) {
+        if assembly.copied(0, *id).is_some() {
+            continue;
+        }
+        let slot = assembly
+            .replace(0, *id)
+            .map_err(|error| Refusal::Assembly(error.to_string()))?;
+        stripped_fonts.push((slot, *id));
     }
     let Slots {
         replacements,
@@ -3497,6 +3904,13 @@ fn write_document(
             .map_err(|error| Refusal::Assembly(error.to_string()))?;
     }
 
+    for (slot, id) in stripped_fonts {
+        let object = font_without_program(&mut assembly, document, id)?;
+        assembly
+            .place(slot, object)
+            .map_err(|error| Refusal::Assembly(error.to_string()))?;
+    }
+
     let mut survivors = look_outside(&assembly, document, root, applied, &replaced);
     survivors.extend(kept_appearances);
 
@@ -3510,6 +3924,14 @@ fn write_document(
         label: None,
         title: None,
     });
+    let expanded = if partial {
+        crate::pattern::Expanded {
+            name: partially_redacted_name(&expanded.name),
+            ..expanded
+        }
+    } else {
+        expanded
+    };
     // The file is written in memory first and read back (`verify`): what reaches the sink is a
     // file the removal's own walk found nothing left in, and a file it did find something in is
     // refused before a byte of it is written (ADR 3945).

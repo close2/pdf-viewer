@@ -16,6 +16,7 @@
 mod support;
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -1365,4 +1366,80 @@ fn pages_edits_compose_in_the_order_they_were_written() {
     let (code, _stdout, stderr) = run(&dir, &["pages", path, "-o", "x.pdf"]);
     assert_eq!(code, 1, "{stderr}");
     assert!(stderr.contains("--delete"), "{stderr}");
+}
+
+/// A two-page document whose page two the redaction refuses: its `SECRET2` is in a form that draws
+/// itself, while page one's `SECRET1` is removable.
+fn a_redaction_with_a_refused_page() -> Vec<u8> {
+    let first = "BT /F1 12 Tf 20 50 Td (SECRET1) Tj ET";
+    let inner = "BT /F1 12 Tf 20 50 Td (SECRET2) Tj ET\n/Fm1 Do";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 7 0 R \
+         >> >> /Contents 4 0 R /Annots [6 0 R] >>"
+            .to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{first}\nendstream",
+            first.len().saturating_add(1)
+        ),
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 7 0 \
+             R >> /XObject << /Fm1 5 0 R >> >> /Length {} >>\nstream\n{inner}\nendstream",
+            inner.len().saturating_add(1)
+        ),
+        "<< /Type /Annot /Subtype /Redact /Rect [10 40 130 66] >>".to_owned(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm1 5 \
+         0 R >> >> /Contents 9 0 R /Annots [10 0 R] >>"
+            .to_owned(),
+        "<< /Length 8 >>\nstream\n/Fm1 Do\nendstream".to_owned(),
+        "<< /Type /Annot /Subtype /Redact /Rect [10 40 130 66] >>".to_owned(),
+    ];
+    let mut out = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::new();
+    for (number, object) in (1..).zip(&objects) {
+        offsets.push(out.len());
+        let _ = writeln!(out, "{number} 0 obj {object} endobj");
+    }
+    let at = out.len();
+    let size = objects.len().saturating_add(1);
+    let _ = writeln!(out, "xref\n0 {size}\n0000000000 65535 f ");
+    for offset in offsets {
+        let _ = writeln!(out, "{offset:010} 00000 n ");
+    }
+    let _ = write!(
+        out,
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n"
+    );
+    out.into_bytes()
+}
+
+/// A1188 at the command line: `redact` with a refused page writes no file and exits 4, and
+/// `--partial-output` writes one whose name says it is not a redacted copy (ADR 3961).
+#[test]
+fn a_redaction_with_a_refused_page_writes_a_file_only_when_asked() {
+    let dir = scratch();
+    std::fs::write(dir.join("in.pdf"), a_redaction_with_a_refused_page()).expect("writable");
+    let (status, _, stderr) = run(&dir, &["redact", "in.pdf", "-o", "out.pdf"]);
+    assert_eq!(status, 4, "refused: {stderr}");
+    assert!(!dir.join("out.pdf").exists(), "no file by default");
+    assert!(
+        !dir.join("out.NOT-FULLY-REDACTED.pdf").exists(),
+        "no partial file by default"
+    );
+    assert!(stderr.contains("no file was written"), "{stderr}");
+    let (status, _, stderr) = run(
+        &dir,
+        &["redact", "in.pdf", "--partial-output", "-o", "out.pdf"],
+    );
+    assert_eq!(status, 4, "a page is still refused: {stderr}");
+    assert!(!dir.join("out.pdf").exists(), "never under the plain name");
+    let partial = std::fs::read(dir.join("out.NOT-FULLY-REDACTED.pdf")).expect("the partial file");
+    assert!(
+        partial.windows(7).all(|window| window != b"SECRET1"),
+        "page one is redacted"
+    );
+    assert!(stderr.contains("NOT a redacted copy"), "{stderr}");
+    std::fs::remove_dir_all(&dir).expect("removable");
 }
