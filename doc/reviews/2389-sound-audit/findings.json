@@ -1,0 +1,102 @@
+[
+ {
+  "id": "2389-S01",
+  "severity": "medium",
+  "kind": "wrong-behaviour",
+  "clauses": [
+   "13.3",
+   "13.2.4.3",
+   "13.2.5"
+  ],
+  "principle": "ISO 32000-2 §13.3: 'Sound players shall convert between formats, downsample rates, and combine channels as necessary to render sound on the target platform'; §13.2.3.3 (a viable rendition shall be played); CLAUDE.md principle 1 (a comment that states a wrong number)",
+  "summary": "Every sound played here is bounded at MAX_PLAYED_SAMPLES (2^24) samples after conversion to the device's rate and channels, counted over the whole sound before Table 289's section cuts it. On a 48 kHz stereo device that is about 175 s; on an eight-channel device about 44 s. A three-minute WAVE or AAC clip, the sound beside a longer MP4 movie, or a ten-second section of a long clip is refused before any of it sounds. The constant's doc comment says it is 'six minutes of 22,050 Hz stereo ... at 48,000 Hz'; the arithmetic gives 2^24 / (48,000 x 2) = 174.8 s, under three minutes.",
+  "code": "crates/viewer-host/src/sound/convert.rs:60-66 (MAX_PLAYED_SAMPLES and its comment); crates/viewer-host/src/sound.rs:843-851 (first_run refuses on samples_after(frames, run.rate, device) of the whole sound); crates/viewer-host/src/sound.rs:863-882 (the section is placed only after the bound, so feed.skip/feed.keep never reduce what is counted); crates/viewer-host/src/sound/convert.rs:135-140 (samples_after multiplies by device.channels); crates/pdf-media-worker/src/client.rs:315-321 (the source bound at the same constant)",
+  "evidence": "convert.rs:61-63: 'Sixteen mebisamples, 64 MiB of f32: six minutes of 22,050 Hz stereo, §13.3's largest recommended format, at 48,000 Hz.' Six minutes of 22,050 Hz stereo is 15.9 M source samples, which become 34.6 M at 48 kHz stereo, twice the bound. samples_after = frames x device.rate / rate x device.channels, so the bound also shrinks with the device's channel count (quorra_sound's OPENED states it from cpal's default_output_config). The bound protects the helper's one held copy (ADR 3457), but the helper holds only what handed() appends after the section cut (sound.rs:910-935), while the check counts the whole clip. Since A946 opened audio and ADR 3384 plays an MP4 clip of sound alone here, a song-length clip is the ordinary case rather than a pathological one.",
+  "first_test": "crates/viewer-host/src/sound.rs tests (new): a_four_minute_sound_on_a_stereo_48k_device_is_played — drive Player with a recording Sink of DeviceFormat {rate: 48_000, channels: 2} and a Recording::Samples of 22,050 Hz stereo 16-bit Signed lasting 240 s, and assert Heard::Playing, not Heard::Refused. A twin a_short_section_of_a_long_clip_is_played sets Section {begin: 0.0, end: Some(10.0)} on a 600 s sound and expects it to play. Fix the comment's arithmetic in the same pass.",
+  "fix_group": "sound-length"
+ },
+ {
+  "id": "2389-S02",
+  "severity": "medium",
+  "kind": "wrong-behaviour",
+  "clauses": [
+   "13.3"
+  ],
+  "principle": "ADR 3317 decision 5 ('the window goes on; the next sound tries again'); CLAUDE.md principle 1 (no silent error swallowing)",
+  "summary": "Once the sound helper has been started, the player never replaces it. If the helper exits after it opened the device (it crashes, is killed, or ends on a WireError), every later sound in that window fails at sink.load() or sink.append() with 'the audio device: ...' until the window is restarted. The 'next sound tries again' rule of ADR 3317 holds only for a helper that never opened.",
+  "code": "crates/viewer-host/src/sound.rs:835-837 (the sink is opened only where self.sink is None); grep 'self.sink =' in crates/viewer-host/src/sound.rs finds that one assignment and nothing that sets it back to None; crates/viewer-host/src/sound/helper.rs:67-104 (HelperSink keeps the dead Helper); crates/quorra-sound/src/client.rs:317-325 (ordered() answers HelperError::Ended(None) once input is gone)",
+  "evidence": "ADR 3317 decision 5: a helper that is missing, refused by the loader, cannot open the device or does not answer within ten seconds 'is a sentence the player puts in the title and on the terminal, and the window goes on; the next sound tries again'. The code meets this only on the open path. HelperSink::load maps a broken pipe to a String, Thread::streamed reports it as Heard::Refused, and the Some(sink) stays. No sentence tells the reader that a restart is the cure.",
+  "first_test": "crates/viewer-host/src/sound.rs tests (new): a_sound_after_the_helper_ended_starts_a_new_one — give Player an OpenSink that counts its calls and returns a recording sink whose load() fails after it is marked ended; play, mark it ended, play again, and assert the second play called open a second time and was heard, not refused.",
+  "fix_group": "sound-helper-life"
+ },
+ {
+  "id": "2389-S03",
+  "severity": "medium",
+  "kind": "wrong-behaviour",
+  "clauses": [
+   "12.6.4.9",
+   "13.3"
+  ],
+  "principle": "CLAUDE.md principle 1 (no silent error swallowing) and trap 5 (unsupported input stays loud); Table 212's /Synchronous ('until the sound has been completely played'); ADR 3343",
+  "summary": "A device that fails during a pass, or a helper that dies during one, is never reported to the window as the end of the sound. cpal's error callback prints one note to standard error and nothing else, the wire has no reply for it, and when the helper's pipe ends the reader thread returns without calling the waiting pass's report with Progress::Ended. The player goes on holding the sound as playing: the title says it plays, a /Synchronous sound holds the reader until Escape (ADR 3343), a repeat never reaches its next pass, and a clip's pictures, which follow the sound's clock (ADR 3555), stand still.",
+  "code": "crates/quorra-sound/src/bin/quorra-sound.rs:279-289 (the error callback only eprintln!s, once); crates/quorra-sound/src/wire.rs:115 (Reply has no failure kind after OPENED/FAILED); crates/quorra-sound/src/client.rs:390-428 (read_replies ends on EOF with the waiting report untold); crates/viewer-host/src/sound.rs:1075-1100 (progressed: only Progress::Ended moves a sound on)",
+  "evidence": "read_replies' own comment: 'An end of the pipe or a malformed reply both end the helper as far as this side is concerned; the sender's drop is what tells the window's side so.' The sender's drop reaches only answer(), which nothing calls while a pass plays. The player's loop waits on its inbox with recv_timeout only for thaws_at (a frozen pass), so a pass whose device has stopped calling back never times out. The device's failure sentence goes to the helper's inherited standard error, which a GTK, Qt or desktop-launched window has nowhere to show.",
+  "first_test": "crates/quorra-sound/tests/pipe.rs (new): a_helper_that_dies_mid_pass_ends_the_pass — over Helper::over with a pipe the test closes after STARTED, assert the play's report receives a terminal Progress (or a new Progress::Failed) within a second. A twin in viewer-host feeds a recording sink that stops reporting, and asserts a Heard::Stopped naming the device.",
+  "fix_group": "sound-helper-life"
+ },
+ {
+  "id": "2389-S04",
+  "severity": "low",
+  "kind": "security-hardening",
+  "clauses": [],
+  "principle": "CLAUDE.md principle 3 (C dependency isolated and justified in writing); ADR 3297 'The C on the output side'; ADR 3317",
+  "summary": "The sound helper runs unconfined. It links libasound (C) through cpal, closes only its inherited descriptors, and then may open any file, socket or device the reader's account can; QUORRA_SOUND_TRACE makes it create files in any named directory. ADR 3297 and doc/stack.md justify C on the output side because nothing a document wrote reaches it, and quorra-sound's lib.rs states 'Nothing a document wrote crosses it'. But the sample values are the document's own: a 16-bit Signed sound at the device's rate crosses scaled and nothing else. Nothing bounds the helper to the sound device, so the premise that it 'may open the sound device only' does not hold.",
+  "code": "crates/quorra-sound/src/bin/quorra-sound.rs:24-38 (main: descriptors closed, no Landlock or seccomp); crates/quorra-sound/src/bin/quorra-sound.rs:335-340 and 413 (the trace directory from the environment); crates/quorra-sound/src/lib.rs:16-18 ('Nothing a document wrote crosses it')",
+  "evidence": "ADR 3317's 'Why not the alternatives' says the media worker's confinement does not fit a process that opens /dev/snd. It does not consider a narrower confinement: Landlock read access to the ALSA configuration and /dev/snd, the sound server's socket, and no network families other than AF_UNIX. The risk is small, because the window is the helper's only writer and libasound does arithmetic on samples without parsing them. The written justification overstates what crosses, though, and no test reads the helper's confinement.",
+  "first_test": "crates/quorra-sound/tests/pipe.rs (new): the_helper_states_what_it_may_open — spawn the helper and read /proc/<pid>/status for Seccomp and the Landlock domain, or, while confinement is not built, a test that pins the sentence in lib.rs to what crosses (decoded sample values of the document, never its bytes).",
+  "fix_group": "sound-helper-confinement"
+ },
+ {
+  "id": "2389-S05",
+  "severity": "low",
+  "kind": "missing-behaviour",
+  "clauses": [
+   "12.6.4.9"
+  ],
+  "principle": "CLAUDE.md principle 1 (no 'we'll fix it later' paths); Table 212 /Mix",
+  "summary": "Table 212's /Mix true ('mix this sound with any other sound already playing') is not honoured. The player stops the earlier sound, as it does for /Mix false, and says so. ADR 3341 decision 5 left mixing 'for a later round'. No todo names it, and the 12.6.4.9 ledger row is 'implemented'. With one helper holding one sound (Order::Sound replaces it), a page that starts background music and then a sound action asking to mix over it loses the music.",
+  "code": "crates/viewer-host/src/sound.rs:1482-1488 (described: 'this player plays one sound at a time, so any other was stopped'); crates/quorra-sound/src/helper.rs:109-113 (Order::Sound drops the held sound); doc/adr/3341-a-sound-is-played-as-its-play-parameters-ask-in-section-13-2-5-s-terms.md:31-33; doc/conformance/ledger.toml:4027-4032",
+  "evidence": "grep for 'Mix' under doc/todo finds no entry. The ADR's reason, that mixing needs the earlier sound's remaining samples, now has its means: the media clock (ADR 3342) and the frame a pause reports (ADR 3458) locate them. The departure is said aloud, so trap 5 holds. Principle 1 does not.",
+  "first_test": "crates/viewer-host/src/sound.rs tests (new): a_sound_with_mix_true_plays_over_the_one_sounding — play sound A (endless), then sound B with Playing { mix: true, .. }, and assert the recording sink receives frames that are A + B (held to full scale) while both last, and that A continues after B ends.",
+  "fix_group": "sound-mix"
+ },
+ {
+  "id": "2389-S06",
+  "severity": "low",
+  "kind": "stale-claim",
+  "clauses": [
+   "12.6.4.9",
+   "13.3"
+  ],
+  "principle": "CLAUDE.md 'Where knowledge lives' (a note carries what is, not how it got there); doc/habits/the-ledger-and-claims-about-this-tree.md",
+  "summary": "The 12.6.4.9 and 13.3 ledger notes open with a claim A946 retired. 12.6.4.9's note begins 'Implemented for everything the amended clause 13 entry leaves in scope; the playing is excluded', and 13.3's says §13.2's entry 'excludes the playing'. Both later describe this program playing the sound, so a reader meets the retired sentence first.",
+  "code": "doc/conformance/ledger.toml:4032 (12.6.4.9 note); doc/conformance/ledger.toml:5053 (13.3 note)",
+  "evidence": "CLAUDE.md's clause 13 exclusion now names 'audio and video decoded and presented by this program' as in scope (A946, A1006). The same notes go on to describe the quorra, GTK and Qt windows playing a sound holding its own samples. 2339-U05 asked for the 13.2.3 notes to be rewritten; these two are not among them.",
+  "first_test": "tools/conformance/tests/ (new or an existing note gate): a ledger note that contains 'the playing is excluded' or 'excludes the playing' under a clause whose code list names viewer-host/src/sound.rs fails.",
+  "fix_group": "sound-ledger-sweep"
+ },
+ {
+  "id": "2389-S07",
+  "severity": "low",
+  "kind": "wrong-behaviour",
+  "clauses": [
+   "13.2.4.2"
+  ],
+  "principle": "ADR 3383 (an edit list trims the encoder's priming); ADR 3555 (pictures follow the sound as heard); trap 5",
+  "summary": "An AAC access unit that the decoder refuses before the first one it decodes is counted, but no silence is put in its place. The edit list's priming skip, which counts decoded samples, then cuts real sound from the next units, and the whole sound, with the pictures that follow its clock, starts early by 1,024 frames for each such unit. After the first decoded unit, a refused unit becomes a frame of silence as the module comment promises.",
+  "code": "crates/pdf-media-worker/src/aac.rs:122-131 (silence only 'if let Some((_, channels)) = self.output'); crates/pdf-media-worker/src/client.rs:846 and 884-886 (the presentation's skip taken from decoded samples)",
+  "evidence": "aac.rs's module comment: 'An access unit the decoder refuses is played as a frame of silence ... one damaged block does not end a sound.' Before the first decoded unit, the code says 'there is no format to be silent in'. The format is known before decoding, though: the AudioSpecificConfig states the rate and the channel configuration that Session::new already reads (aac.rs:80-116), and the frame length is 1,024 (960 in the short form).",
+  "first_test": "crates/pdf-media-worker/src/aac.rs tests (new): a_refused_first_unit_is_a_frame_of_silence — feed a Session a corrupt unit followed by a valid one (the fixture a_unit_the_decoder_refuses_is_counted_and_the_session_goes_on uses), and assert the samples' length is two units' frames with the first unit's all zero.",
+  "fix_group": "sound-aac-timeline"
+ }
+]
