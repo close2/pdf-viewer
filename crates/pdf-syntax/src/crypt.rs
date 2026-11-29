@@ -327,6 +327,9 @@ pub(crate) struct Encryption {
     /// Why a revision 6 document's flags are its plaintext `/P` rather than its verified
     /// `/Perms` block, or `None` where the block verified or the handler writes none.
     unbound: Option<UnboundPermissions>,
+    /// Whether the dictionary's `/V` and `/R` are a pair Tables 20 and 21 do not give, read by
+    /// the rule [`version_and_revision`] names for it (ADR 3985).
+    pairing_repaired: bool,
 }
 
 /// Why a revision 6 document's permissions are not bound to its file encryption key.
@@ -428,6 +431,8 @@ impl Encryption {
             }
         }
 
+        let pairing = version_and_revision(version, revision)?;
+
         let CryptFilters {
             stream,
             string,
@@ -439,7 +444,14 @@ impl Encryption {
 
         let authenticated = match revision {
             2..=4 => {
-                let length = key_length(&get, version, resolve)?;
+                // §7.6.4.3.2 Algorithm 2 step (i): "n shall always be 5 for security handlers of
+                // revision 2", and §7.6.4.4.2 Algorithm 3 step (d) the same of the owner key, so
+                // at revision 2 no `/Length` is read at all.
+                let length = if revision == 2 {
+                    5
+                } else {
+                    key_length(&get, version, resolve)?
+                };
                 authenticate_legacy(&AuthenticateLegacy {
                     password,
                     revision,
@@ -520,6 +532,7 @@ impl Encryption {
             own_keys: BTreeMap::new(),
             encrypt_metadata,
             unbound,
+            pairing_repaired: pairing == Pairing::Repaired,
             // The match above admits 2 to 6 and refuses everything else, so this conversion
             // cannot fail; `unwrap_or` names an impossible revision rather than panicking on
             // it, and 0 is a revision Table 22 gives no meaningful bit at all.
@@ -593,6 +606,12 @@ impl Encryption {
     /// block did not verify, or `None`; see [`UnboundPermissions`].
     pub(crate) fn unbound_permissions(&self) -> Option<UnboundPermissions> {
         self.unbound
+    }
+
+    /// Whether the dictionary's `/V` and `/R` were read under a stated repair, because Tables 20
+    /// and 21 do not give the pair (ADR 3985).
+    pub(crate) fn pairing_repaired(&self) -> bool {
+        self.pairing_repaired
     }
 
     /// Decrypts one string or stream belonging to the indirect object `id`.
@@ -763,6 +782,7 @@ impl Encryption {
             encrypt_metadata,
             permissions: Permissions::from_flags(i64::from(flags), true, 6),
             unbound: None,
+            pairing_repaired: false,
         }
     }
 
@@ -1551,7 +1571,11 @@ fn key_length(
                 ),
             });
         }
-        None => 5, // Table 20: "Default value: 40" bits.
+        // Table 20's `/Length` is "only if V is 2 or 3", and its "Default value: 40" bits is that
+        // row's; the `/V` 4 row fixes "a file encryption key length of 128 bits" itself, and so
+        // does every row past it that this function is asked about (ADR 3986).
+        None if version >= 4 => 16,
+        None => 5,
     };
 
     // Table 20 bounds `/Length` at "a multiple of 8, in the range 40 to 128", and Algorithm
@@ -1562,6 +1586,56 @@ fn key_length(
         Err(SyntaxError::UnsupportedEncryption {
             detail: format!("a file encryption key of {length} bytes is outside Table 20's range"),
         })
+    }
+}
+
+/// How an encryption dictionary's `/V` stands to the standard handler's `/R`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pairing {
+    /// A pair Table 21 gives: its `/R` row names the `/V` values each revision is "if the
+    /// document is encrypted with".
+    Tabled,
+    /// A pair Table 21 does not give, or a `/V` Table 20 says shall not be used, read by the rule
+    /// the revision's own algorithms give and recorded as a repair.
+    Repaired,
+}
+
+/// ISO 32000-2 Tables 20 and 21: whether the standard security handler can read `/V` beside
+/// `/R`, and if so whether by the tables' own pairing or under a stated repair (ADR 3985).
+///
+/// Table 21's `/R` row gives revision 2 "a V value less than 2", revision 3 "a V value of 2 or
+/// 3" (or `/V` 1 with a revision 3 permission cleared), revision 4 "a V value of 4" and revision
+/// 6 "a V value of 5"; revision 5 "\[s]hall not be used" and is read beside `/V` 5 as the
+/// `ExtensionLevel` 3 supplement wrote it. Table 20's `/V` 0 is "undocumented" and `/V` 3
+/// "unpublished": neither states an algorithm, so each is read as the revision's handler reads
+/// the documented value beside it (Algorithm 1, with `/V` 1's and `/V` 2's keys). The revision
+/// decides the key derivation and `/V` the data cipher, so a pair is read wherever both rules
+/// give one key the cipher can take, and refused by name where they cannot:
+///
+/// - revisions 5 and 6 derive a 256-bit key that only Algorithm 1.A takes, so beside a `/V`
+///   below 4 — RC4 with no crypt filters — nothing reads the data;
+/// - revision 2 fixes a 40-bit key (Algorithm 2 step (i)) where `/V` 4 fixes 128 bits;
+/// - revisions 2 to 4 derive at most 16 bytes where `/V` 5 fixes 256 bits;
+/// - Table 20 defines no `/V` below 0 or past 5.
+///
+/// # Errors
+///
+/// [`SyntaxError::UnsupportedEncryption`], naming the pair, where no rule reads it.
+fn version_and_revision(version: i64, revision: i64) -> SyntaxResult<Pairing> {
+    let refused = |why: &str| {
+        Err(SyntaxError::UnsupportedEncryption {
+            detail: format!("/V {version} with /R {revision}: {why} (Tables 20 and 21)"),
+        })
+    };
+    match (version, revision) {
+        (..0 | 6.., _) => refused("Table 20 defines no such /V"),
+        (0..=3, 5..) => {
+            refused("the revision derives a 256-bit key for AES-256, and the /V names RC4 under it")
+        }
+        (4, 2) => refused("revision 2 fixes a 40-bit key and /V 4 fixes 128 bits"),
+        (5, ..=4) => refused("the revision derives at most 128 bits and /V 5 fixes 256"),
+        (1, 2) | (1..=2, 3) | (4, 4) | (5, 5..) => Ok(Pairing::Tabled),
+        _ => Ok(Pairing::Repaired),
     }
 }
 
@@ -2298,6 +2372,7 @@ mod tests {
             encrypt_metadata: true,
             permissions: Permissions::from_flags(-1, false, 4),
             unbound: None,
+            pairing_repaired: false,
         };
         let id = ObjectId::new(258, 7);
 
@@ -2327,6 +2402,7 @@ mod tests {
             encrypt_metadata: true,
             permissions: Permissions::from_flags(-1, false, 4),
             unbound: None,
+            pairing_repaired: false,
         };
         let id = ObjectId::new(1, 0);
         assert_ne!(
@@ -2412,6 +2488,34 @@ mod tests {
         // An initialisation vector with nothing after it is an empty message, not a
         // failure; `secHandler.pdf` writes exactly that for an empty content stream.
         assert_eq!(aes_cbc_decrypt(&[0; 16], &[0; 16]), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_version_4_key_with_no_length_is_the_rows_128_bits() {
+        // Table 20: `/Length` is "only if V is 2 or 3", with "Default value: 40", and the `/V` 4
+        // row fixes "a file encryption key length of 128 bits" (2334-P02, ADR 3986).
+        let get = |_: &str| Object::Null;
+        let resolve = |object: &Object| object.clone();
+        assert_eq!(key_length(&get, 2, &resolve), Ok(5));
+        assert_eq!(key_length(&get, 3, &resolve), Ok(5));
+        assert_eq!(key_length(&get, 4, &resolve), Ok(16));
+    }
+
+    #[test]
+    fn a_version_and_revision_are_read_as_tables_20_and_21_pair_them() {
+        // Table 21's `/R` row names the `/V` each revision goes with (ADR 3985).
+        for (version, revision) in [(1, 2), (1, 3), (2, 3), (4, 4), (5, 5), (5, 6)] {
+            assert_eq!(version_and_revision(version, revision), Ok(Pairing::Tabled));
+        }
+        for (version, revision) in [(0, 2), (3, 3), (2, 2), (4, 3), (1, 4), (4, 6)] {
+            assert_eq!(
+                version_and_revision(version, revision),
+                Ok(Pairing::Repaired)
+            );
+        }
+        for (version, revision) in [(2, 6), (0, 5), (4, 2), (5, 4), (6, 4), (-1, 3)] {
+            assert!(version_and_revision(version, revision).is_err());
+        }
     }
 
     /// **A `/Length` outside Table 20's range is refused before anything is sliced by it.**

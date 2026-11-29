@@ -324,6 +324,16 @@ pub enum MalformedChain {
     /// dictionary can parameterise that filter and no other, and is read as its own; where two
     /// or more do, the file has not said which it is, and either answer would be a guess.
     SharedParms,
+    /// A `/Crypt` stage at `index`, past the chain's first position.
+    ///
+    /// ISO 32000-2 §7.4.10: "The Crypt filter shall be the first filter in the Filter array
+    /// entry." A chain that names it later — or names it twice — has not stated which bytes are
+    /// ciphertext, and decrypting before the first stage would be a guess at what it meant
+    /// (ADR 3987).
+    CryptNotFirst {
+        /// Its position in the array, from zero.
+        index: usize,
+    },
 }
 
 /// The filter names of a `/Filter` value, each element resolved by `resolve`.
@@ -373,6 +383,12 @@ pub(crate) fn chain_of(
     resolve: impl Fn(&Object) -> Object,
 ) -> Result<Chain, MalformedChain> {
     let filters = filter_names(filter, &resolve)?;
+    // §7.4.10: "The Crypt filter shall be the first filter in the Filter array entry." (ADR 3987)
+    if let Some(index) = filters.iter().skip(1).position(|name| name == b"Crypt") {
+        return Err(MalformedChain::CryptNotFirst {
+            index: index.saturating_add(1),
+        });
+    }
     let parms: Vec<Option<Dictionary>> = match parms {
         Object::Null => Vec::new(),
         Object::Dictionary(shared) => {

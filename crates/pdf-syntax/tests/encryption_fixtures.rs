@@ -315,6 +315,18 @@ fn document(
     strings: Method,
     crypt_filter: bool,
 ) -> Vec<u8> {
+    let content = stream(&encrypt(streams, file_key, 4, CONTENT), "");
+    document_around(encrypt_dictionary, file_key, content, strings, crypt_filter)
+}
+
+/// [`document`], with object 4 — the content stream — given whole as `content`.
+fn document_around(
+    encrypt_dictionary: &str,
+    file_key: &[u8],
+    content: Vec<u8>,
+    strings: Method,
+    crypt_filter: bool,
+) -> Vec<u8> {
     let contents = if crypt_filter {
         "[4 0 R 8 0 R]"
     } else {
@@ -328,7 +340,7 @@ fn document(
              /Resources << /Font << /F1 5 0 R >> >> /Contents {contents} >>"
         )
         .into_bytes(),
-        stream(&encrypt(streams, file_key, 4, CONTENT), ""),
+        content,
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
         format!(
             "<< /Title {} >>",
@@ -887,4 +899,237 @@ fn a_crypt_filter_with_no_name_uses_identity_instead_of_stmf() {
         assert_eq!(page_content(&document), expected, "omitted={omitted}");
         assert_eq!(title(&document), TITLE);
     }
+}
+
+// ---- the encryption dictionary read as Tables 20 and 21 state it (review 2334, ADR 3985) ----
+
+/// The repair class a `/V` and `/R` read under a stated repair are recorded as.
+const PAIRING: &str = "syntax/encryption-version-revision";
+
+/// Whether `document` recorded the `/V`–`/R` pairing repair.
+fn records_pairing(document: &Document) -> bool {
+    document
+        .repairs()
+        .iter()
+        .any(|repair| repair.class.name == PAIRING)
+}
+
+/// A revision 2, 3 or 4 encryption dictionary at `/V version` with `extra` entries, and the file
+/// encryption key Algorithm 2 derives for it; no `/Length` is written unless `extra` has one.
+fn older_dictionary(older: Older, version: i64, extra: &str) -> (String, Vec<u8>) {
+    let owner_entry = owner_entry(OWNER, USER, older);
+    let key = file_key(USER, &owner_entry, older);
+    let user_entry = user_entry(&key, older);
+    let dictionary = format!(
+        "<< /Filter /Standard /V {version} /R {} {extra} /O {} /U {} /P {} >>",
+        older.revision,
+        hex_string(&owner_entry),
+        hex_string(&user_entry),
+        older.flags,
+    );
+    (dictionary, key)
+}
+
+/// 2334-P02. Table 20's `/V` 4 row: the handler uses "7.6.3.2, "Algorithm 1: Encryption of data
+/// using the RC4 or AES algorithms" … with a file encryption key length of 128 bits", and its
+/// `/Length` row, whose 40-bit default applies "only if V is 2 or 3". So a `/V` 4 file whose
+/// crypt filter states no `/Length` and whose dictionary states none either has Algorithm 2's
+/// `n` at 16 (step (i): "shall depend on the value of the encryption dictionary's Length
+/// entry", and that value is the row's 128 bits), and opens under its user password.
+#[test]
+fn a_version_4_dictionary_with_no_length_anywhere_has_a_128_bit_key() {
+    for (cfm, method) in [("V2", Method::Rc4), ("AESV2", Method::Aes128)] {
+        let (dictionary, key) = older_dictionary(
+            REVISION_4,
+            4,
+            &format!(
+                "/CF << /StdCF << /Type /CryptFilter /CFM /{cfm} /AuthEvent /DocOpen >> >> \
+                 /StmF /StdCF /StrF /StdCF"
+            ),
+        );
+        assert_eq!(key.len(), 16, "the fixture derives Algorithm 2's 16 bytes");
+        let bytes = document(&dictionary, &key, method, method, false);
+        let document = open(&bytes, USER)
+            .unwrap_or_else(|error| panic!("/CFM /{cfm} with no /Length must open: {error}"));
+        assert_eq!(page_content(&document), CONTENT, "/CFM /{cfm}");
+        assert_eq!(title(&document), TITLE, "/CFM /{cfm}");
+        assert!(
+            !records_pairing(&document),
+            "/V 4 /R 4 is Table 21's own pair"
+        );
+    }
+}
+
+/// 2334-P05 (a). Table 21's `/R` 6 is "if the document is encrypted with a V value of 5", and
+/// Algorithm 2.A gives a 256-bit key that only Algorithm 1.A's AES-256 takes; `/V` 2 names
+/// Algorithm 1 with RC4 and no crypt filters. Nothing the tables give reads the pair, so it is
+/// refused by name rather than decrypted with RC4 under the AES key.
+#[test]
+fn a_revision_6_dictionary_under_version_2_is_refused_by_name() {
+    let bytes = revision_6_document(USER, OWNER, -4);
+    let at = bytes
+        .windows(9)
+        .position(|window| window == b"/V 5 /R 6")
+        .expect("the fixture states /V 5 /R 6");
+    for version in *b"123" {
+        let mut changed = bytes.clone();
+        changed[at + 3] = version;
+        assert!(
+            matches!(
+                open(&changed, USER),
+                Err(SyntaxError::UnsupportedEncryption { .. })
+            ),
+            "/V {} with /R 6 must be refused by name",
+            char::from(version)
+        );
+    }
+    // `/V` 4 with `AESV3` in `/CF`: the crypt filter and the revision agree on AES-256 and only
+    // `/V` disagrees, so it is read by them under the stated repair.
+    let mut four = bytes;
+    four[at + 3] = b'4';
+    let document = open(&four, USER).expect("/V 4 /R 6 with AESV3 is read by its filters");
+    assert_eq!(page_content(&document), CONTENT);
+    assert!(records_pairing(&document), "/V 4 with /R 6 is recorded");
+}
+
+/// 2334-P05 (b). §7.6.4.3.2 Algorithm 2 step (i): "n shall always be 5 for security handlers of
+/// revision 2", and §7.6.4.4.2 Algorithm 3 step (d) says the same of the owner key. So an
+/// `/R` 2 file states a 40-bit key whatever its `/Length` says; the fixture's Algorithm 2 derives
+/// 5 bytes at revision 2 and writes `/Length 128` beside it.
+#[test]
+fn a_revision_2_key_is_five_bytes_whatever_length_states() {
+    let older = Older {
+        revision: 2,
+        length: 16,
+        flags: -4,
+        encrypt_metadata: true,
+    };
+    let fixture = older_document(older, 2, "", (Method::Rc4, Method::Rc4));
+    for password in [USER, OWNER] {
+        let document = open(&fixture.bytes, password)
+            .unwrap_or_else(|error| panic!("{password:?} opens /R 2 /Length 128: {error}"));
+        assert_eq!(page_content(&document), CONTENT);
+        assert_eq!(title(&document), TITLE);
+        // Table 21 gives `/R` 2 to "a V value less than 2", so `/V` 2 beside it is read by the
+        // revision's rule and recorded.
+        assert!(records_pairing(&document), "/V 2 with /R 2 is recorded");
+    }
+}
+
+/// 2334-P05 (c). Table 20's `/V`: "0 An algorithm that is undocumented. This value shall not be
+/// used." and "3 … An unpublished algorithm … This value shall not appear in a conforming PDF
+/// file." Neither states an algorithm, so each is read as the one its revision's handler gives
+/// (Algorithm 1 under `/V` 1's and `/V` 2's keys respectively) and recorded as a repair; `/V` 1
+/// with `/R` 2 is Table 21's own pair and records nothing.
+#[test]
+fn an_undocumented_or_unpublished_version_is_read_under_a_stated_repair() {
+    for (older, version, recorded) in [
+        (REVISION_2, 0, true),
+        (REVISION_3, 3, true),
+        (REVISION_2, 1, false),
+        (REVISION_3, 2, false),
+    ] {
+        let fixture = older_document(older, version, "", (Method::Rc4, Method::Rc4));
+        let document = open(&fixture.bytes, USER)
+            .unwrap_or_else(|error| panic!("/V {version} /R {}: {error}", older.revision));
+        assert_eq!(page_content(&document), CONTENT, "/V {version}");
+        assert_eq!(
+            records_pairing(&document),
+            recorded,
+            "/V {version} /R {}",
+            older.revision
+        );
+    }
+}
+
+/// 2334-P05, the pairs no rule reads. `/R` 2's Algorithm 2 fixes a 40-bit key (step (i)) where
+/// Table 20's `/V` 4 fixes 128 bits; Algorithm 2 at revisions 2 to 4 gives at most 16 bytes
+/// (step (i)'s "first n bytes" of one MD5) where `/V` 5 fixes 256 bits; and Table 20 defines no
+/// `/V` past 5. Each is refused by name.
+#[test]
+fn a_version_no_revision_can_derive_the_key_for_is_refused_by_name() {
+    let aesv2 = "/CF << /StdCF << /Type /CryptFilter /CFM /AESV2 /Length 16 /AuthEvent /DocOpen \
+                 >> >> /StmF /StdCF /StrF /StdCF";
+    for (older, version) in [
+        (REVISION_2, 4),
+        (REVISION_4, 5),
+        (REVISION_3, 5),
+        (REVISION_4, 6),
+        (REVISION_3, -1),
+    ] {
+        let (dictionary, key) = older_dictionary(older, version, aesv2);
+        // The refusal comes before any object is decrypted, so the body is left in the clear.
+        let bytes = document(&dictionary, &key, Method::Identity, Method::Identity, false);
+        assert!(
+            matches!(
+                open(&bytes, USER),
+                Err(SyntaxError::UnsupportedEncryption { .. })
+            ),
+            "/V {version} /R {} must be refused by name",
+            older.revision
+        );
+    }
+}
+
+/// 2334-P04. §7.4.10: "The Crypt filter shall be the first filter in the Filter array entry." A
+/// chain that names it elsewhere has not stated which bytes are ciphertext, so every decode of
+/// the stream refuses it by name, as ADR 3274 refuses the other chains Table 5 does not admit.
+#[test]
+fn a_crypt_stage_that_is_not_first_is_refused_by_name() {
+    let filters = "/CF << /StdCF << /Type /CryptFilter /CFM /V2 /Length 16 /AuthEvent /DocOpen >> >> \
+         /StmF /StdCF /StrF /StdCF";
+    let (dictionary, key) = older_dictionary(REVISION_4, 4, filters);
+    let parms = "<< /Type /CryptFilterDecodeParms /Name /StdCF >>";
+    for chain in [
+        format!("/Filter [/FlateDecode /Crypt] /DecodeParms [null {parms}]"),
+        format!("/Filter [/Crypt /Crypt] /DecodeParms [{parms} {parms}]"),
+    ] {
+        let content = stream(&encrypt(Method::Rc4, &key, 4, CONTENT), &chain);
+        let bytes = document_around(&dictionary, &key, content, Method::Rc4, false);
+        let document = open(&bytes, USER).expect("the document opens");
+        let object = document.resolve(&Object::Reference(pdf_syntax::ObjectId {
+            number: 4,
+            generation: 0,
+        }));
+        let stream = object.as_stream().expect("object 4 is a stream");
+        assert_eq!(
+            document.decoded_stream_data_reported(stream).err(),
+            Some(pdf_syntax::StreamRefusal::Chain(
+                pdf_syntax::MalformedChain::CryptNotFirst { index: 1 }
+            )),
+            "{chain}"
+        );
+    }
+}
+
+/// 2334-P03. §7.6.6: "PDF readers and security handlers shall treat any attempt to access a
+/// stream for which authorization has failed as an error." An `AESV2` body that is not a whole
+/// number of 16-byte blocks is no output of §7.6.3.2's CBC encryption, so it fails to decrypt;
+/// handed back to §7.5.6's incremental update unchanged, it is refused by name rather than
+/// written as an empty stream.
+#[test]
+fn an_update_refuses_a_stream_that_did_not_decrypt() {
+    let (dictionary, key) = older_dictionary(
+        REVISION_4,
+        4,
+        "/CF << /StdCF << /Type /CryptFilter /CFM /AESV2 /Length 16 /AuthEvent /DocOpen >> >> \
+         /StmF /StdCF /StrF /StdCF",
+    );
+    let content = stream(b"seventeen bytes!!", "");
+    let bytes = document_around(&dictionary, &key, content, Method::Aes128, false);
+    let document = open(&bytes, USER).expect("the document opens");
+    let id = pdf_syntax::ObjectId {
+        number: 4,
+        generation: 0,
+    };
+    let object = document.resolve(&Object::Reference(id));
+    assert!(
+        object.as_stream().expect("a stream").decryption_failed,
+        "a 17-byte AES body does not decrypt"
+    );
+    let replacements = std::collections::BTreeMap::from([(id, object)]);
+    assert_eq!(
+        pdf_syntax::write::incremental_update(&document, &replacements).err(),
+        Some(pdf_syntax::write::UpdateError::UndecryptedStream { object: id })
+    );
 }

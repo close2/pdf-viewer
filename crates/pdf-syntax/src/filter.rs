@@ -831,9 +831,10 @@ pub fn decode_reported(
         b"RunLengthDecode" | b"RL" => run_length(data, limits),
         // Not a compression filter: it names the crypt filter the stream is encrypted under,
         // and §7.6's decryption ran over the raw bytes when the object was read, before the
-        // first stage wherever `/Crypt` stands in the chain. A name nothing defines left the
-        // stream `decryption_failed` there, encrypted document or not (ADR 3283), so what
-        // reaches this stage is plaintext and passes through.
+        // first stage, which is where §7.4.10 puts `/Crypt`; a chain naming it anywhere else is
+        // refused before any stage runs (`MalformedChain::CryptNotFirst`, ADR 3987). A name
+        // nothing defines left the stream `decryption_failed` there, encrypted document or not
+        // (ADR 3283), so what reaches this stage is plaintext and passes through.
         // not a repair: ISO 32000-2 §7.4.10, the Crypt filter names a decryption already applied.
         b"Crypt" => Ok(Decoded::whole(data)),
         _ => Err(FilterRefusal::Unsupported),

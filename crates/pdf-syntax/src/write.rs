@@ -56,6 +56,20 @@ pub enum UpdateError {
     /// no key and whose attachments do — asked to write an object that needs it.
     #[error("this file's own encryption cannot be applied to what this update writes (§7.6.2)")]
     Encryption,
+    /// A replacement is a stream whose decryption failed, which the reader holds empty.
+    ///
+    /// §7.6.6: "PDF readers and security handlers shall treat any attempt to access a stream for
+    /// which authorization has failed as an error." Writing it back would overwrite the
+    /// producer's object with nothing; the whole-file writer refuses the same stream (ADR 3988).
+    #[error(
+        "object {} {} is a stream whose decryption failed, so its data cannot be written (§7.6.6)",
+        object.number,
+        object.generation
+    )]
+    UndecryptedStream {
+        /// The replacement's object identifier.
+        object: ObjectId,
+    },
     /// The file does not end with the `startxref` §7.5.5 requires.
     #[error("this file states no startxref, so there is no cross-reference section to chain to")]
     NoStartxref,
@@ -416,6 +430,13 @@ pub fn incremental_update_extending(
     let metadata = written_metadata(document, replacements, additions);
     let mut offsets: Vec<(ObjectId, usize)> = Vec::new();
     for (id, value) in replacements {
+        // §7.6.6: a stream whose decryption failed is held empty, and writing it back would
+        // replace the producer's object with nothing (ADR 3988).
+        if let Object::Stream(stream) = value
+            && stream.decryption_failed
+        {
+            return Err(UpdateError::UndecryptedStream { object: *id });
+        }
         // §7.6.2 on the way out. The caller hands over plaintext — what the person typed,
         // in the object it belongs to — because that is the only form the rest of this tree
         // ever holds; an encrypted document turns it back into what its own key expects

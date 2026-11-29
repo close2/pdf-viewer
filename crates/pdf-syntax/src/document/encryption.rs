@@ -115,6 +115,14 @@ impl Document {
         let encryption = Encryption::new(&dict, &id_first, password, recipient, &|object| {
             self.resolve(object)
         })?;
+        // Tables 20 and 21: a `/V` and `/R` the tables do not pair, read by the revision's own
+        // rule (ADR 3985).
+        if encryption.pairing_repaired() {
+            self.record_repair(
+                &crate::repair::ENCRYPTION_VERSION_REVISION,
+                crate::repair::Site::WholeFile,
+            );
+        }
         write(&self.cache).clear();
         write(&self.expanded_streams).clear();
         // Anything decoded on the way to the key was decoded from ciphertext, so what is held
@@ -544,13 +552,13 @@ impl Document {
         // §7.6.6: the `/Crypt` filter's own `/DecodeParms` names the filter to use, "if
         // missing, Identity is used".
         //
-        // A chain Table 5 does not admit names no `/Crypt` stage here, and every decode of the
-        // stream refuses it by name (`StreamRefusal::Chain`, ADR 3274), so which method the
-        // bytes are decrypted under decides nothing a reader is given.
+        // A chain Table 5 or §7.4.10 does not admit names no `/Crypt` stage here, and every decode
+        // of the stream refuses it by name (`StreamRefusal::Chain`, ADRs 3274 and 3987), so which
+        // method the bytes are decrypted under decides nothing a reader is given.
         // not a repair: a chain Table 5 does not admit is refused, and recorded as
         // `STREAM_DATA_UNDECODABLE`, by `stated_chain` itself (ADR 3477).
         let chain = self.stated_chain(dict).unwrap_or_default();
-        if let Some((_, parms)) = chain.iter().find(|(name, _)| name == b"Crypt") {
+        if let Some((_, parms)) = chain.first().filter(|(name, _)| name == b"Crypt") {
             let named = parms
                 .as_ref()
                 .and_then(|parms| self.get_key(parms, "Name").as_name().cloned());
