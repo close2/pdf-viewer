@@ -114,6 +114,7 @@ pub static MAPPING: &[Mapped] = &[
     // Object streams.
     base("syntax/object-stream-header"),
     base("syntax/object-stream-member-lost"),
+    base("syntax/object-stream-unreadable"),
     base("syntax/object-stream-members-enumerated"),
     // Stream data.
     // A text string read with U+FFFD for bytes its encoding does not give (ADR 3621).

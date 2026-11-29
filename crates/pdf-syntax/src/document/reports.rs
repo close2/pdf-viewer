@@ -74,11 +74,12 @@ pub struct CompressedRecovery {
     pub unreadable: usize,
     /// Streams left unexpanded because [`super::RECOVERY_DECODE_BUDGET`] was spent on the earlier ones.
     pub beyond_the_budget: usize,
-    /// Numbers an object stream names that the scan had already found at the outermost level.
+    /// Numbers an object stream names that are also written at the outermost level after it.
     ///
-    /// Declined rather than entered, on §7.5.7's rule for a freed number's reuse — see
-    /// [`crate::XrefTable::object_streams`]. Counted because that rule is a *reading*, and a
-    /// file that exercises it should be visible to whoever next questions it.
+    /// Declined rather than entered, because the ordinary copy is the newer (§7.5.6) — the order
+    /// §7.5.7's reuse of a freed number writes — see `XrefTable::enter_compressed`.
+    /// Counted because a file that exercises the rule should be visible to whoever next
+    /// questions it.
     pub already_at_top_level: usize,
 }
 

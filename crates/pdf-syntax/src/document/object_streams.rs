@@ -92,23 +92,19 @@ impl Document {
             return cached.as_ref().ok().map(Arc::clone);
         }
 
-        let Location::Offset(offset) = self.object_stream_location(number)? else {
-            // An object stream inside another object stream is not permitted, and
-            // following it would be a route to unbounded recursion.
-            return None;
-        };
-
-        let expansion = self.expansion_at(offset, number);
+        let expansion = self.expansion_of(number);
         // not a repair: a failure is remembered as the refusal it was, and nothing stands in for
-        // the objects; `expansion_at` logged the repair that names it.
+        // the objects; `expansion_of` logged the repair that names it.
         let objects = expansion.as_ref().ok().map(Arc::clone);
         write(&self.expanded_streams).insert(number, expansion);
         objects
     }
 
-    /// [`Self::expand_object_stream`]'s reading of the object stream at `offset`.
-    fn expansion_at(&self, offset: usize, number: u32) -> Expansion {
-        let (stream_id, object) = self.parse_at(offset).ok_or(ExpansionFailure::NotAStream)?;
+    /// [`Self::expand_object_stream`]'s reading of object stream `number`.
+    fn expansion_of(&self, number: u32) -> Expansion {
+        let (stream_id, object) = self
+            .object_stream_object(number)
+            .ok_or(ExpansionFailure::NotAStream)?;
         let stream = object.as_stream().ok_or(ExpansionFailure::NotAStream)?;
         let decoded = self
             .decoded_stream_data_reported(stream)
@@ -243,6 +239,43 @@ impl Document {
         })
     }
 
+    /// The object stream `number` names, read where the table locates it and only where its own
+    /// header says it is that object.
+    ///
+    /// ISO 32000-2 §7.5.8.3's type 2 entry gives "\[t]he object number of the object stream in
+    /// which this object is stored", and §7.3.10 makes the header an object's identity — so the
+    /// object at the located offset is used only where its header names `number`, and otherwise
+    /// the file's own headers are asked, as [`Self::load`] asks them for an ordinary object and
+    /// logs it as `XREF_OFFSET_SEARCHED`. Taking whatever parsed there read another stream's
+    /// members under this one's entries (review 2326 F04, ADR 4016).
+    ///
+    /// `None` where the stream's own entry is a type 2 entry: §7.5.7 forbids a stream in an
+    /// object stream, and following one would be a route to unbounded recursion. The loss is
+    /// logged where a member is asked for (`OBJECT_STREAM_UNREADABLE`).
+    fn object_stream_object(&self, number: u32) -> Option<(crate::object::ObjectId, Object)> {
+        let Location::Offset(offset) = self.object_stream_location(number)? else {
+            return None;
+        };
+        let found = match self.parse_at(offset) {
+            Some((found, object)) if found.number == number => Some((found, object)),
+            _ => self
+                .load_by_header(crate::object::ObjectId::new(number, 0))
+                .map(|(generation, object)| {
+                    (crate::object::ObjectId::new(number, generation), object)
+                }),
+        };
+        // Table 16's `/Type` "shall be ObjStm for an object stream": one that names another type
+        // is that type's stream, and its data is no header of pairs. An absent `/Type` is read as
+        // the entry says, because the entry is the file's statement that this is the stream.
+        found.filter(|(_, object)| {
+            object
+                .as_stream()
+                .and_then(|stream| stream.dict.get("Type"))
+                .and_then(Object::as_name)
+                .is_none_or(|name| name == &"ObjStm")
+        })
+    }
+
     /// The object numbers one object stream's header names, without parsing any of them.
     ///
     /// What a cross-reference entry needs is the *number*; the object itself is what
@@ -261,12 +294,7 @@ impl Document {
                 .map(|objects| (objects.keys().copied().collect(), 0));
         }
 
-        let Location::Offset(offset) = self.object_stream_location(number)? else {
-            // As in `expand_object_stream`: an object stream inside another one is not
-            // permitted, and following it would be a route to unbounded recursion.
-            return None;
-        };
-        let (stream_id, object) = self.parse_at(offset)?;
+        let (stream_id, object) = self.object_stream_object(number)?;
         let stream = object.as_stream()?;
         // A refusal is recorded as `STREAM_DATA_UNDECODABLE` by `decoded_stream_data_reported`.
         let decoded = self.decoded_stream_data_reported(stream).ok()?;
@@ -346,8 +374,10 @@ impl Document {
     /// this shape costs a broken document and what the lazy one gives back. What the objects
     /// themselves cost is paid by the page that wants them.
     ///
-    /// **An entry the scan already made wins**, and [`CompressedRecovery::already_at_top_level`]
-    /// counts what that declined; [`crate::XrefTable::object_streams`] has the clause.
+    /// **Of an ordinary copy and a compressed one, the copy further into the file wins**, the
+    /// rule the scan applies to two headers (§7.5.6, review 2326 F08, ADR 4018), and
+    /// [`CompressedRecovery::already_at_top_level`] counts the members an ordinary copy after
+    /// their stream declined.
     ///
     /// **A number whose object turns out to be unreadable is still entered**, because the header
     /// naming it is the file's own statement about where it is, and what a damaged stream then
@@ -379,8 +409,9 @@ impl Document {
         };
         // Earliest stream first, so that a later one's copy of an object number replaces it here
         // before anything is entered — the rule `scan_for_objects` applies to two headers bearing
-        // one number, and §7.5.6's "most recent copy" behind it.
-        let mut members: BTreeMap<u32, Location> = BTreeMap::new();
+        // one number, and §7.5.6's "most recent copy" behind it. Each member keeps where its
+        // stream's header stands, which is what it is weighed by against an ordinary copy below.
+        let mut members: BTreeMap<u32, (usize, Location)> = BTreeMap::new();
         let mut written_at_top_level: BTreeSet<u32> = BTreeSet::new();
         let mut spent = 0_usize;
         for stream in streams {
@@ -398,31 +429,56 @@ impl Document {
                 continue;
             }
             report.read = report.read.saturating_add(1);
+            // not a repair: a stream whose members were just read has a location at an offset,
+            // and zero only ever orders it before every ordinary copy.
+            let stream_at = match self.object_stream_location(stream) {
+                Some(Location::Offset(offset)) => offset,
+                _ => 0,
+            };
             for (index, number) in named.iter().enumerate() {
-                if let Some(headers) = &scanned {
-                    // §7.5.7: a number also written as an ordinary object is the ordinary
-                    // object's, which a cut chain's header lookup finds without an entry. It is
-                    // counted with the numbers the scan declined.
-                    if headers.location(*number).is_some() {
-                        written_at_top_level.insert(*number);
-                        continue;
-                    }
-                    // A cut chain leaves the numbers below `/Size` that no section read to their
-                    // own headers (ADR 2526 section 3); a number outside that range, or one a
-                    // section that was read describes, is not the older sections' to give.
-                    if !self.xref.declared_and_unread(*number) {
-                        continue;
-                    }
+                // A cut chain leaves the numbers below `/Size` that no section read to their own
+                // headers (ADR 2526 section 3); a number outside that range, or one a section that
+                // was read describes, is not the older sections' to give.
+                if scanned.is_some() && !self.xref.declared_and_unread(*number) {
+                    continue;
                 }
                 members.insert(
                     *number,
-                    Location::InStream {
-                        stream,
-                        index: u32::try_from(index).unwrap_or(u32::MAX),
-                    },
+                    (
+                        stream_at,
+                        Location::InStream {
+                            stream,
+                            // not a repair: `object_stream_pairs` refuses an `/N` past
+                            // `MAX_XREF_ENTRIES`, so an index never reaches `u32::MAX`.
+                            index: u32::try_from(index).unwrap_or(u32::MAX),
+                        },
+                    ),
                 );
             }
         }
+        // **The copy further into the file is the newer**, ordinary or compressed (§7.5.6, ADR
+        // 4018). An ordinary copy is the scan's own entry in a rebuilt table and the header lookup
+        // a cut chain's numbers go to; where it stands after the stream that names the number,
+        // it is the live one — §7.5.7's reuse of a freed number is that order — and the member
+        // is declined and counted.
+        let ordinary_at = |number: u32| match scanned.as_ref().map_or_else(
+            || self.xref.location(number),
+            |headers| headers.location(number),
+        ) {
+            Some(Location::Offset(offset)) => Some(offset),
+            _ => None,
+        };
+        let members: BTreeMap<u32, Location> = members
+            .into_iter()
+            .filter_map(|(number, (stream_at, location))| {
+                if ordinary_at(number).is_some_and(|ordinary| ordinary > stream_at) {
+                    written_at_top_level.insert(number);
+                    None
+                } else {
+                    Some((number, location))
+                }
+            })
+            .collect();
 
         let offered = members.len();
         report.objects = self.xref.enter_compressed(members);
