@@ -1319,6 +1319,12 @@ pub struct Written {
     /// validates before submitting alone, page 1340's default, which all four hybrid forms of the
     /// corpora state (ADR 2450).
     pub xfa_invalid: Vec<Vec<String>>,
+    /// Whether the save had nothing to write, so [`Self::bytes`] is the file as it was opened.
+    ///
+    /// §7.5.4 follows a section's `xref` line with "one or more cross-reference subsections", so
+    /// an update with no object in it is no section at all and nothing is appended; a host says
+    /// so rather than reporting a save that wrote nothing (ADR 4021).
+    pub unchanged: bool,
 }
 
 /// What a field says now, and whether saying it was Table 231 bit 14's substitution.

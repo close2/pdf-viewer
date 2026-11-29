@@ -87,6 +87,10 @@ impl ViewState {
     /// into the page tree, so the page is in the view and not in the file; the count is what keeps
     /// that from being silent (ADR 2154).
     ///
+    /// **A save with nothing to write appends nothing**: §7.5.4 has an `xref` line followed by
+    /// "one or more cross-reference subsections", so the bytes are the file as opened and
+    /// [`Written::unchanged`] says so (ADR 4021).
+    ///
     /// # Errors
     ///
     /// [`pdf_syntax::write::UpdateError`], which names every document this refuses: one whose
@@ -212,6 +216,7 @@ impl ViewState {
             .iter()
             .map(|widget| field_name_of(document, *widget))
             .collect();
+        let unchanged = update.replacements.is_empty() && freed.is_empty();
         let bytes =
             pdf_syntax::write::incremental_update_freeing(document, &update.replacements, &freed)?;
         withheld.sort_unstable();
@@ -227,6 +232,7 @@ impl ViewState {
             unwritten_pages: self.appended.len(),
             xfa_unkept,
             xfa_invalid,
+            unchanged,
         })
     }
 

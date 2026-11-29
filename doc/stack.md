@@ -70,6 +70,15 @@ an MP4 clip's AAC decoded in the confined media worker from raw access units, th
 that the SIMD kernels' `unsafe` is not compiled. Apache-2.0, no dependency, no C. RFC 0012 chose it on
 its audit; `tests/aac_conformance.rs` is the walk a newer version runs before it is taken.
 
+**Deflate: `flate2` over `zlib-rs`, with the lock at zlib-rs 0.6.9 or later** (ADR 4019). Every
+`FlateDecode` stream the host inflates makes and drops one `zlib_rs::Inflate` inside flate2's
+`Decompress`, and releases before 0.6.9 freed its state through a reference that dropping by value
+had protected — undefined behaviour on every drop, whatever the bytes (upstream PR 555, released
+2026-11-24 with no RustSec advisory, so `cargo deny` cannot see it). The manifest's `flate2 = 1.1.9`
+already admits the fix; the floor is the lock's, and `crates/pdf-syntax/tests/flate_drop_soundness.rs`
+is the test to run under `cargo +nightly miri test` before a lockfile moves either package.
+`tools/dependency-lag.py` lists the document path's packages that lag a compatible release (ADR 4022).
+
 **Not used, and recorded for a reopening: an H.264 decoder.** Video stays excluded until the owner
 decides to build its player (`CLAUDE.md`, ADR 2428). When it is reopened the decoder is already
 chosen on RFC 0012's audit: `rusty_h264-decoder` with `default-features = false, features =

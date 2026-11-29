@@ -42,6 +42,7 @@ mod page_tree_nodes;
 mod public_key_permissions_spec_audit;
 mod restrictions;
 mod sampled_function_extent;
+mod save_with_nothing_to_write;
 mod saving;
 mod shared_resources;
 mod stream_faults_by_name;

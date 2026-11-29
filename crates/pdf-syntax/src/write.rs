@@ -94,6 +94,16 @@ pub enum UpdateError {
         /// The offset, counted from the header, that does not fit.
         offset: u64,
     },
+    /// The update changes trailer entries alone, and the file's newest section is a table.
+    ///
+    /// §7.5.4: "Following this line shall be one or more cross-reference subsections", so a
+    /// table section that indexes no object is not one the clause describes, and restating an
+    /// entry the update did not change would be writing what nobody asked for (ADR 4021).
+    #[error(
+        "an update of trailer entries alone cannot be written as a cross-reference table, which \
+         has one or more subsections (§7.5.4)"
+    )]
+    TrailerOnly,
 }
 
 /// Writes one object in the syntax of clause 7.
@@ -323,10 +333,17 @@ pub fn real_number_f32(value: f32) -> Result<String, NonFinite> {
 ///
 /// # Errors
 ///
-/// [`UpdateError`], which names the six documents this refuses: one whose table was rebuilt by
+/// [`UpdateError`], which names the updates this refuses: of a file whose table was rebuilt by
 /// scanning, one whose encryption cannot be applied to what is written, one with no `startxref`,
 /// one whose trailer has no `/Root`, one on disk the process cannot hold whole, and one so large
-/// that an offset the update states does not fit its section's field.
+/// that an offset the update states does not fit its section's field; and an update of trailer
+/// entries alone to a file whose newest section is a table.
+///
+/// # An update of nothing
+///
+/// With no replacement, nothing freed and no trailer entry, the file is returned as it is once
+/// the refusals about the file itself have passed: an `xref` line with no subsection under it is
+/// not a section §7.5.4 describes (ADR 4021).
 ///
 /// # Where offsets count from
 ///
@@ -415,6 +432,12 @@ pub fn incremental_update_extending(
         .get("Root")
         .cloned()
         .ok_or(UpdateError::NoRoot)?;
+    // §7.5.4: a section's `xref` line is followed by "one or more cross-reference subsections",
+    // so an update of nothing is no section at all and the file is returned as it is (ADR 4021).
+    // After the refusals above, which are about the file and hold whatever the update holds.
+    if replacements.is_empty() && freed.is_empty() && additions.is_empty() {
+        return Ok(original.to_vec());
+    }
 
     // §7.5.2's origin: what the reader counted this file's offsets from is what the update's
     // offsets are counted from.
@@ -493,6 +516,11 @@ pub fn incremental_update_extending(
     if stream_form {
         cross_reference_stream(&mut out, &section, document, additions)?;
     } else {
+        // A cross-reference stream always lists its own entry; a table of trailer entries alone
+        // would have no subsection to follow its `xref` line (§7.5.4, ADR 4021).
+        if entries.is_empty() {
+            return Err(UpdateError::TrailerOnly);
+        }
         cross_reference_table(&mut out, &section, document, additions)?;
     }
     Ok(out)
@@ -589,14 +617,16 @@ enum State {
     Free,
 }
 
-/// The `/Size` the document's own trailer states, which the update may only raise.
+/// The `/Size` the update may only raise: one past the highest number the file states anywhere.
+///
+/// Table 15's `/Size` "shall be 1 greater than the highest object number defined in the PDF
+/// file", and a file can state less than that while its sections state more (review 2363 W01).
+/// The trailer's number alone would then hand the update's cross-reference stream the number of
+/// an object in use, and the newest section would name the stream where the object was; so the
+/// number comes from [`crate::xref::XrefTable::next_object_number`], which every other writer
+/// of a new number in this tree asks (ADR 2362, ADR 4020).
 fn size_of_document(document: &crate::Document) -> u64 {
-    document
-        .trailer()
-        .get("Size")
-        .and_then(Object::as_integer)
-        .and_then(|size| u64::try_from(size).ok())
-        .unwrap_or_default()
+    u64::from(document.xref().next_object_number())
 }
 
 /// What both forms of section are written from.
