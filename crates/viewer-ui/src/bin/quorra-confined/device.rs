@@ -99,6 +99,8 @@ struct Done {
     cost: FrameCost,
     /// The device's refusal, where nothing was drawn and the textures carry no frame.
     refused: Option<String>,
+    /// One ground per §8.7.4.5.2 shading the device declined, each drawn from the grid instead.
+    function_refusals: Vec<String>,
     /// When the render thread finished, taken there rather than at collection — a finished
     /// frame sits in the channel until the next poll reads it, and measuring to that moment
     /// would charge the wait to the frame (the flagship's `Done::finished`, same argument).
@@ -115,6 +117,9 @@ pub(crate) struct Landed {
     pub(crate) cost: FrameCost,
     /// From the ask to the render thread finishing it.
     pub(crate) waited: Duration,
+    /// One ground per §8.7.4.5.2 shading the device declined and drew from the processor's grid
+    /// (ADR 0376), which the host says out loud (review 2338 finding V04).
+    pub(crate) function_refusals: Vec<String>,
 }
 
 /// The channels to a running render thread, and the thread itself.
@@ -410,6 +415,7 @@ impl Device {
             textures,
             cost,
             refused,
+            function_refusals,
             ..
         } = done;
         if refused.is_some() {
@@ -423,6 +429,7 @@ impl Device {
             refused,
             cost,
             waited,
+            function_refusals,
         }
     }
 
@@ -577,6 +584,7 @@ fn draw(renderer: &mut QuorraWindowRenderer, job: Job) -> Done {
         textures,
         cost: renderer.last_frame(),
         refused,
+        function_refusals: renderer.last_function_paints().refusals().to_vec(),
         finished: Instant::now(),
     }
 }

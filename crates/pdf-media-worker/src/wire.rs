@@ -837,15 +837,35 @@ pub fn decode_samples(
     })
 }
 
-/// A refusal's sentence, cut at [`MAX_SENTENCE_BYTES`] on a character boundary.
+/// A refusal's sentence as the host reads it: every control character written as its escape, and
+/// the whole cut at [`MAX_SENTENCE_BYTES`] on a character boundary.
+///
+/// **The host reads it as a compromised worker's** (RFC 0015 section 4.7, review 2339 finding U07,
+/// ADR 3983): the sentence reaches the reader's terminal and status line, and a C0 or C1 control
+/// character in it — an escape sequence above all — would be the worker writing to that terminal.
+/// An honest worker escapes what a file wrote before it says it, so for its sentences this changes
+/// nothing; the length bound is the wire's other checks' rule, "a compromised worker does not keep
+/// its budget" (RFC 0015 section 4.4), applied to the one field it did not yet reach.
 #[must_use]
 pub fn sentence(payload: &[u8]) -> String {
     let text = String::from_utf8_lossy(payload);
-    let mut end = text.len().min(MAX_SENTENCE_BYTES);
-    while !text.is_char_boundary(end) {
-        end = end.saturating_sub(1);
+    let mut said = String::with_capacity(text.len().min(MAX_SENTENCE_BYTES));
+    for character in text.chars() {
+        let room = MAX_SENTENCE_BYTES.saturating_sub(said.len());
+        if character.is_control() {
+            let escaped = character.escape_default().to_string();
+            if escaped.len() > room {
+                break;
+            }
+            said.push_str(&escaped);
+        } else {
+            if character.len_utf8() > room {
+                break;
+            }
+            said.push(character);
+        }
     }
-    text.get(..end).unwrap_or_default().to_owned()
+    said
 }
 
 /// The kind of a request: host to worker, an MP4 file's movie box's payload and the file's length,
@@ -1303,6 +1323,33 @@ pub fn decode_run_end(closing: &[u8]) -> Result<RunEnd, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **The host reads the worker's text as a compromised worker's** (review 2339 finding U07,
+    /// RFC 0015 section 4.7, ADR 3983): a sentence carries no control character to the reader's
+    /// terminal or status line, each one written as its escape instead, and the cut stays on a
+    /// character boundary within [`MAX_SENTENCE_BYTES`].
+    #[test]
+    fn a_sentence_carries_no_control_character() {
+        let said = sentence(b"bad\x1b]0;title\x07\xc2\x9b2J\r\nend");
+        assert!(!said.chars().any(char::is_control), "{said:?}");
+        assert!(said.starts_with("bad") && said.ends_with("end"), "{said:?}");
+        assert!(said.contains("\\u{1b}"), "the escape names it: {said:?}");
+        let long = sentence(&[0x1b; MAX_SENTENCE_BYTES]);
+        assert!(long.len() <= MAX_SENTENCE_BYTES && !long.chars().any(char::is_control));
+        let track = Track {
+            time_scale: 1,
+            presentation: crate::mp4::Presentation {
+                delay: 0,
+                skip: 0,
+                keep: None,
+                note: Some("an edit list \x1b[2J".to_owned()),
+            },
+            units: Vec::new(),
+        };
+        let read = decode_track(&encode_track(&track), 0).expect("a track reply");
+        let note = read.presentation.note.expect("the note");
+        assert!(!note.chars().any(char::is_control), "{note:?}");
+    }
 
     /// A sixteen-bit stereo format.
     const STEREO: SoundFormat = SoundFormat {

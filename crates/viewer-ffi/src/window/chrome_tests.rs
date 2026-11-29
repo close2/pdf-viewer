@@ -288,3 +288,84 @@ fn the_pump_advances_a_presentation_and_parks_it_while_the_window_is_hidden() {
     drop(window);
     std::fs::remove_file(path).expect("remove fixture");
 }
+
+/// **A document's hidden status line does not hide a warning** (review 2342 finding H02, ADR 3981):
+/// in the Windows host's window, as in the other two, Table 29's full screen hides the status line, and a
+/// restriction's warning said then puts it back — a `Chrome` record owed before the sentence, so
+/// that the host shows the line the sentence lands on — until the reader leaves full screen.
+#[test]
+fn a_warning_said_in_full_screen_brings_the_status_line_back() {
+    let path = std::env::temp_dir().join(format!("quorra-heard-{}.pdf", std::process::id()));
+    document(&path);
+    let mut window =
+        Window::open(&path, None, viewer_host::policy::Words::default()).expect("open");
+    window.press(viewer_host::Key::P, viewer_host::Modifiers::NONE);
+    assert!(window.state.presenting.full_screen());
+    assert!(
+        !window.state.presenting.chrome().window_ui,
+        "full screen hides it"
+    );
+    drop(window.take_owed());
+    window.warned(&["the edit went ahead (§12.8.2.2's /DocMDP)".to_owned()]);
+    assert!(
+        window.state.presenting.chrome().window_ui,
+        "the line is back"
+    );
+    let owed = window.take_owed();
+    let kinds: Vec<_> = (0..owed.len())
+        .filter_map(|index| owed.kind(index))
+        .collect();
+    let chrome = kinds
+        .iter()
+        .position(|kind| *kind == super::owed::OwedKind::Chrome)
+        .expect("a chrome record is owed");
+    let said = (0..owed.len())
+        .position(|index| {
+            owed.kind(index) == Some(super::owed::OwedKind::Said)
+                && owed.text(index).is_ok_and(|text| text.contains("/DocMDP"))
+        })
+        .expect("the warning is said");
+    assert!(
+        chrome < said,
+        "the line is shown before the sentence lands on it"
+    );
+    // A second warning has nothing to bring back.
+    window.warned(&["again".to_owned()]);
+    let owed = window.take_owed();
+    assert!(!(0..owed.len()).any(|index| owed.kind(index) == Some(super::owed::OwedKind::Chrome)));
+    window.press(viewer_host::Key::Escape, viewer_host::Modifiers::NONE);
+    assert!(!window.state.presenting.full_screen());
+    drop(window);
+    std::fs::remove_file(path).expect("remove fixture");
+}
+
+/// **A window with no device lane says that it draws on the processor** (review 2342 finding H01,
+/// ADR 1831): `Quorra.App` installs none, so every page is the processor's, and the title owed after
+/// the first frame names it; a window given a lane says only what the lane says.
+#[test]
+fn a_window_without_a_device_lane_says_it_draws_on_the_processor() {
+    let path = std::env::temp_dir().join(format!("quorra-laneless-{}.pdf", std::process::id()));
+    document(&path);
+    let mut window =
+        Window::open(&path, None, viewer_host::policy::Words::default()).expect("open");
+    window.resize(80, 80, 1.0).expect("resize");
+    let until = Instant::now()
+        .checked_add(Duration::from_secs(10))
+        .expect("bounded deadline");
+    while window.state.anticipated.is_some() && Instant::now() < until {
+        window.tick();
+    }
+    await_face(&mut window, until);
+    window.retitle();
+    let owed = window.take_owed();
+    let title = (0..owed.len())
+        .filter(|index| owed.kind(*index) == Some(super::owed::OwedKind::Title))
+        .find_map(|index| owed.text(index).ok().map(str::to_owned))
+        .expect("a title is owed");
+    assert!(
+        title.contains(viewer_host::native_window::NO_DEVICE_TITLE),
+        "{title}"
+    );
+    drop(window);
+    std::fs::remove_file(path).expect("remove fixture");
+}

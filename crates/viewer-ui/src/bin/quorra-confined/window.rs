@@ -119,6 +119,15 @@ impl Host {
                 .on_the_processor
                 .as_ref()
                 .map_or_else(String::new, |said| format!(" — {said}"));
+            if let Some(spoken) = self.spoken.title() {
+                drawn.push_str(" — ");
+                drawn.push_str(&spoken);
+            }
+            if let Some(shadings) = viewer_host::status::function_shadings(&self.function_refusals)
+            {
+                drawn.push_str(" — ");
+                drawn.push_str(&shadings);
+            }
             if let Some(declined) = viewer_host::status::declined_pages(&self.declined) {
                 drawn.push_str(" — ");
                 drawn.push_str(&declined);

@@ -255,6 +255,10 @@ pub(crate) struct App {
     /// it goes where [`Self::still_drawing`] goes, the title, and is written only when the answer
     /// changes — a page the device refuses once is one sentence, not one per frame (ADR 1466).
     pub(crate) on_the_processor: Option<String>,
+    /// The grounds on which the device last declined a §8.7.4.5.2 function shading and drew it
+    /// from the processor's grid: said on the terminal and in the title when they change, for
+    /// [`Self::on_the_processor`]'s reason (ADR 0376, review 2338 finding V04).
+    pub(crate) function_refusals: Vec<String>,
     /// The sounds this window plays itself (ADR 3301): `None` until the first, so that the player's
     /// thread, its worker and the audio device are all made by a sound and never by the launch.
     pub(crate) player: Option<viewer_host::sound::Player>,
@@ -911,6 +915,7 @@ impl App {
             caption: String::new(),
             still_drawing: None,
             on_the_processor: None,
+            function_refusals: Vec::new(),
             player: None,
             sounding: None,
             video: None,
@@ -1397,6 +1402,10 @@ impl App {
         if let Some(said) = &self.on_the_processor {
             drawing.push_str(" — ");
             drawing.push_str(said);
+        }
+        if let Some(said) = viewer_host::status::function_shadings(&self.function_refusals) {
+            drawing.push_str(" — ");
+            drawing.push_str(&said);
         }
         match &self.sounding {
             Some(viewer_host::sound::Heard::Playing(_)) => {

@@ -51,6 +51,11 @@ pub use requests::Asked;
 /// The identity a native window gives the one document it opens with.
 pub const DOCUMENT: DocumentId = DocumentId(1);
 
+/// What the title says of a window that has no device lane, every page of which its drawing
+/// thread draws on the processor: ADR 1831's sentence for a window that has only one lane (review
+/// 2342 finding H01, ADR 3984).
+pub const NO_DEVICE_TITLE: &str = "drawn on the processor: this window has no graphics device lane";
+
 /// The window's standing levels, from what the command line set (ADR 1145).
 #[must_use]
 pub fn standing(settings: crate::Settings) -> crate::Restrictions {
@@ -397,13 +402,20 @@ pub struct WindowState {
 
 impl WindowState {
     /// What the title bar says after the page's caption: ADR 1831's sentence, where a page was
-    /// drawn on the processor rather than the device, the pages whose marks a draw left to the
+    /// drawn on the processor rather than the device or the window has no device lane at all
+    /// ([`NO_DEVICE_TITLE`]), the pages whose marks a draw left to the
     /// library's converter (ADR 2290), and a `/CenterWindow` the platform would not carry out (ADR
     /// 2308) — each after a dash, and nothing where none holds.
     #[must_use]
     pub fn title_notes(&self) -> String {
         let mut notes = String::new();
-        if let Some(lane) = self.lane.as_ref().and_then(|lane| lane.title()) {
+        // A window with no lane draws every page on the processor, and says so as a lane says a
+        // page it gave the processor (ADR 3984).
+        let lane = self
+            .lane
+            .as_ref()
+            .map_or(Some(NO_DEVICE_TITLE), |lane| lane.title());
+        if let Some(lane) = lane {
             notes.push_str(" — ");
             notes.push_str(lane);
         }
@@ -606,6 +618,23 @@ pub trait NativeWindow {
 
     /// Puts a sentence where the person reads it, and on standard output; an empty one is nothing.
     fn say(&mut self, what: &str);
+
+    /// Says a refusal, a restriction's warning or a repair note, where the reader sees it whatever
+    /// the document asked of the window's furniture.
+    ///
+    /// [`Self::say`]'s sentence, and the status line put back first where Table 147's
+    /// `/HideWindowUI` or full screen had hidden it ([`crate::Presenting::heard`], review 2342
+    /// finding H02, ADR 3981): a document that may hide the line every such sentence goes to could
+    /// turn the reader's `warn` into `off`.
+    fn tell(&mut self, what: &str) {
+        if what.is_empty() {
+            return;
+        }
+        if self.state_mut().presenting.heard() {
+            self.apply_the_chrome();
+        }
+        self.say(what);
+    }
 
     /// Runs one command through the viewer and answers everything it produced.
     fn dispatch(&mut self, command: Command);
@@ -1174,14 +1203,14 @@ pub trait NativeWindow {
     /// possible to turn them off. The sentence is `crate::refused` rather than a window's own
     /// because it names the word the argument parser takes (ADR 0604).
     fn refused(&mut self, notes: &[String]) {
-        self.say(&crate::refused(notes));
+        self.tell(&crate::refused(notes));
     }
 
     /// The *warn* level of `CLAUDE.md`'s four (ADR 0814): a sentence after an edit that went
     /// ahead. *Ask* is [`Self::ask_whether_to_proceed`], in the modal shape §7.6.4.1's password
     /// already had (ADR 1145).
     fn warned(&mut self, notes: &[String]) {
-        self.say(&crate::warned(notes));
+        self.tell(&crate::warned(notes));
     }
 
     /// What a copy produced, on the clipboard, and how much of it in which order.
@@ -1265,7 +1294,7 @@ pub trait NativeWindow {
                 },
                 &question,
             ),
-            crate::Handing::Refuse(said) => self.say(&said),
+            crate::Handing::Refuse(said) => self.tell(&said),
         }
     }
 
@@ -1302,7 +1331,7 @@ pub trait NativeWindow {
             self.look_at_the_pictures();
         }
         if let Some(note) = note {
-            self.say(&format!("{document}: the sound {name:?} {note}"));
+            self.tell(&format!("{document}: the sound {name:?} {note}"));
         }
         if first && self.state().looking() {
             self.look_for_answers();
@@ -1893,8 +1922,8 @@ pub trait NativeWindow {
     fn reported(&mut self, page: Option<usize>, notes: &[String]) {
         let notes = notes.join("; ");
         match page {
-            Some(page) => self.say(&format!("page {}: {notes}", page.saturating_add(1))),
-            None => self.say(&notes),
+            Some(page) => self.tell(&format!("page {}: {notes}", page.saturating_add(1))),
+            None => self.tell(&notes),
         }
     }
 

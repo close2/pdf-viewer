@@ -160,8 +160,45 @@ pub fn no_pages(named: &str) -> String {
     format!("{named} states no pages (§7.7.3.2's /Count is zero), so there is nothing to show")
 }
 
+/// What a title bar says of the §8.7.4.5.2 function shadings the graphics device declined and drew
+/// from the processor's grid instead — the right picture, about four orders of magnitude slower
+/// (ADR 0376) — or `None` where it declined none.
+///
+/// One line, as every title note is (ADR 1962): the count and the first ground's first line, the
+/// terminal having said every ground in full. Shared by `quorra` and `quorra-confined`, which said
+/// it only in their traces until review 2338's finding V04.
+#[must_use]
+pub fn function_shadings(grounds: &[String]) -> Option<String> {
+    let first = grounds.first()?;
+    let first = first.lines().next().unwrap_or(first);
+    Some(match grounds.len() {
+        1 => format!("a function shading drawn on the processor's grid: {first}"),
+        count => {
+            format!("{count} function shadings drawn on the processor's grid, the first: {first}")
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    /// **A declined function shading is in the title**, not only in a trace (review 2338 finding
+    /// V04, ADR 0376): one line whatever the device's ground, naming the processor's grid.
+    #[test]
+    fn a_declined_function_shading_is_titled_in_one_line() {
+        assert_eq!(super::function_shadings(&[]), None);
+        let one = super::function_shadings(&["past the device's budget\nand more".to_owned()]);
+        assert_eq!(
+            one.as_deref(),
+            Some("a function shading drawn on the processor's grid: past the device's budget")
+        );
+        let two =
+            super::function_shadings(&["first".to_owned(), "second".to_owned()]).expect("titled");
+        assert!(
+            two.starts_with("2 function shadings") && two.ends_with("the first: first"),
+            "{two}"
+        );
+    }
+
     use viewer_core::PageReports;
 
     use super::on_screen;
