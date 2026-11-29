@@ -654,7 +654,10 @@ impl Verdict {
                 }
             }
             Revocation::NotChecked => {
-                if acceptance == Acceptance::RevocationMustBeGood {
+                // A path of no certificates has none whose revocation could be asked: its target
+                // is the anchor, accepted with no constraint under ETSI TS 119 172-4 REQ-4.2-03 d)
+                // (ADR 4005), so no acceptance is needed for an answer never owed.
+                if acceptance == Acceptance::RevocationMustBeGood && anchored.path_length() > 0 {
                     return Self::Reserved(Reservation::RevocationNotChecked);
                 }
             }

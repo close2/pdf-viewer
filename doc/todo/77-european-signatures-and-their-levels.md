@@ -11,7 +11,7 @@ Priority: the owner's, 2026-11-06, `doc/questions/A800` item 3: "we should be ab
 european digital signatures and be able to tell the user the different levels of signatures QES,
 AES,..." and "We should have a local valid certificate setting as well."
 The texts: ETSI TS 119 612 V2.3.1 (trusted lists), TS 119 615 V1.3.1 (procedures for using them),
-TS 119 172-4 V1.1.1 (applicability rules for EU qualified signatures), EN 319 102-1 V1.4.1
+TS 119 172-4 V1.2.1 (applicability rules for EU qualified signatures; `doc/questions/A1171`), EN 319 102-1 V1.4.1
 (validation), EN 319 412-5 V2.4.1 (QC statements) — free from ETSI, cited by clause and
 paraphrased (ADR 1085), never tracked. Fetch them into a scratch directory with
 `curl -sfL -o <file> https://www.etsi.org/deliver/<path>` (TS 119 612's schema is the `p0.zip` beside
@@ -64,18 +64,21 @@ its PDF). DSS (`esig/dss`, LGPL-2.1) is evidence about a reading only, and its c
   4.4's outputs and said as `QSCD_YES` and its siblings, about the key.
 - **TS 119 172-4 clause 4.4.2** (ADR 2866). `verdict::level`: REQ-4.4.2-02 to -06 over clauses 4.4
   and 4.5's outputs and clause 4.2's validation, run again over the listed service under
-  REQ-4.2-03 c)'s constraints (status checked, none unknown accepted, information issued after the
-  best signature time: `trust::PathInputs::revocation_issuance`). A `Level` is qualified signature
+  REQ-4.2-03's constraints (c): status checked, none unknown accepted, information fresh under the
+  host's `trusted_list::Rules` — zero by default, 24 hours under `id-etsi-sarc-realTimeReq` —
+  through `trust::PathInputs::revocation_issuance`; d): an end-entity anchor unconstrained,
+  `trust::EndEntityAnchors`; h): a signed reference to the signing certificate; ADRs 4003 to
+  4005). A `Level` is qualified signature
   or seal, indeterminate (stopped at -02 or -05) or not qualified (-06), with the requirement that
   decided it and Annex A's type and identifier where the outputs support one; a locally valid path
   has none. `viewer_core::notes` says "qualified" about a signature only from it. REQ-4.4.2-03
-  names no check.
+  is void in V1.2.1.
 - **TS 119 172-4 REQ-4.5-01's report** (ADR 2872). `verdict::applicability::Report`: a)'s scope as a
   type, b) the signing certificate's subject attributes and `subjectAltName` names, c) its
   `pseudonym`, d) the claimed signing times, document and signature timestamps (policy, accuracy,
   established or not), the material's revocation, issue and next-update times about the signer and
   the best signature time, f) every attribute by set with a commitment named, h) the suite;
-  `Cryptography::of` is REQ-4.2-03 d) and e), an unsupported suite named and indeterminate.
+  `Cryptography::of` is REQ-4.2-03 e) and f), an unsupported suite named and indeterminate.
   a)'s heading and sentence are carried as printed (`Scope::heading`, `Scope::text`; A855, ADR
   2897), and h)'s potential security issues are `applicability::ts_119_312`'s assessment against
   TS 119 312 V2.1.1's Tables 1, 2, 3, 4, 6 and 7 and clause 7.3, transcribed cell by cell — a
@@ -90,7 +93,7 @@ its PDF). DSS (`esig/dss`, LGPL-2.1) is evidence about a reading only, and its c
   their own certificate's validity and the certificates relying on it, each certifying key
   compared with the key it certifies within a family and said as not compared across families
   (ADR 2928).
-  `viewer_core::notes` says one sentence per item beside a listed signature's level, and e)'s
+  `viewer_core::notes` says one sentence per item beside a listed signature's level, and REQ-4.2-03 f)'s
   warning wherever lists were given. `verdict::level`'s join is pinned end to end by a listed
   signer whose issuer's CRL was issued after the best signature time (`TOTAL-PASSED`), with the
   same signer and an earlier CRL as its control.

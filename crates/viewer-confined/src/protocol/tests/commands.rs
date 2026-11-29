@@ -168,7 +168,9 @@ fn every_carried_command_round_trips() {
                     b"<tsl:TrustServiceStatusList/>".to_vec(),
                 )],
                 "/etc/quorra/lists (--trusted-lists)".to_owned(),
-            ),
+            )
+            // The host's choice, not the default, so that a wire which dropped it would show.
+            .under(pdf_signature::trusted_list::Rules::RealTimeRequired),
         }),
         Command::Restrict(RestrictionScope::Window(RestrictionPolicy::uniform(
             RestrictionLevel::Warn,

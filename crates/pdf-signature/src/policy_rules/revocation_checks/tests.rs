@@ -822,8 +822,9 @@ fn a_bound_on_issuance_withdraws_no_revocation() {
     assert_eq!(found[0].verdict(), Verdict::Broken);
 }
 
-/// ETSI TS 119 172-4 REQ-4.2-03 c) ii): with a freshness of zero, revocation information "is only
-/// accepted if it has been issued after the best signature time". The path walk takes the bound
+/// ETSI TS 119 172-4 REQ-4.2-03 c) ii) 2): with a freshness of zero, revocation information is
+/// accepted only where it was issued after the best signature time (ETSI EN 319 102-1 clause
+/// 5.2.5.4 step 2) with a maximum of zero). The path walk takes the bound
 /// from `PathInputs::revocation_issuance`: the authority's path, over both lists, is good with no
 /// bound and with a best signature time one second before the lists' `thisUpdate`, and the
 /// status is unknown, stale, where the best signature time is that `thisUpdate` itself — issued

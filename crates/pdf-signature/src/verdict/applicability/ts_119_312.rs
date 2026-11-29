@@ -10,7 +10,7 @@
 //! (elliptic curves, clause 6.2.2.3), Table 4 (signature suites, clause 7.3), Table 6 (RSA key
 //! sizes, clause 8.4) and Table 7 (DSA key sizes, clause 8.4). Tables 3.1, 3.2 and 3.3 (the ML-DSA
 //! and SLH-DSA parameter sets and the hybrid combinations) are not, because this tree computes none
-//! of those schemes and a suite it cannot compute is REQ-4.2-03 e)'s unsupported suite before it is
+//! of those schemes and a suite it cannot compute is REQ-4.2-03 f)'s unsupported suite before it is
 //! anything of h)'s; Table 4's rows for them are held because Table 4 is held whole.
 //!
 //! # The classes

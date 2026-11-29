@@ -1,4 +1,4 @@
-//! ETSI TS 119 172-4 REQ-4.5-01's report items and REQ-4.2-03 d) and e), a test per item.
+//! ETSI TS 119 172-4 REQ-4.5-01's report items and REQ-4.2-03 e) and f), a test per item.
 //!
 //! Every expected value is the clause's item read against the fixture's own construction: the
 //! verdict fixture's signature (`openssl cms -sign`, this tree's), the revocation fixtures' CA, CRL
@@ -151,8 +151,8 @@ fn a_commitment_is_named_by_its_identifier() {
     assert_eq!(commitment(&value), Some(("1.2.3.4".to_owned(), None)));
 }
 
-/// h) and REQ-4.2-03 d): a computed signature's suite is its digest, algorithm and key size.
-/// REQ-4.2-03 e): each kind of unsupported suite is
+/// h) and REQ-4.2-03 e): a computed signature's suite is its digest, algorithm and key size.
+/// REQ-4.2-03 f): each kind of unsupported suite is
 /// `NotSupported` naming what the file named; an answer that never reached a suite says so.
 #[test]
 fn the_suite_is_reported_and_an_unsupported_one_is_named() {
@@ -455,8 +455,10 @@ fn the_authorities_keys_are_asked_by_clause_9_5_in_the_report() {
 }
 
 /// a): the scope text REQ-4.5-01 a) prints, carried as printed (`doc/questions/A855`). Each
-/// expected string is ETSI TS 119 172-4 V1.1.1 clause 4.5's item a), its heading and its sentence,
-/// with the item's closing semicolon left to the list it belongs to.
+/// expected string is ETSI TS 119 172-4 V1.2.1 clause 4.5's item a), its heading and its sentence —
+/// the sentence's lower-case first word and its two bibliography markers as V1.2.1 prints them
+/// (`doc/questions/A1171`, ADR 4006) — with the item's closing semicolon left to the list it
+/// belongs to.
 #[test]
 fn the_scope_is_the_clauses_heading_and_sentence() {
     let scope = Scope::EuQualifiedUsingTrustedLists;
@@ -467,10 +469,10 @@ fn the_scope_is_the_clauses_heading_and_sentence() {
     );
     assert_eq!(
         scope.text(),
-        "Validation of digital signature to identify whether it can be considered technically \
+        "validation of digital signature to identify whether it can be considered technically \
          suitable to implement a European qualified electronic signature/seal using EUMS trusted \
          lists in the sense of the applicable European legislation at the time of signing, i.e. \
-         either Directive 1999/93/EC or Regulation (EU) No 910/2014"
+         either Directive 1999/93/EC [i.2] or Regulation (EU) No 910/2014 [i.1]"
     );
 }
 

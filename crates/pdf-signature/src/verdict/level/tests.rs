@@ -2,9 +2,10 @@
 //!
 //! The inputs are clause 4.4's and clause 4.5's outputs (ETSI TS 119 615 V1.3.1 clauses 4.4.3 and
 //! 4.5.3) written out, and clause 4.2's result as a flag; each expected value is the branch the
-//! test names, read off TS 119 172-4 V1.1.1's text, and Annex A's identifiers off its item 2) b).
-//! [`determine`] over a real signature is pinned by the last two tests, with this crate's own
-//! fixture signature (`crate::verdict::tests::fixtures`).
+//! test names, read off TS 119 172-4 V1.2.1's text (`doc/questions/A1171`), and Annex A's
+//! identifiers off its items 1) b) and 2) b). [`determine`] over a real signature is pinned by the
+//! tests after [`listed_level`], over this crate's own fixture range
+//! (`crate::verdict::tests::fixtures`) signed by certificates generated for them.
 
 use super::*;
 use crate::trusted_list::determination::qscd::Qscd;
@@ -299,6 +300,7 @@ fn a_locally_valid_signature_has_no_level() {
         lists: &[],
         material: &Material::none(),
         timestamps: Timestamps::None,
+        rules: Rules::default(),
     };
     assert_eq!(determine(valid, &asked), None);
 }
@@ -352,6 +354,7 @@ fn a_listed_path_valid_only_by_the_hosts_acceptance_is_not_total_passed() {
         lists: &lists,
         material: &Material::none(),
         timestamps: Timestamps::None,
+        rules: Rules::default(),
     };
     assert_eq!(
         determine(valid, &asked),
@@ -454,20 +457,30 @@ const LISTED_AT: crate::x509::Instant = crate::x509::Instant::from_unix_seconds(
 /// signature time the reader's clock at [`LISTED_AT`], and the host accepting nothing short of a
 /// computed status — the path `viewer_core::notes` takes.
 fn listed_level(crl: &str) -> Option<Level> {
+    level_of(LISTED_SIGNATURE, LISTED_ROOT, Some(crl), Rules::default())
+}
+
+/// The verdict and level of `signature` over the verdict fixture's range, with a list publishing
+/// `identity` as a `CA/QC` service, `crl` as the document's material where there is one, the best
+/// signature time the reader's clock at [`LISTED_AT`], the host accepting nothing short of a
+/// computed status and choosing `rules` — the path `viewer_core::notes` takes, its listed run
+/// accepting an end-entity anchor as REQ-4.2-03 d) asks.
+fn level_of(signature: &str, identity: &str, crl: Option<&str>, rules: Rules) -> Option<Level> {
     use crate::trusted_list::tests::{GRANTED_AT_LATER, Written, list_xml};
     let (document, signature) =
-        crate::verdict::tests::opened(crate::verdict::tests::fixtures::document(LISTED_SIGNATURE));
-    let root = crate::x509_fixtures::hex(LISTED_ROOT);
+        crate::verdict::tests::opened(crate::verdict::tests::fixtures::document(signature));
+    let identity = crate::x509_fixtures::hex(identity);
     let service = Written {
-        identity: Some(&root),
+        identity: Some(&identity),
         ..GRANTED_AT_LATER
     };
     let lists = [
         TrustedList::read(list_xml("AT", &[("A provider", &[service])]).as_bytes())
             .expect("the written list reads"),
     ];
-    let crl = crate::x509_fixtures::hex(crl);
-    let material = Material::read(&[&crl], &[]);
+    let crl = crl.map(crate::x509_fixtures::hex);
+    let crls: Vec<&[u8]> = crl.iter().map(Vec::as_slice).collect();
+    let material = Material::read(&crls, &[]);
     assert!(material.refused.is_empty(), "{:?}", material.refused);
     let found = crate::trusted_list::listed_anchors(&lists, &signature, LISTED_AT);
     let [(listing, identities)] = found.as_slice() else {
@@ -477,8 +490,17 @@ fn listed_level(crl: &str) -> Option<Level> {
         .iter()
         .map(|der| crate::x509::parse(der).expect("the identity parses"))
         .collect();
-    let trust = signature.trust(&TrustAnchors::of(&parsed), &material, LISTED_AT);
-    let anchored = Anchored::listed(&trust, listing.clone()).expect("the path reaches the root");
+    let trust = signature.trust_under(
+        &TrustAnchors::of(&parsed),
+        &material,
+        LISTED_AT,
+        KeyUse::Unstated,
+        &PathInputs {
+            end_entity_anchors: EndEntityAnchors::Unconstrained,
+            ..PathInputs::default()
+        },
+    );
+    let anchored = Anchored::listed(&trust, listing.clone()).expect("the path reaches the anchor");
     let integrity = signature.integrity(document.bytes());
     let authenticity = signature.authenticity(document.bytes());
     let verdict = Verdict::reached(
@@ -501,17 +523,55 @@ fn listed_level(crl: &str) -> Option<Level> {
             lists: &lists,
             material: &material,
             timestamps: Timestamps::None,
+            rules,
         },
     )
 }
 
-/// REQ-4.2-03 c) ii) and REQ-4.4.2-06 end to end: a listed signer whose issuer's CRL was issued
-/// after the best signature time passes clause 4.2's validation (`TOTAL-PASSED`). Its certificate
-/// states no `QcCompliance`, so clause 4.4 holds no `QC_For_eSig` and the process stops at
-/// REQ-4.4.2-02 b); with the validation passed, Annex A's type is the advanced one.
+/// REQ-4.2-03 h): the listed fixture's signer passes every other constraint — its issuer's CRL
+/// was issued after the best signature time — but its signed attributes carry neither RFC 5035
+/// attribute (`openssl cms -sign` without `-cades`), so nothing the signer signed references its
+/// certificate, and clause 4.2's validation is not `TOTAL-PASSED`. [`CADES_SIGNATURE`] is the
+/// control that carries one.
+#[test]
+fn a_signature_without_a_signed_reference_to_its_certificate_is_not_total_passed() {
+    let level = listed_level(CRL_AFTER).expect("a listed path has a level");
+    assert_eq!(
+        level,
+        Level {
+            answer: Answer::Indeterminate,
+            decided_by: Requirement::Certificate,
+            certificate: None,
+            total_passed: false,
+        }
+    );
+    assert_eq!(level.annex_a(), None);
+}
+
+/// The listed fixture with its issuer's CRL issued a month before the best signature time: not
+/// fresh under REQ-4.2-03 c) ii) 2)'s zero either, so clause 4.2's validation does not pass and no
+/// Annex A type is said.
+#[test]
+fn the_same_signer_with_revocation_issued_before_the_best_signature_time_is_not_total_passed() {
+    let level = listed_level(CRL_BEFORE).expect("a listed path has a level");
+    assert!(!level.total_passed, "{level:?}");
+    assert_eq!(level.annex_a(), None);
+}
+
+/// REQ-4.2-03 h) and REQ-4.4.2-06, the control to the test above: a signer whose signed
+/// attributes reference its certificate (`signing-certificate-v2`), its issuer's CRL issued after
+/// the best signature time, passes clause 4.2's validation under the default rules. Its
+/// certificate states no `QcCompliance`, so the process stops at REQ-4.4.2-02 b), and with the
+/// validation passed Annex A's type is the advanced one.
 #[test]
 fn a_listed_signer_with_revocation_issued_after_the_best_signature_time_is_total_passed() {
-    let level = listed_level(CRL_AFTER).expect("a listed path has a level");
+    let level = level_of(
+        CADES_SIGNATURE,
+        CADES_ROOT,
+        Some(CADES_CRL_AFTER),
+        Rules::default(),
+    )
+    .expect("a listed path has a level");
     assert_eq!(
         level,
         Level {
@@ -524,12 +584,270 @@ fn a_listed_signer_with_revocation_issued_after_the_best_signature_time_is_total
     assert_eq!(level.annex_a(), Some(Type::Advanced));
 }
 
-/// The control, the CRL alone differing: issued a month before the best signature time, it is not
-/// fresh under REQ-4.2-03 c) ii)'s zero, so clause 4.2's validation does not pass and no Annex A
-/// type is said.
+/// REQ-4.2-03 c) ii): a CRL issued twelve hours before the best signature time is fresh under
+/// `id-etsi-sarc-realTimeReq`'s 24 hours and not under `id-etsi-sarc-realTimeNotReq`'s zero, which
+/// is the default (`doc/questions/A1171`): the rule set a host chose is the whole difference.
 #[test]
-fn the_same_signer_with_revocation_issued_before_the_best_signature_time_is_not_total_passed() {
-    let level = listed_level(CRL_BEFORE).expect("a listed path has a level");
-    assert!(!level.total_passed, "{level:?}");
-    assert_eq!(level.annex_a(), None);
+fn revocation_issued_within_a_day_before_passes_only_under_the_real_time_rules() {
+    let under = |rules| {
+        level_of(CADES_SIGNATURE, CADES_ROOT, Some(CADES_CRL_DAY), rules)
+            .expect("a listed path has a level")
+            .total_passed
+    };
+    assert!(under(Rules::RealTimeRequired));
+    assert!(!under(Rules::RealTimeNotRequired));
+    assert_eq!(Rules::default(), Rules::RealTimeNotRequired);
 }
+
+/// REQ-4.2-03 c) ii) 1)'s bound is 24 hours and not more: a CRL issued a month before the best
+/// signature time is not fresh under either set.
+#[test]
+fn revocation_issued_a_month_before_passes_under_neither_set() {
+    for rules in [Rules::RealTimeRequired, Rules::RealTimeNotRequired] {
+        let level = level_of(CADES_SIGNATURE, CADES_ROOT, Some(CADES_CRL_BEFORE), rules)
+            .expect("a listed path has a level");
+        assert!(!level.total_passed, "{rules:?}: {level:?}");
+    }
+}
+
+/// Annex A item 1) b)'s two identifiers, read under `id-etsi-sars-SpCompliance` (0.4.0.191724.1.1)
+/// and numbered 1 and 2 as the annex numbers them, and REQ-4.2-03 c) ii)'s two freshness values.
+#[test]
+fn the_two_rule_sets_are_named_numbered_and_bounded_as_annex_a_and_req_4_2_03_state() {
+    assert_eq!(Rules::RealTimeRequired.name(), "id-etsi-sarc-realTimeReq");
+    assert_eq!(Rules::RealTimeRequired.identifier(), "0.4.0.191724.1.1.1");
+    assert_eq!(Rules::RealTimeRequired.freshness_seconds(), 86_400);
+    assert_eq!(
+        Rules::RealTimeNotRequired.name(),
+        "id-etsi-sarc-realTimeNotReq"
+    );
+    assert_eq!(
+        Rules::RealTimeNotRequired.identifier(),
+        "0.4.0.191724.1.1.2"
+    );
+    assert_eq!(Rules::RealTimeNotRequired.freshness_seconds(), 0);
+}
+
+/// REQ-4.2-03 d): the list publishes the signing certificate itself, an end-entity certificate, as
+/// the service's identity. It represents a trust anchor, so no constraint applies to it — no
+/// revocation material is in the document at all and clause 4.2's validation still passes.
+#[test]
+fn an_end_entity_certificate_representing_a_trust_anchor_is_held_to_no_constraint() {
+    let level = level_of(
+        DIRECTLY_LISTED_SIGNATURE,
+        DIRECTLY_LISTED,
+        None,
+        Rules::default(),
+    )
+    .expect("a listed path has a level");
+    assert!(level.total_passed, "{level:?}");
+}
+
+/// EN 319 102-1 clause 5.2.6.4 step 1) b) as [`EndEntityAnchors`] puts it: a target that is
+/// itself one of the anchors is accepted as a path of no certificates only where the caller asks,
+/// and only where it is an end entity. RFC 5280 section 6.1's search alone finds no path for it —
+/// its issuer is no anchor — and a self-signed authority is still validated as its own issuer.
+#[test]
+fn only_an_unconstrained_search_accepts_an_end_entity_target_that_is_an_anchor() {
+    use crate::trust::{Trust, validate_constrained};
+    let listed = crate::x509_fixtures::hex(DIRECTLY_LISTED);
+    let listed = crate::x509::parse(&listed).expect("the certificate parses");
+    let root = crate::x509_fixtures::hex(CADES_ROOT);
+    let root = crate::x509::parse(&root).expect("the root parses");
+    let run = |target, end_entity_anchors| {
+        let anchors = TrustAnchors::of(std::slice::from_ref(target));
+        validate_constrained(
+            target,
+            &[],
+            &anchors,
+            &Material::none(),
+            LISTED_AT,
+            KeyUse::Unstated,
+            &PathInputs {
+                end_entity_anchors,
+                ..PathInputs::default()
+            },
+        )
+        .trust
+    };
+    assert!(
+        matches!(
+            run(&listed, EndEntityAnchors::IssuersOnly),
+            Trust::NoPathToAnyAnchor { .. }
+        ),
+        "{:?}",
+        run(&listed, EndEntityAnchors::IssuersOnly)
+    );
+    assert!(matches!(
+        run(&listed, EndEntityAnchors::Unconstrained),
+        Trust::Anchored { length: 0, .. }
+    ));
+    assert!(matches!(
+        run(&root, EndEntityAnchors::Unconstrained),
+        Trust::Anchored { length: 1, .. }
+    ));
+}
+
+/// A second root generated for these tests, `C=AT, O=quorra`, 2026 to 2036, whose key signs
+/// [`CADES_CRL_AFTER`], [`CADES_CRL_DAY`] and [`CADES_CRL_BEFORE`] and issued both signers below.
+const CADES_ROOT: &str = "\
+    3082034930820231a003020102020101300d06092a864886f70d01010b05003046310b3009060355040613024154310f\
+    300d060355040a0c0671756f7272613126302406035504030c1d71756f727261206c6973746564206361646573207465\
+    737420726f6f74301e170d3236303130313030303030305a170d3336303130313030303030305a3046310b3009060355\
+    040613024154310f300d060355040a0c0671756f7272613126302406035504030c1d71756f727261206c697374656420\
+    6361646573207465737420726f6f7430820122300d06092a864886f70d01010105000382010f003082010a0282010100\
+    8f0df90268d30e988e867203e7ab50e0d055d669ea4ebb0bd0d0ec60383b6828c741e43425414b637095dec8af8bfac9\
+    0a8177ce42a3e73fc19d79935191cc9b160a399b7e39f165a3a4ed4c313a0f41c3db0ed397656c6401ea816870767534\
+    c03c7b5d711418948ef85f3f6edca57315f95a4b1c362e09e076e0b324d8d359118c657342c2b09e41885adb6182e4dc\
+    06b8047422c13313c2cc3d556dd9a5c7b63b1c64a907af4eb11e5c7c22f394b34cc4146524fa3114ff884b0ac3ed7974\
+    ff57275e92b0694930238a73335fc5d71674b2ffee5354c41a4e08a94eeec3accefc10c39d14aabf54061746cd00c4ec\
+    9e0a4f582f270782a760187bb018727b0203010001a3423040300f0603551d130101ff040530030101ff300e0603551d\
+    0f0101ff040403020106301d0603551d0e041604149492dbcfc996a50a52f811f4f25782353ef657c6300d06092a8648\
+    86f70d01010b050003820101002f34d70f884280460187a280ca7747a76f9de2b34573a0f847c5c607c75ff3978c6401\
+    b20c04432d511b30b8ad5b2f96081a09486f16831e159cf405110c488058954e728ec08b1a2176c05d5987ba5d9c585b\
+    32fd7022dcf529208597d586914943b606bd87ac5a02bffbddb4f260b4d2978280d1689318c00f3ff62a426c4139f594\
+    1b70390c357d1e7665653af002773cd29cd29a30c5bb1b3efc2fc26e155fa358fc8be8b27a6cac2ea530ace64249f0cb\
+    8c24581c33de7c3c10086ff4c38a109bdbe9af0a6b0ca19cf87c2aa1382aa70195ee0010667e088799439b1cb35a0fc8\
+    37bde46dbff333af110c1718bf48c5d692d7e542ff0b639d004e51290b";
+
+/// `openssl cms -sign -binary -md sha256 -cades` over the verdict fixture's signed range, by a
+/// signer [`CADES_ROOT`] issued, `C=AT`, 2026 to 2036, stating no QC statement: `-cades` adds RFC
+/// 5035's `signing-certificate-v2` among the signed attributes.
+const CADES_SIGNATURE: &str = "\
+    3082067d06092a864886f70d010702a082066e3082066a020101310d300b0609608648016503040201300b06092a8648\
+    86f70d010701a082035c3082035830820240a003020102020102300d06092a864886f70d01010b05003046310b300906\
+    0355040613024154310f300d060355040a0c0671756f7272613126302406035504030c1d71756f727261206c69737465\
+    64206361646573207465737420726f6f74301e170d3236303130313030303030305a170d333630313031303030303030\
+    5a3037310b30090603550406130241543128302606035504030c1f71756f727261206c69737465642063616465732074\
+    657374207369676e657230820122300d06092a864886f70d01010105000382010f003082010a0282010100cdea03e0d0\
+    5212566f5dd89d2b5d5dac5518276a6ed576c4db1c060097376f9a0f5a8551107b8e91b88f3010ecf73fbd9fa914dfa0\
+    1da1f76aae916c23a172f3804cd9897164e804f864f877e32f919fd3693131f577d1da34e03e8fcdb679ed177141329b\
+    d3a3e794340be3774cec0747100154701ebbcb4c2c41ae9840ab946a1c11d35cc15c2c94feb5c7752f5cbb3db1c43316\
+    dc798e655e1299299763eed1110c7e8e192a1bbbeda38a3c3301b0e0c97aaa47fa529c9fdd0db0ae255f5b626e96b1bd\
+    2cd0ad35c1ee17fb83ffdf87d93875055f308d930407b46396be69614df2e8e460573adde003e3c91149993ca1dbcd15\
+    a313c563347279ffe461c50203010001a360305e300c0603551d130101ff04023000300e0603551d0f0101ff04040302\
+    06c0301d0603551d0e04160414e19bd39316d9a1f2f6bec0b432f0d05db42ff824301f0603551d230418301680149492\
+    dbcfc996a50a52f811f4f25782353ef657c6300d06092a864886f70d01010b050003820101007c5be4597bb209f6b9f2\
+    ecf4da1be2c22e86f63f9c5088357eb5436eed119619df26708c51baa2dc84ce87acf637216680d962c7112bd9682166\
+    277db66d2e7e403e0bb44371e5e4ec8b31783a6694e85e8e079d915cd56b1f02d231aecfb19ae2b683bb81cb1b87318f\
+    8164ecb65bc7af77fa7457aa2871262bf2cd45551e7b8f9a3eba91062b10bcc9885c77bb24a3c99d0e667a1b3c7c28da\
+    ac9f80d328f62b23fd8794a8190f3d9575175fc4b5076865511dc543597100162a51f406cd884a8802b3dda9198894b6\
+    7b86e31259d85b93859426b3036d1817454d9d51f016bb0ce70f62286be333a6bff7c01b6ec531f7cb1d028a0fecd8bb\
+    9e372634d41f318202e7308202e3020101304b3046310b3009060355040613024154310f300d060355040a0c0671756f\
+    7272613126302406035504030c1d71756f727261206c6973746564206361646573207465737420726f6f74020102300b\
+    0609608648016503040201a082016f301806092a864886f70d010903310b06092a864886f70d010701301c06092a8648\
+    86f70d010905310f170d3236313132393130323531375a302f06092a864886f70d01090431220420a4a4c68c931b0e4f\
+    52b432969673d37c545bc784291231a7aff3f2568fc45797307906092a864886f70d01090f316c306a300b0609608648\
+    01650304012a300b0609608648016503040116300b0609608648016503040102300a06082a864886f70d0307300e0608\
+    2a864886f70d030202020080300d06082a864886f70d0302020140300706052b0e030207300d06082a864886f70d0302\
+    020128308188060b2a864886f70d010910022f3179307730753073042024d995c88a0cf0ee9d3a14b7bb516a3461f9a5\
+    44d73cee81c182a487254c3026304f304aa4483046310b3009060355040613024154310f300d060355040a0c0671756f\
+    7272613126302406035504030c1d71756f727261206c6973746564206361646573207465737420726f6f74020102300d\
+    06092a864886f70d01010105000482010042063fceeef5fb0ec8f86e9ee8f3dedc2ca964cc2881513e2684f7c9755634\
+    a7bd357e573baf19c60e21b50132136710d067da4a2972af5fa226c85d828dfd806ec1d9c71406ba2b74b5647cbf397e\
+    3fb113d4680a6f67ac1a255f7c106d298f16e2cb2b447452a1dda3c57a8e51d77fdd617ed8efc193bd76c4a26b5884fc\
+    45747ddc1028a9a2c0bd77aeaf48d833c07da565d8b849058dfb2d2c9ac113b45d530abd3e9090873f00709ebba67fc8\
+    ac9aabe92c971c0ea2c0652df0f2c560ada89102a5b3ac65b1bfbef12c773b5af3a090ef144392630193d9bf5e8dee09\
+    3cbeee41782f0aa0f15892cec61c16fd6cb8a1280d73e6f8f588c00d1c23b31811";
+
+/// [`CADES_ROOT`]'s CRL, `thisUpdate` 2026-12-02, `nextUpdate` 2036-12-02, listing nothing.
+const CADES_CRL_AFTER: &str = "\
+    308201b430819d020101300d06092a864886f70d01010b05003046310b3009060355040613024154310f300d06035504\
+    0a0c0671756f7272613126302406035504030c1d71756f727261206c6973746564206361646573207465737420726f6f\
+    74170d3236313230323030303030305a170d3336313230323030303030305aa0233021301f0603551d23041830168014\
+    9492dbcfc996a50a52f811f4f25782353ef657c6300d06092a864886f70d01010b050003820101000448463f6a5d71e6\
+    1b8ede309948eceb495eaaf5bb411a6e3f782f3f237ccf5284896bba7a68a0a1d60b166df0de3f46535e71aa31858e8b\
+    7312fd9b703aae87c25f397ecab0bfffe65e4d5e53b61987d204a2bf735a4725573f633ef4ffc5c3800e0fd937439a2b\
+    d35b113e7873d4f756911217abff906e24e21979f806657b8a0cfafd7d29317899700de1739013f612564a8d87e18103\
+    51c25df82de0929f20b5de8b0d18add9378d9562223361ee5af7c9e366ea40f87ca2bea5b254d83de0f1a6c242fa85ea\
+    e20857bfb020420429bf38ff762a372171bfad6fc1f2929cf05062fdc3dd3c38db48836821ece708e63fab4a6bd695ba\
+    636bba9b70b3ca46";
+
+/// [`CADES_ROOT`]'s CRL, `thisUpdate` 2026-11-30T12:00:00Z — twelve hours before [`LISTED_AT`] —
+/// `nextUpdate` 2036-11-30T12:00:00Z, listing nothing.
+const CADES_CRL_DAY: &str = "\
+    308201b430819d020101300d06092a864886f70d01010b05003046310b3009060355040613024154310f300d06035504\
+    0a0c0671756f7272613126302406035504030c1d71756f727261206c6973746564206361646573207465737420726f6f\
+    74170d3236313133303132303030305a170d3336313133303132303030305aa0233021301f0603551d23041830168014\
+    9492dbcfc996a50a52f811f4f25782353ef657c6300d06092a864886f70d01010b050003820101000f9eea12f8536277\
+    c8fab4b386dd9bbb63b3ff30cb3395102a66980a07c44e84925d0201ad542e1b418e67f055ffc90bcc214cdfcf1c0929\
+    1c230fb652d18d0fd0f7dbbba99bcaa9307ec5107c9a4b368c4080516f221681c795f9b7d46695368fe714faf8f3ca68\
+    14ed5ada0d717c5ade089eb50a209e81886760c76e853a5507edc40d2e8939245cba322ca5733bdc5e099ba155511e63\
+    9348f35ef4e7895d04fa91898ad284347d227f0be59ffce7992c69a8de02358cd335fd778044b94048344cee1add1f22\
+    a4e4d33efdc486d41335f5cd8bbfe3316218b587176b5e52ea631c1c19b8abbe110247914001bb6d070c42705113d517\
+    7e05059232273acf";
+
+/// [`CADES_ROOT`]'s CRL, `thisUpdate` 2026-11-01, `nextUpdate` 2036-11-01, listing nothing.
+const CADES_CRL_BEFORE: &str = "\
+    308201b430819d020101300d06092a864886f70d01010b05003046310b3009060355040613024154310f300d06035504\
+    0a0c0671756f7272613126302406035504030c1d71756f727261206c6973746564206361646573207465737420726f6f\
+    74170d3236313130313030303030305a170d3336313130313030303030305aa0233021301f0603551d23041830168014\
+    9492dbcfc996a50a52f811f4f25782353ef657c6300d06092a864886f70d01010b0500038201010079bbb1c6e53e2387\
+    969a52985caf9f305de2c8b334413756c911addd0513cd48b08d136d9ea729887891eb9129b44d9f3d47f547d2e02f7c\
+    97bd9108cb249f71a4f574c12bf4acce7be00a36f6151edafee2841aca7275937dbc52b33270011b23108b4167185989\
+    1a4bb05ee2361fc237e6e01ef141d09b0e1c579c144dafe647cd3638fb1754c0f7a221d6a0eccbfeef318e888c7fb106\
+    35fa0bb3b1cb12c1d294a48f73ec230b502caf00d9f017b6c5b7742d88c1385081885987cf0f486bd79487d2ef1bc102\
+    1f27af5fc7ad962aca50aae4c521ce389eb27d5196b8b9d9129ef8336f53d86e27c8b7c166b61e678d11ea042f0a736b\
+    6c569709b3ea5c31";
+
+/// An end-entity certificate [`CADES_ROOT`] issued, `C=AT, CN=quorra directly listed test signer`,
+/// `cA` `FALSE`, 2026 to 2036, which the written list publishes as the `CA/QC` service's digital
+/// identity itself.
+const DIRECTLY_LISTED: &str = "\
+    3082035b30820243a003020102020103300d06092a864886f70d01010b05003046310b3009060355040613024154310f\
+    300d060355040a0c0671756f7272613126302406035504030c1d71756f727261206c6973746564206361646573207465\
+    737420726f6f74301e170d3236303130313030303030305a170d3336303130313030303030305a303a310b3009060355\
+    040613024154312b302906035504030c2271756f727261206469726563746c79206c6973746564207465737420736967\
+    6e657230820122300d06092a864886f70d01010105000382010f003082010a02820101009d7c19fb9c1530c72d33ffc9\
+    19754ea6ffb84bad916eb844f9206a2bd95e41c869bdba898666da7a3241e515340b27a9125118e97de1d62a44c89f6b\
+    33d9e5365bee70f402b10643bcd9aa14a36212ca897c6a475afb3fda0628d167bb07906ad051eafc940c683b88a144c1\
+    22c0198cf84ce55338f4bca6fea869d1959a9ee61722fdf4642cd34854c929fc86a766c33abe3aa81ac5213d1a480b7e\
+    f21621f9572e57f02a34925f07446ff7b2d98bcccc3a575822158538c5dced34d8c58851e4b5b93f02c1a7a40819e6d3\
+    b478961cb7ab0786cf45926a57afc96f81ad9a99bf87b93b9fc0a6a3f0f7b428e0cc604ad563f96316c2d337e2730d1e\
+    d163ac410203010001a360305e300c0603551d130101ff04023000300e0603551d0f0101ff0404030206c0301d060355\
+    1d0e04160414bb58db49cc776fd7b5db75ce23bf42d20173a9cb301f0603551d230418301680149492dbcfc996a50a52\
+    f811f4f25782353ef657c6300d06092a864886f70d01010b050003820101002db29cd3aa15d09e977104ec4b2171ed71\
+    18556cc10c96d648f1d461e82306b90c78ddf3de74312908c21b0e003e00d2addb6842989e64afcdecac21145b04d736\
+    c006b0f983b22e52f4b9d819e0d76c06679d2c046fa923c4d17a82b7d005a0d1d91b0cad115a7babda7de67e387a4790\
+    99569ff77837f771adb330df466d152a0cb06fd5387c891370cdf2dd82f2b9f07fd5a164c40edf9c0654deb44c890cbc\
+    7c209a3ba3a1682bbe60540decd4a28161b0a682dbbd71c3a93763ad007c5df7d45d1658caa37568719433851555e8d6\
+    3e668d4eab23b20e70bc80b66c4444ad93a42d9e14b26143f545c6d8e30acfabcbda5e673fa93974e8dda6cb278413";
+
+/// `openssl cms -sign -binary -md sha256 -cades` over the verdict fixture's signed range, by
+/// [`DIRECTLY_LISTED`]'s key.
+const DIRECTLY_LISTED_SIGNATURE: &str = "\
+    3082068006092a864886f70d010702a08206713082066d020101310d300b0609608648016503040201300b06092a8648\
+    86f70d010701a082035f3082035b30820243a003020102020103300d06092a864886f70d01010b05003046310b300906\
+    0355040613024154310f300d060355040a0c0671756f7272613126302406035504030c1d71756f727261206c69737465\
+    64206361646573207465737420726f6f74301e170d3236303130313030303030305a170d333630313031303030303030\
+    5a303a310b3009060355040613024154312b302906035504030c2271756f727261206469726563746c79206c69737465\
+    642074657374207369676e657230820122300d06092a864886f70d01010105000382010f003082010a02820101009d7c\
+    19fb9c1530c72d33ffc919754ea6ffb84bad916eb844f9206a2bd95e41c869bdba898666da7a3241e515340b27a91251\
+    18e97de1d62a44c89f6b33d9e5365bee70f402b10643bcd9aa14a36212ca897c6a475afb3fda0628d167bb07906ad051\
+    eafc940c683b88a144c122c0198cf84ce55338f4bca6fea869d1959a9ee61722fdf4642cd34854c929fc86a766c33abe\
+    3aa81ac5213d1a480b7ef21621f9572e57f02a34925f07446ff7b2d98bcccc3a575822158538c5dced34d8c58851e4b5\
+    b93f02c1a7a40819e6d3b478961cb7ab0786cf45926a57afc96f81ad9a99bf87b93b9fc0a6a3f0f7b428e0cc604ad563\
+    f96316c2d337e2730d1ed163ac410203010001a360305e300c0603551d130101ff04023000300e0603551d0f0101ff04\
+    04030206c0301d0603551d0e04160414bb58db49cc776fd7b5db75ce23bf42d20173a9cb301f0603551d230418301680\
+    149492dbcfc996a50a52f811f4f25782353ef657c6300d06092a864886f70d01010b050003820101002db29cd3aa15d0\
+    9e977104ec4b2171ed7118556cc10c96d648f1d461e82306b90c78ddf3de74312908c21b0e003e00d2addb6842989e64\
+    afcdecac21145b04d736c006b0f983b22e52f4b9d819e0d76c06679d2c046fa923c4d17a82b7d005a0d1d91b0cad115a\
+    7babda7de67e387a479099569ff77837f771adb330df466d152a0cb06fd5387c891370cdf2dd82f2b9f07fd5a164c40e\
+    df9c0654deb44c890cbc7c209a3ba3a1682bbe60540decd4a28161b0a682dbbd71c3a93763ad007c5df7d45d1658caa3\
+    7568719433851555e8d63e668d4eab23b20e70bc80b66c4444ad93a42d9e14b26143f545c6d8e30acfabcbda5e673fa9\
+    3974e8dda6cb278413318202e7308202e3020101304b3046310b3009060355040613024154310f300d060355040a0c06\
+    71756f7272613126302406035504030c1d71756f727261206c6973746564206361646573207465737420726f6f740201\
+    03300b0609608648016503040201a082016f301806092a864886f70d010903310b06092a864886f70d010701301c0609\
+    2a864886f70d010905310f170d3236313132393130323531375a302f06092a864886f70d01090431220420a4a4c68c93\
+    1b0e4f52b432969673d37c545bc784291231a7aff3f2568fc45797307906092a864886f70d01090f316c306a300b0609\
+    60864801650304012a300b0609608648016503040116300b0609608648016503040102300a06082a864886f70d030730\
+    0e06082a864886f70d030202020080300d06082a864886f70d0302020140300706052b0e030207300d06082a864886f7\
+    0d0302020128308188060b2a864886f70d010910022f3179307730753073042026b0b4e2671ce589a050e1f59a099d26\
+    f611034061ab706bd4b81ebdbea69d70304f304aa4483046310b3009060355040613024154310f300d060355040a0c06\
+    71756f7272613126302406035504030c1d71756f727261206c6973746564206361646573207465737420726f6f740201\
+    03300d06092a864886f70d0101010500048201003e811cecdca3998e4c36f9857f4cd3dfae81339e6a6ed8befcfb7684\
+    e0a7dffa06690ad3095fb72a7bed2a71d2337cb00e69b3f111c352641fa7e69a1062ee650df990c6634f60995c668652\
+    6f2555219aa65bd096e5b42abb9561669f07b64bff55a3528acf46a69c36ef68f4a4da42d0fa9ad900c36cdc3d3f47cd\
+    0cff12005c1baf96e8b3792920abbc8f6db598715535ee4651e3351c2c308e08cdb2f38ba6e94ecaa36e255dac0a9bd0\
+    c35d7654daaacadd2175e2aca4a844fae54999b5f70fb786720c492cc60142c294eac4b032cb804e44f951a7b40ae0a7\
+    7cf7b36efa07e0c142740525ffea9d35507fdbb74ca2e71c85b0ee2eae52da377f065433";

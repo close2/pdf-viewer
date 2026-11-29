@@ -574,6 +574,70 @@ pub fn listed_anchors(
     anchors
 }
 
+/// ETSI TS 119 172-4 clause 4.1's two sets of signature applicability rules, which differ in one
+/// constraint of clause 4.2's validation: REQ-4.2-03 c) ii)'s maximum revocation freshness for the
+/// signing certificate (ETSI TS 119 172-4 V1.2.1 governs, `doc/questions/A1171`).
+///
+/// The set is the relying party's to choose — clause 4.1 states each as suited to a context the
+/// relying party is in, and a document states nothing about its reader's context — so it is a
+/// host's choice, asked once beside the lists it is applied with ([`Lists::under`]), and never a
+/// document's. The default is [`Self::RealTimeNotRequired`], whose freshness of zero is the
+/// stricter of the two (`doc/questions/A1171`, ADR 4003). ETSI's text is paraphrased, never quoted
+/// (ADR 1085).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Rules {
+    /// `id-etsi-sarc-realTimeReq`, clause 4.1's first set: for contexts that need a validation
+    /// response in real time and accept a basic signature. REQ-4.2-03 c) ii) 1) sets the
+    /// freshness to at most 24 hours.
+    RealTimeRequired,
+    /// `id-etsi-sarc-realTimeNotReq`, clause 4.1's second set: for contexts that can wait up to 24
+    /// hours for the validation response, or whose least acceptable class is a signature with
+    /// time. REQ-4.2-03 c) ii) 2) sets the freshness to at most 0.
+    #[default]
+    RealTimeNotRequired,
+}
+
+impl Rules {
+    /// The set's name as Annex A item 1) b) prints it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::RealTimeRequired => "id-etsi-sarc-realTimeReq",
+            Self::RealTimeNotRequired => "id-etsi-sarc-realTimeNotReq",
+        }
+    }
+
+    /// The set's object identifier, dotted.
+    ///
+    /// Annex A item 1) b) defines each set as an arc of `id-etsi-SpCompliance`, a name it does not
+    /// define; two lines above, the same module defines `id-etsi-sars-SpCompliance` as arc 1 of
+    /// `id-etsi-sars`, and that is the arc read here (ADR 4003).
+    #[must_use]
+    pub const fn identifier(self) -> &'static str {
+        match self {
+            Self::RealTimeRequired => "0.4.0.191724.1.1.1",
+            Self::RealTimeNotRequired => "0.4.0.191724.1.1.2",
+        }
+    }
+
+    /// REQ-4.2-03 c) ii)'s maximum revocation freshness for the signing certificate, in seconds.
+    #[must_use]
+    pub const fn freshness_seconds(self) -> i64 {
+        match self {
+            Self::RealTimeRequired => 24 * 60 * 60,
+            Self::RealTimeNotRequired => 0,
+        }
+    }
+
+    /// ETSI EN 319 102-1 clause 5.2.5.4 step 2)'s bound for validation time `at`: revocation
+    /// status information is fresh where it was issued after `at` less the maximum freshness.
+    #[must_use]
+    pub const fn fresh_after(self, at: Instant) -> Instant {
+        Instant::from_unix_seconds(at.unix_seconds().saturating_sub(self.freshness_seconds()))
+    }
+}
+
 /// The trusted lists a host holds: each list's octets with the name the host knows it by, and the
 /// sentence saying where they came from.
 ///
@@ -583,8 +647,9 @@ pub fn listed_anchors(
 /// host turns it on, never a document.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Lists {
-    lists: Vec<(String, Vec<u8>)>,
+    files: Vec<(String, Vec<u8>)>,
     source: String,
+    rules: Rules,
 }
 
 impl Lists {
@@ -597,13 +662,32 @@ impl Lists {
     /// The lists a host read, each with its name, and where they came from.
     #[must_use]
     pub fn of(lists: Vec<(String, Vec<u8>)>, source: String) -> Self {
-        Self { lists, source }
+        Self {
+            files: lists,
+            source,
+            rules: Rules::default(),
+        }
+    }
+
+    /// The same lists, applied under `rules`: the host's choice of ETSI TS 119 172-4 clause 4.1's
+    /// set, which decides the EU qualified level of a signature on a path to a listed service
+    /// ([`crate::verdict::level`]).
+    #[must_use]
+    pub fn under(self, rules: Rules) -> Self {
+        Self { rules, ..self }
+    }
+
+    /// The set of applicability rules the lists are applied under: [`Rules::RealTimeNotRequired`]
+    /// unless a host chose otherwise.
+    #[must_use]
+    pub const fn rules(&self) -> Rules {
+        self.rules
     }
 
     /// Whether no list was supplied.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.lists.is_empty()
+        self.files.is_empty()
     }
 
     /// Where the host says the lists came from.
@@ -615,7 +699,7 @@ impl Lists {
     /// The octets, with the name the host knows each list by.
     #[must_use]
     pub fn lists(&self) -> &[(String, Vec<u8>)] {
-        &self.lists
+        &self.files
     }
 
     /// The lists that read and were authenticated, and the ones that were not with why — named
@@ -633,11 +717,11 @@ impl Lists {
     pub fn read(&self, at: Instant) -> Reading {
         let configuration = authentication::Configuration::of(self);
         let run = configuration.supplied
-            || self.lists.iter().any(|(name, _)| {
+            || self.files.iter().any(|(name, _)| {
                 authentication::is_obtained_from(name, &configuration.ojeu_lotl_loc)
             });
         let lotl_name = self
-            .lists
+            .files
             .iter()
             .map(|(name, _)| name.as_str())
             .find(|name| *name == authentication::stored_name(&configuration.ojeu_lotl_loc))
@@ -645,7 +729,7 @@ impl Lists {
             .to_owned();
         let lotl = run.then(|| authentication::lotl(self, &configuration, at));
         let mut reading = Reading::default();
-        for (name, octets) in &self.lists {
+        for (name, octets) in &self.files {
             if run && authentication::Configuration::names(name) {
                 continue;
             }

@@ -181,7 +181,8 @@ fn overlaid(lists: &Lists, inputs: &[(String, Vec<u8>)]) -> Lists {
             files.push((name.clone(), octets.clone()));
         }
     }
-    Lists::of(files, lists.source().to_owned())
+    // The refreshed lists are applied under the rule set the host chose for the ones they replace.
+    Lists::of(files, lists.source().to_owned()).under(lists.rules())
 }
 
 /// The locations clause 4.1 obtains from the LOTL beyond the LOTL itself: the pivots of
