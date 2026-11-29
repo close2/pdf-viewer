@@ -1184,6 +1184,7 @@ struct PieceRun {
     segments_without_a_current_point: usize,
     reach_scanned: usize,
     budget: super::list_budget::ListBudget,
+    barren: super::barren::BarrenWork,
     view_dependent: bool,
     magnified_tiling: bool,
 }
@@ -1340,6 +1341,7 @@ impl Interpreter<'_> {
             self.text_cursor = readback.text_cursor;
             self.text_operations = readback.text_operations;
         }
+        self.barren.absorb(run.barren);
         self.list_budget.absorb(
             run.budget,
             returned,
@@ -1551,6 +1553,7 @@ fn run_piece(
         segments_without_a_current_point: piece.segments_without_a_current_point,
         reach_scanned: piece.reach_scanned,
         budget: piece.list_budget,
+        barren: piece.barren,
         view_dependent: piece.view_dependent,
         magnified_tiling: piece.magnified_tiling,
         readings: piece.readings,

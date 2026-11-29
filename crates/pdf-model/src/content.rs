@@ -45,6 +45,7 @@ use transparency::{PagePress, Readings, page_blending_space, page_cmyk_group, pa
 pub(crate) use ext_gstate::resources_blend;
 
 mod annotations;
+mod barren;
 mod colour;
 pub mod divide;
 mod ext_gstate;
@@ -1667,6 +1668,7 @@ impl<'a> Interpreter<'a> {
             operations: 0,
             reach_scanned: 0,
             list_budget: list_budget::ListBudget::default(),
+            barren: barren::BarrenWork::default(),
             fonts: BTreeMap::new(),
             layout_fonts: crate::variable_text::LayoutFonts::sharing(document, across),
             across: Some(across),
@@ -1839,6 +1841,7 @@ impl<'a> Interpreter<'a> {
             operations,
             reach_scanned,
             list_budget,
+            barren,
             text,
             described,
             replaced_elements,
@@ -1900,6 +1903,7 @@ impl<'a> Interpreter<'a> {
             operations: *operations,
             reach_scanned: *reach_scanned,
             list_budget: *list_budget,
+            barren: barren.clone(),
             text: text.clone(),
             described: described.clone(),
             replaced_elements: replaced_elements.clone(),
@@ -1955,6 +1959,7 @@ impl<'a> Interpreter<'a> {
             operations,
             reach_scanned,
             list_budget,
+            barren,
             text,
             described,
             replaced_elements,
@@ -2002,6 +2007,7 @@ impl<'a> Interpreter<'a> {
         self.operations = operations;
         self.reach_scanned = reach_scanned;
         self.list_budget = list_budget;
+        self.barren = barren;
         self.text = text;
         self.described = described;
         self.replaced_elements = replaced_elements;
@@ -2087,6 +2093,8 @@ struct Checkpoint {
     reach_scanned: usize,
     /// See [`Interpreter::list_budget`].
     list_budget: list_budget::ListBudget,
+    /// See [`Interpreter::barren`].
+    barren: barren::BarrenWork,
     /// The readback so far, which every span below is an offset into.
     text: String,
     /// See [`Interpretation::described`].
@@ -2683,6 +2691,7 @@ fn finished(document: &Document, mut interpreter: Interpreter<'_>) -> Interpreta
         text: interpreter.text,
         list_bytes: interpreter.list_budget.charged(),
         operators: interpreter.operations,
+        barren_operators: interpreter.barren.charged(),
         glyphs: interpreter.glyphs,
         codes_without_a_glyph: interpreter.codes_without_a_glyph,
         codes_reaching_a_blank_glyph: interpreter.codes_reaching_a_blank_glyph,
@@ -3004,6 +3013,10 @@ struct Interpreter<'a> {
     reach_scanned: usize,
     /// Bytes charged to [`Self::list`], against `list_budget::MAX_LIST_BYTES` (ADR 1507).
     list_budget: list_budget::ListBudget,
+    /// Operators spent on nested readings that kept nothing, against
+    /// `barren::MAX_BARREN_OPERATIONS` — the one route [`Self::list_budget`] cannot see, because
+    /// nothing is kept on it (ADR 3929).
+    barren: barren::BarrenWork,
     /// Fonts already loaded during *this* interpretation, by the object each dictionary is.
     ///
     /// A page names the same font on every `Tf`, and parsing a font program is expensive,

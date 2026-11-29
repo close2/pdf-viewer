@@ -87,6 +87,20 @@ impl Interpreter<'_> {
             });
             return;
         }
+        // A stream already found to keep nothing, once readings that keep nothing have spent their
+        // bound, is skipped rather than read again — the one thing that ends a fan-out of them,
+        // which neither the depth above nor the list's bytes can see (ADR 3929).
+        let barren_key = content
+            .identity()
+            .map(|identity| (identity, self.hidden > 0, initial.text.render_mode));
+        if self.barren.skips(barren_key) {
+            self.note(Unsupported::LimitReached {
+                limit: "MAX_BARREN_OPERATIONS",
+            });
+            return;
+        }
+        let kept = self.kept_so_far();
+        let barren_before = self.barren.charged();
         self.nesting = self.nesting.saturating_add(1);
         self.chain.push(content.identity());
         let mut reader = content.reader();
@@ -113,6 +127,13 @@ impl Interpreter<'_> {
         self.pattern_initial = outer;
         self.nesting = self.nesting.saturating_sub(1);
         self.chain.pop();
+        if self.kept_so_far() == kept {
+            self.barren.kept_nothing(
+                barren_before,
+                self.operations.saturating_sub(operations),
+                barren_key,
+            );
+        }
         let mut reached = None;
         for issue in reader.take_issues() {
             if let crate::page::ContentIssue::TooLarge { limit, .. } = issue {

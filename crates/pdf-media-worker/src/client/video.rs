@@ -138,7 +138,7 @@ impl MediaWorker {
             }
             let media: u64 = run
                 .iter()
-                .map(|&(_, _, duration)| u64::from(duration))
+                .map(|&(_, _, duration)| unit_media(duration, track.time_scale))
                 .sum();
             let run = VideoRun::Forward {
                 last: index.saturating_add(1) == count,
@@ -322,7 +322,7 @@ impl MediaWorker {
         );
         let media: u64 = units
             .iter()
-            .map(|&(_, _, duration)| u64::from(duration))
+            .map(|&(_, _, duration)| unit_media(duration, track.time_scale))
             .sum();
         let runs = runs(units);
         let count = runs.len();
@@ -344,7 +344,7 @@ impl MediaWorker {
             } else {
                 let own = run
                     .iter()
-                    .map(|&(_, _, duration)| u64::from(duration))
+                    .map(|&(_, _, duration)| unit_media(duration, track.time_scale))
                     .sum();
                 (0, own)
             };
@@ -731,6 +731,23 @@ fn cut(file: &[u8], offset: u64, size: u32) -> Option<&[u8]> {
     file.get(start..start.checked_add(usize::try_from(size).ok()?)?)
 }
 
+/// Most media time one access unit adds to a run's wall clock, in seconds (ADR 3930).
+///
+/// The wall is real time plus [`PROCESSOR_BUDGET`], and the media time in it is the file's own
+/// statement: an `stts` entry is a 32-bit count of ticks, so a unit stating `u32::MAX` at a time
+/// scale of one would grant its run 136 years and the deadline that hands a slow decoder off would
+/// never fire (review 2307, S16). Decoding one unit is work in proportion to its bytes, not to how
+/// long the file says it is shown, so a decoder that needs more than a second for one picture has
+/// fallen behind any rate a person watches as motion whatever the file states — and a run is at
+/// most [`MAX_UNITS_PER_RUN`] units, so its wall is at most that many seconds past the budget.
+const MAX_UNIT_MEDIA_SECONDS: u64 = 1;
+
+/// One access unit's duration, in the track's ticks, as much of it as a run's wall clock counts:
+/// at most [`MAX_UNIT_MEDIA_SECONDS`].
+fn unit_media(duration: u32, time_scale: u32) -> u64 {
+    u64::from(duration).min(u64::from(time_scale.max(1)).saturating_mul(MAX_UNIT_MEDIA_SECONDS))
+}
+
 /// A run's wall clock: the processor budget every request has, and the run's own media time
 /// besides, so a decoder that falls behind real time by more than the budget is stopped and the
 /// clip handed off (RFC 0015 section 4.1's deadline, ADR 3527). It counts the time the caller
@@ -752,7 +769,32 @@ fn wall(media: u64, time_scale: u32) -> Duration {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_GROUP_BYTES, MAX_GROUP_PARTS, parts};
+    use super::{
+        MAX_GROUP_BYTES, MAX_GROUP_PARTS, MAX_UNIT_MEDIA_SECONDS, MAX_UNITS_PER_RUN,
+        PROCESSOR_BUDGET, parts, unit_media, wall,
+    };
+    use std::time::Duration;
+
+    /// A unit that states `u32::MAX` ticks at a time scale of one adds a second to its run's wall
+    /// and not 136 years, and a run of the most units there are is at most that many seconds past
+    /// the budget; a unit stating less than the cap adds what it states (review 2307, S16; ADR
+    /// 3930).
+    #[test]
+    fn a_unit_s_stated_duration_adds_at_most_a_second_to_its_run_s_wall() {
+        let one = wall(unit_media(u32::MAX, 1), 1);
+        assert_eq!(
+            one,
+            PROCESSOR_BUDGET + Duration::from_secs(MAX_UNIT_MEDIA_SECONDS)
+        );
+        let units = u32::try_from(MAX_UNITS_PER_RUN).expect("a small count");
+        let most: u64 = (0..units).map(|_| unit_media(u32::MAX, 90_000)).sum();
+        assert_eq!(
+            wall(most, 90_000),
+            PROCESSOR_BUDGET + Duration::from_secs(u64::from(units) * MAX_UNIT_MEDIA_SECONDS)
+        );
+        // A frame of a 25 Hz clip at a 90 kHz clock is 3 600 ticks, and counts whole.
+        assert_eq!(unit_media(3_600, 90_000), 3_600);
+    }
 
     /// A 1080-line picture's planes: 1920 by 1088 luma and two chroma planes of a quarter each.
     const PLANES_1080: usize = 1920 * 1088 * 3 / 2;

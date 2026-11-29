@@ -134,6 +134,31 @@ def appearance(mebibytes, damage=0):
     ])
 
 
+def fan_out(levels):
+    """Form k draws form k+1 twice and the last draws nothing: 2^levels - 1 readings that keep
+    nothing, which `MAX_BARREN_OPERATIONS` ends (review 2307, S04; ADR 3929). A square drawn by a
+    second form after the fan-out is what the bound must leave on the page."""
+    objects = [CATALOG, PAGES]
+    objects.append(
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /XObject << /F 6 0 R /G 5 0 R >> >> /Contents 4 0 R >>\nendobj\n"
+    )
+    objects.append(stream(4, "", b"/F Do /G Do"))
+    objects.append(stream(5, "/Type /XObject /Subtype /Form /BBox [0 0 612 792]",
+                          b"0 0 0 rg 10 10 100 100 re f"))
+    for level in range(levels):
+        number = level + 6
+        if level + 1 == levels:
+            objects.append(stream(number, "/Type /XObject /Subtype /Form /BBox [0 0 612 792]", b""))
+        else:
+            objects.append(stream(
+                number,
+                f"/Type /XObject /Subtype /Form /BBox [0 0 612 792] "
+                f"/Resources << /XObject << /F {number + 1} 0 R >> >>",
+                b"/F Do /F Do"))
+    return assemble(objects)
+
+
 def main():
     if len(sys.argv) != 2:
         raise SystemExit("usage: seed_nested_content.py <corpus-dir>")
@@ -156,6 +181,9 @@ def main():
             with open(os.path.join(out_dir, name), "wb") as handle:
                 handle.write(data)
             written += 1
+    with open(os.path.join(out_dir, "form_fan_out_barren.pdf"), "wb") as handle:
+        handle.write(fan_out(40))
+    written += 1
     with open(os.path.join(out_dir, "form_unfiltered.pdf"), "wb") as handle:
         handle.write(form(0.02, filtered=False))
     written += 1
