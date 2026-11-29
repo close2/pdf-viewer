@@ -637,7 +637,9 @@ fn run_pass(
     // report says what each signature asserted before the value went.
     // A rebuilt file is not copied as it stands: the output must say that its structure was written
     // here, and the identity conversion records nothing in the file's history.
-    if input.verdict() == Verdict::Conforms && recovered_note.is_none() {
+    // A trailer naming no object conforms (§7.3.9 makes the key absent), but the copy would carry
+    // the reference on into the archive; the rewrite writes no such key ([`copied_whole`]).
+    if input.verdict() == Verdict::Conforms && recovered_note.is_none() && copied_whole(document) {
         let (mut conversion, _, _) = decide_every_failure(
             plan,
             document,
@@ -2386,6 +2388,29 @@ fn a_signature_remains(
     })
 }
 
+/// Whether a source that already conforms is copied byte for byte rather than rewritten.
+///
+/// ISO 32000-2 §7.3.9:
+///
+/// > An indirect object reference (see 7.3.10, "Indirect objects") to a nonexistent object shall
+/// > be treated the same as a null object. Specifying the null object as the value of a dictionary
+/// > entry (7.3.7, "Dictionary objects") shall be equivalent to omitting the entry entirely.
+///
+/// So a trailer key whose reference names no object — or an object that is null — states nothing,
+/// and the source conforms with it. An archive is read long after its producer is gone, though, and
+/// a reference to nothing asks every later reader to know that rule; the rewrite's trailer states
+/// no such key, because it carries `/Info` only where it names a dictionary
+/// ([`crate::information::stated`]). So such a source is rewritten, unless it is signed: a rewrite
+/// moves every byte a signature covers, and a valid signature is not traded for a key that already
+/// states nothing (`doc/adr/3989`).
+fn copied_whole(document: &Document) -> bool {
+    let names_nothing = document.trailer().iter().any(|(_, value)| {
+        matches!(value, pdf_syntax::object::Object::Reference(id)
+            if matches!(document.get(*id), pdf_syntax::object::Object::Null))
+    });
+    !names_nothing || !signatures::remaining(document).is_empty()
+}
+
 /// The source written to the sink byte for byte, for a document that already conforms.
 ///
 /// The one conversion that cannot regress a requirement is the one that changes no byte.
@@ -2665,5 +2690,34 @@ mod tests {
         assert!(!achieved.conforms);
         assert!(achieved.still_failing.contains(&named), "{achieved:?}");
         assert!(achieved.regressions.contains(&named), "{achieved:?}");
+    }
+
+    /// A one-page file whose catalog states `catalog` and whose trailer states `trailer`.
+    fn trailing(catalog: &str, trailer: &str) -> Document {
+        Document::open(
+            format!(
+                "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R {catalog} >>\nendobj\n\
+                 2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+                 3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>\nendobj\n\
+                 4 0 obj\n<< /Title (A title) >>\nendobj\n\
+                 trailer\n<< /Size 5 /Root 1 0 R {trailer} >>\n"
+            )
+            .into_bytes(),
+        )
+        .expect("opens")
+    }
+
+    /// `doc/adr/3989`: §7.3.9 makes a reference to no object an absent key, so the source may
+    /// conform, but the copy would carry the reference on; a signature keeps the copy, since a
+    /// rewrite moves every byte it covers.
+    #[test]
+    fn a_trailer_naming_no_object_is_rewritten_unless_a_signature_covers_it() {
+        assert!(copied_whole(&trailing("", "/Info 4 0 R")));
+        assert!(copied_whole(&trailing("", "")));
+        assert!(!copied_whole(&trailing("", "/Info 9999 0 R")));
+        assert!(copied_whole(&trailing(
+            "/Perms << /DocMDP << /Type /Sig >> >>",
+            "/Info 9999 0 R"
+        )));
     }
 }
