@@ -104,18 +104,24 @@ mod machine_bands;
 mod not_judged;
 #[path = "../../../tools/conformance/test-support/physical_cores.rs"]
 mod physical_cores;
+#[path = "support/shared_resources.rs"]
+mod shared_resources;
 
 use std::path::PathBuf;
 use std::process::Command as Child;
 use std::time::Instant;
 
 use device_clock::{LEVELS, Residency};
-use frame_cost::{Stages, WINDOW, keep, round};
+use frame_cost::{Before, Stages, WINDOW, keep, round};
 
 /// Names what a child process is to do; unset in the parent.
 const PHASE: &str = "PDFVIEWER_TURN_PHASE";
 
-/// Names the document a child measures, relative to the repository root.
+/// Set, to `1`, where a child's turn is inside its document ([`Row::within`]).
+const WITHIN: &str = "PDFVIEWER_TURN_WITHIN";
+
+/// Names the document a child measures, as its row names it: relative to the repository root, or
+/// [`shared_resources::ROW_PATH`].
 const DOCUMENT: &str = "PDFVIEWER_TURN_DOCUMENT";
 
 /// Names the page of it, one-based.
@@ -191,15 +197,27 @@ fn turn_probe() {
     );
     // Every bring-up and frame outside the rounds' own holds takes the lock on its own (ADR 2664).
     gpu_lock_hook::install();
-    let document = std::env::var(DOCUMENT).expect("a document");
+    let named = std::env::var(DOCUMENT).expect("a document");
+    // A generated document is written by the parent before its children; a child run by hand
+    // writes it where it is missing, so the same command measures it either way.
+    let path = shared_resources::resolve(&root(), &named);
+    if named == shared_resources::ROW_PATH && !path.is_file() {
+        shared_resources::write(&root());
+    }
+    let document = path.to_string_lossy().into_owned();
     let page: usize = std::env::var(PAGE)
         .expect("a page")
         .parse()
         .expect("a page number");
     let (mut turn, mut warm, mut seventh, mut step) = (None, None, None, None);
     let (mut commands, mut preceded) = (0, false);
+    let before = if std::env::var(WITHIN).is_ok_and(|set| set == "1") {
+        Before::ThisDocument
+    } else {
+        Before::AnotherDocument
+    };
     for _ in 0..ROUNDS {
-        let sample = round(&document, page, WINDOW);
+        let sample = round(&document, page, WINDOW, before);
         (commands, preceded) = (sample.commands, sample.preceded);
         println!("adapter {}", sample.adapter);
         keep(&mut turn, sample.turn);
@@ -487,6 +505,9 @@ struct Row {
     path: String,
     page: usize,
     commands: usize,
+    /// Whether the row's `turn` and `seventh` are a turn inside the document: drawn on a device
+    /// that showed the page before, rather than another document's ([`Before`]).
+    within: bool,
     turn_ms: Option<Band>,
     /// The turn as a long-lived device's seventh frame (ADR 1607).
     seventh_ms: Option<Band>,
@@ -578,6 +599,13 @@ fn parse(text: &str) -> Check {
             (Some(row), "path") => row.path = text(),
             (Some(row), "page") => row.page = count(),
             (Some(row), "commands") => row.commands = count(),
+            (Some(row), "within") => {
+                row.within = match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => panic!("line {at} is not `true` or `false`"),
+                };
+            }
             (Some(row), "turn_ms") => row.turn_ms = Some(band(value, at)),
             (Some(row), "seventh_ms") => row.seventh_ms = Some(band(value, at)),
             (Some(row), "step_ms") => row.step_ms = Some(band(value, at)),
@@ -676,6 +704,7 @@ fn child(row: &Row, check: &Check, pinning: Option<&(String, usize)>) -> Fields 
         .env_remove("WAYLAND_DISPLAY")
         .env(PHASE, "measure")
         .env(DOCUMENT, &row.path)
+        .env(WITHIN, if row.within { "1" } else { "0" })
         .env(PAGE, row.page.to_string())
         .env(CALIBRATION, &check.calibration_document)
         .output()
@@ -969,9 +998,17 @@ fn the_turn_path_stays_inside_its_bands() {
             .map_or("nothing", |(cores, _)| cores.as_str()),
         check.device_busy_percent.unwrap_or(f64::INFINITY),
     );
+    if check
+        .pages
+        .iter()
+        .any(|row| row.path == shared_resources::ROW_PATH)
+    {
+        let written = shared_resources::write(&root());
+        println!("turn path: {} written", written.display());
+    }
     let mut tally = Tally::default();
     for row in &check.pages {
-        if !root().join(&row.path).is_file() {
+        if !shared_resources::resolve(&root(), &row.path).is_file() {
             tally.missing = tally.missing.saturating_add(1);
             println!("  {} — absent, skipped", row.path);
             continue;

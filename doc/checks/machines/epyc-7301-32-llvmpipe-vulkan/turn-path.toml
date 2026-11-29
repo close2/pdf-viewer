@@ -112,3 +112,13 @@ turn_ms = 574.0 .. 937.4
 seventh_ms = 550.3 .. 917.3
 # ADR 1969's rule over 3 kept reading(s): 623.72, 619.23, 535.79
 step_ms = 455.4 .. 748.5
+
+[[page]]
+path = "generated/shared-resources.pdf"
+page = 2
+# ADR 1969's rule over 3 kept reading(s): 4.637, 4.965, 4.742 (ADR 3999)
+turn_ms = 3.94 .. 5.96
+# ADR 1969's rule over 3 kept reading(s): 5.300, 4.851, 5.231 (ADR 3999)
+seventh_ms = 4.12 .. 6.36
+# ADR 1969's rule over 3 kept reading(s): 20.479, 19.257, 19.651 (ADR 3999)
+step_ms = 16.36 .. 24.58

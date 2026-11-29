@@ -26,6 +26,7 @@ mod damaged_content_streams;
 mod degenerate_shading_bbox_spec_audit;
 mod degenerate_shading_geometry_spec_audit;
 mod degenerate_tiling_bbox_clip_spec_audit;
+mod document_memo;
 mod extgstate_defaults_audit;
 mod extgstate_font_valid_consumer_spec_audit;
 mod extgstate_missing_line_keys_audit;

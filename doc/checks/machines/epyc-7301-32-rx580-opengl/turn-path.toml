@@ -141,3 +141,13 @@ seventh_ms = 383.5 .. 633.7
 # This machine (ADR 2660): 351.11, 355.99, 362.5, 349.44, 348.28, 448.32, 339.14 ms, every run of
 # the gate under its load ceiling on 2026-11-03, each in a `--clock` hold; this file's rule.
 step_ms = 288.2 .. 538.0
+
+[[page]]
+path = "generated/shared-resources.pdf"
+page = 2
+# ADR 1969's rule over 3 kept reading(s): 1.681, 1.650, 2.068 (ADR 3999)
+turn_ms = 1.40 .. 2.49
+# ADR 1969's rule over 3 kept reading(s): 1.623, 1.478, 1.653 (ADR 3999)
+seventh_ms = 1.25 .. 1.99
+# ADR 1969's rule over 3 kept reading(s): 15.061, 13.671, 15.274 (ADR 3999)
+step_ms = 11.62 .. 18.33
