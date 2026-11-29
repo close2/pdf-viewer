@@ -19,7 +19,9 @@
 #   tools/state.sh --list          # the section names
 #   tools/state.sh --round 1431 save   # the walks' lock lines name the round
 #
-# Exit status is the worst of the commands it ran, so a round may trust a zero.
+# Exit status is the worst of the commands it ran, so a round may trust a zero. A clock gate that
+# judged none of its figures exits 3 (`not_judged.rs`, ADR 3958); this script exits 3 only when
+# that is the worst it saw, so a 3 says "nothing failed, and something judged nothing".
 #
 # Every section reads and none writes: a command that counts may not write, because six rounds edit
 # one worktree at once and the merge fast-forwards from it (ADR 1487, `tools/conformance/tests/
@@ -39,6 +41,7 @@ task_budget=$("$root/tools/bounded.sh" --task-budget) || exit 1
 [ "$(ulimit -u)" != unlimited ] && [ "$(ulimit -u)" -le "$task_budget" ] || ulimit -u "$task_budget" || exit 1
 
 status=0
+not_judged=0
 
 heading() { printf '\n== %s ==\n%s\n\n' "$1" "$2"; }
 
@@ -55,7 +58,17 @@ run() {
     # A gate that fails is named where it failed, not only in the script's exit status: a
     # non-zero exit that set `status` and printed nothing would let a reader of the printed state
     # see every gate's summary line and not the one that had failed.
-    [ $code -ne 0 ] && { status=$code; printf '  ✗ the gate exited %s\n' "$code"; }
+    #
+    # A clock gate's 3 with its `NOT JUDGED` line is neither a pass nor a failure of the program:
+    # it is said by name on the section's own line, and kept apart from `status` so that a later
+    # section's real failure is not hidden behind it, nor it behind a later pass (review 2346, Q03).
+    if [ $code -eq 3 ] && printf '%s\n' "$output" | grep -q ': NOT JUDGED — '; then
+        not_judged=1
+        printf '  ✗ the gate exited 3: NOT JUDGED — it judged none of its figures\n'
+    elif [ $code -ne 0 ]; then
+        status=$code
+        printf '  ✗ the gate exited %s\n' "$code"
+    fi
     printf '%s\n' "$output" | grep -E "$filter" || {
         printf 'no line matched %s — the gate said:\n' "$filter"
         printf '%s\n' "$output" | tail -20
@@ -1954,6 +1967,14 @@ case ${1-} in
 --walk-worker) shift; walk_worker "$@"; exit 0 ;;
 --batch-figures) batch_figures; exit 0 ;;
 --outside-paths) outside_paths; exit 0 ;;
+# One `run` of a command, exiting as the script would after it: how
+# `tools/conformance/tests/state_sections.rs` asks what a verdict of 3 becomes (ADR 3958).
+--run-one)
+    shift
+    run "${1:?--run-one takes a title}" "${2:?and a filter}" "${@:4}"
+    [ "$status" -eq 0 ] && [ "$not_judged" -eq 1 ] && status=3
+    exit "$status"
+    ;;
 esac
 
 case ${1-all} in
@@ -2033,4 +2054,5 @@ for section in $sections; do
     esac
 done
 
+[ "$status" -eq 0 ] && [ "$not_judged" -eq 1 ] && status=3
 exit $status

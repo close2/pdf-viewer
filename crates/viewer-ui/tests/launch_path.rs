@@ -26,7 +26,7 @@
 //! | **cold bring-up** | `QuorraRasterizer::new_headless` in a process that has done nothing else | everything else |
 //! | **the script stage** | after page one's frame, `Command::Presented` to a viewer that was handed a runner before it opened the document (`Command::Scripts`, a window at `on`): RFC 0008 section 6.5's open sequence, which starts `pdf-script-worker` at its first trigger — `OpenCost::line()`'s `script_open spawn_ms=<f> first_run_ms=<f>`, the worker's start through its greeting and the first run's exchange with the realm constructed inside it (ADR 1620) | time to first page, which every row's child measures with the same runner supplied and whose clock has stopped before the stage begins; a worker started before the frame is a failure of its own |
 //! | **page turn** | `Command::GoTo(Next)`, the interpretation it causes, and the frame drawn on the device | — |
-//! | **memory high-water** | `VmHWM` of a process that drew page one with its transparent huge pages off, less the resident pages of the files it has mapped — what the program touched of what the allocator asked the kernel for ([`SMALL_PAGES`], ADR 1902) — less what a process that only brought the device up allocated, which is the driver's ([`Row::peak_anon_mib`], ADR 2667) | every shared object the Vulkan loader brought in, which is nine tenths of the process's own `VmHWM` and is the kernel's decision rather than this program's (ADR 0910); the device's own allocation at bring-up, printed and unbanded (ADR 2667) |
+//! | **memory high-water** | `VmHWM` of a process that drew page one with its transparent huge pages off, less the resident pages of the files it has mapped — what the program touched of what the allocator asked the kernel for ([`SMALL_PAGES`], ADR 1902) — less what the same process had allocated once its device was up, which is the driver's, as the median of nine such processes ([`Row::peak_anon_mib`], ADRs 2667, 3957) | every shared object the Vulkan loader brought in, which is nine tenths of the process's own `VmHWM` and is the kernel's decision rather than this program's (ADR 0910); the device's own allocation at bring-up, printed and unbanded (ADR 2667) |
 //! | **what an open allocates** | `VmHWM` of a process that only opened the document, with its transparent huge pages off, less the resident pages of the files it has mapped ([`Row::open_anon_mib`], ADR 2244) | the test binary's and the C library's resident text, seven parts in eight of that process's `VmHWM`, whose size is the page cache's decision |
 //! | **bytes read** | `rchar` from `/proc/self/io` across the open, which is what principle 2's "reads the trailer and the objects page one needs — not the whole file" is a claim about | the binary's own loading, which is `mmap` rather than `read` |
 //! | **instructions an open executes** | every thread of a process that opens the document and stops, counted under callgrind in this program's own object — what principle 2's "cold open" asks about, with no clock in it (see [`open_kinstructions`]) | the disk, and how fast this machine happens to be executing today; the dynamic loader's relocation of the binary, which the link editor decides, and the C library's instructions, which the system's C library decides — both printed beside it (ADR 2666) |
@@ -160,6 +160,10 @@ mod gpu_lock;
 mod gpu_lock_hook;
 #[path = "../../../tools/conformance/test-support/machine_bands.rs"]
 mod machine_bands;
+#[path = "../../../tools/conformance/test-support/not_judged.rs"]
+mod not_judged;
+#[path = "../../../tools/conformance/test-support/physical_cores.rs"]
+mod physical_cores;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -314,18 +318,21 @@ const TURNS: usize = 5;
 /// (ADR 0884).
 const SAMPLES: usize = 9;
 
-/// How many bring-up children with their huge pages off the device's own allocation is the median
-/// of, with or without clocks: the share every row's [`Row::peak_anon_mib`] is judged beyond.
+/// How many memory children each row's [`Row::peak_anon_mib`] is the median of.
 ///
-/// **A median of nine, and not the one child the clocks happen to pick** (ADR 3577). One bring-up
-/// child's allocation spread from 11.8 to 13.7 MiB over forty-five gate runs while the first
-/// page's own spread from 15.0 to 15.6, so the difference — a band two
-/// mebibytes wide on `xfa_filled_imm1344e.pdf` — moved by the driver's draw and not by this
-/// program: ten pairs read on the server VM put the bring-up child at 12.61 to 13.48 MiB and the
-/// first page at 15.62 to 15.91. The median of nine draws moves by about a third of one draw's
-/// spread. The children are taken with small pages for [`SMALL_PAGES`]' reason, the first page's
-/// own condition, so the two figures subtracted are counted the same way.
-const DEVICE_SAMPLES: usize = 9;
+/// **Each child's own device is subtracted, and the figure is the median of nine differences**
+/// (ADR 3957). The device's share was once the median of nine children that only brought a device
+/// up, subtracted from one first-page child. That median moved as a block between runs — on the
+/// train of 2026-11-27 all nine read 11.4 to 12.0 MiB against 12.7 to 13.2 before it — and three
+/// rows went outside together while their first pages read what they always read (review 2346,
+/// Q01). So each memory child brings its device up first and reads its high-water there (phase
+/// `first-page-device-first`), and the row's figure is the median of what nine such children
+/// allocated beyond their own devices. Over six runs of six rows on the server VM, that median's
+/// run-to-run spread was 0.29 to 0.86 MiB, every reading inside its band, where one child less a
+/// separate median spread 0.49 to 7.93 and put `PDF20_AN001-BPC.pdf` 0.09 MiB under its top edge.
+/// Nine for the same reason [`SAMPLES`] is nine, and with the same cost written beside it: about
+/// half a second a child, so a few seconds a row.
+const MEMORY_SAMPLES: usize = 9;
 
 /// How much of a figure may be time its thread spent waiting for a processor before the figure
 /// is declined rather than corrected.
@@ -1164,12 +1171,17 @@ fn device_steps(backend: &QuorraRasterizer) -> Vec<(&'static str, String)> {
 /// Then the script stage, after the clock: the open sequence a window's `Command::Presented`
 /// runs, with the runner the viewer was handed before the open, and what its worker cost to start
 /// and to answer its first run (ADR 1620).
+///
+/// **`device_first`** is phase `first-page-device-first`, the memory child's (ADR 3957): the
+/// device is brought up before the document thread starts, and the child's anonymous high-water
+/// is read between the two, so the device's own share is this process's own draw and not another
+/// process's. Its clock figures are not the launch's and nothing judges them.
 #[expect(
     clippy::too_many_lines,
     reason = "one launch in the order `quorra` runs it, two threads and a join, and every instant \
               on its timeline; a split would hand the instants across functions"
 )]
-fn phase_first_page() {
+fn phase_first_page(device_first: bool) {
     let path = document_of_the_child();
     let before = read_chars();
     // This thread's wait alone, and the document thread's is not in it — which under-corrects
@@ -1188,6 +1200,21 @@ fn phase_first_page() {
     // The viewer is handed a runner as a window at `on` hands it one, on every row: what a
     // reader who lets scripts run pays before page one is inside this figure, and the worker the
     // runner starts is not, because nothing starts it before the first trigger (ADR 1620).
+    let bring_up = || match QuorraRasterizer::with_options(&render_raster::window_options()) {
+        Ok(backend) => backend,
+        Err(error) => {
+            println!("failed no graphics device: {error}");
+            std::process::exit(1);
+        }
+    };
+    // The memory child's device, up before anything of the document exists, and what the
+    // process had allocated once it was (ADR 3957).
+    let device_before = device_first.then(|| {
+        let backend = bring_up();
+        let mapped = mapped_resident_kib();
+        let peak = peak_resident_kib();
+        (backend, mapped, peak)
+    });
     let workers = Arc::new(KeptWorkers::default());
     let supplied = Arc::clone(&workers);
     let opening = std::thread::spawn(move || {
@@ -1199,12 +1226,9 @@ fn phase_first_page() {
     // A window's device, as `quorra`'s is: the compute lane compiles on raster's warm-up thread
     // once page one's frame is complete, and this figure is where a wait for it would show (ADR
     // 2354).
-    let mut backend = match QuorraRasterizer::with_options(&render_raster::window_options()) {
-        Ok(backend) => backend,
-        Err(error) => {
-            println!("failed no graphics device: {error}");
-            std::process::exit(1);
-        }
+    let (mut backend, device_alone) = match device_before {
+        Some((backend, mapped, peak)) => (backend, Some((mapped, peak))),
+        None => (bring_up(), None),
     };
     let device = ms(began);
     let Ok((mut viewer, pages, opened, anticipated)) = opening.join() else {
@@ -1300,6 +1324,10 @@ fn phase_first_page() {
         ("mapped_kib", or_absent(mapped_resident_kib())),
         ("peak_kib", or_absent(peak_resident_kib())),
     ];
+    if let Some((mapped, peak)) = device_alone {
+        fields.push(("device_mapped_kib", or_absent(mapped)));
+        fields.push(("device_peak_kib", or_absent(peak)));
+    }
     fields.extend(script_stage(
         &mut viewer,
         &workers,
@@ -1641,7 +1669,8 @@ fn launch_probe() {
         "count-open" => phase_count_open(),
         FIRST_FRAME => phase_count_first_frame(),
         "bring-up" => phase_bring_up(),
-        "first-page" => phase_first_page(),
+        "first-page" => phase_first_page(false),
+        "first-page-device-first" => phase_first_page(true),
         "page-turn" => phase_page_turn(),
         other => {
             println!("failed no such phase: {other}");
@@ -1742,9 +1771,9 @@ struct Row {
     /// first-page children's own allocation**, which carries the machine's huge pages: see
     /// [`SMALL_PAGES`]. Both are printed.
     ///
-    /// **And less the device's own allocation** — the median of [`DEVICE_SAMPLES`] processes that
-    /// brought the device up with their huge pages off and did nothing else, read in the same run
-    /// — because that share is the driver's (ADRs 2667, 3577). On the server VM it read 8.9 MiB where the notebook's read
+    /// **And less the device's own allocation**, read in the same child once its device is up and
+    /// before its document thread starts, because that share is the driver's (ADR 2667); the
+    /// figure is the median of [`MEMORY_SAMPLES`] such children (ADR 3957). On the server VM it read 8.9 MiB where the notebook's read
     /// 5.3, 5.4 of the 8.9 being the pages the dynamic loader wrote relocating Debian's
     /// `libLLVM.so.19.1` for RADV; every row's first page read past its band by about that
     /// difference, and every row less its machine's bring-up read where the notebook's had.
@@ -2354,25 +2383,80 @@ fn field(fields: &Fields, key: &str) -> Option<f64> {
         .and_then(|(_, value)| value.parse().ok())
 }
 
-/// The device's own allocation: the median, the least and the most of [`DEVICE_SAMPLES`] bring-up
-/// children with their huge pages off, in mebibytes ([`DEVICE_SAMPLES`] says why a median).
-fn device_allocation() -> Result<(f64, f64, f64), String> {
-    let mut allocated = Vec::with_capacity(DEVICE_SAMPLES);
-    for _ in 0..DEVICE_SAMPLES {
-        let fields = run_phase(&format!("bring-up{SMALL_PAGES}"), None)?;
+/// What [`memory_high_water`] read of one row: the medians over its children, in mebibytes.
+struct HighWater {
+    /// The figure banded: the median of each child's allocation beyond its own device's.
+    beyond: f64,
+    /// The least and the most of those differences, printed beside the median.
+    least: f64,
+    /// See [`HighWater::least`].
+    most: f64,
+    /// The median of the children's whole allocation, device included; printed, unbanded.
+    allocated: f64,
+    /// The median of the children's devices' own allocation; printed, unbanded.
+    device: f64,
+    /// The fields of the child whose difference is the median, for the figure's [`Sample`].
+    fields: Fields,
+}
+
+/// The memory high-water of `document`'s first page: [`MEMORY_SAMPLES`] children of phase
+/// `first-page-device-first` with their huge pages off, each one's allocation less its own
+/// device's (ADR 3957).
+fn memory_high_water(document: &Path) -> Result<HighWater, String> {
+    let mut children = Vec::with_capacity(MEMORY_SAMPLES);
+    for _ in 0..MEMORY_SAMPLES {
+        let fields = run_phase(
+            &format!("first-page-device-first{SMALL_PAGES}"),
+            Some(document),
+        )?;
         if field(&fields, "small_pages") != Some(1.0) {
-            return Err("a bring-up child's huge pages were not off".to_owned());
+            return Err(format!(
+                "a memory child says its huge pages were {}, not off, so its figure is not the \
+                 one the band was taken from",
+                fields
+                    .iter()
+                    .find(|(key, _)| key == "small_pages")
+                    .map_or("not reported", |(_, value)| value.as_str())
+            ));
         }
-        allocated.push(anonymous_high_water_mib(&fields));
+        let allocated = anonymous_high_water_mib(&fields);
+        let (Some(peak), Some(mapped)) = (
+            field(&fields, "device_peak_kib"),
+            field(&fields, "device_mapped_kib"),
+        ) else {
+            return Err("a memory child did not read its device's own allocation".to_owned());
+        };
+        let device = (peak - mapped).max(0.0) / 1024.0;
+        children.push((allocated - device, allocated, device, fields));
     }
-    allocated.sort_by(f64::total_cmp);
+    let median = |mut values: Vec<f64>| {
+        values.sort_by(f64::total_cmp);
+        values.get(values.len() / 2).copied()
+    };
+    let allocated = median(children.iter().map(|child| child.1).collect());
+    let device = median(children.iter().map(|child| child.2).collect());
+    children.sort_by(|one, other| one.0.total_cmp(&other.0));
+    let least = children.first().map(|child| child.0);
+    let most = children.last().map(|child| child.0);
+    let middle = children.len() / 2;
     match (
-        allocated.get(DEVICE_SAMPLES / 2),
-        allocated.first(),
-        allocated.last(),
+        children.into_iter().nth(middle),
+        least,
+        most,
+        allocated,
+        device,
     ) {
-        (Some(&median), Some(&least), Some(&most)) => Ok((median, least, most)),
-        _ => Err("no bring-up child was sampled".to_owned()),
+        (Some((beyond, _, _, fields)), Some(least), Some(most), Some(allocated), Some(device)) => {
+            Ok(HighWater {
+                beyond,
+                least,
+                most,
+                allocated,
+                device,
+                fields,
+            })
+        }
+        _ => Err("no memory child was sampled".to_owned()),
     }
 }
 
@@ -2452,28 +2536,10 @@ fn load_average() -> Option<(f64, u64, u64)> {
     Some((average, runnable.parse().ok()?, total.parse().ok()?))
 }
 
-/// How many *physical* cores this machine has, from the kernel's own topology.
-///
-/// Distinct `(physical_package_id, core_id)` pairs across every CPU `sysfs` lists, which is the
-/// count of cores rather than of hardware threads. `None` where the kernel exports no topology.
-fn the_physical_cores() -> Option<usize> {
-    let mut seen: std::collections::BTreeSet<(String, String)> = std::collections::BTreeSet::new();
-    for cpu in 0..1024_usize {
-        let topology = format!("/sys/devices/system/cpu/cpu{cpu}/topology");
-        let Ok(core) = std::fs::read_to_string(format!("{topology}/core_id")) else {
-            break;
-        };
-        let Ok(package) = std::fs::read_to_string(format!("{topology}/physical_package_id")) else {
-            break;
-        };
-        seen.insert((package.trim().to_owned(), core.trim().to_owned()));
-    }
-    (!seen.is_empty()).then_some(seen.len())
-}
-
 /// The load average above which a figure with a clock in it is re-taken and then declined.
 ///
-/// **The machine's physical core count, derived rather than written down**, and the derivation is
+/// **The physical cores this process may run on, derived rather than written down**, and the
+/// derivation is
 /// the one thing that makes this a threshold rather than a superstition. A load average of one per
 /// physical core is the point at which a freshly woken child can no longer be given a core of its
 /// own: above it the scheduler has to put somebody on the other hardware thread of a core this
@@ -2487,8 +2553,11 @@ fn the_physical_cores() -> Option<usize> {
 /// rounds in one week used by instinct when they declined to run this gate at all. The instinct
 /// was right and the derivation is why.
 ///
-/// `f64::INFINITY` where the topology cannot be read and [`std::thread::available_parallelism`]
-/// cannot either: a machine this gate cannot ask about is not a machine to decline on, and the
+/// The cores counted are the ones in this process's affinity mask, never more than
+/// [`std::thread::available_parallelism`] — not every CPU the kernel lists, which on the server VM
+/// is 48 against this user's 32 ([`physical_cores`], ADR 3959).
+///
+/// `f64::INFINITY` where neither the mask nor [`std::thread::available_parallelism`] can be read: a machine this gate cannot ask about is not a machine to decline on, and the
 /// run says the ceiling is unknown rather than silently judging or silently declining.
 ///
 /// **Not a `gate_ratchet` bound, and it is worth saying why once.** That crate is for a number
@@ -2500,12 +2569,7 @@ fn the_physical_cores() -> Option<usize> {
 fn the_load_ceiling() -> f64 {
     static CEILING: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     *CEILING.get_or_init(|| {
-        the_physical_cores()
-            .or_else(|| {
-                std::thread::available_parallelism()
-                    .ok()
-                    .map(std::num::NonZeroUsize::get)
-            })
+        physical_cores::this_process_may_run_on()
             .and_then(|cores| u32::try_from(cores).ok())
             .map_or(f64::INFINITY, f64::from)
     })
@@ -3603,10 +3667,6 @@ fn the_launch_path_stays_inside_its_bands() {
 
     // Principle 2 makes cold bring-up a gate of its own, "so that a regression in the driver,
     // the adapter selection or the shader set is legible as itself rather than as a slower page".
-    // What the device allocated in a process that did nothing else: the driver's, and what each
-    // row's memory figure is judged beyond (ADR 2667). `None` where the bring-up failed, which
-    // leaves every row's memory figure unjudged and says so.
-    let mut device_allocates: Option<f64> = None;
     match quickest("bring-up", "bring_up_ms", None, samples, &mut || {
         Ok(Vec::new())
     }) {
@@ -3651,17 +3711,6 @@ fn the_launch_path_stays_inside_its_bands() {
             );
         }
         Err(complaint) => complaints.push(format!("cold bring-up: {complaint}")),
-    }
-    match device_allocation() {
-        Ok((median, least, most)) => {
-            println!(
-                "launch-path: the device's own allocation {median:.2} MiB, the median of \
-                 {DEVICE_SAMPLES} bring-up children with transparent huge pages off ({least:.2} to \
-                 {most:.2}), what each row's memory is judged beyond (ADRs 2667, 3577)"
-            );
-            device_allocates = Some(median);
-        }
-        Err(complaint) => complaints.push(format!("the device's own allocation: {complaint}")),
     }
 
     let cache = cache_directory();
@@ -3809,9 +3858,9 @@ fn the_launch_path_stays_inside_its_bands() {
                 &mut prepare_cold,
             )
         });
-        // The memory high-water's own child, one beside them, with its huge pages off: see
-        // [`SMALL_PAGES`]. One, because the figure has no clock in it.
-        let allocation = run_phase(&format!("first-page{SMALL_PAGES}"), Some(cold_source));
+        // The memory high-water's own children, beside them, with their huge pages off: see
+        // [`SMALL_PAGES`] and [`MEMORY_SAMPLES`].
+        let allocation = memory_high_water(cold_source);
         // And the open's, for the same reason (ADR 2244).
         let open_allocation = run_phase(&format!("open{SMALL_PAGES}"), Some(cold_source));
         // A one-page document has no page to turn to, and asking for one is not a defect to
@@ -4209,44 +4258,31 @@ fn the_launch_path_stays_inside_its_bands() {
             }
         }
         match allocation {
-            Ok(fields) if field(&fields, "small_pages") == Some(1.0) => {
-                let touched = anonymous_high_water_mib(&fields);
-                if let Some(device) = device_allocates {
-                    let beyond = touched - device;
-                    println!(
-                        "launch-path:   {touched:.1} MiB allocated by the same first page in a \
-                         child with transparent huge pages off (ADR 1902), {beyond:.1} MiB of it \
-                         beyond the device's own {device:.1}, the figure banded (ADR 2667)"
-                    );
-                    band_it(
-                        &mut judged,
-                        format!("{}: the memory high-water it allocates", row.path),
-                        "peak_anon_mib",
-                        beyond,
-                        row.peak_anon_mib,
-                        true,
-                        Sample {
-                            fields: &fields,
-                            waited: None,
-                        },
-                    );
-                } else {
-                    complaints.push(format!(
-                        "{}: the memory high-water read {touched:.1} MiB, and with no bring-up \
-                         figure there is no device's share to judge it beyond (ADR 2667)",
-                        row.path
-                    ));
-                }
+            Ok(high_water) => {
+                println!(
+                    "launch-path:   {:.1} MiB allocated by the same first page in a child with \
+                     transparent huge pages off (ADR 1902), {:.2} MiB of it beyond the child's \
+                     own device's {:.1}: the median of {MEMORY_SAMPLES} such children ({:.2} to \
+                     {:.2}), the figure banded (ADRs 2667, 3957)",
+                    high_water.allocated,
+                    high_water.beyond,
+                    high_water.device,
+                    high_water.least,
+                    high_water.most
+                );
+                band_it(
+                    &mut judged,
+                    format!("{}: the memory high-water it allocates", row.path),
+                    "peak_anon_mib",
+                    high_water.beyond,
+                    row.peak_anon_mib,
+                    true,
+                    Sample {
+                        fields: &high_water.fields,
+                        waited: None,
+                    },
+                );
             }
-            Ok(fields) => complaints.push(format!(
-                "{}: the memory high-water's child says its huge pages were {}, not off, so its \
-                 figure is not the one the band was taken from",
-                row.path,
-                fields
-                    .iter()
-                    .find(|(key, _)| key == "small_pages")
-                    .map_or("not reported", |(_, value)| value.as_str())
-            )),
             Err(complaint) => {
                 complaints.push(format!("{}: the memory high-water: {complaint}", row.path));
             }
@@ -4335,6 +4371,10 @@ fn the_launch_path_stays_inside_its_bands() {
     }
 
     let mut unjudged = 0_usize;
+    // The figures with a clock in them, and how many of those were judged: a run that judged
+    // none of them ends NOT JUDGED (ADR 3958).
+    let mut clock_figures = 0_usize;
+    let mut clocks_judged = 0_usize;
     let mut for_load = 0_usize;
     let mut for_carve_out = 0_usize;
     let mut outside: Vec<String> = Vec::new();
@@ -4417,6 +4457,12 @@ fn the_launch_path_stays_inside_its_bands() {
             && latency_held
             && waited_little
             && carve_out_had_room;
+        if !figure.steady {
+            clock_figures = clock_figures.saturating_add(1);
+            if judging && machine_was_right {
+                clocks_judged = clocks_judged.saturating_add(1);
+            }
+        }
         if !(figure.steady || (judging && machine_was_right)) {
             unjudged = unjudged.saturating_add(1);
             // **The load is asked first, because it is the cause of which the rest are
@@ -4541,6 +4587,18 @@ fn the_launch_path_stays_inside_its_bands() {
         "the launch path moved:\n  {}",
         complaints.join("\n  ")
     );
+    // **Clocks asked for and none judged is not a pass** (review 2346, Q03; ADR 3958). The
+    // counted figures passed above, and they are half of what the run was asked; the other half
+    // measured the machine, so the run ends in the status that says so rather than in 0.
+    if clocks && clock_figures > 0 && clocks_judged == 0 {
+        not_judged::exit(
+            "launch-path",
+            &format!(
+                "{CLOCK_FIGURES} is set and 0 of the {clock_figures} clock figures were judged \
+                 ({for_load} of them for load); the counted figures held their bands"
+            ),
+        );
+    }
 }
 
 /// **A child asked for small pages runs with its huge pages off, and one not asked keeps the
