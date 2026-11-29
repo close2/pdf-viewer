@@ -1,0 +1,96 @@
+[
+ {
+  "id": "2383-K01",
+  "severity": "medium",
+  "kind": "wrong-value",
+  "clauses": [
+   "ISO 32000-2 7.3.7",
+   "ISO 32000-2 7.2.3"
+  ],
+  "principle": "parser.rs's own rule that an error is never a truncated object, and ADR 0787's continuity argument; trap 5",
+  "summary": "A token that is not a name where a key belongs is skipped one token at a time, and that is right only for a token that is a whole value. An array or dictionary opener in key position is skipped alone, so the value it opens is then read as if it were the outer dictionary's body. `<< /A 1 [ /B 2 ] /C 3 >>` reads as {A 1, B 2, C 3}: /B is an entry no producer wrote. `<< /A 1 << /B 2 >> /C 3 >>` reads as {A 1, B 2}: the inner `>>` closes the outer dictionary, /C is lost, and parse_indirect_object logs a missing endobj and returns the object as Ok. A page whose lost key had a dictionary value, `<< /Type /Page /Resources 4 0 R << /S /Transparency /CS /DeviceRGB >> /Contents 5 0 R >>`, comes back as a page with /S and /CS and no /Contents, which draws blank. Two repairs are logged, so it is not silent; but the dictionary handed back is the shortened and enlarged one the module's rule says is never returned, and the entries are exactly the manufactured ones ADR 0787 refused to resynchronise into.",
+  "code": "crates/pdf-syntax/src/parser.rs:480-486 (the `_ =>` arm notes KEY_NOT_A_NAME and skips one token); parser.rs:384 (Token::DictClose ends the body whoever opened it); parser.rs:681-685 (endobj missing tolerated)",
+  "evidence": "Found by reading read_dictionary_body: the match takes Token::ArrayOpen and Token::DictOpen to the catch-all arm, which consumes only that token, and the next iteration reads Token::Name as a key. No test names syntax/key-not-a-name outside the repair table (grep over crates/*/tests and pdf-syntax's own test modules).",
+  "first_test": "pdf-syntax: Parser::new(b\"1 0 obj << /A 1 << /B 2 >> /C 3 >> endobj\").parse_indirect_object() either refuses, or returns a dictionary holding A and C and never B; and `<< /A 1 [ /B 2 ] /C 3 >>` never holds B. Both assert syntax/key-not-a-name is logged.",
+  "fix_group": "dictionary-key-recovery"
+ },
+ {
+  "id": "2383-K02",
+  "severity": "medium",
+  "kind": "wrong-value",
+  "clauses": [
+   "ISO 32000-2 7.3.10",
+   "ISO 32000-2 7.5.4",
+   "Errata issue #379 (PDF-GenerationNumber.ebnf)"
+  ],
+  "principle": "CLAUDE.md principle 5: the value is the clause's; trap 5",
+  "summary": "A reference whose generation is past 65 535, or whose object number is past u32, is read as its object number, an integer. `/Rotate 90 70000 R` gives /Rotate the integer 90; `/Length 12 99999 R` gives a direct length of 12. Errata #379's grammar for a generation number has no upper bound, so `90 70000 R` is an indirect reference; 7.5.4 says the maximum generation is 65 535, so no object can be defined at it, and 7.3.10 says a reference to an undefined object 'shall be treated as a reference to the null object'. The clause's value is null and the reader's is 90. The two trailing tokens are then skipped as non-name keys inside a dictionary, and inside an array the `R` refuses the whole array. REFERENCE_OUT_OF_RANGE is logged, and its description says the reference was 'read as separate integers', which states the behaviour rather than the clause.",
+  "code": "crates/pdf-syntax/src/parser.rs:286-314 (integer_or_reference: out_of_range restores the lexer and returns Object::Integer(first)); crates/pdf-syntax/src/repair.rs:237-239",
+  "evidence": "Found by reading: u16::try_from(70000) and u32::try_from(2^32) fail, the arm sets out_of_range, restores the mark and returns Integer(first). No test in pdf-syntax names reference-out-of-range or writes a generation past 65 535 in a reference.",
+  "first_test": "pdf-syntax: parsing `<< /Rotate 90 70000 R /B 1 >>` yields a dictionary with no /Rotate (a null value is an absent entry, 7.3.7) and /B 1, with syntax/reference-out-of-range logged; `[90 70000 R 4]` yields [null 4].",
+  "fix_group": "identifier-range"
+ },
+ {
+  "id": "2383-K03",
+  "severity": "low",
+  "kind": "wrong-value",
+  "clauses": [
+   "ISO 32000-2 7.3.10",
+   "ISO 32000-2 7.5.4"
+  ],
+  "principle": "CLAUDE.md principle 5; trap 5",
+  "summary": "An object header whose generation is past 65 535 or negative (`5 70000 obj`, `5 -1 obj`) is read as generation 0, so the reference `5 0 R` resolves to it. By 7.3.10 the object is defined at generation 70 000 (or not at all), and `5 0 R` names an undefined object, which is null. The repair is logged as syntax/generation-out-of-range, whose description says 'past 65 535' and so does not cover the negative case it also catches. The same tree reads the reference `5 70000 R` as the integer 5 (K02), so the header and the reference disagree about what such a generation is.",
+  "code": "crates/pdf-syntax/src/parser.rs:736-739 (u16::try_from(generation).unwrap_or_else(.. 0)); crates/pdf-syntax/src/document/objects.rs:290-293 and 332-340 (the header's generation decides defined_at); crates/pdf-syntax/src/repair.rs:267-269",
+  "evidence": "Found by reading. No test writes a header generation past 65 535 or below zero (grep for 65536, 70000 and generation-out-of-range over pdf-syntax's tests).",
+  "first_test": "pdf-syntax: a file whose xref places `5 70000 obj (x) endobj` and whose trailer reaches `5 0 R`: Document::get(ObjectId::new(5, 0)) is Object::Null, and syntax/generation-out-of-range is logged; the same with `5 -1 obj`.",
+  "fix_group": "identifier-range"
+ },
+ {
+  "id": "2383-K04",
+  "severity": "low",
+  "kind": "wrong-type",
+  "clauses": [
+   "ISO 32000-2 7.3.3"
+  ],
+  "principle": "salvage_number's own documented choice ('the prefix the clause's grammar spells is read')",
+  "summary": "A salvaged prefix that 7.3.3 spells as a real is returned as an integer when its value is integral. `7.x` and `5.0.0` come back as Token::Integer(7) and Token::Integer(5), although their prefixes `7.` and `5.0` are the clause's real form ('a leading, trailing, or embedded PERIOD'). The well-formed `7.` alone is Token::Real(7.0), so one more byte changes the type. Object::as_integer then accepts the value for an integer-only entry the file wrote as a real. In the other direction, an integer prefix of 9e15 or more (`12345678901234567pt`) comes back as Token::Real, where the unsalvaged run would be Token::Integer.",
+  "code": "crates/pdf-syntax/src/lexer.rs:1017-1026 (value.fract() == 0.0 && abs < 9e15 decides Integer); lexer.rs:1222-1248 (salvage_number returns only f64 and a length, not which form it read)",
+  "evidence": "Found by reading. lexer.rs's malformed_numbers_salvage_a_leading_value pins `1.2.3` -> Real(1.2) and `+7.` -> Real(7.0) (the latter is the fixed format, not the salvage) but no salvaged prefix ending in a period or an integral fraction.",
+  "first_test": "pdf-syntax lexer: tokens(b\"7.x\") == [Token::Real(7.0)] and tokens(b\"5.0.0\") == [Token::Real(5.0)], with syntax/number-salvaged logged; tokens(b\"12345678901234567pt\") == [Token::Integer(12345678901234567)].",
+  "fix_group": "number-salvage-form"
+ },
+ {
+  "id": "2383-K05",
+  "severity": "low",
+  "kind": "recovery-gap",
+  "clauses": [
+   "ISO 32000-2 7.3.8.1",
+   "ISO 32000-2 7.2.4"
+  ],
+  "principle": "ADR 1365's argument (bytes before the marker are not data in any reading)",
+  "summary": "A comment between the stream keyword and its end-of-line marker (`stream % c\\r\\n`, `stream%c\\n`) is handed to the filters as the first bytes of the data. 7.3.8.1 puts the data after the marker, so the comment is not data in any reading of the file; the padding recovery skips spaces and tabs before the marker but not a comment. With a correct direct /Length the confirmation from the keyword's end fails, the extent comes from the endstream search, and a Flate stream then fails on its first byte. Two repairs are logged (stream-keyword-line-ending, stream-extent-from-endstream), so the loss is reported; the file breaks a shall, and the data the producer stated is recoverable by the same guard the padding uses.",
+  "code": "crates/pdf-syntax/src/parser.rs:559-576 (padding counts only spaces and tabs; a '%' leaves skipped at 0 and start at keyword_end)",
+  "evidence": "Found by reading parse_stream_data; tests/stream_keyword_padding.rs covers spaces and tabs only (see the review's census).",
+  "first_test": "pdf-syntax: `1 0 obj << /Length 3 >> stream % c\\nabc\\nendstream endobj` reads data `abc`, logging stream-keyword-line-ending and not stream-extent-from-endstream.",
+  "fix_group": "stream-keyword-recovery"
+ },
+ {
+  "id": "2383-K06",
+  "severity": "low",
+  "kind": "test-evidence",
+  "clauses": [
+   "ISO 32000-2 7.2.3",
+   "ISO 32000-2 7.2.4",
+   "ISO 32000-2 7.3.3",
+   "ISO 32000-2 7.3.8.1",
+   "ISO 32000-2 7.3.10",
+   "Annex C Table C.1"
+  ],
+  "principle": "CLAUDE.md principle 5 (a test's expected value is derived from the clause, and says from where)",
+  "summary": "Six behaviours the code gets right have no test pinning them to their clause, so a regression in any of them would pass. (1) A keyword run ending at no boundary, `truefalse` or `nulltrue`, is refused rather than read as true (7.2.3: a run of regular characters is one token). (2) A missing endobj is read and logged as syntax/endobj-missing (7.3.10). (3) A comment inside a dictionary, `<< /A 1 % c\\n /B 2 >>`, separates tokens at the parser (7.2.4); only lexer tests have comments. (4) A stream keyword followed by a CARRIAGE RETURN alone is read and logged as syntax/stream-keyword-line-ending (7.3.8.1); the only CR case is after padding. (5) `+.5` reads as Real(0.5) (7.3.3). (6) An integer between 2^31 and 2^63 reads as Token::Integer (Annex C's limit is informative; the reader keeps 64 bits). Beyond these, no test anywhere asserts the repair class of syntax/key-not-a-name, generation-out-of-range or endobj-missing; the escape, octal, continuation, hexadecimal and wrong-generation tests assert values only.",
+  "code": "crates/pdf-syntax/src/parser.rs:257-266 (keyword objects), parser.rs:681-685 (endobj), parser.rs:614-618 (CR alone), crates/pdf-syntax/src/lexer.rs:427-443 (comments), lexer.rs:1081-1164 (fixed format)",
+  "evidence": "A Sonnet census over crates/pdf-syntax/tests/*.rs, the test modules of lexer.rs and parser.rs, and pdf-model/tests/repair_classes.rs found no test for each of the six; the tests that do pin 7.3.4 and 7.3.5 are tests/literal_strings_names_audit.rs, lexer.rs:1848-1940 and tests/objects_7_3_spec_audit.rs:165, the last an either/or assert that does not name syntax/name-holds-null.",
+  "first_test": "pdf-syntax tests/lexer_and_objects_pins.rs: one test per item, each citing its clause, each asserting the value and, where a repair is made, the repair class by name.",
+  "fix_group": "pins"
+ }
+]
