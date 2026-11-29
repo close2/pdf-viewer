@@ -233,12 +233,8 @@ pub struct Profile {
     /// PCSXYZ input, and a "to CIE" table's input is the data colour space — and that
     /// [`Alternate`] must do the same when it parses its tag on first use.
     lab_data: bool,
-    /// Whether the profile states ICC version 4, which decides how `Lab` is encoded.
-    ///
-    /// Kept because [`Alternate`] parses its table long after the header has gone.
-    version_4: bool,
-    /// `A2B1`, or `A2B0` where the profile states no `A2B1`: the route every intent falls
-    /// back to, and the one [`A2b::Colorimetric`] selects outright.
+    /// `A2B1`, or `A2B0` where the profile states no `A2B1`: the one [`A2b::Colorimetric`]
+    /// selects outright, and the route [`Profile::route`] ends at for the other intents.
     colorimetric: Route,
     /// `A2B0`, where the profile states one [`Profile::colorimetric`] did not already take.
     perceptual: Alternate,
@@ -250,7 +246,8 @@ pub struct Profile {
     /// *source* space and forbids of one used as a blending space; a press without one keeps
     /// the right inverse of its own `A2B` that every press took before ADR 0796.
     ///
-    /// This is the colorimetric intents' table, and the one the other two fall back to.
+    /// This is the colorimetric intents' table, and the one [`Profile::inverse_for`] ends at for
+    /// the other two.
     inverse: Option<Arc<Lut>>,
     /// Where the perceptual "from CIE" transform comes from: §11.7.5.3's `Perceptual` into
     /// this profile, and ISO/CD 18619 (2013) section 4.2.3's route for an output-capable source.
@@ -310,7 +307,7 @@ struct Alternate {
     /// The tag's bytes, or `None` where there is no table of this intent's own.
     tag: Option<Arc<[u8]>>,
     /// The parsed route, once something has asked for it. `Some(None)` for a tag that failed
-    /// to parse, which falls back to [`Profile::colorimetric`] like an absent one.
+    /// to parse, which [`Profile::route`] passes over like an absent one.
     route: OnceLock<Option<Route>>,
 }
 
@@ -321,9 +318,8 @@ struct Alternate {
 /// profile has for one intent, without a second copy of a table both would share.
 #[derive(Debug, Clone)]
 enum IntentInverse {
-    /// [`Profile::inverse`] is the answer: it is this intent's tag itself, or the profile states
-    /// no such tag and the colorimetric table stands in — §8.6.5.8's own disposal of an intent a
-    /// processor cannot honour, and section 3.5's for the perceptual route.
+    /// The profile states no tag of this intent's own apart from the one [`Profile::inverse`]
+    /// already took, and [`Profile::inverse_for`] says which table answers instead.
     Inverse,
     /// The intent's tag is one of its own, kept as bytes and parsed on first use for
     /// [`Alternate`]'s reason. `Some(None)` in the cell is a tag that failed to parse, which
@@ -347,17 +343,21 @@ enum Transform {
         /// Columns are the red, green and blue colourants in XYZ.
         columns: [[f32; 3]; 3],
     },
-    /// A single tone curve to luminance, which is how grey profiles work.
+    /// A single tone curve to the connection space's achromatic channel, which is how grey
+    /// profiles work (ICC.1:2022 Annex F.2).
     Grey(Curve),
 }
 
 /// A colour lookup table with curves on either side.
 ///
 /// The stages run in this order: [`Lut::matrix`], [`Lut::input`], [`Lut::offsets`],
-/// [`Lut::mid`], the table, [`Lut::output`]. A v2 `mft` table uses the first, second, fifth
-/// and sixth; a v4 `mAB ` the second, fifth and sixth; a v4 `mBA ` — whose B curves, matrix,
-/// M curves, table and A curves come in exactly that order (ISO 15076-1 section 10.11) — all but
-/// the first.
+/// [`Lut::mid`], the table, [`Lut::post_curves`], [`Lut::post_matrix`], [`Lut::output`]. A v2
+/// `mft` table uses the first, second, the table and the last (ICC.1:2022 clauses 10.10 and
+/// 10.11). A v4 `mBA ` — B curves, matrix, M curves, CLUT, A curves (clause 10.13.1) — uses
+/// the second to the table and the last. A v4 `mAB ` — A curves, CLUT, M curves, matrix, B
+/// curves (clause 10.12.1) — uses the second, the table and the last three. Every one of those
+/// elements but the `mft` table may be absent, and an absent one is the identity: the clauses
+/// say a zero offset means the operation is not performed.
 #[derive(Debug, Clone)]
 struct Lut {
     /// Applied to each input before the table is sampled.
@@ -367,9 +367,15 @@ struct Lut {
     offsets: Option<[f32; 12]>,
     /// A `mBA ` tag's M curves, applied after [`Lut::offsets`] and before the table.
     mid: Vec<Curve>,
-    /// Applied to each output after it.
+    /// A `mAB ` tag's M curves, applied to the table's outputs.
+    post_curves: Vec<Curve>,
+    /// A `mAB ` tag's 3×3 matrix and three offsets, applied after [`Lut::post_curves`] and
+    /// only to three outputs.
+    post_matrix: Option<[f32; 12]>,
+    /// Applied to each output last.
     output: Vec<Curve>,
-    /// Grid points per input axis.
+    /// Grid points per input axis; empty for a v4 tag that states no CLUT, whose table stage
+    /// passes each input through to the output of the same index.
     grid: Vec<usize>,
     /// How many values each grid point holds.
     outputs: usize,
@@ -417,7 +423,13 @@ impl Lut {
             .saturating_add(self.grid.len().saturating_mul(size_of::<usize>()))
             .saturating_add(curves_bytes(&self.input))
             .saturating_add(curves_bytes(&self.mid))
+            .saturating_add(curves_bytes(&self.post_curves))
             .saturating_add(curves_bytes(&self.output))
+    }
+
+    /// How many inputs the table reads: one curve each, whichever stage comes first.
+    fn inputs(&self) -> usize {
+        self.input.len()
     }
 }
 
@@ -947,9 +959,20 @@ impl Profile {
             b"XYZ " => false,
             _ => return None,
         };
-        // Byte 8 of the header is the major version, which decides how Lab is encoded in
-        // the v2 lookup tables.
-        let version_4 = data.get(8).copied().unwrap_or(2) >= 4;
+        // The header's version (byte 8) decides no encoding: a tag's own type does, version 4's
+        // tags and `lut8Type` reading PCSLAB one way and `lut16Type` another (ICC.1:2022
+        // clauses 6.3.4.2 and 10.10).
+        //
+        // It decides one thing: ICC.2:2023 clause 7.2.18 lets a version 5 profile state a PCS
+        // illuminant other than D50, and every table here is read against D50. §8.6.5.5: "A PDF
+        // processor shall substitute the alternate colour space for embedded profiles conforming
+        // to later ICC versions, if the PDF processor is not capable of properly processing the
+        // embedded ICC profile." So such a profile is refused, which sends an `ICCBased` space to
+        // the alternate the clause names — not a repair, the clause's own instruction. A
+        // version 2 or 4 profile's field is D50 by ICC.1:2022 clause 7.2.16 and is not read.
+        if data.get(8).copied().unwrap_or(2) >= 5 && !states_d50(data) {
+            return None;
+        }
 
         let count = usize::try_from(u32_at(data, 128)?).ok()?;
         if count > MAX_TAGS {
@@ -983,7 +1006,7 @@ impl Profile {
         // came out at (28,27,23) where every other reader shows (0,0,0).
         let colorimetric_at = locate(b"A2B1").or_else(|| locate(b"A2B0"));
         let transform = if let Some(table) = colorimetric_at.and_then(slice) {
-            Transform::Lut(Box::new(lut_of(table, lab_pcs, lab_data, version_4)?))
+            Transform::Lut(Box::new(lut_of(table, lab_pcs, lab_data)?))
         } else if channels == 3 && !lab_data {
             // The matrix-and-curve shorthand is an `'RGB '` profile's: its stages are the
             // three colourant tags below, which a `'Lab '` profile does not carry. One with no
@@ -1009,7 +1032,7 @@ impl Profile {
         };
 
         let (inverse, perceptual_inverse, saturation_inverse) =
-            from_pcs_tables(locate, slice, lab_pcs, version_4, channels);
+            from_pcs_tables(locate, slice, lab_pcs, channels);
 
         // The other two intents' tables, kept as bytes and parsed on first use. A tag that is
         // the one already taken is not kept: it would be a second parse of one table, and the
@@ -1028,7 +1051,6 @@ impl Profile {
             range,
             lab_pcs,
             lab_data,
-            version_4,
             colorimetric: Route {
                 transform,
                 black: OnceLock::new(),
@@ -1192,29 +1214,36 @@ impl Profile {
     /// once the media white is applied, which [`Self::to_device`] does), `B2A2` saturation —
     /// the correspondence §8.6.5.8 states when it says its intents "have been chosen to
     /// correspond to those defined by the International Color Consortium". An intent whose
-    /// table the profile does not state falls back to the colorimetric one, as [`Self::route`]
-    /// does for the other direction. ADR 2757.
+    /// table the profile does not state falls back in ICC.1:2022 clause 8.10.2's order, as
+    /// [`Self::route`] says for the other direction. ADR 2757, ADR 3975.
     fn inverse_for(&self, transform: A2b) -> Option<&Lut> {
         match transform {
             A2b::Colorimetric | A2b::Absolute => self.inverse.as_deref(),
             A2b::Perceptual => self.perceptual_from_pcs(),
-            A2b::Saturation => self.own_or_inverse(&self.saturation_inverse),
+            A2b::Saturation => self
+                .own_table(&self.saturation_inverse)
+                .or_else(|| self.perceptual_from_pcs()),
         }
     }
 
     /// An intent's own "from CIE" table, parsed on first use, or [`Profile::inverse`].
     fn own_or_inverse<'a>(&'a self, own: &'a IntentInverse) -> Option<&'a Lut> {
+        self.own_table(own).or(self.inverse.as_deref())
+    }
+
+    /// An intent's own "from CIE" table, parsed on first use; `None` where the profile states
+    /// none of its own or states one this cannot read.
+    fn own_table<'a>(&'a self, own: &'a IntentInverse) -> Option<&'a Lut> {
         let IntentInverse::Own { tag, table } = own else {
-            return self.inverse.as_deref();
+            return None;
         };
         table
             .get_or_init(|| {
-                parse_lut(tag, self.lab_pcs, self.version_4, true)
-                    .filter(|parsed| parsed.grid.len() == 3 && parsed.outputs >= self.channels)
+                parse_lut(tag, self.lab_pcs, true)
+                    .filter(|parsed| parsed.inputs() == 3 && parsed.outputs >= self.channels)
                     .map(Arc::new)
             })
             .as_deref()
-            .or(self.inverse.as_deref())
     }
 
     /// This route's black point, computed on first use.
@@ -1250,9 +1279,21 @@ impl Profile {
                 }
                 return xyz;
             }
+            // ICC.1:2022 Annex F.2: the curve's output is the connection space's achromatic
+            // channel from 0 to 1, which multiplies the PCS white in the encoding the header
+            // names. Under PCSXYZ that is Y times D50; under PCSLAB it is L* of 100 times it
+            // with a* and b* zero, whose luminance is CIE lightness's inverse and not the
+            // curve's value.
             Transform::Grey(curve) => {
-                let y = curve.apply(values.first().copied().unwrap_or(0.0));
-                return [y * WHITE[0], y * WHITE[1], y * WHITE[2]];
+                let achromatic = curve.apply(values.first().copied().unwrap_or(0.0));
+                if self.lab_pcs {
+                    return crate::colour::lab_to_xyz(achromatic * 100.0, 0.0, 0.0);
+                }
+                return [
+                    achromatic * WHITE[0],
+                    achromatic * WHITE[1],
+                    achromatic * WHITE[2],
+                ];
             }
         };
         if self.lab_pcs {
@@ -1265,35 +1306,41 @@ impl Profile {
     /// The route an intent selects, building it from the kept tag the first time one is asked
     /// for.
     ///
-    /// **An intent whose table the profile does not state falls back to
-    /// [`Profile::colorimetric`]**, and the fallback is the standard's shape rather than a
-    /// convenience: §8.6.5.8 disposes of an intent a *processor* cannot honour by sending it to
-    /// `RelativeColorimetric`, and a profile that tabulates no transform for an intent leaves a
-    /// processor in exactly that position. ISO 15076-1:2010 requires an output profile to carry
-    /// `A2B1` whatever else it states (its clause 8.5), so the fallback is a table the file
-    /// has.
+    /// **An intent whose table the profile does not state falls back in ICC.1:2022 clause
+    /// 8.10.2's order**, which §10.3.1 makes the one that governs by handing CIE-to-CIE
+    /// conversion to the ICC specification: the tag designated for the intent (step b), then
+    /// `A2B0` (step c), then the tone curves and colourants (step d). So Saturation without
+    /// `A2B2` is `A2B0`'s, and only then [`Profile::colorimetric`]'s. A tag this cannot read
+    /// is passed over as an absent one is — the clause's own disposal of a tag whose element
+    /// the CMM does not support. Step d's curves are [`Profile::colorimetric`] wherever the
+    /// profile states neither table. A profile stating `A2B1` without `A2B0` has Perceptual
+    /// and Saturation take `A2B1`: the clause's order has no step for that table, and Annex G
+    /// requires `A2B0` of every profile that carries `A2B1`, so this is a choice for a profile
+    /// the clauses do not describe (ADR 3975).
     fn route(&self, transform: A2b) -> &Route {
-        let alternate = match transform {
-            A2b::Colorimetric | A2b::Absolute => return &self.colorimetric,
-            A2b::Perceptual => &self.perceptual,
-            A2b::Saturation => &self.saturation,
-        };
+        match transform {
+            A2b::Colorimetric | A2b::Absolute => None,
+            A2b::Perceptual => self.own_route(&self.perceptual),
+            A2b::Saturation => self
+                .own_route(&self.saturation)
+                .or_else(|| self.own_route(&self.perceptual)),
+        }
+        .unwrap_or(&self.colorimetric)
+    }
+
+    /// The route of an intent's own `A2B` tag, parsed on first use; `None` where the profile
+    /// states no tag of the intent's own or states one this cannot read.
+    fn own_route<'a>(&'a self, alternate: &'a Alternate) -> Option<&'a Route> {
         alternate
             .route
             .get_or_init(|| {
-                let table = lut_of(
-                    alternate.tag.as_ref()?,
-                    self.lab_pcs,
-                    self.lab_data,
-                    self.version_4,
-                )?;
+                let table = lut_of(alternate.tag.as_ref()?, self.lab_pcs, self.lab_data)?;
                 Some(Route {
                     transform: Transform::Lut(Box::new(table)),
                     black: OnceLock::new(),
                 })
             })
             .as_ref()
-            .unwrap_or(&self.colorimetric)
     }
 
     /// How many components a colour in this profile's space has.
@@ -1766,30 +1813,12 @@ impl Lut {
             }
         }
 
-        // A `mBA ` tag's matrix and M curves, between the B curves and the table. The
-        // matrix is three rows of three with an offset each, over three inputs only, and its
-        // result is clamped like every other stage's input — ISO 15076-1 section 10.11 has the
-        // stages produce values in the table's own encoding.
+        // A `mBA ` tag's matrix and M curves, between the B curves and the table
+        // (ICC.1:2022 clause 10.13.1).
         if let Some(offsets) = &self.offsets
             && count == 3
         {
-            let mut out = [0.0f32; 3];
-            for (row, value) in out.iter_mut().enumerate() {
-                for (column, input) in inputs.iter().enumerate().take(3) {
-                    *value += offsets
-                        .get(row.saturating_mul(3).saturating_add(column))
-                        .copied()
-                        .unwrap_or(0.0)
-                        * input;
-                }
-                *value += offsets
-                    .get(9usize.saturating_add(row))
-                    .copied()
-                    .unwrap_or(0.0);
-            }
-            for (slot, value) in inputs.iter_mut().zip(out) {
-                *slot = value.clamp(0.0, 1.0);
-            }
+            affine(offsets, &mut inputs);
         }
         for (index, value) in inputs.iter_mut().enumerate().take(count) {
             if let Some(curve) = self.mid.get(index) {
@@ -1798,6 +1827,21 @@ impl Lut {
         }
 
         let mut out = self.sample(inputs.get(..count).unwrap_or_default());
+
+        // A `mAB ` tag's M curves and matrix, between the table and the B curves (clause
+        // 10.12.1). The parser keeps a matrix only over three outputs, as clause 10.12.5's
+        // three rows require.
+        for (index, value) in out.iter_mut().enumerate() {
+            if let Some(curve) = self.post_curves.get(index) {
+                *value = curve.apply(*value);
+            }
+        }
+        if let Some(matrix) = &self.post_matrix
+            && self.outputs == 3
+        {
+            affine(matrix, &mut out);
+        }
+
         for (index, value) in out.iter_mut().enumerate() {
             if let Some(curve) = self.output.get(index) {
                 *value = curve.apply(*value);
@@ -1807,9 +1851,19 @@ impl Lut {
     }
 
     /// Samples the table, interpolating multilinearly between grid points.
+    ///
+    /// A table with no grid is a v4 tag that states no CLUT, which its parser admits only where
+    /// the input and output counts are equal (ICC.1:2022 clauses 10.12.3 and 10.13.5): the
+    /// stage is not performed, and each input is the output of the same index.
     fn sample(&self, inputs: &[f32]) -> [f32; MAX_OUTPUTS] {
         let dimensions = self.grid.len();
         let mut result = [0.0f32; MAX_OUTPUTS];
+        if dimensions == 0 {
+            for (slot, input) in result.iter_mut().zip(inputs).take(self.outputs) {
+                *slot = *input;
+            }
+            return result;
+        }
         if dimensions > MAX_INPUTS {
             return result;
         }
@@ -1875,6 +1929,41 @@ impl Lut {
     }
 }
 
+/// A v4 tag's matrix stage over the first three of `values`: ICC.1:2022 clause 10.12.5's
+/// Equation (17), `Y1 = e1·X1 + e2·X2 + e3·X3 + e10` and its two siblings, which clause 10.13.3
+/// restates for `mBA `. `matrix` holds `e1` to `e9` row by row and then the offsets `e10` to
+/// `e12`; each result is clipped to 0 to 1, as both clauses require of it.
+fn affine(matrix: &[f32; 12], values: &mut [f32]) {
+    let mut out = [0.0f32; 3];
+    for (row, value) in out.iter_mut().enumerate() {
+        for (column, input) in values.iter().enumerate().take(3) {
+            *value += matrix
+                .get(row.saturating_mul(3).saturating_add(column))
+                .copied()
+                .unwrap_or(0.0)
+                * input;
+        }
+        *value += matrix
+            .get(9usize.saturating_add(row))
+            .copied()
+            .unwrap_or(0.0);
+    }
+    for (slot, value) in values.iter_mut().zip(out) {
+        *slot = value.clamp(0.0, 1.0);
+    }
+}
+
+/// Whether a profile header's PCS illuminant field (bytes 68 to 79) is D50: an `XYZNumber`
+/// whose three values, rounded to four decimals, are 0.9642, 1.0 and 0.8249 — the test
+/// ICC.1:2022 clause 7.2.16 and ICC.2:2023 clause 7.2.18 state for it.
+fn states_d50(data: &[u8]) -> bool {
+    [68usize, 72, 76].into_iter().zip(WHITE).all(|(at, white)| {
+        // Each of D50's values has four decimals, so rounding to four decimals lands on it
+        // exactly where the value is within half a unit of the fourth.
+        fixed_at(data, at).is_some_and(|value| (value - white).abs() < 0.000_05)
+    })
+}
+
 /// The D50 white point, which is the connection space's own.
 const WHITE: [f32; 3] = crate::colour::D50;
 
@@ -1890,14 +1979,13 @@ fn from_pcs_tables<'a>(
     locate: impl Fn(&[u8]) -> Option<(usize, usize)>,
     slice: impl Fn((usize, usize)) -> Option<&'a [u8]>,
     lab_pcs: bool,
-    version_4: bool,
     channels: usize,
 ) -> (Option<Arc<Lut>>, IntentInverse, IntentInverse) {
     let inverse_at = locate(b"B2A1").or_else(|| locate(b"B2A0"));
     let inverse = inverse_at
         .and_then(&slice)
-        .and_then(|table| parse_lut(table, lab_pcs, version_4, true))
-        .filter(|table| table.grid.len() == 3 && table.outputs >= channels)
+        .and_then(|table| parse_lut(table, lab_pcs, true))
+        .filter(|table| table.inputs() == 3 && table.outputs >= channels)
         .map(Arc::new);
     let [perceptual, saturation] = [b"B2A0", b"B2A2"].map(|name| {
         locate(name)
@@ -2035,8 +2123,8 @@ fn media_white_of(class: &[u8], wtpt: Option<&[u8]>) -> [f32; 3] {
 /// PCSXYZ. For a "from CIE" table [`parse_lut`] answers that from the connection space, which
 /// is that table's input; for a "to CIE" table the input is the *data* colour space, and the
 /// one such space §8.6.5.5 Table 67 admits that is not a device space is `'Lab '`.
-fn lut_of(tag: &[u8], lab_pcs: bool, lab_data: bool, version_4: bool) -> Option<Lut> {
-    let mut table = parse_lut(tag, lab_pcs, version_4, false)?;
+fn lut_of(tag: &[u8], lab_pcs: bool, lab_data: bool) -> Option<Lut> {
+    let mut table = parse_lut(tag, lab_pcs, false)?;
     if lab_data {
         table.matrix = None;
     }
@@ -2047,24 +2135,18 @@ fn lut_of(tag: &[u8], lab_pcs: bool, lab_data: bool, version_4: bool) -> Option<
 ///
 /// `from_pcs` says which: a "from CIE" table's *inputs* are the connection space, which
 /// decides what its `mft` matrix applies to and which v4 tag type it is stored as.
-fn parse_lut(tag: &[u8], lab_pcs: bool, version_4: bool, from_pcs: bool) -> Option<Lut> {
+fn parse_lut(tag: &[u8], lab_pcs: bool, from_pcs: bool) -> Option<Lut> {
     match (tag.get(..4)?, from_pcs) {
-        (b"mft1", _) => parse_mft(tag, 1, lab_pcs, version_4, from_pcs),
-        (b"mft2", _) => parse_mft(tag, 2, lab_pcs, version_4, from_pcs),
-        (b"mAB ", false) => parse_mab(tag, lab_pcs),
-        (b"mBA ", true) => parse_mba(tag, lab_pcs),
+        (b"mft1", _) => parse_mft(tag, 1, lab_pcs, from_pcs),
+        (b"mft2", _) => parse_mft(tag, 2, lab_pcs, from_pcs),
+        (b"mAB ", false) => parse_v4_table(tag, lab_pcs, V4Table::AToB),
+        (b"mBA ", true) => parse_v4_table(tag, lab_pcs, V4Table::BToA),
         _ => None,
     }
 }
 
 /// Parses the v2 `lut8Type` and `lut16Type` tags, which differ only in sample width.
-fn parse_mft(
-    tag: &[u8],
-    width: usize,
-    lab_pcs: bool,
-    version_4: bool,
-    from_pcs: bool,
-) -> Option<Lut> {
+fn parse_mft(tag: &[u8], width: usize, lab_pcs: bool, from_pcs: bool) -> Option<Lut> {
     let inputs = usize::from(*tag.get(8)?);
     let outputs = usize::from(*tag.get(9)?);
     let points = usize::from(*tag.get(10)?);
@@ -2145,98 +2227,27 @@ fn parse_mft(
         output.push(Curve::Sampled(points));
     }
 
-    let encoding = match (lab_pcs, width == 2 && !version_4) {
+    // ICC.1:2022 clause 10.10: on its PCS side a `lut16Type` table states PCSLAB in the
+    // legacy sixteen-bit encoding of Tables 42 and 43, whatever version the profile's header
+    // states — clause 6.3.4.2's NOTE 3 names it one of the only two tag types that do. The
+    // eight-bit encoding is the same in both versions, so `lut8Type` reads the modern one.
+    let encoding = match (lab_pcs, width) {
         (false, _) => Encoding::Xyz,
-        (true, true) => Encoding::LabLegacy,
-        (true, false) => Encoding::Lab,
+        (true, 2) => Encoding::LabLegacy,
+        (true, _) => Encoding::Lab,
     };
     Some(Lut {
         input,
         offsets: None,
         mid: Vec::new(),
+        post_curves: Vec::new(),
+        post_matrix: None,
         output,
         grid: vec![points; inputs],
         outputs,
         samples,
         matrix,
         encoding,
-    })
-}
-
-/// Parses the v4 `lutBToAType` tag: B curves, a matrix, M curves, the table, A curves.
-///
-/// The mirror image of [`parse_mab`] — the same five offsets in the same header slots, with
-/// the stages run the other way round, which is why the B curves are this table's *input*
-/// and the A curves its output. Unlike the "to CIE" parser, the matrix and M curves are
-/// modelled rather than refused: a "from CIE" table's input is the connection space, and a
-/// matrix over it is how a v4 profile shapes Lab or XYZ before the table.
-fn parse_mba(tag: &[u8], lab_pcs: bool) -> Option<Lut> {
-    let inputs = usize::from(*tag.get(8)?);
-    let outputs = usize::from(*tag.get(9)?);
-    if inputs != 3 || outputs == 0 || outputs > MAX_INPUTS {
-        return None;
-    }
-
-    let offset = |at: usize| -> Option<usize> { usize::try_from(u32_at(tag, at)?).ok() };
-    let (b_at, matrix_at, m_at, clut_at, a_at) = (
-        offset(12)?,
-        offset(16)?,
-        offset(20)?,
-        offset(24)?,
-        offset(28)?,
-    );
-
-    let curves = |start: usize, count: usize| -> Option<Vec<Curve>> {
-        if start == 0 {
-            return Some(vec![Curve::None; count]);
-        }
-        let mut out = Vec::with_capacity(count);
-        let mut at = start;
-        for _ in 0..count {
-            let rest = tag.get(at..)?;
-            out.push(parse_curve(rest)?);
-            at = at.checked_add(curve_length(rest)?)?;
-            at = at.checked_add(at.wrapping_neg() % 4)?;
-        }
-        Some(out)
-    };
-
-    let input = curves(b_at, inputs)?;
-    let mid = curves(m_at, inputs)?;
-    let output = curves(a_at, outputs)?;
-
-    let offsets = if matrix_at == 0 {
-        None
-    } else {
-        let mut matrix = [0.0f32; 12];
-        for (index, slot) in matrix.iter_mut().enumerate() {
-            *slot = fixed_at(tag, matrix_at.checked_add(index.checked_mul(4)?)?)?;
-        }
-        Some(matrix)
-    };
-
-    // A table is not optional here: three connection-space components become the device's
-    // count only through one, and a `mBA ` tag with none describes a 3 → 3 map this crate
-    // has no use for.
-    if clut_at == 0 {
-        return None;
-    }
-    let (grid, samples) = parse_clut(tag, clut_at, inputs, outputs)?;
-
-    Some(Lut {
-        input,
-        offsets,
-        mid,
-        output,
-        grid,
-        outputs,
-        samples,
-        matrix: None,
-        encoding: if lab_pcs {
-            Encoding::Lab
-        } else {
-            Encoding::Xyz
-        },
     })
 }
 
@@ -2277,14 +2288,40 @@ fn parse_clut(
     Some((grid, samples))
 }
 
-/// Parses the v4 `lutAToBType` tag.
+/// Which of ICC.1:2022's two version 4 lookup-table types a tag is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum V4Table {
+    /// `lutAToBType`, clause 10.12: A curves, CLUT, M curves, matrix, B curves.
+    AToB,
+    /// `lutBToAType`, clause 10.13: B curves, matrix, M curves, CLUT, A curves.
+    BToA,
+}
+
+/// Parses a version 4 `lutAToBType` (`mAB `) or `lutBToAType` (`mBA `) tag.
 ///
-/// The pipeline runs A curves, then the table, then M curves, then a matrix, then B
-/// curves — and every stage is optional, signalled by a zero offset.
-fn parse_mab(tag: &[u8], lab_pcs: bool) -> Option<Lut> {
+/// The two types share one header — the offsets to the B curves, the matrix, the M curves, the
+/// CLUT and the A curves, in that order (Tables 45 and 47) — and run their five elements in
+/// opposite orders. Clauses 10.12.1 and 10.13.1 each permit four combinations of them, and
+/// every one is evaluated: an element whose offset is zero is not present and its operation is
+/// not performed, which is the identity, so each combination is the full pipeline with the
+/// absent stages skipped. This parser does not hold a tag to those four: a tag naming a fifth
+/// combination is read by the same rule, because what it states is still arithmetic with one
+/// answer.
+///
+/// What is refused is a tag whose elements cannot be joined: no CLUT where the input and output
+/// counts differ, which clauses 10.12.3 and 10.13.5 forbid because nothing else changes the
+/// count, and a matrix on a side that is not three channels wide, which clause
+/// 10.12.5's three rows cannot be applied to (clause 10.13.3 says so outright). Such a tag states
+/// no transform, and ISO 32000-2 Table 65's `/Alternate` is for exactly that case.
+fn parse_v4_table(tag: &[u8], lab_pcs: bool, kind: V4Table) -> Option<Lut> {
     let inputs = usize::from(*tag.get(8)?);
     let outputs = usize::from(*tag.get(9)?);
-    if inputs == 0 || outputs == 0 || inputs > 8 {
+    let bounded = match kind {
+        V4Table::AToB => inputs <= 8,
+        // A "from CIE" table's input is the connection space, which has three components.
+        V4Table::BToA => inputs == 3 && outputs <= MAX_INPUTS,
+    };
+    if inputs == 0 || outputs == 0 || !bounded {
         return None;
     }
 
@@ -2297,7 +2334,9 @@ fn parse_mab(tag: &[u8], lab_pcs: bool) -> Option<Lut> {
         offset(28)?,
     );
 
-    // Curves are stored consecutively, each padded to a four-byte boundary.
+    // Curves are stored consecutively, each padded to a four-byte boundary. An absent set is
+    // one identity per channel, so that [`Lut::inputs`] counts a table's inputs whichever of
+    // its stages the tag states.
     let curves = |start: usize, count: usize| -> Option<Vec<Curve>> {
         if start == 0 {
             return Some(vec![Curve::None; count]);
@@ -2312,36 +2351,68 @@ fn parse_mab(tag: &[u8], lab_pcs: bool) -> Option<Lut> {
         }
         Some(out)
     };
-
-    let input = curves(a_at, inputs)?;
-    // The B curves are the last stage and act on the output, so they take that role here;
-    // the M curves and matrix sit between the table and them.
-    let output = curves(b_at, outputs)?;
+    let matrix = if matrix_at == 0 {
+        None
+    } else {
+        let mut matrix = [0.0f32; 12];
+        for (index, slot) in matrix.iter_mut().enumerate() {
+            *slot = fixed_at(tag, matrix_at.checked_add(index.checked_mul(4)?)?)?;
+        }
+        Some(matrix)
+    };
 
     let (grid, samples) = if clut_at == 0 {
-        (vec![2usize; inputs], vec![0.0; 1usize << inputs])
+        if inputs != outputs {
+            return None;
+        }
+        (Vec::new(), Vec::new())
     } else {
         parse_clut(tag, clut_at, inputs, outputs)?
     };
 
-    // The M curves and the matrix are not modelled: they only appear in profiles whose
-    // table output is already the connection space, and treating them as the identity is
-    // exact in that case. A profile that needs them is rare enough to be worth reporting
-    // rather than approximating, so it is refused.
-    if matrix_at != 0 || m_at != 0 {
-        return None;
-    }
+    // The matrix sits on the CLUT's output side in a `mAB ` tag and on its input side in a
+    // `mBA ` one, and it is three channels wide either way.
+    let (input, offsets, mid, post_curves, post_matrix, output) = match kind {
+        V4Table::AToB => {
+            if matrix.is_some() && outputs != 3 {
+                return None;
+            }
+            // The B curves are the last stage and act on the output, so they take that role
+            // here; the M curves and the matrix sit between the table and them.
+            (
+                curves(a_at, inputs)?,
+                None,
+                Vec::new(),
+                curves(m_at, outputs)?,
+                matrix,
+                curves(b_at, outputs)?,
+            )
+        }
+        // The B curves are this table's input and the A curves its output, and the matrix and
+        // M curves shape the connection space before the table.
+        V4Table::BToA => (
+            curves(b_at, inputs)?,
+            matrix,
+            curves(m_at, inputs)?,
+            Vec::new(),
+            None,
+            curves(a_at, outputs)?,
+        ),
+    };
 
     Some(Lut {
         input,
-        offsets: None,
-        mid: Vec::new(),
+        offsets,
+        mid,
+        post_curves,
+        post_matrix,
         output,
         grid,
         outputs,
         samples,
         matrix: None,
-        // A v4 tag always uses the modern encoding, whatever the profile's version says.
+        // A v4 tag always uses the modern encoding, whatever the profile's version says
+        // (clause 6.3.4.2).
         encoding: if lab_pcs {
             Encoding::Lab
         } else {
@@ -2715,7 +2786,114 @@ pub(crate) mod fixtures {
             &[(*b"A2B1", mft2_tag(4, 3, &black_only_clut()))],
         )
     }
+
+    /// A `curveType` stating one gamma, ICC.1:2022 clause 10.6's one-entry form: the entry is a
+    /// `u8Fixed8Number`, padded to the four-byte boundary clause 10.12.1 puts every element on.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the fixture's gammas are written as the fixed-point values they encode"
+    )]
+    pub(crate) fn gamma_curve(gamma: f32) -> Vec<u8> {
+        let mut tag = Vec::new();
+        tag.extend_from_slice(b"curv");
+        tag.extend_from_slice(&[0; 4]);
+        tag.extend_from_slice(&1u32.to_be_bytes());
+        tag.extend_from_slice(&((gamma * 256.0) as u16).to_be_bytes());
+        tag.extend_from_slice(&[0; 2]);
+        tag
+    }
+
+    /// The processing elements of a `mAB ` or `mBA ` tag, each `None` where the tag states none.
+    ///
+    /// Curves are given as gammas, one per channel the element has; the CLUT has two grid
+    /// points an axis and its samples in ICC's order, the last input varying fastest.
+    #[derive(Default)]
+    pub(crate) struct Stages<'a> {
+        /// The "B" curves.
+        pub(crate) b: Option<&'a [f32]>,
+        /// The matrix, `e1` to `e12`: nine coefficients row by row, then three offsets.
+        pub(crate) matrix: Option<[f32; 12]>,
+        /// The "M" curves.
+        pub(crate) m: Option<&'a [f32]>,
+        /// The CLUT's samples, sixteen bits each.
+        pub(crate) clut: Option<&'a [u16]>,
+        /// The "A" curves.
+        pub(crate) a: Option<&'a [f32]>,
+    }
+
+    /// A `lutAToBType` (`mAB `) or `lutBToAType` (`mBA `) tag over `inputs` and `outputs`.
+    ///
+    /// The two types share Tables 45 and 47's header: the offsets to the B curves, the matrix,
+    /// the M curves, the CLUT and the A curves at bytes 12, 16, 20, 24 and 28, a zero offset for
+    /// an element that is absent (ICC.1:2022 clauses 10.12.1 and 10.13.1). The elements follow
+    /// in that order, each on a four-byte boundary; a CLUT's header is clause 10.12.3's, sixteen
+    /// grid sizes, a precision byte and three pad bytes.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the fixture's constants are written as the fixed-point values it encodes"
+    )]
+    pub(crate) fn v4_lut_tag(
+        signature: [u8; 4],
+        inputs: usize,
+        outputs: usize,
+        stages: &Stages<'_>,
+    ) -> Vec<u8> {
+        let curves =
+            |gammas: &[f32]| -> Vec<u8> { gammas.iter().flat_map(|g| gamma_curve(*g)).collect() };
+        let b = stages.b.map(curves);
+        let matrix = stages.matrix.map(|matrix| {
+            matrix
+                .iter()
+                .flat_map(|value| ((value * 65536.0).round() as i32).to_be_bytes())
+                .collect::<Vec<u8>>()
+        });
+        let m = stages.m.map(curves);
+        let clut = stages.clut.map(|samples| {
+            let mut out = vec![0u8; 16];
+            out[..inputs].fill(2);
+            out.push(2);
+            out.extend_from_slice(&[0; 3]);
+            assert_eq!(
+                samples.len(),
+                (1 << inputs) * outputs,
+                "a corner per output"
+            );
+            for value in samples {
+                out.extend_from_slice(&value.to_be_bytes());
+            }
+            out.resize(out.len().next_multiple_of(4), 0);
+            out
+        });
+        let a = stages.a.map(curves);
+
+        let mut tag = Vec::new();
+        tag.extend_from_slice(&signature);
+        tag.extend_from_slice(&[0; 4]);
+        tag.push(u8::try_from(inputs).expect("small"));
+        tag.push(u8::try_from(outputs).expect("small"));
+        tag.extend_from_slice(&[0; 2]);
+        let mut body = Vec::new();
+        let mut offsets = Vec::new();
+        for element in [b, matrix, m, clut, a] {
+            if let Some(bytes) = element {
+                offsets.push(u32::try_from(32 + body.len()).expect("small"));
+                body.extend_from_slice(&bytes);
+            } else {
+                offsets.push(0);
+            }
+        }
+        for offset in offsets {
+            tag.extend_from_slice(&offset.to_be_bytes());
+        }
+        tag.extend_from_slice(&body);
+        tag
+    }
 }
+
+/// The lookup-table shapes, encodings, connection spaces and intent order of review 2344.
+#[cfg(test)]
+mod stage_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2968,7 +3146,9 @@ mod tests {
     )]
     fn lut16_profile(space: [u8; 4], pcs: [u8; 4], clut: &[u16], outputs: usize) -> Vec<u8> {
         let mut header = vec![0u8; 128];
-        header[8] = 2; // major version: v2, which is what selects the legacy Lab encoding
+        // Major version 2. A `lut16Type` table reads PCSLAB in the legacy encoding whatever the
+        // version is (ICC.1:2022 clause 10.10), so the byte selects nothing these tests read.
+        header[8] = 2;
         header[16..20].copy_from_slice(&space);
         header[20..24].copy_from_slice(&pcs);
         header[36..40].copy_from_slice(b"acsp");
@@ -3590,7 +3770,7 @@ mod tests {
         );
     }
 
-    /// A v2 sixteen-bit table over a Lab connection space reads the legacy encoding on its
+    /// A sixteen-bit table over a Lab connection space reads the legacy encoding on its
     /// input — `L* = 100` at `0xFF00` — exactly as [`Encoding::decode`] reads it on an output.
     #[test]
     fn a_legacy_lab_from_cie_table_reads_its_input_as_the_legacy_encoding() {
