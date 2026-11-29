@@ -211,6 +211,13 @@ struct Host {
     sent: Option<Instant>,
     /// What this window has measured of a page past the bound's two routes (ADR 2017).
     pricing: pricing::Pricing,
+    /// The pages the worker's window draws because the device's prediction is past `WARN`, which
+    /// the title names and the terminal said once (ADR 1831, review 2338 finding V03).
+    spoken: pricing::Spoken,
+    /// The grounds on which the device last declined a §8.7.4.5.2 function shading and drew it
+    /// from the processor's grid, said on the terminal and in the title when they change (ADR
+    /// 0376, review 2338 finding V04).
+    function_refusals: Vec<String>,
     /// The drawing thread — `viewer_host::drawing`'s arrangement, on this side's own request
     /// shape. Under `--cpu` it draws every list payload; behind a device it draws the frames
     /// the device refused, which is `CLAUDE.md`'s second job for the CPU backend.
@@ -362,6 +369,8 @@ impl Host {
             held_for: None,
             sent: None,
             pricing: pricing::Pricing::default(),
+            spoken: pricing::Spoken::default(),
+            function_refusals: Vec::new(),
             drawing: Drawing::new(),
             screen: if processor {
                 Screen::new()

@@ -296,7 +296,7 @@ pub(super) fn submit<W: NativeWindow + ?Sized>(
         // A submit not sent is a cancelled one, whose `postSubmit` the form still runs (XFA 3.3
         // page 389, ADR 2764).
         crate::Sending::Refuse(why) => {
-            window.say(&crate::policy::submission_note(&submission, Some(&why)));
+            window.tell(&crate::policy::submission_note(&submission, Some(&why)));
             window.dispatch(Command::Unanswered { document });
         }
     }
@@ -334,7 +334,7 @@ pub(super) fn fetch_policy<W: NativeWindow + ?Sized>(
                 &words,
             );
         }
-        crate::Sending::Refuse(why) => window.say(&signature_policy_declined(&policy, &why)),
+        crate::Sending::Refuse(why) => window.tell(&signature_policy_declined(&policy, &why)),
     }
 }
 
@@ -367,7 +367,7 @@ pub(super) fn trusted_lists<W: NativeWindow + ?Sized>(window: &mut W) {
             "another question was already waiting for your answer",
         )),
         crate::Sending::Ask(words) => window.ask(Asked::TrustedLists { references }, &words),
-        crate::Sending::Refuse(why) => window.say(&trusted_lists_declined(&why)),
+        crate::Sending::Refuse(why) => window.tell(&trusted_lists_declined(&why)),
     }
 }
 
@@ -422,7 +422,7 @@ pub(super) fn link<W: NativeWindow + ?Sized>(window: &mut W, uri: &str) {
     let uri = crate::resolve_uri(Some(&window.state().showing.path), uri);
     let level = window.state().links;
     match crate::link_through(&uri, level, |uri| window.hand_link_over(uri)) {
-        crate::Link::Say(note) => window.say(&note),
+        crate::Link::Say(note) => window.tell(&note),
         crate::Link::Ask(words) => window.ask(Asked::Link { uri }, &words),
     }
 }
@@ -488,7 +488,7 @@ pub(super) fn extracted<W: NativeWindow + ?Sized>(
             window.say(&note);
             window.open_embedded(document, name, bytes, fragment);
         }
-        crate::Unpacking::Refuse(why) => window.say(&why),
+        crate::Unpacking::Refuse(why) => window.tell(&why),
         crate::Unpacking::Ask(question) => window.ask(
             Asked::Embedded {
                 document,
@@ -517,7 +517,7 @@ fn fetch_import<W: NativeWindow + ?Sized>(
             window.ask(Asked::Fetch { document, url }, &words);
         }
         crate::Sending::Refuse(why) => {
-            window.say(&crate::fetch_note(&url, Some(&why)));
+            window.tell(&crate::fetch_note(&url, Some(&why)));
             queue.push_back(Command::Supply {
                 purpose: Purpose::ImportData,
                 bytes: None,
@@ -611,7 +611,7 @@ fn remote<W: NativeWindow + ?Sized>(
             &question,
         ),
         crate::Remote::Refuse(why) => {
-            window.say(&why);
+            window.tell(&why);
             queue.push_back(Command::Supply {
                 purpose,
                 bytes: None,
@@ -634,7 +634,7 @@ fn launched_elsewhere<W: NativeWindow + ?Sized>(
     let level = window.state().restrictions.launched_documents();
     match crate::policy::launched(path, name, read, level) {
         None => {}
-        Some(crate::Launched::Program(said) | crate::Launched::Refuse(said)) => window.say(&said),
+        Some(crate::Launched::Program(said) | crate::Launched::Refuse(said)) => window.tell(&said),
         Some(crate::Launched::Hand(said)) => window.hand_launched_over(name, path, &said),
         Some(crate::Launched::Ask(question)) => window.ask(
             Asked::LaunchedDocument {

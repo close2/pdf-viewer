@@ -126,7 +126,15 @@ impl Host {
                 return;
             };
             match confined.route(forecast.page, forecast.chosen) {
-                Ok(()) => self.pricing.asked(forecast.page, forecast.chosen),
+                Ok(()) => {
+                    self.pricing.asked(forecast.page, forecast.chosen);
+                    // Said once the worker took the route, so that a route refused below is
+                    // never named as the one that drew the page (ADR 1831).
+                    if let Some(line) = self.spoken.took(forecast) {
+                        println!("{line}");
+                    }
+                    self.retitle();
+                }
                 // The page keeps the route it had, which draws it; the sentence says why the
                 // quicker one was not taken.
                 Err(problem) => eprintln!(
@@ -165,6 +173,17 @@ impl Host {
             return;
         }
         if !self.refused_since_take && self.on_the_processor.take().is_some() {
+            self.retitle();
+        }
+        // ADR 0376: a §8.7.4.5.2 program the device declined draws from the grid instead — the
+        // right picture, four orders of magnitude slower — so the ground is said out loud, on the
+        // terminal and in the title, when the set changes rather than at every frame (review 2338
+        // finding V04).
+        if landed.function_refusals != self.function_refusals {
+            for ground in &landed.function_refusals {
+                println!("note: a function shading was drawn on the processor's grid: {ground}");
+            }
+            self.function_refusals = landed.function_refusals;
             self.retitle();
         }
         self.pricing

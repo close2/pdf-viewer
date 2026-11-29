@@ -229,6 +229,74 @@ fn per(took: Duration, count: usize) -> Option<f64> {
     (count > 0).then(|| took.as_secs_f64() / count as f64)
 }
 
+impl Forecast {
+    /// ADR 1831's sentence about a page the worker's window draws: each route's prediction, and
+    /// whether the window's is measured — `quorra`'s `Prediction::said` for this window's two
+    /// routes.
+    pub(crate) fn said(&self) -> String {
+        format!(
+            "page {} predicted at {:.1} ms as the worker's window ({}) against {:.1} ms on the \
+             graphics device with the crossing (measured), past the warning bound",
+            self.page.saturating_add(1),
+            self.window.as_secs_f64() * 1e3,
+            if self.window_measured {
+                "measured"
+            } else {
+                "seed"
+            },
+            self.device.as_secs_f64() * 1e3,
+        )
+    }
+}
+
+/// Which pages the worker's window draws because the device's prediction is past `WARN`, said in
+/// the title and on the terminal as `quorra` says a page it gives the processor (ADR 1831,
+/// `doc/questions/A393`, review 2338 finding V03).
+///
+/// **Said when the answer changes and not at every frame**, `quorra`'s rule (ADRs 1466, 1821): a
+/// scroll over a page past the bound prices it at every frame, and the person needs the sentence
+/// once. Every pricing is still in the trace.
+#[derive(Debug, Default)]
+pub(crate) struct Spoken {
+    /// Each page the worker's window was asked for, with its sentence from when it was.
+    pages: BTreeMap<usize, String>,
+}
+
+impl Spoken {
+    /// One forecast the worker took: answers the terminal line, where the window was newly asked
+    /// for, and forgets a page given back to the device.
+    pub(crate) fn took(&mut self, forecast: &Forecast) -> Option<String> {
+        if !forecast.changed {
+            return None;
+        }
+        match forecast.chosen {
+            Route::Window => {
+                let said = forecast.said();
+                let line = format!(
+                    "note: the page was drawn on the processor, the faster of the two here: {said}"
+                );
+                self.pages.insert(forecast.page, said);
+                Some(line)
+            }
+            Route::Marks => {
+                self.pages.remove(&forecast.page);
+                None
+            }
+        }
+    }
+
+    /// The title's note: the first such page's sentence, and how many more there are.
+    pub(crate) fn title(&self) -> Option<String> {
+        let (_, first) = self.pages.first_key_value()?;
+        let more = self.pages.len().saturating_sub(1);
+        Some(match more {
+            0 => format!("drawn on the processor: {first}"),
+            1 => format!("drawn on the processor: {first}, and one page more"),
+            more => format!("drawn on the processor: {first}, and {more} pages more"),
+        })
+    }
+}
+
 /// Whether a target's whole raster would be past `viewer_core::MAX_PIXELS`.
 fn past_the_bound(target: TargetSpec) -> bool {
     u64::from(target.width).saturating_mul(u64::from(target.height)) > viewer_core::MAX_PIXELS
@@ -242,7 +310,7 @@ mod tests {
     use pdf_render::{DisplayList, Raster, RasterFormat, Size, TargetSpec, Transform};
     use viewer_confined::{Framed, Payload, Route};
 
-    use super::{Pricing, WARN};
+    use super::{Forecast, Pricing, Spoken, WARN};
 
     /// A target past the bound: 20 000 pixels on a side, 4 × 10⁸ in all.
     const PAST: TargetSpec = TargetSpec {
@@ -346,5 +414,67 @@ mod tests {
         assert_eq!(pricing.window, measured, "the same window measured again");
         pricing.frame(&[windowed(0, (5, 0))], Duration::from_millis(1), viewport);
         assert_ne!(pricing.window, measured, "a new window is measured");
+    }
+
+    /// **A page the worker's window draws past `WARN` is said in the title and on the terminal**,
+    /// once, when the route changes (review 2338 finding V03, ADR 1831, `doc/questions/A393`): one
+    /// terminal line naming the processor and both predictions, the title's note while the page
+    /// keeps the route, and nothing once it is given back to the device.
+    #[test]
+    fn a_page_given_to_the_window_is_said_once_and_titled_while_it_lasts() {
+        let mut spoken = Spoken::default();
+        let mut forecast = Forecast {
+            page: 2,
+            device: Duration::from_millis(400),
+            window: Duration::from_millis(30),
+            window_measured: false,
+            chosen: Route::Window,
+            changed: true,
+        };
+        let line = spoken.took(&forecast).expect("one terminal line");
+        assert!(
+            line.starts_with("note: the page was drawn on the processor")
+                && line.contains("page 3")
+                && line.contains("400.0 ms")
+                && line.contains("30.0 ms")
+                && line.contains("seed"),
+            "{line}"
+        );
+        let title = spoken.title().expect("the title says it");
+        assert!(
+            title.starts_with("drawn on the processor: page 3"),
+            "{title}"
+        );
+        forecast.changed = false;
+        forecast.window_measured = true;
+        assert_eq!(
+            spoken.took(&forecast),
+            None,
+            "said once, not at every frame"
+        );
+        assert_eq!(spoken.title().as_deref(), Some(title.as_str()));
+        let other = Forecast {
+            page: 5,
+            ..Forecast {
+                changed: true,
+                ..forecast
+            }
+        };
+        assert!(spoken.took(&other).is_some());
+        assert!(
+            spoken
+                .title()
+                .is_some_and(|title| title.contains("page 3") && title.ends_with("one page more"))
+        );
+        for page in [2, 5] {
+            let back = Forecast {
+                page,
+                chosen: Route::Marks,
+                changed: true,
+                ..forecast
+            };
+            assert_eq!(spoken.took(&back), None);
+        }
+        assert_eq!(spoken.title(), None, "the device draws them again");
     }
 }

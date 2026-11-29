@@ -415,7 +415,9 @@ fn the_four_levels_answer_a_sound_played_here() {
         name: "sound.wav".to_owned(),
         bytes: b"RIFF".to_vec(),
     };
-    let at = |level, sound| viewer_host::handing_here("doc.pdf", None, None, media(), sound, level);
+    let at = |level, sound| {
+        viewer_host::handing_here("doc.pdf", None, Some("audio/wav"), media(), sound, level)
+    };
     assert!(matches!(
         at(MediaFiles::Refuse, Some(sound.clone())),
         Handing::Refuse(said) if said.contains("not played") && said.contains("--media-files=refuse")

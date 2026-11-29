@@ -353,10 +353,11 @@ pub trait PresentationPump: NativeWindow {
     }
 
     /// Puts `dialogue` in front of the person, or holds it while the window presents full screen
-    /// and says that it waits (Table 29, ADR 2309).
+    /// and says that it waits (Table 29, ADR 2309) — on a status line full screen would otherwise
+    /// hide, because an `ask` held unseen is an `ask` the reader never knew was waiting (ADR 3981).
     fn put_up(&mut self, dialogue: Held) {
         if self.state().presenting.full_screen() {
-            self.say(dialogue.waiting());
+            self.tell(dialogue.waiting());
             self.state_mut().pump.held.push_back(dialogue);
             return;
         }

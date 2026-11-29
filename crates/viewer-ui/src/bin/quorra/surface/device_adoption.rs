@@ -54,6 +54,26 @@ impl App {
         }
     }
 
+    /// ADR 0376: a §8.7.4.5.2 program the device declined draws from the grid instead — the right
+    /// picture, four orders of magnitude slower — so the ground is said out loud rather than left
+    /// to a timing to imply: in the trace at every frame, and on the terminal and in the title when
+    /// the set changes (review 2338 finding V04, ADR 3984).
+    fn say_function_refusals(&mut self, grounds: &[String]) {
+        for ground in grounds {
+            self.trace.say(
+                Topic::Frames,
+                format_args!("function shading drawn on the processor's grid: {ground}"),
+            );
+        }
+        if grounds != self.function_refusals.as_slice() {
+            for ground in grounds {
+                println!("note: a function shading was drawn on the processor's grid: {ground}");
+            }
+            grounds.clone_into(&mut self.function_refusals);
+            self.retitle();
+        }
+    }
+
     /// Takes whatever the render thread has finished, and records what it is.
     ///
     /// Everything a landed frame says about itself is said here, once: the launch timeline's
@@ -127,15 +147,7 @@ impl App {
             now.checked_sub(landed.cost.total).unwrap_or(now),
             landed.cost.scene,
         );
-        // ADR 0376: a §8.7.4.5.2 program the device declined draws from the grid instead — the
-        // right picture, four orders of magnitude slower — so the ground is said out loud rather
-        // than left to a timing to imply.
-        for ground in &landed.function_refusals {
-            self.trace.say(
-                Topic::Frames,
-                format_args!("function shading drawn on the processor's grid: {ground}"),
-            );
-        }
+        self.say_function_refusals(&landed.function_refusals);
         // A page drawn by the slower of two backends is a fact about this build worth saying out
         // loud: said, it makes a report a sentence rather than a mystery (ADR 0125). Said on the
         // terminal and in the title when the answer changes and not at every frame (ADR 1466,

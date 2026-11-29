@@ -197,15 +197,16 @@ fn a_document_cannot_raise_the_level() {
     }
 }
 
-/// What is refused before the level is refused at `open` too: a clip that is a program, a file
-/// outside the document's directory, a URL under a scheme no player is handed.
+/// What is refused before the level is refused at `open` too: a clip that is a program even under
+/// a type the table names, a file outside the document's directory, a URL under a scheme no player
+/// is handed.
 #[test]
 fn what_no_level_lets_through() {
     let directory = Path::new("/documents");
     let refused = |media, expected: &str| match handing(
         "a.pdf",
         Some(directory),
-        None,
+        Some("video/mp4"),
         media,
         MediaFiles::Open,
     ) {
@@ -255,27 +256,82 @@ fn what_no_level_lets_through() {
 /// The temporary file's name is this program's, chosen by Table 285's `/CT`.
 #[test]
 fn the_file_is_named_by_its_type_and_never_by_the_document() {
-    assert_eq!(file_name_for(Some("audio/vnd.wave; codec=1")), "clip.wav");
-    assert_eq!(file_name_for(Some("VIDEO/MP4")), "clip.mp4");
-    assert_eq!(file_name_for(Some("application/x-desktop")), "clip");
-    assert_eq!(file_name_for(None), "clip");
-    let Handing::Hand {
-        handed: Handed::Written { file_name, .. },
-        ..
-    } = handing(
-        "a.pdf",
-        None,
-        Some("application/octet-stream"),
-        viewer_core::Media::Embedded {
-            name: "start.desktop".to_owned(),
-            bytes: b"[Desktop Entry]".to_vec(),
-        },
-        MediaFiles::Open,
-    )
-    else {
-        panic!("an embedded file of no type this table names is handed over")
-    };
-    assert_eq!(file_name, "clip");
+    assert_eq!(
+        file_name_for(Some("audio/vnd.wave; codec=1")).as_deref(),
+        Some("clip.wav")
+    );
+    assert_eq!(
+        file_name_for(Some("VIDEO/MP4")).as_deref(),
+        Some("clip.mp4")
+    );
+    assert_eq!(file_name_for(Some("application/x-desktop")), None);
+    assert_eq!(file_name_for(None), None);
+}
+
+/// The four kinds a handler runs rather than shows, each as a document would embed it: a desktop
+/// entry, a Java archive (a zip whose first entry is its manifest), an ELF image and a shell script.
+const PROGRAMS: [(&str, &[u8]); 4] = [
+    (
+        "application/x-desktop",
+        b"[Desktop Entry]\nType=Application\nExec=true\n",
+    ),
+    (
+        "application/java-archive",
+        b"PK\x03\x04\x14\x00\x08\x08\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+          \x00\x00\x00\x00\x14\x00\x00\x00META-INF/MANIFEST.MF",
+    ),
+    ("application/x-executable", b"\x7fELF\x02\x01\x01\x00"),
+    ("application/x-sh", b"echo hello\n"),
+];
+
+/// **An embedded clip of a type [`super::MEDIA_ENDINGS`] does not name is refused by name, at every
+/// level including `open`** (2339-U03, ADR 3982): a file with no ending would have its handler
+/// chosen by the opener from its content, and a desktop entry or a Java archive is a program to
+/// that choice. No type is weighed by its bytes; the table is the whole of what is handed.
+#[test]
+fn a_clip_of_a_type_the_table_does_not_name_is_refused_at_every_level() {
+    for (kind, bytes) in PROGRAMS
+        .iter()
+        .map(|(kind, bytes)| (Some(*kind), *bytes))
+        .chain([(None, &b"[Desktop Entry]\nExec=true\n"[..])])
+    {
+        for level in MediaFiles::ALL {
+            let answer = handing("a.pdf", None, kind, embedded(bytes), level);
+            let Handing::Refuse(said) = &answer else {
+                panic!("{kind:?} at {level:?} is refused, not {answer:?}");
+            };
+            let named = kind.unwrap_or("no /CT");
+            assert!(
+                said.contains(named) && said.contains("names no type this reader hands a player"),
+                "{said}"
+            );
+        }
+    }
+}
+
+/// **The hand-off itself writes only a file named by the table**, so a `Handed::Written` built by
+/// any route — not only [`handing`]'s — is never given to the opener without an ending the table
+/// chose (2339-U03, ADR 3982).
+#[test]
+fn a_clip_whose_content_is_a_desktop_entry_is_not_handed() {
+    let scratch = Scratch::new("unnamed");
+    for (_, bytes) in PROGRAMS {
+        for file_name in ["clip", "clip.desktop", "clip.jar", "start.desktop"] {
+            let opener = Recorded::default();
+            let handed = Handed::Written {
+                name: "start".to_owned(),
+                file_name: file_name.to_owned(),
+                bytes: bytes.to_vec(),
+            };
+            let said = hand_media("a.pdf", &handed, &scratch.0, &opener)
+                .expect_err("a file of no named type is not handed over");
+            assert!(said.contains(file_name), "{said}");
+            assert!(
+                opener.files.borrow().is_empty(),
+                "{file_name}: nothing opened"
+            );
+        }
+    }
 }
 
 /// The hand-off writes the clip's own bytes to a file of its own, readable by its owner alone, and

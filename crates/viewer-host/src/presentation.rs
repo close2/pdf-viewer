@@ -170,6 +170,10 @@ pub struct Presenting {
     placing_page: Option<usize>,
     /// How many frames have been asked about the placing.
     placing_asked: u8,
+    /// Whether a refusal, a warning or a repair has been said while the status line was hidden,
+    /// which puts the status line back until the reader next enters or leaves full screen
+    /// ([`Self::heard`], ADR 3981).
+    heard: bool,
 }
 
 /// How many frames a window is given to come to fit the first displayed page.
@@ -207,6 +211,7 @@ impl Default for Presenting {
             placing: None,
             placing_page: None,
             placing_asked: 0,
+            heard: false,
         }
     }
 }
@@ -232,6 +237,7 @@ impl Presenting {
             placing: (placing.fit || placing.centre).then_some(placing),
             placing_page: None,
             placing_asked: 0,
+            heard: false,
         }
     }
 
@@ -287,14 +293,34 @@ impl Presenting {
     ///
     /// Full screen answers [`Chrome::HIDDEN`] outright, because Table 29 names the menu bar, the
     /// window controls and every other window in one sentence and leaves nothing for a flag to
-    /// add. Otherwise it is what §12.2 stated.
+    /// add. Otherwise it is what §12.2 stated. Either way the status line is shown once
+    /// [`Self::heard`] has put it back.
     #[must_use]
     pub const fn chrome(&self) -> Chrome {
-        if self.full_screen {
+        let mut chrome = if self.full_screen {
             Chrome::HIDDEN
         } else {
             self.stated
-        }
+        };
+        chrome.window_ui = chrome.window_ui || self.heard;
+        chrome
+    }
+
+    /// A refusal, a restriction's warning or a repair note is being said: answers whether the
+    /// status line was hidden and is now shown, so that the host applies [`Self::chrome`] again.
+    ///
+    /// **A document does not get to turn the reader's `warn` into `off`** (`CLAUDE.md` principle 3,
+    /// review 2342 finding H02, ADR 3981). Every sentence a window says goes to its status line, and
+    /// Table 147's `/HideWindowUI`, or Table 29's full screen, hides that line — so a document
+    /// asking for its furniture hidden would also be asking for every warning about itself to go
+    /// unseen. Table 147's preference is therefore **declined for that sentence**: the status line
+    /// comes back, carrying it, and stays until the reader next enters or leaves full screen, which
+    /// is the reader's own act on the window's furniture. An `ask` needs none of this: it is a
+    /// modal question, which no chrome flag hides.
+    pub const fn heard(&mut self) -> bool {
+        let hidden = !self.chrome().window_ui;
+        self.heard = true;
+        hidden
     }
 
     /// What a host sends as [`viewer_core::Command::Present`].
@@ -314,6 +340,7 @@ impl Presenting {
     /// Enters or leaves full screen, answering whether the window is full screen now.
     pub const fn toggle(&mut self) -> bool {
         self.full_screen = !self.full_screen;
+        self.heard = false;
         self.full_screen
     }
 
@@ -324,6 +351,9 @@ impl Presenting {
     pub const fn leave(&mut self) -> bool {
         let leaving = self.full_screen;
         self.full_screen = false;
+        if leaving {
+            self.heard = false;
+        }
         leaving
     }
 
@@ -512,6 +542,51 @@ mod tests {
             "Table 29 hides those, and this is not"
         );
         assert_eq!(presenting.mode(), PresentationMode::Off);
+    }
+
+    /// **A document cannot turn the reader's `warn` into `off`** (review 2342 finding H02, ADR
+    /// 3981): `/HideWindowUI` hides the status line, and a refusal, a warning or a repair said then
+    /// brings it back — once, answering that the host must apply the chrome again — and full
+    /// screen's [`Chrome::HIDDEN`] gives way the same; the reader's next entry into or exit from
+    /// full screen puts the document's preference back.
+    #[test]
+    fn a_sentence_the_reader_is_owed_brings_a_hidden_status_line_back() {
+        let mut presenting = Presenting::opening(
+            Opening::default(),
+            &ViewerPreferences {
+                hide_window_ui: true,
+                ..ViewerPreferences::default()
+            },
+        );
+        assert!(!presenting.chrome().window_ui, "/HideWindowUI");
+        assert!(presenting.heard(), "the line was hidden and is shown now");
+        assert!(presenting.chrome().window_ui);
+        assert!(!presenting.heard(), "nothing more to show");
+        assert!(presenting.chrome().tool_bar && presenting.chrome().menu_bar);
+        assert!(presenting.toggle());
+        assert_eq!(
+            presenting.chrome(),
+            Chrome::HIDDEN,
+            "the reader's own act resets it"
+        );
+        assert!(presenting.heard());
+        assert_eq!(
+            presenting.chrome(),
+            Chrome {
+                window_ui: true,
+                ..Chrome::HIDDEN
+            },
+            "only the status line comes back"
+        );
+        assert!(presenting.leave());
+        assert!(
+            !presenting.chrome().window_ui,
+            "the document's preference again"
+        );
+        assert!(
+            !Presenting::default().heard(),
+            "a shown line is not shown twice"
+        );
     }
 
     /// "This entry is meaningful only if the value of the `PageMode` entry in the catalog

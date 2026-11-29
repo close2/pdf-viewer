@@ -16,6 +16,10 @@
 //! **Three things are decided before the level, and refused at every level including `open`**,
 //! because a reader who set `open` said that a player may be started on a clip and nothing more:
 //!
+//! - an embedded clip is handed over only where its `/CT` is a type [`MEDIA_ENDINGS`] names, written
+//!   under that type's ending, and a clip of any other type is refused by name: a file without an
+//!   ending would have its handler chosen by the opener from its content, which is how a desktop
+//!   entry or a Java archive would start a program (review 2339 finding U03, ADR 3982);
 //! - an embedded clip whose bytes begin as an executable or a script does is not handed to any
 //!   handler — `launched`'s test, one act over (ADR 2171);
 //! - a file outside the document is resolved by `resolve_import`'s two rules and by nothing
@@ -203,6 +207,9 @@ pub fn handing(
 ) -> Handing {
     let handed = match media {
         viewer_core::Media::Embedded { name, bytes } => {
+            let Some(file_name) = file_name_for(content_type) else {
+                return Handing::Refuse(declined(document, &name, &unnamed_type(content_type)));
+            };
             if begins_as_a_program(&bytes) {
                 return Handing::Refuse(declined(
                     document,
@@ -212,7 +219,7 @@ pub fn handing(
                 ));
             }
             Handed::Written {
-                file_name: file_name_for(content_type),
+                file_name,
                 name,
                 bytes,
             }
@@ -684,6 +691,16 @@ pub fn hand_media(
         Handed::Written {
             file_name, bytes, ..
         } => {
+            // `handing`'s check again, at the one place a file is written and opened, so that no
+            // route to a `Handed::Written` gives the opener a file whose type it would read from
+            // the content (ADR 3982).
+            if !is_named_by_the_table(file_name) {
+                return Err(not_handed(format!(
+                    "the file would be named {file_name:?}, which carries no ending this \
+                     reader's table of media types chose, and the opener would choose its handler \
+                     from its content"
+                )));
+            }
             let path = write_private(directory, file_name, bytes).map_err(not_handed)?;
             if let Some(ours) = path.parent() {
                 unswept = sweep(directory, ours, std::time::SystemTime::now());
@@ -840,13 +857,16 @@ fn begins_as_a_program(bytes: &[u8]) -> bool {
         .any(|start| bytes.starts_with(start))
 }
 
-/// The registered media types this reader names a temporary file for, and the ending each takes.
+/// The registered media types this reader hands an embedded clip to this machine's player as, and
+/// the ending each takes.
 ///
 /// **The name is this program's, never the document's**, and that is a choice: an opener chooses
 /// the player partly by a file's ending, and a document free to name the file would be choosing
-/// the handler — `launched`'s `RUN_BY_HANDLERS` is the list of endings that run rather than show.
-/// A type this table does not name gets a file without an ending, which the opener reads by its
-/// content (ADR 3202).
+/// the handler — `launched`'s `RUN_BY_HANDLERS` is the list of endings that run rather than show
+/// (ADR 3202). **A type this table does not name is not handed over at all** (ADR 3982): a file
+/// without an ending has its handler chosen from its content, and a desktop entry or a Java
+/// archive is a program to that choice, which no list of magic numbers screens completely. Every
+/// type here is a sound or a picture's container, so the ending the table chose names a player.
 pub const MEDIA_ENDINGS: [(&str, &str); 19] = [
     ("audio/aiff", "aiff"),
     ("audio/basic", "au"),
@@ -869,10 +889,10 @@ pub const MEDIA_ENDINGS: [(&str, &str); 19] = [
     ("video/x-msvideo", "avi"),
 ];
 
-/// The temporary file's name for a clip of `content_type`: `clip`, with [`MEDIA_ENDINGS`]' ending
-/// where the type is one it names.
+/// The temporary file's name for a clip of `content_type`: `clip` with [`MEDIA_ENDINGS`]' ending,
+/// or `None` where the type is not one it names — which [`handing`] refuses (ADR 3982).
 #[must_use]
-pub fn file_name_for(content_type: Option<&str>) -> String {
+pub fn file_name_for(content_type: Option<&str>) -> Option<String> {
     // RFC 2045 section 5.1: a type and subtype are matched case-insensitively, and parameters
     // follow `;`.
     let essence = content_type
@@ -884,7 +904,28 @@ pub fn file_name_for(content_type: Option<&str>) -> String {
                 .iter()
                 .find(|(kind, _)| essence.eq_ignore_ascii_case(kind))
         })
-        .map_or_else(|| "clip".to_owned(), |(_, ending)| format!("clip.{ending}"))
+        .map(|(_, ending)| format!("clip.{ending}"))
+}
+
+/// Whether `file_name` is one [`file_name_for`] answers for a type [`MEDIA_ENDINGS`] names.
+fn is_named_by_the_table(file_name: &str) -> bool {
+    MEDIA_ENDINGS
+        .iter()
+        .any(|(_, ending)| file_name.strip_prefix("clip.") == Some(*ending))
+}
+
+/// Why an embedded clip of `content_type` is not handed over: its type is not one
+/// [`MEDIA_ENDINGS`] names (ADR 3982).
+fn unnamed_type(content_type: Option<&str>) -> String {
+    let stated = content_type.map_or_else(
+        || "it states no type (no /CT)".to_owned(),
+        |kind| format!("its type {kind:?}"),
+    );
+    format!(
+        "{stated} names no type this reader hands a player, and a file of another type would \
+         have its handler chosen by this machine from its content, which can start a program \
+         (ISO 32000-2 Table 285's /CT; this reader starts no program a document carries)"
+    )
 }
 
 #[cfg(test)]

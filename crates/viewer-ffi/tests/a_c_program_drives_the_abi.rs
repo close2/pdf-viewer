@@ -659,14 +659,18 @@ fn the_declined_page_is_titled(program: &Path, union: &Path) {
     let planted = titled(true);
     assert!(
         planted.contains(
-            "window declined: title: quorra_window_union_fixture.pdf — page 1 of 1 — marks drawn \
-             at the library's sixteenths on page 1"
+            "window declined: title: quorra_window_union_fixture.pdf — page 1 of 1 — drawn on the \
+             processor: this window has no graphics device lane — marks drawn at the library's \
+             sixteenths on page 1"
         ),
         "planted, the title does not name the page: {planted}"
     );
     let control = titled(false);
     assert!(
-        control.contains("window declined: title: quorra_window_union_fixture.pdf — page 1 of 1\n"),
+        control.contains(
+            "window declined: title: quorra_window_union_fixture.pdf — page 1 of 1 — drawn on the \
+             processor: this window has no graphics device lane\n"
+        ),
         "unplanted, the title names a decline: {control}"
     );
 }
@@ -681,8 +685,8 @@ fn what_the_titles_say(said: &str) {
         "said: this document asks for its window in the centre of the screen (§12.2's \
          /CenterWindow); this platform places every window itself",
         "window uncentred: 1 resize(s), 0 move(s), then there is nothing to answer with; title: \
-         quorra_window_placed_fixture.pdf — page 1 of 1 — not centred: the platform places this \
-         window",
+         quorra_window_placed_fixture.pdf — page 1 of 1 — drawn on the processor: this window has \
+         no graphics device lane — not centred: the platform places this window",
         // Table 29's `FullScreen`: the link's question held while the deck presents, said and owed
         // as no record, then put up by Escape and answered "Do not" (ADR 2309).
         "window held: presenting 1, 0 question(s) while presenting, \"a question waits until the \
@@ -735,7 +739,9 @@ fn what_the_window_owed(said: &str) {
          labelled \"Cover\" (ok), its thumbnail: ok",
         // Page Down is a message the window sent itself, so nothing is handed back.
         "window frame: 1 picture(s), page 2, 708x1000",
-        "— page 2 of 5 — PDF 2.0 Application Note 001: Black Point Compensation, act Nothing",
+        // A window with no device lane says so after the caption (ADR 3984).
+        "— page 2 of 5 — PDF 2.0 Application Note 001: Black Point Compensation — drawn on the \
+         processor: this window has no graphics device lane, act Nothing",
         // Control + F is the find bar, a widget, so it is handed back; H with nothing selected is
         // the sentence `viewer_host::decide` owes, said by the window.
         "window keys: Control + F is Find, H is Nothing and said \"select some text first",
