@@ -1,0 +1,72 @@
+[
+ {
+  "id": "2369-G01",
+  "kind": "wrong-pixels",
+  "severity": "medium",
+  "principle": "ISO 32000-2 §8.9.6.2 and §8.9.5.1 Table 87 (/ImageMask, /BitsPerComponent); CLAUDE.md principle 1 (no silent error swallowing)",
+  "summary": "A `DCTDecode` image with `/ImageMask true` is drawn as an opaque greyscale picture, not as a stencil. `inconsistent_entries` checks only a stated `/BitsPerComponent` and the `/Decode` pair on a mask, and an image mask may leave `/BitsPerComponent` out, so the image reaches `decode_dct`. `samples_of_frame` then calls `convert_channels` with `is_mask`, which applies `/Decode` to the grey channels and returns. Every pixel keeps alpha 255, and the fill colour that §8.9.6.2 says a stencil paints is never read. The same raster under an explicit `/Mask` masks nothing, because `apply_explicit_mask` treats any non-zero alpha as a mark. Table 87 says a `DCTDecode` filter \"shall always deliver 8-bit samples\" and an image mask's samples are 1 bit, so the file is the kind §8.9.5.1 calls inconsistent. The tree answers it as neither a refusal nor a stencil. The `JPXDecode` route has a stencil reading of its own (`jpx_stencil`), so `DCTDecode` is the one codec route that silently paints a mask as a picture.",
+  "code": "crates/pdf-model/src/image/dispatch.rs:479, 878-907; crates/pdf-model/src/image/dct.rs:108; crates/pdf-model/src/image/convert.rs:513-515; crates/pdf-model/src/image/mask.rs:770-773; crates/pdf-model/src/image/jpx.rs:607",
+  "source": "Read: `samples_of`'s `DCTDecode` arm does not test `painting.is_mask`. `convert_channels`'s `if is_mask { channels_only(rgba); return Ok(()); }` leaves the alpha that `decode_jpeg` set. No test in `crates/pdf-model/src` or `tests` combines `ImageMask` with `DCTDecode` (grep).",
+  "failing_test": "`a_dct_coded_image_mask_is_a_stencil_or_is_refused` in `crates/pdf-model/src/image/tests.rs`: an 8x8 `/ImageMask true /Filter /DCTDecode` image whose one-component frame is white (255), painted with fill red. Assert either `ImageError::Malformed` naming Table 87, or alpha 0 at every pixel (under the default `/Decode [0 1]` a sample of 1 does not mark). Today every pixel comes back `[255,255,255,255]`. A twin test puts the same stream under a DeviceRGB image's `/Mask` and asserts the masked pixels are transparent, or that the mask is reported unusable.",
+  "change": "Decide the reading in an ADR. Either refuse a codec delivering more than one bit under `/ImageMask` in `inconsistent_entries`, citing Table 87's delivered-depth sentence, or threshold the grey frame the way `jpx_stencil` does. Then add the matching arm in `samples_of`.",
+  "fix_group": "G1-stencil-codecs",
+  "execution": "not run: round 2369 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2369-G02",
+  "kind": "wrong-pixels",
+  "severity": "low",
+  "principle": "ISO 32000-2 §7.4.9 (a JPXDecode image's colour space may come from the data), §8.9.6.4, §11.6.5.2 Table 144",
+  "summary": "Two `JPXDecode` images that conform to the standard lose a mask. Table 87 and §7.4.9 let a `JPXDecode` image leave out `/ColorSpace` and take its colour space from the codestream. Two readers of the parent's space still call `colour_space`, which answers an absent entry with `UnsupportedColourSpace { space: \"absent\" }`. (1) `colour_key_entry` asks it for the component count before it reaches its own `JPXDecode` arm (`jpx_sample_domain`), so a colour-key `/Mask` on such an image becomes `MaskEntry::Unusable` and the image is drawn unmasked. (2) `matte_colour` asks it to count Table 144's `/Matte` numbers, so a `/Matte` under such a parent becomes `Matte::Unreadable`. The pre-blending is then left in the samples, and the edges show the matte colour as a halo. `decode_jpx` and `jpx_samples` already resolve the codestream's space (`codestream_colour_space`), which is the count both sites need. Table 144 counts \"the colour space specified by the ColorSpace entry\" and is silent on a parent that has none. Reading §7.4.9's codestream space there is a reading to record in the fix round's ADR, not a quotation.",
+  "code": "crates/pdf-model/src/image/space.rs:311-314; crates/pdf-model/src/image/mask.rs:239-252; crates/pdf-model/src/image/soft_mask.rs:305-308; crates/pdf-model/src/image/jpx.rs:110, 1201",
+  "source": "Read: `colour_space` returns `Err` for `Object::Null` before any codec is consulted. In `colour_key_entry` that `Err` is line 239, ahead of the `jpeg_2000` test on line 244. `inconsistent_entries` already exempts this case (dispatch.rs:909), so the exemption was understood in one place and not in the other two.",
+  "failing_test": "Two tests in `crates/pdf-model/src/image/tests.rs` on a three-component lossless codestream from `pdf-jpx-write`, in an image dictionary with no `/ColorSpace`. (a) `/Mask [0 0 0 0 0 0]` over a codestream with one black pixel: assert that pixel's alpha is 0 and no `Unusable` report is made. Today the report reads \"colour-key /Mask on an image whose colour space this cannot read\". (b) `/SMask` with `/Matte [1 1 1]` and a half-opacity mask: assert the inverted colour (c - m)/a + m. Today the report reads \"/SMask has a /Matte and ...\" and the colour is left pre-blended.",
+  "change": "Give both sites the codestream's component count where `/ColorSpace` is absent and the codec is `JPXDecode`. That is the `jpx_sample_domain` header read that `colour_key_entry` already makes, extended to the colour-specification count.",
+  "fix_group": "G2-jpx-codestream-space",
+  "execution": "not run: round 2369 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2369-G03",
+  "kind": "wrong-pixels",
+  "severity": "low",
+  "principle": "ISO 32000-2 §11.6.5.2 Table 143 (soft-mask /ColorSpace), ADR 1268's reading of a departure",
+  "summary": "A soft mask with no `/ColorSpace` is refused, and the image is drawn opaque. A soft mask that names the wrong one-component space is applied, and its departure is reported. `soft_mask_entry` applies ADR 1268's argument (\"the mask supplies one number per sample and the clause reads that number as the image's opacity\") to a mask stating `/CalGray` or a one-component ICC space. It does not apply it to a mask stating nothing, because `mask_colour_space` errs on the absent entry and the `Err` arm returns `SoftMaskEntry::Unusable`. Both files break Table 143's \"Required; shall be DeviceGray\" in the same way, and on the same argument both carry one number per sample. The case is most likely on a `JPXDecode` mask, whose producer has Table 87's permission to leave `/ColorSpace` out of a base image in mind.",
+  "code": "crates/pdf-model/src/image/soft_mask.rs:155-177; crates/pdf-model/src/image/space.rs:365-375",
+  "source": "Read: the `Err(error) => return SoftMaskEntry::Unusable(format!(\"/SMask colour space: {error}\"))` arm. `as_device_grey` (soft_mask.rs:244) already exists to read a departing mask as DeviceGray.",
+  "failing_test": "`a_soft_mask_stating_no_colour_space_is_read_as_its_values`: a 2x1 DeviceRGB image whose `/SMask` is a 2x1, 8-bit, `/Filter`-free stream with samples `00 FF` and no `/ColorSpace`. Assert alpha 0 then 255, with the departure reported in the words the `/CalGray` case uses. Today both pixels are opaque, and the report says the mask is unusable.",
+  "change": "Treat an absent entry as the departure the one-component arm already handles. Route it through `as_device_grey`, with the departure sentence naming the absence. Where the mask is `JPXDecode` and its codestream has more than one colour channel, keep refusing.",
+  "fix_group": "G2-jpx-codestream-space",
+  "execution": "not run: round 2369 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2369-G04",
+  "kind": "silent-repair",
+  "severity": "low",
+  "principle": "ISO 32000-2 §8.9.5.1 Table 87 (/BitsPerComponent \"shall be consistent with the size of the data samples that the filter delivers\"); CLAUDE.md principle 1",
+  "summary": "A `/BitsPerComponent` that contradicts the depth its codec delivers is ignored without a word. Table 87 names those depths: `CCITTFaxDecode` and `JBIG2Decode` deliver 1-bit samples and `DCTDecode` delivers 8-bit samples. The `CCITTFaxDecode` and `JBIG2Decode` arms hard-code `bits: 1`, and `decode_dct` never reads the entry. `inconsistent_entries` checks this relationship only for image masks. So a `DCTDecode` image stating `/BitsPerComponent 1`, or a CCITT image stating 8, draws at the codec's depth with no repair record and no report. The one place the stated value is still read is `colour_key_entry`, which bounds the ranges by it. A DCT image stating 4 has its valid 8-bit ranges refused there as \"outside 0..15\". The entry is read in one place and ignored in another for the same image. Principle 1 asks that such a departure be refused or recorded, never absorbed.",
+  "code": "crates/pdf-model/src/image/dispatch.rs:479-500, 878-907; crates/pdf-model/src/image/ccitt.rs:146; crates/pdf-model/src/image/jbig2.rs:50; crates/pdf-model/src/image/mask.rs:270-295",
+  "source": "Read: `grep -n BitsPerComponent` over dct.rs, ccitt.rs and jbig2.rs finds no reader. `repair.rs` has `IMAGE_DEPTH_ABSENT` and no class for a contradicting depth.",
+  "failing_test": "`a_depth_the_codec_contradicts_is_recorded`: a `CCITTFaxDecode` image stating `/BitsPerComponent 8`, and a `DCTDecode` one stating 4 with `/Mask [0 255 0 255 0 255]`. Assert that a repair record (a new class `model/image-depth-contradicts-codec`) or a refusal is produced. For the second image, also assert the colour key is bounded by the codec's 8 bits rather than the stated 4. Today neither image records anything, and the second image's key is refused.",
+  "change": "Either add the relationship to `inconsistent_entries` as a refusal, or add a repair class and read every route's depth from the codec, `colour_key_entry` included. The second is the smaller change. The image is drawable, and the codec states its own depth.",
+  "fix_group": "G3-depth-consistency",
+  "execution": "not run: round 2369 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2369-G05",
+  "kind": "teaching",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 4 (comments say why, as what is); ADR 1023",
+  "summary": "The doc comment on `ycck_to_cmyk` reads as two merged comments that contradict each other on a fact. It opens with the summary line \"Undoes Adobe's APP14 transform 2, ...\" and repeats it 19 lines later. Its first half, `# Why the colour space is chosen here rather than left to the decoder`, is about `decode_jpeg_here`'s choice of output space, not about this function. That half says the witness `cmykjpeg.pdf` is \"an Adobe-marked four-component JPEG with no `/Decode`, whose samples are ordinary CMYK\". The second half says \"An Adobe four-component JPEG stores CMYK inverted whichever transform it uses, and a PDF that means the ordinary reading says so with `/Decode [1 0 1 0 1 0 1 0]`\". Both conclude that the marker does not invert and `/Decode` does, which agrees with §7.4.8 and §8.9.5.2. A student cannot tell from the comment which convention an Adobe JPEG uses, and that is exactly the question the comment exists to settle.",
+  "code": "crates/pdf-model/src/image/dct.rs:166-209",
+  "source": "`grep -n \"^/// Undoes Adobe's APP14 transform 2\\|^/// Adobe's APP14 transform 2\" crates/pdf-model/src/image/dct.rs` finds lines 166 and 185.",
+  "failing_test": "Measurement, not a test: the grep in `source` finds one summary line, not two, and the comment makes one statement of the convention. The decoding is unchanged, so `tests::dct` and the `cmykjpeg.pdf` comparison stay green.",
+  "change": "Move the `# Why the colour space is chosen here` section to `decode_jpeg_here`, which makes the choice. Keep one summary line, and state the convention once: the transform delivers the encoder's own convention, and `/Decode` alone decides polarity.",
+  "fix_group": "G4-teaching",
+  "execution": "not run: round 2369 is read-only and builds nothing",
+  "remaining": ""
+ }
+]
