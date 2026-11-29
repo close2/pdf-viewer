@@ -480,7 +480,8 @@ impl Reader {
         }
     }
 
-    /// Records the open `<field>` under §12.7.4.2's fully qualified name, with no value yet.
+    /// Records the open `<field>` under §12.7.4.2's fully qualified name, with no value yet: one
+    /// that holds no `<value>` states none, and an import of it replaces none (ADR 3965).
     ///
     /// `None` where the bounds `forms_data` sets for an FDF file are reached, which is the same
     /// pair of numbers for the same reason: a file claiming more fields or deeper nesting than
@@ -774,10 +775,14 @@ mod tests {
         assert_eq!(value(&data, "b").as_deref(), Some("raw &amp; <kept>"));
     }
 
-    /// A `<field>` with no `<value>` is a field whose value is removed, which is §12.7.8.3.2's
-    /// "replace" over a file that states nothing — the same answer an FDF `<< /T (name) >>` gives.
+    /// A `<field>` with no `<value>` states no value. XFDF 3.0's `field` element has the content
+    /// model `( field* | value* | (value? & value-richtext?) )`, and its `value` "corresponds to
+    /// the V key in the FDF field dictionary"; Table 249 makes that key optional and
+    /// §12.7.8.3.2 replaces only "the values of the entries in the FDF field dictionary". So the
+    /// field is read with no value, which an import reads as leaving the target's standing —
+    /// the same answer an FDF `<< /T (name) >>` gives (ADR 3965).
     #[test]
-    fn a_field_with_no_value_is_a_field_whose_value_is_removed() {
+    fn a_field_with_no_value_states_none_and_replaces_none() {
         let data = read(
             "<xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><fields><field name=\"empty\"/>\
              </fields></xfdf>"

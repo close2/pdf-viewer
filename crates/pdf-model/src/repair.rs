@@ -330,6 +330,10 @@ classes! {
     /// A page label dictionary's `/St` that is no integer of at least 1.
     PAGE_LABEL_ENTRY_UNUSABLE = "model/page-label-entry-unusable", "ISO 32000-2 §12.4.2",
         "a page label range's /St that is no integer of at least 1 was read as 1, its default";
+    /// A page label whose value its range's style writes past this reader's bound.
+    PAGE_LABEL_PAST_A_BOUND = "model/page-label-past-a-bound", "ISO 32000-2 §12.4.2",
+        "a page label's numeric portion past 3999 in Roman numerals or 64 repeated letters was \
+         written in decimal";
 
     // ---- document requirements, §12.11, and media criteria, §13.2.3 ----------------------------
 

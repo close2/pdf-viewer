@@ -5224,6 +5224,7 @@ pub(crate) fn accepted_prefix(
             value: None,
             indices: None,
             on: None,
+            flags: crate::forms_data::FlagChange::Unchanged,
         },
     );
     if field.cyclic || field.kind != Some(FieldKind::Text) || field.flags & FLAG_DO_NOT_SCROLL == 0
@@ -5883,14 +5884,20 @@ impl Field {
         let value = match source {
             // Both of the values that come from outside this document's `/Parent` chain, and
             // neither is read from it: §12.7.8.3.2's "replace" puts another file's value here, and
-            // an FDF field stating no `/V` leaves the widget with no value at all; what a person
-            // entered arrives already in the object type Table 226's `/V` takes — §7.9.2.2's text
-            // string for characters and for §12.7.5.2's state names, an array of them where
-            // §12.7.5.4's field has several items selected.
+            // what a person entered arrives already in the object type Table 226's `/V` takes —
+            // §7.9.2.2's text string for characters and for §12.7.5.2's state names, an array of
+            // them where §12.7.5.4's field has several items selected.
             // `crate::view::ViewState::set_field` builds the second, once, so that this and the
-            // file a save writes cannot disagree about what was chosen.
-            FieldValue::Imported { value, .. } | FieldValue::Edited { value, .. } => value.cloned(),
-            FieldValue::Stored => Some(inherited.get(document, "V")).filter(|v| !v.is_null()),
+            // file a save writes cannot disagree about what was chosen. A `null` is a value that
+            // is none (§7.3.9).
+            FieldValue::Imported {
+                value: Some(value), ..
+            } => Some(value.clone()).filter(|v| !v.is_null()),
+            FieldValue::Edited { value, .. } => value.cloned(),
+            // An FDF field stating no `/V` replaces no value, so the file's own stands (ADR 3965).
+            FieldValue::Imported { value: None, .. } | FieldValue::Stored => {
+                Some(inherited.get(document, "V")).filter(|v| !v.is_null())
+            }
             // §12.7.6.3: the action "shall set the value of the V entry in the field dictionary
             // to that of the DV entry … If no default value is defined for a field, its V entry
             // shall be removed". So the *same* inheritance reads a different entry, and a field
@@ -5912,12 +5919,14 @@ impl Field {
             crate::form::field_entry_unusable(document);
         }
         let flags = match source {
-            FieldValue::Imported { flags: change, .. } => {
+            // Typing into a field changes its value and not its flags: §12.7.8's is the one
+            // statement about a value that carries Table 249's `/Ff` beside it, and an import's
+            // flags stand under what a person typed after it or before it (ADR 3965).
+            FieldValue::Imported { flags: change, .. }
+            | FieldValue::Edited { flags: change, .. } => {
                 change.applied_to(flags.unwrap_or_default())
             }
-            // Typing into a field changes its value and not its flags: §12.7.8's is the one
-            // statement about a value that carries Table 249's `/Ff` beside it.
-            FieldValue::Stored | FieldValue::Default | FieldValue::Edited { .. } => {
+            FieldValue::Stored | FieldValue::Default => {
                 // not a repair: absent is Table 226's default of 0, and a `/Ff` of another type
                 // was logged above as `FIELD_ENTRY_UNUSABLE`.
                 flags.unwrap_or_default()
@@ -5930,7 +5939,11 @@ impl Field {
             value,
             inherited,
             cyclic,
-            overridden: !matches!(source, FieldValue::Stored),
+            // An import that stated no value left the file's own standing (ADR 3965).
+            overridden: !matches!(
+                source,
+                FieldValue::Stored | FieldValue::Imported { value: None, .. }
+            ),
             imported: matches!(source, FieldValue::Imported { .. }),
             imported_rich: match source {
                 FieldValue::Imported { rich, .. } => rich.map(str::to_owned),

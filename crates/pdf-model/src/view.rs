@@ -658,15 +658,24 @@ pub enum FieldValue<'a> {
         /// most one radio button in a field shall be set at a time" then turns off, and `None`
         /// where the edit named no widget and the value alone decides (ADR 3311).
         on: Option<bool>,
+        /// Table 249's `/Ff`, `/SetFf` and `/ClrFf` of an import that stated no value, which
+        /// change the field's flags under what the person typed (ADR 3965).
+        ///
+        /// [`crate::forms_data::FlagChange::Unchanged`] where no import changed them: typing
+        /// changes a value and not its flags.
+        flags: crate::forms_data::FlagChange,
     },
     /// §12.7.8: a value from an FDF file, which replaces `/V` (§12.7.8.3.2).
     Imported {
         /// Table 249's `/V`.
         ///
-        /// `None` is an FDF field that states no `/V` at all, which "replace" makes a field
-        /// whose value is *removed* — the same state a reset leaves a field with no `/DV` in,
-        /// and drawn the same way. It is a different thing from [`Self::Stored`], which is a
-        /// widget nothing has imported into.
+        /// `None` is an FDF field that states no `/V` at all, which leaves the field's own value
+        /// standing: §12.7.8.3.2 replaces "the values of the entries in the FDF field
+        /// dictionary", and Table 249 makes `/V` optional (ADR 3965). The file's `/V` is then
+        /// what is drawn and saved, under the import's flags; a person's entry, an earlier
+        /// import and a reset were resolved when the import was made. A `null` object is a value
+        /// that is none, which a reset with no `/DV` leaves (§12.7.6.3) and §7.3.9 makes the
+        /// same as an absent `/V`.
         value: Option<&'a Object>,
         /// Table 249's `/Ff`, `/SetFf` and `/ClrFf` over Table 227's field flags.
         ///
@@ -956,6 +965,17 @@ pub struct AnnotationView<'a> {
     /// `crate::annotation::decide` sets the stored appearance aside for the image while this is
     /// `true` (ADR 3889).
     pub snapshot: bool,
+    /// The optional content configuration as this view now stands — the layer panel's and the
+    /// actions' changes included — which an annotation's `/OC` is asked against.
+    ///
+    /// ISO 32000-2 §8.11.3.3: "If an annotation contains an OC entry, it shall be visible for
+    /// screen or print only if the flags have the appropriate settings and the group or
+    /// membership dictionary indicates it shall be visible." An annotation that is not visible is
+    /// not there for a pointer, a focus or an announcement either, as a `Hidden` one is not
+    /// (§12.5.3), so `crate::annotation::present` asks this as well as the interpreter does.
+    /// `None` is a document with no `/OCProperties`, where §8.11.4.2 makes every `/OC` inert, and
+    /// a caller that asks about the file alone. ADR 3966.
+    pub layers: Option<&'a OptionalContent>,
 }
 
 /// §12.5.6.22's target media, and how the page is placed on it.
@@ -1191,11 +1211,14 @@ impl ViewState {
 
 impl Entry {
     /// This entry as the statement about a value the appearance path reads.
-    fn as_field_value(&self) -> FieldValue<'_> {
+    ///
+    /// `flags` are an import's flag changes, which stand under the typed value (ADR 3965).
+    fn as_field_value(&self, flags: crate::forms_data::FlagChange) -> FieldValue<'_> {
         FieldValue::Edited {
             value: self.value.as_ref(),
             indices: self.indices.as_deref(),
             on: self.on,
+            flags,
         }
     }
 }

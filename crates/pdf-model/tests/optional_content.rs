@@ -1717,3 +1717,66 @@ fn language_matching_turns_on_all_exact_or_all_preferred_partials_as_a_set() {
         "all preferred partial matches are ON"
     );
 }
+
+/// A page whose one layer is off, carrying a link and a text field's widget on that layer.
+///
+/// Object 5 is [`GROUP`], 6 the link over (10..40, 10..40), 7 the widget over (50..90, 50..90).
+fn interaction_on_a_layer() -> Document {
+    let link = "6 0 obj\n<< /Type /Annot /Subtype /Link /Rect [10 10 40 40] /F 4 /OC 5 0 R \
+                /A << /S /URI /URI (https://example.org/) >> >>\nendobj\n";
+    let widget = "7 0 obj\n<< /Type /Annot /Subtype /Widget /Rect [50 50 90 90] /F 4 /OC 5 0 R \
+                  /FT /Tx /T (field) /V (value) /DA (/Helv 0 Tf 0 g) /P 3 0 R >>\nendobj\n";
+    let bytes = pdf(
+        &format!("{ONE_GROUP_OFF} /AcroForm << /Fields [7 0 R] >>"),
+        "",
+        "",
+        "/Annots [6 0 R 7 0 R]",
+        &format!("{GROUP}{link}{widget}"),
+    );
+    Document::open(bytes).expect("the fixture is a valid PDF")
+}
+
+/// §8.11.3.3: an annotation with `/OC` "shall be visible for screen or print only if … the group
+/// or membership dictionary indicates it shall be visible", and §12.5.3's `Hidden` already says
+/// that an annotation not displayed is not interacted with. So a link and a widget on a layer
+/// that is off are neither followed, nor reached by the pointer or the focus, nor handed to a
+/// host as a control; turning the layer on with the configuration the view holds — not the
+/// document's default — gives all of it back.
+#[test]
+fn a_link_and_a_widget_on_an_off_layer_do_not_interact() {
+    use pdf_model::view::{ViewState, annotation_at, annotation_present, link_at};
+    use pdf_syntax::ObjectId;
+
+    let document = interaction_on_a_layer();
+    let pages = pdf_model::Pages::new(&document);
+    let page = pages.get(0).expect("page one");
+    let mut view = ViewState::of(&document);
+    let widget = ObjectId {
+        number: 7,
+        generation: 0,
+    };
+
+    assert!(
+        link_at(&document, &page, &view, 20.0, 20.0).is_none(),
+        "the link is hidden"
+    );
+    assert!(annotation_at(&document, &page, &view, 60.0, 60.0).is_none());
+    assert!(!annotation_present(&document, widget, &view), "no focus");
+    assert!(
+        pdf_model::form::fields(&document, &page, &view).is_empty(),
+        "no host control over a hidden widget"
+    );
+
+    let group = ObjectId {
+        number: 5,
+        generation: 0,
+    };
+    assert!(view.set_group(group, true), "the layer turns on");
+    assert!(link_at(&document, &page, &view, 20.0, 20.0).is_some());
+    assert_eq!(
+        annotation_at(&document, &page, &view, 60.0, 60.0),
+        Some(widget)
+    );
+    assert!(annotation_present(&document, widget, &view));
+    assert_eq!(pdf_model::form::fields(&document, &page, &view).len(), 1);
+}

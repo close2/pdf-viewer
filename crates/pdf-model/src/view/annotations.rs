@@ -99,6 +99,16 @@ impl ViewState {
         }
     }
 
+    /// The flag changes an import made to this widget's field, which stand under a person's
+    /// entry as well as under the imported value (ADR 3965).
+    pub(super) fn imported_flags(&self, widget: ObjectId) -> crate::forms_data::FlagChange {
+        self.imported
+            .get(&widget)
+            .map_or_else(crate::forms_data::FlagChange::default, |import| {
+                import.field_flags
+            })
+    }
+
     /// Everything this state says about one annotation, gathered once.
     ///
     /// The five questions are asked together, per annotation and per page, so asking them in one
@@ -111,7 +121,7 @@ impl ViewState {
             hidden_by_action: self.annotation_hidden(annotation),
             appearance: self.appearance_for(annotation),
             value: if let Some(edit) = self.edited.get(&annotation) {
-                edit.as_field_value()
+                edit.as_field_value(self.imported_flags(annotation))
             } else if let Some(import) = self.imported.get(&annotation) {
                 FieldValue::Imported {
                     value: import.value.as_ref(),
@@ -139,6 +149,7 @@ impl ViewState {
             displayed: self.displayed(annotation),
             scripted: self.scripted(annotation),
             snapshot: self.shows_snapshot(annotation),
+            layers: self.optional_content.as_ref(),
         }
     }
 
@@ -174,6 +185,7 @@ impl ViewState {
             None => AnnotationView {
                 purpose: self.purpose,
                 paper: self.paper,
+                layers: self.optional_content.as_ref(),
                 ..AnnotationView::default()
             },
         }

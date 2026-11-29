@@ -90,20 +90,46 @@ impl ViewState {
         };
         let mut named = NamedPageAppearances::default();
         let mut awaiting = Vec::new();
-        // An import is the later statement about every field it replaces, after a reset and after
-        // what a person typed alike (ADR 1796).
-        let replaced: BTreeSet<ObjectId> = matched.iter().map(|(widget, _)| *widget).collect();
+        // §12.7.8.3.2 replaces "the values of the entries in the FDF field dictionary", so an
+        // import replaces what it states and nothing else (ADR 3965). Each earlier import's
+        // entries are kept to be stood under the new one's.
+        let earlier: BTreeMap<ObjectId, crate::forms_data::Import> = matched
+            .iter()
+            .filter_map(|(widget, _)| Some((*widget, self.imported.get(widget)?.clone())))
+            .collect();
+        // An import that states a value is the later statement about that value, after a reset
+        // and after what a person typed alike (ADR 1796). One that states none replaces neither.
+        let replaced: BTreeSet<ObjectId> = matched
+            .iter()
+            .filter(|(_, import)| import.value.is_some())
+            .map(|(widget, _)| *widget)
+            .collect();
         self.forget_statements(&table, &replaced);
+        let siblings: BTreeMap<ObjectId, &[ObjectId]> = table
+            .values()
+            .flat_map(|widgets| {
+                widgets
+                    .iter()
+                    .map(move |widget| (*widget, widgets.as_slice()))
+            })
+            .collect();
         for (widget, import) in &matched {
             let mut import = import.clone();
-            import.value = held_to_max_len(
-                document,
-                *widget,
-                self.script_char_limit(*widget),
-                import.value.take(),
-            );
+            let stated = import.value.take().map(|value| {
+                in_the_fields_terms(
+                    document,
+                    *widget,
+                    // not a repair: every matched widget is in the table it was matched from,
+                    // and none names no siblings to map an `/Opt` position onto.
+                    siblings.get(widget).copied().unwrap_or_default(),
+                    value,
+                )
+            });
+            import.value =
+                held_to_max_len(document, *widget, self.script_char_limit(*widget), stated);
             named.resolve(document, *widget, &mut import, &mut outcome, &mut awaiting);
             self.import_options(document, *widget, import.options.as_deref());
+            let import = self.under_the_import(document, *widget, import, earlier.get(widget));
             self.imported.insert(*widget, import);
         }
         self.awaiting.append(&mut awaiting);
@@ -112,6 +138,42 @@ impl ViewState {
         // An import changes values, and Table 224's `/CO` recalculates on any change.
         self.recalculate(document, &widgets_by_field_name(document));
         outcome
+    }
+
+    /// One import over what already stands for the widget: §12.7.8.3.2 replaces the entries the
+    /// FDF field states, so every entry it does not state is the earlier import's, where there
+    /// was one (ADR 3965).
+    ///
+    /// The value is the one entry with a fourth source beside the file and an earlier import. A
+    /// person's entry stays in the log above the import and answers for itself; a reset's `/DV`
+    /// is taken into the import here, a `null` where the field has none (§12.7.6.3's "its V
+    /// entry shall be removed"), because the import stands over the reset in
+    /// [`ViewState::annotation`]'s order. Where neither and no earlier import stated one, the
+    /// value stays unstated and the file's `/V` is what the field holds.
+    fn under_the_import(
+        &mut self,
+        document: &Document,
+        widget: ObjectId,
+        mut import: crate::forms_data::Import,
+        earlier: Option<&crate::forms_data::Import>,
+    ) -> crate::forms_data::Import {
+        if let Some(earlier) = earlier {
+            import.field_flags = earlier.field_flags.then(import.field_flags);
+            import.annotation_flags = earlier.annotation_flags.then(import.annotation_flags);
+            import.icon_fit = import.icon_fit.or_else(|| earlier.icon_fit.clone());
+            import.appearance = import.appearance.or_else(|| earlier.appearance.clone());
+            import.actions = import.actions.or_else(|| earlier.actions.clone());
+            if import.value.is_none() {
+                import.value.clone_from(&earlier.value);
+                import.rich_value = import.rich_value.or_else(|| earlier.rich_value.clone());
+            }
+        } else if import.value.is_none() && self.reset.remove(&widget) {
+            let object = document.get(widget);
+            import.value = Some(object.as_dict().map_or(Object::Null, |dict| {
+                Inherited::of(document, dict).get(document, "DV")
+            }));
+        }
+        import
     }
 
     /// States Table 249's `/Opt` for one widget of a choice field: ISO 32000-2 §12.7.8.3.2's
@@ -268,7 +330,11 @@ impl ViewState {
             .copied()
             // not a repair: a script's override of the read-only flag when one has set it, else
             //   the file's own flag stands; nothing is replaced.
-            .filter(|widget| !read_only.unwrap_or_else(|| is_read_only(document, *widget)))
+            .filter(|widget| {
+                !read_only.unwrap_or_else(|| {
+                    is_read_only(document, *widget, self.imported_flags(*widget))
+                })
+            })
             .collect();
         // A selected button is its on-state name, with the widget kept beside it, and a value of a
         // shape the field's type cannot hold is no edit of it (ADR 3311).
@@ -663,9 +729,95 @@ impl ViewState {
     /// [`ViewState::annotation`] would answer with, which is the one the appearance is drawn from
     /// — so a caller looking at this and a caller looking at the page are looking at one reading.
     pub fn edits(&self) -> impl Iterator<Item = (ObjectId, FieldValue<'_>)> {
-        self.edited
-            .iter()
-            .map(|(widget, entered)| (*widget, entered.as_field_value()))
+        self.edited.iter().map(|(widget, entered)| {
+            (
+                *widget,
+                entered.as_field_value(self.imported_flags(*widget)),
+            )
+        })
+    }
+}
+
+/// An imported value read back from the terms a submission exports it in, so that this program's
+/// export and its import are inverses (ADR 3968).
+///
+/// The two clauses `crate::submission::choice_export` and `crate::submission::button_export`
+/// apply, read the other way:
+///
+/// - §12.7.5.4: an `/Opt` pair's first element is "the export value that shall be used when
+///   exporting interactive form field data from the document", while `/V` names the second, the
+///   option's text. A string that is an option's export value is that option's text; one that
+///   is no export value is left as stated, so a file that states the text is read as it was.
+/// - Table 230's `/Opt` for a check box or a radio button: "\[e]ach entry shall be a text string
+///   representing the on state of the corresponding widget annotation". A text string that is
+///   the entry at a widget's position among `siblings` — the field's widgets, in the order the
+///   export counts them — is that widget's on state's name, which is what `/V` holds. A name is
+///   already a state and is left as stated.
+fn in_the_fields_terms(
+    document: &Document,
+    widget: ObjectId,
+    siblings: &[ObjectId],
+    value: Object,
+) -> Object {
+    use crate::appearance::{Field, FieldKind};
+
+    let object = document.get(widget);
+    let Some(dict) = object.as_dict() else {
+        return value;
+    };
+    let field = Field::read(document, dict, FieldValue::Stored);
+    match field.kind {
+        Some(FieldKind::Choice { .. }) => {
+            let options = crate::form::options(document, &field);
+            let text_of = |item: Object| -> Object {
+                let Object::String(bytes) = &item else {
+                    return item;
+                };
+                let stated = pdf_syntax::text_string(bytes);
+                options
+                    .iter()
+                    .find(|option| option.export.as_deref() == Some(stated.as_str()))
+                    .map_or(item, |option| {
+                        Object::String(
+                            pdf_syntax::text_string::encode_text_string(&option.label).into(),
+                        )
+                    })
+            };
+            match value {
+                Object::Array(items) => Object::Array(items.into_iter().map(text_of).collect()),
+                other => text_of(other),
+            }
+        }
+        Some(FieldKind::Button { toggling: true }) => {
+            let Object::String(bytes) = &value else {
+                return value;
+            };
+            let stated = pdf_syntax::text_string(bytes);
+            let options = field
+                .chain()
+                .into_iter()
+                .map(|source| document.get_key(source, "Opt"))
+                .find(|options| options.as_array().is_some());
+            let position = options
+                .as_ref()
+                .and_then(Object::as_array)
+                .and_then(|options| {
+                    options.iter().position(|option| {
+                        document
+                            .resolve(option)
+                            .as_string()
+                            .is_some_and(|text| pdf_syntax::text_string(text) == stated)
+                    })
+                });
+            position
+                .and_then(|position| siblings.get(position))
+                .and_then(|sibling| {
+                    let object = document.get(*sibling);
+                    crate::appearance::on_state(document, object.as_dict()?)
+                })
+                .map_or(value, Object::Name)
+        }
+        _ => value,
     }
 }
 
@@ -1002,11 +1154,21 @@ pub(super) fn held_to_max_len(
     ))
 }
 
-fn is_read_only(document: &Document, widget: ObjectId) -> bool {
+/// Whether Table 227's `ReadOnly` reaches this widget: the file's `/Ff` up the `/Parent` chain,
+/// under `imported`, the change Table 249's entries of an import made to it, which stands over the
+/// file's flags here as it does for the drawing (ADR 3965).
+fn is_read_only(
+    document: &Document,
+    widget: ObjectId,
+    imported: crate::forms_data::FlagChange,
+) -> bool {
     document.get(widget).as_dict().is_some_and(|dict| {
-        Inherited::of(document, dict)
+        // not a repair: absent is Table 226's default of 0, which the form's own reading logs
+        // where it is of another type.
+        let stated = Inherited::of(document, dict)
             .integer(document, "Ff")
-            .is_some_and(|flags| flags & 1 != 0)
+            .unwrap_or_default();
+        imported.applied_to(stated) & 1 != 0
     })
 }
 

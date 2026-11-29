@@ -106,7 +106,7 @@ impl ViewState {
             let Some(dict) = document.get(widget).as_dict().cloned() else {
                 continue;
             };
-            let value = entered.as_field_value();
+            let value = entered.as_field_value(self.imported_flags(widget));
             // Table 231 bit 14's NOTE, above. The same reading that makes `field_value` answer
             // with bullets is what decides it, so a field whose value a host is not allowed to
             // read back is a field whose value this does not store — one predicate, not two.
@@ -473,8 +473,9 @@ impl ViewState {
     /// it states none (ADR 1648); `/Ff` on the field §12.7.4.2 names, as Table 249 says, "the
     /// form's corresponding field dictionary"; `/F` on the widget. Table 234's `/I` goes, as it
     /// goes for a typed value: an index left beside a value it does not describe is a file
-    /// contradicting itself. A field a person typed into after the import is written by the
-    /// edits above and not here — the later statement stands — and a password field's value is
+    /// contradicting itself. The value of a field a person typed into is written by the edits
+    /// above and not here — the later statement stands — and an import that stated no value
+    /// writes none (ADR 3965); the flags are written either way. A password field's value is
     /// withheld by the same predicate.
     fn write_imported_values(
         &self,
@@ -484,52 +485,27 @@ impl ViewState {
     ) {
         for (widget, import) in &self.imported {
             let widget = *widget;
-            if self.edited.contains_key(&widget) {
-                continue;
-            }
             let Some(dict) = document.get(widget).as_dict().cloned() else {
                 continue;
             };
+            // A person's entry after the import is written by the edits above, and an import
+            // that stated no value left the field's own: in both the import's other entries are
+            // still its own to write (ADR 3965).
+            let states_the_value = import.value.is_some() && !self.edited.contains_key(&widget);
             let value = FieldValue::Imported {
                 value: import.value.as_ref(),
                 flags: import.field_flags,
                 rich: import.rich_value.as_deref(),
             };
-            if crate::appearance::field_text_value(document, &dict, value)
-                .is_some_and(|shown| shown.obscured)
-            {
-                withheld.push(field_name_of(document, widget));
-                continue;
-            }
-            let (id, _) = holder(document, widget, dict.clone());
-            let Some(mut field) = update.current(document, id) else {
-                continue;
-            };
-            let toggling = toggles(document, &dict);
-            match import.value.as_ref() {
-                Some(object) if toggling => {
-                    field.insert(Name::new(&b"V"[..]), state_name(object));
+            if states_the_value {
+                if crate::appearance::field_text_value(document, &dict, value)
+                    .is_some_and(|shown| shown.obscured)
+                {
+                    withheld.push(field_name_of(document, widget));
+                    continue;
                 }
-                Some(object) => {
-                    field.insert(Name::new(&b"V"[..]), object.clone());
-                }
-                // An FDF field stating no `/V` removes the value it replaces. That is this
-                // program's choice, not the clause's: Table 249 makes `/V` optional and
-                // §12.7.8.3.2's replacement sentence speaks of entries the FDF field states, so
-                // the standard settles neither this nor keeping the value (ADR 0090 as qualified
-                // by ADR 2816 section 6).
-                None => {
-                    field.remove("V");
-                }
+                Self::write_imported_value(document, update, widget, &dict, import);
             }
-            if let Some(rich) = import.rich_value.as_deref() {
-                field.insert(
-                    Name::new(&b"RV"[..]),
-                    Object::String(pdf_syntax::text_string::encode_text_string(rich).into()),
-                );
-            }
-            field.remove("I");
-            update.put(id, Object::Dictionary(field));
             if !import.field_flags.is_unchanged() {
                 let stated = crate::appearance::Field::read(document, &dict, FieldValue::Stored);
                 let named = named_field(document, widget);
@@ -551,23 +527,62 @@ impl ViewState {
                 );
                 update.put(widget, Object::Dictionary(current));
             }
-            // An imported `/AP` is the FDF producer's own appearance and was written as it came;
-            // one constructed here would replace it with this program's reading of the value.
-            if import.appearance.is_none() {
-                update.write_appearance(
-                    document,
-                    widget,
-                    &dict,
-                    value,
-                    self.displayed(widget),
-                    self.scripted(widget),
-                );
-            }
-            if toggling {
-                update.write_state(document, widget, &dict, value, import.value.as_ref());
+            if states_the_value {
+                // An imported `/AP` is the FDF producer's own appearance and was written as it
+                // came; one constructed here would replace it with this program's reading of the
+                // value.
+                if import.appearance.is_none() {
+                    update.write_appearance(
+                        document,
+                        widget,
+                        &dict,
+                        value,
+                        self.displayed(widget),
+                        self.scripted(widget),
+                    );
+                }
+                if toggles(document, &dict) {
+                    update.write_state(document, widget, &dict, value, import.value.as_ref());
+                }
             }
             update.stamp_annotation(document, widget);
         }
+    }
+
+    /// One import's `/V` and `/RV`, on the dictionary [`holder`] finds, with Table 234's `/I`
+    /// removed beside the new value.
+    fn write_imported_value(
+        document: &Document,
+        update: &mut Update,
+        widget: ObjectId,
+        dict: &Dictionary,
+        import: &crate::forms_data::Import,
+    ) {
+        let (id, _) = holder(document, widget, dict.clone());
+        let Some(mut field) = update.current(document, id) else {
+            return;
+        };
+        match import.value.as_ref() {
+            // A `null` is a value that is none, which a reset with no `/DV` leaves the field
+            // with (§12.7.6.3, §7.3.9); an import that stated none is not written here at all.
+            None | Some(Object::Null) => {
+                field.remove("V");
+            }
+            Some(object) if toggles(document, dict) => {
+                field.insert(Name::new(&b"V"[..]), state_name(object));
+            }
+            Some(object) => {
+                field.insert(Name::new(&b"V"[..]), object.clone());
+            }
+        }
+        if let Some(rich) = import.rich_value.as_deref() {
+            field.insert(
+                Name::new(&b"RV"[..]),
+                Object::String(pdf_syntax::text_string::encode_text_string(rich).into()),
+            );
+        }
+        field.remove("I");
+        update.put(id, Object::Dictionary(field));
     }
 
     /// Writes what scripts set on each widget's field as the entries the standard draws a widget
