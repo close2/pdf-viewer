@@ -293,9 +293,10 @@ pub(crate) fn run(
         &[plan.source],
         Duplicates::Copy,
         &plan.names,
-        // `pages` edits one document's page list and states nothing about the document itself,
-        // so §14.3.3's entries are the source's and the engine writes none of its own.
-        &[],
+        // `pages` edits one document's page list and states nothing about the document itself:
+        // §14.4's permanent identifier is the source's, and the engine writes no §14.3.3 entry
+        // of its own (ADR 3971).
+        merge::Identity::SameDocument(at),
         sinks,
         protect,
         report,

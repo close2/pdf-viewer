@@ -1884,10 +1884,11 @@ pub(super) const WRITER_EMITS: &[&str] = &[
     // this writer emits.
     "file-structure/nothing-after-the-last-end-of-file-marker",
     // ISO 19005-2 section 6.1.3, ISO 19005-4 section 5.1: §14.4's pair of identifiers, which
-    // `pdf_syntax::serialize` writes into the trailer of every file it creates — the source's
-    // own permanent identifier where it had one, and a digest of the bytes written for the
-    // changing half — answered by reading the serializer rather than by building anything (ADR
-    // 0955).
+    // `pdf_syntax::serialize` writes into the trailer of every file it emits — the source's own
+    // permanent identifier where it had one, because the conversion names it
+    // (`Assembly::set_permanent_identifier`, ADR 3971), and a digest of the bytes written for
+    // the changing half — answered by reading the serializer rather than by building anything
+    // (ADR 0955).
     "file-structure/file-identifier",
     // ISO 19005-2 section 6.1.13's object-count limit, and the one row of that subclause with a
     // remedy — `doc/pdf-a-mitigations.md` section 13.3. The serializer writes the objects the

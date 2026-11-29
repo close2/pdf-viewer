@@ -601,6 +601,8 @@ pub struct Assembly<'a> {
     pub(crate) root: Option<ObjectId>,
     /// The output's §14.3.3 document information dictionary, where the caller carries one.
     pub(crate) info: Option<ObjectId>,
+    /// §14.4's permanent identifier, where the output is a source document rewritten.
+    pub(crate) permanent: Option<Vec<u8>>,
 }
 
 impl<'a> Assembly<'a> {
@@ -613,6 +615,7 @@ impl<'a> Assembly<'a> {
             placed: BTreeMap::new(),
             root: None,
             info: None,
+            permanent: None,
         }
     }
 
@@ -755,6 +758,15 @@ impl<'a> Assembly<'a> {
     /// Names the output's §14.3.3 document information dictionary, where one is carried.
     pub fn set_info(&mut self, id: Option<ObjectId>) {
         self.info = id;
+    }
+
+    /// Names §14.4's permanent identifier the output keeps, where it is a source rewritten.
+    ///
+    /// `None`, the default, is a new document: both elements of `/ID` are then the digest of the
+    /// bytes written. `Some` is the same document updated, and the first element is this one
+    /// (ADR 3971). [`permanent_identifier`] reads a source's.
+    pub fn set_permanent_identifier(&mut self, identifier: Option<Vec<u8>>) {
+        self.permanent = identifier;
     }
 
     /// Appends a slot and answers its number.
@@ -1650,15 +1662,13 @@ fn write_file<W: Write>(
 
     let start = sink.at;
     let size = u64::from(tally.objects).saturating_add(1);
-    cross_reference(
-        form,
-        &mut sink,
-        &entries,
-        size,
+    let roots = Roots {
         root,
-        assembly.info,
+        info: assembly.info,
         encrypt,
-    )?;
+        permanent: assembly.permanent.as_deref(),
+    };
+    cross_reference(form, &mut sink, &entries, size, roots)?;
     let mut tail = String::new();
     let _ = write!(tail, "startxref\n{start}\n%%EOF\n");
     sink.put(tail.as_bytes())?;
@@ -2186,9 +2196,7 @@ fn cross_reference<W: Write>(
     sink: &mut Counted<'_, W>,
     entries: &[Entry],
     size: u64,
-    root: ObjectId,
-    info: Option<ObjectId>,
-    encrypt: Option<ObjectId>,
+    roots: Roots<'_>,
 ) -> Result<(), SerializeError> {
     match form {
         Form::Table => {
@@ -2203,9 +2211,9 @@ fn cross_reference<W: Write>(
                     Entry::InStream { .. } => u64::MAX,
                 })
                 .collect();
-            cross_reference_table(sink, &offsets, size, root, info, encrypt)
+            cross_reference_table(sink, &offsets, size, roots)
         }
-        Form::Stream => cross_reference_stream(sink, entries, size, root, info, encrypt),
+        Form::Stream => cross_reference_stream(sink, entries, size, roots),
     }
 }
 
@@ -2213,9 +2221,7 @@ fn cross_reference_table<W: Write>(
     sink: &mut Counted<'_, W>,
     offsets: &[u64],
     size: u64,
-    root: ObjectId,
-    info: Option<ObjectId>,
-    encrypt: Option<ObjectId>,
+    roots: Roots<'_>,
 ) -> Result<(), SerializeError> {
     let mut text = String::from("xref\n");
     // One subsection covering every number, because a whole file has no gaps: the objects are
@@ -2233,7 +2239,7 @@ fn cross_reference_table<W: Write>(
     }
     sink.put(text.as_bytes())?;
     sink.put(b"trailer\n")?;
-    let trailer = trailer_dictionary(size, root, info, encrypt, sink.digest());
+    let trailer = trailer_dictionary(size, roots, sink.digest());
     let mut buffer = Vec::new();
     write::object(&Object::Dictionary(trailer), &mut buffer);
     buffer.push(b'\n');
@@ -2245,9 +2251,7 @@ fn cross_reference_stream<W: Write>(
     sink: &mut Counted<'_, W>,
     entries: &[Entry],
     size: u64,
-    root: ObjectId,
-    info: Option<ObjectId>,
-    encrypt: Option<ObjectId>,
+    roots: Roots<'_>,
 ) -> Result<(), SerializeError> {
     // The stream is an object and its own entry has to be in it, so it takes the next number
     // and its offset is where it is about to be written.
@@ -2296,7 +2300,7 @@ fn cross_reference_stream<W: Write>(
     let field = u32::try_from(at).map_err(|_| SerializeError::OffsetTooLarge { offset: at })?;
     wide_row(1, field, 0, third, &mut data);
 
-    let mut dict = trailer_dictionary(size.saturating_add(1), root, info, encrypt, sink.digest());
+    let mut dict = trailer_dictionary(size.saturating_add(1), roots, sink.digest());
     dict.insert(
         Name::new(&b"Type"[..]),
         Object::Name(Name::new(&b"XRef"[..])),
@@ -2380,13 +2384,13 @@ pub(crate) fn row(kind: u8, second: u32, third: u16, out: &mut Vec<u8>) {
 /// The `/ID` the line below writes is a direct array of two direct strings, which is what Table
 /// 15 requires of an encrypted file — with an `/Encrypt` present, both "shall be direct objects
 /// and shall be unencrypted" — and is what [`identify`] has always written.
-fn trailer_dictionary(
-    size: u64,
-    root: ObjectId,
-    info: Option<ObjectId>,
-    encrypt: Option<ObjectId>,
-    digest: [u8; 16],
-) -> Dictionary {
+fn trailer_dictionary(size: u64, roots: Roots<'_>, digest: [u8; 16]) -> Dictionary {
+    let Roots {
+        root,
+        info,
+        encrypt,
+        permanent,
+    } = roots;
     let mut trailer = Dictionary::new();
     trailer.insert(
         Name::new(&b"Size"[..]),
@@ -2399,38 +2403,76 @@ fn trailer_dictionary(
     if let Some(encrypt) = encrypt {
         trailer.insert(Name::new(&b"Encrypt"[..]), Object::Reference(encrypt));
     }
-    identify(&mut trailer, digest);
+    identify(&mut trailer, permanent, digest);
     trailer
 }
 
-/// §14.4's file identifier, for a file that is being *created* rather than updated.
+/// The four things a trailer names, besides its `/Size`: the catalog, the information
+/// dictionary, the encryption dictionary, and the permanent half of §14.4's identifier.
+#[derive(Clone, Copy)]
+struct Roots<'r> {
+    /// Table 15's `/Root`.
+    root: ObjectId,
+    /// Table 15's `/Info`, where the output carries one.
+    info: Option<ObjectId>,
+    /// Table 15's `/Encrypt`, where the output is encrypted.
+    encrypt: Option<ObjectId>,
+    /// §14.4's first identifier, where the output is the same document rewritten
+    /// ([`Assembly::set_permanent_identifier`]).
+    permanent: Option<&'r [u8]>,
+}
+
+/// §14.4's file identifier, for a whole file this writer emits.
+///
+/// > The first byte string shall be a permanent identifier based on the contents of the PDF file
+/// > at the time it was originally created and shall not change when the PDF file is updated.
 ///
 /// > When a PDF file is first written, both identifiers shall be set to the same value.
 ///
-/// A derived file is written for the first time here, so that sentence is the whole rule and
-/// both elements are one value. Neither is the source's: two pieces of one document are two
-/// files, and a permanent identifier they shared would say they were versions of each other.
+/// Errata Collection 3's Issue #328 struck *contents of the* out of the first sentence and
+/// *'s contents* out of the second's "changing identifier", so neither half is a claim about
+/// what the file says.
 ///
-/// The clause's first element "shall be a permanent identifier based on the PDF file at the
-/// time it was originally created" and the second one "based on the PDF file at the time it was
-/// last updated" — Errata Collection 3's Issue #328 struck *contents of the* and *'s contents*
-/// out of the two sentences, so neither is a claim about what the file says. A later §7.5.6
-/// update to one of these pieces carries the first element through unchanged, which
-/// [`crate::write`] already does.
+/// **Which of the two cases a file is, is the caller's word**, because only the verb knows
+/// whether it made a new document or rewrote one (ADR 3971). A verb that makes a new document —
+/// a split's piece, a merge — names no permanent identifier, and the file is "first written":
+/// both elements are one value, and neither is a source's, since two pieces sharing one would
+/// say they were versions of each other. A verb that rewrites one document — `optimize`,
+/// `pages`, an archival conversion — names the source's first element, which is carried through
+/// unchanged, and the second is new: the file was updated, and the clause's own test — "\[i]f
+/// only the first identifier matches, a different version of the correct PDF file has been
+/// found" — then answers a file specification that names the original. That is what
+/// [`crate::write`]'s incremental update already does.
 ///
-/// The value is a digest of the bytes written so far, which is §14.4's own kind of answer — its
-/// suggested computation named the time, the location and the size — and is a function of the
-/// output alone, so the same plan over the same sources produces the same file. That
-/// determinism is deliberate and is RFC 0002 section 9's first layer: qpdf needs `--deterministic-id`
-/// to promise it, and here it is the only behaviour. The digest is this writer's choice; §14.4
-/// suggested MD5 by name until Issue #691 struck the example, and uniqueness rather than
-/// collision resistance is all the entry asks of it.
-fn identify(trailer: &mut Dictionary, digest: [u8; 16]) {
-    let value = Object::String(digest.to_vec().into());
+/// The changing value is a digest of the bytes written so far, which is §14.4's own kind of
+/// answer — its suggested computation named the time, the location and the size — and is a
+/// function of the output alone, so the same plan over the same sources produces the same file.
+/// That determinism is deliberate and is RFC 0002 section 9's first layer: qpdf needs
+/// `--deterministic-id` to promise it, and here it is the only behaviour. The digest is this
+/// writer's choice; §14.4 suggested MD5 by name until Issue #691 struck the example, and
+/// uniqueness rather than collision resistance is all the entry asks of it.
+fn identify(trailer: &mut Dictionary, permanent: Option<&[u8]>, digest: [u8; 16]) {
+    let changing = Object::String(digest.to_vec().into());
+    let permanent = permanent.map_or_else(
+        || changing.clone(),
+        |first| Object::String(first.to_vec().into()),
+    );
     trailer.insert(
         Name::new(&b"ID"[..]),
-        Object::Array(vec![value.clone(), value]),
+        Object::Array(vec![permanent, changing]),
     );
+}
+
+/// §14.4's permanent identifier a document states: the first element of its trailer's `/ID`.
+///
+/// `None` where the trailer states no `/ID`, or one whose first element is not a string. Table
+/// 15 requires the array and its two strings to be direct where the file is encrypted; an
+/// indirect one in an unencrypted file is resolved rather than refused.
+#[must_use]
+pub fn permanent_identifier(document: &Document) -> Option<Vec<u8>> {
+    let stated = document.resolve(document.trailer().get("ID")?);
+    let first = document.resolve(stated.as_array()?.first()?);
+    first.as_string().map(<[u8]>::to_vec)
 }
 
 /// A sink that counts what has gone through it and digests it as it goes.

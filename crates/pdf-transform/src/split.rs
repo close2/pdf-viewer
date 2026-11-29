@@ -48,15 +48,23 @@
 //! what the pages *look like*: `/Version`, `/Lang`, `/ViewerPreferences`, `/PageLayout`,
 //! `/PageMode`, §8.11's `/OCProperties`, §12.7.3's `/AcroForm`, §14.11.5's
 //! `/OutputIntents` and — through `crate::structure` (ADR 0834) — §14.7's
-//! `/StructTreeRoot` and `/MarkInfo`.
+//! `/StructTreeRoot` and `/MarkInfo`; and three that state something about the content that
+//! crosses — `/URI`, `/Extensions` and `/NeedsRendering` (ADR 3970).
 //!
 //! It also carries RFC 0002 section 6.1's three document-level constructs (ADR 0862), and
 //! `carry_navigation` holds the derivation of each: §12.3.3's outline pruned to the items that
 //! reach the piece, §12.4.2's labels recomputed one entry per page, and §12.3.2.4's named
 //! destinations subsetted to the ones that resolve inside it. Everything else the source catalog
-//! states — `/Metadata`, `/Threads`, `/Collection` and the rest of `NOT_CARRIED` — is **not
-//! carried, and every one of them is named in a warning**, because a construct nobody thought
-//! about would otherwise be a construct nobody is told about.
+//! states — `/Metadata`, `/Threads`, `/Collection`, `/AF` and the rest of `NOT_CARRIED`, and any
+//! key no table lists — is **not carried, and every one of them is named in a warning**, found by
+//! difference against the piece's own catalog so that a construct nobody thought about is named
+//! too.
+//!
+//! # Signatures
+//!
+//! A piece is a file no signature was computed over, so every signature field crosses without
+//! its `/V`, named in a warning, and Table 225's bit 2 is cleared where none is left —
+//! `crate::signatures`, which every whole-file verb shares (ADR 3969).
 //!
 //! # Encryption
 //!
@@ -89,6 +97,7 @@ use rayon::prelude::{IndexedParallelIterator, IntoParallelRefIterator, ParallelI
 
 use crate::pattern::{Fill, Pattern};
 use crate::range::Selection;
+use crate::signatures::Unsigning;
 use crate::structure::{CarriedPage, Carry, Host};
 use crate::{Declined, Origin, Output, Protect, Refusal, Report, Sinks, Warning, structure};
 
@@ -168,8 +177,17 @@ pub(crate) const INHERITABLE: [&str; 4] = ["Resources", "MediaBox", "CropBox", "
 /// state one on page one — which is the walk finding what the reading had missed. The clause
 /// makes it the right entry to carry as well as the observed one: a piece's pages mark with the
 /// colours the source's pages marked with, and the intent is what says so.
-const CARRIED: [&str; 8] = [
+///
+/// **Three entries are here because each is a statement about content that crosses**, and the
+/// piece would otherwise mean less by it. Table 29's `/URI` is "\[a] URI dictionary containing
+/// document-level information for URI (uniform resource identifier) actions", and §12.6.4.8's
+/// `/Base` is what relative URI actions resolve against: the links cross, so the base they
+/// resolve against does. §7.12's `/Extensions` names the developer extensions the document's
+/// content uses, and the content crosses byte for byte. `/NeedsRendering` is a claim about
+/// the `/XFA` packet, and `/AcroForm` crosses whole with it (ADR 3970).
+const CARRIED: [&str; 11] = [
     "Version",
+    "Extensions",
     "Lang",
     "ViewerPreferences",
     "PageLayout",
@@ -177,18 +195,35 @@ const CARRIED: [&str; 8] = [
     "OCProperties",
     "AcroForm",
     "OutputIntents",
+    "URI",
+    "NeedsRendering",
 ];
 
-/// The catalog entries a piece does not carry and names in a warning where the source has one.
+/// The catalog entries a piece does not carry, each named in a warning where the source has one.
 ///
-/// Every one of them is a document-level construct whose *subsetting* is a decision RFC 0002
-/// §6.1 describes and this verb has not taken. Listing them here rather than warning about
-/// whatever is left over is deliberate: a construct nobody thought about is then a construct
-/// nobody is told about, and this array is where the thinking is recorded.
+/// This array is where the reason for each is recorded; **it is not what decides the warning**.
+/// [`name_what_was_left`] warns about every source entry the piece's catalog does not state, by
+/// difference, so an entry nobody listed — a later edition's, a producer's private key — is
+/// named too rather than dropped in silence (ADR 3970). Table 29's closed list is the test's.
+///
+/// - `/Metadata`, `/Threads`, `/SpiderInfo`, `/Collection`, `/Legal`, `/Requirements` and
+///   `/DPartRoot` are document-level constructs whose *subsetting* is a decision RFC 0002 §6.1
+///   describes and this verb has not taken (doc/todo/57).
+/// - `/Perms` and `/DSS` are §12.8's: a certification or usage-rights signature, and the
+///   validation data for the document's signatures, neither of which survives a rewrite
+///   ([`crate::signatures`]).
+/// - `/OpenAction` and `/AA` are actions the source's producer attached to opening, closing,
+///   saving and printing *that* file, and a piece is another file; a destination among them may
+///   name a page the piece does not hold.
+/// - `/PieceInfo` is §14.5's page-piece data, private to the producer that wrote it and dated
+///   against the source's own modification date, which a piece does not carry.
+/// - `/AF` is §14.13.2's association "with the PDF document as a whole", and a piece is not that
+///   whole: the e-invoice or source data a document carries describes every page of it.
 ///
 /// `/Outlines`, `/Names`, `/Dests` and `/PageLabels` are not on this list: they are carried by
-/// [`carry_navigation`] (ADR 0862), which is where the three clauses that decide them are read.
-const NOT_CARRIED: [&str; 8] = [
+/// [`carry_navigation`] (ADR 0862), which is where the three clauses that decide them are read,
+/// and `/StructTreeRoot` and `/MarkInfo` are [`crate::structure`]'s.
+const NOT_CARRIED: [&str; 13] = [
     "Metadata",
     "Threads",
     "SpiderInfo",
@@ -197,6 +232,24 @@ const NOT_CARRIED: [&str; 8] = [
     "Legal",
     "Requirements",
     "DPartRoot",
+    "DSS",
+    "OpenAction",
+    "AA",
+    "PieceInfo",
+    "AF",
+];
+
+/// The catalog entries some other part of this verb reconciles and reports on its own: an entry
+/// among them that a piece does not state was found to have nothing to carry, and said so there.
+const RECONCILED: [&str; 8] = [
+    "Type",
+    "Pages",
+    "Outlines",
+    "Names",
+    "Dests",
+    "PageLabels",
+    "StructTreeRoot",
+    "MarkInfo",
 ];
 
 /// One piece's assembly, and the bookkeeping the walk needs.
@@ -225,6 +278,8 @@ struct Piece<'a> {
     tagged: bool,
     /// §14.7's carry, once planned.
     structure: Option<Carry>,
+    /// The signature fields whose `/V` does not cross ([`crate::signatures`]).
+    unsigned: &'a BTreeSet<ObjectId>,
 }
 
 impl Piece<'_> {
@@ -244,7 +299,11 @@ impl Piece<'_> {
         // form or image XObject, or in an annotation dictionary", and its value is the key of
         // "this object's entry in the structural parent tree" — the *piece's* tree, so the
         // object crosses with its key restated rather than byte for byte.
-        if self.tagged && structure::struct_parent(&self.document.get(id)).is_some() {
+        //
+        // A signed field crosses rebuilt for the same reason: without its `/V` (§12.8.1).
+        if self.unsigned.contains(&id)
+            || (self.tagged && structure::struct_parent(&self.document.get(id)).is_some())
+        {
             let placed = self.assembly.replace(0, id).ok()?;
             self.to_rebuild.push_back((id, placed));
             return Some(placed);
@@ -254,7 +313,8 @@ impl Piece<'_> {
         Some(placed)
     }
 
-    /// One object that crosses changed: §14.7.5.4's key restated in the piece's own parent tree.
+    /// One object that crosses changed: §14.7.5.4's key restated in the piece's own parent tree,
+    /// and a signature field's `/V` removed (§12.8.1, [`crate::signatures`]).
     ///
     /// A stream is the one object rebuilt that keeps its bytes — the dictionary is rewritten and
     /// the encoded data is the same `Arc` the source holds, never decoded and never re-encoded.
@@ -262,6 +322,9 @@ impl Piece<'_> {
         match self.document.get(id) {
             Object::Dictionary(dict) => {
                 let mut out = dict.clone();
+                if self.unsigned.contains(&id) {
+                    out.remove("V");
+                }
                 self.restate_structure_key(&mut out);
                 self.carry(&Object::Dictionary(out), 0)
             }
@@ -531,6 +594,7 @@ pub(crate) fn run(
     let version = document.version().unwrap_or(Version { major: 1, minor: 7 });
     let form = Form::of(document);
     let count = cuts.len();
+    let unsigning = Unsigning::of(document);
 
     let done: Vec<Done> = cuts
         .par_iter()
@@ -552,6 +616,7 @@ pub(crate) fn run(
                 ordinal,
                 piece: &piece.pages,
                 title: piece.title.as_deref(),
+                unsigning: &unsigning,
             })
         })
         .collect();
@@ -600,6 +665,8 @@ struct Job<'a> {
     piece: &'a [usize],
     /// The title of the outline item that began it, where `--at-bookmarks` gave it one.
     title: Option<&'a str>,
+    /// The document's signatures, which no piece states ([`crate::signatures`]).
+    unsigning: &'a Unsigning,
 }
 
 /// Where the pieces of an `--at-bookmarks` split begin: a page, and the title of the item.
@@ -782,6 +849,7 @@ fn assemble<'a>(
         blocked: BTreeSet::new(),
         tagged: structure::states_a_tree(Some(job.document)),
         structure: None,
+        unsigned: &job.unsigning.fields,
     };
 
     // The catalog and the page tree take the first two numbers, so that a piece's numbering
@@ -821,7 +889,7 @@ fn assemble<'a>(
             .map_err(|error| error.to_string())?;
     }
 
-    let mut root = build_catalog(&mut piece, job, tree, name, warnings);
+    let mut root = build_catalog(&mut piece, job, tree);
     piece.drain();
     // The elements, the parent tree and the structure tree root, built last because the object
     // keys above are assigned by the walk that has just finished — and drained again, because an
@@ -835,6 +903,8 @@ fn assemble<'a>(
     // name-tree value reaches objects nothing else did.
     carry_navigation(&mut piece, job, &mut root, name, warnings);
     piece.drain();
+    name_what_was_left(job, &root, name, warnings);
+    warnings.extend(job.unsigning.warnings(job.plan.source, name));
 
     let kids: Vec<Object> = piece
         .mine
@@ -989,14 +1059,8 @@ fn build_page(piece: &mut Piece<'_>, source: ObjectId, tree: ObjectId) -> Object
     Object::Dictionary(out)
 }
 
-/// The piece's catalog, and the warning naming every document-level construct left behind.
-fn build_catalog(
-    piece: &mut Piece<'_>,
-    job: &Job<'_>,
-    tree: ObjectId,
-    name: &str,
-    warnings: &mut Vec<Warning>,
-) -> Dictionary {
+/// The piece's catalog: its page tree, and the entries [`CARRIED`] names.
+fn build_catalog(piece: &mut Piece<'_>, job: &Job<'_>, tree: ObjectId) -> Dictionary {
     let source_catalog = job.document.catalog().unwrap_or_default();
     let mut root = Dictionary::new();
     root.insert(
@@ -1006,7 +1070,11 @@ fn build_catalog(
     root.insert(Name::new(&b"Pages"[..]), Object::Reference(tree));
     for key in CARRIED {
         if let Some(value) = source_catalog.get(key) {
-            let carried = piece.carry(value, 0);
+            let carried = if key == "AcroForm" {
+                carry_form(piece, job, value)
+            } else {
+                piece.carry(value, 0)
+            };
             root.insert(Name::new(key.as_bytes()), carried);
         }
     }
@@ -1025,22 +1093,65 @@ fn build_catalog(
             root.insert(Name::new(&b"MarkInfo"[..]), flags);
         }
     }
-    let left_behind: Vec<&str> = NOT_CARRIED
-        .into_iter()
-        .filter(|key| source_catalog.get(key).is_some())
-        .collect();
-    if !left_behind.is_empty() {
+    root
+}
+
+/// §12.7.3's interactive form dictionary, carried with Table 225's flags as the piece states them.
+///
+/// The dictionary crosses as it is unless its `/SigFlags` changes, which is where every
+/// signature went and bit 2 with them ([`Unsigning::flags`]); it is then written direct, since
+/// the source's object says the other thing.
+fn carry_form(piece: &mut Piece<'_>, job: &Job<'_>, value: &Object) -> Object {
+    let resolved = job.document.resolve(value);
+    let Some(form) = resolved.as_dict() else {
+        return piece.carry(value, 0);
+    };
+    let Some(stated) = job.document.get_key(form, "SigFlags").as_integer() else {
+        return piece.carry(value, 0);
+    };
+    let flags = job.unsigning.flags(stated);
+    if flags == stated {
+        return piece.carry(value, 0);
+    }
+    let mut edited = form.clone();
+    edited.insert(Name::new(&b"SigFlags"[..]), Object::Integer(flags));
+    piece.carry(&Object::Dictionary(edited), 0)
+}
+
+/// The warning naming every entry of the source's catalog a piece does not state.
+///
+/// By difference, against the piece's finished catalog: the source's keys, less the ones written
+/// and the ones [`RECONCILED`] answers for. [`NOT_CARRIED`] records why each Table 29 entry
+/// among them is left; an entry that table does not list is named all the same (ADR 3970).
+fn name_what_was_left(job: &Job<'_>, root: &Dictionary, name: &str, warnings: &mut Vec<Warning>) {
+    let source_catalog = job.document.catalog().unwrap_or_default();
+    let (listed, unlisted): (Vec<String>, Vec<String>) = source_catalog
+        .iter()
+        .map(|(key, _)| String::from_utf8_lossy(key.as_bytes()).into_owned())
+        .filter(|key| root.get(key).is_none() && !RECONCILED.contains(&key.as_str()))
+        .partition(|key| NOT_CARRIED.contains(&key.as_str()));
+    if !listed.is_empty() {
         warnings.push(Warning {
             source: job.plan.source,
             page: None,
             detail: format!(
-                "{name}: the document states /{} and a piece carries none of them; subsetting them \
-                 is doc/todo/57's",
-                left_behind.join(", /")
+                "{name}: the document states /{} and a piece carries none of them; why each is \
+                 left is split's NOT_CARRIED, and subsetting them is doc/todo/57's",
+                listed.join(", /")
             ),
         });
     }
-    root
+    if !unlisted.is_empty() {
+        warnings.push(Warning {
+            source: job.plan.source,
+            page: None,
+            detail: format!(
+                "{name}: the document's catalog states /{}, which ISO 32000-2's Table 29 does \
+                 not list and a piece does not carry",
+                unlisted.join(", /")
+            ),
+        });
+    }
 }
 
 /// RFC 0002 section 6.1's three document-level constructs, written onto the piece's catalog.
@@ -1109,12 +1220,19 @@ fn carry_navigation(
             source: job.plan.source,
             page: None,
             detail: format!(
-                "{name}: {} §7.9.6 name-tree entr(ies) named something this piece does not hold \
-                 and were dropped; anything left in the piece that states one of those keys now \
+                "{name}: {} §12.3.2.4 named destination(s) named a page this piece does not hold \
+                 and were dropped; anything left in the piece that states one of those names now \
                  names nothing, which §7.3.10's null cannot answer because a name is not an \
                  indirect reference",
                 carried.dropped
             ),
+        });
+    }
+    for (category, keys) in &carried.left {
+        warnings.push(Warning {
+            source: job.plan.source,
+            page: None,
+            detail: left_behind_in_a_tree(name, category, keys),
         });
     }
 
@@ -1163,10 +1281,42 @@ struct CarriedNames {
     names: Option<Object>,
     /// §12.3.2.4's PDF 1.1 home, the catalog's own `/Dests` dictionary.
     dests: Option<Object>,
-    /// How many entries were dropped because what they named is not in the piece.
+    /// How many destinations were dropped because the page they name is not in the piece.
     dropped: usize,
+    /// The other categories' entries dropped because no page of the piece reaches what they
+    /// name, by category and key — an attachment or a script named rather than counted among
+    /// the destinations — and, with no keys, a category Table 33 does not list.
+    left: Vec<(String, Vec<Vec<u8>>)>,
     /// The web capture trees left behind whole, with how many entries each held.
     web_capture: Vec<(&'static str, usize)>,
+}
+
+/// The warning for one name tree's entries a piece left behind, naming each key (J12).
+///
+/// A category Table 33 does not list comes with no keys, and is named whole.
+fn left_behind_in_a_tree(name: &str, category: &str, keys: &[Vec<u8>]) -> String {
+    /// How many keys one warning lists before it counts the rest.
+    const LISTED: usize = 10;
+    if keys.is_empty() {
+        return format!(
+            "{name}: §7.7.4: the document's name dictionary states /{category}, which Table 33 \
+             does not list, and a piece does not carry it"
+        );
+    }
+    let mut listed: Vec<String> = keys
+        .iter()
+        .take(LISTED)
+        .map(|key| crate::merge::printable(key))
+        .collect();
+    if keys.len() > LISTED {
+        listed.push(format!("and {} more", keys.len().saturating_sub(LISTED)));
+    }
+    format!(
+        "{name}: §7.9.6: {} /{category} name-tree entr(ies) named an object no page of this piece \
+         reaches and were dropped: {}",
+        keys.len(),
+        listed.join(", ")
+    )
 }
 
 /// The name-tree entries this piece still reaches, in both of §12.3.2.4's homes.
@@ -1191,6 +1341,7 @@ fn carry_name_trees(piece: &mut Piece<'_>, job: &Job<'_>, held: &BTreeSet<usize>
         names: None,
         dests: None,
         dropped: 0,
+        left: Vec::new(),
         web_capture: Vec::new(),
     };
     let mut catalog: BTreeMap<Vec<u8>, Object> = BTreeMap::new();
@@ -1212,6 +1363,7 @@ fn carry_name_trees(piece: &mut Piece<'_>, job: &Job<'_>, held: &BTreeSet<usize>
             continue;
         }
         let mut kept: BTreeMap<Vec<u8>, Object> = BTreeMap::new();
+        let mut left: Vec<Vec<u8>> = Vec::new();
         for (key, value) in crate::merge::tree_entries(document, category) {
             let keep = if category == "Dests" {
                 lands_in(job, held, &value)
@@ -1223,17 +1375,22 @@ fn carry_name_trees(piece: &mut Piece<'_>, job: &Job<'_>, held: &BTreeSet<usize>
             if keep {
                 let carried = piece.carry(&value, 0);
                 kept.insert(key, carried);
-            } else {
+            } else if category == "Dests" {
                 out.dropped = out.dropped.saturating_add(1);
+            } else {
+                left.push(key);
             }
         }
         if !kept.is_empty() {
             trees.push((category, kept));
         }
+        if !left.is_empty() {
+            out.left.push((category.to_owned(), left));
+        }
     }
 
     // Table 33 closes §7.7.4's name dictionary, so a key outside [`crate::merge::NAME_TREES`] is
-    // one this program has no rule for subsetting; it is counted rather than passed through, so
+    // one this program has no rule for subsetting; it is named rather than passed through, so
     // that the warning is about everything the piece lost rather than everything it recognised.
     if let Ok(catalog_dict) = document.catalog() {
         let names = document.get_key(&catalog_dict, "Names");
@@ -1243,7 +1400,10 @@ fn carry_name_trees(piece: &mut Piece<'_>, job: &Job<'_>, held: &BTreeSet<usize>
                     .iter()
                     .any(|known| known.as_bytes() == key.as_bytes())
                 {
-                    out.dropped = out.dropped.saturating_add(1);
+                    out.left.push((
+                        String::from_utf8_lossy(key.as_bytes()).into_owned(),
+                        Vec::new(),
+                    ));
                 }
             }
         }
@@ -1522,4 +1682,29 @@ fn build_outline_item(
         );
     }
     Object::Dictionary(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CARRIED, NOT_CARRIED, RECONCILED};
+
+    /// Every Table 29 entry has exactly one stated fate in a piece (ADR 3970).
+    #[test]
+    fn every_table_29_entry_is_carried_reconciled_or_named_once() {
+        for key in crate::TABLE_29 {
+            let fates = [
+                CARRIED.contains(&key),
+                NOT_CARRIED.contains(&key),
+                RECONCILED.contains(&key),
+            ];
+            assert_eq!(
+                fates.iter().filter(|fate| **fate).count(),
+                1,
+                "/{key} has one fate, not {fates:?}"
+            );
+        }
+        for key in CARRIED.iter().chain(&NOT_CARRIED).chain(&RECONCILED) {
+            assert!(crate::TABLE_29.contains(key), "/{key} is a Table 29 entry");
+        }
+    }
 }

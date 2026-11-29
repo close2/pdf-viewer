@@ -101,16 +101,17 @@
 //! recompressor refuses to touch. `tests/optimize.rs` and `tests/optimize_corpus.rs` are what
 //! check it rather than this paragraph.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use pdf_model::Pages;
 use pdf_syntax::Document;
-use pdf_syntax::object::{Object, ObjectId};
+use pdf_syntax::object::{Dictionary, Name, Object, ObjectId, Stream};
 use pdf_syntax::serialize::{Assembly, Form, ObjectStreams, Options, Streams};
 use std::io::Write as _;
 
 use crate::optimize_images::{ImageRecompression, ImageRecompressor, ImageSavings};
 use crate::pattern::{Fill, Pattern};
+use crate::signatures::Unsigning;
 use crate::{Origin, Output, Protect, Refusal, Report, Sinks, Warning};
 
 /// The deepest an object's value tree is walked for references.
@@ -252,21 +253,23 @@ pub(crate) fn run(
     refuse_a_source_a_copy_would_carry_broken(document, root)?;
 
     let mut assembly = Assembly::new(vec![document]);
+    // §14.4: the rewritten file is the same document updated, so its permanent identifier is
+    // the source's (ADR 3971).
+    assembly.set_permanent_identifier(pdf_syntax::serialize::permanent_identifier(document));
+    let unsigning = Unsigning::of(document);
+    let edits = unsigned_objects(document, root, &unsigning);
     let mut images = plan
         .images
         .map(|asked| ImageRecompressor::new(asked, plan.streams));
-    let mapped = copy_closure_with(&mut assembly, document, root, plan.prune, images.as_mut())
-        .map_err(|error| Refusal::Assembly(error.to_string()))?;
-    assembly.set_root(mapped);
-    // §14.3.3's document information dictionary is the trailer's second root: nothing in the
-    // catalog reaches it, so a walk from `/Root` alone would drop a document's title and author.
-    // Direct or indirect (`information`, ADR 3719).
-    let carried = crate::information::carry(document, |info| {
-        copy_closure_with(&mut assembly, document, info, plan.prune, images.as_mut()).map(Some)
-    })
-    .and_then(|carried| carried.map(|info| info.place(&mut assembly)).transpose())
-    .map_err(|error| Refusal::Assembly(error.to_string()))?;
-    assembly.set_info(carried);
+    copy_document(
+        &mut assembly,
+        document,
+        root,
+        plan.prune,
+        images.as_mut(),
+        &edits,
+    )?;
+    report_unsigning(document, root, &unsigning, plan.source, report);
     let image_savings = place_images(images, &mut assembly, document, plan.source, report)?;
 
     if assembly.has_encrypted_source() && protect.is_none() {
@@ -585,20 +588,29 @@ pub(crate) fn copy_closure(
     start: ObjectId,
     prune: bool,
 ) -> Result<ObjectId, pdf_syntax::AssemblyError> {
-    copy_closure_with(assembly, document, start, prune, None)
+    copy_closure_with(assembly, document, start, prune, None, &BTreeMap::new())
 }
 
 /// [`copy_closure`], with the lossy image pass asked before each object is copied: an image it
 /// replaces takes a reserved slot at the place a copy would have had, and its references are
 /// walked as a copy's are ([`ImageRecompressor`], ADR 2138).
+///
+/// An object `edits` names crosses as the edit rather than as the source states it: it takes a
+/// reserved slot, the walk reaches what the *edit* refers to, and [`place_edits`] fills the slot
+/// once every number is known ([`unsigned_objects`]).
 fn copy_closure_with(
     assembly: &mut Assembly<'_>,
     document: &Document,
     start: ObjectId,
     prune: bool,
     mut images: Option<&mut ImageRecompressor>,
+    edits: &BTreeMap<ObjectId, Object>,
 ) -> Result<ObjectId, pdf_syntax::AssemblyError> {
-    let mapped = assembly.copy(0, start)?;
+    let mapped = match assembly.copied(0, start) {
+        Some(already) => already,
+        None if edits.contains_key(&start) => assembly.replace(0, start)?,
+        None => assembly.copy(0, start)?,
+    };
     let mut queue: VecDeque<ObjectId> = VecDeque::new();
     queue.push_back(start);
 
@@ -614,14 +626,14 @@ fn copy_closure_with(
                 continue;
             }
             if assembly.copied(0, id).is_none() {
-                copy_or_take(assembly, document, id, images.as_deref_mut())?;
+                copy_or_take(assembly, document, id, images.as_deref_mut(), edits)?;
                 queue.push_back(id);
             }
         }
     }
 
     while let Some(id) = queue.pop_front() {
-        let value = document.get(id);
+        let value = edits.get(&id).cloned().unwrap_or_else(|| document.get(id));
         reach(
             assembly,
             document,
@@ -629,9 +641,182 @@ fn copy_closure_with(
             0,
             &mut queue,
             images.as_deref_mut(),
+            edits,
         )?;
     }
     Ok(mapped)
+}
+
+/// The source objects that cross edited because a signature does not survive the rewrite
+/// ([`crate::signatures`], ADR 3969), each as it crosses, in the *source's* numbering.
+///
+/// - Every signed field, without its `/V` (§12.8.1).
+/// - The catalog without `/Perms`, whose `/DocMDP` and `/UR3` are signature dictionaries
+///   (§12.8.2.2, §12.8.2.3, Table 263).
+/// - The interactive form dictionary with Table 225's bit 2 cleared where no signature is left —
+///   the catalog's own edit where the dictionary is direct in it.
+fn unsigned_objects(
+    document: &Document,
+    root: ObjectId,
+    unsigning: &Unsigning,
+) -> BTreeMap<ObjectId, Object> {
+    let mut edits = BTreeMap::new();
+    for id in &unsigning.fields {
+        if let Object::Dictionary(mut field) = document.get(*id) {
+            field.remove("V");
+            edits.insert(*id, Object::Dictionary(field));
+        }
+    }
+    let Object::Dictionary(mut catalog) = document.get(root) else {
+        return edits;
+    };
+    let mut catalog_edited = catalog.remove("Perms").is_some();
+    let form_entry = catalog.get("AcroForm").cloned();
+    let form = form_entry.as_ref().map(|entry| document.resolve(entry));
+    if let Some(Object::Dictionary(mut form)) = form
+        && let Some(stated) = document.get_key(&form, "SigFlags").as_integer()
+        && unsigning.flags(stated) != stated
+    {
+        form.insert(
+            Name::new(&b"SigFlags"[..]),
+            Object::Integer(unsigning.flags(stated)),
+        );
+        if let Some(id) = form_entry.as_ref().and_then(Object::as_reference) {
+            edits.insert(id, Object::Dictionary(form));
+        } else {
+            catalog.insert(Name::new(&b"AcroForm"[..]), Object::Dictionary(form));
+            catalog_edited = true;
+        }
+    }
+    if catalog_edited {
+        edits.insert(root, Object::Dictionary(catalog));
+    }
+    edits
+}
+
+/// The source's catalog and its information dictionary, and everything they reach, copied into
+/// the assembly with the edits in their slots.
+///
+/// # Errors
+///
+/// [`Refusal::Assembly`] where the output cannot number an object or an edit's slot is not the
+/// one the walk reserved.
+fn copy_document(
+    assembly: &mut Assembly<'_>,
+    document: &Document,
+    root: ObjectId,
+    prune: bool,
+    mut images: Option<&mut ImageRecompressor>,
+    edits: &BTreeMap<ObjectId, Object>,
+) -> Result<(), Refusal> {
+    let mapped = copy_closure_with(
+        assembly,
+        document,
+        root,
+        prune,
+        images.as_deref_mut(),
+        edits,
+    )
+    .map_err(|error| Refusal::Assembly(error.to_string()))?;
+    assembly.set_root(mapped);
+    // §14.3.3's document information dictionary is the trailer's second root: nothing in the
+    // catalog reaches it, so a walk from `/Root` alone would drop a document's title and author.
+    // Direct or indirect (`information`, ADR 3719).
+    let carried = crate::information::carry(document, |info| {
+        copy_closure_with(
+            assembly,
+            document,
+            info,
+            prune,
+            images.as_deref_mut(),
+            edits,
+        )
+        .map(Some)
+    })
+    .and_then(|carried| carried.map(|info| info.place(assembly)).transpose())
+    .map_err(|error| Refusal::Assembly(error.to_string()))?;
+    assembly.set_info(carried);
+    place_edits(assembly, edits).map_err(|error| Refusal::Assembly(error.to_string()))?;
+    Ok(())
+}
+
+/// The warnings for every signature the rewritten file no longer states ([`unsigned_objects`]).
+fn report_unsigning(
+    document: &Document,
+    root: ObjectId,
+    unsigning: &Unsigning,
+    source: usize,
+    report: &mut Report,
+) {
+    report
+        .warnings
+        .extend(unsigning.warnings(source, "the rewritten file"));
+    if document
+        .get_key_of(root, "Perms")
+        .is_some_and(|perms| !perms.is_null())
+    {
+        report.warnings.push(Warning {
+            source,
+            page: None,
+            detail: "§12.8.2.2 and §12.8.2.3: the catalog's /Perms names signatures computed \
+                     over this source's bytes, which the rewritten file is not, so it states no \
+                     /Perms"
+                .to_owned(),
+        });
+    }
+}
+
+/// Fills the slot each edit reserved, its references restated in the output's numbering.
+///
+/// # Errors
+///
+/// [`pdf_syntax::AssemblyError`] where a slot was not the reserved one the walk handed out.
+fn place_edits(
+    assembly: &mut Assembly<'_>,
+    edits: &BTreeMap<ObjectId, Object>,
+) -> Result<(), pdf_syntax::AssemblyError> {
+    for (id, edited) in edits {
+        let Some(slot) = assembly.copied(0, *id) else {
+            continue;
+        };
+        let renumbered = in_output_numbering(assembly, edited, 0);
+        assembly.place(slot, renumbered)?;
+    }
+    Ok(())
+}
+
+/// One source value with every reference restated as the output's number, and §7.3.10's null
+/// where the output holds no such object.
+fn in_output_numbering(assembly: &Assembly<'_>, value: &Object, depth: usize) -> Object {
+    if depth >= MAX_WALK_DEPTH {
+        return Object::Null;
+    }
+    let deeper = depth.saturating_add(1);
+    let dictionary = |dict: &Dictionary| {
+        let mut out = Dictionary::new();
+        for (key, item) in dict.iter() {
+            out.insert(key.clone(), in_output_numbering(assembly, item, deeper));
+        }
+        out
+    };
+    match value {
+        Object::Reference(id) => assembly
+            .copied(0, *id)
+            .map_or(Object::Null, Object::Reference),
+        Object::Array(items) => Object::Array(
+            items
+                .iter()
+                .map(|item| in_output_numbering(assembly, item, deeper))
+                .collect(),
+        ),
+        Object::Dictionary(dict) => Object::Dictionary(dictionary(dict)),
+        Object::Stream(stream) => Object::Stream(std::sync::Arc::new(Stream {
+            dict: dictionary(&stream.dict),
+            data: std::sync::Arc::clone(&stream.data),
+            decryption_failed: stream.decryption_failed,
+        })),
+        other => other.clone(),
+    }
 }
 
 /// Copies one source object, or lets the lossy image pass take its slot where it replaces it.
@@ -640,7 +825,11 @@ fn copy_or_take(
     document: &Document,
     id: ObjectId,
     images: Option<&mut ImageRecompressor>,
+    edits: &BTreeMap<ObjectId, Object>,
 ) -> Result<ObjectId, pdf_syntax::AssemblyError> {
+    if edits.contains_key(&id) {
+        return assembly.replace(0, id);
+    }
     if let Some(images) = images
         && let Some(slot) = images.take(assembly, document, id)?
     {
@@ -657,6 +846,7 @@ fn reach(
     depth: usize,
     queue: &mut VecDeque<ObjectId>,
     mut images: Option<&mut ImageRecompressor>,
+    edits: &BTreeMap<ObjectId, Object>,
 ) -> Result<(), pdf_syntax::AssemblyError> {
     if depth >= MAX_WALK_DEPTH {
         return Ok(());
@@ -673,7 +863,7 @@ fn reach(
             if document.get(*id) == Object::Null {
                 return Ok(());
             }
-            copy_or_take(assembly, document, *id, images)?;
+            copy_or_take(assembly, document, *id, images, edits)?;
             queue.push_back(*id);
         }
         Object::Array(items) => {
@@ -685,6 +875,7 @@ fn reach(
                     depth.saturating_add(1),
                     queue,
                     images.as_deref_mut(),
+                    edits,
                 )?;
             }
         }
@@ -697,6 +888,7 @@ fn reach(
                     depth.saturating_add(1),
                     queue,
                     images.as_deref_mut(),
+                    edits,
                 )?;
             }
         }
@@ -716,6 +908,7 @@ fn reach(
                     depth.saturating_add(1),
                     queue,
                     images.as_deref_mut(),
+                    edits,
                 )?;
             }
         }

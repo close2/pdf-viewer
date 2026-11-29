@@ -785,8 +785,11 @@ struct Layout {
     page_count: usize,
     /// Table F.1's `/P`.
     first_page_number: usize,
-    /// §14.4's identifier: a digest of every object as written.
+    /// §14.4's changing identifier: a digest of every object as written.
     identifier: [u8; 16],
+    /// §14.4's permanent identifier, where the caller named one
+    /// ([`Assembly::set_permanent_identifier`]).
+    permanent: Option<Vec<u8>>,
     /// Table F.3 item 11 and Table F.10 item 6: the width of every shared object identifier.
     identifier_bits: u32,
 }
@@ -2695,6 +2698,7 @@ fn lay_out(
         page_count,
         first_page_number: placement.first,
         identifier,
+        permanent: assembly.permanent.clone(),
         identifier_bits: bits(greatest),
     })
 }
@@ -3208,13 +3212,18 @@ fn variable_parts(
         );
     }
     // §14.4: "When a PDF file is first written, both identifiers shall be set to the same value."
-    // Direct and in the clear, which Table 15 requires of an encrypted file: "If there is an
-    // Encrypt entry, this array and the two byte-strings shall be direct objects and shall be
-    // unencrypted."
+    // A document rewritten keeps its permanent first element instead, which "shall not change
+    // when the PDF file is updated" (`serialize`'s `identify`, ADR 3971). Direct and in the
+    // clear, which Table 15 requires of an encrypted file: "If there is an Encrypt entry, this
+    // array and the two byte-strings shall be direct objects and shall be unencrypted."
     let identifier = Object::String(layout.identifier.to_vec().into());
+    let permanent = layout.permanent.as_ref().map_or_else(
+        || identifier.clone(),
+        |first| Object::String(first.clone().into()),
+    );
     trailer.insert(
         Name::new(&b"ID"[..]),
-        Object::Array(vec![identifier.clone(), identifier]),
+        Object::Array(vec![permanent, identifier]),
     );
     let first_bytes = if streams_form {
         trailer.insert(
