@@ -162,6 +162,14 @@ fn fences(here: &mut Here, arguments: &Arguments) -> Fences {
         if output.ends_with('/') {
             outputs.extend(format!("{output}%t").parse::<Pattern>().ok());
         }
+        // A1188: a partial redaction asked for is written under its own marked name.
+        if arguments.switch("--partial-output") {
+            outputs.extend(
+                pdf_transform::redact::partially_redacted_name(output)
+                    .parse::<Pattern>()
+                    .ok(),
+            );
+        }
     }
     let beside = if arguments.switch("--resolve-external-data") {
         arguments

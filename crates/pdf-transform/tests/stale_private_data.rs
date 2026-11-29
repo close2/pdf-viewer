@@ -107,6 +107,7 @@ fn redacted() -> (Report, Document) {
             source: 0,
             names: "redacted.pdf".parse().expect("output name parses"),
             image_samples: None,
+            on_refusal: pdf_transform::redact::OnRefusal::WriteNothing,
         }),
         two_pages(),
     )

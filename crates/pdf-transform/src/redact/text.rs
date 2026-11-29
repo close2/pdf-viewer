@@ -13,9 +13,13 @@ use pdf_syntax::object::{Dictionary, Name, Object};
 use std::sync::Arc;
 
 use super::{
-    ArrayElement, Codes, CompositeCodes, Operand, Type3Marks, Walk, bbox_of_points, linear, narrow,
-    numbers, overlaps, plain_numbers, split_codes, write_number, write_pdf_string,
+    ArrayElement, Codes, CompositeCodes, Operand, Type3Marks, Walk, bbox_of_points, linear,
+    mapping, narrow, numbers, overlaps, plain_numbers, split_codes, write_number, write_pdf_string,
 };
+
+/// §9.3.6 Table 104's modes that fill the glyphs, and those that stroke them.
+const FILLING_MODES: [f64; 4] = [0.0, 2.0, 4.0, 6.0];
+const STROKING_MODES: [f64; 4] = [1.0, 2.0, 5.0, 6.0];
 
 impl Walk<'_> {
     /// `Tf`: reads the font and settles how many bytes one of its codes is (§9.6, §9.7.5).
@@ -32,11 +36,60 @@ impl Walk<'_> {
         {
             self.font_size = size.unwrap_or(0.0) as f32;
         }
-        self.codes = match name {
-            Some(name) => Some(self.font_codes(&name)?),
+        self.codes = match &name {
+            Some(name) => Some(self.font_codes(name)?),
             None => None,
         };
+        self.font = name.and_then(|name| {
+            self.document
+                .get_key(&self.resources, "Font")
+                .as_dict()
+                .and_then(|fonts| fonts.get_by_name(&Name::new(name.as_slice())))
+                .and_then(Object::as_reference)
+        });
         Ok(())
+    }
+
+    /// Removed glyphs drawn in a pattern colour showed the pattern's marks under the region, so
+    /// the pattern is answered as a painted path's is (ADR 3963): a tiling pattern's cell is
+    /// entered at the tiles the glyphs meet, or the page refused by name (ADR 3946), and a
+    /// shading pattern's located data is destroyed (ADR 1363). `marks` is the removed glyphs'
+    /// box in the display list's space, widened by the line's reach where §9.3.6's mode strokes.
+    fn removed_glyphs_painted(&mut self, marks: [f32; 4]) -> Result<(), String> {
+        if FILLING_MODES.contains(&self.text_mode)
+            && let Some(name) = self.graphics.fill_pattern.clone()
+        {
+            self.pattern_admits_a_cut(&name, marks)?;
+        }
+        if STROKING_MODES.contains(&self.text_mode)
+            && let Some(name) = self.graphics.stroke_pattern.clone()
+        {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "a line width carried into device space is a page coordinate, inside f32"
+            )]
+            let reach = (self.graphics.stroke_reach() * mapping(self.ctm).norm()) as f32;
+            let widened = [
+                marks[0] - reach,
+                marks[1] - reach,
+                marks[2] + reach,
+                marks[3] + reach,
+            ];
+            self.pattern_admits_a_cut(&name, widened)?;
+        }
+        Ok(())
+    }
+
+    /// Records that a code was shown in the current font, inside a region or outside every one,
+    /// so that a font only the region used is known (2324-D11, ADR 3962).
+    fn shown_in_font(&mut self, inside: bool) {
+        if let Some(font) = self.font {
+            if inside {
+                self.fonts_inside.insert(font);
+            } else {
+                self.fonts_outside.insert(font);
+            }
+        }
     }
 
     /// How the named font's codes are read, or a refusal for a font the walk will not cut.
@@ -266,6 +319,7 @@ impl Walk<'_> {
             Codes::Simple | Codes::Type3(_) => None,
         };
         let mut any = false;
+        let mut removed_marks: Option<[f32; 4]> = None;
         for (start, len) in split_codes(bytes, codes) {
             let quad = self.quad_at(self.code_index)?;
             let code = bytes
@@ -275,7 +329,16 @@ impl Walk<'_> {
             let meets = self.regions.iter().any(|region| overlaps(*region, marks));
             let placed = self.code_index;
             self.code_index = self.code_index.saturating_add(1);
+            self.shown_in_font(meets);
             if meets {
+                removed_marks = Some(removed_marks.map_or(marks, |union| {
+                    [
+                        union[0].min(marks[0]),
+                        union[1].min(marks[1]),
+                        union[2].max(marks[2]),
+                        union[3].max(marks[3]),
+                    ]
+                }));
                 self.removed_codes.push(placed);
                 if removed_first.is_none() {
                     if !kept.is_empty() {
@@ -302,6 +365,9 @@ impl Walk<'_> {
         }
         if let Some(first) = removed_first.take() {
             self.write_run_gap(out, (first, removed_last), vertical.map(|_| removed_w1y));
+        }
+        if let Some(marks) = removed_marks {
+            self.removed_glyphs_painted(marks)?;
         }
         if !kept.is_empty() {
             write_pdf_string(out, &kept);
@@ -378,7 +444,9 @@ impl Walk<'_> {
                 .get(start..start.saturating_add(len))
                 .unwrap_or_default();
             let marks = self.code_box(&quad, codes, code)?;
-            met |= self.regions.iter().any(|region| overlaps(*region, marks));
+            let meets = self.regions.iter().any(|region| overlaps(*region, marks));
+            self.shown_in_font(meets);
+            met |= meets;
         }
         Ok(met)
     }

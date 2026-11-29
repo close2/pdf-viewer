@@ -245,6 +245,7 @@ fn redact(bytes: Vec<u8>) -> (Report, Vec<u8>) {
             source: 0,
             names: "out.pdf".parse().expect("a pattern"),
             image_samples: None,
+            on_refusal: pdf_transform::redact::OnRefusal::WriteNothing,
         }),
         &[Source::new(bytes)],
         &sinks,

@@ -63,6 +63,7 @@ fn redact(bytes: Vec<u8>) -> (pdf_transform::Report, Document) {
             source: 0,
             names: "redacted.pdf".parse().expect("output name parses"),
             image_samples: None,
+            on_refusal: pdf_transform::redact::OnRefusal::WriteNothing,
         }),
         &[Source::new(bytes)],
         &sinks,

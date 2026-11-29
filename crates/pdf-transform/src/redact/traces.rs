@@ -1164,8 +1164,13 @@ pub(super) fn removed_runs(interpretation: &Interpretation, removed: &[usize]) -
 }
 
 /// Whether `text` holds `run` as words of its own: neither end continues a word of `text`.
+///
+/// Letter case is not compared: an outline item reading `Secret` restates a removed `SECRET` as
+/// surely as one reading `SECRET` does (2324-D08).
 fn holds(text: &str, run: &str) -> bool {
-    text.match_indices(run).any(|(at, _)| {
+    let text = text.to_lowercase();
+    let run = run.to_lowercase();
+    text.match_indices(run.as_str()).any(|(at, _)| {
         let before = text.get(..at).and_then(|head| head.chars().next_back());
         let after = text
             .get(at.saturating_add(run.len())..)
@@ -1223,14 +1228,49 @@ fn strings_hold(object: &Object, runs: &[String], depth: usize) -> bool {
     }
 }
 
-/// Whether a stream is one whose data is text a reader is given as such: a §14.3.2 metadata
-/// packet or a §7.11.4 embedded file. A content stream's text is the page's, and the page outside
-/// the region is the reader's to see; a font program or an image holds no words.
-fn is_text_data(document: &Document, dict: &Dictionary) -> bool {
-    document
-        .get_key(dict, "Type")
+/// Whether a stream is read for the removed text: every stream but those that draw the pages and
+/// those that hold no words (2324-D07).
+///
+/// A page's content stream, and a form, pattern, shading or Type 3 glyph its resources reach,
+/// draw the page, and the page outside the region is the reader's to see. An image and a font
+/// program hold no words. Everything else is read whatever its `/Type` says, because Table 44
+/// makes an embedded file stream's `/Type` optional, and a script (§12.6.4.17's `/JS` as a
+/// stream), an XFA packet, a kept annotation's appearance and a `/PieceInfo` data stream state none
+/// at all. `path` is the object's first path from the catalog, which names the key it was reached
+/// by.
+fn is_text_data(document: &Document, dict: &Dictionary, path: &str) -> bool {
+    let named = |key: &str| document.get_key(dict, key);
+    if named("Type")
         .as_name()
         .is_some_and(|name| matches!(name.as_bytes(), b"Metadata" | b"EmbeddedFile"))
+    {
+        return true;
+    }
+    if named("Subtype")
+        .as_name()
+        .is_some_and(|name| name.as_bytes() == b"Image")
+    {
+        return false;
+    }
+    let last = path
+        .rsplit(' ')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches("[]");
+    let draws_a_page = [
+        "/XObject",
+        "/Pattern",
+        "/Shading",
+        "/CharProcs",
+        "/ColorSpace",
+    ]
+    .iter()
+    .any(|key| path.contains(key));
+    !(draws_a_page
+        || matches!(
+            last,
+            "/Contents" | "/FontFile" | "/FontFile2" | "/FontFile3" | "/Thumb"
+        ))
 }
 
 /// Each place, outside the region, of the objects the output carries unchanged that still holds
@@ -1274,7 +1314,7 @@ pub(super) fn survivors(
                     if strings_hold(&resolved, runs, 0) {
                         out.push(format!("object {} at {place}", id.number));
                     } else if let Some(stream) = resolved.as_stream()
-                        && is_text_data(document, &stream.dict)
+                        && is_text_data(document, &stream.dict, &path)
                         && let Some(data) = document.decoded_stream_data(stream)
                         && readings(&data)
                             .iter()

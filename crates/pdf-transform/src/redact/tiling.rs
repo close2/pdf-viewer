@@ -1,7 +1,8 @@
 //! A §8.7.3 tiling pattern's cell under a redaction region, ISO 32000-2 §8.7.3.1 and §12.5.6.23.
 //!
 //! A path filled or stroked with a tiling pattern is cut like any other, and the cut removes the
-//! painted *area* in the region. The marks the area showed there are not the path's, though: they
+//! painted *area* in the region; a glyph drawn in one is removed with its code, and its area goes
+//! with it (ADR 3963). The marks the area showed there are not the path's, though: they
 //! are the pattern cell's, a content stream of its own, and a cut that leaves them in that stream
 //! has hidden them by a clip — which §12.5.6.23 forbids for an image outright: "clipping or image
 //! masks shall not be used to hide that data". So the cell is entered (2324-D01, ADR 3946).
@@ -39,9 +40,9 @@ use super::{Entered, MAX_DEPTH, Walk, bbox_of_points, overlaps, stated_matrix};
 const MAX_TILES: usize = 64;
 
 impl Walk<'_> {
-    /// A path painted in the tiling pattern `/name` meets the region over `painted`, its box in the
-    /// display list's space: the cell is entered at each tile the region meets (see the module
-    /// comment), or the page is refused by name.
+    /// A path or a removed glyph painted in the tiling pattern `/name` meets the region over
+    /// `painted`, its box in the display list's space: the cell is entered at each tile the region
+    /// meets (see the module comment), or the page is refused by name.
     pub(super) fn enter_tiling_cell(
         &mut self,
         name: &[u8],
@@ -51,7 +52,7 @@ impl Walk<'_> {
         let shown = String::from_utf8_lossy(name);
         let refuse = |why: &str| {
             format!(
-                "§8.7.3: a path painted in the tiling pattern /{shown} meets the region, and {why}; \
+                "§8.7.3: marks painted in the tiling pattern /{shown} meets the region, and {why}; \
                  the page is refused rather than leave the cell's marks under the cut"
             )
         };

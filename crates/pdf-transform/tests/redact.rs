@@ -22,7 +22,7 @@ use pdf_render::Color;
 use pdf_syntax::serialize::{Assembly, Form, ObjectStreams, Options, Streams, flate_encode};
 use pdf_syntax::{Document, Limits, Object};
 use pdf_transform::optimize::OptimizePlan;
-use pdf_transform::redact::RedactPlan;
+use pdf_transform::redact::{OnRefusal, RedactPlan};
 use pdf_transform::{
     Budget, Departure, MemorySinks, Origin, Plan, Policy, Protect, Refusal, Secret, Source, apply,
     apply_protected,
@@ -88,13 +88,60 @@ fn redact(bytes: &[u8]) -> (pdf_transform::Report, Vec<u8>) {
 }
 
 /// [`redact`] with the operator's `--image-samples` budget stated.
+///
+/// Where the walk refuses a page, the default writes nothing (A1188, ADR 3961), and that is
+/// checked here for every such fixture; the output returned is then the partial one asked for
+/// explicitly, so a test can read what a refused page keeps, and the report is the default's.
 fn redact_within(bytes: &[u8], image_samples: Option<u64>) -> (pdf_transform::Report, Vec<u8>) {
+    let (report, mut outputs) = redact_asking(bytes, image_samples, OnRefusal::WriteNothing);
+    let refused = refused_pages(&report);
+    if refused.is_empty() {
+        assert_eq!(outputs.len(), 1, "one input, one output");
+        let out = outputs.remove(0).1;
+        assert_no_survivors(bytes, &[], &out);
+        return (report, out);
+    }
+    assert!(
+        outputs.is_empty(),
+        "A1188: a refused page writes no file by default, and {} were written",
+        outputs.len()
+    );
+    assert!(
+        report.refused.last().is_some_and(
+            |last| last.page.is_none() && last.subject == "§12.5.6.23 redaction output"
+        ),
+        "the output not written is itself named: {:?}",
+        report.refused
+    );
+    let (partial, mut outputs) = redact_asking(bytes, image_samples, OnRefusal::WritePartial);
+    assert_eq!(
+        refused_pages(&partial),
+        refused,
+        "the same pages are refused"
+    );
+    assert_eq!(outputs.len(), 1, "the partial output asked for is written");
+    let (name, out) = outputs.remove(0);
+    assert_eq!(
+        name, "out.NOT-FULLY-REDACTED.pdf",
+        "the name says what the file is"
+    );
+    assert_no_survivors(bytes, &refused, &out);
+    (report, out)
+}
+
+/// One redaction applied under `on_refusal`, with its report and every file it wrote.
+fn redact_asking(
+    bytes: &[u8],
+    image_samples: Option<u64>,
+    on_refusal: OnRefusal,
+) -> (pdf_transform::Report, Vec<(String, Vec<u8>)>) {
     let sinks = MemorySinks::new();
     let report = apply(
         &Plan::Redact(RedactPlan {
             source: 0,
             names: "out.pdf".parse().expect("a pattern"),
             image_samples,
+            on_refusal,
         }),
         &[Source::new(bytes.to_vec())],
         &sinks,
@@ -102,16 +149,63 @@ fn redact_within(bytes: &[u8], image_samples: Option<u64>) -> (pdf_transform::Re
         &Budget::default(),
     )
     .expect("the redaction applies");
-    let mut outputs = sinks.into_outputs();
-    assert_eq!(outputs.len(), 1, "one input, one output");
-    let out = outputs.remove(0).1;
-    let left = covered_survivors(bytes, &report, &out);
+    (report, sinks.into_outputs())
+}
+
+/// The pages a redaction's report refused, counted from 1.
+fn refused_pages(report: &pdf_transform::Report) -> Vec<usize> {
+    report
+        .refused
+        .iter()
+        .filter_map(|declined| declined.page)
+        .collect()
+}
+
+/// [`covered_survivors`] found nothing outside `refused`.
+fn assert_no_survivors(source: &[u8], refused: &[usize], out: &[u8]) {
+    let left = covered_survivors(source, refused, out);
     assert!(
         left.is_empty(),
         "§12.5.6.23 \"shall remove all traces of the specified content\", and the written file \
          still holds what the region covered: {left:#?}"
     );
-    (report, out)
+}
+
+/// What a font dictionary says of its glyphs in words (2324-D11): each text its `/ToUnicode` maps
+/// a code to, and all of them in code order; each glyph name its `/Encoding` `/Differences`
+/// gives, and all of them in order. A font program's own glyph names are in its decoded stream,
+/// which the scan reads as bytes.
+fn font_readings(document: &Document, object: &Object) -> Vec<String> {
+    let Some(font) = object.as_dict() else {
+        return Vec::new();
+    };
+    let mut readings = Vec::new();
+    if let Some(stream) = document.get_key(font, "ToUnicode").as_stream()
+        && let Some(data) = document.decoded_stream_data(stream)
+    {
+        let map = pdf_font::tounicode::ToUnicode::parse(&data);
+        let mut all = String::new();
+        for mapping in map.mappings() {
+            if let pdf_font::tounicode::Mapping::Single { text, .. } = mapping {
+                readings.push(text.to_owned());
+                all.push_str(text);
+            }
+        }
+        readings.push(all);
+    }
+    let encoding = document.get_key(font, "Encoding");
+    if let Some(encoding) = encoding.as_dict()
+        && let Some(differences) = document.get_key(encoding, "Differences").as_array()
+    {
+        let names: Vec<String> = differences
+            .iter()
+            .filter_map(Object::as_name)
+            .map(|name| String::from_utf8_lossy(name.as_bytes()).into_owned())
+            .collect();
+        readings.push(names.concat());
+        readings.extend(names);
+    }
+    readings
 }
 
 /// What the region covered, read from the source: the text of every placed code whose box meets a
@@ -405,10 +499,11 @@ fn region_samples(
 /// readings, in every stream decoded, and in the text the output's page places in the region.
 /// The covered image data is checked in the output's own drawing: every image sample whose centre
 /// lies in a region must be one destroyed value, wherever the source's were not all one value.
-/// A page the removal refused is written as the file had it (2324-D02, Q1188), and is left out.
-fn covered_survivors(source: &[u8], report: &pdf_transform::Report, out: &[u8]) -> Vec<String> {
+/// `refused` is empty except for a partial output asked for explicitly (A1188, ADR 3961), whose
+/// refused pages are written as the file had them: their regions, and the whole-file search that
+/// would find their text, are left out there and nowhere else.
+fn covered_survivors(source: &[u8], refused: &[usize], out: &[u8]) -> Vec<String> {
     let covered = covered(source);
-    let refused: Vec<usize> = report.refused.iter().filter_map(|d| d.page).collect();
     let mut found = Vec::new();
     let document = Document::open_with_limits(out.to_vec(), Limits::DEFAULT).expect("it opens");
     if refused.is_empty() {
@@ -433,6 +528,11 @@ fn covered_survivors(source: &[u8], report: &pdf_transform::Report, out: &[u8]) 
                 strings
                     .into_iter()
                     .map(|text| (format!("object {number}"), text)),
+            );
+            places.extend(
+                font_readings(&document, &object)
+                    .into_iter()
+                    .map(|text| (format!("the font of object {number}"), text)),
             );
             if let Some(stream) = object.as_stream()
                 && let Some(data) = document.decoded_stream_data(stream)
@@ -2838,6 +2938,18 @@ fn decode_fixture_rgba(bytes: &[u8]) -> Vec<u8> {
     .to_vec()
 }
 
+/// 2324-D16: the original a page's copy was made from is still in the output for the page that
+/// draws it, the region's content included, and the report names it on the redacted page.
+fn assert_names_the_shared_original(report: &pdf_transform::Report, object: &str) {
+    assert!(
+        report.warnings.iter().any(|warning| warning.page == Some(1)
+            && warning.detail.contains(object)
+            && warning.detail.contains("written as the producer wrote it")),
+        "{:?}",
+        report.warnings
+    );
+}
+
 /// A shared image is **copied** for the redacted page, not replaced: §12.5.6.23 asks for the
 /// content the annotation identified to be removed, and the marks the *other* page's placement
 /// draws are content it did not identify. So the redacted page gets its own image object with the
@@ -2871,6 +2983,7 @@ fn a_shared_image_is_copied_for_the_redacted_page() {
         "the shared image is copied, not refused: {:?}",
         report.refused
     );
+    assert_names_the_shared_original(&report, "the image object 6");
 
     let (redacted, redacted_id) = read_back_samples_on(&out, 0);
     let (untouched, untouched_id) = read_back_samples_on(&out, 1);
@@ -3003,6 +3116,7 @@ fn a_shared_form_is_copied_for_the_redacted_page() {
     );
     let (report, out) = redact(&bytes);
     assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_names_the_shared_original(&report, "the form object");
 
     let (redacted_id, redacted) = form_of(&out, 0);
     let (shared_id, shared) = form_of(&out, 1);
@@ -3193,7 +3307,7 @@ fn a_form_that_draws_itself_is_refused_by_name() {
     objects.truncate(7);
     let bytes = assemble(&objects);
     let (report, out) = redact(&bytes);
-    assert_eq!(report.refused.len(), 1, "{:?}", report.refused);
+    assert_eq!(refused_pages(&report).len(), 1, "{:?}", report.refused);
     assert!(
         report.refused[0].detail.contains("draws itself"),
         "the refusal names the recursion: {}",
@@ -3202,6 +3316,417 @@ fn a_form_that_draws_itself_is_refused_by_name() {
     assert!(
         contains(&out, b"SECRET"),
         "a refused page keeps its content"
+    );
+}
+
+/// Two pages, each with a `/Redact` annotation: page one's `SECRET1` the walk removes, and page
+/// two's `SECRET2` sits in a form that draws itself, which the walk refuses by name.
+fn one_redactable_page_and_one_refused() -> Vec<u8> {
+    let first = "BT /F1 12 Tf 20 150 Td (KEEP) Tj ET\nBT /F1 12 Tf 20 50 Td (SECRET1) Tj ET";
+    let inner = "BT /F1 12 Tf 20 50 Td (SECRET2) Tj ET\n/Fm1 Do";
+    assemble(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 7 0 R \
+         >> >> /Contents 4 0 R /Annots [6 0 R] >>"
+            .to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{first}\nendstream",
+            first.len() + 1
+        ),
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 7 0 \
+             R >> /XObject << /Fm1 5 0 R >> >> /Length {} >>\nstream\n{inner}\nendstream",
+            inner.len() + 1
+        ),
+        "<< /Type /Annot /Subtype /Redact /Rect [10 40 130 66] >>".to_owned(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm1 5 \
+         0 R >> >> /Contents 9 0 R /Annots [10 0 R] >>"
+            .to_owned(),
+        "<< /Length 8 >>\nstream\n/Fm1 Do\nendstream".to_owned(),
+        "<< /Type /Annot /Subtype /Redact /Rect [10 40 130 66] >>".to_owned(),
+    ])
+}
+
+/// A1188 (2324-D02): a redaction with a refused page writes no file by default — a file holding
+/// that page's content under an unapplied `/Redact` cover is not a redacted copy (§12.5.6.23
+/// "shall remove all traces of the specified content", A834) — and the report names the refused
+/// page, why, and the output that was not written.
+#[test]
+fn a_refused_page_writes_no_file_by_default() {
+    let bytes = one_redactable_page_and_one_refused();
+    let (report, outputs) = redact_asking(&bytes, None, OnRefusal::WriteNothing);
+    assert!(
+        outputs.is_empty(),
+        "nothing reaches the sink: {} written",
+        outputs.len()
+    );
+    assert!(report.outputs.is_empty(), "{:?}", report.outputs);
+    assert_eq!(refused_pages(&report), [2]);
+    assert!(
+        report.refused[0].detail.contains("draws itself"),
+        "{}",
+        report.refused[0].detail
+    );
+    let last = report.refused.last().expect("a refusal");
+    assert_eq!(last.page, None);
+    assert!(
+        last.detail.contains("no file was written") && last.detail.contains("page(s) 2"),
+        "{}",
+        last.detail
+    );
+    assert_eq!(report.exit(false, false), pdf_transform::Exit::Refused);
+}
+
+/// A1188's opt-in: a partial output asked for is written with the redactable pages redacted and
+/// the refused page as the source had it, and both its name and its report say it is not a
+/// redacted copy.
+#[test]
+fn a_partial_output_asked_for_is_named_and_reported_as_not_redacted() {
+    let bytes = one_redactable_page_and_one_refused();
+    let (report, mut outputs) = redact_asking(&bytes, None, OnRefusal::WritePartial);
+    assert_eq!(outputs.len(), 1);
+    let (name, out) = outputs.remove(0);
+    assert_eq!(name, "out.NOT-FULLY-REDACTED.pdf");
+    assert_eq!(report.outputs.len(), 1);
+    assert_eq!(report.outputs[0].name, name);
+    assert_eq!(refused_pages(&report), [2]);
+    assert!(
+        report
+            .refused
+            .iter()
+            .all(|declined| declined.page.is_some()),
+        "the output was written, so no refusal names it: {:?}",
+        report.refused
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.detail.contains("NOT a redacted copy")
+                && warning.detail.contains("page(s) 2")
+                && warning.detail.contains(&name)),
+        "{:?}",
+        report.warnings
+    );
+    assert_no_survivors(&bytes, &[2], &out);
+    assert!(!contains(&out, b"SECRET1"), "page one is redacted");
+    assert!(
+        contains(&out, b"SECRET2"),
+        "the refused page is as the source had it"
+    );
+}
+
+/// The partial name's mark goes before the extension of the last path component.
+#[test]
+fn a_partial_name_is_marked_before_its_extension() {
+    for (pattern, expected) in [
+        ("out.pdf", "out.NOT-FULLY-REDACTED.pdf"),
+        ("dir.d/out", "dir.d/out.NOT-FULLY-REDACTED"),
+        ("a.b/c.d.pdf", "a.b/c.d.NOT-FULLY-REDACTED.pdf"),
+    ] {
+        let sinks = MemorySinks::new();
+        apply(
+            &Plan::Redact(RedactPlan {
+                source: 0,
+                names: pattern.parse().expect("a pattern"),
+                image_samples: None,
+                on_refusal: OnRefusal::WritePartial,
+            }),
+            &[Source::new(one_redactable_page_and_one_refused())],
+            &sinks,
+            &Policy::default(),
+            &Budget::default(),
+        )
+        .expect("the redaction applies");
+        let names: Vec<String> = sinks
+            .into_outputs()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(names, [expected]);
+    }
+}
+
+/// A page showing `KEEP` in the standard Helvetica and `SECRET` in an embedded subset TrueType
+/// font `/F2` inside the region, with `outside` shown in `/F2` as well where it is not empty.
+/// `SECRET` is one code, `<41>`, as a subset may give a ligature: its `/ToUnicode` maps the code
+/// to the six letters (§9.10.3 lets one code stand for several), its `/Differences` names the
+/// glyph `/SECRET`, and its program holds that name, so each restates the removed text.
+fn a_font_the_region_shows(outside: &str) -> Vec<u8> {
+    a_font_the_region_shows_on(outside, None)
+}
+
+/// [`a_font_the_region_shows`], with a second page showing `second` in the same `/F2` where one
+/// is given.
+fn a_font_the_region_shows_on(outside: &str, second: Option<&str>) -> Vec<u8> {
+    let mut content =
+        "BT /F1 12 Tf 20 150 Td (KEEP) Tj ET\nBT /F2 12 Tf 20 50 Td <41> Tj ET".to_owned();
+    if !outside.is_empty() {
+        let _ = write!(content, "\nBT /F2 12 Tf 20 120 Td ({outside}) Tj ET");
+    }
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n1 \
+                begincodespacerange <00> <FF> endcodespacerange\n1 beginbfchar\n<41> \
+                <005300450043005200450054>\nendbfchar\nendcmap end end";
+    let mut program = format!("<< /Length {} >>\nstream\n", FONT_PROGRAM.len()).into_bytes();
+    program.extend_from_slice(FONT_PROGRAM);
+    program.extend_from_slice(b"\nendstream");
+    let kids = if second.is_some() {
+        "<< /Type /Pages /Kids [3 0 R 11 0 R] /Count 2 >>"
+    } else {
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"
+    }
+    .to_owned();
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        kids.into_bytes(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 5 0 R \
+          /F2 6 0 R >> >> /Contents 4 0 R /Annots [10 0 R] >>"
+            .to_vec(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len() + 1
+        )
+        .into_bytes(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Secretive /FirstChar 65 /LastChar \
+          65 /Widths [3000] /FontDescriptor 7 0 R /ToUnicode 9 0 R /Encoding << /Differences [65 \
+          /SECRET] >> >>"
+            .to_vec(),
+        b"<< /Type /FontDescriptor /FontName /ABCDEF+Secretive /Flags 32 /FontBBox [0 -200 1000 \
+          800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /CharSet \
+          (/SECRET) /FontFile2 8 0 R >>"
+            .to_vec(),
+        program,
+        format!(
+            "<< /Length {} >>\nstream\n{cmap}\nendstream",
+            cmap.len() + 1
+        )
+        .into_bytes(),
+        b"<< /Type /Annot /Subtype /Redact /Rect [10 40 130 66] >>".to_vec(),
+    ];
+    if let Some(second) = second {
+        objects.push(
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F2 6 0 \
+              R >> >> /Contents 12 0 R >>"
+                .to_vec(),
+        );
+        objects.push(
+            format!(
+                "<< /Length {} >>\nstream\n{second}\nendstream",
+                second.len() + 1
+            )
+            .into_bytes(),
+        );
+    }
+    assemble_bytes(&objects)
+}
+
+/// A small TrueType program, as an embedded subset would be.
+const FONT_PROGRAM: &[u8] =
+    include_bytes!("../../pdf-model/tests/fixtures/opentype-selection/glyf.ttf");
+
+/// Whether `out` holds the embedded program's bytes.
+fn holds_the_program(out: &[u8]) -> bool {
+    contains(out, FONT_PROGRAM)
+}
+
+/// 2324-D11: a subset font only the region used leaves with the text — §12.5.6.23 "shall remove
+/// all traces of the specified content", and its program, `/ToUnicode`, `/Differences` and
+/// `/CharSet` each restate the removed text — while the font dictionary the content's `Tf` still
+/// names stays, with the entries Table 109 requires.
+#[test]
+fn a_subset_font_only_the_region_used_is_written_without_its_program() {
+    let bytes = a_font_the_region_shows("");
+    let (report, out) = redact(&bytes);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    for (what, needle) in [
+        ("the /ToUnicode", &b"005300450043005200450054"[..]),
+        ("the /Differences", &b"/SECRET"[..]),
+        ("the /CharSet", &b"(/SECRET)"[..]),
+    ] {
+        assert!(!contains(&out, needle), "{what} is not written");
+    }
+    assert!(!holds_the_program(&out), "the font program is not written");
+    assert!(
+        contains(&out, b"/ABCDEF+Secretive"),
+        "the font dictionary stays"
+    );
+    assert!(
+        report
+            .departures
+            .iter()
+            .any(|departure| departure.detail.contains("without their embedded programs")),
+        "{:?}",
+        report.departures
+    );
+    assert_eq!(page_text(&out).trim(), "KEEP");
+}
+
+/// The same font also showing text outside the region draws that text, so it is written whole.
+#[test]
+fn a_font_that_also_shows_text_outside_the_region_is_kept_whole() {
+    let bytes = a_font_the_region_shows("ABC");
+    let sinks = MemorySinks::new();
+    let report = apply(
+        &Plan::Redact(RedactPlan {
+            source: 0,
+            names: "out.pdf".parse().expect("a pattern"),
+            image_samples: None,
+            on_refusal: OnRefusal::WriteNothing,
+        }),
+        &[Source::new(bytes)],
+        &sinks,
+        &Policy::default(),
+        &Budget::default(),
+    )
+    .expect("the redaction applies");
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let out = sinks.into_outputs().remove(0).1;
+    assert!(holds_the_program(&out), "the program stays for ABC");
+    assert!(
+        !contains(&out, b"<41> Tj"),
+        "the region's code is still removed"
+    );
+}
+
+/// A font another page also names is drawn there, so it is written whole even where this page
+/// showed only the region's text in it.
+#[test]
+fn a_font_another_page_names_is_kept_whole() {
+    let sinks = MemorySinks::new();
+    let report = apply(
+        &Plan::Redact(RedactPlan {
+            source: 0,
+            names: "out.pdf".parse().expect("a pattern"),
+            image_samples: None,
+            on_refusal: OnRefusal::WriteNothing,
+        }),
+        &[Source::new(a_font_the_region_shows_on(
+            "",
+            Some("BT /F2 12 Tf 20 120 Td (A) Tj ET"),
+        ))],
+        &sinks,
+        &Policy::default(),
+        &Budget::default(),
+    )
+    .expect("the redaction applies");
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let out = sinks.into_outputs().remove(0).1;
+    assert!(holds_the_program(&out), "page two draws the font");
+}
+
+/// A page removing `SECRET`, whose catalog also holds it twice outside the region: an outline
+/// item titled `Secret plans`, and an embedded file stream that states no `/Type`, which Table 44
+/// allows ("if present, shall be `EmbeddedFile`").
+fn secret_elsewhere() -> Vec<u8> {
+    let content = "BT /F1 12 Tf 20 150 Td (KEEP) Tj ET\nBT /F1 12 Tf 20 50 Td (SECRET) Tj ET";
+    let file = "the SECRET file";
+    assemble(&[
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 7 0 R /Names << /EmbeddedFiles << /Names \
+         [(a.txt) 9 0 R] >> >> >>"
+            .to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 5 0 R \
+         >> >> /Contents 4 0 R /Annots [6 0 R] >>"
+            .to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len() + 1
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        "<< /Type /Annot /Subtype /Redact /Rect [10 40 130 66] >>".to_owned(),
+        "<< /Type /Outlines /First 8 0 R /Last 8 0 R /Count 1 >>".to_owned(),
+        "<< /Title (Secret plans) /Parent 7 0 R /Dest [3 0 R /Fit] >>".to_owned(),
+        "<< /Type /Filespec /F (a.txt) /UF (a.txt) /EF << /F 10 0 R >> >>".to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{file}\nendstream",
+            file.len() + 1
+        ),
+    ])
+}
+
+/// 2324-D07 and D08: the search for the removed text elsewhere reads an embedded file stream that
+/// states no `/Type`, and it does not compare letter case, so both copies are named.
+#[test]
+fn a_copy_elsewhere_is_found_without_a_type_and_in_any_case() {
+    let (report, outputs) = redact_asking(&secret_elsewhere(), None, OnRefusal::WriteNothing);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(outputs.len(), 1);
+    let warned: Vec<&str> = report
+        .warnings
+        .iter()
+        .map(|warning| warning.detail.as_str())
+        .filter(|detail| detail.contains("also stands in"))
+        .collect();
+    assert!(
+        warned.iter().any(|detail| detail.contains("/Outlines")),
+        "the outline title in another case: {warned:?}"
+    );
+    assert!(
+        warned
+            .iter()
+            .any(|detail| detail.contains("stream object") && detail.contains("/EF")),
+        "the untyped embedded file: {warned:?}"
+    );
+}
+
+/// 2324-D08: removed codes that read as no words leave the search for copies elsewhere with
+/// nothing to look for, and the report says so rather than look like a clean search.
+#[test]
+fn removed_codes_that_read_as_no_words_are_said_to_be_unsearched() {
+    let bytes = build(
+        "BT /F1 12 Tf 20 150 Td (KEEP) Tj ET\nBT /F1 12 Tf 20 50 Td (!!!) Tj ET",
+        &["<< /Type /Annot /Subtype /Redact /Rect [10 40 130 66] >>"],
+    );
+    let (report, _) = redact(&bytes);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.page == Some(1)
+                && warning.detail.contains("could not be searched")),
+        "{:?}",
+        report.warnings
+    );
+}
+
+/// 2324-D06: a thumbnail in the document's XMP may picture the page before the removal, and the
+/// search elsewhere reads words, so the report names it.
+#[test]
+fn a_thumbnail_in_the_document_s_xmp_is_named() {
+    let content = "BT /F1 12 Tf 20 50 Td (SECRET) Tj ET";
+    let packet = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/\
+                  1999/02/22-rdf-syntax-ns#\"><rdf:Description xmlns:xmp=\"http://ns.adobe.com/\
+                  xap/1.0/\"><xmp:Thumbnails><rdf:Alt><rdf:li><xmpGImg:image>AAAA</xmpGImg:image>\
+                  </rdf:li></rdf:Alt></xmp:Thumbnails></rdf:Description></rdf:RDF></x:xmpmeta>";
+    let bytes = assemble(&[
+        "<< /Type /Catalog /Pages 2 0 R /Metadata 7 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 5 0 R \
+         >> >> /Contents 4 0 R /Annots [6 0 R] >>"
+            .to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len() + 1
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        "<< /Type /Annot /Subtype /Redact /Rect [10 40 130 66] >>".to_owned(),
+        format!(
+            "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{packet}\nendstream",
+            packet.len() + 1
+        ),
+    ]);
+    let (report, _) = redact(&bytes);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.detail.contains("xmp:Thumbnails")),
+        "{:?}",
+        report.warnings
     );
 }
 
@@ -3519,6 +4044,7 @@ fn redact_protected(
             source: 0,
             names: "out.pdf".parse().expect("a pattern"),
             image_samples: None,
+            on_refusal: OnRefusal::WriteNothing,
         }),
         &[&source],
         &sinks,
@@ -7548,6 +8074,7 @@ fn a_page_tree_node_no_reader_can_walk_or_count_is_refused_by_name() {
                 source: 0,
                 names: "out.pdf".parse().expect("a pattern"),
                 image_samples: None,
+                on_refusal: OnRefusal::WriteNothing,
             }),
             &[Source::new(bytes)],
             &MemorySinks::new(),
@@ -9198,6 +9725,11 @@ fn an_element_whose_content_was_reached_loses_its_phoneme() {
 /// the next tile past the page, so the cell is drawn once), and draws the 8×8 distinct-sample image over \[50, 150]², with `cell_extra`
 /// appended to the cell's content; the region covers the image's middle, \[80, 120]².
 fn tiling_fixture(cell_extra: &str, step: u32) -> Vec<u8> {
+    tiling_fixture_painting(cell_extra, step, "/Pattern cs /P1 scn 0 0 200 200 re f")
+}
+
+/// [`tiling_fixture`] with page one's content `page_content`, which may show text in `/F1`.
+fn tiling_fixture_painting(cell_extra: &str, step: u32, page_content: &str) -> Vec<u8> {
     let cell = format!("q 100 0 0 100 50 50 cm /Im1 Do Q\n{cell_extra}");
     let mut pattern = format!(
         "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 200 200] \
@@ -9208,13 +9740,12 @@ fn tiling_fixture(cell_extra: &str, step: u32) -> Vec<u8> {
     .into_bytes();
     pattern.extend_from_slice(cell.as_bytes());
     pattern.extend_from_slice(b"\nendstream");
-    let page_content = "/Pattern cs /P1 scn 0 0 200 200 re f";
     let keep = "BT /F1 12 Tf 20 100 Td (KEEP) Tj ET";
     assemble_bytes(&[
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R 10 0 R] /Count 2 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Pattern << /P1 6 \
-          0 R >> >> /Contents 4 0 R /Annots [5 0 R] >>"
+          0 R >> /Font << /F1 9 0 R >> >> /Contents 4 0 R /Annots [5 0 R] >>"
             .to_vec(),
         format!(
             "<< /Length {} >>\nstream\n{page_content}\nendstream",
@@ -9309,6 +9840,59 @@ fn a_tiling_pattern_cell_drawn_once_has_its_image_cleared_under_the_region() {
     assert_eq!(pdf_model::interpret(&document, &second).text.trim(), "KEEP");
 }
 
+/// A glyph filled with a tiling pattern shows the cell's marks over its own area, so a removed
+/// glyph's cell is entered as a painted path's is (ADR 3963, ADR 3946): the cell drawn once has
+/// its image's samples under the region destroyed, \[80, 120]² being inside the two glyphs' box
+/// (Helvetica's `W` at 60 points from (70, 85) spans about \[70, 183] × \[73, 128]), and the
+/// samples are the ones [`a_tiling_pattern_cell_drawn_once_has_its_image_cleared_under_the_region`]
+/// names.
+#[test]
+fn a_glyph_filled_with_a_tiling_pattern_has_its_cell_entered() {
+    let bytes = tiling_fixture_painting(
+        "",
+        400,
+        "/Pattern cs /P1 scn BT /F1 60 Tf 70 85 Td (WW) Tj ET",
+    );
+    let (report, out) = redact(&bytes);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let images = every_image(&out);
+    assert_eq!(images.len(), 1, "the cell's one image is written once");
+    let source = distinct_samples();
+    for row in 0..8 {
+        for col in 0..8 {
+            let at = row * 8 + col;
+            let inside = (2..=5).contains(&row) && (2..=5).contains(&col);
+            if inside {
+                assert_eq!(images[0][at], 0, "sample ({col}, {row}) is destroyed");
+            } else {
+                assert_eq!(images[0][at], source[at], "sample ({col}, {row}) is kept");
+            }
+        }
+    }
+    assert!(!contains(&out, b"(WW)"), "the glyphs are removed");
+}
+
+/// A glyph in a tiling pattern whose cell repeats across the glyphs' box refuses the page by name,
+/// as a path in it does.
+#[test]
+fn a_glyph_in_a_repeated_tiling_cell_whose_image_meets_the_region_refuses_the_page() {
+    let bytes = tiling_fixture_painting(
+        "",
+        100,
+        "/Pattern cs /P1 scn BT /F1 60 Tf 70 85 Td (WW) Tj ET",
+    );
+    let (report, _) = redact(&bytes);
+    assert_eq!(refused_pages(&report), [1], "{:?}", report.refused);
+    assert!(
+        report.refused[0]
+            .detail
+            .contains("marks painted in the tiling pattern /P1")
+            && report.refused[0].detail.contains("more than one tile"),
+        "{}",
+        report.refused[0].detail
+    );
+}
+
 /// 2324-D01's other half: a cell that also shows text under the region is not one this removal
 /// edits (the walk is held to the interpreter's placed codes, which a cell's are not among), so
 /// the page is refused by name rather than written with the cell's marks hidden by the cut.
@@ -9316,7 +9900,7 @@ fn a_tiling_pattern_cell_drawn_once_has_its_image_cleared_under_the_region() {
 fn a_tiling_pattern_cell_showing_text_under_the_region_refuses_the_page() {
     let bytes = tiling_fixture("BT /F1 12 Tf 85 100 Td (SECRETX) Tj ET", 400);
     let (report, _) = redact(&bytes);
-    assert_eq!(report.refused.len(), 1, "{:?}", report.refused);
+    assert_eq!(refused_pages(&report).len(), 1, "{:?}", report.refused);
     let refused = &report.refused[0];
     assert_eq!(refused.page, Some(1));
     assert!(
@@ -9332,7 +9916,7 @@ fn a_tiling_pattern_cell_showing_text_under_the_region_refuses_the_page() {
 fn a_repeated_tiling_cell_whose_image_meets_the_region_refuses_the_page() {
     let bytes = tiling_fixture("", 100);
     let (report, _) = redact(&bytes);
-    assert_eq!(report.refused.len(), 1, "{:?}", report.refused);
+    assert_eq!(refused_pages(&report).len(), 1, "{:?}", report.refused);
     assert!(
         report.refused[0].detail.contains("more than one tile"),
         "{}",

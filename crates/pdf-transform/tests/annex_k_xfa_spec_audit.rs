@@ -127,6 +127,7 @@ fn a_redacted_fields_xfa_value_does_not_survive_spec_audit() {
             source: 0,
             names: "out.pdf".parse().expect("a pattern"),
             image_samples: None,
+            on_refusal: pdf_transform::redact::OnRefusal::WriteNothing,
         }),
         &[Source::new(source)],
         &sinks,

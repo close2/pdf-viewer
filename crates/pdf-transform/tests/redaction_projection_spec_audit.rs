@@ -136,6 +136,7 @@ fn apply_redaction(bytes: &[u8]) -> (pdf_transform::Report, Vec<u8>) {
             source: 0,
             names: "out.pdf".parse().expect("valid name pattern"),
             image_samples: None,
+            on_refusal: pdf_transform::redact::OnRefusal::WriteNothing,
         }),
         &[Source::new(bytes.to_vec())],
         &sinks,
