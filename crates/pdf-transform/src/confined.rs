@@ -904,6 +904,60 @@ pub fn serve(
     }
 }
 
+/// The outputs one pass opened, which the broker counts and names itself rather than take the
+/// worker's requests as they come (review 2385's W06, ADR 4041).
+///
+/// Two rules. **No name is opened twice in a pass**: each open stages a hidden file of its own,
+/// and the commit renames each onto the name, so a second open would silently replace the first.
+/// And **no more than [`Self::MOST_OPEN`] are open at once**: every open writer holds a descriptor
+/// in this process, which is unconfined, and a worker that opened without closing would exhaust
+/// them. How many outputs a pass writes in all stays the verb's, as it is on the in-process
+/// route, where the document's page count decides it.
+#[derive(Debug, Default)]
+struct OpenedSinks {
+    /// Every name this pass opened.
+    names: std::collections::HashSet<String>,
+    /// How many of them are open now.
+    open: usize,
+}
+
+impl OpenedSinks {
+    /// The most outputs open at once. The verbs that write many (`split`, `images`, `render`)
+    /// write one output per worker thread at a time, so a pass holds about as many open as the
+    /// machine has hardware threads; this leaves room for 256 of them and stays a quarter below
+    /// the 1 024 descriptors a process is usually allowed.
+    const MOST_OPEN: usize = 256;
+
+    /// Whether `name` may be opened now.
+    fn admit(&self, name: &str) -> std::io::Result<()> {
+        if self.names.contains(name) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!(
+                    "the confined worker asked to write {name:?} a second time in one pass, which \
+                     would replace the first silently"
+                ),
+            ));
+        }
+        if self.open >= Self::MOST_OPEN {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::QuotaExceeded,
+                format!(
+                    "the confined worker asked to hold more than {} outputs open at once",
+                    Self::MOST_OPEN
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Records that `name` was opened.
+    fn opened(&mut self, name: String) {
+        self.names.insert(name);
+        self.open = self.open.saturating_add(1);
+    }
+}
+
 /// The broker's half of one run.
 struct Broker<'a> {
     /// The worker.
@@ -920,6 +974,7 @@ impl Broker<'_> {
         // The broker's own reading of `-o -`, not the worker's word for it.
         let sinks = self.world.sinks(self.fences.to_stdout);
         let mut writers: Vec<Option<Box<dyn Write + Send + '_>>> = Vec::new();
+        let mut opened = OpenedSinks::default();
         loop {
             let (kind, payload) = self.host.receive()?;
             match kind {
@@ -929,6 +984,7 @@ impl Broker<'_> {
                     // dropped them when the verb returned — and a writer still open here is
                     // closed first, as a `BufWriter` flushes on the way out.
                     writers.clear();
+                    opened.open = 0;
                     match sinks.commit() {
                         Ok(()) => self.host.send(answer::OK, &[], None)?,
                         Err(error) => self.host.send(answer::ERROR, &encode_error(&error), None)?,
@@ -936,12 +992,14 @@ impl Broker<'_> {
                 }
                 ask::SINK_OPEN => {
                     let answer = match Decoder(&payload).text() {
-                        Some(name) if self.fences.admits(&name) => {
-                            sinks.open(&name).map(|writer| {
+                        Some(name) if self.fences.admits(&name) => opened
+                            .admit(&name)
+                            .and_then(|()| sinks.open(&name))
+                            .map(|writer| {
+                                opened.opened(name);
                                 writers.push(Some(writer));
                                 writers.len().saturating_sub(1)
-                            })
-                        }
+                            }),
                         Some(name) => Err(std::io::Error::new(
                             std::io::ErrorKind::PermissionDenied,
                             format!(
@@ -974,7 +1032,9 @@ impl Broker<'_> {
                     if kind == ask::SINK_CLOSE {
                         // Dropped, as the in-process route drops its writer: a `BufWriter` flushes
                         // on the way out and has nobody to tell if that fails.
-                        writer.take();
+                        if writer.take().is_some() {
+                            opened.open = opened.open.saturating_sub(1);
+                        }
                         continue;
                     }
                     let done = match (writer.as_mut(), kind) {
@@ -1008,12 +1068,17 @@ impl Broker<'_> {
             )
         };
         let reply = match kind {
+            // The worker's words reach the person's terminal, so they arrive escaped: a document
+            // the worker read must not write an escape sequence there (review 2385's W02, ADR
+            // 4040). Each is bounded by the frame, and their count by the verb.
             ask::OUT => {
-                self.world.print(&String::from_utf8_lossy(payload));
+                self.world
+                    .print(&confined_transport::untrusted::lines(payload));
                 return Ok(());
             }
             ask::ERR => {
-                self.world.say(&String::from_utf8_lossy(payload));
+                self.world
+                    .say(&confined_transport::untrusted::lines(payload));
                 return Ok(());
             }
             ask::READ => {
@@ -1147,12 +1212,50 @@ pub fn exit(code: u8) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fences, decode_error, decode_request, decode_result, encode_error};
+    use super::{Fences, OpenedSinks, decode_error, decode_request, decode_result, encode_error};
     use super::{encode_request, encode_result};
     use crate::tool::{Bounds, Delivery, Tool, ToolOutcome, ToolRequest, ToolResult};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::Duration;
+
+    /// Review 2385's W06: a name the worker opened once in a pass is refused the second time,
+    /// rather than staged twice and renamed twice.
+    #[test]
+    fn a_sink_opened_twice_in_a_pass_is_refused() {
+        let mut opened = OpenedSinks::default();
+        opened.admit("out.pdf").expect("the first open");
+        opened.opened("out.pdf".to_owned());
+        let refused = opened.admit("out.pdf").expect_err("the second open");
+        assert_eq!(refused.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(refused.to_string().contains("second time"), "{refused}");
+    }
+
+    /// Review 2385's W06: a worker that opens without closing is refused at a stated bound, below
+    /// the descriptors a process is usually allowed.
+    #[test]
+    fn a_worker_cannot_hold_more_than_the_bound_open() {
+        let mut opened = OpenedSinks::default();
+        let mut admitted = 0;
+        for page in 0..100_000 {
+            let name = format!("page-{page}.pdf");
+            if opened.admit(&name).is_err() {
+                break;
+            }
+            opened.opened(name);
+            admitted += 1;
+        }
+        assert_eq!(admitted, OpenedSinks::MOST_OPEN);
+        const { assert!(OpenedSinks::MOST_OPEN < 1024) };
+    }
+
+    /// Review 2385's W02: what the worker prints reaches the broker's terminal escaped, its lines
+    /// and tabs kept.
+    #[test]
+    fn a_worker_s_output_is_escaped_before_it_is_printed() {
+        let shown = confined_transport::untrusted::lines(b"\x1b]0;t\x07title\tvalue\n");
+        assert_eq!(shown, "\\u{1b}]0;t\\u{7}title\tvalue\n");
+    }
 
     /// An error crosses as the sentence the other side would have printed (ADR 2140).
     #[test]

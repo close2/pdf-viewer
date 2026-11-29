@@ -232,7 +232,7 @@ impl Host {
                 };
                 eprintln!("note: {why}");
             }
-            Event::Saved { bytes, .. } => self.write_saved(&bytes),
+            Event::Saved { bytes, .. } => eprintln!("{}", self.write_saved(&bytes)),
             Event::Extracted { .. } => {
                 eprintln!("note: the confined viewer sent bytes this window never asked for");
             }

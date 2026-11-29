@@ -837,35 +837,20 @@ pub fn decode_samples(
     })
 }
 
-/// A refusal's sentence as the host reads it: every control character written as its escape, and
-/// the whole cut at [`MAX_SENTENCE_BYTES`] on a character boundary.
+/// A refusal's sentence as the host reads it: `confined_transport::untrusted::sentence`, the one
+/// host-side escape — every character of general category `Cc` and of Unicode's `Bidi_Control`
+/// set written as its escape — cut at [`MAX_SENTENCE_BYTES`] on a character boundary.
 ///
 /// **The host reads it as a compromised worker's** (RFC 0015 section 4.7, review 2339 finding U07,
 /// ADR 3983): the sentence reaches the reader's terminal and status line, and a C0 or C1 control
-/// character in it — an escape sequence above all — would be the worker writing to that terminal.
-/// An honest worker escapes what a file wrote before it says it, so for its sentences this changes
-/// nothing; the length bound is the wire's other checks' rule, "a compromised worker does not keep
-/// its budget" (RFC 0015 section 4.4), applied to the one field it did not yet reach.
+/// character in it — an escape sequence above all — would be the worker writing to that terminal,
+/// as a bidirectional override would be the worker reordering what it shows (review 2385's W07,
+/// ADR 4040). An honest worker escapes what a file wrote before it says it, so for its sentences
+/// this changes nothing; the length bound is the wire's other checks' rule, "a compromised worker
+/// does not keep its budget" (RFC 0015 section 4.4), applied to the one field it did not yet reach.
 #[must_use]
 pub fn sentence(payload: &[u8]) -> String {
-    let text = String::from_utf8_lossy(payload);
-    let mut said = String::with_capacity(text.len().min(MAX_SENTENCE_BYTES));
-    for character in text.chars() {
-        let room = MAX_SENTENCE_BYTES.saturating_sub(said.len());
-        if character.is_control() {
-            let escaped = character.escape_default().to_string();
-            if escaped.len() > room {
-                break;
-            }
-            said.push_str(&escaped);
-        } else {
-            if character.len_utf8() > room {
-                break;
-            }
-            said.push(character);
-        }
-    }
-    said
+    confined_transport::untrusted::sentence(payload, MAX_SENTENCE_BYTES)
 }
 
 /// The kind of a request: host to worker, an MP4 file's movie box's payload and the file's length,
@@ -1334,6 +1319,8 @@ mod tests {
         assert!(!said.chars().any(char::is_control), "{said:?}");
         assert!(said.starts_with("bad") && said.ends_with("end"), "{said:?}");
         assert!(said.contains("\\u{1b}"), "the escape names it: {said:?}");
+        let bidi = sentence("a\u{202e}cba".as_bytes());
+        assert!(!bidi.contains('\u{202e}'), "review 2385's W07: {bidi:?}");
         let long = sentence(&[0x1b; MAX_SENTENCE_BYTES]);
         assert!(long.len() <= MAX_SENTENCE_BYTES && !long.chars().any(char::is_control));
         let track = Track {

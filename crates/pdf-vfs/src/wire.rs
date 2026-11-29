@@ -143,6 +143,14 @@ pub(crate) enum WireError {
         /// Which field.
         what: &'static str,
     },
+    /// A name that a list holds once was sent twice, so one of the two would be lost.
+    #[error("{what}: {name:?} was sent twice")]
+    Repeated {
+        /// Which field.
+        what: &'static str,
+        /// The name, as sent.
+        name: String,
+    },
 }
 
 /// Writes fixed-width fields into one buffer.
@@ -537,6 +545,13 @@ pub(crate) fn decode_answer(bytes: &[u8]) -> Result<Answer, WireError> {
             for _ in 0..count {
                 let name = reader.text("a file's name")?;
                 let bytes = reader.bytes("a file's bytes")?.to_vec();
+                // A map would keep one of two equal names silently (review 2385's W04).
+                if files.contains_key(&name) {
+                    return Err(WireError::Repeated {
+                        what: "a file's name",
+                        name,
+                    });
+                }
                 files.insert(name, bytes);
             }
             Answer::Files(files)

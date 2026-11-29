@@ -878,3 +878,84 @@ impl Workers for OneStrip {
         )))
     }
 }
+
+/// A worker that answers a page's images with names no generator produced, and every other
+/// question honestly, in this process.
+#[derive(Debug)]
+struct NamesImages(&'static [&'static str]);
+
+impl Workers for NamesImages {
+    fn spawn(
+        &self,
+        bytes: pdf_syntax::FileBytes,
+        password: Option<&pdf_transform::Secret>,
+        policy: pdf_transform::Policy,
+        budget: pdf_transform::Budget,
+    ) -> Result<Box<dyn Worker>, WorkerError> {
+        let honest = InProcessWorkers.spawn(bytes, password, policy, budget)?;
+        Ok(Box::new(Lying {
+            honest,
+            names: self.0,
+        }))
+    }
+}
+
+/// [`NamesImages`]'s worker.
+#[derive(Debug)]
+struct Lying {
+    honest: Box<dyn Worker>,
+    names: &'static [&'static str],
+}
+
+impl Worker for Lying {
+    fn ask(&self, query: &Query) -> Result<Answer, WorkerError> {
+        match query {
+            Query::ExtractImages { .. } => Ok(Answer::Files(
+                self.names
+                    .iter()
+                    .map(|name| ((*name).to_owned(), b"image".to_vec()))
+                    .collect(),
+            )),
+            other => self.honest.ask(other),
+        }
+    }
+}
+
+/// Review 2385's W04: a worker's image names that are not names a directory may hold — a parent,
+/// a path, an empty one, one with an escape in it, a hidden one — are refused with the answer,
+/// and the page's directory lists none of them. Each alone, beside an honest name, so that no one
+/// of them hides behind another.
+#[test]
+fn a_worker_s_image_names_that_are_not_names_are_refused() {
+    let cases: [&'static [&'static str]; 6] = [
+        &["page-1.png", "../x"],
+        &["page-1.png", "a/b"],
+        &["page-1.png", ""],
+        &["page-1.png", "c\u{1b}]0;t\u{7}"],
+        &["page-1.png", ".hidden"],
+        &["page-1.png", "r\u{202e}gnp.exe"],
+    ];
+    for hostile in cases {
+        let vfs = Vfs::new(
+            Box::new(FileBacking::new(committed(FIVE_PAGES))),
+            Box::new(NamesImages(hostile)),
+            Config::default(),
+        );
+        let error = vfs.list("/images/0001").expect_err("the answer is refused");
+        assert!(
+            error
+                .to_string()
+                .contains("not a name this directory may hold"),
+            "{hostile:?}: {error}"
+        );
+    }
+    let honest = Vfs::new(
+        Box::new(FileBacking::new(committed(FIVE_PAGES))),
+        Box::new(NamesImages(&["page-1.png", "page-2.png"])),
+        Config::default(),
+    );
+    let listed = honest
+        .list("/images/0001")
+        .expect("honest names are listed");
+    assert_eq!(listed.len(), 2, "{listed:?}");
+}

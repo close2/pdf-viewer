@@ -524,17 +524,68 @@ fn an_abort_between_the_death_and_the_restart_wins() {
     );
 }
 
+/// Review 2385's W01: a worker's `Saved` that no save asked for writes nothing beside the
+/// document. Before ADR 4039 this window wrote whatever arrived.
+#[test]
+fn a_save_nobody_asked_for_writes_nothing() {
+    let directory = beside("saved-event-unasked");
+    let source = directory.join("form.pdf");
+    std::fs::write(&source, b"%PDF-1.7 original").expect("write source fixture");
+
+    let mut host = a_host();
+    host.path = source.clone();
+    host.event(Event::Saved {
+        document: DocumentId(0),
+        bytes: b"%PDF-1.7 original\nthe worker's own append".to_vec(),
+    });
+
+    assert!(
+        !directory.join("form.edited.pdf").exists(),
+        "an unasked save is not written"
+    );
+    let said = host.write_saved(b"%PDF-1.7 original\nagain");
+    assert!(said.contains("never asked for"), "{said}");
+    assert!(!directory.join("form.edited.pdf").exists());
+    std::fs::remove_dir_all(&directory).expect("remove temporary directory");
+}
+
+/// Review 2385's W01: an asked-for save whose bytes do not begin with the document's own is not
+/// an update §7.5.6 describes, and is refused out loud.
+#[test]
+fn a_saved_document_that_does_not_append_to_the_file_is_refused() {
+    let directory = beside("saved-event-not-appended");
+    let source = directory.join("form.pdf");
+    let original = b"%PDF-1.7 original";
+    std::fs::write(&source, original).expect("write source fixture");
+
+    let mut host = a_host();
+    host.path = source.clone();
+    host.ask_to_save();
+    let said = host.write_saved(b"%PDF-1.7 a file of the worker's composition");
+
+    assert!(
+        said.contains("prefix") && said.contains("nothing was written"),
+        "{said}"
+    );
+    assert!(!directory.join("form.edited.pdf").exists());
+    assert_eq!(std::fs::read(&source).expect("original remains"), original);
+    std::fs::remove_dir_all(&directory).expect("remove temporary directory");
+}
+
+/// An asked-for save that appends to the document goes to `<stem>.edited.pdf` and leaves the
+/// document's bytes alone; the one it answered is spent.
 #[test]
 fn saved_bytes_go_to_edited_path_and_leave_ordinary_source_unchanged() {
     let directory = beside("saved-event-ordinary");
     let source = directory.join("form.pdf");
     let destination = directory.join("form.edited.pdf");
     let original = b"source-document-bytes";
-    let saved = b"current-saved-document-bytes";
+    let saved = b"source-document-bytes\nappended-update";
     std::fs::write(&source, original).expect("write source fixture");
 
     let mut host = a_host();
     host.path = source.clone();
+    host.ask_to_save();
     host.event(Event::Saved {
         document: DocumentId(0),
         bytes: saved.to_vec(),
@@ -542,6 +593,7 @@ fn saved_bytes_go_to_edited_path_and_leave_ordinary_source_unchanged() {
 
     assert_eq!(std::fs::read(&destination).expect("edited output"), saved);
     assert_eq!(std::fs::read(&source).expect("original remains"), original);
+    assert_eq!(host.saves_owed, 0, "the answered save is spent");
     std::fs::remove_dir_all(&directory).expect("remove temporary directory");
 }
 
@@ -551,11 +603,12 @@ fn already_edited_input_gets_a_second_suffix_and_is_preserved() {
     let source = directory.join("form.edited.pdf");
     let destination = directory.join("form.edited.edited.pdf");
     let original = b"already-edited-source";
-    let saved = b"new-current-bytes";
+    let saved = b"already-edited-source new-current-bytes";
     std::fs::write(&source, original).expect("write source fixture");
 
     let mut host = a_host();
     host.path = source.clone();
+    host.ask_to_save();
     host.event(Event::Saved {
         document: DocumentId(0),
         bytes: saved.to_vec(),
@@ -582,9 +635,10 @@ fn saved_event_with_directory_at_destination_does_not_damage_source() {
 
     let mut host = a_host();
     host.path = source.clone();
+    host.ask_to_save();
     host.event(Event::Saved {
         document: DocumentId(0),
-        bytes: b"bytes-that-cannot-be-written-to-a-directory".to_vec(),
+        bytes: b"source-survives-failed-write and an update".to_vec(),
     });
 
     // write_saved reports the write error to stderr. This in-process test verifies the observable

@@ -109,7 +109,16 @@ impl Host {
     /// worker, and a host that only cancelled would sit beside a zombie for the rest of the
     /// window's life — observed in this program's own first abort, `pdf-view-worker` `<defunct>`
     /// until exit.
+    ///
+    /// The sentence can carry a worker's words, so it reaches the terminal and the title escaped
+    /// and bounded (review 2385's W02, ADR 4040).
     pub(crate) fn stop(&mut self, said: String) {
+        use viewer_host::untrusted::{SENTENCE_BYTES, escaped};
+        let said = if said.len() > SENTENCE_BYTES || said.chars().any(escaped) {
+            viewer_host::untrusted::said(&said, SENTENCE_BYTES)
+        } else {
+            said
+        };
         eprintln!("{said}");
         self.stopped = Some(said);
         self.confined = None;
@@ -134,6 +143,8 @@ impl Host {
             Resume::Stop => self.stop(problem.to_string()),
             Resume::Reopen(reopen) => {
                 self.confined = None;
+                // A save the dead worker owed is never answered, and the next worker is owed none.
+                self.saves_owed = 0;
                 eprintln!(
                     "{problem}; starting another and returning to page {} at the magnification \
                      and position the reader was at — attempt {} of {}.",

@@ -6,7 +6,14 @@
 //! `quorra` binds to each button, and the lines each window prints when it puts a question and
 //! when it is answered — the lines the drive waits for, and the only record a person has after
 //! the dialogue has gone.
+//!
+//! **Every line here is the document's text on the reader's terminal**, so [`put`], [`title`] and
+//! [`answered`] pass through [`crate::untrusted::said`], the hosts' one escape: a script that calls
+//! `app.alert("\u001b]52;c;…\u0007")` writes to no terminal, at any script level (review 2385's
+//! W03, ADR 4040). [`text`] is a dialogue's body, drawn by a widget rather than a terminal, and is
+//! only bounded.
 
+use crate::untrusted::{SENTENCE_BYTES, said};
 use viewer_core::{AlertButton, ScriptAnswer, ScriptQuestion};
 
 /// The dialogue's title: the document that asks, and the script's own title beside it where the
@@ -23,25 +30,32 @@ pub fn title(document: &str, question: &ScriptQuestion) -> String {
             .map(str::trim)
             .filter(|title| !title.is_empty()),
     };
-    match asked {
+    let title = match asked {
         Some(asked) => format!("{asked} — a script in {document}"),
         None => format!("A script in {document} asks"),
-    }
+    };
+    said(&title, SENTENCE_BYTES)
 }
+
+/// The most of a script's question a dialogue shows, in bytes: a dialogue is read, and sixteen
+/// kilobytes is pages of it.
+pub const TEXT_BYTES: usize = 16 * 1024;
 
 /// The question's text: an alert's message, or a response's question.
 #[must_use]
+/// Cut at [`TEXT_BYTES`] on a character boundary.
 pub fn text(question: &ScriptQuestion) -> &str {
-    match question {
+    let text = match question {
         ScriptQuestion::Alert { message, .. } => message,
         ScriptQuestion::Response { question, .. } => question,
-    }
+    };
+    &text[..text.floor_char_boundary(TEXT_BYTES)]
 }
 
 /// The line a window prints as it puts the question up.
 #[must_use]
 pub fn put(document: &str, question: &ScriptQuestion) -> String {
-    match question {
+    let line = match question {
         ScriptQuestion::Alert { icon, buttons, .. } => format!(
             "a script in {document} alerts ({}, {}): {}",
             icon.word(),
@@ -59,7 +73,8 @@ pub fn put(document: &str, question: &ScriptQuestion) -> String {
                 text(question)
             )
         }
-    }
+    };
+    said(&line, SENTENCE_BYTES)
 }
 
 /// The line a window prints once the question is answered.
@@ -75,9 +90,11 @@ pub fn answered(answer: &ScriptAnswer, password: bool) -> String {
         ScriptAnswer::Typed(Some(_)) if password => {
             "you answered the script's question with a password, which is not shown".to_owned()
         }
-        ScriptAnswer::Typed(Some(text)) => {
-            format!("you answered the script's question: \"{text}\"")
-        }
+        // The answer can be the script's own default, so it is the document's text too.
+        ScriptAnswer::Typed(Some(text)) => format!(
+            "you answered the script's question: \"{}\"",
+            said(text, SENTENCE_BYTES)
+        ),
         ScriptAnswer::Typed(None) => "you cancelled the script's question".to_owned(),
         ScriptAnswer::Unanswerable => UNANSWERABLE.to_owned(),
     }
@@ -185,7 +202,7 @@ pub enum Pressed<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Pressed, answered, button_for, keys_line, put, title};
+    use super::{Pressed, TEXT_BYTES, answered, button_for, keys_line, put, text, title};
     use viewer_core::{AlertButton, AlertButtons, AlertIcon, ScriptAnswer, ScriptQuestion};
 
     fn alert(title: Option<&str>) -> ScriptQuestion {
@@ -209,6 +226,34 @@ mod tests {
             title("form.pdf", &alert(Some("  "))),
             "A script in form.pdf asks"
         );
+    }
+
+    /// Review 2385's W03: a script's alert reaches the terminal line and the title with no control
+    /// or bidirectional formatting character, each named by its escape, and a message the size of a
+    /// frame is cut for the dialogue.
+    #[test]
+    fn a_script_s_words_reach_no_terminal_unescaped() {
+        let question = ScriptQuestion::Alert {
+            message: "a\u{1b}]0;x\u{7}b".to_owned(),
+            icon: AlertIcon::Question,
+            buttons: AlertButtons::Ok,
+            title: Some("t\u{202e}it".to_owned()),
+        };
+        let line = put("doc", &question);
+        assert!(!line.chars().any(crate::untrusted::escaped), "{line:?}");
+        assert!(line.ends_with("a\\u{1b}]0;x\\u{7}b"), "{line:?}");
+        let titled = title("doc", &question);
+        assert!(titled.contains("t\\u{202e}it"), "{titled:?}");
+        let typed = answered(&ScriptAnswer::Typed(Some("\u{1b}[2J".to_owned())), false);
+        assert!(!typed.chars().any(crate::untrusted::escaped), "{typed:?}");
+        let long = ScriptQuestion::Alert {
+            message: "é".repeat(1 << 20),
+            icon: AlertIcon::Question,
+            buttons: AlertButtons::Ok,
+            title: None,
+        };
+        assert!(text(&long).len() <= TEXT_BYTES);
+        assert!(put("doc", &long).len() <= crate::untrusted::SENTENCE_BYTES);
     }
 
     /// The line put names the icon and the buttons in the order they are laid out.

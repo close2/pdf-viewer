@@ -977,10 +977,14 @@ impl Confined {
     }
 }
 
-/// Reads a refusal frame into an error.
+/// Reads a refusal frame into an error: the worker's sentence escaped and bounded, because a host
+/// prints it on the reader's terminal and in a window's title (review 2385's W02, ADR 4040).
 fn refusal(payload: &[u8]) -> ConfinedError {
     ConfinedError::Refused {
-        detail: String::from_utf8_lossy(payload).into_owned(),
+        detail: confined_transport::untrusted::sentence(
+            payload,
+            confined_transport::untrusted::SENTENCE_BYTES,
+        ),
     }
 }
 
@@ -998,4 +1002,28 @@ fn worker_program() -> Result<PathBuf, ConfinedError> {
             confined_transport::ProgramMissing::Unlocatable(error) => ConfinedError::Spawn(error),
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ConfinedError, refusal};
+    use confined_transport::untrusted::{SENTENCE_BYTES, escaped};
+
+    fn detail(error: ConfinedError) -> String {
+        match error {
+            ConfinedError::Refused { detail } => detail,
+            other => panic!("a refusal, not {other:?}"),
+        }
+    }
+
+    /// Review 2385's W02: a worker's refusal reaches a host with no control character in it, and
+    /// a refusal of a mebibyte is cut to the bound.
+    #[test]
+    fn a_refusal_is_escaped_and_bounded() {
+        let shown = detail(refusal(b"\x1b[2Jno"));
+        assert!(!shown.chars().any(escaped), "{shown:?}");
+        assert_eq!(shown, "\\u{1b}[2Jno");
+        let long = detail(refusal(&vec![b'n'; 1 << 20]));
+        assert!(long.len() <= SENTENCE_BYTES, "{} bytes", long.len());
+    }
 }
