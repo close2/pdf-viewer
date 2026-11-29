@@ -66,6 +66,7 @@ use crate::x509::Instant;
 pub struct Anchored {
     length: usize,
     revocation: Revocation,
+    revocation_issued: Option<Instant>,
     keys: Vec<CertifiedKey>,
     responders: Vec<Responder>,
     standing: Standing,
@@ -137,9 +138,11 @@ impl Anchored {
                 revocation,
                 keys,
                 responders,
+                revocation_issued,
             } => Some(Self {
                 length: *length,
                 revocation: revocation.clone(),
+                revocation_issued: *revocation_issued,
                 keys: keys.clone(),
                 responders: responders.clone(),
                 standing: Standing::Local,
@@ -187,6 +190,13 @@ impl Anchored {
     #[must_use]
     pub fn responders(&self) -> &[Responder] {
         &self.responders
+    }
+
+    /// The issue instant of the revocation information that decided the signing certificate's
+    /// status, where any did ([`Trust::Anchored::revocation_issued`]).
+    #[must_use]
+    pub const fn revocation_issued(&self) -> Option<Instant> {
+        self.revocation_issued
     }
 }
 
@@ -311,6 +321,25 @@ pub enum Acceptance {
     UnknownRevocationAccepted,
 }
 
+/// What a host accepts of a cryptographic suite ETSI TS 119 312 no longer admits.
+///
+/// ETSI EN 319 102-1 clause 5.1.4.3 makes cryptographic constraints an input to validation, and the
+/// owner chose its default (`doc/questions/A1172`, ADR 4011): a signature whose own suite TS 119 312
+/// does not admit at the best signature time ([`applicability::ts_119_312::Issue::withholds`]) is
+/// not called valid, so MD5, SHA-1 and a short RSA modulus never reach the word. A host may relax
+/// it, once and in the place it supplies every other validation input (`CLAUDE.md` principle 3);
+/// the assessment is said beside the verdict either way, so relaxing it changes the word and never
+/// what the reader is told about the suite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum SuiteConstraint {
+    /// A suite TS 119 312 does not admit at the best signature time withholds the word.
+    #[default]
+    PhasedOutWithheld,
+    /// Such a suite is reported and does not withhold the word.
+    PhasedOutAccepted,
+}
+
 /// What §12.8.5's chain of document timestamps contributes to a verdict.
 ///
 /// §12.8.5 is optional, so a document carrying no timestamp reserves nothing: [`Self::None`] is the
@@ -424,6 +453,17 @@ pub enum Reservation {
         /// The broken constraint, as its finding says it.
         constraint: String,
     },
+    /// ETSI TS 119 312 does not admit the signature's own suite at its best signature time, and
+    /// the host kept the default [`SuiteConstraint`] (ADR 4011).
+    #[error(
+        "{} does not admit this signature's cryptographic suite at its best signature time: {}",
+        applicability::ts_119_312::SOURCE,
+        withheld(.issue)
+    )]
+    SuiteNotAdmitted {
+        /// The first issue that withholds the word.
+        issue: applicability::ts_119_312::Issue,
+    },
     /// The path validation answered something this build has no sentence for.
     ///
     /// Unreachable today and here for the reason [`Verdict::of`]'s last arm states: [`Trust`] is
@@ -442,6 +482,7 @@ pub enum Reservation {
 pub struct Valid {
     path_length: usize,
     revocation: Revocation,
+    revocation_issued: Option<Instant>,
     keys: Vec<CertifiedKey>,
     responders: Vec<Responder>,
     when: BestSignatureTime,
@@ -476,6 +517,14 @@ impl Valid {
     #[must_use]
     pub const fn revocation(&self) -> &Revocation {
         &self.revocation
+    }
+
+    /// The issue instant of the revocation information that decided the signing certificate's
+    /// status — ETSI EN 319 102-1 clause 5.2.6.4 step 4)'s latest issued instance — or `None`
+    /// where none answered about it ([`applicability::Asked::revocation_issued`], ADR 4013).
+    #[must_use]
+    pub const fn revocation_issued(&self) -> Option<Instant> {
+        self.revocation_issued
     }
 
     /// RFC 5280 section 6.1.1's input (b): the instant the path was validated at.
@@ -668,6 +717,7 @@ impl Verdict {
         Self::Valid(Valid {
             path_length: anchored.path_length(),
             revocation: anchored.revocation().clone(),
+            revocation_issued: anchored.revocation_issued(),
             keys: anchored.keys().to_vec(),
             responders: anchored.responders().to_vec(),
             when,
@@ -694,6 +744,31 @@ impl Verdict {
         }
     }
 
+    /// The verdict once ETSI TS 119 312 is asked about the signature's suite: under
+    /// [`SuiteConstraint::PhasedOutWithheld`] a [`Valid`] whose `assessment` holds an issue that
+    /// withholds becomes [`Reservation::SuiteNotAdmitted`] naming the first one; under
+    /// [`SuiteConstraint::PhasedOutAccepted`], or with no such issue, nothing changes. Like
+    /// [`Self::under_policy`] it can withhold the word and never grant it.
+    #[must_use]
+    pub fn under_suites(
+        self,
+        assessment: Option<&applicability::ts_119_312::Assessment>,
+        constraint: SuiteConstraint,
+    ) -> Self {
+        let withholding = match constraint {
+            SuiteConstraint::PhasedOutWithheld => {
+                assessment.and_then(applicability::ts_119_312::Assessment::withholding)
+            }
+            SuiteConstraint::PhasedOutAccepted => None,
+        };
+        match (self, withholding) {
+            (Self::Valid(_), Some(issue)) => {
+                Self::Reserved(Reservation::SuiteNotAdmitted { issue: *issue })
+            }
+            (verdict, _) => verdict,
+        }
+    }
+
     /// The [`Valid`] where there is one.
     #[must_use]
     pub const fn valid(&self) -> Option<&Valid> {
@@ -710,6 +785,25 @@ impl Verdict {
             Self::Valid(_) => None,
             Self::Reserved(reservation) => Some(reservation),
         }
+    }
+}
+
+/// [`Reservation::SuiteNotAdmitted`]'s clause: which table, and what it said.
+fn withheld(issue: &applicability::ts_119_312::Issue) -> String {
+    use applicability::ts_119_312::{Class, Issue};
+    match *issue {
+        Issue::NotListed(rule) => format!("{} lists no row for it", rule.citation()),
+        Issue::PhasedOut {
+            rule,
+            entry,
+            class: Class::Legacy { year, .. },
+            ..
+        } => format!(
+            "{} lists {entry} as legacy, phased out at the end of {year}",
+            rule.citation()
+        ),
+        // `withholds` admits no other issue; this arm keeps a sentence for one if it ever does.
+        _ => "an issue it raises about the suite".to_owned(),
     }
 }
 

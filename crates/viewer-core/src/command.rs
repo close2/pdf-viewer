@@ -2262,7 +2262,7 @@ impl ReferenceFiles {
 
 /// Whom this reader believes, and how much of what it could not check it will act on.
 ///
-/// Two values rather than one because they are two decisions and a host may reasonably make them
+/// Separate values rather than one because they are separate decisions and a host may reasonably make them
 /// differently: *which* authorities end a certification path, and what to do where §12.8.4's
 /// material in the document answers nothing about revocation. Both are `CLAUDE.md` principle 3's
 /// shape — a policy asked once, in a place a host can supply — and both default to the answer this
@@ -2280,4 +2280,9 @@ pub struct TrustPolicy {
     /// [`Self::anchors`] only is reported as *locally valid* (`doc/questions/A800` item 3, ADR
     /// 2834). Empty by default, and a host's to fill — never a document's.
     pub lists: pdf_signature::trusted_list::Lists,
+    /// What to do with a signature whose own cryptographic suite ETSI TS 119 312 does not admit at
+    /// its best signature time. [`pdf_signature::verdict::SuiteConstraint::PhasedOutWithheld`] by
+    /// default, the owner's answer (`doc/questions/A1172`, ADR 4011); the assessment is reported
+    /// beside every anchored signature whichever this is.
+    pub suites: pdf_signature::verdict::SuiteConstraint,
 }

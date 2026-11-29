@@ -591,6 +591,7 @@ fn a_proof_in_hand_is_not_a_verdict() {
         },
         keys: Vec::new(),
         responders: Vec::new(),
+        revocation_issued: None,
     })
     .expect("an anchored trust is a proof");
     assert_eq!(
@@ -615,6 +616,7 @@ fn a_proof_in_hand_is_not_a_verdict() {
         },
         keys: Vec::new(),
         responders: Vec::new(),
+        revocation_issued: None,
     })
     .expect("an anchored trust is a proof");
     assert_eq!(
@@ -650,6 +652,7 @@ fn a_verification_answers_for_the_bytes_only_where_it_is_over_them() {
         },
         keys: Vec::new(),
         responders: Vec::new(),
+        revocation_issued: None,
     })
     .expect("an anchored trust is a proof");
     let verified_over = |over| crate::signature::Authenticity::Verified {
@@ -823,6 +826,7 @@ fn a_certificate_on_hold_is_undetermined_whatever_the_host_accepts() {
         },
         keys: Vec::new(),
         responders: Vec::new(),
+        revocation_issued: None,
     })
     .expect("an anchored trust is a proof");
     for acceptance in [
@@ -899,6 +903,7 @@ fn a_revocation_after_a_proven_instant_does_not_reach_the_signature() {
             },
             keys: Vec::new(),
             responders: Vec::new(),
+            revocation_issued: None,
         })
         .expect("an anchored trust is a proof")
     };
@@ -1000,6 +1005,7 @@ fn only_an_anchored_trust_is_a_proof() {
             revocation: Revocation::NotChecked,
             keys: Vec::new(),
             responders: Vec::new(),
+            revocation_issued: None,
         })
         .is_some()
     );
@@ -1281,4 +1287,77 @@ pub(crate) mod fixtures {
         01145ff95d50573d9f49ce9a3ffacfc3be2129836e13390ec4d42d7da886f8ab\
         40be249e1ede625527e447d12d26ab4e7e1b9358621fa709fc05dde4fb1dfdb4\
         87de183084bf0c50f5693a4a5a35b3a7d0d81bae8a12ecbe42e482";
+}
+
+/// `doc/questions/A1172`'s default (ADR 4011): a suite ETSI TS 119 312 does not admit at the best
+/// signature time withholds the word, naming the table that left it out; the host's relaxation
+/// keeps the word, and so does an admitted suite. Like a policy constraint it never grants one.
+#[test]
+fn a_suite_ts_119_312_no_longer_admits_withholds_the_word_unless_the_host_accepts_it() {
+    use crate::cms::Digest;
+    use crate::signature::Family;
+    use crate::verdict::SuiteConstraint;
+    use crate::verdict::applicability::ts_119_312::{Asked, Assessment, Issue, Rule};
+    let verdict = verdict_under(&[fixtures::ROOT], Acceptance::UnknownRevocationAccepted);
+    assert!(
+        verdict.valid().is_some(),
+        "the fixture's signature is valid"
+    );
+    let assessed = |digest, key_bits| {
+        Assessment::of(&Asked {
+            digest,
+            family: Family::Rsa,
+            key_bits,
+            subgroup_bits: None,
+            signed: AT,
+            now: AT,
+        })
+    };
+    let sha1 = assessed(Digest::Sha1, 3_072);
+    let withheld = verdict
+        .clone()
+        .under_suites(Some(&sha1), SuiteConstraint::default());
+    let Some(reservation @ Reservation::SuiteNotAdmitted { issue }) = withheld.reservation() else {
+        panic!("SHA-1 should withhold the word, not {withheld:?}");
+    };
+    assert_eq!(*issue, Issue::NotListed(Rule::HashFunctions));
+    assert!(
+        reservation
+            .to_string()
+            .contains("Table 1, clause 5.1 lists no row for it"),
+        "{reservation}"
+    );
+    assert!(
+        verdict
+            .clone()
+            .under_suites(Some(&sha1), SuiteConstraint::PhasedOutAccepted)
+            .valid()
+            .is_some()
+    );
+    let short = assessed(Digest::Sha256, 1_024);
+    assert!(matches!(
+        verdict
+            .clone()
+            .under_suites(Some(&short), SuiteConstraint::default())
+            .reservation(),
+        Some(Reservation::SuiteNotAdmitted {
+            issue: Issue::NotListed(Rule::RsaKeySizes)
+        })
+    ));
+    let admitted = assessed(Digest::Sha256, 3_072);
+    assert!(
+        verdict
+            .clone()
+            .under_suites(Some(&admitted), SuiteConstraint::default())
+            .valid()
+            .is_some()
+    );
+    // A verdict already reserved stays the reservation it was.
+    let reserved = verdict_under(&[], Acceptance::UnknownRevocationAccepted);
+    assert_eq!(
+        reserved
+            .clone()
+            .under_suites(Some(&sha1), SuiteConstraint::default()),
+        reserved
+    );
 }

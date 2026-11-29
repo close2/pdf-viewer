@@ -11,7 +11,7 @@ use viewer_core::{
 };
 
 use pdf_signature::trusted_list::Rules;
-use pdf_signature::verdict::Acceptance;
+use pdf_signature::verdict::{Acceptance, SuiteConstraint};
 
 use super::NO_DEPARTURE;
 use super::edit::{decode_edit, encode_edit};
@@ -408,6 +408,12 @@ pub(crate) fn encode_command(command: &Command) -> Result<Vec<u8>, Uncarried> {
             // does not know crosses as the default, whose freshness of zero is the stricter.
             writer.u8(match policy.lists.rules() {
                 Rules::RealTimeRequired => 1,
+                _ => 0,
+            });
+            // ETSI TS 119 312's constraint (ADR 4011): a constraint this encoder does not know
+            // crosses as the default, which withholds the word and is the stricter.
+            writer.u8(match policy.suites {
+                SuiteConstraint::PhasedOutAccepted => 1,
                 _ => 0,
             });
         }
@@ -922,10 +928,21 @@ pub(crate) fn decode_command_holding(
                     });
                 }
             };
+            let suites = match reader.u8("a cryptographic suite constraint")? {
+                0 => SuiteConstraint::PhasedOutWithheld,
+                1 => SuiteConstraint::PhasedOutAccepted,
+                other => {
+                    return Err(ProtocolError::Unrecognised {
+                        what: "a cryptographic suite constraint",
+                        value: u32::from(other),
+                    });
+                }
+            };
             Command::Trust(TrustPolicy {
                 anchors: pdf_signature::trust::Supply::of(certificates, source, at),
                 acceptance,
                 lists: pdf_signature::trusted_list::Lists::of(lists, lists_source).under(rules),
+                suites,
             })
         }
         k::RECIPIENT => Command::Recipient(if reader.bool("whether a recipient key is held")? {

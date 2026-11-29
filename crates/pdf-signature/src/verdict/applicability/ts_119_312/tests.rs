@@ -826,3 +826,63 @@ fn a_certifying_key_is_compared_with_the_key_it_certifies_only_within_its_family
         }]
     );
 }
+
+/// `doc/questions/A1172`'s default constraint (ADR 4011): MD5, SHA-1 and a modulus below Table
+/// 6's 1 900 bits are in no row of the suite's tables, and a modulus whose `L[2026]` phase-out
+/// had passed by the best signature time is phased out by then; each withholds the word. The
+/// same modulus phased out only by the instant of validation, a legacy modulus not yet phased
+/// out, and a recommended suite withhold nothing.
+#[test]
+fn what_ts_119_312_no_longer_admits_at_the_best_signature_time_withholds_the_word() {
+    let pss = Family::RsaPss {
+        mask: Digest::Sha256,
+    };
+    let withheld = |assessment: &Assessment| assessment.withholding().copied();
+    assert_eq!(
+        withheld(&assess(Digest::Sha1, Family::Rsa, 3_072, None)),
+        Some(Issue::NotListed(Rule::HashFunctions))
+    );
+    assert_eq!(
+        withheld(&assess(Digest::Md5, Family::Rsa, 3_072, None)),
+        Some(Issue::NotListed(Rule::HashFunctions))
+    );
+    assert_eq!(
+        withheld(&assess(Digest::Sha256, pss, 1_024, None)),
+        Some(Issue::NotListed(Rule::RsaKeySizes))
+    );
+    let entry = "at least 1 900 and below 3 000 bits";
+    let class = Class::legacy_until(2026);
+    assert_eq!(
+        withheld(&assess_at(
+            Digest::Sha256,
+            pss,
+            2_048,
+            None,
+            JANUARY_2027,
+            JANUARY_2027
+        )),
+        Some(Issue::PhasedOut {
+            rule: Rule::RsaKeySizes,
+            entry,
+            class,
+            by: Moment::BestSignatureTime
+        })
+    );
+    assert_eq!(
+        withheld(&assess_at(
+            Digest::Sha256,
+            pss,
+            2_048,
+            None,
+            OCTOBER_2026,
+            JANUARY_2027
+        )),
+        None
+    );
+    assert_eq!(withheld(&assess(Digest::Sha256, pss, 2_048, None)), None);
+    assert_eq!(withheld(&assess(Digest::Sha256, pss, 3_072, None)), None);
+    // Rules about other instants and other keys report and never withhold.
+    assert!(!Issue::NotListed(Rule::TimeStampImprints).withholds());
+    assert!(!Issue::ValidityNotRead.withholds());
+    assert!(!Issue::SubgroupNotMeasured.withholds());
+}

@@ -94,8 +94,8 @@ impl Session {
         self.handle(Command::Trust(policy))
     }
 
-    /// [`Self::trust`] with the anchors and the acceptance replaced and the lists this caller
-    /// supplied before kept.
+    /// [`Self::trust`] with the anchors and the acceptance replaced and the lists and the suite
+    /// constraint this caller supplied before kept.
     #[must_use]
     pub fn trust_anchors(
         &mut self,
@@ -106,6 +106,7 @@ impl Session {
             anchors,
             acceptance,
             lists: self.trust.lists.clone(),
+            suites: self.trust.suites,
         };
         self.trust(policy)
     }

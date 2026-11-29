@@ -47,6 +47,7 @@ fn report(bytes: &[u8]) -> Vec<String> {
             ),
             acceptance: pdf_signature::verdict::Acceptance::RevocationMustBeGood,
             lists: pdf_signature::trusted_list::Lists::none(),
+            suites: pdf_signature::verdict::SuiteConstraint::default(),
         }))
         .for_each(drop);
 

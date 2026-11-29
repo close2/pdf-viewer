@@ -44,6 +44,7 @@ fn pades_report(bytes: &[u8]) -> Vec<String> {
             ),
             acceptance: pdf_signature::verdict::Acceptance::UnknownRevocationAccepted,
             lists: pdf_signature::trusted_list::Lists::none(),
+            suites: pdf_signature::verdict::SuiteConstraint::PhasedOutAccepted,
         }))
         .for_each(drop);
     said_about_the_document(&mut viewer)

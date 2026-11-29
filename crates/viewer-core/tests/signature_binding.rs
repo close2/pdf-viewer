@@ -35,6 +35,10 @@ fn report(bytes: &[u8]) -> String {
             ),
             acceptance: pdf_signature::verdict::Acceptance::UnknownRevocationAccepted,
             lists: pdf_signature::trusted_list::Lists::none(),
+            // The clock is past 2026, when ETSI TS 119 312 Table 6 phases the fixture's 2048-bit
+            // modulus out, and what these tests are about is the binding, not the suite
+            // (`signature_suites.rs` is about the suite, ADR 4011).
+            suites: pdf_signature::verdict::SuiteConstraint::PhasedOutAccepted,
         }))
         .for_each(drop);
     viewer

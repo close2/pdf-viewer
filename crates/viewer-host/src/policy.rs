@@ -83,7 +83,7 @@ use pdf_model::optional_content::{Audience, Reader};
 use pdf_model::submission::{Method, Submission};
 use pdf_signature::trust::Supply;
 use pdf_signature::trusted_list::Lists;
-use pdf_signature::verdict::Acceptance;
+use pdf_signature::verdict::{Acceptance, SuiteConstraint};
 use pdf_signature::x509::Instant;
 use viewer_core::{Extraction, Purpose, ReferenceFiles, TrustPolicy};
 
@@ -2746,6 +2746,21 @@ pub const TRUSTED_LISTS: &str = "--trusted-lists";
 /// program no network for.
 pub const ACCEPT_UNKNOWN_REVOCATION: &str = "--accept-unknown-revocation";
 
+/// The word a person types to call a signature valid even where ETSI TS 119 312 no longer admits
+/// its cryptographic suite at its best signature time — MD5, SHA-1, a short RSA modulus.
+///
+/// The default withholds the word, the owner's answer (`doc/questions/A1172`, ADR 4011); the
+/// assessment is said beside every anchored signature whether or not this is typed, so the word
+/// changes the verdict and never what the reader is told about the suite.
+pub const ACCEPT_PHASED_OUT_SUITES: &str = "--accept-phased-out-suites";
+
+/// The word a person types to decide a signature's EU qualified level under ETSI TS 119 172-4
+/// V1.2.1's `id-etsi-sarc-realTimeReq` applicability rules — revocation information about the
+/// signing certificate at most 24 hours old at the best signature time — rather than the default
+/// `id-etsi-sarc-realTimeNotReq`, whose freshness is zero (`doc/questions/A1171`, ADRs 4003 and
+/// 4012). It decides nothing where no trusted list was named.
+pub const REAL_TIME_REVOCATION: &str = "--real-time-revocation";
+
 /// The word a person types to name the files a reference `XObject` may import a page from.
 ///
 /// **ISO 32000-2 §8.10.4 addresses a `shall` to each of two classes of processor**, and which one
@@ -2861,6 +2876,7 @@ pub fn trust_anchors(
                 anchors: Supply::none(),
                 acceptance,
                 lists: Lists::none(),
+                suites: SuiteConstraint::PhasedOutWithheld,
             },
             Vec::new(),
         );
@@ -2878,6 +2894,7 @@ pub fn trust_anchors(
                     anchors: Supply::none(),
                     acceptance,
                     lists: Lists::none(),
+                    suites: SuiteConstraint::PhasedOutWithheld,
                 },
                 refused,
             );
@@ -2927,6 +2944,7 @@ pub fn trust_anchors(
             ),
             acceptance,
             lists: Lists::none(),
+            suites: SuiteConstraint::PhasedOutWithheld,
         },
         refused,
     )

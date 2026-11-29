@@ -1046,6 +1046,10 @@ static int the_reader(const char *path, const char *directory)
                   quorra_settings_reader(settings, QUORRA_READER_ORGANISATION, "Acme"))
         || !check("quorra_settings_accept_unknown_revocation",
                   quorra_settings_accept_unknown_revocation(settings, false))
+        || !check("quorra_settings_accept_phased_out_suites",
+                  quorra_settings_accept_phased_out_suites(settings, false))
+        || !check("quorra_settings_real_time_revocation",
+                  quorra_settings_real_time_revocation(settings, false))
         || !check("quorra_settings_reader",
                   quorra_settings_reader(settings, QUORRA_READER_TRUST_ANCHORS, directory))
         || !check("quorra_settings_reader",
