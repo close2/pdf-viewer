@@ -853,7 +853,8 @@ pub fn annotations_with_extra_appearance_states(
                 at: annotation.id,
                 page: annotation.page,
                 states,
-                normal: appearance.get("N").is_some(),
+                // `states` is the list above; the table's reading of an entry is named in full.
+                normal: super::states(document, &appearance, "N"),
             })
         })
         .collect()
@@ -1611,7 +1612,7 @@ pub fn visible_widgets(document: &Document, target: Target) -> Vec<VisibleWidget
             document
                 .get_key(&annotation.dict, "AP")
                 .as_dict()
-                .is_none_or(|appearance| appearance.get("N").is_none())
+                .is_none_or(|appearance| !states(document, appearance, "N"))
         })
         .map(|annotation| VisibleWidget {
             at: annotation.id,
@@ -2546,6 +2547,27 @@ mod tests {
             format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Annots [{references}] >>");
         let borrowed: Vec<&str> = objects.iter().map(String::as_str).collect();
         document(&borrowed)
+    }
+
+    /// An appearance dictionary's `/N` naming no object is ISO 32000-2 §7.3.10's null object,
+    /// which §7.3.7 makes an absent entry: the widget has no normal appearance.
+    #[test]
+    fn a_normal_appearance_naming_no_object_is_no_normal_appearance() {
+        let target = Target::Four(Flavour::Plain);
+        let missing = with_annotations(&[
+            "<< /Type /Annot /Subtype /Widget /Rect [0 0 9 9] /F 4 /AP << /N 99 0 R /D << >> >> >>",
+        ]);
+        assert_eq!(super::visible_widgets(&missing, target).len(), 1);
+        let extra = super::annotations_with_extra_appearance_states(&missing, target);
+        assert_eq!(extra.len(), 1);
+        assert!(!extra[0].normal, "an N naming no object is no N");
+
+        let stated = with_annotations(&[
+            "<< /Type /Annot /Subtype /Widget /Rect [0 0 9 9] /F 4 /AP << /N << >> /D << >> >> >>",
+        ]);
+        assert_eq!(super::visible_widgets(&stated, target).len(), 0);
+        let extra = super::annotations_with_extra_appearance_states(&stated, target);
+        assert!(extra[0].normal);
     }
 
     /// How many places a predicate reported.
