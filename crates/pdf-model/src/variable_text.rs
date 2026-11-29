@@ -1413,6 +1413,9 @@ impl SubsetNames {
     /// moves it one tag on, and each tag it moves to is one it has not held, so the names already
     /// taken bound the steps.
     pub(crate) fn name(&mut self, subset: &mut Dictionary, document: Option<&Document>) {
+        // A subset with no document behind it is a machine font this module wrote, whose program
+        // is its own; one the file states is decoded under the file's limits.
+        let limits = document.map_or_else(pdf_syntax::Limits::default, Document::limits);
         let stated = self
             .stated
             .get_or_insert_with(|| document.map_or_default(stated_subset_names));
@@ -1434,7 +1437,7 @@ impl SubsetNames {
                 return;
             }
             steps = steps.saturating_sub(1);
-            retag(subset);
+            retag(subset, limits);
         }
     }
 }
@@ -1574,7 +1577,7 @@ fn each_named(font: &Dictionary, visit: &mut impl FnMut(&[u8])) {
 /// `/BaseFont` for a Type 0 `CIDFont` "shall be the value of the `CIDFontName` entry in the
 /// `CIDFont` program" — so each embedded program is restated through [`pdf_font::subset_tag`], which
 /// writes the new letters over the old in place.
-fn retag(font: &mut Dictionary) {
+fn retag(font: &mut Dictionary, limits: pdf_syntax::Limits) {
     let Some(first) = tagged_names(font).into_iter().next() else {
         return;
     };
@@ -1588,12 +1591,12 @@ fn retag(font: &mut Dictionary) {
             break;
         }
     }
-    retagged_dictionary(font, to);
+    retagged_dictionary(font, to, limits);
 }
 
 /// [`retag`]'s rewriting of one font, descriptor or `CIDFont` dictionary: each tagged name
 /// given the tag `to`, and each program it holds restated under it.
-fn retagged_dictionary(dict: &mut Dictionary, to: [u8; 6]) {
+fn retagged_dictionary(dict: &mut Dictionary, to: [u8; 6], limits: pdf_syntax::Limits) {
     let entries: Vec<(pdf_syntax::Name, Object)> = dict
         .iter()
         .map(|(key, value)| (key.clone(), value.clone()))
@@ -1616,9 +1619,9 @@ fn retagged_dictionary(dict: &mut Dictionary, to: [u8; 6]) {
                     .filter(|name| is_subset_tagged(name.as_bytes()))
                     .and_then(|name| <[u8; 6]>::try_from(name.as_bytes().get(..6)?).ok());
                 if let Some(from) = from {
-                    retag_programs(&mut inner, from, to);
+                    retag_programs(&mut inner, from, to, limits);
                 }
-                retagged_dictionary(&mut inner, to);
+                retagged_dictionary(&mut inner, to, limits);
                 Object::Dictionary(inner)
             }
             (b"DescendantFonts", Object::Array(items)) => Object::Array(
@@ -1626,7 +1629,7 @@ fn retagged_dictionary(dict: &mut Dictionary, to: [u8; 6]) {
                     .into_iter()
                     .map(|item| match item {
                         Object::Dictionary(mut inner) => {
-                            retagged_dictionary(&mut inner, to);
+                            retagged_dictionary(&mut inner, to, limits);
                             Object::Dictionary(inner)
                         }
                         other => other,
@@ -1645,7 +1648,12 @@ fn retagged_dictionary(dict: &mut Dictionary, to: [u8; 6]) {
 /// The program is decoded through its own `/Filter` chain and written back under `FlateDecode`
 /// alone; a program that does not decode, or that never states the tag, is kept as it is, since
 /// a name a reader cannot reach in it is no name the program states.
-fn retag_programs(descriptor: &mut Dictionary, from: [u8; 6], to: [u8; 6]) {
+fn retag_programs(
+    descriptor: &mut Dictionary,
+    from: [u8; 6],
+    to: [u8; 6],
+    limits: pdf_syntax::Limits,
+) {
     use pdf_font::subset_tag::ProgramFormat;
     for key in [&b"FontFile"[..], b"FontFile2", b"FontFile3"] {
         let key = std::str::from_utf8(key).unwrap_or_default();
@@ -1665,7 +1673,7 @@ fn retag_programs(descriptor: &mut Dictionary, from: [u8; 6], to: [u8; 6]) {
             }
             _ => ProgramFormat::Compact,
         };
-        let Some(decoded) = decoded_program(program) else {
+        let Some(decoded) = decoded_program(program, limits) else {
             continue;
         };
         let Some(moved) = pdf_font::subset_tag::retagged(&decoded, format, from, to) else {
@@ -1679,8 +1687,11 @@ fn retag_programs(descriptor: &mut Dictionary, from: [u8; 6], to: [u8; 6]) {
     }
 }
 
-/// A program stream's bytes through its own `/Filter` chain, each stage with its `/DecodeParms`.
-fn decoded_program(program: &pdf_syntax::Stream) -> Option<Vec<u8>> {
+/// A program stream's bytes through its own `/Filter` chain, each stage with its `/DecodeParms`,
+/// the chain under one budget of `limits` (ADR 3949), which are the document's own: a host that
+/// opened the file under tighter limits has them hold here as on every other route (review 2307
+/// S15, ADR 3951).
+fn decoded_program(program: &pdf_syntax::Stream, limits: pdf_syntax::Limits) -> Option<Vec<u8>> {
     let filters: Vec<&[u8]> = match program.dict.get("Filter") {
         None => Vec::new(),
         Some(Object::Name(filter)) => vec![filter.as_bytes()],
@@ -1696,14 +1707,15 @@ fn decoded_program(program: &pdf_syntax::Stream) -> Option<Vec<u8>> {
         _ => None,
     };
     let mut data: Vec<u8> = program.data.to_vec();
+    let mut budget = pdf_syntax::filter::ChainBudget::new(limits);
     for (stage, filter) in filters.into_iter().enumerate() {
-        data = pdf_syntax::filter::decode_with_parms(
-            filter,
-            &data,
-            parms(stage),
-            pdf_syntax::Limits::default(),
-        )?
-        .to_vec();
+        // not a repair: a refused or damaged stage keeps the program as it is, as
+        // `retag_programs` says; nothing stands in for the bytes.
+        let decoded = budget.decode_stage(filter, &data, parms(stage)).ok()?;
+        if decoded.damage.is_some() {
+            return None;
+        }
+        data = decoded.data.to_vec();
     }
     Some(data)
 }
@@ -4090,6 +4102,68 @@ mod tests {
             "a tag the file states is passed over"
         );
         assert_eq!(names.name_program(&document, "Face", b"four"), "Face");
+    }
+
+    /// **A subset's program is decoded under the document's own limits when it is retagged**
+    /// (review 2307 S15, ADR 3951): a host that opened the file under a tighter
+    /// `max_stream_len` has that bound hold on this route as on every other. A program past the
+    /// bound does not decode, so it is kept as it is (as [`super::retag_programs`] keeps any
+    /// program it cannot read), while the same program under the default bound is restated.
+    ///
+    /// Calibrated per trap 13: decoding under `Limits::default()` restates the program under
+    /// both bounds, and the first assertion fails.
+    #[test]
+    fn a_retagged_program_is_decoded_under_the_documents_limits() {
+        let mut program = b"%!FontType1-1.0: AAAAAA+Face\n/FontName /AAAAAA+Face def\n".to_vec();
+        program.resize(2 << 20, b' ');
+        let font_file = super::deflated(Dictionary::new(), &program);
+        let subset = |file: Object| {
+            let mut descriptor = Dictionary::new();
+            descriptor.insert(
+                Name::new(&b"FontName"[..]),
+                Object::Name(Name::new(&b"AAAAAA+Face"[..])),
+            );
+            descriptor.insert(Name::new(&b"FontFile"[..]), file);
+            let mut font = Dictionary::new();
+            font.insert(
+                Name::new(&b"BaseFont"[..]),
+                Object::Name(Name::new(&b"AAAAAA+Face"[..])),
+            );
+            font.insert(
+                Name::new(&b"FontDescriptor"[..]),
+                Object::Dictionary(descriptor),
+            );
+            font
+        };
+        for (max_stream_len, restated) in [
+            (1 << 20, false),
+            (pdf_syntax::Limits::default().max_stream_len, true),
+        ] {
+            let document = pdf_syntax::Document::open_with_limits(
+                b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< \
+                  /Type /Pages /Kids [] /Count 0 >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n"
+                    .to_vec(),
+                pdf_syntax::Limits {
+                    max_stream_len,
+                    ..pdf_syntax::Limits::default()
+                },
+            )
+            .expect("the fixture opens");
+            let mut names = SubsetNames::default();
+            names.name(&mut subset(Object::Null), Some(&document));
+            let mut second = subset(font_file.clone());
+            names.name(&mut second, Some(&document));
+            let written = second
+                .get("FontDescriptor")
+                .and_then(Object::as_dict)
+                .and_then(|descriptor| descriptor.get("FontFile"))
+                .expect("the descriptor keeps its program");
+            assert_eq!(
+                *written != font_file,
+                restated,
+                "under a max_stream_len of {max_stream_len}, the 2 MiB program is restated: {restated}"
+            );
+        }
     }
 
     /// A face's program and the characters a shaped value displays, each with what it means.

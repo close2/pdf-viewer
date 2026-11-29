@@ -315,19 +315,21 @@ fn frame_header(data: &[u8], at: usize) -> Option<(usize, u32, u32, u8, u8, u8)>
 /// marker; the restart markers cycle through `RST0` to `RST7` in order, so a marker out of that
 /// order is a codestream whose intervals cannot be trusted to be where the count puts them.
 fn restart_intervals(data: &[u8], scan: &super::FirstScan) -> Option<Vec<Range<usize>>> {
-    let mut intervals = Vec::new();
+    // More markers than the frame has intervals for cannot sit where the count puts them.
+    if scan.restarts_overflow {
+        return None;
+    }
+    let mut intervals = Vec::with_capacity(scan.restarts.len().saturating_add(1));
     let mut starts = scan.data_starts;
-    for marker in &scan.inside {
-        if let 0xD0..=0xD7 = marker.code {
-            // not a repair: a failed conversion or decode declines the banded decode and the stream
-            // is decoded whole; no value is substituted.
-            let expected = u8::try_from(intervals.len() % 8).ok()?;
-            if marker.code != 0xD0_u8.checked_add(expected)? {
-                return None;
-            }
-            intervals.push(starts..marker.opens);
-            starts = marker.resumes;
+    for marker in &scan.restarts {
+        // not a repair: a failed conversion or decode declines the banded decode and the stream
+        // is decoded whole; no value is substituted.
+        let expected = u8::try_from(intervals.len() % 8).ok()?;
+        if marker.code != 0xD0_u8.checked_add(expected)? {
+            return None;
         }
+        intervals.push(starts..marker.opens);
+        starts = marker.resumes;
     }
     match scan.ends {
         // A scan the data ends without `EOI` — which the decoder reads to the end as it is, and

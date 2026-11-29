@@ -2154,10 +2154,9 @@ fn decode_direct(
     let chain = crate::document::chain_of(filter, parms, Object::clone).ok()?;
 
     let mut data = std::sync::Arc::clone(&stream.data);
+    let mut budget = crate::filter::ChainBudget::new(limits);
     for (filter, parms) in &chain {
-        let decoded =
-            crate::filter::decode_with_parms_reported(filter, &data, parms.as_ref(), limits)
-                .ok()?;
+        let decoded = budget.decode_stage(filter, &data, parms.as_ref()).ok()?;
         // A prefix is read as the data the stream holds, and `lost` counts the entries it does
         // not carry; the damage that cut it short is a repair of its own.
         if decoded.damage.is_some() {

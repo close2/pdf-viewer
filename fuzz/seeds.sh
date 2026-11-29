@@ -86,6 +86,10 @@ seed() {
     # and each keeps the smallest document (or object) of each shape the script states.
     page | document | serialize | lexer | object | linearize)
         documents | python3 "$here/seed_page.py" "$t" "$root/$t" - > /dev/null
+        # Review 2307's budget files, which no document on the disk states (ADRs 3949, 3950).
+        if [ "$t" = document ]; then
+            cp --update=none "$tree"/crates/pdf-syntax/tests/hostile/*.pdf "$root/$t/"
+        fi
         # `page` alone has two more seeders, for what no document states: the four nested content
         # streams past the memo's allowance, and `/W` ranges 65 536 CIDs wide (`doc/verify.md`
         # under `page`).
@@ -113,10 +117,11 @@ seed() {
         rm -rf "$every"
         ;;
     # §7.4.8's frames: every `DCTDecode` stream of the documents, and the band modules' own
-    # fixtures under four band heights.
+    # fixtures and review 2313's hostile codestreams (ADR 3952) under four band heights.
     jpeg_bands)
         documents | python3 "$here/seed_streams.py" "$t" "$root/$t" -
-        for f in "$tree"/crates/pdf-model/tests/cut/*.jpg "$tree"/crates/pdf-model/tests/restart/*.jpg; do
+        for f in "$tree"/crates/pdf-model/tests/cut/*.jpg "$tree"/crates/pdf-model/tests/restart/*.jpg \
+            "$tree"/crates/pdf-model/tests/hostile-dct/*.jpg; do
             for b in 0 1 3 7; do
                 { printf "\\x0$b"; cat "$f"; } > "$root/$t/$(basename "$f" .jpg)-$b"
             done

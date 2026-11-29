@@ -122,8 +122,9 @@ impl Document {
         // framing changed no byte and causes nothing, so it gives way (`Damage::in_a_chain`).
         let mut damage = None;
         let mut refused = None;
+        let mut budget = crate::filter::ChainBudget::new(limits);
         for (filter, parms) in &chain {
-            match crate::filter::decode_with_parms_reported(filter, &data, parms.as_ref(), limits) {
+            match budget.decode_stage(filter, &data, parms.as_ref()) {
                 Ok(stage) => {
                     data = stage.data;
                     damage = crate::filter::Damage::in_a_chain(damage, stage.damage);
