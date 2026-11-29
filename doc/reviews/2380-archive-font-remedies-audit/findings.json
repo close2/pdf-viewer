@@ -1,0 +1,62 @@
+[
+ {
+  "id": "2380-V01",
+  "severity": "high",
+  "kind": "glyphs-lost",
+  "clauses": ["ISO 19005-2 6.2.11.4.1", "ISO 19005-4 6.2.10.4.1", "ISO 19005-2 6.2.11.8", "ISO 19005-4 6.2.10.9"],
+  "principle": "CLAUDE.md principle 1 (no silent loss); 'every PDF renders as its producer specified'",
+  "summary": "Three routes cut a program down to the glyphs the survey saw shown: the Latin-Greek-Cyrillic pack's subset, the CJK pack's subset and the re-keyed face. All three read SelectedFont::shown and never ask SelectedFont::shown_complete. The survey's shown strings are bounded by one budget for the whole document, SHOWN_BUDGET = 4 MiB of distinct strings. A font met after the budget is spent keeps only a prefix of its text. The subset then omits the glyphs for every code past that prefix, and those codes reach .notdef or nothing in the output. The validator's two every-code rules skip a font whose shown set is incomplete. The no-notdef rule reads only the same prefix on the output. So the conversion reports success and the later pages lose characters. The rest of the archive follows the opposite discipline: sites.rs selects_the_same_glyphs, to_unicode::derive, type3_glyphs, no_descendant and truetype_cmap all refuse or abstain on an incomplete set. The whole-face routes (face_widths, restate_metrics, composite::shown_widths) have the same gap with a smaller cost. A code past the prefix that the face lacks is never refused, and a width past the prefix is never restated, so the output fails 6.2.11.5 or 6.2.11.8 while the second verdict abstains.",
+  "code": "crates/pdf-archive/src/survey.rs:215 (SHOWN_BUDGET, one budget per survey); crates/pdf-archive/src/survey/fonts.rs:412-416 (shown_complete = false, string dropped); crates/pdf-transform/src/archive/fonts/described.rs:418-428 (pack_face_subset collects codes from used.shown); crates/pdf-transform/src/archive/fonts/pack.rs:687-693 and 790-797 (CJK subset from shown_widths over used.shown); crates/pdf-transform/src/archive/fonts/rekeyed.rs:204, 431-443 (re-keyed glyph set from used.shown); crates/pdf-transform/src/archive/fonts.rs:2435-2440 (face_widths); crates/pdf-archive/src/table/fonts.rs:2964 (validator skips incomplete fonts); contrast crates/pdf-transform/src/archive/sites.rs:1958-1969",
+  "evidence": "Found by reading, with no build. A grep for shown_complete under crates/pdf-transform/src/archive hits sites.rs, to_unicode.rs, type3_glyphs.rs, fonts/no_descendant.rs and fonts/truetype_cmap.rs, and none of fonts.rs, fonts/described.rs, fonts/pack.rs, fonts/rekeyed.rs or fonts/composite.rs. The budget is decremented across every font in survey order (note_shown), so how complete a font's set is depends on how much text the fonts before it drew.",
+  "first_test": "pdf-transform/tests/archive: a two-page document. Page 1 shows more than 4 MiB of distinct strings in a font the shipped face covers. Page 2 shows 'A' and then 'Z' in an unembedded font that only the LGC pack covers, with 'Z' in a string past the budget. Convert to 2b with the pack installed. Assert that either the conversion refuses with a named reason or the embedded subset holds a glyph for 'Z'. Today it holds none.",
+  "fix_group": "incomplete-survey-guard"
+ },
+ {
+  "id": "2380-V02",
+  "severity": "medium",
+  "kind": "extraction-changed",
+  "clauses": ["ISO 32000-2 9.6.5.4", "ISO 32000-2 9.10.2", "ISO 19005-2 6.2.11.6"],
+  "principle": "brief section 3 (a remedy that changes what a reader extracts states the loss); CLAUDE.md principle 1",
+  "summary": "The TrueType cmap restatement turns a non-symbolic TrueType font into a symbolic one. It sets Symbolic, clears Nonsymbolic, removes /Encoding and writes (1,0) and (3,0) subtables. It proves that each of the 256 codes reaches the same glyph, and the history says 'no mark moved'. But /Encoding was where the font's characters came from, and the route writes no /ToUnicode. The sibling route made_symbolic.rs does write one: its module doc says the extracted text must stay the source's, and its to_unicode() derives the map from the file's encoding. This tree's own extractor (pdf-font loading/codes.rs text()) shows the effect. Before, code 0x41 under WinAnsiEncoding yields 'A' from the encoding name. After, the name is empty for a symbolic TrueType font (truetype.rs:258-262), so the extractor falls to text_from_program. That gives 'A' only if the program's post table names the glyph. Under a format 3 post table, which many subsetting producers write, it gives U+F041, a Private Use character, from the (3,0) charmap. Nothing in the report or the history names this.",
+  "code": "crates/pdf-transform/src/archive/fonts/truetype_cmap.rs:756-774 (Flags made symbolic, Encoding removed, proof of glyphs only); truetype_cmap.rs:330-347 (history sentence); contrast crates/pdf-transform/src/archive/fonts/made_symbolic.rs:30-34, 119-163; crates/pdf-font/src/loading/codes.rs:68-111, 273-332 and crates/pdf-font/src/truetype.rs:258-262 (extraction route)",
+  "evidence": "The extraction trace came from a Sonnet subagent that read pdf-font's text() and the TrueType code table, and the cited lines were checked against it. The skrifa charmap choice for a (3,0) subtable was read, not run. The truetype_cmap.rs grep for ToUnicode returns nothing.",
+  "first_test": "pdf-transform/tests/archive: an embedded non-symbolic TrueType font with WinAnsiEncoding, a /Differences entry naming a non-AGL glyph (so the cmap rows fail), a format 3.0 post table, and no /ToUnicode, showing 'Ab'. Convert at 2b. Assert that pdf_font's text() of the output's codes is 'Ab'. Today it is U+F041 U+F062.",
+  "fix_group": "symbolic-restatement-keeps-text"
+ },
+ {
+  "id": "2380-V03",
+  "severity": "medium",
+  "kind": "rewrite-changes-exemption",
+  "clauses": ["ISO 19005-2 6.2.11.7.2", "ISO 19005-4 6.2.10.7"],
+  "principle": "CLAUDE.md principle 5 (the clause decides the population, read on the file written)",
+  "summary": "to_unicode::derive writes a map for exactly the fonts the validator named on the source (prepare.rs: 'the fonts are the validator's own findings'). Two font rewrites move a font out of an exemption it held in the source. (a) truetype_cmap's restatement: a non-symbolic TrueType font with WinAnsiEncoding is exempt twice, as 'non-symbolic TrueType' and as 'predefined encoding'. It is written symbolic with no /Encoding, so it is exempt from neither, and it was in no source finding, so no map is derived. (b) The described route's RestatedAsType1: a TrueType dictionary given a CFF face is written as Type1. Its only exemption is then 'all referenced glyph names in the AGL or the Symbol set', which the source's non-symbolic TrueType exemption never asked. At Level U or A the output then lacks a /ToUnicode that the clause now requires of it. The best case is a refusal by the second verdict, of a font that made_symbolic shows can be answered.",
+  "code": "crates/pdf-transform/src/archive/prepare.rs:1888-1896 (population from input); crates/pdf-transform/src/archive/to_unicode.rs:95-101; crates/pdf-transform/src/archive/fonts/truetype_cmap.rs:756-774; crates/pdf-transform/src/archive/fonts/described.rs:199-214 (restated_kind)",
+  "evidence": "Found by reading the order in prepare.rs. The cmap restatement is prepared before the ToUnicode derivation, and the derivation is handed unicode_fonts(input). The exemptions are ISO 19005-2 6.2.11.7.2's four bullets, the same as part 4's 6.2.10.7 list in doc/pdfa.",
+  "first_test": "pdf-transform/tests/archive: the V02 font converted at 2u. Assert that the output either carries a /ToUnicode mapping each shown code to the source's character or that the conversion refuses by a named reason about 6.2.11.7.2. Assert also that pdf_archive's report on the output has no fonts/to-unicode finding for that font.",
+  "fix_group": "symbolic-restatement-keeps-text"
+ },
+ {
+  "id": "2380-V04",
+  "severity": "medium",
+  "kind": "population-missed",
+  "clauses": ["ISO 19005-2 6.2.11.4.1", "ISO 19005-2 6.2.11.7.2", "ISO 32000-2 12.7.4.3"],
+  "principle": "brief section 3 (subset completeness: every code a page uses, annotations' appearances included)",
+  "summary": "The font embedding reads only the survey of the source. The field appearances the conversion constructs (prepare_field_appearances, for NeedAppearances cleared, and the section 6.3.3 appearances) are prepared after it, from the source document. A constructed field value is laid out in the /DA font from /DR. variable_text::for_a_file_in returns resources with no machine face unchanged, so the appearance names that font object. Its codes were never in SelectedFont::shown. Three things follow where the embedding cut or restated that font. A pack or CJK subset has no glyph for a character only the field shows. A restated program states the dictionary's width only for the glyphs the pages showed. A derived /ToUnicode covers only the pages' codes. None of the three is visible to the embedding when it decides.",
+  "code": "crates/pdf-transform/src/archive/prepare.rs:1904-1936 (appearances prepared after the substitution, sharing only subset names); crates/pdf-transform/src/archive/prepare/annotations_and_attachments.rs:311-331; crates/pdf-model/src/variable_text.rs:1318-1335 ('Resources with no machine face come back unchanged'); crates/pdf-transform/src/archive/fonts.rs:1435 (embed_pass iterates survey.fonts() only)",
+  "evidence": "Found by reading, with no build. The path from a field's /DA to the /DR font reference inside construct() was inferred from variable_text's own doc comment and was not traced to the byte. Whether the output's second verdict then refuses (6.2.11.8 on a complete output survey) or passes depends on that verdict, which 2320-L11 already discusses. Either way, a file this program could convert is refused or broken.",
+  "first_test": "pdf-transform/tests/archive: an AcroForm with NeedAppearances true, /DR /Helv an unembedded Helvetica, one page showing 'a' in /Helv, and a text field whose /V is 'Ω'. Install the LGC pack so that 'Ω' forces the pack face. Convert to 2u with constructed appearances. Assert that the output's embedded program defines every glyph the field's appearance shows and that its /ToUnicode maps 'Ω'.",
+  "fix_group": "constructed-appearances-in-the-font-population"
+ },
+ {
+  "id": "2380-V05",
+  "severity": "low",
+  "kind": "unproved-claim",
+  "clauses": ["ISO 32000-2 9.6.5.2", "ISO 32000-2 9.6.5.4"],
+  "principle": "CLAUDE.md principle 4 (a claim the code makes is proved where it is made); the converter's 'no glyph moves'",
+  "summary": "The commonest substitution is a shipped or operator-named face that Table 124 admits under the dictionary's own subtype: TrueType with Liberation, or Type1 with a CFF face. Here the face is embedded under the file's own descriptor with nothing restated (row_for returns no restatement), and the only proof is proves(): the program's advances against the dictionary's widths. Every other route reads the written font back and compares glyph selection code by code: described::proved, restatement_proved, machine_face_proved, pack_face_subset, truetype_cmap and made_symbolic. Face::glyph is built by the substitute route (substituted::substitute_code_table). Once embedded, a reader selects by 9.6.5.2 or 9.6.5.4 under the file's own /Flags and /Encoding. Nothing checks that the two selections agree. The module doc says 'so that no glyph moves', and on this route that holds for positions and not shown for shapes.",
+  "code": "crates/pdf-transform/src/archive/fonts.rs:1773 (proves only); fonts.rs:1847-1873 (read-back proofs only for Machine and restated); fonts.rs:2176-2184 (row_for, no restatement); crates/pdf-font/src/standard.rs:207-231",
+  "evidence": "Found by reading. No case was built in which the two selections differ. A symbolic-flagged TrueType dictionary given Liberation is one candidate, though the output then fails 6.2.11.6 and the second verdict would likely refuse it.",
+  "first_test": "pdf-transform/tests/archive: unembedded /Arial, TrueType, /Flags 32, WinAnsiEncoding with /Differences [128 /Euro 150 /endash], showing every code 32 to 255. Convert to 2b. Load source and output with LoadedFont and assert that each shown code's outline commands are equal.",
+  "fix_group": "read-back-every-route"
+ }
+]
