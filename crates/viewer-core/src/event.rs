@@ -602,14 +602,19 @@ pub enum Event {
 /// it; the four levels `doc/todo/38` describes are built on top of this rather than inside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Extraction {
-    /// A person: [`crate::Command::Extract`], or activating §12.5.6.15's file attachment
-    /// annotation, which the clause makes an act of the reader — "activating the annotation
-    /// extracts the embedded file and gives the user an opportunity to view it or store it in the
-    /// file system".
+    /// A person who chose the file: [`crate::Command::Extract`], a row of the files panel.
     Asked,
     /// Annex O's `ef` parameter: the URI the document was opened from named the file, and nobody
     /// pressed anything.
     Fragment,
+    /// A click on an annotation that carries files — §12.5.6.15's `/FS`, §14.13.9's `/AF`,
+    /// §13.7.2.3.2's rich media assets — which extracts them and offers each, and stores none.
+    ///
+    /// ISO 32000-2 §12.5.6.15: "activating the annotation extracts the embedded file and gives
+    /// the user an opportunity to view it or store it in the file system". The extraction is the
+    /// click's and the store is a second act, so a host shows what was offered and writes nothing
+    /// until a person chooses the file, which arrives as [`Self::Asked`] (ADR 4032).
+    Activated,
 }
 
 /// A sound as the document holds it, after Table 5's filters and before any decoding: what

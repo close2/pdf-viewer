@@ -1,0 +1,322 @@
+//! A click offers the files an annotation carries, and a person's choice saves the one chosen.
+//!
+//! ISO 32000-2 §12.5.6.15 states what activating a file attachment annotation does:
+//!
+//! > Activating the annotation extracts the embedded file and gives the user an opportunity to
+//! > view it or store it in the file system.
+//!
+//! An *opportunity* to store, which a click that writes every file the annotation names is not.
+//! So the bytes a click extracts cross as `Extraction::Activated`, which no host writes unasked,
+//! and every file the page in view carries is a row of `Query::Attachments` that
+//! `Command::Extract` saves as `Extraction::Asked`. Review 2378's A02 and A06; ADR 4032.
+
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: the object numbers and offsets below are the small integers this file wrote"
+)]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a fixture that does not build is a test that cannot run, said loudly"
+)]
+#![expect(
+    clippy::panic,
+    reason = "test code: a fixture that cannot exercise the rule must fail loudly rather than \
+              pass by doing nothing"
+)]
+
+use std::fmt::Write as _;
+
+use pdf_model::restriction::Operation;
+use viewer_core::{
+    Answer, Command, DocumentId, Event, Extraction, PointerAction, Query, RestrictionLevel,
+    RestrictionPolicy, RestrictionScope, Viewer,
+};
+
+/// The document under test.
+const DOCUMENT: DocumentId = DocumentId(1);
+
+/// A file specification and its stream, as two object bodies.
+fn file(name: &str, stream: usize, payload: &str) -> [String; 2] {
+    [
+        format!("<< /Type /Filespec /F ({name}) /UF ({name}) /EF << /F {stream} 0 R >> >>"),
+        format!(
+            "<< /Type /EmbeddedFile /Length {} >>\nstream\n{payload}\nendstream",
+            payload.len()
+        ),
+    ]
+}
+
+/// One page of 200 by 100, a `/Link` over its left half carrying `/AF [a.txt b.txt]` and a `/URI`
+/// action, a page `/AF` and a catalog `/AF` each naming a different `poster.jpg`.
+fn a_page_of_files() -> Vec<u8> {
+    let [a_spec, a_stream] = file("a.txt", 7, "first payload");
+    let [b_spec, b_stream] = file("b.txt", 9, "second payload");
+    let [catalog_spec, catalog_stream] = file("poster.jpg", 11, "the catalog's poster");
+    let [page_spec, page_stream] = file("poster.jpg", 13, "the page's poster");
+    let objects: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AF [10 0 R] >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R \
+          /Annots [5 0 R] /AF [12 0 R] >>"
+            .to_owned(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_owned(),
+        "<< /Type /Annot /Subtype /Link /Rect [0 0 100 100] /Border [0 0 0] \
+          /A << /S /URI /URI (https://example.invalid/) >> /AF [6 0 R 8 0 R] >>"
+            .to_owned(),
+        a_spec,
+        a_stream,
+        b_spec,
+        b_stream,
+        catalog_spec,
+        catalog_stream,
+        page_spec,
+        page_stream,
+    ];
+    let mut out = String::from("%PDF-2.0\n");
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        let _ = write!(out, "{} 0 obj\n{body}\nendobj\n", index + 1);
+    }
+    let xref_at = out.len();
+    let _ = write!(out, "xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for offset in &offsets {
+        let _ = writeln!(out, "{offset:010} 00000 n ");
+    }
+    let _ = write!(
+        out,
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
+        objects.len() + 1
+    );
+    out.into_bytes()
+}
+
+fn open() -> Viewer {
+    open_bytes(a_page_of_files())
+}
+
+fn open_bytes(bytes: Vec<u8>) -> Viewer {
+    let mut viewer = Viewer::new(400, 300, 1.0);
+    viewer
+        .handle(Command::Open {
+            id: DOCUMENT,
+            bytes: bytes.into(),
+            password: None,
+            fragment: None,
+        })
+        .for_each(drop);
+    viewer
+}
+
+/// The files that crossed, with how they were asked for.
+fn extracted(events: &[Event]) -> Vec<(String, Extraction, Vec<u8>)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Extracted {
+                name, asked, bytes, ..
+            } => Some((name.clone(), *asked, bytes.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The keys `Query::Attachments` answers with, in its order.
+fn listed(viewer: &Viewer) -> Vec<String> {
+    match viewer.query(Query::Attachments) {
+        Answer::Attachments(files) => files.into_iter().map(|file| file.name).collect(),
+        other => panic!("the query answers attachments: {other:?}"),
+    }
+}
+
+/// A press and release on the link hands nothing over as a person's request: both files come
+/// out as the click's offer, and each is then a row a person saves by choosing it.
+#[test]
+fn a_click_on_an_annotation_with_files_offers_them_and_writes_none() {
+    let mut viewer = open();
+    let Answer::Geometry(geometry) = viewer.query(Query::PageGeometry(0)) else {
+        panic!("the one-page document has page geometry");
+    };
+    let at = (
+        geometry.origin.0 + 50.0 * geometry.scale,
+        geometry.origin.1 + 50.0 * geometry.scale,
+    );
+    viewer
+        .handle(Command::Pointer {
+            at,
+            action: PointerAction::Pressed,
+        })
+        .for_each(drop);
+    let events: Vec<Event> = viewer
+        .handle(Command::Pointer {
+            at,
+            action: PointerAction::Released,
+        })
+        .collect();
+    let offered = extracted(&events);
+    assert_eq!(
+        offered
+            .iter()
+            .map(|(name, asked, _)| (name.as_str(), *asked))
+            .collect::<Vec<_>>(),
+        [
+            ("a.txt", Extraction::Activated),
+            ("b.txt", Extraction::Activated)
+        ],
+        "§12.5.6.15's opportunity, not a store: {events:?}"
+    );
+
+    let rows = listed(&viewer);
+    assert!(
+        rows.iter().any(|row| row == "b.txt"),
+        "the annotation's files are rows a person can choose: {rows:?}"
+    );
+    let chosen = extracted(
+        &viewer
+            .handle(Command::Extract {
+                name: "b.txt".to_owned(),
+            })
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(
+        chosen,
+        [(
+            "b.txt".to_owned(),
+            Extraction::Asked,
+            b"second payload".to_vec()
+        )]
+    );
+}
+
+/// Two files that share a display name are two rows, and the second row saves the second file.
+///
+/// Table 43's `/UF` is a name for a person, not an identity, so the list's keys are made distinct
+/// and each key reaches its own stream.
+#[test]
+fn two_files_of_one_name_are_both_reachable() {
+    let mut viewer = open();
+    let rows = listed(&viewer);
+    let posters: Vec<&String> = rows
+        .iter()
+        .filter(|row| row.starts_with("poster"))
+        .collect();
+    assert_eq!(posters.len(), 2, "two rows: {rows:?}");
+    assert_ne!(posters[0], posters[1], "two keys: {rows:?}");
+    let second = posters[1].clone();
+    let chosen = extracted(
+        &viewer
+            .handle(Command::Extract { name: second })
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(
+        chosen
+            .iter()
+            .map(|(_, _, bytes)| bytes.as_slice())
+            .collect::<Vec<_>>(),
+        [b"the page's poster".as_slice()]
+    );
+}
+
+/// The same document written under §7.6.4.2's standard security handler with Table 22's bit 5
+/// clear and the empty user password, so it opens without a prompt and withholds extraction.
+fn withholding_extraction() -> Vec<u8> {
+    use pdf_syntax::serialize::{Access, Assembly, Form, Options, Protection};
+
+    let clear = a_page_of_files();
+    let document = pdf_syntax::Document::open(clear).expect("the fixture opens");
+    let mut assembly = Assembly::new(vec![&document]);
+    for number in 1..=13 {
+        assembly
+            .copy(0, pdf_syntax::ObjectId::new(number, 0))
+            .expect("the fixture's object copies");
+    }
+    assembly.set_root(pdf_syntax::ObjectId::new(1, 0));
+    let mut encrypted = Vec::new();
+    pdf_syntax::serialize_encrypted(
+        &assembly,
+        pdf_syntax::Version { major: 1, minor: 7 },
+        Options::new(Form::of(&document)),
+        &Protection {
+            access: Access {
+                copy: false,
+                ..Access::ALL
+            },
+            ..Protection::owner_only("owner")
+        },
+        &mut pdf_syntax::SystemEntropy,
+        &mut encrypted,
+    )
+    .expect("the fixture encrypts");
+    encrypted
+}
+
+/// A person's save is §7.6.4.2's "copy or otherwise extract", asked at the reader's level for it
+/// as a copy is (2316-R07): `on` refuses and hands nothing over, `ask` holds the file until the
+/// answer, and the `yes` hands over the file the question named.
+#[test]
+fn a_persons_save_asks_the_level_for_extracting() {
+    let under = |level: RestrictionLevel| {
+        let mut viewer = Viewer::new(400, 300, 1.0);
+        viewer
+            .handle(Command::Restrict(RestrictionScope::Window(
+                RestrictionPolicy::default().with(Operation::Extract, level),
+            )))
+            .for_each(drop);
+        let opened: Vec<Event> = viewer
+            .handle(Command::Open {
+                id: DOCUMENT,
+                bytes: withholding_extraction().into(),
+                password: None,
+                fragment: None,
+            })
+            .collect();
+        assert!(
+            opened
+                .iter()
+                .any(|event| matches!(event, Event::Opened { .. })),
+            "{opened:?}"
+        );
+        let saved: Vec<Event> = viewer
+            .handle(Command::Extract {
+                name: "b.txt".to_owned(),
+            })
+            .collect();
+        (viewer, saved)
+    };
+
+    let (_, refused) = under(RestrictionLevel::On);
+    assert!(extracted(&refused).is_empty(), "{refused:?}");
+    assert!(
+        refused
+            .iter()
+            .any(|event| matches!(event, Event::Refused { .. })),
+        "{refused:?}"
+    );
+
+    let (mut viewer, asking) = under(RestrictionLevel::Ask);
+    assert!(extracted(&asking).is_empty(), "{asking:?}");
+    assert!(
+        asking.iter().any(|event| matches!(
+            event,
+            Event::Asking {
+                operation: Operation::Extract,
+                ..
+            }
+        )),
+        "{asking:?}"
+    );
+    let answered: Vec<Event> = viewer
+        .handle(Command::Answer {
+            document: DOCUMENT,
+            proceed: true,
+        })
+        .collect();
+    assert_eq!(
+        extracted(&answered),
+        [(
+            "b.txt".to_owned(),
+            Extraction::Asked,
+            b"second payload".to_vec()
+        )]
+    );
+}

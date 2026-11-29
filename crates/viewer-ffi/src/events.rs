@@ -927,6 +927,9 @@ fn extracted(asked: Extraction, name: &str, bytes: &[u8], fragment: Option<&str>
         match asked {
             Extraction::Asked => "a person",
             Extraction::Fragment => "the URI's fragment",
+            Extraction::Activated => {
+                "a click on an annotation, which offers it and asks for no copy on disk"
+            }
         },
         // §O.2.1's remaining parameters, **said rather than answered**: they reach a Rust host
         // as `Event::Extracted`'s `fragment` and this ABI has no accessor for them, so a C

@@ -99,6 +99,7 @@ pub use document_acts::{
     asked_to_enter_full_screen, asked_to_import, entering_full_screen, full_screen,
     full_screen_declined, import_declined, imported_data, importing,
 };
+pub(crate) use launched::begins_as_a_program;
 pub use launched::{
     LAUNCHED_DOCUMENTS, Launched, LaunchedDocuments, RUN_BY_HANDLERS, asked_to_hand_over,
     hand_over, handed, handed_to, launched, launched_documents,
@@ -2702,6 +2703,13 @@ pub fn may_write_extracted(asked: Extraction) -> Result<(), String> {
         Extraction::Fragment => Err(
             "the URI's fragment asked for this embedded file rather than a person, so it was not \
              written to disk — open it from the files panel to extract it (ISO 32000-2 §O.2.1)"
+                .to_owned(),
+        ),
+        // §12.5.6.15's "opportunity to view it or store it": the click extracted the file and
+        // offered it, and the store is the person's next act, not this one (ADR 4032).
+        Extraction::Activated => Err(
+            "the annotation offers this file and asks for no copy on disk, so it was not written \
+             — choose it in the files panel to save it (ISO 32000-2 §12.5.6.15)"
                 .to_owned(),
         ),
     }

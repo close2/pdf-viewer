@@ -239,6 +239,40 @@ impl Viewer {
             });
             return;
         };
+        // A person's save is §7.6.4.2's "copy or otherwise extract", asked at the reader's level
+        // for it like a copy and like the batch tool's `attachments save` (ADR 0803, 2316-R07).
+        // A URI's `ef` is not asked here: what it opens is a document in a tab of its own, and
+        // the reader's level for that is the host's `embedded_documents` (ADR 1331).
+        if asked == Extraction::Asked {
+            use pdf_model::restriction::Operation;
+            match self.standing(id, Operation::Extract, None, None) {
+                Standing::Proceed => {}
+                Standing::Refuse(refused) => {
+                    events.push(refused);
+                    return;
+                }
+                Standing::Warn(notes) => events.push(Event::Warned {
+                    document: id,
+                    operation: Operation::Extract,
+                    notes,
+                }),
+                Standing::Ask(notes) => {
+                    let Some(open) = self.documents.get_mut(&id) else {
+                        return;
+                    };
+                    open.asking = Some(crate::open::Held::Extract {
+                        name: name.to_owned(),
+                    });
+                    events.push(Event::Asking {
+                        document: id,
+                        operation: Operation::Extract,
+                        notes,
+                    });
+                    return;
+                }
+            }
+        }
+        let Some(open) = self.focused() else { return };
         // The file's stream is the container's where the panel lists a collection around the
         // document shown, and it decodes under the container's own security handler (ADR 3040).
         let holder = super::answers::collection_frame(open).unwrap_or(&open.document);
@@ -461,6 +495,17 @@ impl Viewer {
             // for the target and profile the question was asked about (ADR 1954).
             crate::open::Held::Archive(asked) => {
                 events.push(Self::archiving(document, open, asked));
+            }
+            // Nothing to commit: a save changes no document. The `yes` releases the file the
+            // question named, found again by the key the person chose (2316-R07).
+            crate::open::Held::Extract { name } => {
+                let found = super::answers::attachments_in_view(open)
+                    .into_iter()
+                    .find(|file| file.name == name);
+                if let Some(file) = found {
+                    let holder = super::answers::collection_frame(open).unwrap_or(&open.document);
+                    hand_over(document, Extraction::Asked, holder, &file, None, events);
+                }
             }
             // Nothing to commit: handing a clip over changes no document (ADR 1961).
             crate::open::Held::Media {

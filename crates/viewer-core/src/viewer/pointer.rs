@@ -629,8 +629,11 @@ pub(super) fn is_widget(document: &pdf_syntax::Document, annotation: ObjectId) -
 /// reference to a file, which typically shall be embedded in the PDF file", and the clause says
 /// what activating one does — "activating the annotation extracts the embedded file and gives
 /// the user an opportunity to view it or store it in the file system". The bytes cross as
-/// [`Event::Extracted`], which is where they cross for [`crate::Command::Extract`] too, and
-/// where they land is the host's policy (rule 2).
+/// [`Event::Extracted`] marked [`Extraction::Activated`]: the click is the extraction and the
+/// opportunity, and storing is a second act — a person choosing the file's row, which the list
+/// `Query::Attachments` answers holds for every file the page in view carries, and which comes
+/// back as [`crate::Command::Extract`] (ADR 4032). One click on a link carrying a long `/AF`
+/// therefore writes nothing.
 ///
 /// **The file is reached here rather than from a document-wide list, and that is a
 /// measurement**: a panel listing every page's attachments has to walk every page, which costs
@@ -664,7 +667,15 @@ fn exhibit(id: DocumentId, open: &mut Open, annotation: ObjectId, events: &mut V
         .into_iter()
         .chain(assets.files)
     {
-        hand_over(id, Extraction::Asked, &open.document, &file, None, events);
+        // Extracted and offered, never stored: the store is the person's next act (ADR 4032).
+        hand_over(
+            id,
+            Extraction::Activated,
+            &open.document,
+            &file,
+            None,
+            events,
+        );
     }
     toggled
 }

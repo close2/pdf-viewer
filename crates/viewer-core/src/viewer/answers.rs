@@ -526,35 +526,42 @@ fn build_layers(
 /// owner's A631 lists them here under the existing level for embedded files, and an annotation is
 /// on a page, so a document-wide list would be the walk above (ADR 2399).
 ///
+/// **So do the files the page's annotations carry** — §12.5.6.15's `/FS` and §14.13.9's `/AF`,
+/// the files [`attached_files`] finds under a click — because a click only offers them: storing
+/// one is a person choosing its row here (ADR 4032). The cost is two more lookups per annotation
+/// of a page already built.
+///
 /// One payload named twice is one file, deduplicated by the stream's identity as
-/// `attachment::attachments` and [`attached_files`] both do it. [`crate::Command::Extract`] looks a name
-/// up in this same list, so every file the panel shows comes out by its name.
+/// `attachment::attachments` and [`attached_files`] both do it. [`crate::Command::Extract`] looks a
+/// name up in this same list, so every file the panel shows comes out by its name — **and each
+/// name is a key no other row holds**: Table 43's `/UF` is a name for a person and not an identity,
+/// so two files that show one name would be two rows saving the first. A name met again is keyed
+/// `name (2)`, `name (3)` and so on, in the list's own order, which leaves every `/EmbeddedFiles`
+/// key, listed first, as the tree states it (ADR 4033).
 pub(super) fn attachments_in_view(open: &Open) -> Vec<pdf_model::attachment::Attachment> {
     // A document presented inside a collection lists the collection's files (ADR 3040).
     if let Some(container) = collection_frame(open) {
-        return pdf_model::attachment::attachments(container);
+        return distinct_keys(pdf_model::attachment::attachments(container));
     }
     let mut out = open.view.attachments(&open.document);
     let Some(page) = open.page(open.page_index) else {
-        return out;
+        return distinct_keys(out);
     };
     let annotations = pdf_model::page_annots(&open.document, &page.dict);
-    let assets = annotations
+    let carried = annotations
         .as_array()
         .unwrap_or_default()
         .iter()
-        // One `/Subtype` lookup per annotation the first frame has already resolved, and a walk
-        // only of a `RichMedia` one's tree: the cost this adds to the launch path's
+        // A `/Subtype` and an `/AF` lookup per annotation the first frame has already resolved,
+        // and a walk only of a `RichMedia` one's tree: the cost this adds to the launch path's
         // `Query::Attachments`.
         .flat_map(|item| match open.document.resolve(item).as_dict() {
-            Some(annotation) => {
-                pdf_model::attachment::rich_media::assets(&open.document, annotation).files
-            }
+            Some(annotation) => carried_by(open, annotation),
             None => Vec::new(),
         });
     for file in pdf_model::attachment::associated(&open.document, &page.dict)
         .into_iter()
-        .chain(assets)
+        .chain(carried)
     {
         if out
             .iter()
@@ -564,7 +571,56 @@ pub(super) fn attachments_in_view(open: &Open) -> Vec<pdf_model::attachment::Att
         }
         out.push(file);
     }
-    out
+    distinct_keys(out)
+}
+
+/// The files one annotation carries: §12.5.6.15's `/FS` for a file attachment, §14.13.9's `/AF`
+/// for any subtype, and §13.7.2.3.2's rich media assets — [`attached_files`]' two and the assets a
+/// click on a rich media annotation offers.
+fn carried_by(
+    open: &Open,
+    annotation: &pdf_syntax::Dictionary,
+) -> Vec<pdf_model::attachment::Attachment> {
+    let mut files = Vec::new();
+    if open
+        .document
+        .get_key(annotation, "Subtype")
+        .as_name()
+        .map(pdf_syntax::Name::as_bytes)
+        == Some(b"FileAttachment")
+        && let Some(file) = pdf_model::attachment::of_annotation(&open.document, annotation)
+    {
+        files.push(file);
+    }
+    files.extend(pdf_model::attachment::associated(
+        &open.document,
+        annotation,
+    ));
+    files.extend(pdf_model::attachment::rich_media::assets(&open.document, annotation).files);
+    files
+}
+
+/// The list with every name made a key no earlier row holds, as [`attachments_in_view`] says.
+fn distinct_keys(
+    mut files: Vec<pdf_model::attachment::Attachment>,
+) -> Vec<pdf_model::attachment::Attachment> {
+    let mut taken = BTreeSet::new();
+    for file in &mut files {
+        if taken.insert(file.name.clone()) {
+            continue;
+        }
+        // Terminates: `taken` is finite, so some ordinal past its size is free.
+        let mut ordinal: usize = 2;
+        let key = loop {
+            let candidate = format!("{} ({ordinal})", file.name);
+            if taken.insert(candidate.clone()) {
+                break candidate;
+            }
+            ordinal = ordinal.saturating_add(1);
+        };
+        file.name = key;
+    }
+    files
 }
 
 /// §14.13.2's associated files outside the document, from the two places [`attachments_in_view`]

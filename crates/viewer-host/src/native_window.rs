@@ -2003,49 +2003,29 @@ pub trait NativeWindow {
         }
     }
 
-    /// §7.5.6's update, written beside the document rather than over it.
+    /// §7.5.6's update, written beside the document rather than over it or over an earlier one.
     ///
     /// Rule 2 in one method: the core produced the bytes and the host owns the filesystem.
-    /// Overwriting somebody's document is a decision this program has not been given.
+    /// Overwriting somebody's document is a decision this program has not been given, and
+    /// [`crate::saving::saved`] is the one writer every window uses (ADR 4031).
     fn write_saved(&mut self, bytes: &[u8]) {
-        let path = self.state().showing.path.with_extension("edited.pdf");
-        match std::fs::write(&path, bytes) {
-            Ok(()) => self.say(&format!(
-                "saved {} bytes to {}",
-                bytes.len(),
-                path.display()
-            )),
-            Err(error) => self.say(&format!("cannot write {}: {error}", path.display())),
-        }
+        let said = crate::saving::saved(&self.state().showing.path, bytes);
+        self.say(&said.unwrap_or_else(|refusal| refusal));
     }
 
-    /// §7.11.4's file, written beside the document.
-    ///
-    /// The name is the document's own words and not a path — §7.11.4's note is that `/F` is "a
-    /// platform-dependent encoding" — so only its last component is used and only beside the
-    /// document, which is the same policy §12.7.6.4's import takes in the other direction.
+    /// §7.11.4's file, written beside the document by [`crate::saving::extracted`], the one writer
+    /// every window uses: a new file under a cleaned name, never over anything and never over the
+    /// document (ADR 4031).
     fn write_extracted(&mut self, asked: viewer_core::Extraction, name: &str, bytes: &[u8]) {
-        // §O.2.1's own sentence, decided once for all three hosts in `crate::policy`: a URI that
-        // named a file is not a person who asked for one.
-        if let Err(refusal) = crate::may_write_extracted(asked) {
-            self.say(&refusal);
-            return;
-        }
-        // Cloned rather than borrowed, because the sentences below are said while it is held.
-        let Some(directory) = self.state().showing.directory.clone() else {
-            self.say("cannot write the attachment: the document is not in a known directory");
-            return;
-        };
-        let single = Path::new(name).file_name().unwrap_or(name.as_ref());
-        let path = directory.join(single);
-        match std::fs::write(&path, bytes) {
-            Ok(()) => self.say(&format!(
-                "wrote {} bytes to {}",
-                bytes.len(),
-                path.display()
-            )),
-            Err(error) => self.say(&format!("cannot write {}: {error}", path.display())),
-        }
+        let showing = &self.state().showing;
+        let said = crate::saving::extracted(
+            asked,
+            showing.directory.as_deref(),
+            Some(&showing.path),
+            name,
+            bytes,
+        );
+        self.say(&said.unwrap_or_else(|refusal| refusal));
     }
 
     /// ADR 0668's second half: takes the drawing thread back from a page the arrangement has

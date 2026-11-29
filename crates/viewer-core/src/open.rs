@@ -909,6 +909,14 @@ pub(crate) enum Held {
         /// §12.7.4.2's fully qualified name of the field whose list was asked for.
         field: String,
     },
+    /// A person's save of an embedded file, asked as §7.6.4.2's extract — `crate::Command::Extract`.
+    ///
+    /// The key the person chose rather than the bytes: the list it names is a function of a
+    /// document that cannot change, so the `yes` finds the same file again.
+    Extract {
+        /// The key of `crate::Query::Attachments`'s row.
+        name: String,
+    },
     /// A copy, with the text already taken in both of §14.8.2.5's orders — `crate::Command::Copy`.
     Copy {
         /// §14.8.2.5's logical content order, where the structure tree reached the whole
