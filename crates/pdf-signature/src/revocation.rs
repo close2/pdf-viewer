@@ -363,7 +363,9 @@ pub enum Undetermined {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Revocation {
-    /// Nothing was asked, because the caller supplied no material.
+    /// Nothing was asked, because the caller supplied no material or the path holds no
+    /// certificate to ask about — a target accepted as the anchor it represents
+    /// ([`crate::trust::EndEntityAnchors::Unconstrained`]).
     ///
     /// Distinct from [`Self::Unknown`] with [`Undetermined::NoMaterial`], and the difference is
     /// which of two programs is being described: this variant says *this call did not ask*, and
@@ -1442,9 +1444,9 @@ pub fn status(subject: &Subject<'_>, material: &Material<'_>, at: Instant) -> Re
 /// [`status`], with a good answer taken only from material whose issuance meets `issuance`.
 ///
 /// Either kind of material answers, as in [`status`]: ETSI TS 119 172-4 REQ-4.2-03 c) i) sets the
-/// revocation checking constraint to `eitherCheck`, and its point ii) is the issuance bound — a
-/// freshness of zero, so that revocation information "is only accepted if it has been issued
-/// after the best signature time" ([`crate::verdict::level`]).
+/// revocation checking constraint to `eitherCheck`, and its point ii) is the issuance bound — the
+/// maximum freshness the host's applicability rules set, zero by default, measured back from the
+/// best signature time ([`crate::verdict::level`], [`crate::trusted_list::Rules`]).
 #[must_use]
 pub fn status_within(
     subject: &Subject<'_>,

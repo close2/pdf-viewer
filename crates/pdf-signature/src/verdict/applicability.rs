@@ -1,6 +1,6 @@
 //! ETSI TS 119 172-4 clause 4.5's applicability rules checking report: what REQ-4.5-01 says the
 //! report on a signature checked against EU trusted lists holds beside clause 4.4.2's level
-//! ([`super::level`]), and REQ-4.2-03 d) and e)'s cryptographic information.
+//! ([`super::level`]), and REQ-4.2-03 e) and f)'s cryptographic information.
 //!
 //! # What each item is, and where it comes from
 //!
@@ -36,13 +36,13 @@
 //!   clause 5.2.8.4.2.7 makes a signed assertion no rule constrains available for the driving
 //!   application to decide on, and SAML 2.0 core section 2.3.3 forbids relying on the contents of
 //!   one whose signature is invalid (ADR 2922).
-//! - **h)** and **REQ-4.2-03 d)**, the cryptographic suite the signature was made with: the digest,
+//! - **h)** and **REQ-4.2-03 e)**, the cryptographic suite the signature was made with: the digest,
 //!   the signature algorithm and the key's size ([`Cryptography::Suite`]). The clause also asks for
 //!   potential security issues against either national rules or ETSI TS 119 312, with which was
 //!   used said: [`Report::security`] is the assessment against TS 119 312 V2.1.1's tables, each
 //!   issue naming the table or clause it failed ([`ts_119_312`], ADR 2896). No national rules are
 //!   held, so the report never claims them.
-//! - **REQ-4.2-03 e)**: a suite this tree cannot verify does not invalidate the signature; the
+//! - **REQ-4.2-03 f)**: a suite this tree cannot verify does not invalidate the signature; the
 //!   result is indeterminate and a warning names the suite and says it is not supported
 //!   ([`Cryptography::NotSupported`]).
 //!
@@ -97,7 +97,8 @@ pub enum Scope {
 }
 
 impl Scope {
-    /// REQ-4.5-01 a)'s heading, as ETSI TS 119 172-4 V1.1.1 prints it (`doc/questions/A855`).
+    /// REQ-4.5-01 a)'s heading, as ETSI TS 119 172-4 V1.2.1 prints it (`doc/questions/A855`,
+    /// `doc/questions/A1171`).
     #[must_use]
     pub const fn heading(self) -> &'static str {
         match self {
@@ -108,17 +109,19 @@ impl Scope {
         }
     }
 
-    /// REQ-4.5-01 a)'s sentence under the heading, as printed; the semicolon that closes the
-    /// item in the clause's list is the list's and is not carried.
+    /// REQ-4.5-01 a)'s sentence under the heading, as V1.2.1 prints it — its first word in lower
+    /// case and its two bibliography markers kept, because the item asks for the text and the
+    /// markers are in it (ADR 4006); the semicolon that closes the item in the clause's list is the
+    /// list's and is not carried.
     #[must_use]
     pub const fn text(self) -> &'static str {
         match self {
             Self::EuQualifiedUsingTrustedLists => {
-                "Validation of digital signature to identify whether it can be considered \
+                "validation of digital signature to identify whether it can be considered \
                  technically suitable to implement a European qualified electronic \
                  signature/seal using EUMS trusted lists in the sense of the applicable European \
-                 legislation at the time of signing, i.e. either Directive 1999/93/EC or \
-                 Regulation (EU) No 910/2014"
+                 legislation at the time of signing, i.e. either Directive 1999/93/EC [i.2] or \
+                 Regulation (EU) No 910/2014 [i.1]"
             }
         }
     }
@@ -274,7 +277,7 @@ pub struct CarriedAssertion {
     pub signer: Option<Signer>,
 }
 
-/// REQ-4.5-01 h) and REQ-4.2-03 d) and e): the cryptographic suite.
+/// REQ-4.5-01 h) and REQ-4.2-03 e) and f): the cryptographic suite.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cryptography {
     /// The signature was computed on, under this suite.
@@ -286,7 +289,7 @@ pub enum Cryptography {
         /// The key's size in bits.
         key_bits: usize,
     },
-    /// REQ-4.2-03 e): a suite this tree does not support — the result is indeterminate, never
+    /// REQ-4.2-03 f): a suite this tree does not support — the result is indeterminate, never
     /// invalid, and this names the suite.
     NotSupported {
         /// The algorithm, curve, parameters or digest not supported, as the file named it.
@@ -344,7 +347,7 @@ pub struct Report {
     pub times: Vec<Timing>,
     /// f), in the file's order.
     pub attributes: Vec<SignatureAttribute>,
-    /// h) and REQ-4.2-03 d) and e).
+    /// h) and REQ-4.2-03 e) and f).
     pub cryptography: Cryptography,
     /// h)'s potential security issues of [`Self::cryptography`]'s suite, against ETSI TS 119 312
     /// at the best signature time and at [`Asked::now`]; `None` where no suite was reached.

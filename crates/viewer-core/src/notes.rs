@@ -874,6 +874,7 @@ fn signatures(
             material: &material,
             when,
             acceptance: trust.acceptance,
+            rules: trust.lists.rules(),
             timestamps,
             copies,
             lists,
@@ -955,6 +956,9 @@ struct Asked<'a> {
     when: BestSignatureTime,
     /// What the host will accept where the material answers nothing.
     acceptance: pdf_signature::verdict::Acceptance,
+    /// The applicability rules an EU qualified level is decided under (ETSI TS 119 172-4 clause
+    /// 4.1).
+    rules: pdf_signature::trusted_list::Rules,
     /// What §12.8.5's chain contributes, computed once for the document.
     timestamps: pdf_signature::verdict::Timestamps,
     /// The policy documents a host fetched, which §12.8.3.4.4's constraints are enforced from
@@ -2832,6 +2836,7 @@ fn verdicts(
                     lists: asked.lists,
                     material: asked.material,
                     timestamps: asked.timestamps,
+                    rules: asked.rules,
                 },
             );
             if level.is_some() {
@@ -2861,7 +2866,7 @@ fn verdicts(
         ),
     });
     notes.extend(report);
-    // ETSI TS 119 172-4 REQ-4.2-03 e), wherever lists were asked: a suite this program cannot
+    // ETSI TS 119 172-4 REQ-4.2-03 f), wherever lists were asked: a suite this program cannot
     // compute on leaves the signature indeterminate, and is named, rather than invalidating it.
     if !asked.lists.is_empty()
         && let pdf_signature::verdict::applicability::Cryptography::NotSupported { suite } =
@@ -2899,7 +2904,14 @@ fn listed_or_local(
             .filter_map(|der| pdf_signature::x509::parse(der).ok())
             .collect();
         let anchors = pdf_signature::trust::TrustAnchors::of(&parsed);
-        let trust = trust_as_of(signature, &anchors, asked);
+        // REQ-4.2-03 d): a listed identity that is the signing certificate itself is an anchor
+        // its signature rests on with no constraint applied (ADR 4005).
+        let trust = trust_as_of(
+            signature,
+            &anchors,
+            asked,
+            pdf_signature::trust::EndEntityAnchors::Unconstrained,
+        );
         let verdict = match Anchored::listed(&trust, listing) {
             Some(anchored) => Verdict::reached(
                 &integrity,
@@ -2925,7 +2937,12 @@ fn listed_or_local(
         }
         listed.get_or_insert(verdict);
     }
-    let trust = trust_as_of(signature, asked.anchors, asked);
+    let trust = trust_as_of(
+        signature,
+        asked.anchors,
+        asked,
+        pdf_signature::trust::EndEntityAnchors::IssuersOnly,
+    );
     let local = Verdict::of(
         &integrity,
         binding,
@@ -2951,6 +2968,7 @@ fn trust_as_of(
     signature: &pdf_signature::signature::Signature,
     anchors: &pdf_signature::trust::TrustAnchors<'_>,
     asked: &Asked<'_>,
+    end_entity_anchors: pdf_signature::trust::EndEntityAnchors,
 ) -> pdf_signature::trust::Trust {
     use pdf_signature::revocation::{Basis, Issuance};
     use pdf_signature::verdict::Proof;
@@ -2970,6 +2988,7 @@ fn trust_as_of(
                 basis,
                 ..Issuance::default()
             },
+            end_entity_anchors,
             ..pdf_signature::trust::PathInputs::default()
         },
     )
@@ -3213,8 +3232,9 @@ fn level_sentence(level: Option<&pdf_signature::verdict::Level>) -> String {
         (Answer::NotQualified, _, certificate) => format!(
             "The signer's certificate is an EU qualified certificate for electronic {} and its key \
              is in a qualified creation device, but the validation under ETSI TS 119 172-4 \
-             REQ-4.2-03's constraints (revocation status checked, from information issued after \
-             the best signature time) did not pass, so this is not determined as an EU qualified \
+             REQ-4.2-03's constraints (revocation status checked, from information fresh at the \
+             best signature time under the chosen applicability rules, and a signed reference to \
+             the signing certificate) did not pass, so this is not determined as an EU qualified \
              electronic signature or seal ({requirement})",
             certificate.map_or("signatures or seals", of)
         ),
@@ -3897,11 +3917,11 @@ fn assertion_sentence(
     )
 }
 
-/// ETSI TS 119 172-4 REQ-4.2-03 e)'s warning.
+/// ETSI TS 119 172-4 REQ-4.2-03 f)'s warning.
 fn unsupported_suite_sentence(suite: &str) -> String {
     format!(
         "Warning: this signature's cryptographic suite, {suite}, is not supported by this \
-         program. Under ETSI TS 119 172-4 REQ-4.2-03 e) that does not invalidate the signature: \
+         program. Under ETSI TS 119 172-4 REQ-4.2-03 f) that does not invalidate the signature: \
          its result against the trusted lists is INDETERMINATE"
     )
 }
@@ -6172,7 +6192,7 @@ mod tests {
     /// h)'s suite with its potential security issues against ETSI TS 119 312 — a legacy algorithm
     /// and suite, a legacy modulus size, a phase-out passed by validation, and clause 9.3's key
     /// outlived by its certificate, and clause 9.5's authority's key outlived over its period and
-    /// not compared across families with the signer's. REQ-4.2-03 e)'s
+    /// not compared across families with the signer's. REQ-4.2-03 f)'s
     /// warning names the suite and says INDETERMINATE, never invalid.
     #[test]
     fn the_applicability_report_says_each_item_of_req_4_5_01() {
@@ -6181,8 +6201,8 @@ mod tests {
         for named in [
             "REQ-4.5-01 a) names, in its words: \"Signature applicability rules checking \
              (validation rules) for European qualified electronic signatures/seals using trusted \
-             lists\" — \"Validation of digital signature",
-            "i.e. either Directive 1999/93/EC or Regulation (EU) No 910/2014\"",
+             lists\" — \"validation of digital signature",
+            "i.e. either Directive 1999/93/EC [i.2] or Regulation (EU) No 910/2014 [i.1]\"",
             "the subject pseudonym=F4, and the subject alternative names rfc822Name f4@example.org \
              (REQ-4.5-01 b))",
             "The signer used a pseudonym, \"F4\"",
@@ -6220,7 +6240,7 @@ mod tests {
         let warning = super::unsupported_suite_sentence("1.2.3");
         assert!(
             warning.contains("1.2.3, is not supported")
-                && warning.contains("REQ-4.2-03 e)")
+                && warning.contains("REQ-4.2-03 f)")
                 && warning.contains("INDETERMINATE"),
             "{warning}"
         );

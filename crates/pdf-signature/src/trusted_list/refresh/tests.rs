@@ -475,3 +475,20 @@ fn a_file_kept_for_a_reference_stays_while_the_reference_is_given() {
         [stored_name(AT_MIRROR)]
     );
 }
+
+/// A refresh replaces the lists' octets and keeps the host's other choice about them: the set of
+/// ETSI TS 119 172-4 clause 4.1's applicability rules they are applied under (ADR 4003).
+#[test]
+fn a_refresh_keeps_the_rule_set_the_host_chose() {
+    use crate::trusted_list::Rules;
+    let held = Lists::of(
+        vec![("AT.xml".to_owned(), b"<a/>".to_vec())],
+        "a test".to_owned(),
+    )
+    .under(Rules::RealTimeRequired);
+    let refreshed = overlaid(
+        &held,
+        &[("https://example.org/AT.xml".to_owned(), b"<b/>".to_vec())],
+    );
+    assert_eq!(refreshed.rules(), Rules::RealTimeRequired);
+}

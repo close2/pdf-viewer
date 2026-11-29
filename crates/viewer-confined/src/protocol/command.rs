@@ -10,6 +10,7 @@ use viewer_core::{
     Selection, TrustPolicy,
 };
 
+use pdf_signature::trusted_list::Rules;
 use pdf_signature::verdict::Acceptance;
 
 use super::NO_DEPARTURE;
@@ -402,6 +403,13 @@ pub(crate) fn encode_command(command: &Command) -> Result<Vec<u8>, Uncarried> {
             for (name, octets) in policy.lists.lists() {
                 writer.str(name).bytes(octets);
             }
+            // ETSI TS 119 172-4 clause 4.1's rule set crosses with the lists it is applied to: a
+            // host's choice the worker could not otherwise know (ADR 4003). A set this encoder
+            // does not know crosses as the default, whose freshness of zero is the stricter.
+            writer.u8(match policy.lists.rules() {
+                Rules::RealTimeRequired => 1,
+                _ => 0,
+            });
         }
         // §8.10.4's target documents. Named as well as carried, because a refusal the worker
         // raises has to say *which* file it was about in the words the host used for it.
@@ -904,10 +912,20 @@ pub(crate) fn decode_command_holding(
                 let name = reader.string("a trusted list's name")?;
                 lists.push((name, reader.bytes("a trusted list")?.to_vec()));
             }
+            let rules = match reader.u8("an applicability rule set")? {
+                0 => Rules::RealTimeNotRequired,
+                1 => Rules::RealTimeRequired,
+                other => {
+                    return Err(ProtocolError::Unrecognised {
+                        what: "an applicability rule set",
+                        value: u32::from(other),
+                    });
+                }
+            };
             Command::Trust(TrustPolicy {
                 anchors: pdf_signature::trust::Supply::of(certificates, source, at),
                 acceptance,
-                lists: pdf_signature::trusted_list::Lists::of(lists, lists_source),
+                lists: pdf_signature::trusted_list::Lists::of(lists, lists_source).under(rules),
             })
         }
         k::RECIPIENT => Command::Recipient(if reader.bool("whether a recipient key is held")? {

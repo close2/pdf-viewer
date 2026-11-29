@@ -532,9 +532,48 @@ pub struct PathInputs {
     /// (h) and (i), `initial-permitted-subtrees` and `initial-excluded-subtrees`.
     pub name_constraints: Option<names::NameConstraints>,
     /// When the material that answers section 6.1.3 (a)(3) for each certificate must have been
-    /// issued: none by default, and ETSI TS 119 172-4 REQ-4.2-03 c) ii)'s zero freshness for the
-    /// validation an EU qualified level rests on ([`crate::verdict::level`]).
+    /// issued: none by default, and ETSI TS 119 172-4 REQ-4.2-03 c) ii)'s freshness — the host's
+    /// [`crate::trusted_list::Rules`] choose zero or 24 hours — for the validation an EU qualified
+    /// level rests on ([`crate::verdict::level`]).
     pub revocation_issuance: revocation::Issuance,
+    /// What the search does with a target certificate that is itself one of the anchors.
+    pub end_entity_anchors: EndEntityAnchors,
+}
+
+/// ETSI EN 319 102-1 clause 5.2.6.4 step 1)'s question, for a target certificate that represents a
+/// trust anchor: whether the search accepts it as it stands.
+///
+/// The clause leaves the answer to a signature policy or a local configuration, which may accept
+/// such a certificate at once; RFC 5280 section 6.1 asks no such question, because its anchor only
+/// ever issues the path's topmost certificate. ETSI TS 119 172-4 V1.2.1 REQ-4.2-03 d) answers it for
+/// the validation an EU qualified level rests on — no constraint at all is applied to an end-entity
+/// certificate that represents a trust anchor — and its NOTE 6 reads that as step 1) always
+/// passing (ADR 4005). ETSI's text is paraphrased here, never quoted (ADR 1085).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EndEntityAnchors {
+    /// RFC 5280 section 6.1's search alone: an anchor closes a path as the issuer of its topmost
+    /// certificate, and a target that is itself an anchor is validated like any other.
+    #[default]
+    IssuersOnly,
+    /// Step 1) b)'s `PASSED`: an end-entity target whose subject and public key are an anchor's
+    /// is accepted with no constraint applied — no validity, no revocation, no policy — as a path
+    /// of no certificates beneath the anchor.
+    Unconstrained,
+}
+
+/// Whether `target` is an end-entity certificate representing one of `anchors`: RFC 5280 section
+/// 6.1.1 (d) takes an anchor given as a certificate by "the name in the subject field" and "the
+/// contents of the subjectPublicKeyInfo field", so those two are what it is compared by, and
+/// section 4.2.1.9's `cA` (absent or `FALSE`) is what makes it an end entity.
+fn represents_an_anchor(target: &Certificate<'_>, anchors: &TrustAnchors<'_>) -> bool {
+    let end_entity = target
+        .extensions
+        .basic_constraints
+        .is_none_or(|constraints| !constraints.ca);
+    end_entity
+        && anchors.anchors().iter().any(|anchor| {
+            anchor.name == target.subject && anchor.key_bits == target.public_key_bits
+        })
 }
 
 /// What [`validate_constrained`] answers: the verdict, the path, and section 6.1.6's policy output.
@@ -566,7 +605,8 @@ pub enum Trust {
     /// A path was built to a supplied anchor and every check this module makes passed.
     Anchored {
         /// How many certificates the path holds, the target included and the anchor excluded —
-        /// RFC 5280 section 6.1's `n`.
+        /// RFC 5280 section 6.1's `n`; zero where the target is itself the anchor and was accepted
+        /// as one ([`EndEntityAnchors::Unconstrained`]).
         length: usize,
         /// What §12.8.4's material in this document said about revocation, over every
         /// certificate on the path — [`Revocation::NotChecked`] where the caller supplied none.
@@ -796,6 +836,20 @@ pub fn validate_constrained<'p, 'c: 'p>(
     if anchors.is_empty() {
         return Validation {
             trust: Trust::NoAnchorSupplied,
+            path: Vec::new(),
+            policies: Policies::default(),
+        };
+    }
+    if inputs.end_entity_anchors == EndEntityAnchors::Unconstrained
+        && represents_an_anchor(target, anchors)
+    {
+        return Validation {
+            trust: Trust::Anchored {
+                length: 0,
+                revocation: Revocation::NotChecked,
+                keys: Vec::new(),
+                responders: Vec::new(),
+            },
             path: Vec::new(),
             policies: Policies::default(),
         };

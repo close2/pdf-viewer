@@ -868,8 +868,14 @@ each cell an algorithm's, curve's or suite's identifier, a reference to the docu
 a key-size bound, an end date or an `R` or `L[yyyy]` class — and none of the prose around them, which
 the module paraphrases under clause numbers (ADR 2896). TS 119 172-4 REQ-4.5-01 h) is what asks for it.
 
-**One exception to "nothing appears as written", and the owner made it.** ETSI TS 119 172-4 V1.1.1
-REQ-4.5-01 a) requires the applicability report to print a scope text — a heading and one sentence —
+**ETSI TS 119 172-4 V1.2.1 (2026-02) governs the EU qualified level** (`doc/questions/A1171`, ADR
+4003). It is held at `doc/ETSI_TS_119_172-4_v1.2.1.pdf` (136 711 bytes, 18 pages, SHA-256
+`ca7ba1cef91de6d78b2706d04b7e38ca334eccb72532b096e60ea9dfff4554fc`) beside V1.1.1, ignored by
+`/doc/*.pdf` and never committed, and read as `doc/md/ETSI_TS_119_172-4_v1.2.1.md` through
+`tools/spec-md.py`, ignored as `doc/md` is. Its notice is the one above.
+
+**One exception to "nothing appears as written", and the owner made it.** ETSI TS 119 172-4
+REQ-4.5-01 a) — V1.1.1's at first, V1.2.1's since A1171 (ADR 4006) — requires the applicability report to print a scope text — a heading and one sentence —
 and the owner answered `doc/questions/Q855` by having the tree carry them as printed
 (`doc/questions/A855`): `verdict::applicability::Scope::heading` and `Scope::text`, and nowhere else
 (ADR 2897). No comment quotes them, and every other ETSI sentence stays paraphrased.

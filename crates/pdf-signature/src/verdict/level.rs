@@ -11,11 +11,8 @@
 //!   qualified certificate for electronic signatures, respectively seals; otherwise the process
 //!   stops and the signature is indeterminate — neither an EU qualified electronic signature nor
 //!   seal.
-//! - **REQ-4.4.2-03** stops the process where "any of the checks specified in REQ-4.4.2-03"
-//!   fails. The requirement names itself and states no check; its NOTE 3 points at Article 32(1)
-//!   points (c) to (e) of Regulation (EU) No 910/2014, which REQ-4.5-01 b) and c) make content of
-//!   the report rather than conditions of the process. So no check is made here, and that is a
-//!   reading of a silence, written down as one (ADR 2866).
+//! - **REQ-4.4.2-03** is void in ETSI TS 119 172-4 V1.2.1, the version that governs
+//!   (`doc/questions/A1171`, ADR 4003), so the process goes from -02 to -04.
 //! - **REQ-4.4.2-04** runs ETSI TS 119 615 clause 4.5 at the same instant;
 //!   [`crate::trusted_list::determination::qscd`] is that run (ADR 2865).
 //! - **REQ-4.4.2-05**: where clause 4.5's `QSCD-Status` is `PROCESS_PASSED` and its
@@ -35,13 +32,17 @@
 //! REQ-4.2-01 makes it ETSI EN 319 102-1's validation and REQ-4.2-03 fixes its constraints: the
 //! trust anchors are the digital identities of the `CA/QC` services clause 4.3 of TS 119 615 finds
 //! at the signing certificate's `notBefore` (a), which is what a [`Standing::Listed`] path ended
-//! at; revocation is checked by either kind of material (c) i)); and the freshness is zero, so that
-//! revocation information "is only accepted if it has been issued after the best signature time"
-//! (c) ii)). [`determine`] runs this tree's verdict again over the listed service's identities
-//! under exactly those constraints — [`crate::trust::PathInputs::revocation_issuance`] for the
-//! freshness and [`Acceptance::RevocationMustBeGood`] for the check — and its [`Valid`] is the
-//! `TOTAL-PASSED` REQ-4.4.2-06 c) asks for. A host's own acceptance of an unknown status, which
-//! may make the word *valid* sayable, does not make this one.
+//! at; revocation is checked by either kind of material (c) i)); the signing certificate's
+//! revocation freshness is the one the host's [`Rules`] set — zero by default, 24 hours under
+//! `id-etsi-sarc-realTimeReq` (c) ii)) — measured back from the best signature time as EN 319 102-1
+//! clause 5.2.5.4 step 2) measures it; an end-entity certificate representing a trust anchor is
+//! held to no constraint (d)); and the signature's signed attributes reference its signing
+//! certificate (h)). [`determine`] runs this tree's verdict again over the listed service's
+//! identities under exactly those constraints — [`crate::trust::PathInputs::revocation_issuance`]
+//! for the freshness, [`crate::trust::EndEntityAnchors::Unconstrained`] for d) and
+//! [`Acceptance::RevocationMustBeGood`] for the check — and its [`Valid`] is the `TOTAL-PASSED`
+//! REQ-4.4.2-06 c) asks for. A host's own acceptance of an unknown status, which may make the word
+//! *valid* sayable, does not make this one.
 //!
 //! **A locally valid path has no level at all** (ADR 2834): its anchor is the reader's own, which
 //! is not REQ-4.2-03 a)'s set, so clause 4.2's validation was not the one that passed.
@@ -52,7 +53,7 @@
 //! The process's outputs support five of its seven types: an EU qualified signature or seal where
 //! REQ-4.4.2-06 holds; an advanced signature or seal supported by an EU qualified certificate
 //! where the certificate was determined under REQ-4.4.2-02 a) and the validation passed; and an
-//! advanced signature or seal where only the validation passed — NOTE 5 to REQ-4.4.2-05 reads
+//! advanced signature or seal where only the validation passed — NOTE 4 to REQ-4.4.2-05 reads
 //! Article 32(1) point (h), the requirements of Article 26 for an advanced signature, as met when
 //! that validation is `TOTAL-PASSED`. The last does not say whether it is a signature or a seal,
 //! because the certificate determined neither, so it carries no single identifier ([`Type`]).
@@ -60,10 +61,10 @@
 use super::{Acceptance, Anchored, Standing, Timestamps, Valid, Verdict};
 use crate::revocation::{Issuance, Material};
 use crate::signature::{Authenticity, Integrity, Signature};
-use crate::trust::{PathInputs, Purpose as KeyUse, TrustAnchors};
-use crate::trusted_list::TrustedList;
+use crate::trust::{EndEntityAnchors, PathInputs, Purpose as KeyUse, TrustAnchors};
 use crate::trusted_list::determination::qscd::QscdIndication;
 use crate::trusted_list::determination::{Indication, QcStatus, Qualification};
+use crate::trusted_list::{Rules, TrustedList};
 
 /// Which of the clause's "respectively" a determination is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,8 +208,7 @@ pub fn join(qualification: &Qualification, total_passed: bool) -> Level {
         (QcStatus::Passed, false, true) => Purpose::Seal,
         _ => return stopped(Requirement::Certificate, None),
     };
-    // REQ-4.4.2-03 names no check (the module documentation), so the process goes on.
-    // REQ-4.4.2-05.
+    // REQ-4.4.2-05 (REQ-4.4.2-03 is void).
     if !(qscd.status == QcStatus::Passed && qscd.result == Some(QscdIndication::Yes)) {
         return stopped(Requirement::Device, Some(certificate));
     }
@@ -244,6 +244,8 @@ pub struct Asked<'a, 'm> {
     pub material: &'a Material<'m>,
     /// §12.8.5's chain.
     pub timestamps: Timestamps,
+    /// The set of applicability rules the host chose with its lists (clause 4.1).
+    pub rules: Rules,
 }
 
 /// The level of a [`Valid`] signature, or `None` where its path did not end at a listed service.
@@ -267,13 +269,25 @@ pub fn determine(valid: &Valid, asked: &Asked<'_, '_>) -> Option<Level> {
         .filter_map(|der| crate::x509::parse(der).ok())
         .collect();
     let inputs = PathInputs {
-        // REQ-4.2-03 c) ii): a freshness of zero against the best signature time.
+        // REQ-4.2-03 c) ii): the chosen rules' freshness against the best signature time.
         revocation_issuance: Issuance {
-            fresh_after: Some(when.at()),
+            fresh_after: Some(asked.rules.fresh_after(when.at())),
             ..Issuance::default()
         },
+        // REQ-4.2-03 d): an end-entity certificate representing a trust anchor is unconstrained.
+        end_entity_anchors: EndEntityAnchors::Unconstrained,
         ..PathInputs::default()
     };
+    // REQ-4.2-03 h): the signature elements constraints enforce a signed reference to the signing
+    // certificate. A CMS signature has no signed copy to carry — its `certificates` field is
+    // outside what the signer signs — so the reference is RFC 5035's `signing-certificate` or
+    // `signing-certificate-v2`, which the reader takes from the signed attributes alone. That the
+    // reference names this certificate is §12.8.3.4.5 (a)'s comparison, which a [`Valid`]
+    // signature's [`Authenticity`] has already passed (ADR 4004).
+    let references_its_certificate = asked
+        .signature
+        .signed_data()
+        .is_ok_and(|cms| cms.signing_certificate.is_some() || cms.signing_certificate_v2.is_some());
     let trust = asked.signature.trust_under(
         &TrustAnchors::of(&parsed),
         asked.material,
@@ -281,20 +295,21 @@ pub fn determine(valid: &Valid, asked: &Asked<'_, '_>) -> Option<Level> {
         KeyUse::Unstated,
         &inputs,
     );
-    let total_passed = Anchored::listed(&trust, listing.as_ref().clone()).is_some_and(|anchored| {
-        Verdict::reached(
-            asked.integrity,
-            asked.binding,
-            asked.authenticity,
-            &anchored,
-            // REQ-4.2-03 c) i): the status is checked, and an unknown one is not accepted.
-            Acceptance::RevocationMustBeGood,
-            asked.timestamps,
-            when,
-        )
-        .valid()
-        .is_some()
-    });
+    let total_passed = references_its_certificate
+        && Anchored::listed(&trust, listing.as_ref().clone()).is_some_and(|anchored| {
+            Verdict::reached(
+                asked.integrity,
+                asked.binding,
+                asked.authenticity,
+                &anchored,
+                // REQ-4.2-03 c) i): the status is checked, and an unknown one is not accepted.
+                Acceptance::RevocationMustBeGood,
+                asked.timestamps,
+                when,
+            )
+            .valid()
+            .is_some()
+        });
     Some(join(&listing.qualification, total_passed))
 }
 
