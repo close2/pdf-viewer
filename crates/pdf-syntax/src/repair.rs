@@ -378,6 +378,11 @@ classes! {
     ENCRYPTION_ENTRY = "syntax/encryption-entry", "ISO 32000-2 §7.6.4.2",
         "an encryption dictionary's /V, or a standard security handler's /R, /O, /U or /P, \
          absent or of the wrong type, was read as zero or empty";
+    /// An encryption dictionary's `/V` beside a standard handler's `/R` that Tables 20 and 21 do
+    /// not pair, or a `/V` of 0 or 3, which Table 20 says shall not be used (ADR 3985).
+    ENCRYPTION_VERSION_REVISION = "syntax/encryption-version-revision", "ISO 32000-2 §7.6.2",
+        "an encryption dictionary's /V that Table 21 does not pair with its /R, or a /V of 0 or \
+         3, was read by the revision's own algorithms";
 }
 
 #[cfg(test)]

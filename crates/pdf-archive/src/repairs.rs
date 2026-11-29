@@ -131,6 +131,10 @@ pub static MAPPING: &[Mapped] = &[
         &["file-structure/no-encryption"],
     ),
     rows("syntax/encryption-entry", &["file-structure/no-encryption"]),
+    rows(
+        "syntax/encryption-version-revision",
+        &["file-structure/no-encryption"],
+    ),
     // The page tree (ADR 3541). `/Count`, `/Kids` and the scan replace what the tree states, and
     // section 6.1.4's rows are about the cross-reference table's bytes, so section 5.1 alone.
     base("model/catalog-unreadable"),

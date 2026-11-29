@@ -484,8 +484,8 @@ fn a_string_written_into_an_encrypted_document_comes_back_out_of_it() {
 /// encrypted": `/StmF` and `/StrF` are both `Identity`, so the document opens and displays with
 /// no password at all, while the attachment's own stream names a crypt filter through §7.6.6's
 /// `/Crypt` entry and cannot be read. Writing that object back would need the key the reader
-/// never had — so the update refuses, rather than replacing an unreadable attachment with an
-/// empty one.
+/// never had, and the reader holds it empty — so the update refuses, rather than replacing an
+/// unreadable attachment with an empty one.
 ///
 /// `encrypted-attachment.pdf` is the same shape and is *not* the fixture, for two reasons now:
 /// its cross-reference table has to be rebuilt by scanning, so it fails one refusal earlier, and
@@ -516,9 +516,11 @@ fn a_stream_this_reader_holds_no_key_for_is_refused_rather_than_emptied() {
 
     let mut replacements = BTreeMap::new();
     replacements.insert(unreadable, document.get(unreadable));
+    // §7.6.6's error is the stream's, so the refusal names the object rather than the cipher
+    // (ADR 3988).
     assert_eq!(
-        incremental_update(&document, &replacements),
-        Err(UpdateError::Encryption)
+        incremental_update(&document, &replacements).err(),
+        Some(UpdateError::UndecryptedStream { object: unreadable })
     );
 }
 
