@@ -66,10 +66,49 @@ pub mod profiles;
 pub mod range;
 pub mod redact;
 pub mod render;
+pub(crate) mod signatures;
 pub mod split;
 pub(crate) mod structure;
 pub mod tool;
 pub mod update;
+
+/// ISO 32000-2 Table 29's entries, every one, in the table's order: the closed list each
+/// whole-file verb's catalog lists are tested against (ADR 3970).
+#[cfg(test)]
+pub(crate) const TABLE_29: [&str; 32] = [
+    "Type",
+    "Version",
+    "Extensions",
+    "Pages",
+    "PageLabels",
+    "Names",
+    "Dests",
+    "ViewerPreferences",
+    "PageLayout",
+    "PageMode",
+    "Outlines",
+    "Threads",
+    "OpenAction",
+    "AA",
+    "URI",
+    "AcroForm",
+    "Metadata",
+    "StructTreeRoot",
+    "MarkInfo",
+    "Lang",
+    "SpiderInfo",
+    "OutputIntents",
+    "PieceInfo",
+    "OCProperties",
+    "Perms",
+    "Legal",
+    "Requirements",
+    "Collection",
+    "NeedsRendering",
+    "DSS",
+    "AF",
+    "DPartRoot",
+];
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};

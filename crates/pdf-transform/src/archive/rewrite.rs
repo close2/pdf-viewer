@@ -2186,6 +2186,9 @@ pub(super) fn convert(
     let mut applied = BTreeMap::new();
 
     let mut assembly = Assembly::new(vec![document]);
+    // §14.4: a conversion rewrites this document rather than making another, so its permanent
+    // identifier "shall not change" (ADR 3971).
+    assembly.set_permanent_identifier(pdf_syntax::serialize::permanent_identifier(document));
     let mut replaced: Vec<(ObjectId, Object)> = Vec::new();
     let mapped = walk(&rewriter, &mut assembly, root, &mut replaced, &mut applied)
         .map_err(|error| Refusal::Assembly(error.to_string()))?;

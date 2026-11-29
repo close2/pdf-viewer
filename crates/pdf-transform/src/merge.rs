@@ -76,7 +76,9 @@
 //! annotations present in the document" — and a merged document has not provided them if any
 //! source had not. `/SigFlags` is a bitwise union for the same reason: Table 225's bit 1 says
 //! "the document contains at least one signature field" and bit 2 says it "contains signatures
-//! that may be invalidated", and either is true of the merge if it is true of a source. `/CO` is
+//! that may be invalidated", and either is true of the merge if it is true of a source *as it
+//! crosses* — bit 1 of every source, because its fields cross, and bit 2 of none whose
+//! signatures were all removed (`crate::signatures`). `/CO` is
 //! a calculation *order* and concatenates in input order. `/DR` is a resource dictionary and is
 //! unioned per category with the first source winning a colliding resource name, warned by name:
 //! §12.7.4.3 makes `/DR` matter only where an appearance is *constructed* rather than read, and
@@ -102,7 +104,8 @@
 //! name unrelated bytes in it. So a signature field crosses **without its `/V`**: the field is
 //! carried, the signature dictionary it named is not, and the output states no signature rather
 //! than one it knows cannot verify. Warned by name, per field. `/SigFlags` bit 1 stays set,
-//! correctly — the document does still contain a signature field.
+//! correctly — the document does still contain a signature field — and bit 2 is cleared where
+//! every signature went. `crate::signatures` holds the rule for every whole-file verb (ADR 3969).
 //!
 //! That also settles §12.8.2.2 by construction. "A document can contain only one signature field
 //! that contains a `DocMDP` transform method", and merging two certified documents would produce
@@ -230,6 +233,7 @@ use pdf_syntax::{Document, Version};
 
 use crate::pattern::{Fill, Pattern};
 use crate::range::Selection;
+use crate::signatures::Unsigning;
 use crate::structure::{CarriedPage, Carry, Host};
 use crate::update::InfoEntry;
 use crate::{Origin, Output, Protect, Refusal, Report, Sinks, Warning, structure};
@@ -314,20 +318,35 @@ const INHERITABLE: [&str; 4] = ["Resources", "MediaBox", "CropBox", "Rotate"];
 
 /// The catalog entries carried straight from the first source that states one.
 ///
-/// Single-valued presentation entries with no per-page meaning: a merged document opens the way
-/// its first input did. §7.7.2's `/Version` is deliberately absent — the header states the
-/// highest version any source claims, and a catalog entry naming a lower one would say the
-/// output conforms to less than it does.
-const FIRST_WINS: [&str; 4] = ["Lang", "ViewerPreferences", "PageLayout", "PageMode"];
+/// Single-valued entries with no per-page meaning: a merged document opens the way its first
+/// input did. `/URI`'s `/Base` and §7.12's `/Extensions` are here too, because each states
+/// something about content that crosses and a merged catalog has room for one. A later source
+/// that states a different value is named in a warning, since its pages then read under the first
+/// one's (ADR 3970). §7.7.2's `/Version` is deliberately absent — the header states the highest
+/// version any source claims, header and catalog alike, and a catalog entry naming a lower one
+/// would say the output conforms to less than it does.
+const FIRST_WINS: [&str; 6] = [
+    "Lang",
+    "ViewerPreferences",
+    "PageLayout",
+    "PageMode",
+    "URI",
+    "Extensions",
+];
 
 /// The catalog entries a merge does not carry, each named in a warning where a source has one.
 ///
+/// This array records why; **the warning is by difference** against the merged catalog, so a
+/// key no table lists is named too ([`build_catalog`], ADR 3970). The reasons are `split`'s
+/// `NOT_CARRIED`'s, which a merge shares entry for entry — a merged document is no more any
+/// source's whole than a piece is — and one more: `/NeedsRendering` is a claim about the `/XFA`
+/// packet, which a merge does not carry (§K.1, warned in [`read_form`]).
+///
 /// `/AcroForm`, `/OCProperties`, `/Names`, `/Dests`, `/Outlines`, `/PageLabels`,
 /// `/OutputIntents`, `/StructTreeRoot` and `/MarkInfo` are **not** here: each has its own
-/// reconciliation, the last two in [`crate::structure`] (ADR 0834). What is left is the
-/// document-level constructs whose merging is nobody's documented choice yet, plus `/Info`,
-/// whose reason is in the module comment.
-const NOT_CARRIED: [&str; 9] = [
+/// reconciliation, the last two in [`crate::structure`] (ADR 0834) — [`RECONCILED`]. `/Info`'s
+/// reason is in the module comment.
+const NOT_CARRIED: [&str; 14] = [
     "Metadata",
     "Threads",
     "SpiderInfo",
@@ -337,6 +356,28 @@ const NOT_CARRIED: [&str; 9] = [
     "Requirements",
     "DPartRoot",
     "OpenAction",
+    "AA",
+    "PieceInfo",
+    "NeedsRendering",
+    "DSS",
+    "AF",
+];
+
+/// The catalog entries a merge synthesises or reconciles on its own, each reporting its own
+/// losses: `/Version` goes into the header ([`output_version`]).
+const RECONCILED: [&str; 12] = [
+    "Type",
+    "Pages",
+    "Version",
+    "OCProperties",
+    "AcroForm",
+    "Names",
+    "Dests",
+    "Outlines",
+    "PageLabels",
+    "OutputIntents",
+    "StructTreeRoot",
+    "MarkInfo",
 ];
 
 /// The §7.9.6 name trees a document's `/Names` dictionary may hold, in Table 33's order.
@@ -370,6 +411,8 @@ struct Resolved {
 struct Merge<'a> {
     /// The opened documents, in [`Assembly`] source order.
     documents: &'a [Document],
+    /// What the warnings call the file being written.
+    output: &'static str,
     /// The output's objects.
     assembly: Assembly<'a>,
     /// Every page object each document has, so that the walk knows where to stop.
@@ -377,7 +420,7 @@ struct Merge<'a> {
     /// Per document, the destination keys this merge renamed: the old bytes to the new.
     renames: Vec<BTreeMap<Vec<u8>, Vec<u8>>>,
     /// Per document, the signature fields whose `/V` does not cross (§12.8.1).
-    unsigned: Vec<BTreeSet<ObjectId>>,
+    unsigned: Vec<Unsigning>,
     /// While a duplicated page is being built, its annotations' own numbering.
     ///
     /// A page duplicated by `pages --insert` gets its own annotation objects (Table 172 gives
@@ -458,7 +501,11 @@ impl Merge<'_> {
         if !matches!(value, Object::Dictionary(_)) {
             return false;
         }
-        if self.unsigned.get(from).is_some_and(|set| set.contains(&id)) {
+        if self
+            .unsigned
+            .get(from)
+            .is_some_and(|set| set.fields.contains(&id))
+        {
             return true;
         }
         self.renames
@@ -576,7 +623,11 @@ impl Merge<'_> {
                 // states no signature rather than one it knows cannot verify. Which objects
                 // those are was decided by the field walk, where §12.7.4.1's inheritance of
                 // `/FT` could be read.
-                if self.unsigned.get(from).is_some_and(|set| set.contains(&id)) {
+                if self
+                    .unsigned
+                    .get(from)
+                    .is_some_and(|set| set.fields.contains(&id))
+                {
                     out.remove("V");
                 }
                 self.restate_structure_key(from, &mut out);
@@ -878,7 +929,7 @@ pub(crate) fn run(
         sources,
         Duplicates::Refuse,
         &plan.names,
-        &plan.information,
+        Identity::NewDocument(&plan.information),
         sinks,
         protect,
         report,
@@ -894,6 +945,49 @@ pub(crate) fn run(
         },
     });
     Ok(())
+}
+
+/// The documents that contribute pages, in the order their pages first appear: the order that
+/// decides which source's name wins a §7.9.6 collision and which states a first-wins catalog
+/// entry.
+fn contributing(order: &[Placement]) -> Vec<usize> {
+    let mut contributing: Vec<usize> = Vec::new();
+    for place in order {
+        if !contributing.contains(&place.at) {
+            contributing.push(place.at);
+        }
+    }
+    contributing
+}
+
+/// Which of §14.4's two cases a file [`write()`] writes is, and what follows from it.
+///
+/// Only the verb knows whether it made a new document or rewrote one (ADR 3971).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Identity<'a> {
+    /// A new document — `merge`: "\[w]hen a PDF file is first written, both identifiers shall be
+    /// set to the same value", and §14.3.3's entries are these, the caller's statement about it.
+    NewDocument(&'a [InfoEntry]),
+    /// One source rewritten — `pages`: its permanent identifier "shall not change when the PDF
+    /// file is updated", and the engine states no §14.3.3 entry of its own.
+    SameDocument(usize),
+}
+
+impl<'a> Identity<'a> {
+    /// The §14.3.3 entries the engine writes, what the warnings call the file, and §14.4's
+    /// permanent identifier the file keeps.
+    fn of(self, documents: &[Document]) -> (&'a [InfoEntry], &'static str, Option<Vec<u8>>) {
+        match self {
+            Identity::NewDocument(information) => (information, "the merged file", None),
+            Identity::SameDocument(at) => (
+                &[],
+                "the rewritten file",
+                documents
+                    .get(at)
+                    .and_then(pdf_syntax::serialize::permanent_identifier),
+            ),
+        }
+    }
 }
 
 /// One file written out of a list of placements: what both verbs on the serializer share.
@@ -920,7 +1014,7 @@ pub(crate) fn write(
     sources: &[usize],
     duplicates: Duplicates,
     names: &Pattern,
-    information: &[InfoEntry],
+    identity: Identity<'_>,
     sinks: &dyn Sinks,
     protect: Option<&Protect>,
     report: &mut Report,
@@ -946,7 +1040,7 @@ pub(crate) fn write(
         documents,
         sources,
         duplicates,
-        information,
+        identity,
         protect,
         &mut warnings,
     )?;
@@ -1032,22 +1126,14 @@ fn assemble<'a>(
     documents: &'a [Document],
     sources: &[usize],
     duplicates: Duplicates,
-    information: &[InfoEntry],
+    identity: Identity<'_>,
     protect: Option<&Protect>,
     warnings: &mut Vec<Warning>,
 ) -> Result<Assembly<'a>, Refusal> {
     /// The one sentence every numbering failure gets, since they all mean the same thing.
     const TOO_MANY: &str = "the merge needs more objects than one file can number";
 
-    // The documents that contribute pages, in the order their pages first appear: the order
-    // that decides which source's name wins a §7.9.6 collision and which states a first-wins
-    // catalog entry.
-    let mut contributing: Vec<usize> = Vec::new();
-    for place in order {
-        if !contributing.contains(&place.at) {
-            contributing.push(place.at);
-        }
-    }
+    let contributing = contributing(order);
 
     let all_pages: Vec<BTreeSet<ObjectId>> = documents
         .iter()
@@ -1056,9 +1142,13 @@ fn assemble<'a>(
     let (renames, reported) = plan_destination_renames(documents, &contributing);
     let unsigned = plan_unsigned(documents);
 
+    let (information, output, permanent) = identity.of(documents);
+    let mut assembly = Assembly::new(documents.iter().collect());
+    assembly.set_permanent_identifier(permanent);
     let mut merge = Merge {
         documents,
-        assembly: Assembly::new(documents.iter().collect()),
+        output,
+        assembly,
         all_pages,
         renames,
         unsigned,
@@ -1846,19 +1936,9 @@ fn plan_destination_renames(documents: &[Document], contributing: &[usize]) -> R
     (renames, reported)
 }
 
-/// The signature fields whose `/V` does not cross, per document.
-fn plan_unsigned(documents: &[Document]) -> Vec<BTreeSet<ObjectId>> {
-    documents
-        .iter()
-        .map(|document| {
-            fields_of(document)
-                .entries
-                .into_iter()
-                .filter(|field| field.signed)
-                .filter_map(|field| field.id)
-                .collect()
-        })
-        .collect()
+/// The signature fields whose `/V` does not cross, per document ([`crate::signatures`]).
+fn plan_unsigned(documents: &[Document]) -> Vec<Unsigning> {
+    documents.iter().map(Unsigning::of).collect()
 }
 
 /// Where §14.11.5's array goes.
@@ -1884,11 +1964,11 @@ fn plan_intents(documents: &[Document], contributing: &[usize]) -> Intents {
 }
 
 /// One field of §12.7.4.1's hierarchy, with the three entries §12.7.4.2 makes a merge's business.
-struct FieldEntry {
+pub(crate) struct FieldEntry {
     /// §12.7.4.2's fully qualified field name.
-    name: Vec<u8>,
+    pub(crate) name: Vec<u8>,
     /// The object it is, where it is one (§12.7.4.1: "shall be an indirect object").
-    id: Option<ObjectId>,
+    pub(crate) id: Option<ObjectId>,
     /// Table 226's `/FT`, inherited where the field omits it.
     kind: Option<Vec<u8>>,
     /// Table 226's `/V`, inherited where the field omits it.
@@ -1896,7 +1976,7 @@ struct FieldEntry {
     /// Table 226's `/DV`, inherited where the field omits it.
     default: Object,
     /// Whether this dictionary itself states the `/V` of a signature field (§12.8.1).
-    signed: bool,
+    pub(crate) signed: bool,
 }
 
 /// How deep §12.7.4.1's field hierarchy is walked.
@@ -1908,14 +1988,14 @@ struct FieldEntry {
 /// a hierarchy that reaches it is reported by [`claim_field_names`] rather than cut in silence,
 /// because the fields below the cut are neither tested for a collision nor have a signature's
 /// `/V` withheld (ADR 2154).
-const MAX_FIELD_DEPTH: usize = 256;
+pub(crate) const MAX_FIELD_DEPTH: usize = 256;
 
 /// What one walk of a form's field hierarchy found, and where it stopped.
-struct Fields {
+pub(crate) struct Fields {
     /// Every field reached, with its fully qualified name.
-    entries: Vec<FieldEntry>,
+    pub(crate) entries: Vec<FieldEntry>,
     /// The fully qualified names whose children lie past [`MAX_FIELD_DEPTH`] links.
-    cut: BTreeSet<Vec<u8>>,
+    pub(crate) cut: BTreeSet<Vec<u8>>,
     /// The field objects already walked, which is what stops a cycle.
     seen: BTreeSet<ObjectId>,
 }
@@ -1928,7 +2008,7 @@ struct Fields {
 /// > be considered a field but simply a Widget annotation.
 ///
 /// so a `/Kids` entry with no `/T` contributes no name and is not descended into as a field.
-fn fields_of(document: &Document) -> Fields {
+pub(crate) fn fields_of(document: &Document) -> Fields {
     let mut fields = Fields {
         entries: Vec::new(),
         cut: BTreeSet::new(),
@@ -2418,6 +2498,11 @@ struct Gathered {
     calculation: Vec<Object>,
     /// Table 224's `/NeedAppearances`, the union.
     need_appearances: bool,
+    /// The sources that state `/NeedAppearances true`, and those with fields that do not: a
+    /// union over both asks a reader to redraw the second kind's appearances (J04).
+    asked_by: Vec<usize>,
+    /// The sources whose fields cross with the appearances their producer drew.
+    drawn_by: Vec<usize>,
     /// Table 225's flags, the bitwise union.
     signature_flags: i64,
     /// Table 224's `/DR`, unioned per §7.8.3 category.
@@ -2474,6 +2559,23 @@ fn merge_form(
     }
     if form.need_appearances {
         out.insert(Name::new(&b"NeedAppearances"[..]), Object::Boolean(true));
+        let asked = form
+            .asked_by
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        for source in &form.drawn_by {
+            warnings.push(Warning {
+                source: *source,
+                page: None,
+                detail: format!(
+                    "Table 224: source(s) {asked} state /NeedAppearances true, which asks a \
+                     reader to construct the appearance of every widget in the merged document, \
+                     so the appearances this source's producer drew may be redrawn by the reader"
+                ),
+            });
+        }
     }
     if form.signature_flags != 0 {
         out.insert(
@@ -2524,17 +2626,28 @@ fn read_form(
     }
     // "A PDF writer shall include this key, with a value of true, if it has not provided
     // appearance streams for all visible widget annotations present in the document."
-    form.need_appearances = form.need_appearances
-        || matches!(
-            document.get_key(stated, "NeedAppearances"),
-            Object::Boolean(true)
-        );
+    let asks = matches!(
+        document.get_key(stated, "NeedAppearances"),
+        Object::Boolean(true)
+    );
+    form.need_appearances = form.need_appearances || asks;
+    if asks {
+        form.asked_by.push(source);
+    } else if !array_at(documents.get(at), stated, "Fields").is_empty() {
+        form.drawn_by.push(source);
+    }
     // Table 225's two flags are both existence claims about the document, so the merged
-    // document's word is the union of its sources'.
-    form.signature_flags |= document
+    // document's word is the union of its sources' — each source's as it is once its signatures
+    // are removed, which clears bit 2 where none is left (`crate::signatures`).
+    let unsigning = merge.unsigned.get(at);
+    let flags = document
         .get_key(stated, "SigFlags")
         .as_integer()
         .unwrap_or(0);
+    form.signature_flags |= unsigning.map_or(flags, |unsigning| unsigning.flags(flags));
+    if let Some(unsigning) = unsigning {
+        warnings.extend(unsigning.warnings(source, merge.output));
+    }
     if stated.get("XFA").is_some() {
         warnings.push(Warning {
             source,
@@ -2582,32 +2695,9 @@ fn claim_field_names(
     let Some(document) = documents.get(at) else {
         return;
     };
+    // The cut and the signatures were reported by `read_form`, out of `crate::signatures`.
     let fields = fields_of(document);
-    for name in &fields.cut {
-        warnings.push(Warning {
-            source,
-            page: None,
-            detail: format!(
-                "§12.7.4.1: the field hierarchy under {} runs past {MAX_FIELD_DEPTH} links, so the \
-                 fields below it were not tested for a §12.7.4.2 name collision and a signature \
-                 among them crosses with its /V",
-                printable(name)
-            ),
-        });
-    }
     for field in fields.entries {
-        if field.signed {
-            warnings.push(Warning {
-                source,
-                page: None,
-                detail: format!(
-                    "§12.8.1: the signature on field {} was computed over this source's bytes, \
-                     which the merged file is not, so the field crosses without its /V and the \
-                     output states no signature",
-                    printable(&field.name)
-                ),
-            });
-        }
         let Some((first_at, first)) = form.claimed.get(&field.name) else {
             form.claimed.insert(field.name.clone(), (at, field));
             continue;
@@ -2908,6 +2998,112 @@ pub(crate) fn page_labels(labels: &[PageLabels], order: &[(usize, usize)]) -> Op
     Some(Object::Dictionary(root))
 }
 
+/// [`FIRST_WINS`]'s entries, each from the first contributing source that states it, and a
+/// warning for each later source that states a different value (J11).
+fn carry_first_wins(
+    merge: &mut Merge<'_>,
+    scope: &Scope<'_>,
+    root: &mut Dictionary,
+    warnings: &mut Vec<Warning>,
+) {
+    let documents = merge.documents;
+    for key in FIRST_WINS {
+        let mut first: Option<(usize, Object)> = None;
+        for at in scope.contributing {
+            let Some(value) = catalog_entry(documents.get(*at), key) else {
+                continue;
+            };
+            let Some((first_at, kept)) = &first else {
+                let carried = merge.carry(*at, &value, 0);
+                root.insert(Name::new(key.as_bytes()), carried);
+                first = Some((*at, value));
+                continue;
+            };
+            let same = match (documents.get(*first_at), documents.get(*at)) {
+                (Some(left), Some(right)) => {
+                    same_value(left, kept, right, &value, 0).unwrap_or(false)
+                }
+                _ => false,
+            };
+            if !same {
+                warnings.push(Warning {
+                    source: scope.source(*at),
+                    page: None,
+                    detail: format!(
+                        "Table 29: /{key} is one value for the whole document, this source's \
+                         {} differs from source {first}'s {}, and the merged document keeps \
+                         source {first}'s",
+                        stated_as(&value),
+                        stated_as(kept),
+                        first = scope.source(*first_at)
+                    ),
+                });
+            }
+        }
+    }
+}
+
+/// The warnings naming every catalog entry a contributing source states and the merged catalog
+/// does not, found by difference ([`NOT_CARRIED`], ADR 3970).
+fn name_what_was_left(
+    documents: &[Document],
+    scope: &Scope<'_>,
+    root: &Dictionary,
+    warnings: &mut Vec<Warning>,
+) {
+    for at in scope.contributing {
+        let source = scope.source(*at);
+        let Some(document) = documents.get(*at) else {
+            continue;
+        };
+        // By difference: the source's keys, less the ones the merged catalog states and the
+        // ones a reconciliation answers for.
+        let (mut left_behind, unlisted): (Vec<String>, Vec<String>) = document
+            .catalog()
+            .unwrap_or_default()
+            .iter()
+            .map(|(key, _)| String::from_utf8_lossy(key.as_bytes()).into_owned())
+            .filter(|key| root.get(key).is_none() && !RECONCILED.contains(&key.as_str()))
+            .partition(|key| NOT_CARRIED.contains(&key.as_str()));
+        if document.trailer().get("Info").is_some() {
+            left_behind.push("Info".to_owned());
+        }
+        if !left_behind.is_empty() {
+            warnings.push(Warning {
+                source,
+                page: None,
+                detail: format!(
+                    "this source states /{} and the written document carries none of them; \
+                     why each is left is this module's NOT_CARRIED, and /Info's is its comment",
+                    left_behind.join(", /")
+                ),
+            });
+        }
+        if !unlisted.is_empty() {
+            warnings.push(Warning {
+                source,
+                page: None,
+                detail: format!(
+                    "this source's catalog states /{}, which ISO 32000-2's Table 29 does not \
+                     list and the written document does not carry",
+                    unlisted.join(", /")
+                ),
+            });
+        }
+    }
+}
+
+/// A catalog value as a warning names it: a string or a name as it is, anything else by its kind.
+fn stated_as(value: &Object) -> String {
+    match value {
+        Object::String(text) => format!("({})", printable(text)),
+        Object::Name(name) => name.to_string(),
+        Object::Dictionary(_) => "dictionary".to_owned(),
+        Object::Array(_) => "array".to_owned(),
+        _ => "value".to_owned(),
+    }
+}
+
 /// The merged catalog, and the warning naming every construct left behind.
 fn build_catalog(
     merge: &mut Merge<'_>,
@@ -2923,16 +3119,7 @@ fn build_catalog(
         Object::Name(Name::new(&b"Catalog"[..])),
     );
     root.insert(Name::new(&b"Pages"[..]), Object::Reference(tree));
-    for key in FIRST_WINS {
-        for at in scope.contributing {
-            let Some(value) = catalog_entry(documents.get(*at), key) else {
-                continue;
-            };
-            let carried = merge.carry(*at, &value, 0);
-            root.insert(Name::new(key.as_bytes()), carried);
-            break;
-        }
-    }
+    carry_first_wins(merge, scope, &mut root, warnings);
     for (key, value) in [
         ("OCProperties", reconciled.optional_content.clone()),
         ("AcroForm", reconciled.form.clone()),
@@ -2972,29 +3159,28 @@ fn build_catalog(
         }
     }
 
-    for at in scope.contributing {
-        let source = scope.source(*at);
-        let mut left_behind: Vec<&str> = NOT_CARRIED
-            .into_iter()
-            .filter(|key| catalog_entry(documents.get(*at), key).is_some())
-            .collect();
-        if documents
-            .get(*at)
-            .is_some_and(|document| document.trailer().get("Info").is_some())
-        {
-            left_behind.push("Info");
-        }
-        if !left_behind.is_empty() {
-            warnings.push(Warning {
-                source,
-                page: None,
-                detail: format!(
-                    "this source states /{} and the written document carries none of them; \
-                     /Info is a deliberate omission whose reason is in this module",
-                    left_behind.join(", /")
-                ),
-            });
+    name_what_was_left(documents, scope, &root, warnings);
+    root
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::{FIRST_WINS, NOT_CARRIED, RECONCILED};
+
+    /// Every Table 29 entry has exactly one stated fate in a merge (ADR 3970).
+    #[test]
+    fn every_table_29_entry_is_carried_reconciled_or_named_once() {
+        for key in crate::TABLE_29 {
+            let fates = [
+                FIRST_WINS.contains(&key),
+                NOT_CARRIED.contains(&key),
+                RECONCILED.contains(&key),
+            ];
+            assert_eq!(
+                fates.iter().filter(|fate| **fate).count(),
+                1,
+                "/{key} has one fate, not {fates:?}"
+            );
         }
     }
-    root
 }

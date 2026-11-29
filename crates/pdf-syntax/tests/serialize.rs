@@ -827,6 +827,44 @@ fn a_root_that_reaches_its_dictionary_through_a_reference_is_written() {
     );
 }
 
+/// ISO 32000-2 §14.4: "The first byte string shall be a permanent identifier based on the
+/// contents of the PDF file at the time it was originally created and shall not change when the
+/// PDF file is updated." An assembly that names the source's permanent identifier — the same
+/// document rewritten (ADR 3971) — keeps the source's first element and writes a new second one.
+#[test]
+fn a_rewritten_files_first_identifier_is_its_sources_and_the_second_is_new() {
+    for form in [Form::Table, Form::Stream] {
+        let source = open(one_page());
+        let permanent = pdf_syntax::serialize::permanent_identifier(&source);
+        assert_eq!(
+            permanent.as_deref(),
+            Some(&[1_u8, 2][..]),
+            "the fixture's own /ID[0]"
+        );
+        let mut assembly = Assembly::new(vec![&source]);
+        copy_whole(&mut assembly, &source, 4);
+        assembly.set_permanent_identifier(permanent);
+        let output = open(write_out(&assembly, form).0);
+        assert!(!output.was_recovered(), "both xref encodings must be valid");
+        let ids = output
+            .trailer()
+            .get("ID")
+            .and_then(Object::as_array)
+            .expect("output ID array");
+        let first = ids.first().and_then(Object::as_string);
+        let second = ids.get(1).and_then(Object::as_string);
+        assert_eq!(
+            first,
+            Some(&[1_u8, 2][..]),
+            "§14.4: the permanent half is kept"
+        );
+        assert!(
+            second.is_some_and(|second| second != [1, 2] && second != [3, 4]),
+            "§14.4: the changing half is this file's own, not either of the source's"
+        );
+    }
+}
+
 /// Section14.4: a new file has two equal identifiers, belonging to the derived file.
 /// The literal source IDs deliberately differ, so merely carrying either source slot fails.
 #[test]
