@@ -165,7 +165,12 @@ fn main() {
         for row in &mut table {
             // `frame_cost::round` is the method, shared with `tests/turn_path.rs`, which holds
             // the turn and step rows this prints to bands (ADR 1513).
-            let sample = round(&row.path, row.index, window);
+            let sample = round(
+                &row.path,
+                row.index,
+                window,
+                frame_cost::Before::AnotherDocument,
+            );
             row.commands = sample.commands;
             row.preceded = sample.preceded;
             sample.adapter.clone_into(&mut adapter);

@@ -189,6 +189,17 @@ fn draw(
     (backend.last_frame(), threads)
 }
 
+/// What the device a `turn` and a `seventh` frame are drawn on drew just before them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Before {
+    /// [`WARM_UP`]'s page: a turn onto a document the device has not drawn, which is every row of
+    /// `doc/performance.md` section 3e's table.
+    AnotherDocument,
+    /// The page before this one, of this document: a turn inside a document, where whatever the
+    /// device keeps of the page it showed is there for the page it turns to (review 2327, H01).
+    ThisDocument,
+}
+
 /// One page interpreted, as a page turn interprets it.
 pub(crate) struct Read {
     /// The display list.
@@ -211,6 +222,14 @@ pub(crate) struct Read {
 /// faces its predecessor did not use and for no others. So the page *before* this one is
 /// interpreted first, against the same cache, and only the second interpretation is timed.
 pub(crate) fn read(path: &str, index: usize) -> Read {
+    read_after(path, index, Before::AnotherDocument).0
+}
+
+/// [`read`], with the predecessor's list kept beside it where `before` is
+/// [`Before::ThisDocument`] and the page has one: what a device that showed the page before this
+/// one has drawn. Otherwise the predecessor's list is dropped before the timed interpretation, as
+/// it always was.
+fn read_after(path: &str, index: usize, before: Before) -> (Read, Option<Arc<DisplayList>>) {
     let document = Document::open(std::fs::read(path).unwrap_or_else(|error| {
         panic!("{path} is readable: {error}");
     }))
@@ -219,11 +238,14 @@ pub(crate) fn read(path: &str, index: usize) -> Read {
     let state = pdf_model::view::ViewState::of(&document);
     let fonts = pdf_model::content::FontCache::new();
     let preceded = index > 1;
-    if preceded && let Some(before) = pages.get(index.saturating_sub(2)) {
-        drop(pdf_model::content::interpret_with_fonts(
-            &document, &before, &state, &fonts,
-        ));
-    }
+    let predecessor = pages
+        .get(index.saturating_sub(2))
+        .filter(|_| preceded)
+        .and_then(|page| {
+            let list = pdf_model::content::interpret_with_fonts(&document, &page, &state, &fonts)
+                .display_list;
+            (before == Before::ThisDocument).then(|| Arc::new(list))
+        });
     let page = pages
         .get(index.saturating_sub(1))
         .unwrap_or_else(|| panic!("{path} has a page {index}"));
@@ -232,12 +254,15 @@ pub(crate) fn read(path: &str, index: usize) -> Read {
     let interpret = ms(began.elapsed());
     let list = interpretation.display_list;
     let commands = list.command_count();
-    Read {
-        list: Arc::new(list),
-        interpret,
-        commands,
-        preceded,
-    }
+    (
+        Read {
+            list: Arc::new(list),
+            interpret,
+            commands,
+            preceded,
+        },
+        predecessor,
+    )
 }
 
 /// How many frames the long-lived device has drawn before the timed one: six, so that the page
@@ -258,12 +283,23 @@ const LONG_LIVED_PAGES: [usize; FRAMES_BEFORE_SEVENTH] = [1, 2, 3, 4, 5, 1];
 
 /// A device on the page-turn lane that has drawn [`FRAMES_BEFORE_SEVENTH`] frames of
 /// [`WARM_UP`]'s document, so that the next frame is its seventh.
-fn long_lived_device(window: (u32, u32)) -> QuorraRasterizer {
+///
+/// Where `predecessor` is given, it is the sixth frame in place of [`WARM_UP`]'s first page, so
+/// that a turn inside one document is the seventh frame too ([`Before::ThisDocument`]).
+fn long_lived_device(
+    window: (u32, u32),
+    predecessor: Option<&Arc<DisplayList>>,
+) -> QuorraRasterizer {
     let mut backend =
         QuorraRasterizer::with_options(&render_raster::options()).expect("an adapter");
     backend.set_coverage(raster_gpu::Coverage::Cpu);
     let (path, _) = WARM_UP;
-    for page in LONG_LIVED_PAGES {
+    let pages = if predecessor.is_some() {
+        &LONG_LIVED_PAGES[..FRAMES_BEFORE_SEVENTH - 1]
+    } else {
+        &LONG_LIVED_PAGES[..]
+    };
+    for &page in pages {
         let before = read(path, page);
         let _drawn = draw(
             &mut backend,
@@ -271,18 +307,32 @@ fn long_lived_device(window: (u32, u32)) -> QuorraRasterizer {
             placed(&before.list, 1.0, window),
         );
     }
+    if let Some(list) = predecessor {
+        let _drawn = draw(&mut backend, list, placed(list, 1.0, window));
+    }
     backend
 }
 
 /// A device on `lane`, warmed by [`WARM_UP`] and by nothing else, and its adapter's name.
-fn warmed_device(lane: raster_gpu::Coverage, window: (u32, u32)) -> (QuorraRasterizer, String) {
+///
+/// Where `predecessor` is given, the device is warmed by that list instead: the page this
+/// document showed before the timed one ([`Before::ThisDocument`]).
+fn warmed_device(
+    lane: raster_gpu::Coverage,
+    window: (u32, u32),
+    predecessor: Option<&Arc<DisplayList>>,
+) -> (QuorraRasterizer, String) {
     let mut backend =
         QuorraRasterizer::with_options(&render_raster::options()).expect("an adapter");
     backend.set_coverage(lane);
     let description = backend.adapter_description().to_owned();
-    let (path, page) = WARM_UP;
-    let warm = read(path, page);
-    let _warmed = draw(&mut backend, &warm.list, placed(&warm.list, 1.0, window));
+    if let Some(list) = predecessor {
+        let _warmed = draw(&mut backend, list, placed(list, 1.0, window));
+    } else {
+        let (path, page) = WARM_UP;
+        let warm = read(path, page);
+        let _warmed = draw(&mut backend, &warm.list, placed(&warm.list, 1.0, window));
+    }
     (backend, description)
 }
 
@@ -314,10 +364,12 @@ pub(crate) struct Round {
 }
 
 /// One round of `path`'s page `index` in a window of `window` device pixels, on cores
-/// [`warm_the_cores`] has just kept busy.
-pub(crate) fn round(path: &str, index: usize, window: (u32, u32)) -> Round {
+/// [`warm_the_cores`] has just kept busy, its `turn` and `seventh` drawn after what `before`
+/// names. The `step` is the same for both: a zoom on the page the first placement filled.
+pub(crate) fn round(path: &str, index: usize, window: (u32, u32), before: Before) -> Round {
     warm_the_cores();
-    let page = read(path, index);
+    let (page, predecessor) = read_after(path, index, before);
+    let predecessor = predecessor.as_ref();
     // Read from before the first device to after the last frame; each timed frame keeps the
     // readings inside its own span (ADR 2402).
     let sampler = Sampler::start();
@@ -327,7 +379,7 @@ pub(crate) fn round(path: &str, index: usize, window: (u32, u32)) -> Round {
     let device_section = crate::gpu_lock::Hold::unless_software("turn-round");
     // The page turn and the repaint after it, on the lane `coverage_for` gives every
     // magnification below 10× — which is the lane the window turns a page on.
-    let (mut backend, adapter) = warmed_device(raster_gpu::Coverage::Cpu, window);
+    let (mut backend, adapter) = warmed_device(raster_gpu::Coverage::Cpu, window, predecessor);
     let target = placed(&page.list, 1.0, window);
     let (mut turn, turn_span) =
         spanned(|| Stages::of(page.interpret, draw(&mut backend, &page.list, target)));
@@ -335,13 +387,13 @@ pub(crate) fn round(path: &str, index: usize, window: (u32, u32)) -> Round {
     drop(backend);
     // The same turn on a device that has lived through six frames, on the same lane, against the
     // same interpretation: the device is the one difference between the two rows.
-    let mut backend = long_lived_device(window);
+    let mut backend = long_lived_device(window, predecessor);
     let (mut seventh, seventh_span) =
         spanned(|| Stages::of(page.interpret, draw(&mut backend, &page.list, target)));
     drop(backend);
     // The zoom step, on the moved-view lane, against the caches the first placement
     // filled — one notch of a gesture rather than a first sight of the page.
-    let (mut backend, _) = warmed_device(raster_gpu::Coverage::Compute, window);
+    let (mut backend, _) = warmed_device(raster_gpu::Coverage::Compute, window, None);
     let _first = draw(&mut backend, &page.list, target);
     let stepped = placed(&page.list, 2.0, window);
     let (mut step, step_span) =

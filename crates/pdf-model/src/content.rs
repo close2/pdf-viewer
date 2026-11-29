@@ -48,6 +48,7 @@ mod annotations;
 mod barren;
 mod colour;
 pub mod divide;
+pub(crate) mod document_memo;
 mod ext_gstate;
 mod font;
 pub mod grammar;
@@ -67,6 +68,7 @@ mod text;
 mod transparency;
 mod xobject;
 
+pub use document_memo::{DocumentMemoReport, MEMO_BUDGET};
 pub use font::{FONT_BUDGET, FontCache, FontCacheReport};
 pub use ledger::Ledger;
 pub use list_budget::MAX_LIST_BYTES;
@@ -1319,7 +1321,7 @@ fn separate(
     }
     let named = crate::colourants::spot_colourants(document, page);
     // Asked only where the simulation is, above.
-    let (intent, grey) = colour::output_intent_reading(document, Some(&page.dict), true);
+    let (intent, grey) = colour::output_intent_reading(document, Some(&page.dict), true, None);
     let named = named.readable(
         document,
         &page.resources,
@@ -1644,6 +1646,7 @@ impl<'a> Interpreter<'a> {
             document,
             Some(&page.dict),
             state.separation_simulation(),
+            Some(across),
         );
         let delegated = match state.widget_appearances() {
             crate::view::WidgetAppearances::Drawn => BTreeSet::new(),

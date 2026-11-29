@@ -270,6 +270,12 @@ pub struct FontCache {
     /// beside a `Document` has to be `Send`. Nothing in this workspace locks it from two
     /// threads; `pdf_font::LoadedFont`'s own header says what making that possible cost.
     held: std::sync::Mutex<Kept>,
+    /// The document's memo of rasters and profiles: a host keeps one of these per open document
+    /// and hands it to every interpretation, which is exactly the lifetime review 2327's G1 asks
+    /// for, so [`super::document_memo::DocumentMemo`] rides here rather than beside this in every
+    /// signature that takes it — made the first time an interpretation asks for it, and bound
+    /// like the fonts to the document it was filled from (ADR 3999).
+    memo: std::sync::OnceLock<Arc<super::document_memo::DocumentMemo>>,
 }
 
 /// What one [`FontCache`] holds, and the tally of what has happened to it.
@@ -353,7 +359,22 @@ impl FontCache {
                 budget,
                 ..Kept::default()
             }),
+            memo: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The document's memo of rasters and profiles, made here the first time it is asked for
+    /// ([`super::document_memo`]).
+    pub(crate) fn memo(&self) -> &Arc<super::document_memo::DocumentMemo> {
+        self.memo.get_or_init(Arc::default)
+    }
+
+    /// What the document's memo of rasters and profiles holds and has done, or `None` where no
+    /// interpretation has asked for it yet — which is what "made on first use" looks like from
+    /// outside (ADR 3999).
+    #[must_use]
+    pub fn memo_report(&self) -> Option<super::document_memo::DocumentMemoReport> {
+        self.memo.get().map(|memo| memo.report())
     }
 
     /// What this cache is holding, for a caller that wants to say so.

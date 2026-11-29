@@ -108,17 +108,33 @@ pub(crate) struct Selected {
 /// the catalog's — another press — is not borrowed in its place: the page draws through no
 /// intent's profile (`None`) and [`in_force_on_pages`] names the page's condition.
 pub(crate) fn selected(document: &Document, page: Option<&Dictionary>) -> Option<Selected> {
+    selected_remembering(document, page, None)
+}
+
+/// [`selected`], with each profile asked of the open document's memo before it is decoded and
+/// parsed, and kept there after (review 2327 H02, ADR 3999): every page of a PDF/A or PDF/X file
+/// names the same intent, and its profile is commonly a press's of a megabyte or more. `across` is
+/// the interpretation's per-document cache, whose memo is made only where a profile is asked for.
+pub(crate) fn selected_remembering(
+    document: &Document,
+    page: Option<&Dictionary>,
+    across: Option<&crate::content::FontCache>,
+) -> Option<Selected> {
     if let Some(page) = page {
         let own = document.get_key(page, "OutputIntents");
         if first_intent(document, &own).is_some() {
-            return first_usable(document, &own);
+            return first_usable(document, &own, across);
         }
     }
     // not a repair: an unreadable catalog declines (None), the answer for a document with no
     //   `/OutputIntents`; the catalog's own failure is recorded where the page tree reads it
     //   (CATALOG_UNREADABLE).
     let catalog = document.catalog().ok()?;
-    first_usable(document, &document.get_key(&catalog, "OutputIntents"))
+    first_usable(
+        document,
+        &document.get_key(&catalog, "OutputIntents"),
+        across,
+    )
 }
 
 /// The first output intent dictionary of an array, whatever it states — what makes a page have a
@@ -178,12 +194,28 @@ pub(crate) fn grey_reading(selected: &Selected) -> GreyReading {
 /// > particular output intent from within the PDF file.
 ///
 /// With no selector stated, the first usable one is taken.
-fn first_usable(document: &Document, intents: &Object) -> Option<Selected> {
+fn first_usable(
+    document: &Document,
+    intents: &Object,
+    across: Option<&crate::content::FontCache>,
+) -> Option<Selected> {
+    use crate::content::document_memo::ProfileKey;
     for intent in intents.as_array()? {
         let intent = document.resolve(intent);
         let Some(dict) = intent.as_dict() else {
             continue;
         };
+        // Only a profile an object names is remembered: the object is what the memo's key can
+        // name, and a profile written in place is in no other page's dictionary anyway.
+        let remembered = across.zip(dict.get("DestOutputProfile").and_then(Object::as_reference));
+        if let Some((fonts, id)) = remembered
+            && let Some(space) = fonts.memo().profile(document, ProfileKey::Intent(id))
+        {
+            return Some(Selected {
+                dictionary: dict.clone(),
+                space,
+            });
+        }
         let profile = document.get_key(dict, "DestOutputProfile");
         let Some(stream) = profile.as_stream() else {
             continue;
@@ -191,11 +223,17 @@ fn first_usable(document: &Document, intents: &Object) -> Option<Selected> {
         if let Some(data) = document.decoded_stream_data(stream)
             && let Some(parsed) = crate::icc::Profile::parse(&data)
         {
+            let space = ColourSpace::Icc {
+                profile: std::sync::Arc::new(parsed),
+            };
+            if let Some((fonts, id)) = remembered {
+                fonts
+                    .memo()
+                    .keep_profile(document, ProfileKey::Intent(id), &space);
+            }
             return Some(Selected {
                 dictionary: dict.clone(),
-                space: ColourSpace::Icc {
-                    profile: std::sync::Arc::new(parsed),
-                },
+                space,
             });
         }
     }
@@ -263,7 +301,9 @@ pub fn in_force_on_pages(document: &Document) -> Vec<OutputIntent> {
     let catalog = document
         .catalog()
         .ok()
-        .and_then(|catalog| first_usable(document, &document.get_key(&catalog, "OutputIntents")))
+        .and_then(|catalog| {
+            first_usable(document, &document.get_key(&catalog, "OutputIntents"), None)
+        })
         .map(|selected| OutputIntent::named(document, &selected.dictionary));
     let pages = Pages::new(document);
     let mut found: Vec<OutputIntent> = Vec::new();
@@ -274,7 +314,7 @@ pub fn in_force_on_pages(document: &Document) -> Vec<OutputIntent> {
         // The page's own where it states one, read as [`selected`] reads it: the intent it is
         // drawn through, or its first where it names no profile this tree reads.
         let stated = document.get_key(&page.dict, "OutputIntents");
-        let own = first_usable(document, &stated)
+        let own = first_usable(document, &stated, None)
             .map(|selected| selected.dictionary)
             .or_else(|| first_intent(document, &stated))
             .map(|dictionary| OutputIntent::named(document, &dictionary));

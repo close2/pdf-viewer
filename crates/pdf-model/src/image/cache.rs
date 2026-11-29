@@ -6,6 +6,7 @@ use std::sync::Arc;
 use pdf_syntax::{Dictionary, Document, Object, ObjectId, Stream};
 
 use crate::colour::Conversion;
+use crate::content::document_memo::DocumentMemo;
 
 use super::device_scale::SoftMaskAtDeviceScale;
 use super::dispatch::decode_parts_in;
@@ -456,7 +457,22 @@ impl RasterCache {
         into: &Conversion,
         masks: &mut MaskCache,
     ) -> Result<Parts, ImageError> {
+        self.parts_sharing(document, image, (resources, fill, into), masks, None)
+    }
+
+    /// [`Self::parts`], asking `across` — the open document's memo — before decoding, and keeping
+    /// what it decodes there, where the image is a stream an object names (ADR 3999). An inline
+    /// image is a page's own and is never asked of it.
+    pub(crate) fn parts_sharing(
+        &mut self,
+        document: &Document,
+        image: NamedStream<'_>,
+        (resources, fill, into): (&Dictionary, pdf_render::Color, &Conversion),
+        masks: &mut MaskCache,
+        across: Option<&DocumentMemo>,
+    ) -> Result<Parts, ImageError> {
         let NamedStream { stream, identity } = image;
+        let across = across.filter(|_| identity == StreamIdentity::Allocation);
         let fill = [
             fill.r.to_bits(),
             fill.g.to_bits(),
@@ -475,6 +491,22 @@ impl RasterCache {
             let entry = self.entries.remove(at);
             let parts = entry.parts.clone();
             self.entries.push(entry);
+            return Ok(parts);
+        }
+        // An earlier page's decode, which this page's later `Do`s then find here without the
+        // memo's lock.
+        if let Some(memo) = across
+            && let Some(parts) = memo.raster(document, stream, colour_spaces, fill, into)
+        {
+            self.remember(Cached {
+                identity,
+                stream: Arc::clone(stream),
+                colour_spaces: colour_spaces.clone(),
+                fill,
+                into: into.clone(),
+                bytes: parts.bytes().saturating_add(footprint(colour_spaces)),
+                parts: parts.clone(),
+            });
             return Ok(parts);
         }
 
@@ -519,7 +551,16 @@ impl RasterCache {
         // not a repair: an absent resource category stays absent (Null), no value is substituted.
         let colour_spaces = read.remove(COLOUR_SPACES).unwrap_or(Object::Null);
         let bytes = parts.bytes().saturating_add(footprint(&colour_spaces));
-        self.entries.push(Cached {
+        if let Some(memo) = across {
+            memo.keep_raster(
+                document,
+                stream,
+                (&colour_spaces, fill, into),
+                &parts,
+                bytes,
+            );
+        }
+        self.remember(Cached {
             identity,
             stream: Arc::clone(stream),
             colour_spaces,
@@ -528,12 +569,18 @@ impl RasterCache {
             parts: parts.clone(),
             bytes,
         });
-        self.held = self.held.saturating_add(bytes);
+        Ok(parts)
+    }
+
+    /// Holds `entry` as the most recently used, evicting from the least recently used end until
+    /// the page's rasters are inside `RASTER_BUDGET`.
+    fn remember(&mut self, entry: Cached) {
+        self.held = self.held.saturating_add(entry.bytes);
+        self.entries.push(entry);
         while self.held > RASTER_BUDGET && !self.entries.is_empty() {
             let evicted = self.entries.remove(0);
             self.held = self.held.saturating_sub(evicted.bytes);
         }
-        Ok(parts)
     }
 }
 

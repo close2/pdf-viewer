@@ -13,6 +13,7 @@ use crate::colour::{
 };
 use crate::icc::{A2b, Rendering};
 
+use super::document_memo::ProfileKey;
 use super::overprint::ProcessTints;
 use super::report::Unsupported;
 use super::run::{name_at, number_at};
@@ -273,18 +274,45 @@ impl Interpreter<'_> {
         let stated = Stated::of(entry);
         let key = stated.map(|stated| (stated.id(), self.cmyk_group_identity()));
         if let Some(key) = key
-            && let Some(space @ ColourSpace::Icc { .. }) = self.icc_spaces.get(&key)
+            && let Some(space @ ColourSpace::Icc { .. }) = self.remembered_space(key)
         {
-            return Some(space.clone());
+            return Some(space);
         }
         let space = ColourSpace::parse(self.document, entry, &Dictionary::new());
         if let (Some(stated), Some(key), Some(parsed @ ColourSpace::Icc { .. })) =
             (stated, key, space.as_ref())
             && stated.is_icc_based(self.document)
         {
-            self.icc_spaces.insert(key, parsed.clone());
+            self.remember_space(key, parsed);
         }
         space
+    }
+
+    /// The space [`Interpreter::icc_spaces`] holds under `key`, or else the one an earlier page
+    /// of this document parsed under it, which is then held here too.
+    ///
+    /// The open document's memo holds only a space whose profile parsed, which is the same space
+    /// on every page (`DocumentMemo::keep_profile` says why an `/Alternate` is not), so a page
+    /// turned to reads a profile its predecessor read once (review 2327 H02, ADR 3999).
+    fn remembered_space(&mut self, key: (ObjectId, Option<u128>)) -> Option<ColourSpace> {
+        if let Some(space) = self.icc_spaces.get(&key) {
+            return Some(space.clone());
+        }
+        let memo = self.across?.memo();
+        let space = memo.profile(self.document, ProfileKey::Space(key.0, key.1))?;
+        self.icc_spaces.insert(key, space.clone());
+        Some(space)
+    }
+
+    /// Holds `space` in [`Interpreter::icc_spaces`] under `key`, and in the open document's memo
+    /// where its profile parsed.
+    fn remember_space(&mut self, key: (ObjectId, Option<u128>), space: &ColourSpace) {
+        self.icc_spaces.insert(key, space.clone());
+        if let Some(fonts) = self.across {
+            fonts
+                .memo()
+                .keep_profile(self.document, ProfileKey::Space(key.0, key.1), space);
+        }
     }
 
     /// §10.8.3's separation simulation as the reader of this interpretation asked for it.
@@ -418,9 +446,8 @@ impl Interpreter<'_> {
             .as_ref()
             .and_then(Stated::of);
         if let Some(id) = stated.map(Stated::id)
-            && let Some(space) = self.icc_spaces.get(&(id, self.cmyk_group_identity()))
+            && let Some(space) = self.remembered_space((id, self.cmyk_group_identity()))
         {
-            let space = space.clone();
             let initial = space.initial_colour();
             self.take_colour_space(space, &initial, state, fill, true);
             return;
@@ -435,8 +462,7 @@ impl Interpreter<'_> {
         if let (Some(stated), Some(parsed)) = (stated, space.as_ref())
             && stated.is_icc_based(self.document)
         {
-            self.icc_spaces
-                .insert((stated.id(), self.cmyk_group_identity()), parsed.clone());
+            self.remember_space((stated.id(), self.cmyk_group_identity()), parsed);
         }
         // §8.6.8's initial colour is the *selected* family's, which a default or an output
         // intent standing in for a device family does not change: `initial_colour_of` says why.
@@ -866,8 +892,9 @@ pub(super) fn output_intent_reading(
     document: &Document,
     page: Option<&Dictionary>,
     simulated: bool,
+    across: Option<&super::FontCache>,
 ) -> (Option<ColourSpace>, GreyReading) {
-    let selected = crate::output_intent::selected(document, page);
+    let selected = crate::output_intent::selected_remembering(document, page, across);
     let grey = match &selected {
         Some(selected) => crate::output_intent::grey_reading(selected),
         None => GreyReading::Device,

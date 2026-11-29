@@ -105,12 +105,83 @@ impl Interpreter<'_> {
         }
         Some(AheadPlan {
             ahead,
+            across: self.across.map(|fonts| Arc::clone(fonts.memo())),
             conversions,
             initial: Tone {
                 intent: initial.intent,
                 black: initial.use_black_pt_comp,
             },
         })
+    }
+
+    /// What is said of an image before it is drawn, whatever its raster, in this order and each
+    /// `None` where it does not apply.
+    ///
+    /// **Each is a function of the stream and of the resources' `/ColorSpace` entry alone**, the
+    /// one entry a mask's or the base image's colour space is resolved through (§8.6.5.1), and
+    /// they are handed a dictionary holding that entry and nothing else — the shape
+    /// `RasterCache::parts` gives its decodes, so the claim is structural. That is what lets the
+    /// open document's memo hold the answer (ADR 3999): finding samples short of their grid means
+    /// decoding the stream, so a `FlateDecode` picture every page draws was inflated again at
+    /// every `Do` of every page, beside the raster the memo already held.
+    fn image_reports(
+        &self,
+        image: crate::image::NamedStream<'_>,
+        resources: &Dictionary,
+    ) -> crate::content::document_memo::ImageReports {
+        let stream = image.stream;
+        let document = self.document;
+        let mut read = Dictionary::new();
+        if let Some(entry) = resources.get("ColorSpace") {
+            read.insert(
+                pdf_syntax::Name::new(b"ColorSpace".as_slice()),
+                entry.clone(),
+            );
+        }
+        // not a repair: an absent resource category is matched as none, no value is substituted.
+        let colour_spaces = read.get("ColorSpace").cloned().unwrap_or(Object::Null);
+        let across = self
+            .across
+            .filter(|_| image.identity == crate::image::StreamIdentity::Allocation);
+        if let Some(fonts) = across
+            && let Some(reports) = fonts.memo().reports(document, stream, &colour_spaces)
+        {
+            return reports;
+        }
+        let reports = [
+            // A soft mask whose grid is not the image's is mapped onto the same unit square and
+            // combined at output resolution (§11.6.5.2 Table 143). Two rasters are combined
+            // instead — on the finer of the two grids where that grid can be built, and by the
+            // backend at device resolution where it cannot. What is left to report is a mask
+            // neither route can read, which `image::unapplied_soft_mask` names.
+            crate::image::unapplied_soft_mask(document, &stream.dict, &read),
+            // `/Mask` makes part of the image transparent, either through an explicit mask — a
+            // second image naming the areas to leave unpainted (§8.9.6.3) — or through a
+            // colour-key range array (§8.9.6.4). Both are applied (ADR 0023); what remains
+            // reportable is the cases they refuse, and `image::unapplied_mask` is
+            // asked rather than the dictionary so that a report cannot outlive the gap.
+            //
+            // Not to be confused with §8.9.6.2, *stencil* masking, which is this image's own
+            // `/ImageMask` and is implemented — see `tests/image_masks.rs`.
+            crate::image::unapplied_mask(document, stream, &read),
+            // §7.3.8.2 infers an image's extent from its own dictionary, so a stream that decodes to
+            // fewer bytes than the grid needs is a picture the file describes and does not carry.
+            // The samples it does carry are drawn and the rest of the grid is left unpainted, which
+            // is why this is a report beside the drawing rather than a refusal:
+            // `image::short_of_its_grid` has the reading.
+            crate::image::short_of_its_grid(document, stream, &read),
+            // §7.4.6 Table 11 lets `/EndOfBlock false` bound a CCITT decode by `/Rows`, which may be
+            // fewer scan lines than `/Height`. The lines the filter delivers are drawn and the rest
+            // are blank — a choice, because the standard states nothing about them — so this is a
+            // report beside the drawing: `image::ccitt_bound_below_its_height` has the reading.
+            crate::image::ccitt_bound_below_its_height(document, stream),
+        ];
+        if let Some(fonts) = across {
+            fonts
+                .memo()
+                .keep_reports(document, stream, colour_spaces, &reports);
+        }
+        reports
     }
 
     /// Ends what [`Self::plan_decodes_ahead`] started: the `Do`s stop asking the table.
@@ -288,46 +359,7 @@ impl Interpreter<'_> {
             return;
         }
 
-        // A soft mask whose grid is not the image's is mapped onto the same unit square and
-        // combined at output resolution (§11.6.5.2 Table 143). Two rasters are combined
-        // instead — on the finer of the two grids where that grid can be built, and by the
-        // backend at device resolution where it cannot. What is left to report is a mask
-        // neither route can read, which `image::unapplied_soft_mask` names.
-        if let Some(detail) =
-            crate::image::unapplied_soft_mask(self.document, &stream.dict, resources)
-        {
-            self.note(Unsupported::Image {
-                name: format!("{name}: {detail}"),
-            });
-        }
-        // `/Mask` makes part of the image transparent, either through an explicit mask — a
-        // second image naming the areas to leave unpainted (§8.9.6.3) — or through a
-        // colour-key range array (§8.9.6.4). Both are applied (ADR 0023); what remains
-        // reportable is the cases they refuse, and `image::unapplied_mask` is
-        // asked rather than the dictionary so that a report cannot outlive the gap.
-        //
-        // Not to be confused with §8.9.6.2, *stencil* masking, which is this image's own
-        // `/ImageMask` and is implemented — see `tests/image_masks.rs`.
-        if let Some(detail) = crate::image::unapplied_mask(self.document, stream, resources) {
-            self.note(Unsupported::Image {
-                name: format!("{name}: {detail}"),
-            });
-        }
-        // §7.3.8.2 infers an image's extent from its own dictionary, so a stream that decodes to
-        // fewer bytes than the grid needs is a picture the file describes and does not carry.
-        // The samples it does carry are drawn and the rest of the grid is left unpainted, which
-        // is why this is a report beside the drawing rather than a refusal:
-        // `image::short_of_its_grid` has the reading.
-        if let Some(detail) = crate::image::short_of_its_grid(self.document, stream, resources) {
-            self.note(Unsupported::Image {
-                name: format!("{name}: {detail}"),
-            });
-        }
-        // §7.4.6 Table 11 lets `/EndOfBlock false` bound a CCITT decode by `/Rows`, which may be
-        // fewer scan lines than `/Height`. The lines the filter delivers are drawn and the rest
-        // are blank — a choice, because the standard states nothing about them — so this is a
-        // report beside the drawing: `image::ccitt_bound_below_its_height` has the reading.
-        if let Some(detail) = crate::image::ccitt_bound_below_its_height(self.document, stream) {
+        for detail in self.image_reports(image, resources).iter().flatten() {
             self.note(Unsupported::Image {
                 name: format!("{name}: {detail}"),
             });
@@ -363,13 +395,15 @@ impl Interpreter<'_> {
         } else {
             state.fill
         };
-        match self.image_rasters.parts(
+        // The open document's memo is asked too, so a page turned to finds what the page
+        // before it decoded (ADR 3999).
+        let across = self.across.map(|fonts| &**fonts.memo());
+        match self.image_rasters.parts_sharing(
             self.document,
             image,
-            resources,
-            fill,
-            &conversion,
+            (resources, fill, &conversion),
             &mut self.image_masks,
+            across,
         ) {
             Ok(crate::image::Parts {
                 picture,
@@ -670,6 +704,8 @@ fn image_intent(document: &Document, dict: &Dictionary, current: Intent) -> Inte
 pub(super) struct AheadPlan {
     /// The table the decodes report into.
     ahead: Arc<crate::image::DecodesAhead>,
+    /// The open document's memo, whose rasters are not decoded ahead again (ADR 3999).
+    across: Option<Arc<crate::content::document_memo::DocumentMemo>>,
     /// The conversion under each pair of intent and black point, in the page's initial state.
     conversions: Vec<(Tone, Conversion)>,
     /// The pair the page's content stream begins with.
@@ -1041,6 +1077,16 @@ impl WalkAhead<'_, '_> {
         };
         // not a repair: an absent resource category stays absent (Null), no value is substituted.
         let colour_spaces = resources.get("ColorSpace").cloned().unwrap_or(Object::Null);
+        // An image an earlier page decoded is the memo's to answer at its `Do`, so a decode
+        // ahead of it would be the work the memo exists to save (ADR 3999).
+        if self
+            .plan
+            .across
+            .as_ref()
+            .is_some_and(|memo| memo.holds_raster_of(document, stream, &colour_spaces, into))
+        {
+            return;
+        }
         if !self
             .plan
             .ahead
