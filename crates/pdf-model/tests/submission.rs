@@ -381,11 +381,13 @@ fn embed_form_puts_the_whole_document_in_the_fdfs_file_specification() {
         file.data.starts_with(b"%PDF-1.7"),
         "the file it was submitted from"
     );
-    assert!(
-        file.data.len() > form().len(),
-        "with §7.5.6's update on the end of it: {} against {}",
-        file.data.len(),
-        form().len()
+    // Nothing was typed into the view, so the save it carries has nothing to append: §7.5.4's
+    // section is "one or more cross-reference subsections", and the file is sent as it is
+    // (ADR 4021).
+    assert_eq!(
+        &file.data[..],
+        &form()[..],
+        "the file as it was opened, with no update on it"
     );
     // Table 44's `/Subtype` "shall conform to the MIME media type names defined in Internet RFC
     // 2046", and §7.3.5 is what spells its SOLIDUS `#2F` on the way out.
@@ -617,11 +619,11 @@ fn submit_pdf_sends_the_document_and_ignores_the_other_flags() {
         submission.body.starts_with(b"%PDF-1.7"),
         "the body is the document itself"
     );
-    assert!(
-        submission.body.len() > form().len(),
-        "with §7.5.6's update appended: {} against {}",
-        submission.body.len(),
-        form().len()
+    // No edit, so no §7.5.6 update: the save appends nothing (ADR 4021).
+    assert_eq!(
+        submission.body,
+        form(),
+        "the document as it was opened, with no update appended"
     );
 }
 

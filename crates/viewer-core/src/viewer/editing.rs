@@ -168,6 +168,21 @@ impl Viewer {
                         )],
                     });
                 }
+                // §7.5.4 gives a section "one or more cross-reference subsections", so a save with
+                // nothing to write appends nothing, and the host is handed the file as it was
+                // opened; a save-as still has a file to write, and the person is told why it is
+                // the same one (ADR 4021).
+                if written.unchanged {
+                    events.push(Event::Reported {
+                        document: id,
+                        page: None,
+                        notes: vec![
+                            "there was nothing to save, so the file is written as it was opened, \
+                             with no update appended (ISO 32000-2 §7.5.4)"
+                                .to_owned(),
+                        ],
+                    });
+                }
                 events.push(Event::Saved {
                     document: id,
                     bytes: written.bytes,
