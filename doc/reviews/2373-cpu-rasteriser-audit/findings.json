@@ -1,0 +1,77 @@
+[
+ {
+  "id": "2373-P01",
+  "severity": "medium",
+  "kind": "wrong-pixels",
+  "clauses": [
+   "8.4.3.6",
+   "8.5.3.2"
+  ],
+  "principle": "CLAUDE.md principle 5 (the oracle's answer must be the clause's); trap 2 (a decision one backend makes alone is a decision none has made)",
+  "summary": "A dash pattern with a zero-length dash under a round or projecting cap is dispensed by tiny-skia with a resolution scale of 1.0 in the path's own space, not the device's. tiny-skia's arc-length measure then cuts a cubic into chords only until a control point is within 0.5 path units of its chord. Under any transform that magnifies, that is a coarse measure. A circle of radius 2 units is measured 2.6% short, and one of radius 1.5 units or less as its chords, 10% short. Every dot after the first is placed by the short length. The comment above the call says the path is 'already in device-sized units'. It is not: `geometry` is in the path's space, and `width` beside it is `device_width(at)` stated in that space. The same stroke with `[0.001 0.999]` has no zero dash. It goes through `draw_stroked_outline`, which dashes at `compute_resolution_scale(at)`. So two patterns the clause makes almost identical put their dots in different places. Both device backends dash with `kurbo::dash`, which measures arc length to a fixed accuracy, so the oracle and the device disagree on every dotted curve drawn magnified.",
+  "code": "crates/render-cpu/src/stroke.rs:58-63 (source.dash(&dash, 1.0)); crates/render-cpu/src/stroke.rs:725-733 (the other route, path.dash(dash, scale)); crates/render-cpu/src/stroke.rs:171 (width is device_width(at), in path space); tiny-skia-path 0.12.0 dash.rs ContourMeasureIter::new (tolerance = 0.5 / res_scale) and cubic_too_curvy",
+  "evidence": "Derived by reading, with no build. tiny-skia's cubic_too_curvy compares each control point with the chord's third points in the max norm against 0.5/res_scale. For a quarter circle of radius r the distance is r/3. It splits once for r > 1.5 and stops at two chords of 45 degrees: measured length 4r sin(22.5 degrees) = 1.531r against the arc's 1.571r. At r = 2 units under scale 50 (a 100-pixel radius) with [0 1] 0 d, 1 J, the 13th dot (index 12) is placed at true arc 12 x 12.566/12.245 = 12.31 units. That is 0.31 units, about 16 device pixels, from where the clause's arc length 12 puts it. No test in render-cpu/tests strokes a zero-length dash along a curve (grep of the tests for a 0.0 dash entry beside CurveTo finds none).",
+  "first_test": "render-cpu/tests/all: a circle of radius 2 (four cubics) under Transform::scale(50), stroked width 0.2, round cap, dash [0 1] phase 0. Find the centroid of the dot nearest angle 6 rad. Assert it lies within one device pixel of the point at arc length 12 from the start, which the closed form of a circle gives. Then the same scene with [0.001 0.999], asserting both centroids agree within one pixel. The first assertion fails today by about 16 pixels.",
+  "fix_group": "dash-measurement"
+ },
+ {
+  "id": "2373-P02",
+  "severity": "medium",
+  "kind": "wrong-pixels",
+  "clauses": [
+   "8.5.3.3.2",
+   "8.5.3.3.3",
+   "10.7.4"
+  ],
+  "principle": "CLAUDE.md principle 5; §10.7.4 'This ensures that no shape ever disappears' and 'The area covered by painted pixels shall always be at least as large as the area of the original shape'",
+  "summary": "render_cpu::area reads a pixel's coverage from the signed integral of the winding number. It re-measures a row as the filled set only where `overlaps` sees one of three signs: a cell past one winding, a pixel past one, or running sums of both signs in the row. Two portions of one path wound against each other can share pixels without any of those signs showing. An example is two thin bands in one device row, one wound each way, with no pixel of the row covered more by one than the other. Each pixel's integral is then a - b, and the non-zero and even-odd reads both give |a - b|. The rules declare a + b inside. With a = b the mark disappears from the row entirely. ADR 1341 names opposed portions cancelling as the problem its walk exists for. But its detector needs a sign against another in the row, and the residue that ADR 1347, area.rs and doc/todo/11 state is only an overlap 'bounded by the overlap's own area'. This is not an overlap, and its error is 2 min(a, b), downwards, up to the whole mark. Paths with mixed orientation are ordinary: `re` with a negative height, polygon sets from CAD and GIS producers, and §9.3.6's accumulated text clip, which puts glyphs of TrueType and CFF fonts (opposite outer winding) into one non-zero path. Every such mark small enough to share pixels is exposed, at thumbnail and zoomed-out scales above all. The rectangle closed forms (Exact::One/Several/Shared) do not take this route, so it is the non-rectangular case.",
+  "code": "crates/render-cpu/src/area.rs:1231-1243 (overlaps); crates/render-cpu/src/area.rs:1016-1018 (the suspect test for an ordinary fill); crates/render-cpu/src/area.rs:2288-2296 (read_off: Winding |running|, EvenOdd folded); crates/render-cpu/src/scan.rs:1491-1495 (an ordinary fill passes overlapping = false)",
+  "evidence": "By the module's own construction: a closed portion lying in pixel column i adds +a to cell i and -a to cell i+1 (its integral at i is its area there). A portion wound the other way in the same pixel adds -b and +b. The cell and the running sum are a - b. Neither passes OVERLAPPED = 1.001. Only one sign occurs (or none, at a = b), so overlaps() returns false and read_off writes |a - b|. Two parallelograms (0.5,10.1)-(20.5,10.1)-(21,10.4)-(1,10.4) and (0.5,10.6)-(1,10.9)-(21,10.9)-(20.5,10.6), the second traversed the other way, give a = b = 0.3 in columns 2 to 19 of their row. The non-zero rule declares 0.6 of each such pixel inside (level 153), and the oracle writes 0.",
+  "first_test": "render-cpu/tests/all/overlapping_portions.rs: one Command::Fill whose path is the two parallelograms above with opposite orientation, drawn in device units under both FillRule::NonZero and EvenOdd. Assert every pixel of columns 2 to 19 in that row is 153 within one level. The non-zero assertion reads 0 today. A second case with the orientations equal is the control and must pass already.",
+  "fix_group": "area-residue"
+ },
+ {
+  "id": "2373-P03",
+  "severity": "low",
+  "kind": "wrong-pixels",
+  "clauses": [
+   "8.4.3.6"
+  ],
+  "principle": "CLAUDE.md principle 5 (tiny-skia is a library, not the clause); trap 2",
+  "summary": "tiny-skia's dasher walks each contour by adding dash lengths to an f32 `distance`, although its comment says it uses double precision 'to avoid looping indefinitely due to single precision rounding'. Positions drift by the accumulated rounding. With a pattern whose lengths are not dyadic, the drift reaches a sizeable share of a period within ten thousand dashes. The oracle then places dashes where §8.4.3.6 has gaps ('it simply shall dispense dashes and gaps along the path in the pattern defined by the dash array'). Both device backends dash through kurbo in f64. pdf-render's own dash_end and closing exactness tests use f32 exact lengths and assume the dasher agrees.",
+  "code": "tiny-skia-path 0.12.0 dash.rs dash_impl (let mut distance = 0.0; distance += d_len; while distance < length); reached from crates/render-cpu/src/stroke.rs:63 and :729 and through convert::stroke's StrokeDash at crates/render-cpu/src/convert.rs:275-279",
+  "evidence": "A simulation of dash_impl's f32 accumulation, rounding each sum to f32 as the library does: [0.1 0.1] over 1000 units (10 001 additions) drifts up to 0.097 units from the exact positions, nearly half the 0.2-unit period, and over the last ten units it stands between 0.095 and 0.097 units early. So the dash the pattern puts at 999.4 to 999.5 is drawn at about 999.30 to 999.40, and the next one, which belongs at 999.6, covers most of the gap from 999.5 to 999.6. [1/3 1/3] over 2000 units drifts 0.094. [0.3 0.2] over 5000 units drifts 0.0003, and [2 1] none. At a magnification of 10 the first is a dash and its gap exchanged across the far end of the rule.",
+  "first_test": "render-cpu/tests/all: a straight rule 1000 units long under Transform::scale(10), width 1, butt cap, dash [0.1 0.1] phase 0. Assert the coverage of the device column at x = 9995.5 (arc 999.55, inside the 4998th gap by exact arithmetic) is under one level. Then mirror the rule (drawn from its other end) and assert the same column agrees. The f32 walk is expected to place a dash there.",
+  "fix_group": "dash-measurement"
+ },
+ {
+  "id": "2373-P04",
+  "severity": "low",
+  "kind": "wrong-pixels-possible",
+  "clauses": [
+   "8.9.5",
+   "10.7.4"
+  ],
+  "principle": "CLAUDE.md principle 1 (a provably-infallible conversion, not a silent clamp); principle 5",
+  "summary": "A smoothed image (Interpolate, or any placement short of one device pixel per sample that area_averaged does not reduce) is drawn as a tiny-skia pattern whose image-to-unit-square transform divides by the image's width and height. Each dimension is first converted with `u16::try_from(..).unwrap_or(u16::MAX)`. An image more than 65 535 samples across or down then has its unit square mapped onto only its first 65 535 samples. The samples past them are never shown, and the rest are stretched over the mark by width/65535. Nothing bounds an image below that: pdf-model's MAX_SAMPLES is 2^28 in total, so a 70 000 x 1 000 strip (a scanned roll, a long chart) is admitted. A floor-of-ratio reduction factor of 1 leaves it full width at any placement under a two-fold shrink. The nearest-sample route (image/centres.rs) does not have the clamp.",
+  "code": "crates/render-cpu/src/image.rs:121-128 (width/height through u16, then to_unit); crates/pdf-model/src/image.rs:92 (MAX_SAMPLES = 1 << 28); crates/pdf-render/src/paint.rs:719-745 (smoothed: any non-magnified placement)",
+  "evidence": "By reading: f32::from(u16) caps the divisor at 65 535 while the Pixmap holds image.width samples, so a unit coordinate u samples x = 65 535u. With SpreadMode::Pad the mark is filled, and nothing reports it. A u32 below 2^24 converts to f32 exactly, which MAX_SAMPLES guarantees for either dimension, so the narrowing buys nothing.",
+  "first_test": "render-cpu/tests/all: an Image 70 000 x 2 whose samples are black below column 65 535 and red from it, interpolate true, placed across a 50 000 x 2 target. Assert the target's last 3 000 columns are red. They are black today.",
+  "fix_group": "image-extent"
+ },
+ {
+  "id": "2373-P05",
+  "severity": "low",
+  "kind": "claim-about-the-tree",
+  "clauses": [
+   "8.5.3.3.3",
+   "10.7.4"
+  ],
+  "principle": "CLAUDE.md 'Where knowledge lives' (a comment states the current reason truly); principle 5",
+  "summary": "The residue left by ADR 1341/1347 is stated in three places as an overlap 'bounded by the overlap's own area inside the pixel': area.rs's doc on measure_overlapping_rows, ADR 1347 section 5, and doc/todo/11. That holds for the non-zero rule. Under the even-odd rule it does not. A pixel holding winding-1 area a1 and winding-2 area a2 with a1 + 2a2 at most 1 is read as a1 + 2a2, where the rule declares a1 inside. The error is twice the overlap's area, and it is ink painted into the hole the rule makes. P02's cancellation is outside the stated residue altogether. A later round deciding whether to close the residue reads a bound that is too small.",
+  "code": "crates/render-cpu/src/area.rs:999-1005 (the stated residue); crates/render-cpu/src/area.rs:2292-2295 (EvenOdd fold); doc/todo/11-shapes-that-still-disappear.md:835-837",
+  "evidence": "Arithmetic on read_off: the even-odd fold of a value in 0..=1 is the value itself, so the read is a1 + 2a2 and the declared area a1. With a1 = 0.2 and a2 = 0.3 (two same-wound triangles crossing inside one partly covered pixel) the read is 0.8 against 0.2, 153 levels apart, and no cell or pixel passes 1.001.",
+  "first_test": "A unit test in crates/render-cpu/src/area.rs: two same-wound triangles crossing inside one pixel and covering under half of it, filled under EvenOdd through area::fill. Assert the level is within one level of the exact even-odd area, which the test's own polygon clipping states. It fails by about twice the overlap. The non-zero companion is the control and fails by the overlap alone.",
+  "fix_group": "area-residue"
+ }
+]
