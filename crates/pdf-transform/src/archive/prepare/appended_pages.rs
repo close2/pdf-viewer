@@ -71,6 +71,7 @@ pub(super) fn the_preserved_pages(
     type3_widths: &[super::super::RestatedType3Width],
     rebuilt: Option<&super::super::parent_tree::Rebuilt>,
     information: &[super::RemovedInformation],
+    raised: &[(&'static str, usize)],
     spare: &mut Spare,
 ) -> Result<Composed, Because> {
     let appended = &remedies.appended;
@@ -300,6 +301,7 @@ pub(super) fn the_preserved_pages(
     }
     let graphics = stated_graphics(plan, document, input, failed);
     let fonts = stated_fonts(plan, substitutes);
+    let requirements = stated_requirements(plan, input, failed, raised);
     let statement_text = statement_of(
         document,
         plan.target,
@@ -312,6 +314,7 @@ pub(super) fn the_preserved_pages(
         runs,
         type3_widths,
         &marks_stated,
+        &requirements,
         recovery,
     )?;
     if packets.is_empty()
@@ -513,6 +516,7 @@ pub(super) fn the_preserved_pages(
         .or_else(|| (!runs.is_empty()).then_some(super::super::config::STATED_RUNS))
         .or_else(|| (!type3_widths.is_empty()).then_some(super::super::config::STATED_TYPE3_WIDTHS))
         .or(marks_site)
+        .or_else(|| requirements.first().map(|entry| entry.site))
         .or_else(|| recovery.structure.map(|_| RECOVERED_SITE))
         .or_else(|| recovery.not_held.map(|_| NOT_HELD_SITE));
     if let (Some(site), Some(text)) = (statement_site, statement_text.as_ref()) {
@@ -592,6 +596,7 @@ pub(super) fn the_preserved_pages(
                 runs,
                 type3_widths,
                 &marks_stated,
+                &requirements,
                 recovery,
             )?;
             if let (Some(site), Some(text)) = (statement_site, restated.as_ref()) {
@@ -665,6 +670,9 @@ pub(super) fn the_preserved_pages(
         {
             sites.push(site);
         }
+        for entry in &requirements {
+            sites.push(entry.site);
+        }
         if recovery.structure.is_some() {
             sites.push(RECOVERED_SITE);
         }
@@ -687,6 +695,7 @@ pub(super) fn the_preserved_pages(
             type3_width_records: type3_widths.len(),
             recovery_records: recovery.entries(),
             marks_records: marks_stated.len(),
+            requirement_records: requirements.len(),
         };
         let page = the_statement_page(&mut composed, sites, listed)?;
         if files_stated {
@@ -880,6 +889,7 @@ fn statement_of(
     runs: &[super::super::WrittenRun],
     type3_widths: &[super::super::RestatedType3Width],
     marks: &[statement::MarksStated<'_>],
+    requirements: &[statement::RequirementStated<'_>],
     recovery: super::super::recovered::Stated<'_>,
 ) -> Result<Option<String>, Because> {
     let files = files.filter(|(removed, _)| !removed.is_empty());
@@ -892,6 +902,7 @@ fn statement_of(
         && runs.is_empty()
         && type3_widths.is_empty()
         && marks.is_empty()
+        && requirements.is_empty()
         && recovery.is_empty()
     {
         return Ok(None);
@@ -937,6 +948,11 @@ fn statement_of(
     if !marks.is_empty() {
         statement::marks_entries(&mut text, target, before, marks).map_err(Because::NotBuiltYet)?;
         before = before.saturating_add(marks.len());
+    }
+    if !requirements.is_empty() {
+        statement::requirement_entries(&mut text, target, before, requirements)
+            .map_err(Because::NotBuiltYet)?;
+        before = before.saturating_add(requirements.len());
     }
     if let Some(structure) = recovery.structure {
         statement::recovered_entry(&mut text, before, structure).map_err(Because::NotBuiltYet)?;
@@ -1139,6 +1155,60 @@ fn stated_graphics<'a>(
                     asked,
                 }),
         );
+    }
+    out
+}
+
+/// Every requirement the source failed whose row states its loss by the places it failed at
+/// (`super::super::config::stated_by_requirement`, `doc/adr/3995`), in the order the input's
+/// verdict names them, then each requirement `raised` names: one the input met and the file this
+/// conversion writes would fail, or the encryption a source rebuilt from its decrypted objects
+/// stated, each with the count of its places and none listed.
+fn stated_requirements<'a>(
+    plan: &'a ArchivePlan,
+    input: &'a pdf_archive::Report,
+    failed: &BTreeSet<&'static str>,
+    raised: &[(&'static str, usize)],
+) -> Vec<statement::RequirementStated<'a>> {
+    let asked = |site: &str| {
+        plan.preservations
+            .iter()
+            .find(|preservation| preservation.site == site && !preservation.by_page)
+            .and_then(|preservation| preservation.statement.as_ref())
+    };
+    let mut out: Vec<statement::RequirementStated<'a>> = input
+        .failures()
+        .filter(|judgement| failed.contains(judgement.id))
+        .filter_map(|judgement| {
+            let losses = super::super::config::stated_by_requirement(judgement.id)?;
+            let pdf_archive::report::Outcome::Failed { places, total } = &judgement.outcome else {
+                return None;
+            };
+            Some(statement::RequirementStated {
+                site: judgement.id,
+                losses,
+                places,
+                total: *total,
+                asked: asked(judgement.id)?,
+            })
+        })
+        .collect();
+    for (id, total) in raised {
+        if out.iter().any(|stated| stated.site == *id) {
+            continue;
+        }
+        let (Some(losses), Some(asked)) =
+            (super::super::config::stated_by_requirement(id), asked(id))
+        else {
+            continue;
+        };
+        out.push(statement::RequirementStated {
+            site: id,
+            losses,
+            places: &[],
+            total: *total,
+            asked,
+        });
     }
     out
 }

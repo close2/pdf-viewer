@@ -834,10 +834,17 @@ impl Prepared {
         // without it (`doc/adr/3558`).
         let operators_drawn = plan.authorised.grants(Loss::ContentAsDrawn)
             && super::base_standard::operators_repaired(document, input);
+        // And an `ri` operand naming no intent ISO 32000-2 Table 69 lists, written as the one
+        // §8.6.5.8 draws, before any photograph is asked for its page (A1176, `doc/adr/3997`).
+        let intents_drawn = plan.authorised.grants(Loss::ContentAsDrawn)
+            && input
+                .failures()
+                .any(|judgement| judgement.id == super::fenced::RENDERING_INTENT_OPERATOR);
         let survey = (SURVEYED.iter().any(|rewrite| wanted(*rewrite))
             || odd_digits
             || runs_drawn
             || operators_drawn
+            || intents_drawn
             || rgb_by_default
             || cmyk_by_supply
             || photographs_fenced
@@ -942,12 +949,12 @@ impl Prepared {
         );
         // After both other stream repairs, because a stream either writes is refused rather than
         // written twice (`super::as_drawn`).
-        let as_drawn = asked(runs_drawn || operators_drawn, || {
+        let as_drawn = asked(runs_drawn || operators_drawn || intents_drawn, || {
             let drawn = super::as_drawn::write(
                 document,
                 survey.as_ref(),
                 hexadecimal.as_ref().ok(),
-                operators_drawn,
+                operators_drawn || intents_drawn,
             )?;
             super::as_drawn::apart_from(drawn, languages.as_ref().ok())
         });
@@ -1298,6 +1305,13 @@ impl Prepared {
         let parent_tree = asked(wanted(Rewrite::ParentTreeRebuilt), || {
             super::parent_tree::Rebuilt::of(document)
         });
+        // What the page lists beside the input's failures: the requirements raised in the file
+        // this conversion writes, and the encryption of a source rebuilt from its decrypted
+        // objects, which `super::raised_judgements` raises from the source (`doc/adr/3995`).
+        let mut stated_raised = raised.clone();
+        if source.is_encrypted() && !std::ptr::eq(source, document) {
+            stated_raised.push(("file-structure/no-encryption", 1));
+        }
         let preserved = the_preserved_pages(
             plan,
             document,
@@ -1315,6 +1329,7 @@ impl Prepared {
             stated_type3_widths(plan, &failed, type3_widths.as_ref().ok()),
             parent_tree.as_ref().ok(),
             &stated_information,
+            &stated_raised,
             &mut spare,
         );
         let attached = the_attached_files(

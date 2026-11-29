@@ -250,6 +250,10 @@ pub(super) struct Drawn {
     /// skipped was written without it, at a holder that needs no such repair afterwards, so that
     /// ISO 19005-2 section 6.1.6's row holds no page (`doc/adr/3735`).
     pub(super) strays_written: bool,
+    /// How many `ri` operands naming no intent Table 69 lists the walk met, written or not.
+    intents_found: usize,
+    /// How many of them were written as the intent §8.6.5.8 draws.
+    intents_placed: usize,
     /// Each page or form whose content, read again from the proof's file, still needed a repair
     /// that breaches section 5.1 and that no other rewrite writes out, with the repair's class: the
     /// write answers that class nowhere in the holder, and the page keeps the answer it had
@@ -258,6 +262,25 @@ pub(super) struct Drawn {
 }
 
 impl Drawn {
+    /// Whether every `ri` operand naming no intent ISO 32000-2 defines was written as the intent
+    /// §8.6.5.8 draws for it, in streams every one of which the walk read, so that ISO 19005-2
+    /// section 6.2.6's operator row holds no page (`doc/adr/3997`).
+    pub(super) fn intents_written(&self) -> bool {
+        self.intents_placed > 0
+            && self.intents_placed == self.intents_found
+            && self.unread.is_empty()
+    }
+
+    /// Counts the unrecognised intents one stream's walk `found` and the ones its `places` write.
+    fn count_intents(&mut self, found: usize, places: &[Place]) {
+        self.intents_found = self.intents_found.saturating_add(found);
+        let written = places
+            .iter()
+            .filter(|place| place.number == THE_INTENT_DRAWN)
+            .count();
+        self.intents_placed = self.intents_placed.saturating_add(written);
+    }
+
     /// The stream `id`'s decoded `data` with each of `places` written in, every run among them
     /// recorded with the pages `read_on` names for it.
     fn rewritten(
@@ -510,7 +533,7 @@ fn write_places(
             continue;
         };
         let room = MOST_RUNS.saturating_sub(out.runs.len());
-        let (mut places, delimiter_left) = salvaged_runs(
+        let (mut places, delimiter_left, intents_found) = salvaged_runs(
             document,
             &data,
             &resources,
@@ -520,6 +543,7 @@ fn write_places(
         )
         .ok_or(Because::NotBuiltYet(TOO_MANY_RUNS))?;
         out.delimiter_left |= delimiter_left;
+        out.count_intents(intents_found, &places);
         // A section still open where the last stream of a page's `/Contents`, or a form's own
         // stream, ends is closed there (`doc/adr/3734`).
         if operators && !followed.contains(&id) {
@@ -989,6 +1013,19 @@ impl Place {
             start,
             end,
             number: digits,
+            operator: true,
+            text_object: false,
+            undefined: false,
+        }
+    }
+
+    /// An `ri` operand from `start` to `end` naming no intent Table 69 lists, written as the one
+    /// §8.6.5.8 draws for it and proved like an operator (`doc/adr/3997`).
+    fn intent(start: usize, end: usize) -> Self {
+        Self {
+            start,
+            end,
+            number: THE_INTENT_DRAWN.to_vec(),
             operator: true,
             text_object: false,
             undefined: false,
@@ -1739,10 +1776,14 @@ fn salvaged_runs(
     most: usize,
     (delimiters, operators, undefined): (bool, bool, bool),
     walk: &mut Walk,
-) -> Option<(Vec<Place>, bool)> {
+) -> Option<(Vec<Place>, bool, usize)> {
     let mut lexer = Lexer::new(data);
     let mut out = Vec::new();
     let mut left = false;
+    // The span of the one operand since the last operator where it is a name ISO 32000-2 Table 69
+    // does not list, and how many `ri` operators were given such a name (`doc/adr/3997`).
+    let mut unknown_intent: Option<(usize, usize)> = None;
+    let mut intents_found = 0_usize;
     // The operands since the last operator, and how deep in arrays and dictionaries the lexer is.
     let mut pending = 0_usize;
     let mut depth = 0_usize;
@@ -1829,6 +1870,18 @@ fn salvaged_runs(
                     && lexer.salvaged().is_none()
                     && !matches!(*word, b"true" | b"false" | b"null") =>
             {
+                // §8.6.5.8: "If a PDF processor does not recognise the specified name, it shall
+                // use the RelativeColorimetric intent by default", so that intent is written in
+                // the name's place, proved like an operator (`doc/adr/3997`).
+                if *word == b"ri"
+                    && let Some((from, to)) = unknown_intent.filter(|_| pending == 1)
+                {
+                    intents_found = intents_found.saturating_add(1);
+                    if operators {
+                        placed(&mut out, most, Place::intent(from, to))?;
+                    }
+                }
+                unknown_intent = None;
                 pending = 0;
                 let (written, text_object) =
                     walk.operator(document, resources, data, word, (start, lexer.position()));
@@ -1840,6 +1893,14 @@ fn salvaged_runs(
             }
             _ => {
                 pending = pending.saturating_add(1);
+                unknown_intent = match &token {
+                    Token::Name(name)
+                        if depth == 0 && !RENDERING_INTENTS.contains(&name.as_slice()) =>
+                    {
+                        Some((start, lexer.position()))
+                    }
+                    _ => None,
+                };
                 if depth == 0 {
                     walk.operand(
                         &token,
@@ -1875,8 +1936,19 @@ fn salvaged_runs(
         most,
         walk.end_added_text_object().filter(|_| operators),
     )?;
-    Some((out, left))
+    Some((out, left, intents_found))
 }
+
+/// ISO 32000-2 Table 69's four rendering intents, the names §8.6.5.8 recognises.
+const RENDERING_INTENTS: [&[u8]; 4] = [
+    b"AbsoluteColorimetric",
+    b"RelativeColorimetric",
+    b"Saturation",
+    b"Perceptual",
+];
+
+/// The intent §8.6.5.8 draws for a name it does not recognise, as an operand.
+const THE_INTENT_DRAWN: &[u8] = b"/RelativeColorimetric";
 
 /// Adds a place for each entry of an inline image dictionary this reader did not read, its key
 /// stated twice: the entry it read stays, and the other is written as one white-space character,

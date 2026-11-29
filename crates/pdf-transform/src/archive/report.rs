@@ -580,6 +580,9 @@ pub struct Listed {
     pub recovery_records: usize,
     /// Annotations whose marks stand outside the structure tree (`doc/adr/3518`).
     pub marks_records: usize,
+    /// Requirements whose loss is stated by the places the source failed them at
+    /// (`doc/adr/3995`).
+    pub requirement_records: usize,
 }
 
 impl Listed {
@@ -595,6 +598,7 @@ impl Listed {
             .saturating_add(self.type3_width_records)
             .saturating_add(self.recovery_records)
             .saturating_add(self.marks_records)
+            .saturating_add(self.requirement_records)
     }
 
     /// The two lists' entries together.
@@ -614,11 +618,14 @@ impl Listed {
                 .saturating_add(other.type3_width_records),
             recovery_records: self.recovery_records.saturating_add(other.recovery_records),
             marks_records: self.marks_records.saturating_add(other.marks_records),
+            requirement_records: self
+                .requirement_records
+                .saturating_add(other.requirement_records),
         }
     }
 
     /// Each kind with a count, as the words the report prints and its count.
-    fn kinds(&self) -> [(&'static str, usize); 9] {
+    fn kinds(&self) -> [(&'static str, usize); 10] {
         [
             ("removed object(s)", self.removed_objects),
             ("omitted character(s)", self.omitted_characters),
@@ -635,6 +642,7 @@ impl Listed {
                 "annotation(s) outside the structure tree",
                 self.marks_records,
             ),
+            ("requirement record(s)", self.requirement_records),
         ]
     }
 

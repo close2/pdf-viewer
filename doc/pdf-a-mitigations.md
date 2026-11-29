@@ -513,7 +513,8 @@ conversion embeds the program of**
   actually costs a reader something.
 
 ### `file-structure/inline-image-filters`
-ISO 19005-2 6.1.10, ISO 19005-4 6.1.9 · all six · today `the-fence`
+ISO 19005-2 6.1.10, ISO 19005-4 6.1.9 · all six · today `the-fence`; under `as-if-printed` at 2b
+and every part 4 flavour, the page is photographed (the loss `page-as-image`, A1176, ADR 3996)
 
 - **Mitigation** — **none.** The `/F` entry is inside the content stream, and moving the image out
   to an XObject rewrites the producer's page.
@@ -707,7 +708,8 @@ All ten are stated at ISO 19005-2 6.1.13. What each adds beyond the shared answe
   a page that asked for nothing; and the after-picture is taken by putting the page through
   `pdf_model::Page` again without the entry, so the clause has one reader here rather than two.
 - `implementation-limits/character-identifiers` — nothing. A CID is the font's own numbering.
-- `implementation-limits/graphics-state-nesting` — nothing. The nesting *is* the content stream.
+- `implementation-limits/graphics-state-nesting` — nothing on the page. The nesting *is* the
+  content stream; under `as-if-printed` at 2b the page is photographed (A1176, ADR 3996).
 - `implementation-limits/values-written-in-content-streams` — nothing, by construction: the subject
   is the content stream.
 
@@ -1207,9 +1209,12 @@ ISO 19005-2 6.2.6 · PDF/A-2b, 2u, 2a · **built in session 957** (`Stated`)
 - **Departure** — **A**, and unnecessary.
 
 #### `graphics/rendering-intent-operator-names-one-of-four`
-ISO 19005-2 6.2.6 · PDF/A-2b, 2u, 2a · today `the-fence`
+ISO 19005-2 6.2.6 · PDF/A-2b, 2u, 2a · today `the-fence`; **built** where the profile grants
+`content-as-drawn` (ADR 3997); under `as-if-printed` at 2b otherwise, the page is photographed
+(ADR 3996)
 
-- **Mitigation** — **none.** The operand is inside a content stream, and ADR 0816's fence stands.
+- **Mitigation** — the operand written as `/RelativeColorimetric`, the intent ISO 32000-2 §8.6.5.8
+  says a processor uses for a name it does not recognise, where the page draws the same (A1176).
 - **By target** — part 4 does not state it, so the document is a PDF/A-4 document unchanged.
 - **From a configuration** — nothing.
 - **Departure** — **B, and the strongest in the catalogue.** Because §8.6.5.8 tells every conforming
@@ -1762,7 +1767,8 @@ ISO 19005-2 6.2.11.4.1, ISO 19005-4 6.2.10.4.1 · all six · `Mechanical`, **bui
 #### `fonts/cmap-embedded-or-predefined`
 #### `fonts/cmap-uses-only-predefined-cmaps`
 ISO 19005-2 6.2.11.3.3, ISO 19005-4 6.2.10.3.3 · all six · the first **built** as `preserve` (ADR
-1286); the second's `preserve` **cannot be built** and is not offered
+1286); the second's `preserve` **cannot be built** and is not offered; under `as-if-printed` at 2b
+and every part 4 flavour, every page reaching the font is photographed (A1176, ADR 3996)
 
 - **What was built.** `remedy = "preserve"` with `source = "shipped-cmaps"` at the first site:
   `crates/pdf-transform/src/archive/cmaps.rs` writes §9.7.5.3's stream from the published program,

@@ -44,24 +44,32 @@ use super::{ConfigError, Kind, Placement, Row, check_rows};
 /// The step that takes a site's loss and states it on an appended page (`doc/rfc/0014` section 4).
 pub(in crate::archive) const APPEND_STATEMENT: &str = "append-statement";
 
-/// Why `append-statement` is built only at the embedded-file rows, the packet rows, the
-/// document-information rows, the halftone rows, the `ActualText` row, the font row and the
-/// operator row.
-pub(in crate::archive) const STATED_ONLY_PER_OBJECT: &str = "the page append-statement appends \
-     lists each object the loss took, so it is built where the loss is reported one object at a \
-     time: the two embedded-file rows (ISO 19005-2 section 6.8, ISO 19005-4 section 6.9), the \
-     three packet rows after preserve with original = \"page\" (ISO 19005-2 section 6.6.2.1, \
-     ISO 19005-4 section 6.7.2.1), whose packets are reported one replaced stream at a time, the \
-     two document-information rows after preserve with unmapped = \"carry\" (ISO 19005-4 section \
-     6.1.3), whose entries are reported one key at a time, the three halftone rows (ISO 19005-2 section 6.2.5, ISO 19005-4 section 6.2.5), the \
-     ActualText row (ISO 19005-4 section 6.2.10.8), whose entries are reported one object at a \
-     time, the font row \
-     (ISO 19005-2 section 6.2.11.4.1, ISO 19005-4 section 6.2.10.4.1), whose losses are reported \
-     one photographed page or one embedded face at a time, the operator row (ISO 19005-2 \
-     section 6.2.2, ISO 19005-4 section 6.2.2), whose runs are reported one at a time, and the \
-     Type 3 width row (ISO 19005-4 section 6.2.10.5), whose widths are reported one glyph \
-     procedure at a time. At every other site the step is not \
-     built yet, and `discard` takes the loss without the page";
+/// Why `append-statement` after a keeping step is built only where that step reports what it
+/// could not keep one object at a time.
+pub(in crate::archive) const STATED_ONLY_PER_OBJECT: &str = "after a step that keeps, the page \
+     append-statement appends lists each object the keeping step could not keep, so it is built \
+     where that step reports them one object at a time: the two embedded-file rows (ISO 19005-2 \
+     section 6.8, ISO 19005-4 section 6.9), the three packet rows after preserve with original = \
+     \"page\" (ISO 19005-2 section 6.6.2.1, ISO 19005-4 section 6.7.2.1) and the two \
+     document-information rows after preserve with unmapped = \"carry\" (ISO 19005-4 section \
+     6.1.3). As a site's first step, append-statement is built at every site whose discard takes \
+     a loss the decision table names";
+
+/// Why `append-statement` is passed over where the site's answer takes no loss (A1177).
+pub(in crate::archive) const A_STATED_REWRITE_IS_NO_LOSS: &str = "this site's answer loses \
+     nothing the decision table names: it is a rewrite the report and xmpMM:History state, and \
+     the owner's answer A1177 keeps a stated rewrite off the page that lists losses, so the page \
+     has nothing to list here and discard carries the rewrite out";
+
+/// Why `append-statement` is passed over where `discard` takes no loss the decision table names.
+pub(in crate::archive) const NO_LOSS_TO_STATE: &str = "discard at this site takes no loss the \
+     decision table names, so the page that lists losses has nothing to list here";
+
+/// Why `append-statement` is passed over where the site's loss is decided by each document.
+pub(in crate::archive) const A_LOSS_DECIDED_PER_DOCUMENT: &str = "this site's loss is taken or \
+     not by what each document holds, and that is decided after the page listing losses is \
+     composed, so the page cannot say whether this document took it; discard takes the loss \
+     where the document makes it one, named in the report and in xmpMM:History";
 
 /// The sites whose loss `append-statement` states one object losing one entry at a time: the
 /// three halftone rows, one graphics state or halftone at a time (`doc/adr/2562`), and the
@@ -109,14 +117,21 @@ pub(in crate::archive) const STATED_RUNS: &str =
 pub(in crate::archive) const STATED_TYPE3_WIDTHS: &str =
     "fonts/type3-glyph-procedures-state-their-width";
 
-/// Whether `append-statement` at `site` states a loss reported per object and hands every object
-/// its page could not list to the step after it: [`STATED_GRAPHICS`], [`STATED_FONTS`],
-/// [`STATED_RUNS`] and [`STATED_TYPE3_WIDTHS`].
-pub(in crate::archive) fn statement_hands_on(site: &str) -> bool {
+/// Whether `append-statement` at `site` states a loss reported per object by a record of the
+/// site's own: [`STATED_GRAPHICS`], [`STATED_FONTS`], [`STATED_RUNS`] and [`STATED_TYPE3_WIDTHS`].
+pub(in crate::archive) fn stated_by_its_records(site: &str) -> bool {
     STATED_GRAPHICS.contains(&site)
         || site == STATED_FONTS
         || site == STATED_RUNS
         || site == STATED_TYPE3_WIDTHS
+}
+
+/// Whether `append-statement` at `site` hands every object its page could not list to the step
+/// after it: the sites [`stated_by_its_records`], and every site whose loss the page states by
+/// the places the validator found the requirement failed at
+/// (`super::stated_by_requirement`, `doc/adr/3995`).
+pub(in crate::archive) fn statement_hands_on(site: &str) -> bool {
+    stated_by_its_records(site) || super::stated_by_requirement(site).is_some()
 }
 
 /// Whether a step hands an object it could not answer to the next one, at this site.
@@ -540,7 +555,10 @@ mod tests {
 
     #[test]
     fn a_list_no_step_of_which_the_target_admits_is_an_error_at_read_time() {
-        let text = "[site.\"file-structure/no-encryption\"]\ntry = [\"append-statement\"]\n";
+        // A stated rewrite, which A1177 keeps off the page, so the one step is passed over
+        // (`doc/adr/3995`).
+        let text = "[site.\"metadata/xmp-character-data-only-in-simple-values\"]\n\
+                    try = [\"append-statement\"]\n";
         let error = Configuration::read(text, TWO_B).expect_err("nothing admitted");
         assert!(
             matches!(error, ConfigError::NoStepAdmitted { .. }),

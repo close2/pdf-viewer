@@ -2242,6 +2242,11 @@ pub(super) fn decide(
     // describe how the content that went was composited). Where every place the row fails is the
     // `/Group` of a page photographed for another row, the photograph answers it at the losses it
     // already takes, and no `/DefaultCMYK` is written for a group that is no longer there.
+    // **An unrecognised intent is written as the one §8.6.5.8 draws** before its page is
+    // photographed, the cleaner remedy the owner's answer A1176 asks for first (`doc/adr/3997`).
+    if let Some(written) = content_stream_fences::intents_written(judgement, authorised, prepared) {
+        return written;
+    }
     if PAGE_GROUP_ROWS.contains(&judgement.id)
         && let Ok(substitutes) = prepared.substitutes.as_ref()
         && only_on_photographed_page_groups(judgement, substitutes)
