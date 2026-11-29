@@ -70,6 +70,11 @@
 //! what a data file matches on — so it is a change to what the document *means* that is
 //! invisible on the page. It is not taken silently, and no flag asks for it yet.
 //!
+//! **Only the fields the merge's pages show cross** (`crate::form_subset`, ADR 4023): a field
+//! whose widgets all sit on pages the merge does not take is left behind and named, so the
+//! collision test reads only fields the merged document holds — a name two sources share
+//! refuses only where both fields are on pages the output has.
+//!
 //! The rest of Table 224 reconciles entry by entry. `/NeedAppearances` is the union, because the
 //! table makes it a claim about the whole document — "\[a] PDF writer shall include this key,
 //! with a value of true, if it has not provided appearance streams for all visible widget
@@ -231,6 +236,7 @@ use pdf_syntax::object::{Dictionary, Name, Object, ObjectId, Stream};
 use pdf_syntax::serialize::{Assembly, AssemblyError, Form, Options};
 use pdf_syntax::{Document, Version};
 
+use crate::form_subset::FormSubset;
 use crate::pattern::{Fill, Pattern};
 use crate::range::Selection;
 use crate::signatures::Unsigning;
@@ -447,6 +453,9 @@ struct Merge<'a> {
     restating_keys: bool,
     /// §14.7's carry, once planned.
     structure: Option<Carry>,
+    /// Per document, the form fields and widgets the merge's pages show (`doc/questions/A1227`,
+    /// ADR 4023); empty until the pages are numbered.
+    forms: Vec<FormSubset>,
 }
 
 impl Merge<'_> {
@@ -457,6 +466,12 @@ impl Merge<'_> {
         }
         if let Some(already) = self.assembly.copied(from, id) {
             return Some(already);
+        }
+        if let Some(form) = self.forms.get_mut(from)
+            && form.prunes(id)
+        {
+            form.count_null();
+            return None;
         }
         if self.blocked.contains(&(from, id))
             || self
@@ -480,8 +495,9 @@ impl Merge<'_> {
 
     /// Whether this object cannot cross byte for byte.
     ///
-    /// The two reasons are the module comment's: it states a destination name this merge
-    /// renamed (§7.9.6), or it is a signature field whose `/V` cannot survive (§12.8.1). A
+    /// The reasons are the module comment's: it states a destination name this merge renamed
+    /// (§7.9.6), it is a signature field whose `/V` cannot survive (§12.8.1), or it is a field
+    /// some of whose `/Kids` stay behind (ADR 4023). A
     /// stream is never rebuilt — nothing that states either lives in one — so a stream that
     /// somehow answered yes crosses copied rather than being turned into a dictionary.
     fn changes(&self, from: usize, id: ObjectId) -> bool {
@@ -500,6 +516,13 @@ impl Merge<'_> {
         }
         if !matches!(value, Object::Dictionary(_)) {
             return false;
+        }
+        if self
+            .forms
+            .get(from)
+            .is_some_and(|form| form.kids_of(id).is_some())
+        {
+            return true;
         }
         if self
             .unsigned
@@ -629,6 +652,9 @@ impl Merge<'_> {
                     .is_some_and(|set| set.fields.contains(&id))
                 {
                     out.remove("V");
+                }
+                if let Some(kids) = self.forms.get(from).and_then(|form| form.kids_of(id)) {
+                    out.insert(Name::new(&b"Kids"[..]), Object::Array(kids.to_vec()));
                 }
                 self.restate_structure_key(from, &mut out);
                 self.carry(from, &Object::Dictionary(out), 0)
@@ -1161,6 +1187,7 @@ fn assemble<'a>(
             .iter()
             .any(|at| structure::states_a_tree(documents.get(*at))),
         structure: None,
+        forms: Vec::new(),
     };
 
     // The catalog and the page tree take the first two numbers, so that the output's numbering
@@ -1385,7 +1412,8 @@ fn plan_structure(
 /// Every selected page's slot, taken before any page is built.
 ///
 /// The numbering has to come first so that a reference from one page's annotation to another
-/// page of the merge maps to a page rather than to §7.3.10's null.
+/// page of the merge maps to a page rather than to §7.3.10's null. Which form fields cross is
+/// decided here too, once the pages are known and before the walk reaches a field (ADR 4023).
 ///
 /// # Errors
 ///
@@ -1438,6 +1466,7 @@ fn reserve_pages(
             duplicate,
         });
     }
+    merge.forms = plan_forms(merge.documents, &merge.all_pages, &pages);
     Ok(pages)
 }
 
@@ -1494,6 +1523,19 @@ fn report_losses(
     protect: Option<&Protect>,
     warnings: &mut Vec<Warning>,
 ) {
+    for at in scope.contributing {
+        if let Some(line) = merge
+            .forms
+            .get(*at)
+            .and_then(|form| form.warning(merge.output))
+        {
+            warnings.push(Warning {
+                source: scope.source(*at),
+                page: None,
+                detail: line,
+            });
+        }
+    }
     for at in scope.contributing {
         if merge.documents.get(*at).is_some_and(Document::is_encrypted) && protect.is_none() {
             warnings.push(Warning {
@@ -1937,6 +1979,27 @@ fn plan_destination_renames(documents: &[Document], contributing: &[usize]) -> R
 }
 
 /// The signature fields whose `/V` does not cross, per document ([`crate::signatures`]).
+/// Per document, the form fields the output's pages show (`doc/questions/A1227`, ADR 4023).
+fn plan_forms(
+    documents: &[Document],
+    all_pages: &[BTreeSet<ObjectId>],
+    pages: &[PlacedPage],
+) -> Vec<FormSubset> {
+    documents
+        .iter()
+        .zip(all_pages)
+        .enumerate()
+        .map(|(at, (document, every))| {
+            let carried: BTreeSet<ObjectId> = pages
+                .iter()
+                .filter(|page| page.at == at)
+                .map(|page| page.id)
+                .collect();
+            FormSubset::of(document, every, &carried)
+        })
+        .collect()
+}
+
 fn plan_unsigned(documents: &[Document]) -> Vec<Unsigning> {
     documents.iter().map(Unsigning::of).collect()
 }
@@ -2616,8 +2679,19 @@ fn read_form(
         return;
     };
     form.any = true;
-    for (key, into) in [("Fields", &mut form.roots), ("CO", &mut form.calculation)] {
-        for item in &array_at(documents.get(at), stated, key) {
+    let kept = |key: &str| {
+        let stated = array_at(documents.get(at), stated, key);
+        merge
+            .forms
+            .get(at)
+            .map_or_else(|| stated.clone(), |subset| subset.filter(&stated))
+    };
+    let (roots, calculation) = (kept("Fields"), kept("CO"));
+    for (items, into) in [
+        (&roots, &mut form.roots),
+        (&calculation, &mut form.calculation),
+    ] {
+        for item in items {
             let carried = merge.carry(at, item, 0);
             if !carried.is_null() {
                 into.push(carried);
@@ -2633,7 +2707,7 @@ fn read_form(
     form.need_appearances = form.need_appearances || asks;
     if asks {
         form.asked_by.push(source);
-    } else if !array_at(documents.get(at), stated, "Fields").is_empty() {
+    } else if !roots.is_empty() {
         form.drawn_by.push(source);
     }
     // Table 225's two flags are both existence claims about the document, so the merged
@@ -2680,12 +2754,13 @@ fn read_form(
             )
         });
     }
-    claim_field_names(documents, at, scope, form, warnings);
+    claim_field_names(documents, merge.forms.get(at), at, scope, form, warnings);
 }
 
 /// §12.7.4.2's collision test over one source's fields.
 fn claim_field_names(
     documents: &[Document],
+    subset: Option<&FormSubset>,
     at: usize,
     scope: &Scope<'_>,
     form: &mut Gathered,
@@ -2697,7 +2772,13 @@ fn claim_field_names(
     };
     // The cut and the signatures were reported by `read_form`, out of `crate::signatures`.
     let fields = fields_of(document);
-    for field in fields.entries {
+    // Only the fields the merge holds can collide in it (ADR 4023).
+    let held = fields.entries.into_iter().filter(|field| {
+        !field
+            .id
+            .is_some_and(|id| subset.is_some_and(|subset| subset.prunes(id)))
+    });
+    for field in held {
         let Some((first_at, first)) = form.claimed.get(&field.name) else {
             form.claimed.insert(field.name.clone(), (at, field));
             continue;

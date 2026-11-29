@@ -42,6 +42,11 @@
 //! Without that stop a split would copy the whole document into every piece, since a page's
 //! `/Parent` reaches the tree and the tree reaches every other page.
 //!
+//! The form's field tree is the other route to every page's objects — a widget's `/Parent`
+//! reaches its field, and `/Fields` reaches every field — so the walk also refuses the fields
+//! whose widgets all sit on pages the piece does not hold, and the widgets on those pages
+//! (`crate::form_subset`, ADR 4023). Every field left behind is named in the report.
+//!
 //! # What a piece carries, and what it does not
 //!
 //! The catalog is synthesised. It carries `/Pages`, and the entries whose absence would change
@@ -95,6 +100,7 @@ use pdf_syntax::serialize::{Assembly, AssemblyError, Form, Options};
 use pdf_syntax::{Document, Version};
 use rayon::prelude::{IndexedParallelIterator, IntoParallelRefIterator, ParallelIterator};
 
+use crate::form_subset::FormSubset;
 use crate::pattern::{Fill, Pattern};
 use crate::range::Selection;
 use crate::signatures::Unsigning;
@@ -280,6 +286,8 @@ struct Piece<'a> {
     structure: Option<Carry>,
     /// The signature fields whose `/V` does not cross ([`crate::signatures`]).
     unsigned: &'a BTreeSet<ObjectId>,
+    /// The form fields and widgets this piece's pages show (`doc/questions/A1227`, ADR 4023).
+    form: FormSubset,
 }
 
 impl Piece<'_> {
@@ -287,6 +295,10 @@ impl Piece<'_> {
     fn map(&mut self, id: ObjectId) -> Option<ObjectId> {
         if let Some((_, placed)) = self.mine.iter().find(|(source, _)| *source == id) {
             return Some(*placed);
+        }
+        if self.form.prunes(id) {
+            self.form.count_null();
+            return None;
         }
         if self.blocked.contains(&id) || self.all_pages.contains(&id) || self.is_tree_node(id) {
             self.dropped = self.dropped.saturating_add(1);
@@ -300,8 +312,10 @@ impl Piece<'_> {
         // "this object's entry in the structural parent tree" — the *piece's* tree, so the
         // object crosses with its key restated rather than byte for byte.
         //
-        // A signed field crosses rebuilt for the same reason: without its `/V` (§12.8.1).
+        // A signed field crosses rebuilt for the same reason: without its `/V` (§12.8.1). And a
+        // field crosses rebuilt where some of its `/Kids` stay behind (ADR 4023).
         if self.unsigned.contains(&id)
+            || self.form.kids_of(id).is_some()
             || (self.tagged && structure::struct_parent(&self.document.get(id)).is_some())
         {
             let placed = self.assembly.replace(0, id).ok()?;
@@ -314,7 +328,8 @@ impl Piece<'_> {
     }
 
     /// One object that crosses changed: §14.7.5.4's key restated in the piece's own parent tree,
-    /// and a signature field's `/V` removed (§12.8.1, [`crate::signatures`]).
+    /// a signature field's `/V` removed (§12.8.1, [`crate::signatures`]), and a field's `/Kids`
+    /// cut to the ones that cross (ADR 4023).
     ///
     /// A stream is the one object rebuilt that keeps its bytes — the dictionary is rewritten and
     /// the encoded data is the same `Arc` the source holds, never decoded and never re-encoded.
@@ -324,6 +339,9 @@ impl Piece<'_> {
                 let mut out = dict.clone();
                 if self.unsigned.contains(&id) {
                     out.remove("V");
+                }
+                if let Some(kids) = self.form.kids_of(id) {
+                    out.insert(Name::new(&b"Kids"[..]), Object::Array(kids.to_vec()));
                 }
                 self.restate_structure_key(&mut out);
                 self.carry(&Object::Dictionary(out), 0)
@@ -850,6 +868,7 @@ fn assemble<'a>(
         tagged: structure::states_a_tree(Some(job.document)),
         structure: None,
         unsigned: &job.unsigning.fields,
+        form: FormSubset::default(),
     };
 
     // The catalog and the page tree take the first two numbers, so that a piece's numbering
@@ -878,6 +897,8 @@ fn assemble<'a>(
             .map_err(|error| error.to_string())?;
         piece.mine.push((id, placed));
     }
+    let carried: BTreeSet<ObjectId> = piece.mine.iter().map(|(source, _)| *source).collect();
+    piece.form = FormSubset::of(job.document, job.all_pages, &carried);
 
     piece.structure = plan_structure(&mut piece, job, warnings).map_err(|e| e.to_string())?;
 
@@ -962,6 +983,13 @@ fn report_losses(piece: &Piece<'_>, job: &Job<'_>, name: &str, warnings: &mut Ve
             source: job.plan.source,
             page: None,
             detail: format!("{name}: {}", Protect::lost("this piece")),
+        });
+    }
+    if let Some(line) = piece.form.warning("the piece") {
+        warnings.push(Warning {
+            source: job.plan.source,
+            page: None,
+            detail: format!("{name}: {line}"),
         });
     }
     if piece.dropped > 0 {
@@ -1096,25 +1124,46 @@ fn build_catalog(piece: &mut Piece<'_>, job: &Job<'_>, tree: ObjectId) -> Dictio
     root
 }
 
-/// §12.7.3's interactive form dictionary, carried with Table 225's flags as the piece states them.
+/// §12.7.3's interactive form dictionary, carried with the fields the piece's pages show and
+/// Table 225's flags as the piece states them.
 ///
-/// The dictionary crosses as it is unless its `/SigFlags` changes, which is where every
-/// signature went and bit 2 with them ([`Unsigning::flags`]); it is then written direct, since
-/// the source's object says the other thing.
+/// The dictionary crosses as it is unless something in it changes, and is then written direct,
+/// since the source's object says the other thing: Table 224's `/Fields` and `/CO` lose the
+/// fields whose widgets are all on pages left behind (ADR 4023), and `/SigFlags` changes where
+/// every signature went and bit 2 with them ([`Unsigning::flags`]).
 fn carry_form(piece: &mut Piece<'_>, job: &Job<'_>, value: &Object) -> Object {
     let resolved = job.document.resolve(value);
     let Some(form) = resolved.as_dict() else {
         return piece.carry(value, 0);
     };
-    let Some(stated) = job.document.get_key(form, "SigFlags").as_integer() else {
-        return piece.carry(value, 0);
-    };
-    let flags = job.unsigning.flags(stated);
-    if flags == stated {
+    let mut edited = form.clone();
+    let mut changed = false;
+    for key in ["Fields", "CO"] {
+        let stated = job.document.get_key(form, key);
+        let Some(entries) = stated.as_array() else {
+            continue;
+        };
+        let kept = piece.form.filter(entries);
+        if kept.len() < entries.len() {
+            // `/CO` is optional and an empty order says nothing; `/Fields` is required.
+            if key == "CO" && kept.is_empty() {
+                edited.remove("CO");
+            } else {
+                edited.insert(Name::new(key.as_bytes()), Object::Array(kept));
+            }
+            changed = true;
+        }
+    }
+    if let Some(stated) = job.document.get_key(form, "SigFlags").as_integer() {
+        let flags = job.unsigning.flags(stated);
+        if flags != stated {
+            edited.insert(Name::new(&b"SigFlags"[..]), Object::Integer(flags));
+            changed = true;
+        }
+    }
+    if !changed {
         return piece.carry(value, 0);
     }
-    let mut edited = form.clone();
-    edited.insert(Name::new(&b"SigFlags"[..]), Object::Integer(flags));
     piece.carry(&Object::Dictionary(edited), 0)
 }
 

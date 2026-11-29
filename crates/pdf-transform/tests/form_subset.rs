@@ -1,0 +1,474 @@
+//! `split`, `merge` and `pages` carry the form fields their pages show, and only those.
+//!
+//! `doc/questions/A1227`: a field crosses where at least one of its widgets sits on a page the
+//! output holds; its non-terminal ancestors cross with it, Table 224's `/CO` keeps only the
+//! fields that crossed, §12.7.4.2's collision test reads only those, and every field that did
+//! not cross is named in the report (ADR 4023). Each test reads the written file back.
+//!
+//! The fixture is built rather than found: no committed document has a filled form spread over
+//! ten pages with a field whose widgets sit on two of them, which is the case the rule has to
+//! get right. Its shape is ISO 32000-2 §12.7.4.1's hierarchy — Table 226's `/Kids`, `/Parent`
+//! and `/T` — with ten terminal fields each merged with its one widget, as §12.7.2 permits.
+
+#![expect(
+    clippy::expect_used,
+    clippy::arithmetic_side_effects,
+    reason = "test code: a fixture that cannot exercise the rule must fail loudly, and its \
+              object numbers are sums of small constants"
+)]
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
+use pdf_model::Pages;
+use pdf_syntax::object::ObjectId;
+use pdf_syntax::{Document, Limits, Object};
+use pdf_transform::merge::{Input, MergePlan};
+use pdf_transform::pages::{Edit, PagesPlan};
+use pdf_transform::range::Selection;
+use pdf_transform::split::{Pieces, SplitPlan};
+use pdf_transform::{Budget, MemorySinks, Plan, Policy, Refusal, Report, Source, apply};
+
+/// The object number of page `page`, counted from 1.
+const fn page_object(page: usize) -> usize {
+    2 + page
+}
+
+/// The object number of the terminal field `f{page}`, which is merged with its widget on `page`.
+const fn field_object(page: usize) -> usize {
+    13 + page
+}
+
+/// A ten-page form.
+///
+/// - `f1` … `f10`: one text field per page, each merged with its widget, each filled with
+///   `(value-N)`.
+/// - `group`, non-terminal, with two kids: `group.a`, one field whose two widgets sit on pages 1
+///   and 5, and `group.b`, merged with its one widget on page 7.
+/// - `/CO [f1 f3]`.
+fn ten_page_form() -> Vec<u8> {
+    let annotations = |page: usize| {
+        let mut list = format!("{} 0 R", field_object(page));
+        match page {
+            1 => list.push_str(" 26 0 R"),
+            5 => list.push_str(" 27 0 R"),
+            7 => list.push_str(" 28 0 R"),
+            _ => {}
+        }
+        list
+    };
+    let roots = (1..=10)
+        .map(|page| format!("{} 0 R", field_object(page)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let kids = (1..=10)
+        .map(|page| format!("{} 0 R", page_object(page)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut body = format!(
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{roots} 24 0 R] \
+         /CO [{} 0 R {} 0 R] /DA (/Helv 0 Tf 0 g) >> >>\nendobj\n\
+         2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count 10 >>\nendobj\n",
+        field_object(1),
+        field_object(3)
+    );
+    for page in 1..=10 {
+        let _ = write!(
+            body,
+            "{} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << >> \
+             /Contents 13 0 R /Annots [{}] >>\nendobj\n",
+            page_object(page),
+            annotations(page)
+        );
+    }
+    body.push_str("13 0 obj\n<< /Length 0 >>\nstream\n\nendstream\nendobj\n");
+    for page in 1..=10 {
+        let _ = write!(
+            body,
+            "{} 0 obj\n<< /Type /Annot /Subtype /Widget /FT /Tx /T (f{page}) /V (value-{page}) \
+             /Rect [10 10 190 40] /F 4 /P {} 0 R >>\nendobj\n",
+            field_object(page),
+            page_object(page)
+        );
+    }
+    let _ = write!(
+        body,
+        "24 0 obj\n<< /T (group) /Kids [25 0 R 28 0 R] >>\nendobj\n\
+         25 0 obj\n<< /FT /Tx /T (a) /V (spanning) /Parent 24 0 R /Kids [26 0 R 27 0 R] >>\nendobj\n\
+         26 0 obj\n<< /Type /Annot /Subtype /Widget /Parent 25 0 R /Rect [10 50 190 80] /F 4 \
+         /P {} 0 R >>\nendobj\n\
+         27 0 obj\n<< /Type /Annot /Subtype /Widget /Parent 25 0 R /Rect [10 50 190 80] /F 4 \
+         /P {} 0 R >>\nendobj\n\
+         28 0 obj\n<< /Type /Annot /Subtype /Widget /FT /Tx /T (b) /V (other) /Parent 24 0 R \
+         /Rect [10 50 190 80] /F 4 /P {} 0 R >>\nendobj\n",
+        page_object(1),
+        page_object(5),
+        page_object(7)
+    );
+    with_cross_reference(&body)
+}
+
+/// `pages` one-page documents, each with one filled text field called `Name` on page `on`
+/// holding `value`; the other pages carry nothing.
+fn named_field_on(pages: usize, on: usize, value: &str) -> Vec<u8> {
+    let first_field = 3 + pages + 1;
+    let kids = (1..=pages)
+        .map(|page| format!("{} 0 R", 2 + page))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut body = format!(
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{first_field} 0 R] \
+         /DA (/Helv 0 Tf 0 g) >> >>\nendobj\n\
+         2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {pages} >>\nendobj\n"
+    );
+    for page in 1..=pages {
+        let annotations = if page == on {
+            format!(" /Annots [{first_field} 0 R]")
+        } else {
+            String::new()
+        };
+        let _ = write!(
+            body,
+            "{} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << >> \
+             /Contents {} 0 R{annotations} >>\nendobj\n",
+            2 + page,
+            3 + pages
+        );
+    }
+    let _ = write!(
+        body,
+        "{} 0 obj\n<< /Length 0 >>\nstream\n\nendstream\nendobj\n\
+         {first_field} 0 obj\n<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /V {value} \
+         /Rect [10 10 190 40] /F 4 /P {} 0 R >>\nendobj\n",
+        3 + pages,
+        2 + on
+    );
+    with_cross_reference(&body)
+}
+
+/// `body`, numbered from 1 in the order its objects are written, behind a header and in front of
+/// a cross-reference table and trailer that point at them.
+fn with_cross_reference(body: &str) -> Vec<u8> {
+    let mut out = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::new();
+    for object in body.split_inclusive("endobj\n") {
+        offsets.push(out.len());
+        out.push_str(object);
+    }
+    let xref_at = out.len();
+    let size = offsets.len().saturating_add(1);
+    let _ = writeln!(out, "xref\n0 {size}");
+    out.push_str("0000000000 65535 f \n");
+    for offset in &offsets {
+        let _ = writeln!(out, "{offset:010} 00000 n ");
+    }
+    let _ = write!(
+        out,
+        "trailer\n<< /Size {size} /Root 1 0 R /ID [<0102> <0304>] >>\nstartxref\n{xref_at}\n%%EOF\n"
+    );
+    out.into_bytes()
+}
+
+/// A selection out of its written form.
+fn selection(text: &str) -> Selection {
+    text.parse::<Selection>().expect("a selection")
+}
+
+/// Splits `bytes` into one piece holding `pages`.
+fn split(bytes: &[u8], pages: &str) -> (Report, Vec<u8>) {
+    let sinks = MemorySinks::new();
+    let report = apply(
+        &Plan::Split(SplitPlan {
+            source: 0,
+            pages: selection(pages),
+            pieces: Pieces::Groups,
+            names: "piece-%d.pdf".parse().expect("a pattern"),
+        }),
+        &[Source::new(bytes.to_vec())],
+        &sinks,
+        &Policy::default(),
+        &Budget::default(),
+    )
+    .expect("the split applies");
+    let mut outputs = sinks.into_outputs();
+    assert_eq!(outputs.len(), 1, "one group, one piece");
+    (report, outputs.remove(0).1)
+}
+
+/// Merges these inputs in order.
+fn merge(inputs: &[(&[u8], &str)]) -> Result<(Report, Vec<u8>), Refusal> {
+    let sinks = MemorySinks::new();
+    let report = apply(
+        &Plan::Merge(MergePlan {
+            inputs: inputs
+                .iter()
+                .enumerate()
+                .map(|(source, (_, pages))| Input {
+                    source,
+                    pages: selection(pages),
+                })
+                .collect(),
+            collate: false,
+            information: Vec::new(),
+            names: "merged.pdf".parse().expect("a pattern"),
+        }),
+        &inputs
+            .iter()
+            .map(|(bytes, _)| Source::new(bytes.to_vec()))
+            .collect::<Vec<_>>(),
+        &sinks,
+        &Policy::default(),
+        &Budget::default(),
+    )?;
+    let mut outputs = sinks.into_outputs();
+    assert_eq!(outputs.len(), 1, "a merge writes one file");
+    Ok((report, outputs.remove(0).1))
+}
+
+/// A written file, read back.
+fn open(bytes: Vec<u8>) -> Document {
+    Document::open_with_limits(bytes, Limits::DEFAULT).expect("the output parses")
+}
+
+/// One field as the written file states it: its fully qualified name, its object, and its
+/// `/Kids` that are widgets rather than fields.
+struct Field {
+    name: String,
+    id: Option<ObjectId>,
+    widgets: Vec<ObjectId>,
+}
+
+/// Every field the written file's `/AcroForm /Fields` reaches, in walk order.
+fn fields(document: &Document) -> Vec<Field> {
+    fn walk(document: &Document, entry: &Object, prefix: &str, out: &mut Vec<Field>) {
+        let dict = document.resolve(entry);
+        let dict = dict.as_dict().expect("a field is a dictionary");
+        let partial = dict.get("T").and_then(Object::as_string).expect("a /T");
+        let name = if prefix.is_empty() {
+            String::from_utf8_lossy(partial).into_owned()
+        } else {
+            format!("{prefix}.{}", String::from_utf8_lossy(partial))
+        };
+        let mut widgets = Vec::new();
+        let kids = document.get_key(dict, "Kids");
+        let mut children = Vec::new();
+        for kid in kids.as_array().unwrap_or_default() {
+            let resolved = document.resolve(kid);
+            let kid_dict = resolved.as_dict().expect("a kid is a dictionary");
+            if kid_dict.get("T").is_some() {
+                children.push(kid.clone());
+            } else {
+                widgets.push(kid.as_reference().expect("a widget kid is indirect"));
+            }
+        }
+        out.push(Field {
+            name: name.clone(),
+            id: entry.as_reference(),
+            widgets,
+        });
+        for child in &children {
+            walk(document, child, &name, out);
+        }
+    }
+    let catalog = document.catalog().expect("a catalog");
+    let form = document.get_key(&catalog, "AcroForm");
+    let Some(form) = form.as_dict() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for root in document
+        .get_key(form, "Fields")
+        .as_array()
+        .unwrap_or_default()
+    {
+        walk(document, root, "", &mut out);
+    }
+    out
+}
+
+/// The names of [`fields`].
+fn names(document: &Document) -> Vec<String> {
+    fields(document)
+        .into_iter()
+        .map(|field| field.name)
+        .collect()
+}
+
+/// The object each `/CO` entry names, as the field's fully qualified name.
+fn calculation_order(document: &Document) -> Vec<String> {
+    let catalog = document.catalog().expect("a catalog");
+    let form = document.get_key(&catalog, "AcroForm");
+    let form = form.as_dict().expect("an /AcroForm");
+    let known = fields(document);
+    document
+        .get_key(form, "CO")
+        .as_array()
+        .unwrap_or_default()
+        .iter()
+        .map(|entry| {
+            known
+                .iter()
+                .find(|field| field.id.is_some() && field.id == entry.as_reference())
+                .map_or_else(|| format!("{entry:?}"), |field| field.name.clone())
+        })
+        .collect()
+}
+
+/// The annotations page `index` (from 0) lists.
+fn annotations(document: &Document, index: usize) -> BTreeSet<ObjectId> {
+    let page = Pages::new(document).get(index).expect("the page");
+    document
+        .get_key(&page.dict, "Annots")
+        .as_array()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Object::as_reference)
+        .collect()
+}
+
+/// Every `/V` string any object of the written file states, read object by object up to the
+/// trailer's `/Size`.
+fn values_written(document: &Document) -> Vec<Vec<u8>> {
+    let size = document
+        .trailer()
+        .get("Size")
+        .and_then(Object::as_integer)
+        .expect("a /Size");
+    (1..u32::try_from(size).expect("a small file"))
+        .filter_map(|number| {
+            let object = document.get(ObjectId {
+                number,
+                generation: 0,
+            });
+            let value = object.as_dict()?.get("V")?.as_string()?.to_vec();
+            Some(value)
+        })
+        .collect()
+}
+
+/// The one warning that names the fields left behind.
+fn pruned_warning(report: &Report) -> String {
+    let found: Vec<&str> = report
+        .warnings
+        .iter()
+        .map(|warning| warning.detail.as_str())
+        .filter(|detail| detail.contains("no widget on a page"))
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "one warning names them: {:?}",
+        report.warnings
+    );
+    found[0].to_owned()
+}
+
+/// Page 1 of a ten-page form carries page 1's fields and no other: `f1`, and `group.a` under its
+/// ancestor `group` with only its page-1 widget.
+#[test]
+fn a_piece_of_page_one_carries_only_the_fields_page_one_shows() {
+    let (report, bytes) = split(&ten_page_form(), "1");
+    let piece = open(bytes);
+    assert_eq!(names(&piece), ["f1", "group", "group.a"]);
+    // The values of the fields left behind are in no object of the file.
+    let values = values_written(&piece);
+    assert!(values.contains(&b"value-1".to_vec()), "{values:?}");
+    for absent in [&b"value-2"[..], b"value-10", b"other"] {
+        assert!(!values.contains(&absent.to_vec()), "{values:?}");
+    }
+
+    let carried = fields(&piece);
+    let spanning = carried
+        .iter()
+        .find(|field| field.name == "group.a")
+        .expect("group.a crosses");
+    assert_eq!(spanning.widgets.len(), 1, "only the page-1 widget crosses");
+    let on_page = annotations(&piece, 0);
+    assert!(
+        spanning
+            .widgets
+            .iter()
+            .all(|widget| on_page.contains(widget))
+    );
+
+    let warning = pruned_warning(&report);
+    for left in [
+        "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "group.b",
+    ] {
+        assert!(
+            warning.contains(&format!("\"{left}\"")),
+            "{left} is named: {warning}"
+        );
+    }
+    assert!(!warning.contains("\"f1\""), "{warning}");
+    assert!(!warning.contains("\"group.a\""), "{warning}");
+}
+
+/// A field whose widgets span pages 1 and 5 crosses into a piece of page 5 with its page-5
+/// widget alone.
+#[test]
+fn a_field_spanning_two_pages_crosses_with_the_widget_on_the_carried_one() {
+    let (_, bytes) = split(&ten_page_form(), "5");
+    let piece = open(bytes);
+    assert_eq!(names(&piece), ["f5", "group", "group.a"]);
+    let spanning = fields(&piece)
+        .into_iter()
+        .find(|field| field.name == "group.a")
+        .expect("group.a crosses");
+    assert_eq!(spanning.widgets.len(), 1);
+    assert!(annotations(&piece, 0).contains(&spanning.widgets[0]));
+}
+
+/// Table 224's `/CO` names only fields that crossed.
+#[test]
+fn the_calculation_order_keeps_only_the_fields_that_crossed() {
+    let (_, bytes) = split(&ten_page_form(), "1");
+    assert_eq!(calculation_order(&open(bytes)), ["f1"]);
+    let (_, bytes) = split(&ten_page_form(), "1-3");
+    assert_eq!(calculation_order(&open(bytes)), ["f1", "f3"]);
+}
+
+/// `pages` deleting nine pages of ten carries the fields of the one left.
+#[test]
+fn pages_carries_only_the_fields_of_the_pages_kept() {
+    let sinks = MemorySinks::new();
+    let report = apply(
+        &Plan::Pages(PagesPlan {
+            source: 0,
+            edits: vec![Edit::Delete(selection("2-6,8-10"))],
+            names: "edited.pdf".parse().expect("a pattern"),
+        }),
+        &[Source::new(ten_page_form())],
+        &sinks,
+        &Policy::default(),
+        &Budget::default(),
+    )
+    .expect("the edit applies");
+    let mut outputs = sinks.into_outputs();
+    let edited = open(outputs.remove(0).1);
+    assert_eq!(names(&edited), ["f1", "f7", "group", "group.a", "group.b"]);
+    assert_eq!(calculation_order(&edited), ["f1"]);
+    let warning = pruned_warning(&report);
+    assert!(warning.contains("\"f3\""), "{warning}");
+}
+
+/// Two sources state a field `Name` with different values, and the second's sits on a page the
+/// merge does not take: §12.7.4.2's collision is about fields the merged document holds, so the
+/// merge is written, with the first source's field and the second's named as left behind.
+#[test]
+fn a_collision_on_a_field_no_output_page_shows_does_not_refuse() {
+    let first = named_field_on(1, 1, "(one)");
+    let second = named_field_on(2, 2, "(two)");
+    let (report, bytes) = merge(&[(&first, "1"), (&second, "1")]).expect("the merge is written");
+    let merged = open(bytes);
+    assert_eq!(names(&merged), ["Name"]);
+    let warning = pruned_warning(&report);
+    assert!(warning.contains("\"Name\""), "{warning}");
+
+    // Where both fields are on pages the merge takes, the collision still refuses.
+    let refused = merge(&[(&first, "1"), (&second, "2")]);
+    assert!(
+        matches!(refused, Err(Refusal::FieldCollision { .. })),
+        "{refused:?}"
+    );
+}

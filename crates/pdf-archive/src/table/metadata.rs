@@ -1194,11 +1194,13 @@ fn identification_part_four(exam: &Examination<'_>, findings: &mut Findings) {
 /// The clause gives each level its own letter — a Level A file states A, a Level B file B, a
 /// Level U file U — and clauses 5.3 and 5.4 exempt Levels B and U from sections 6.2.11.7 and 6.7
 /// only, so the letter binds at every level. The level a file is held to is the target's, which
-/// every predicate is given; a letter below it is a claim to less than the target.
+/// every predicate is given; a letter below it is a claim to less than the target (ADR 3979).
 ///
-/// A letter *above* the target — A or U at 2b, A at 2u — is `doc/questions/Q1248`'s question
-/// (does a higher claim meet a lower target?), and until its answer this row passes it: both of
-/// that question's options fail a lower claim and differ only on a higher one (ADR 3979).
+/// A letter *above* the target — A or U at 2b, A at 2u — passes. Clause 5.2 has a Level A file
+/// meet every requirement of the part, and clauses 5.3 and 5.4 make Levels B and U the same
+/// requirements less exemptions, so a file that states a higher level and is judged at a lower one
+/// claims more than it is asked for, not something else. The owner chose that reading over the
+/// literal one-letter-per-level reading in `doc/questions/A1248` (ADR 4024).
 fn identification_conformance_level(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     let packet = document_packet(document);
@@ -4057,11 +4059,67 @@ mod tests {
         assert_eq!(held("B", Level::B), 0);
         assert_eq!(held("U", Level::U), 0);
         assert_eq!(held("A", Level::A), 0);
-        // A claim above the target is doc/questions/Q1248's question, and until its answer the
-        // row reads it as it did: both of that question's options agree only on the cases above.
+        // A claim above the target meets it (doc/questions/A1248, ADR 4024).
         assert_eq!(held("A", Level::B), 0);
         assert_eq!(held("U", Level::B), 0);
         assert_eq!(held("A", Level::U), 0);
+    }
+
+    /// `doc/questions/A1248`: at part 2 a higher claim meets a lower target and a lower claim
+    /// fails a higher one, judged over every identification row the target binds — so the Level A
+    /// row that binds only at 2a is in the verdict as well as the letter row (ADR 4024).
+    #[test]
+    fn a_part_two_claim_meets_every_target_at_or_below_its_level() {
+        let fails_identification = |claim: &str, held: Level| {
+            let document = document(&packet(
+                "http://www.aiim.org/pdfa/ns/id/",
+                &format!(
+                    "<pdfaid:part>2</pdfaid:part>\n\
+                     <pdfaid:conformance>{claim}</pdfaid:conformance>"
+                ),
+            ));
+            let target = Target::Two(held);
+            let exam = Examination::new(&document, target);
+            crate::table::binding(target)
+                .filter(|row| row.id.starts_with("metadata/identification-"))
+                .filter_map(|row| match row.check {
+                    crate::Check::Implemented(predicate) => {
+                        let mut findings = Findings::default();
+                        predicate(&exam, &mut findings);
+                        (findings.seen() > 0).then_some(row.id)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let none: [&str; 0] = [];
+        // Section 5.2's Level A meets every requirement, so a file stating A is a 2b and a 2u file.
+        assert_eq!(fails_identification("A", Level::B), none);
+        assert_eq!(fails_identification("A", Level::U), none);
+        assert_eq!(fails_identification("A", Level::A), none);
+        // Level U is Level B's requirements and section 6.2.11.7.2 besides.
+        assert_eq!(fails_identification("U", Level::B), none);
+        assert_eq!(fails_identification("U", Level::U), none);
+        assert_eq!(fails_identification("B", Level::B), none);
+        // A claim below the target fails it.
+        assert_eq!(
+            fails_identification("B", Level::U),
+            ["metadata/identification-conformance-level"]
+        );
+        assert_eq!(
+            fails_identification("B", Level::A),
+            [
+                "metadata/identification-conformance-level",
+                "metadata/identification-declares-level-a"
+            ]
+        );
+        assert_eq!(
+            fails_identification("U", Level::A),
+            [
+                "metadata/identification-conformance-level",
+                "metadata/identification-declares-level-a"
+            ]
+        );
     }
 
     /// The population readers say what the rows say, over the bytes a converter holds.

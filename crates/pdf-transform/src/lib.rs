@@ -54,6 +54,7 @@ pub mod archive;
 pub mod attachments;
 pub mod confined;
 pub mod executor;
+pub(crate) mod form_subset;
 pub mod images;
 pub(crate) mod information;
 pub mod json;
