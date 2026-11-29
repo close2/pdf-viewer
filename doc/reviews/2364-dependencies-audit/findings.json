@@ -1,0 +1,167 @@
+[
+  {
+    "id": "2364-D01",
+    "severity": "high",
+    "kind": "unsound-dependency",
+    "principle": "CLAUDE.md principle 3 (untrusted input never reaches unsafe code; memory safety is not enough); ISO 32000-2 §7.4.4 (FlateDecode)",
+    "summary": "The lockfile holds zlib-rs 0.6.6, whose `zlib_rs::Inflate` has undefined behaviour when it is dropped. flate2 1.1.9's zlib-rs backend wraps exactly that type, so every FlateDecode stream inflated in the unconfined process creates and drops one. zlib-rs 0.6.9 (2026-11-24) fixes it, through upstream PR 555, 'fix UB when an `Inflate` or `Deflate` is dropped'. The PR's three reproducers fail under both Stacked Borrows and Tree Borrows, and one of them is the value held in a struct field, which is flate2's shape. No RustSec advisory names the fix, so `cargo deny` cannot report it. The upgrade is semver-compatible and is one lockfile line.",
+    "code": "Cargo.lock:7695-7697 (zlib-rs 0.6.6); Cargo.toml:110 (flate2 with the zlib-rs feature); flate2 1.1.9 src/ffi/zlib_rs.rs:55,85 (`inner: ::zlib_rs::Inflate`)",
+    "evidence": "zlib-rs release notes for v0.6.9 (GitHub, published 2026-11-24) list PR 555, merged 2026-11-17. The PR's description says the state was held as `&mut State` inside `InflateStream`: 'Passing a value to a function by value retags the references reachable from it and protects them for the duration of the call, so `drop(inflate)` protects that reference and the drop glue then frees the allocation it points into.' Its file list is zlib-rs/src/stable.rs, +205 -13. zlib-rs 0.6.6's src/stable.rs:70 is `pub struct Inflate`. The RustSec advisory database, read at its commit of 2026-11-28, has no entry for zlib-rs. This UB does not depend on the input: it happens on every drop, whatever the bytes.",
+    "first_test": "A Miri test in pdf-syntax: it builds a `flate2::Decompress` inside a struct, inflates one stored-block stream, and drops the struct by value. Under `cargo +nightly miri test` it reports the protector violation on 0.6.6, and it passes once the lock names 0.6.9.",
+    "fix_group": "G1 the lockfile's document path is current"
+  },
+  {
+    "id": "2364-D02",
+    "severity": "medium",
+    "kind": "dependency-freshness",
+    "principle": "CLAUDE.md principle 3 (secure from the start); principle 1 (no silent compromise)",
+    "summary": "Nothing measures how far the document path's dependencies lag behind their own patch releases. `cargo deny` sees advisories only, and a fix like D01's arrives with no advisory. Five examples: zlib-rs was taken at 0.6.6 (released 2026-07-09) and three patch releases have followed. flate2 is at 1.1.9 against 1.1.11. aes, which decrypts §7.6 streams with AES-NI `unsafe`, is at 0.9.2 against 0.9.4. landlock, the confinement itself, is at 0.4.7 against 0.4.8. memmap2 is at 0.9.11 against 0.9.12. The lock's zlib-rs entry has not changed since the lexer's first commit.",
+    "code": "Cargo.lock (whole); deny.toml:6-8 ([advisories], yanked = deny: the only staleness checks)",
+    "evidence": "Newest non-yanked versions were read from the crates.io sparse index on 2026-11-29: zlib-rs 0.6.9, flate2 1.1.11, aes 0.9.4, landlock 0.4.8, memmap2 0.9.12, skrifa 0.50.0 (lock 0.47.0), rusty_aac 2.3.0 (pinned =2.1.1 behind tests/aac_conformance.rs, deliberately). None of the lock's 666 registry versions is yanked. The RustSec match of the root lock and fuzz/Cargo.lock finds only the six advisories deny.toml already ignores (RUSTSEC-2025-0141, 2026-0173, 0370, 0371, 0372, 0543).",
+    "first_test": "A census tool (tools/, not a gate): for each registry package reached by `cargo tree -e normal -p pdf-syntax -p pdf-model -p pdf-font -p render-cpu -p pdf-signature`, print the lock's version beside the newest semver-compatible release. Its first run names zlib-rs, flate2, aes, landlock and memmap2.",
+    "fix_group": "G1 the lockfile's document path is current"
+  },
+  {
+    "id": "2364-D03",
+    "severity": "medium",
+    "kind": "unsafe-accounting",
+    "principle": "CLAUDE.md principle 3; doc/questions/A1129 (option 1 owed: an ADR and a lockfile sweep for every unsafe-bearing dependency pdf-syntax or pdf-model links)",
+    "summary": "The sweep A1129 owes is scoped to pdf-syntax and pdf-model. That scope leaves out unsafe-bearing dependencies that take document-derived data in the unconfined process through other crates. render-cpu uses tiny-skia 0.12.0: 151 lines with `unsafe`, SIMD lane wrappers compiled by its default `simd` feature. It draws every processor frame, the oracle's and the fallback's. pdf-font reads every embedded font program through read-fonts and skrifa (both forbid `unsafe`) over font-types (3 lines). pdf-signature runs RustCrypto's curve and hash crates over a document's signatures. A lockfile-derived census counts runtime packages with any `unsafe` line: pdf-syntax 32, pdf-model 76, pdf-font 42, render-cpu 22, pdf-signature 50. doc/stack.md argues about ten of them by name. ADR 0031 covers tiny-skia in one clause: 'the same posture `tiny-skia`, `flate2` and `zune-jpeg` already have'.",
+    "code": "doc/questions/A1129-may-zlib-rs-and-zune-jpeg-decode-document-bytes-with-their-unsafe.md:3 (Owes); Cargo.toml:115 (tiny-skia, default features); crates/render-cpu/Cargo.toml:14; doc/adr/0031-encryption-and-what-a-locked-file-is.md:31-35",
+    "evidence": "Count: `grep -w unsafe` outside comment lines over each package's src/, in the versions Cargo.lock names, walked from each crate's normal dependencies (Linux targets, optional dependencies off). Leading counts in the host's document path: zlib-rs 450, aes 146, tiny-skia 151, flate2 36, sha2 53, zune-jpeg (fork) 79, simd-adler32 36. The confined workers' counts are separate: mozjpeg-rs's archmage 107, safe_arch 1157, safe_unaligned_simd 607 and wide 443 run in pdf-sandbox-worker; boa_engine 277 and boa_gc 175 in pdf-script-worker; rusty_aac (3 in the scalar build) and wide 0.7 with safe_arch 0.7 in pdf-media-worker. The counts are approximate (procedural-macro and build-only crates are partly included), which is why the first test uses `cargo tree`.",
+    "first_test": "A1129's conformance sweep, widened to every crate a shipped window links: from `cargo tree -e normal --target x86_64-unknown-linux-gnu` of viewer-ui, viewer-gtk and viewer-qt, every package whose src/ has an `unsafe` line must be named in doc/stack.md, with where it runs. It fails today on tiny-skia, font-types, simd-adler32 and aes.",
+    "fix_group": "G2 unsafe accounting (A1129)"
+  },
+  {
+    "id": "2364-D04",
+    "severity": "medium",
+    "kind": "feature-unification",
+    "principle": "CLAUDE.md principle 3; ADR 1714 (a worker is built with its own manifest's features); ADR 1616 (the script worker's build line names -p)",
+    "summary": "The confined script worker, which runs a document's scripts through Boa, and the sound helper are built by `install_featured` as `cargo build --release --bin <name> --features <pkg>/<feature>`, with no `-p`. batch.sh's own comment says that form 'selects every member', so their dependencies are compiled with every feature the windows' graph turns on. ADR 1714 forbids that for a worker, and `install_alone` exists to prevent it for pdf-sandbox-worker and pdf-media-worker. ADR 1616 states the script worker's line with `-p pdf-script-worker`, and the installed line drops it. worker_features.rs gates pdf-sandbox alone, so the media worker's separate build is not held either.",
+    "code": "tools/batch.sh:819 (install_featured), 830 (install_alone), 857-859 (the featured build loop); tools/conformance/tests/worker_features.rs:306-325; doc/adr/1616-the-scripts-level-in-every-window-and-the-runner-a-host-supplies.md:66-69",
+    "evidence": "batch.sh:822-826: '`--bin` with no `-p` selects every member, so the sandbox worker's dependencies would carry features only other members ask for'. The featured loop is `cargo build --release --bin \"${entry%%:*}\" --features \"${entry#*:}\"`. ADR 1616 says: '`cargo build --release -p pdf-script-worker --features engine --bin pdf-script-worker`'.",
+    "first_test": "worker_features.rs gains the script worker. It compares `cargo tree -p pdf-script-worker --features engine -e normal -f '{p}|{f}'` with `--workspace --features pdf-script-worker/engine`, over the packages the worker's unconditional dependencies reach, and asserts that `install_featured` builds with `-p`. The same holds pdf-media-worker's `install_alone` entry. The first assertion fails on the line as written.",
+    "fix_group": "G3 worker builds"
+  },
+  {
+    "id": "2364-D05",
+    "severity": "medium",
+    "kind": "release-packaging",
+    "principle": "CLAUDE.md principle 3 (a confined worker is how a script, a sound and a clip are read); ADR 3317; RFC 0015 section 5",
+    "summary": "CI's snapshot builds and publishes none of pdf-script-worker, pdf-media-worker or quorra-sound, and not quorra-draw either. Yet ci.yml says quorra-sound 'ships on every target' and installs libasound2-dev for it. `tools/batch.sh install` builds all four. A person running a published snapshot gets windows whose scripts level `on`, sound and clips can only answer that the helper was not found. Nothing holds CI's per-target `bins` lists against batch.sh's install lists.",
+    "code": ".github/workflows/ci.yml:695, 704, 714 (bins), 738-741 (the sound library for a binary not built), 757-771 (the build step); tools/batch.sh:811, 819; .github/workflows/snapshot.yml:89",
+    "evidence": "Linux bins: quorra quorra-confined quorra-gtk quorra-qt quorra-transform quorra-transform-worker quorra-retrieve quorrafs pdf-sandbox-worker pdf-view-worker pdf-vfs-worker. install_binaries adds quorra-draw and pdf-media-worker, and install_featured adds pdf-script-worker and quorra-sound. ci.yml has no other `cargo build` of these four. The snapshot's release text names 'the four workers' and omits all three helpers.",
+    "first_test": "A conformance test reads ci.yml's per-target `bins` and asserts that they equal batch.sh's install_binaries plus install_featured, less a named per-platform exception list (quorrafs, pdf-vfs-worker, the native hosts). It fails today on Linux for four names.",
+    "fix_group": "G4 release packaging and notices"
+  },
+  {
+    "id": "2364-D06",
+    "severity": "high",
+    "kind": "licence-compliance",
+    "principle": "Apache-2.0 relicensing (ADR 0819); BSD-2-Clause and BSD-3-Clause condition 2; MIT and ISC permission notices; deny.toml's licence policy",
+    "summary": "The published archives carry only LICENSE and NOTICE, and NOTICE says it 'is not a list of the crates this program is built from'. Every shipped binary statically links third-party code whose licence obliges a binary distribution to reproduce its notice. The BSD-only crates are tiny-skia, tiny-skia-path, mozjpeg-rs, curve25519-dalek, ed25519-dalek, subtle, arrayref, rusty_h264-common and rusty_h264-decoder. Their condition 2 reads: 'Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution'. mozjpeg-rs's LICENSE adds 'This software is based in part on the work of the Independent JPEG Group'. Most of the other ~400 shipped packages are MIT or ISC, whose permission notice is to be included in all copies or substantial portions. `cargo deny check licenses` checks that each licence is allowed, and nothing in the tree produces the notices.",
+    "code": "NOTICE:4-16; .github/workflows/ci.yml:810-815, 847, 977 (LICENSE and NOTICE are all that travel); deny.toml:69-97 (the allow list checks permission, not attribution)",
+    "evidence": "Shipped-graph census (normal dependencies of the 15 shipped roots, Linux): 404 registry packages. The BSD-only ones are listed above. mozjpeg-rs 0.9.2 LICENSE:3-5 reads 'Copyright (c) 2024, Imazen' and 'This software is based in part on the work of the Independent JPEG Group.' tiny-skia 0.12.0 LICENSE:1-2 reads 'Copyright (c) 2011 Google Inc.' and 'Copyright (c) 2020 Yevhenii Reizner'. Of the shipped packages only cfg_aliases (build-time) carries an Apache NOTICE file. ring (Apache-2.0 AND ISC) is linked into every window through viewer-host.",
+    "first_test": "A conformance test computes the shipped graph (`cargo metadata` resolved for the install lists). It asserts that every package whose licence expression is satisfied only through BSD-2-Clause, BSD-3-Clause, MIT, ISC, Zlib, Unicode-3.0 or BSL-1.0 has its licence file and copyright lines in a generated third-party notices file, which ships beside NOTICE and which `quorra --licences` prints. It fails today, because no such file exists.",
+    "fix_group": "G4 release packaging and notices"
+  },
+  {
+    "id": "2364-D07",
+    "severity": "medium",
+    "kind": "unaudited-graph",
+    "principle": "CLAUDE.md principle 3 (every addition a decision); deny.toml's preamble; ADR 2374",
+    "summary": "The Windows zip is built from a second package graph that no policy reads. Quorra.App takes Microsoft.WindowsAppSDK 2.5.1 and Microsoft.Windows.SDK.BuildTools from NuGet, and it ships the Windows App SDK runtime self-contained (`WindowsAppSDKSelfContained`). The restore has no packages.lock.json, so the transitive NuGet packages are neither recorded nor content-hashed. No licence check covers them, and NOTICE carries no terms for the redistributed runtime. `cargo deny` stops at Cargo.",
+    "code": "hosts/windows/Quorra.App/Quorra.App.csproj:27-28 (unpackaged, self-contained), 42-43 (PackageReference); doc/adr/2374-the-windows-window-ships-as-a-self-contained-zip-and-the-snapshot-is-published-from-a-completed-run.md:27; NOTICE (no section for it)",
+    "evidence": "find hosts -name packages.lock.json: none. No ADR (2136, 2169, 2374) records the licence of the Windows App SDK package or of the .NET runtime pieces the zip carries. This review did not verify that licence, so the round that fixes this reads it.",
+    "first_test": "A conformance test asserts that hosts/windows/Quorra.App has `RestorePackagesWithLockFile` set and a committed packages.lock.json, that CI's restore runs in locked mode, and that NOTICE has a section naming the redistributed runtime with its licence. It fails on the lock file today.",
+    "fix_group": "G4 release packaging and notices"
+  },
+  {
+    "id": "2364-D08",
+    "severity": "medium",
+    "kind": "ci-supply-chain",
+    "principle": "CLAUDE.md principle 3 (secure from the start)",
+    "summary": "The jobs that build the published binaries run third-party actions by mutable tag: Swatinem/rust-cache@v2 (10 uses), dtolnay/rust-toolchain@stable and @nightly (10), EmbarkStudios/cargo-deny-action@v2, actions/checkout@v5 (12), actions/setup-dotnet@v5 (2) and actions/upload-artifact@v4 (1). The artifact hand-off actions are pinned to a commit with the version in a comment, so the practice is known here and applied only to them. ci.yml declares no `permissions`, so its token has the repository default. snapshot.yml then publishes with `contents: write` what those jobs built. A moved tag runs in the release build, and the cache action restores the target directory the release is linked from.",
+    "code": ".github/workflows/ci.yml (no top-level permissions; uses: lines throughout; 653 and 956 SHA-pinned); .github/workflows/snapshot.yml:16, 35-37, 40",
+    "evidence": "`grep -ho 'uses: [^ ]*' .github/workflows/*.yml | sort | uniq -c`: 7 commit-pinned uses against 36 by tag. ci.yml:113 exposes SPEC_ZIP_PASSWORD to a job that also runs tag-pinned actions.",
+    "first_test": "A conformance test asserts that every `uses:` in .github/workflows names a 40-hex commit with a version comment, and that ci.yml declares `permissions:` at the top. It fails today on 36 lines.",
+    "fix_group": "G5 CI supply chain"
+  },
+  {
+    "id": "2364-D09",
+    "severity": "medium",
+    "kind": "unchecked-boundary",
+    "principle": "CLAUDE.md principle 3 (untrusted input never reaches unsafe code; a C or C++ dependency is isolated and justified)",
+    "summary": "The Qt host's C++ wraps document-derived pixels in a `QImage` built from the Rust side's width and height. Neither side checks that the buffer holds width x height x 4 bytes. `pdf_render::Image` has public fields, and its `is_consistent` doc names this exact boundary: 'a backend that trusted the dimensions would read past the end of a short buffer'. `page_row` and `attachment_preview` copy `image.width`, `image.height` and `image.data` across the bridge without asking it. The GTK host's equivalent returns `PixelError` on a mismatch. So in the Qt window, any producer's mistake about a §12.3.4 thumbnail or a §12.3.6 attachment preview becomes an out-of-bounds read in unconfined C++.",
+    "code": "crates/viewer-qt/cpp/window.cpp:332-336, 626-633; crates/viewer-qt/src/host/panels.rs:134-150, 173-188; crates/pdf-render/src/paint.rs:834-846 (is_consistent); crates/viewer-gtk/src/page.rs:61-90 (the checked path)",
+    "evidence": "window.cpp:333 is `const QImage image(preview.pixels.data(), static_cast<int>(preview.width), static_cast<int>(preview.height), static_cast<int>(preview.width) * 4, QImage::Format_RGBA8888);`, guarded only by `preview.width > 0 && preview.height > 0`. window.cpp:626 adds `!answered->pixels.empty()` and no length test.",
+    "first_test": "A viewer-qt unit test hands `page_row` a `Viewer` whose thumbnail `Image` has 4 bytes for a 2x2 image. It asserts that the `QtPage` crossing the bridge has width 0 and no pixels. It fails today, because the 4 bytes cross with width 2.",
+    "fix_group": "G6 host boundaries"
+  },
+  {
+    "id": "2364-D10",
+    "severity": "low",
+    "kind": "deny-policy",
+    "principle": "CLAUDE.md principle 3 (any C dependency isolated in the sandboxed process and justified in writing)",
+    "summary": "deny.toml bans OpenSSL, lcms2 and harfbuzz-sys by name, but not the C codecs or C zlib a feature flag would bring into the document process without a word. flate2's `zlib`, `zlib-ng` and `cloudflare_zlib` features select a C backend over zlib-rs by cfg priority, so one member asking for `flate2/zlib` would move every document inflate in the host to C libz. mozjpeg-rs's opt-in `mozjpeg-sys-config` feature is held off by 'nothing turns it on' and by no ban. No `[bans.build]` policy says which build scripts may compile C.",
+    "code": "deny.toml:150-187 (deny list); flate2 1.1.9 src/ffi/mod.rs:63-77 (backend precedence: any_c_zlib before zlib-rs before miniz_oxide); doc/stack.md:21 (mozjpeg-sys-config 'which nothing turns on')",
+    "evidence": "flate2's ffi/mod.rs: `#[cfg(feature = \"any_c_zlib\")]` comes first, then `#[cfg(all(not(feature = \"any_c_zlib\"), feature = \"zlib-rs\"))]`. The C packages a plausible feature would bring are libz-sys, libz-ng-sys, cloudflare-zlib-sys, mozjpeg-sys, openjpeg-sys, turbojpeg-sys, freetype-sys and jbig2dec-sys.",
+    "first_test": "deny.toml bans those packages, each with a reason. It is calibrated by planting: `cargo deny check bans` over a resolution with `--features flate2/zlib` fails naming libz-sys (trap 13's planting, as worker_features.rs does).",
+    "fix_group": "G7 deny policy and feature hygiene"
+  },
+  {
+    "id": "2364-D11",
+    "severity": "low",
+    "kind": "feature-unification",
+    "principle": "CLAUDE.md principle 2 (nothing eager; measured); ADR 1714",
+    "summary": "render-cpu takes tiny-skia's default features. One of them, `png-format`, brings png into every window, though no window draws through tiny-skia's PNG. png's default flate2 dependency then turns on `rust_backend` (miniz_oxide) in the flate2 every document inflate goes through. The backend still resolves to zlib-rs by cfg priority. But the window's flate2 is compiled with a feature set no document crate asks for, and pdf-syntax alone or a fuzz build compiles a different one.",
+    "code": "Cargo.toml:115 (tiny-skia = \"0.12.0\"); crates/render-cpu/Cargo.toml:14; tiny-skia 0.12.0 Cargo.toml [features] default = [std, simd, png-format]; png 0.18.1 Cargo.toml:96-97 (flate2 with default features)",
+    "evidence": "png is a normal dependency only of pdf-transform, quorra-draw, hayro-compare and pdfref. viewer-ui, viewer-gtk and viewer-qt reach it only through tiny-skia's default. `grep -rn png crates/render-cpu/src` finds no use.",
+    "first_test": "`cargo tree -p viewer-ui -e normal -i png` finds no path. It fails today, and passes with `tiny-skia = { version = \"0.12.0\", default-features = false, features = [\"std\", \"simd\"] }`.",
+    "fix_group": "G7 deny policy and feature hygiene"
+  },
+  {
+    "id": "2364-D12",
+    "severity": "low",
+    "kind": "feature-unification",
+    "principle": "CLAUDE.md principle 3; ADR 3317 and ADR 1616 (a window links the client and never the decoder)",
+    "summary": "Every window links pdf-media-worker's decoders: rusty_aac, rusty_h264-decoder, and the wide 0.7 and safe_arch 0.7 SIMD wrappers under them. The crate puts no feature between the client half and the worker half. pdf-script-worker fences Boa behind `engine`, and quorra-sound fences ALSA behind `device`. `pub mod aac` and `pub mod video` (`Decoder::sample`) can be called in process, and only a manifest comment ('It is reached only from the worker's half') keeps a host from decoding a clip in the unconfined process.",
+    "code": "crates/pdf-media-worker/Cargo.toml:19-24; crates/pdf-media-worker/src/lib.rs:33-41; crates/viewer-host/Cargo.toml, crates/viewer-ui/Cargo.toml, crates/viewer-gtk/Cargo.toml, crates/viewer-qt/Cargo.toml, crates/viewer-ffi/Cargo.toml (pdf-media-worker as a normal dependency)",
+    "evidence": "The windows name `MediaWorker::decode_mp4_video_from`, `PROCESSOR_BUDGET`, `sound::` and `video::Picture` and `video::Signal`, which are the client's and the wire's types. None calls `aac::` or `video::Decoder`.",
+    "first_test": "A conformance test asserts that `cargo tree -p viewer-ui -e normal` (and the same for viewer-gtk, viewer-qt and viewer-ffi) reaches neither rusty_aac nor rusty_h264-decoder. It fails today, and passes once the decoders sit behind a `decoders` feature that only the worker binary's build turns on.",
+    "fix_group": "G3 worker builds"
+  },
+  {
+    "id": "2364-D13",
+    "severity": "low",
+    "kind": "duplicate-versions",
+    "principle": "CLAUDE.md principle 2 (build cost is the disk the machine is limited by); deny.toml [bans] multiple-versions",
+    "summary": "A workspace build compiles two wgpu stacks. render-gpu's vello 0.9.0 asks wgpu ^29, which brings wgpu, wgpu-core, wgpu-hal, wgpu-types, naga, wgpu-naga-bridge and three core-deps packages at 29.0.4 beside 30.0.0. vello 0.9 and hayro-interpret 0.7 also keep skrifa, read-fonts and font-types 0.42/0.39/0.11 beside 0.47/0.44/0.12. vello 0.11.0 asks wgpu ^30. The duplicates that ship are getrandom x3 (0.2 through ring, 0.3 through ahash, 0.4 direct), hashbrown x2, rustix and linux-raw-sys x2 (winit and smithay-client-toolkit on rustix 0.38), and thiserror x2. wide and safe_arch x2 are ADR 3526's, accepted. None of these is in deny.toml's `skip`, so each is a standing warning.",
+    "code": "Cargo.toml:135, 137 (wgpu 30, vello 0.9); crates/render-raster/Cargo.toml:30 (render-gpu, a dev-dependency); deny.toml:126-148",
+    "evidence": "The crates.io index on 2026-11-29 gives: vello 0.10.0 asks wgpu ^29.0.3, 0.11.0 and 0.12.0 ask wgpu ^30.0.0, and 0.12.0 asks skrifa ^0.49.0. Cargo.lock has 50 names at two or more versions.",
+    "first_test": "A measurement, not a test: the build directory's size and the `cargo build --workspace --all-targets` wall time with vello 0.9 and with vello 0.11, and the count of packages at two versions in both.",
+    "fix_group": "G8 duplicates"
+  },
+  {
+    "id": "2364-D14",
+    "severity": "low",
+    "kind": "fork-retirement",
+    "principle": "doc/questions/A514, A227; ADRs 1714, 1730, 2102 (each fork is given back when a release carries its patches)",
+    "summary": "The fork's retirement condition may now be met and nobody has checked. hayro-jbig2 0.4.0 was released on 2026-11-02, and its changelog adds 'Support for the extended template with 12 AT pixels'. That is the subject of ADR 2102's patched codec ('the extended template decodes'). hayro-jpeg2000 0.5.0 and hayro-ccitt 0.5.0 have followed. deny.toml says the git entry goes 'the day an upstream release carries the three commits'. The forks themselves are as stated. The jpeg2000 and ccitt src/ trees are byte for byte crates.io 0.4.1 and 0.4.0. jbig2 differs from 0.3.1 in five files. The zune-jpeg fork differs from crates.io 0.5.15 in exactly bitstream.rs and mcu.rs, the two patches. zune-jpeg has no newer release.",
+    "code": "Cargo.toml:379, 424, 438, 648 (the pins); deny.toml:189-210 (allow-git and the retirement sentences)",
+    "evidence": "Diffs of the fork checkouts at 7e39af4 and 1c7d01b against the crates.io tarballs, and the hayro-jbig2 0.4.0 CHANGELOG.md. 0.4.0 is a breaking release ('`Image` was replaced by `File` and `Page`'), so taking it costs a port.",
+    "first_test": "In a branch, pdf-sandbox takes crates.io hayro-jbig2 0.4.0 and pdf-model's t88_conformance.rs runs. That reading decides whether the fork's three commits are upstream.",
+    "fix_group": "G9 forks"
+  },
+  {
+    "id": "2364-D15",
+    "severity": "low",
+    "kind": "stale-record",
+    "principle": "CLAUDE.md 'Where knowledge lives' (a navigational document says what is); doc/questions/A1129 (option 1 ties doc/stack.md to Cargo.lock)",
+    "summary": "doc/stack.md disagrees with the lockfile in two places. Its Dialogs row names `ashpd`, which is not in Cargo.lock. Its paragraph 'Not used, and recorded for a reopening: an H.264 decoder' says video stays excluded, while rusty_h264-decoder =0.17.3 is a normal dependency of pdf-media-worker (ADR 3526), and CLAUDE.md's first exclusion now has video opened (A1006).",
+    "code": "doc/stack.md:15 (Dialogs), 73-79 (H.264 'Not used'); Cargo.toml:94; crates/pdf-media-worker/Cargo.toml:22-24 (rusty_h264-decoder at 24)",
+    "evidence": "`grep -c '^name = \"ashpd\"' Cargo.lock` gives 0. `grep -c '^name = \"rusty_h264-decoder\"' Cargo.lock` gives 1.",
+    "first_test": "The A1129 sweep: every crate doc/stack.md names in a table row or as 'Not used' is checked against Cargo.lock's names. It fails today on both.",
+    "fix_group": "G2 unsafe accounting (A1129)"
+  }
+]
