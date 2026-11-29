@@ -86,6 +86,7 @@ mod query_kind {
     // 2936).
     pub(in crate::protocol) const TRUSTED_LIST_REFERENCES: u8 = 41;
     pub(in crate::protocol) const SCREEN: u8 = 42;
+    pub(in crate::protocol) const SIGNATURES: u8 = 43;
 }
 
 /// Encodes one question.
@@ -185,6 +186,9 @@ pub(crate) fn encode_query(query: Query<'_>) -> Result<Vec<u8>, Uncarried> {
         }
         Query::Text => {
             writer.u8(k::TEXT);
+        }
+        Query::Signatures => {
+            writer.u8(k::SIGNATURES);
         }
         Query::TrustedListReferences => {
             writer.u8(k::TRUSTED_LIST_REFERENCES);
@@ -308,6 +312,7 @@ pub(crate) enum PlainQuery {
     Readback,
     Text,
     TrustedListReferences,
+    Signatures,
     Outline,
     Layers,
     Attachments,
@@ -358,6 +363,7 @@ impl OwnedQuery {
                 PlainQuery::Readback => Query::Readback,
                 PlainQuery::Text => Query::Text,
                 PlainQuery::TrustedListReferences => Query::TrustedListReferences,
+                PlainQuery::Signatures => Query::Signatures,
                 PlainQuery::Outline => Query::Outline,
                 PlainQuery::Layers => Query::Layers,
                 PlainQuery::Attachments => Query::Attachments,
@@ -433,6 +439,7 @@ pub(crate) fn decode_query(bytes: &[u8]) -> Result<OwnedQuery, ProtocolError> {
         k::READBACK => OwnedQuery::Plain(PlainQuery::Readback),
         k::TEXT => OwnedQuery::Plain(PlainQuery::Text),
         k::TRUSTED_LIST_REFERENCES => OwnedQuery::Plain(PlainQuery::TrustedListReferences),
+        k::SIGNATURES => OwnedQuery::Plain(PlainQuery::Signatures),
         k::OUTLINE => OwnedQuery::Plain(PlainQuery::Outline),
         k::LAYERS => OwnedQuery::Plain(PlainQuery::Layers),
         k::ATTACHMENTS => OwnedQuery::Plain(PlainQuery::Attachments),

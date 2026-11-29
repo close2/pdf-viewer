@@ -570,6 +570,12 @@ pub enum Query<'a> {
     /// an empty list where no bound policy references a list. Answered from the report's own
     /// reading of the signatures, which this question words where nothing has asked for it yet.
     TrustedListReferences,
+    /// The focused document's signatures, each named in one sentence, in the order
+    /// [`crate::Command::OpenSignedRevision`] counts them (`doc/questions/A1198`, ADR 3992).
+    ///
+    /// [`Answer::None`] where nothing is focused, and an empty list where the document carries no
+    /// signature.
+    Signatures,
 }
 
 /// The answer to a [`Query`].
@@ -840,6 +846,8 @@ pub enum Answer<'a> {
     /// The trusted lists the focused document's bound signature policies reference, by
     /// location, each once. See [`Query::TrustedListReferences`].
     TrustedListReferences(&'a [String]),
+    /// The focused document's signatures, one sentence each. See [`Query::Signatures`].
+    Signatures(Vec<String>),
 }
 
 /// One page's worth of [`Answer::Reports`].
@@ -929,6 +937,21 @@ pub struct PageStructure {
     /// structure has not been read for this page yet, or its structure reaches nothing here — and
     /// only the first is the one ADR 0214's sentence makes. ADR 1393.
     pub tagging: Tagging,
+    /// An untagged page's text, in the order the page draws it or in its article threads' order,
+    /// and `None` on every other page (`doc/questions/A1193`, ADR 3993).
+    ///
+    /// **Two orders the standard itself defines, and neither is a guess.** §14.8.2.5.1:
+    ///
+    /// > Page content order shall be defined by the sequencing of graphics objects within a
+    /// > page's content stream
+    ///
+    /// and §12.4.3's article threads state the order of the beads a story runs through. A page
+    /// whose catalog states no `/StructTreeRoot` states no *logical* order, and this answer
+    /// claims none: it carries no element, no role and no paragraph, only lines of the glyphs the
+    /// page drew, which are what a sighted reader selects and copies from the same page.
+    ///
+    /// `None` also on an untagged page not yet interpreted, whose text is not known yet.
+    pub drawn: Option<crate::DrawnText>,
 }
 
 /// What a document's logical structure says about one page, as [`PageStructure::tagging`] answers.

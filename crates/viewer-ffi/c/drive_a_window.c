@@ -1326,7 +1326,8 @@ static int the_uncentred(const char *path)
            && strstr(seen.title, "not centred: the platform places this window") != NULL;
 }
 
-/* Table 29's FullScreen: a deck that opens presenting, whose slide is one link, under --links=ask.
+/* Table 29's FullScreen: a deck that opens presenting, whose slide is one link, under --links=ask
+ * and --full-screen=enter, so the catalog's request is obeyed without its own question (ADR 3991).
  * The click's question waits until the presentation ends — said, and owed as no record — and
  * Escape puts it up, answered "Do not" (ADR 2309). */
 static int the_held_question(const char *path)
@@ -1338,6 +1339,9 @@ static int the_held_question(const char *path)
     int ok = check("quorra_settings_new", quorra_settings_new(&settings))
              && check("quorra_settings_take",
                       quorra_settings_take(settings, "--links=ask", &taken))
+             && taken
+             && check("quorra_settings_take",
+                      quorra_settings_take(settings, "--full-screen=enter", &taken))
              && check("quorra_window_open_under",
                       quorra_window_open_under(path, NULL, settings, &window));
     quorra_settings_free(settings);

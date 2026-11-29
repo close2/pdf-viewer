@@ -69,6 +69,8 @@ pub fn standing(settings: crate::Settings) -> crate::Restrictions {
             settings.launched_documents,
         ))
         .with(crate::ActLevel::MediaFiles(settings.media_files))
+        .with(crate::ActLevel::ImportedData(settings.import_data))
+        .with(crate::ActLevel::FullScreen(settings.full_screen))
 }
 
 /// What an open sends, in the order it sends it: every policy before the document.
@@ -183,6 +185,9 @@ pub struct Showing {
     /// Whether this document asked for §12.2's `/CenterWindow` on a platform that places every
     /// window itself, which the title names ([`NOT_CENTRED_TITLE`], ADR 2308).
     pub uncentred: bool,
+    /// How many of this document's signed revisions Shift with `o` has opened, which says which
+    /// signature the next press takes (ADR 3992).
+    pub signed_shown: usize,
 }
 
 impl Showing {
@@ -206,6 +211,7 @@ impl Showing {
             parked_presentation: None,
             declined: std::collections::BTreeSet::new(),
             uncentred: false,
+            signed_shown: 0,
         }
     }
 }
@@ -618,6 +624,54 @@ pub trait NativeWindow {
 
     /// Puts a sentence where the person reads it, and on standard output; an empty one is nothing.
     fn say(&mut self, what: &str);
+
+    /// [`crate::WindowAct::SignedRevision`]: the next of the front document's signatures, its
+    /// signed revision opened in a tab of its own titled with the signature
+    /// (`doc/questions/A1198`, ADR 3992).
+    fn show_signed_revision(&mut self) {
+        let Answer::Signatures(signatures) = self.state().viewer.query(Query::Signatures) else {
+            self.say("no document is open, so there is no signature to show as signed");
+            return;
+        };
+        if signatures.is_empty() {
+            self.say(
+                "this document carries no signature, so there is no revision to show as signed",
+            );
+            return;
+        }
+        let index = self
+            .state()
+            .showing
+            .signed_shown
+            .checked_rem(signatures.len())
+            .unwrap_or(0);
+        self.state_mut().showing.signed_shown = index.saturating_add(1);
+        let Some(signature) = signatures.get(index) else {
+            return;
+        };
+        let of = self.state().documents.focused();
+        let named = crate::Named::signed_revision(&self.state().showing.path, signature);
+        let bytes = self.state().showing.bytes.clone();
+        self.say(&format!(
+            "opening the document as {signature} signed it, read-only (ISO 32000-2 §12.8.1)"
+        ));
+        self.state_mut()
+            .arrivals
+            .wait_signed(named, Some(bytes), of, index);
+        self.later_open_the_next();
+    }
+
+    /// Presents full screen the document whose catalog asked for it, on the reader's `yes`
+    /// (`doc/questions/A1157`, ADR 3991): the act `p` performs, with §12.2's
+    /// `/NonFullScreenPageMode` kept as the catalog stated it.
+    fn enter_the_documents_full_screen(&mut self) {
+        self.state_mut().presenting.enter();
+        let presenting = self.state().presenting;
+        self.state_mut().showing.parked_presentation = Some(presenting);
+        self.start_the_clock();
+        self.dispatch(Command::Present(presenting.mode()));
+        self.apply_the_chrome();
+    }
 
     /// Says a refusal, a restriction's warning or a repair note, where the reader sees it whatever
     /// the document asked of the window's furniture.
@@ -1731,6 +1785,18 @@ pub trait NativeWindow {
         }
         if let Answer::Preferences(preferences) = self.state().viewer.query(Query::Preferences) {
             self.state_mut().presenting = crate::Presenting::opening(opening, &preferences);
+            // Table 29's `FullScreen` is the document's request and the level is the reader's
+            // (`doc/questions/A1157`, ADR 3991). A sentence is told after the state is set, so that
+            // in full screen it brings the status line back (ADR 3981).
+            let mut entering = None;
+            if self.state().presenting.full_screen() {
+                entering = Some(crate::policy::entering_full_screen(
+                    self.state().restrictions.full_screen(),
+                ));
+                if !matches!(entering, Some(crate::policy::Entering::Enter(_))) {
+                    self.state_mut().presenting.hold();
+                }
+            }
             let presenting = self.state().presenting;
             self.state_mut().showing.parked_presentation = Some(presenting);
             // Trap 5: a document asking for something and getting silence. Two of Table 147's
@@ -1759,6 +1825,16 @@ pub trait NativeWindow {
             };
             self.state_mut().showing.titled = titled;
             self.retitle();
+            match entering {
+                None | Some(crate::policy::Entering::Enter(None)) => {}
+                Some(
+                    crate::policy::Entering::Enter(Some(said))
+                    | crate::policy::Entering::Stay(said),
+                ) => self.tell(&said),
+                Some(crate::policy::Entering::Ask(question)) => {
+                    self.ask(Asked::FullScreen, &question);
+                }
+            }
         }
         // Queued rather than dispatched: this runs inside `react`, and `dispatch` would start a
         // second pump under the first. `queue` is what that parameter is for.
@@ -2643,6 +2719,10 @@ pub trait NativeWindow {
             };
             let id = arriving.id;
             let fragment = arriving.named.fragment.clone();
+            if let Some((of, signature)) = arriving.signed() {
+                self.dispatch(Command::OpenSignedRevision { id, of, signature });
+                return;
+            }
             match arriving.bytes() {
                 Ok(bytes) => {
                     self.dispatch(Command::Open {

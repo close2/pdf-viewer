@@ -842,6 +842,7 @@ impl App {
             }
             // The trusted lists' fetch, under the level the menu holds (ADR 2886).
             viewer_host::WindowAct::TrustedLists => self.fetch_trusted_lists(),
+            viewer_host::WindowAct::SignedRevision => self.show_signed_revision(),
             viewer_host::WindowAct::FreeText => {
                 self.drawing = if self.drawing.is_some() {
                     println!("note: not drawing a free text annotation after all");

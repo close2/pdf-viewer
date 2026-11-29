@@ -171,6 +171,7 @@ pub(super) mod command_kind {
     // A clip associated with an annotation taken by one of the host's players or left their hands,
     // which only the host's players know and the confined worker draws a snapshot for (ADR 3889).
     pub(in crate::protocol) const IN_HAND: u8 = 58;
+    pub(in crate::protocol) const OPEN_SIGNED_REVISION: u8 = 59;
 }
 
 /// How [`Command::Open`]'s document is held, on the wire.
@@ -550,6 +551,13 @@ pub(crate) fn encode_command(command: &Command) -> Result<Vec<u8>, Uncarried> {
         }
         Command::Extract { name } => {
             writer.u8(k::EXTRACT).str(name);
+        }
+        Command::OpenSignedRevision { id, of, signature } => {
+            writer
+                .u8(k::OPEN_SIGNED_REVISION)
+                .document(*id)
+                .document(*of)
+                .usize(*signature);
         }
         Command::Save => {
             writer.u8(k::SAVE);
@@ -1142,6 +1150,11 @@ pub(crate) fn decode_command_holding(
             name: reader.string("an attachment's name")?,
         },
         k::SAVE => Command::Save,
+        k::OPEN_SIGNED_REVISION => Command::OpenSignedRevision {
+            id: reader.document("a signed revision's identity")?,
+            of: reader.document("the document whose signature it is")?,
+            signature: reader.usize("which signature")?,
+        },
         k::REPORT => Command::Report,
         k::FIND => Command::Find(match reader.u8("a find step")? {
             0 => Find::Start {

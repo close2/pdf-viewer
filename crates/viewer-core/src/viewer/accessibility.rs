@@ -54,14 +54,94 @@ impl Viewer {
                     ),
                     None => (Vec::new(), Vec::new(), crate::Tagging::Unread),
                 };
+                let drawn = (tagging == crate::Tagging::Untagged)
+                    .then(|| self.drawn_text(open, on_screen))
+                    .flatten();
                 PageStructure {
                     page: on_screen.page,
                     nodes,
                     widgets,
                     tagging,
+                    drawn,
                 }
             })
             .collect()
+    }
+
+    /// An untagged page's text, in §12.4.3's article order where a thread has beads on the page
+    /// and in §14.8.2.5.1's page content order otherwise (`doc/questions/A1193`, ADR 3993).
+    ///
+    /// **What a bead covers is decided by where the glyph is**, because a bead's `/R` is "\[a]
+    /// rectangle specifying the location of this bead on the page in default user space" and
+    /// nothing else in the file ties a glyph to a bead: a glyph belongs to the first bead, in
+    /// thread order, whose rectangle holds the centre of its box. A glyph no bead holds is still
+    /// text on the page, so it follows the beads in page content order rather than being left out.
+    /// Inside a bead the glyphs keep the order the page drew them, so nothing here sorts by
+    /// position.
+    ///
+    /// `None` where the page is not yet interpreted, or where it drew no text.
+    fn drawn_text(
+        &self,
+        open: &Open,
+        on_screen: &crate::open::OnScreen,
+    ) -> Option<crate::DrawnText> {
+        let page = on_screen.page;
+        let readback = open.readback(page)?;
+        let authored = |start: usize| {
+            !readback
+                .artifacts
+                .iter()
+                .any(|artifact| artifact.range.contains(&start))
+        };
+        let glyphs: Vec<(usize, usize, (f32, f32))> = readback
+            .placed
+            .iter()
+            .filter(|glyph| !glyph.span.is_empty() && authored(glyph.span.start))
+            .map(|glyph| (glyph.span.start, glyph.span.end, centre(&glyph.quad)))
+            .collect();
+        if glyphs.is_empty() {
+            return None;
+        }
+        let beads: Vec<[f32; 4]> = on_screen.object.id.map_or_else(Vec::new, |id| {
+            pdf_model::article::Articles::read(&open.document)
+                .beads_on_page(id)
+                .into_iter()
+                .filter_map(|bead| bead.rect)
+                .map(|rect| display_box(&on_screen.object, rect))
+                .collect()
+        });
+        if beads.is_empty() {
+            let ranges: Vec<(usize, usize)> =
+                glyphs.iter().map(|&(start, end, _)| (start, end)).collect();
+            let lines = self.device_lines(open, page, &ranges);
+            return (!lines.is_empty()).then_some(crate::DrawnText {
+                order: crate::DrawnOrder::PageContent,
+                lines,
+            });
+        }
+        let mut taken = vec![false; glyphs.len()];
+        let mut lines = Vec::new();
+        for bead in &beads {
+            let mut ranges = Vec::new();
+            for (glyph, used) in glyphs.iter().zip(taken.iter_mut()) {
+                if !*used && inside(*bead, glyph.2) {
+                    *used = true;
+                    ranges.push((glyph.0, glyph.1));
+                }
+            }
+            lines.extend(self.device_lines(open, page, &ranges));
+        }
+        let rest: Vec<(usize, usize)> = glyphs
+            .iter()
+            .zip(&taken)
+            .filter(|(_, used)| !**used)
+            .map(|(glyph, _)| (glyph.0, glyph.1))
+            .collect();
+        lines.extend(self.device_lines(open, page, &rest));
+        (!lines.is_empty()).then_some(crate::DrawnText {
+            order: crate::DrawnOrder::ArticleThreads,
+            lines,
+        })
     }
 
     /// The page's widget annotations that no published element names, as
@@ -352,4 +432,27 @@ fn this_widgets_control(
         // Every other type states one value for the field and no widget of its own has another.
         other => other.clone(),
     }
+}
+
+/// The centre of a glyph's quadrilateral, in the display list's space.
+fn centre(quad: &[f32; 8]) -> (f32, f32) {
+    (
+        (quad[0] + quad[2] + quad[4] + quad[6]) / 4.0,
+        (quad[1] + quad[3] + quad[5] + quad[7]) / 4.0,
+    )
+}
+
+/// A bead's `/R`, stated in default user space, as `[x0, y0, x1, y1]` of the display list's space
+/// (§7.7.3.3's rotation, the crop box's origin, `/UserUnit`), the space every glyph's box is in.
+fn display_box(page: &pdf_model::Page, rect: [f32; 4]) -> [f32; 4] {
+    let (a, b) = (
+        pdf_model::content::page_space_at(page, rect[0], rect[1]),
+        pdf_model::content::page_space_at(page, rect[2], rect[3]),
+    );
+    [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)]
+}
+
+/// Whether a point lies in a box, edges included.
+fn inside(bounds: [f32; 4], (x, y): (f32, f32)) -> bool {
+    (bounds[0]..=bounds[2]).contains(&x) && (bounds[1]..=bounds[3]).contains(&y)
 }

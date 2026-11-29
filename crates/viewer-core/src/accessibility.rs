@@ -769,6 +769,35 @@ impl AccessibilityNode {
     }
 }
 
+/// The text of a page that states no logical structure, as [`crate::PageStructure::drawn`]
+/// carries it (`doc/questions/A1193`, ADR 3993).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrawnText {
+    /// Which of the two orders the standard defines the lines are in.
+    pub order: DrawnOrder,
+    /// The lines, in that order, each a [`TextLine`] in the device pixels every
+    /// [`AccessibilityNode::quads`] is in. §14.8.2.2's artifacts are left out, for the reason a
+    /// tagged page's are: §14.8.2.2.1 sets them apart from the author's real content, and a
+    /// marked artifact says so of itself whether or not the document is tagged.
+    pub lines: Vec<TextLine>,
+}
+
+/// Which order an untagged page's [`DrawnText`] is in.
+///
+/// **Closed**, for `doc/ui-boundary.md`'s reason, and each variant is a clause rather than a
+/// heuristic: nothing here sorts by position, so a producer that drew its columns out of order is
+/// read out of order, and the sentence a consumer says beside the text says which order it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawnOrder {
+    /// §14.8.2.5.1's page content order: "the sequencing of graphics objects within a page's
+    /// content stream".
+    PageContent,
+    /// §12.4.3's article threads, which have beads on this page: the text inside each bead, bead
+    /// by bead along each thread in the order the catalog's `/Threads` states the threads, and
+    /// then whatever the beads do not cover in page content order.
+    ArticleThreads,
+}
+
 /// One line of an element's text, and where each of its characters is.
 ///
 /// A *line* here is what [`crate::Query::Selection`]'s merge already means by one: a run of

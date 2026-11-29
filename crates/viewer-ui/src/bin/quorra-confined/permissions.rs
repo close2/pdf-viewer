@@ -50,7 +50,11 @@ impl Host {
             ActLevel::LaunchedDocuments(level) => self.launched_documents = level,
             ActLevel::MediaFiles(level) => self.media_files = level,
             // The two acts this menu offers are the two this window performs itself.
-            ActLevel::Submissions(_) | ActLevel::EmbeddedDocuments(_) | ActLevel::Scripts(_) => {
+            ActLevel::Submissions(_)
+            | ActLevel::EmbeddedDocuments(_)
+            | ActLevel::Scripts(_)
+            | ActLevel::ImportedData(_)
+            | ActLevel::FullScreen(_) => {
                 return;
             }
         }

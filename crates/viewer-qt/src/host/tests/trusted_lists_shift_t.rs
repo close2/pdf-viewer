@@ -67,6 +67,8 @@ fn a_bound_policy_s_reference_goes_with_shift_t_to_the_refresh() {
             scripts: Scripts::Off,
             launched_documents: viewer_host::LaunchedDocuments::Refuse,
             media_files: viewer_host::MediaFiles::Refuse,
+            import_data: viewer_host::ImportedData::Ask,
+            full_screen: viewer_host::FullScreen::Ask,
         },
         ReaderWords {
             trusted_lists: Some(directory.clone()),

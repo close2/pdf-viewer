@@ -158,6 +158,7 @@ fn entry_points(query: &Query<'_>) -> &'static [&'static str] {
             "quorra_trusted_list_references",
             "quorra_trusted_list_reference",
         ],
+        Query::Signatures => &["quorra_signatures", "quorra_signature"],
     }
 }
 
@@ -210,6 +211,7 @@ fn every_query() -> Vec<Query<'static>> {
         Query::Readback,
         Query::Text,
         Query::TrustedListReferences,
+        Query::Signatures,
         Query::Measure(&[]),
     ]
 }

@@ -119,10 +119,13 @@ Ranked by what a reader meets; none of it is a clause this tree has not read.
 
 ## Decided rather than owed
 
-- **An untagged page is not given an invented structure.** What crosses is one node saying the
-  document states none. Reading order is what §14.7 exists to state, and a guess presented where a
-  person expects the author's answer is worse than the honest sentence. Revisit by argument, not by
-  attrition.
+- **An untagged page is not given an invented structure, and its text crosses in an order the
+  standard defines** (`doc/questions/A1193`, ADR 3993). A sentence says the document states no
+  structure and which order follows — §14.8.2.5.1's page content order, or §12.4.3's article order
+  where a thread has beads on the page — and that the author did not state it as a reading order;
+  the text is runs under the page node (`PageStructure::drawn`). No paragraph, heading or role is
+  inferred: logical order is what §14.7 exists to state, and a guess presented where a person
+  expects the author's answer is worse than the honest sentence.
 - **An untagged page's fields are published all the same** (ADR 1369): `PageStructure::widgets`
   carries each widget annotation §12.5.3 lets a person interact with, as the control its field type
   is, named by Table 226's `/TU` or its §12.7.4.2 name, in §12.5.1's tab order, with the click a

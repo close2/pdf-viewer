@@ -357,6 +357,23 @@ impl Presenting {
         leaving
     }
 
+    /// Keeps the window out of the full screen Table 29 asked for, until the reader's level lets
+    /// the document in (`doc/questions/A1157`, ADR 3991).
+    ///
+    /// §12.2's `/NonFullScreenPageMode` is kept, because the catalog did ask for full screen and
+    /// the entry's condition is met: a `yes` later enters the same full screen [`Self::opening`]
+    /// would have, and leaving it goes where the document said.
+    pub const fn hold(&mut self) {
+        self.full_screen = false;
+    }
+
+    /// Enters the full screen [`Self::hold`] kept the window out of, on the reader's `yes`.
+    pub const fn enter(&mut self) {
+        self.full_screen = true;
+        self.placing = None;
+        self.heard = false;
+    }
+
     /// §12.2's `/NonFullScreenPageMode`: how to display the document on exiting full screen.
     ///
     /// `None` where Table 147's condition is not met — "it shall be ignored otherwise" — and a

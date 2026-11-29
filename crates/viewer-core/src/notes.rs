@@ -1325,7 +1325,7 @@ fn authority_words(through: &pdf_signature::timestamp::Authority) -> String {
 /// §12.8.1 puts a usage rights signature's dictionary in the permissions dictionary "(not from a
 /// signature field)", so the field walk cannot reach one and three corpus documents carry nothing
 /// else. A certification signature is normally in both and is said once.
-fn every_signature(
+pub(crate) fn every_signature(
     permissions: &pdf_signature::signature::Permissions,
     document: &Document,
 ) -> Vec<pdf_signature::signature::Signature> {

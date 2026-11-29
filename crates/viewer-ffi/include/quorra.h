@@ -407,7 +407,8 @@ extern "C" {
 #define QUORRA_ACT_SEPARATIONS        21u
 #define QUORRA_ACT_GUIDELINES         22u
 #define QUORRA_ACT_TRUSTED_LISTS      23u
-#define QUORRA_ACT_COUNT 24u
+#define QUORRA_ACT_SIGNED_REVISION    24u
+#define QUORRA_ACT_COUNT 25u
 
 /*
  * Which platform control a §12.7 field is — `viewer_host::ControlKind`, which is one variant per
@@ -1604,6 +1605,12 @@ int32_t quorra_report(const quorra_viewer *viewer, size_t entry, size_t index, c
 int32_t quorra_trusted_list_references(const quorra_viewer *viewer, size_t *count);
 int32_t quorra_trusted_list_reference(const quorra_viewer *viewer, size_t index, char *out, size_t cap,
                                       size_t *needed);
+/* The focused document's signatures, each named in one sentence (its place, Table 255's /Name and
+ * /M), in the order QUORRA_ACT_SIGNED_REVISION opens their signed revisions (ISO 32000-2 §12.8.1
+ * NOTE 1, ADR 3992). NO_ANSWER where nothing is focused. */
+int32_t quorra_signatures(const quorra_viewer *viewer, size_t *count);
+int32_t quorra_signature(const quorra_viewer *viewer, size_t index, char *out, size_t cap,
+                         size_t *needed);
 
 /* ------------------------------------------------------------------------------------------- */
 /* Geometry: what a caller draws over the page in its own colours.                               */
@@ -2200,6 +2207,8 @@ typedef struct quorra_settings quorra_settings;
 #define QUORRA_POLICY_SEPARATIONS        5u  /* §10.8.3's simulation: REFUSE is off, PROCEED on */
 #define QUORRA_POLICY_LAUNCHED_DOCUMENTS 6u  /* §12.6.4.6: a document handed to this machine's handler */
 #define QUORRA_POLICY_MEDIA_FILES        7u  /* clause 13: a media file handed to this machine's player */
+#define QUORRA_POLICY_IMPORT_DATA        8u  /* §12.7.6.4: a file beside the document read into its form */
+#define QUORRA_POLICY_FULL_SCREEN        9u  /* Table 29: /PageMode /FullScreen obeyed when it opens */
 /* Least permissive first, each policy's own four words in their order: refuse, ask, warn, open
  * for a link; refuse ... send for a submission; off, ask, warn, on for scripts, which are the
  * QUORRA_SCRIPTS_* numbers. */

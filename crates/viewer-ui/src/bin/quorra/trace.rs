@@ -437,6 +437,9 @@ pub(crate) fn describe_command(command: &Command) -> String {
         Command::Undo => "undo".to_owned(),
         Command::Redo => "redo".to_owned(),
         Command::Save => "save".to_owned(),
+        Command::OpenSignedRevision { id, of, signature } => {
+            format!("open {id:?} as signature {signature} of {of:?} signed it")
+        }
         Command::Report => "report on the document".to_owned(),
         Command::Respond { source, bytes, .. } => format!("respond from {source}, {}", bytes.len()),
         Command::Unanswered { document } => format!("unanswered submission of {}", document.0),

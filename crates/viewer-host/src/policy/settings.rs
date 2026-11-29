@@ -15,6 +15,7 @@ use super::{
     launched_documents, links, media_files, remote_documents, restrictions, separations,
     submissions,
 };
+use super::{FULL_SCREEN, FullScreen, IMPORT_DATA, ImportedData, full_screen, imported_data};
 
 /// One of the reader's decisions about what a document asks this machine to do, as a host names
 /// it without a command line.
@@ -44,6 +45,10 @@ pub enum Policy {
     LaunchedDocuments,
     /// Clause 13's media file handed to this machine's own player ([`MEDIA_FILES`], ADR 3201).
     MediaFiles,
+    /// §12.7.6.4's import of a file beside the document ([`IMPORT_DATA`], ADR 3991).
+    ImportData,
+    /// Table 29's `/PageMode /FullScreen` obeyed ([`FULL_SCREEN`], ADR 3991).
+    FullScreen,
 }
 
 /// A level on the scale every four-level policy shares, least permissive first: the act refused,
@@ -132,6 +137,16 @@ impl Settings {
             self.media_files = media_files(level)?;
             return Ok(Some(MEDIA_FILES));
         }
+        if let Some(level) = word.strip_prefix(IMPORT_DATA) {
+            // §12.7.6.4's file beside the document, at four levels of its own (ADR 3991).
+            self.import_data = imported_data(level)?;
+            return Ok(Some(IMPORT_DATA));
+        }
+        if let Some(level) = word.strip_prefix(FULL_SCREEN) {
+            // Table 29's `FullScreen`, at four levels of its own (ADR 3991).
+            self.full_screen = full_screen(level)?;
+            return Ok(Some(FULL_SCREEN));
+        }
         if let Some(setting) = word.strip_prefix(SEPARATIONS) {
             // §10.8.3's simulation, which is a preference and has two words (ADR 1228).
             self.separations = separations(setting)?;
@@ -157,6 +172,8 @@ impl Settings {
             Policy::Scripts => self.scripts = Scripts::ALL[place],
             Policy::LaunchedDocuments => self.launched_documents = LaunchedDocuments::ALL[place],
             Policy::MediaFiles => self.media_files = MediaFiles::ALL[place],
+            Policy::ImportData => self.import_data = ImportedData::ALL[place],
+            Policy::FullScreen => self.full_screen = FullScreen::ALL[place],
             Policy::Separations => {
                 self.separations = match level {
                     Level::Refuse => false,
@@ -256,6 +273,8 @@ mod tests {
                 Policy::Scripts,
                 Policy::LaunchedDocuments,
                 Policy::MediaFiles,
+                Policy::ImportData,
+                Policy::FullScreen,
             ] {
                 set.set(policy, level)
                     .expect("a four-level policy takes every level");
@@ -274,6 +293,16 @@ mod tests {
                     LaunchedDocuments::ALL[place].as_str()
                 ),
                 format!("{MEDIA_FILES}{}", MediaFiles::ALL[place].as_str()),
+                format!(
+                    "{}{}",
+                    super::IMPORT_DATA,
+                    super::ImportedData::ALL[place].as_str()
+                ),
+                format!(
+                    "{}{}",
+                    super::FULL_SCREEN,
+                    super::FullScreen::ALL[place].as_str()
+                ),
             ] {
                 taken.take(&word).expect("the word names a level");
             }

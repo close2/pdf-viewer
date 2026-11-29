@@ -301,6 +301,12 @@ pub(crate) struct Open {
     /// a second question while the first stands is a person who moved on. `Command::Answer` takes
     /// it, and a `no` drops it without a word.
     pub(crate) asking: Option<Held>,
+    /// Which signature's signed revision this document is, where it was opened as one, in the
+    /// sentence [`crate::Query::Signatures`] names it with (`doc/questions/A1198`, ADR 3992).
+    ///
+    /// `Some` makes the document read-only: every edit and every save is refused, because what
+    /// it shows is the document as that signature signed it and nothing after.
+    pub(crate) signed_view: Option<String>,
     /// The sheet of a print operation that has been granted, or nothing.
     ///
     /// **`Some` is §8.11.4.5's "duration of the print operation"**, and the two things that end
@@ -1182,6 +1188,7 @@ impl Open {
             opening: None,
             threading: None,
             asking: None,
+            signed_view: None,
             printing: None,
             restrictions: crate::RestrictionOverride::NONE,
             log: Vec::new(),

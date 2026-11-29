@@ -78,6 +78,7 @@ pub(super) mod answer_kind {
     // `query_kind::TRUSTED_LIST_REFERENCES`'s answer: the locations, as strings (ADR 2936).
     pub(in crate::protocol) const TRUSTED_LIST_REFERENCES: u8 = 41;
     pub(in crate::protocol) const SCREEN: u8 = 42;
+    pub(in crate::protocol) const SIGNATURES: u8 = 43;
 }
 
 /// Encodes one answer.
@@ -347,6 +348,9 @@ pub(crate) fn encode_answer(answer: &Answer<'_>, marks: &Marks) -> Result<Vec<u8
                     .usize(reaching_a_blank_glyph)
                     .usize(without_a_vertical_form);
             }
+        }
+        Answer::Signatures(named) => {
+            writer.u8(k::SIGNATURES).strings(named);
         }
         Answer::TrustedListReferences(locations) => {
             writer.u8(k::TRUSTED_LIST_REFERENCES).strings(locations);
@@ -624,6 +628,7 @@ pub(crate) fn decode_answer_reusing(
                 text: reader.string("a page's text")?,
             })
         })?),
+        k::SIGNATURES => Reply::Signatures(reader.strings("a signature's sentence")?),
         k::TRUSTED_LIST_REFERENCES => {
             Reply::TrustedListReferences(reader.strings("a trusted list's location")?)
         }

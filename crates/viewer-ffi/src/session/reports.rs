@@ -85,6 +85,19 @@ impl Session {
         }
     }
 
+    /// The focused document's signatures, one sentence each, in the order
+    /// `viewer_core::Command::OpenSignedRevision` counts them (ADR 3992).
+    ///
+    /// # Errors
+    ///
+    /// [`Status::NoAnswer`] where no document is focused.
+    pub fn signatures(&self) -> Result<Vec<String>, Status> {
+        match self.viewer.query(Query::Signatures) {
+            Answer::Signatures(named) => Ok(named),
+            _ => Err(Status::NoAnswer),
+        }
+    }
+
     /// Table 29's `/PageMode` and `/PageLayout`: what the catalogue asks of the window opening it.
     ///
     /// Both, in one call, because §7.7.2 states them as one instruction to a window and a caller

@@ -471,6 +471,35 @@ impl App {
     /// answer (ADR 2886).
     ///
     /// **One question at a time**, for [`Self::fetch_policy`]'s reason.
+    /// `viewer_host::WindowAct::SignedRevision`: the next of the front document's signatures, its
+    /// signed revision opened in a tab of its own titled with the signature
+    /// (`doc/questions/A1198`, ADR 3992) — the other three windows' `show_signed_revision`.
+    pub(crate) fn show_signed_revision(&mut self) {
+        let Answer::Signatures(signatures) = self.viewer.query(Query::Signatures) else {
+            println!("note: no document is open, so there is no signature to show as signed");
+            return;
+        };
+        if signatures.is_empty() {
+            println!(
+                "note: this document carries no signature, so there is no revision to show as \
+                 signed"
+            );
+            return;
+        }
+        let index = self.signed_shown.checked_rem(signatures.len()).unwrap_or(0);
+        self.signed_shown = index.saturating_add(1);
+        let Some(signature) = signatures.get(index) else {
+            return;
+        };
+        let of = self.documents.focused();
+        let named = viewer_host::Named::signed_revision(&self.path, signature);
+        println!(
+            "note: opening the document as {signature} signed it, read-only (ISO 32000-2 §12.8.1)"
+        );
+        self.arrivals.wait_signed(named, None, of, index);
+        self.open_the_next();
+    }
+
     pub(crate) fn fetch_trusted_lists(&mut self) {
         use viewer_host::trusted_list_fetch::{
             may_fetch_trusted_lists, referenced_lists, trusted_lists_declined,
@@ -791,8 +820,30 @@ answers in two places"
                     self.fetch_import(document, name, queue);
                     return;
                 }
-                let bytes = self.supply(purpose, &name);
-                queue.push_back(Command::Supply { purpose, bytes });
+                // §12.7.6.4's file, at the level this window holds (ADR 3991).
+                match viewer_host::policy::importing(&name, self.restrictions.import_data()) {
+                    viewer_host::Importing::Read(warned) => {
+                        if let Some(warned) = warned {
+                            println!("note: {warned}");
+                        }
+                        let bytes = self.supply(purpose, &name);
+                        queue.push_back(Command::Supply { purpose, bytes });
+                    }
+                    viewer_host::Importing::Ask(question) => self.put_a_question(
+                        crate::app::Pending::Import {
+                            purpose,
+                            name: name.clone(),
+                        },
+                        &question,
+                    ),
+                    viewer_host::Importing::Refuse(why) => {
+                        println!("note: {why}");
+                        queue.push_back(Command::Supply {
+                            purpose,
+                            bytes: None,
+                        });
+                    }
+                }
             }
             // §12.8.3.4.4's policy, whose published copy is fetched under the same level a form is
             // sent at, and opened beside only where it is the copy the signer signed (ADR 1738).
@@ -1122,6 +1173,11 @@ impl App {
     /// deliberately (ADR 0814) — and a person is still owed the fact that what they asked for did
     /// not happen. Taking the question rather than reading it is what makes a card answered twice
     /// answer once.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per question this window asks, the exhaustive match that keeps a \
+                  subject from being answered by another's branch"
+    )]
     pub(crate) fn question_answered(&mut self, proceed: bool) {
         self.question.answered();
         self.redraw();
@@ -1232,6 +1288,10 @@ impl App {
             crate::app::Pending::LaunchedDocument { name, path } => {
                 Self::launch_answered(&name, &path, proceed);
             }
+            // §12.7.6.4's file and Table 29's full screen, the two acts ADR 3991 gave levels to.
+            about @ (crate::app::Pending::Import { .. } | crate::app::Pending::FullScreen) => {
+                self.acted(about, proceed);
+            }
             // Clause 13: handing a clip to this machine's player is the host's own act, so the
             // answer decides whether it is handed over at all (ADR 3201).
             crate::app::Pending::Media {
@@ -1239,6 +1299,32 @@ impl App {
                 document,
                 handed,
             } => self.media_answered(id, &document, handed, proceed),
+        }
+    }
+
+    /// The person's answer about one of the two acts ADR 3991 gave levels to.
+    fn acted(&mut self, about: crate::app::Pending, proceed: bool) {
+        match about {
+            // §12.7.6.4: a `no` reads nothing and the core says the import declined.
+            crate::app::Pending::Import { purpose, name } => {
+                let bytes = if proceed {
+                    self.supply(purpose, &name)
+                } else {
+                    println!("note: {}", viewer_host::policy::import_declined(&name));
+                    None
+                };
+                self.dispatch(Command::Supply { purpose, bytes });
+            }
+            // Table 29: a `yes` presents the document full screen as its catalog asked.
+            crate::app::Pending::FullScreen => {
+                if proceed {
+                    self.presenting.enter();
+                    self.begin_presentation();
+                } else {
+                    println!("note: {}", viewer_host::policy::full_screen_declined());
+                }
+            }
+            _ => {}
         }
     }
 

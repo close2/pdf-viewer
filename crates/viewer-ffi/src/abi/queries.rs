@@ -559,6 +559,52 @@ pub unsafe extern "C" fn quorra_trusted_list_reference(
     }
 }
 
+/// How many signatures the focused document carries, in the order `QUORRA_ACT_SIGNED_REVISION`
+/// opens their signed revisions (ISO 32000-2 §12.8.1 NOTE 1, ADR 3992).
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_signatures(viewer: *const Session, count: *mut usize) -> c_int {
+    let (Some(viewer), Some(count)) = (viewer.as_ref(), count.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    match viewer.signatures() {
+        Ok(named) => {
+            *count = named.len();
+            Status::Ok.code()
+        }
+        Err(status) => status.code(),
+    }
+}
+
+/// One signature, named in one sentence: its place, and Table 255's `/Name` and `/M` where the
+/// signature dictionary states them.
+///
+/// # Safety
+///
+/// See the module documentation. `out` is writable for `cap` bytes, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_signature(
+    viewer: *const Session,
+    index: usize,
+    out: *mut c_char,
+    cap: usize,
+    needed: *mut usize,
+) -> c_int {
+    let Some(viewer) = viewer.as_ref() else {
+        return Status::NullArgument.code();
+    };
+    match viewer.signatures() {
+        Ok(named) => match named.get(index) {
+            Some(sentence) => copy_out(sentence, out, cap, needed),
+            None => Status::OutOfRange.code(),
+        },
+        Err(status) => status.code(),
+    }
+}
+
 /// How many control kinds this library defines, and the name of one.
 ///
 /// The pair `quorra_event_kind_count` and `quorra_event_kind_name` make for an event, and for the same

@@ -379,7 +379,17 @@ impl Bridge {
     /// is already attached. `update_if_active` does nothing at all while no assistive technology
     /// is present, which is what makes calling this on every page turn free.
     pub fn publish(&mut self, view: &crate::DocumentView) {
-        let update = crate::tree::build(view);
+        self.publish_drawn(view, &[]);
+    }
+
+    /// [`Self::publish`], with each untagged page's text in the order the page draws it, as
+    /// [`crate::tree::build_drawn`] takes it (ADR 3993).
+    pub fn publish_drawn(
+        &mut self,
+        view: &crate::DocumentView,
+        drawn: &[Option<&viewer_core::DrawnText>],
+    ) {
+        let update = crate::tree::build_drawn(view, drawn);
         if let Ok(mut held) = self.current.lock() {
             *held = Some(update.clone());
         }
@@ -396,7 +406,8 @@ impl Bridge {
     /// [`Self::publish`] is the borrowed form underneath it and stays public for a host that has
     /// assembled the view some other way — the headless harness and this crate's own tests.
     pub fn speak(&mut self, reading: &crate::Reading) {
-        reading.with_view(|view| self.publish(view));
+        let drawn = reading.drawn();
+        reading.with_view(|view| self.publish_drawn(view, &drawn));
     }
 
     /// Tells the platform where the window is, which is what X11 needs to place a node.

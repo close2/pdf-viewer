@@ -327,6 +327,8 @@ fn main() {
         separations,
         launched_documents,
         media_files,
+        import_data,
+        full_screen,
         ..
     } = settings;
     // Copied rather than moved: the policy goes to the thread that opens the document *and* stays
@@ -337,7 +339,9 @@ fn main() {
         .with(viewer_host::ActLevel::Submissions(submissions))
         .with(viewer_host::ActLevel::Scripts(reader.scripts))
         .with(viewer_host::ActLevel::LaunchedDocuments(launched_documents))
-        .with(viewer_host::ActLevel::MediaFiles(media_files));
+        .with(viewer_host::ActLevel::MediaFiles(media_files))
+        .with(viewer_host::ActLevel::ImportedData(import_data))
+        .with(viewer_host::ActLevel::FullScreen(full_screen));
     let archive = reader.archive.clone();
     let trusting = reader.trusting();
     // One look for the sound helper, which only the first sound starts (ADR 3417).

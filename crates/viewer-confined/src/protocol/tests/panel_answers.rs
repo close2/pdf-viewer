@@ -1247,12 +1247,14 @@ fn every_panel_answer_round_trips() {
             nodes: nodes.clone(),
             widgets: Vec::new(),
             tagging: viewer_core::Tagging::Reached,
+            drawn: None,
         },
         viewer_core::PageStructure {
             page: 4,
             nodes: Vec::new(),
             widgets: nodes.clone(),
             tagging: viewer_core::Tagging::Untagged,
+            drawn: None,
         },
         // ADR 1393: a tagged document's page its structure reaches nothing on is empty too,
         // and has to arrive as that rather than as the untagged page above.
@@ -1261,6 +1263,7 @@ fn every_panel_answer_round_trips() {
             nodes: Vec::new(),
             widgets: Vec::new(),
             tagging: viewer_core::Tagging::Unreached { marked: true },
+            drawn: None,
         },
     ];
     let Reply::Accessibility(read) = round_trip(&Answer::Accessibility(pages.clone())) else {
