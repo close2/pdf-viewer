@@ -198,7 +198,7 @@ fn an_fdf_on_a_server_is_fetched_and_imported_into_the_document_that_asked() {
     };
     // The name decides the format, not the server's `application/octet-stream`.
     assert_eq!((answers, format), (Answered::Import, DataFormat::Fdf));
-    assert!(note.contains("answered 200"), "{note}");
+    assert!(note.words().contains("answered 200"), "{note}");
 
     let said = notes(viewer.handle(Command::Respond {
         document,
@@ -253,7 +253,7 @@ fn each_level_answers_and_refuse_fetches_nothing() {
     let Sending::Warn(warned) = may_fetch_import(&url, Submissions::Warn) else {
         panic!("warn fetches and says so");
     };
-    assert!(warned.contains("without asking"), "{warned}");
+    assert!(warned.told().contains("without asking"), "{warned}");
     assert_eq!(may_fetch_import(&url, Submissions::Send), Sending::Send);
     assert_eq!(Submissions::default(), Submissions::Ask);
 
@@ -297,7 +297,8 @@ fn an_answer_over_the_bound_is_refused_by_name() {
         panic!("an answer over the bound is no import");
     };
     assert!(
-        said.starts_with(&format!("import-data: {url} was not fetched — ")),
+        said.words()
+            .starts_with(&format!("import-data: {url} was not fetched — ")),
         "{said}"
     );
 }
@@ -344,6 +345,6 @@ fn an_error_status_imports_nothing() {
     let Reply::Say(said) = returned.reply() else {
         panic!("a 404 is no import");
     };
-    assert!(said.contains("answered 404"), "{said}");
-    assert!(said.ends_with("nothing was imported"), "{said}");
+    assert!(said.words().contains("answered 404"), "{said}");
+    assert!(said.words().ends_with("nothing was imported"), "{said}");
 }

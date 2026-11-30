@@ -446,18 +446,19 @@ pub enum Reply {
         format: DataFormat,
         /// The body.
         bytes: Vec<u8>,
-        /// What to say about the exchange before the import says what it applied.
-        note: String,
+        /// What to say about the exchange before the import says what it applied, told where the
+        /// level's warning is in it (ADR 4062).
+        note: crate::Said,
     },
     /// A PDF: open it beside the document that sent the form.
     Document {
         /// The body.
         bytes: Vec<u8>,
-        /// What to say about the exchange.
-        note: String,
+        /// What to say about the exchange, told where the level's warning is in it.
+        note: crate::Said,
     },
-    /// Say this, and do nothing else.
-    Say(String),
+    /// Say this, and do nothing else — told where the level's warning is in it.
+    Say(crate::Said),
 }
 
 /// The media types an FDF answer may arrive under.
@@ -477,19 +478,16 @@ pub const XFDF_TYPES: [&str; 2] = ["application/xfdf", "application/vnd.adobe.xf
 /// request was accepted; anything else is said, with its media type, and not imported — a form
 /// filled from an error page would be a form filled from something the server did not mean.
 #[must_use]
-pub fn reply(url: &str, response: Response, warned: Option<&str>) -> Reply {
+pub fn reply(url: &str, response: Response, warned: Option<&crate::Warning>) -> Reply {
     use std::fmt::Write as _;
 
     let media = response.media_type.as_deref().unwrap_or("no media type");
-    let mut note = format!(
+    let note = format!(
         "submit-form: {url} answered {} ({media}, {} byte(s))",
         response.status,
         response.body.len()
     );
-    if let Some(warned) = warned {
-        note.push_str(" — ");
-        note.push_str(warned);
-    }
+    let mut note = crate::Said::with(note, warned);
     if !(200..300).contains(&response.status) {
         if let Some(location) = &response.location {
             // `fmt::Write for String` never answers `Err`: the discard is that infallibility.
@@ -548,19 +546,21 @@ fn form_data(response: &Response) -> Option<DataFormat> {
 /// both routes. Only a 2xx is imported, for [`reply`]'s reason; a body that is not the format its
 /// name says is reported by the import that reads it (ADR 1527).
 #[must_use]
-pub fn fetched(url: &str, format: DataFormat, response: Response, warned: Option<&str>) -> Reply {
+pub fn fetched(
+    url: &str,
+    format: DataFormat,
+    response: Response,
+    warned: Option<&crate::Warning>,
+) -> Reply {
     use std::fmt::Write as _;
 
     let media = response.media_type.as_deref().unwrap_or("no media type");
-    let mut note = format!(
+    let note = format!(
         "import-data: {url} answered {} ({media}, {} byte(s))",
         response.status,
         response.body.len()
     );
-    if let Some(warned) = warned {
-        note.push_str(" — ");
-        note.push_str(warned);
-    }
+    let mut note = crate::Said::with(note, warned);
     if !(200..300).contains(&response.status) {
         if let Some(location) = &response.location {
             // `fmt::Write for String` never answers `Err`: the discard is that infallibility.
@@ -611,7 +611,7 @@ pub struct Returned {
     pub url: String,
     /// [`Submissions::Warn`](crate::policy::Submissions::Warn)'s sentence, where the level asked
     /// for one.
-    pub warned: Option<String>,
+    pub warned: Option<crate::Warning>,
     /// What the server answered, or why nothing was.
     pub answer: Result<Response, TransmitError>,
 }
@@ -663,20 +663,20 @@ impl Returned {
             // connect included — in the one sentence that ends by saying where the policy's
             // constraints are enforced from.
             (Asked::Policy(policy), answer) => {
-                crate::policy::signature_policy_fetched(&policy, answer, self.warned.as_deref())
+                crate::policy::signature_policy_fetched(&policy, answer, self.warned.as_ref())
             }
-            (Asked::Submission, Ok(response)) => reply(&self.url, response, self.warned.as_deref()),
+            (Asked::Submission, Ok(response)) => reply(&self.url, response, self.warned.as_ref()),
             (Asked::Import(format), Ok(response)) => {
-                fetched(&self.url, format, response, self.warned.as_deref())
+                fetched(&self.url, format, response, self.warned.as_ref())
             }
-            (Asked::Submission, Err(error)) => Reply::Say(format!(
+            (Asked::Submission, Err(error)) => Reply::Say(crate::Said::plain(format!(
                 "submit-form: {} was not answered — {error}",
                 self.url
-            )),
-            (Asked::Import(_), Err(error)) => Reply::Say(format!(
+            ))),
+            (Asked::Import(_), Err(error)) => Reply::Say(crate::Said::plain(format!(
                 "import-data: {} was not fetched — {error}",
                 self.url
-            )),
+            ))),
         }
     }
 }
@@ -725,7 +725,7 @@ impl Submitter {
         &mut self,
         document: DocumentId,
         submission: Submission,
-        warned: Option<String>,
+        warned: Option<crate::Warning>,
         wake: Option<Box<dyn Fn() + Send>>,
     ) -> Result<(), String> {
         let sender = self.sender.clone();
@@ -762,7 +762,7 @@ impl Submitter {
         &mut self,
         document: DocumentId,
         url: String,
-        warned: Option<String>,
+        warned: Option<crate::Warning>,
         wake: Option<Box<dyn Fn() + Send>>,
     ) -> Result<(), String> {
         let format = pdf_model::action::data_format(&url);
@@ -803,7 +803,7 @@ impl Submitter {
         &mut self,
         document: DocumentId,
         policy: pdf_signature::policy::PublishedPolicy,
-        warned: Option<String>,
+        warned: Option<crate::Warning>,
         wake: Option<Box<dyn Fn() + Send>>,
     ) -> Result<(), String> {
         let sender = self.sender.clone();
@@ -938,7 +938,7 @@ mod tests {
             answered(500, Some("application/vnd.fdf"), b"%FDF"),
             None,
         ) {
-            Reply::Say(note) => assert!(note.contains("answered 500"), "{note}"),
+            Reply::Say(note) => assert!(note.words().contains("answered 500"), "{note}"),
             other => panic!("{other:?}"),
         }
         match reply(
@@ -946,7 +946,7 @@ mod tests {
             answered(200, Some("text/html"), b"<p>thanks</p>"),
             None,
         ) {
-            Reply::Say(note) => assert!(note.contains("text/html"), "{note}"),
+            Reply::Say(note) => assert!(note.words().contains("text/html"), "{note}"),
             other => panic!("{other:?}"),
         }
     }

@@ -69,23 +69,31 @@ impl Window {
         &mut self,
         document: &str,
         handed: &viewer_host::Handed,
-        note: Option<&str>,
+        note: Option<&viewer_host::Said>,
     ) {
         let host = ForTheHost::default();
         let said = viewer_host::policy::hand_over_media_to(document, handed, note, &host);
         for owed in host.opened.into_inner() {
             self.owing.owe(owed);
         }
-        self.say(&said);
+        self.speak(&said);
     }
 
     /// [`viewer_host::native_window::NativeWindow::hand_launched_over`] for a window whose host
-    /// opens files.
-    pub(super) fn launched_for_the_host(&mut self, name: &str, path: &Path) {
+    /// opens files, saying so with `warning`, told, where the level gave one (ADR 4062).
+    pub(super) fn launched_for_the_host(
+        &mut self,
+        name: &str,
+        path: &Path,
+        warning: Option<&viewer_host::Warning>,
+    ) {
         match path_text(path) {
             Ok(text) => {
                 self.owing.owe(Owed::OpenFile(text));
-                self.say(&viewer_host::policy::handed_to(name, HOST_OPENER));
+                self.speak(&viewer_host::Said::with(
+                    viewer_host::policy::handed_to(name, HOST_OPENER),
+                    warning,
+                ));
             }
             Err(why) => self.say(&format!("Launch: {name} could not be handed over — {why}")),
         }

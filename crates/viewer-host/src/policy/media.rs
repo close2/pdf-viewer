@@ -178,8 +178,9 @@ pub enum Handing {
     Hand {
         /// What is handed over.
         handed: Handed,
-        /// [`MediaFiles::Warn`]'s sentence, said after the hand-over.
-        note: Option<String>,
+        /// What is said after the hand-over: [`MediaFiles::Warn`]'s warning, told, or why a
+        /// sound went to the player rather than being played here (ADR 4062).
+        note: Option<crate::Said>,
     },
     /// Put this question to the person, and hand it over on a `yes`.
     Ask {
@@ -304,8 +305,8 @@ pub fn handing_without_helper(
         Handing::Hand { handed, note } => Handing::Hand {
             handed,
             note: Some(match note {
-                Some(note) => format!("{why}; {note}"),
-                None => why,
+                Some(note) => note.after(&format!("{why}; ")),
+                None => crate::Said::plain(why),
             }),
         },
         Handing::Ask {
@@ -359,11 +360,11 @@ fn leveled(
             },
             MediaFiles::Warn => Handing::Hand {
                 handed,
-                note: Some(format!(
+                note: Some(crate::Said::from(crate::Warning::new(format!(
                     "it was played without asking you first, because this reader is set to \
                      {MEDIA_FILES}{}",
                     MediaFiles::Warn.as_str()
-                )),
+                )))),
             },
             MediaFiles::Open => Handing::Hand { handed, note: None },
         };
@@ -385,11 +386,11 @@ fn leveled(
         },
         MediaFiles::Warn => Handing::Hand {
             handed,
-            note: Some(format!(
+            note: Some(crate::Said::from(crate::Warning::new(format!(
                 "it was handed over without asking you first, because this reader is set to \
                  {MEDIA_FILES}{}",
                 MediaFiles::Warn.as_str()
-            )),
+            )))),
         },
         MediaFiles::Open => Handing::Hand { handed, note: None },
     }
@@ -760,9 +761,9 @@ pub fn not_opened(opener: &str, handled: &str, why: &str) -> String {
 
 /// [`hand_media`] as a window carries it out: through [`Portal`], into [`media_directory`], with
 /// [`MediaFiles::Warn`]'s `note` after a hand-over that happened. The answer is the sentence to say
-/// either way.
+/// either way, told where the warning is in it (ADR 4062).
 #[must_use]
-pub fn hand_over_media(document: &str, handed: &Handed, note: Option<&str>) -> String {
+pub fn hand_over_media(document: &str, handed: &Handed, note: Option<&crate::Said>) -> crate::Said {
     hand_over_media_to(document, handed, note, &Portal::default())
 }
 
@@ -772,15 +773,13 @@ pub fn hand_over_media(document: &str, handed: &Handed, note: Option<&str>) -> S
 pub fn hand_over_media_to(
     document: &str,
     handed: &Handed,
-    note: Option<&str>,
+    note: Option<&crate::Said>,
     opener: &dyn Opener,
-) -> String {
+) -> crate::Said {
+    // A hand-over that failed did nothing without asking, so its sentence carries no warning.
     match hand_media(document, handed, &media_directory(), opener) {
-        Ok(said) => match note {
-            Some(note) => format!("{said} — {note}"),
-            None => said,
-        },
-        Err(why) => why,
+        Ok(said) => crate::Said::plain(said).followed_by(note),
+        Err(why) => crate::Said::plain(why),
     }
 }
 

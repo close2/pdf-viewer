@@ -73,7 +73,7 @@ impl Host {
         &mut self,
         document: DocumentId,
         submission: Submission,
-        warned: Option<String>,
+        warned: Option<viewer_host::Warning>,
     ) {
         eprintln!(
             "{}",
@@ -90,7 +90,7 @@ impl Host {
         &mut self,
         document: DocumentId,
         url: String,
-        warned: Option<String>,
+        warned: Option<viewer_host::Warning>,
     ) {
         eprintln!("{}", viewer_host::fetch_note(&url, None));
         if let Err(sentence) = self.submitter.fetch(document, url, warned, None) {

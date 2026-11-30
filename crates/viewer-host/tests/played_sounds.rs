@@ -429,7 +429,7 @@ fn the_four_levels_answer_a_sound_played_here() {
     ));
     assert!(matches!(
         at(MediaFiles::Warn, Some(sound.clone())),
-        Handing::Hand { handed: Handed::Here { .. }, note: Some(note) } if note.contains("played without asking")
+        Handing::Hand { handed: Handed::Here { .. }, note: Some(note) } if note.words().contains("played without asking")
     ));
     assert!(matches!(
         at(MediaFiles::Open, None),

@@ -168,6 +168,7 @@ pub mod printing;
 pub mod reader;
 pub mod report;
 pub mod restriction;
+pub mod said;
 pub mod saving;
 pub mod script_asks;
 pub mod script_timers;
@@ -248,6 +249,7 @@ pub use restriction::{
     Act, ActEntry, ActLevel, Chose, Entry, Question, Restrictions, Row, Scope, Subject, act_chosen,
     asked, chosen, declined, told,
 };
+pub use said::{Said, Warning};
 pub use status::{
     cannot_open, drew_after_all, no_pages, on_screen, still_drawing, stopped_drawing,
 };

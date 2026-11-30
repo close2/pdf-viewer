@@ -280,6 +280,63 @@ fn send_fetches_without_asking() {
     std::fs::remove_file(&path).expect("the fixture is removed");
 }
 
+/// One empty page whose catalog asks for Table 147's `/HideWindowUI`.
+fn hiding(path: &Path) {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /ViewerPreferences << /HideWindowUI true >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << >> >>",
+    ];
+    let mut pdf = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        writeln!(
+            pdf,
+            "{} 0 obj\n{object}\nendobj",
+            index.checked_add(1).expect("three fixture objects")
+        )
+        .expect("write");
+    }
+    let start = pdf.len();
+    pdf.push_str("xref\n0 4\n0000000000 65535 f \n");
+    for offset in offsets {
+        writeln!(pdf, "{offset:010} 00000 n ").expect("write");
+    }
+    write!(
+        pdf,
+        "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"
+    )
+    .expect("write");
+    std::fs::write(path, pdf).expect("fixture");
+}
+
+/// `warn` fetches without a question, and its warning is heard whatever the document asked of the
+/// window's furniture: Table 147's `/HideWindowUI` hides the status line, and the sentence saying
+/// the lists were fetched without asking brings it back (review 2388 finding Y19, ADR 4062).
+#[test]
+fn warn_is_heard_where_the_document_hid_the_status_line() {
+    let (base, server) = serve_once();
+    let directory = configured("warn", &format!("{base}/eu-lotl.xml"));
+    let (mut window, path) = window_on("warn", Some(&directory), Submissions::Warn, hiding);
+    assert!(!window.state.presenting.chrome().window_ui, "/HideWindowUI");
+    assert_eq!(press(&mut window), (ActKind::Nothing, 0.0));
+    let (_, asked) = owed(&mut window);
+    assert!(asked.is_empty(), "{asked:?}");
+    let said = refreshed(&mut window);
+    server.join().expect("the server ran");
+    assert!(
+        said.iter()
+            .any(|line| line.contains("without asking you first")),
+        "{said:?}"
+    );
+    assert!(
+        window.state.presenting.chrome().window_ui,
+        "the warning brought the hidden status line back: {said:?}"
+    );
+    std::fs::remove_file(&path).expect("the fixture is removed");
+}
+
 /// The signed document `signed_under_a_policy` generates.
 fn signed(path: &Path) {
     std::fs::write(path, signed_under_a_policy::document()).expect("fixture");

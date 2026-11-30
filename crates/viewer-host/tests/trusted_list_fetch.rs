@@ -188,7 +188,8 @@ fn a_lotl_the_server_does_not_answer_with_keeps_the_directory_as_it_was() {
     );
     assert!(
         said.iter()
-            .any(|line| line.contains("nothing was kept") && line.contains("answered 404")),
+            .any(|line| line.words().contains("nothing was kept")
+                && line.words().contains("answered 404")),
         "{said:?}"
     );
     assert_eq!(files(&directory), before);
@@ -206,17 +207,23 @@ fn an_answer_clause_4_1_does_not_authenticate_is_not_kept() {
         &directory,
         Instant::from_unix_seconds(NOW),
         &[],
-        Some("fetched without asking"),
+        Some(&viewer_host::Warning::new(
+            "fetched without asking".to_owned(),
+        )),
     );
     server.join().expect("the server ran");
     assert_eq!(
-        said.first().map(String::as_str),
+        said.first().map(viewer_host::Said::words),
         Some("trusted lists: fetched without asking")
     );
     assert!(
+        said.first().is_some_and(viewer_host::Said::warns),
+        "the level's warning is told (ADR 4062)"
+    );
+    assert!(
         said.iter()
-            .any(|line| line.contains("LOTL_VERIFICATION_FAILED")
-                && line.contains("nothing fetched was kept")),
+            .any(|line| line.words().contains("LOTL_VERIFICATION_FAILED")
+                && line.words().contains("nothing fetched was kept")),
         "{said:?}"
     );
     assert_eq!(files(&directory), before);
@@ -365,7 +372,7 @@ fn a_refresh_hands_the_core_the_lists_it_kept() {
         refreshed
             .said
             .iter()
-            .any(|line| line.contains("LOTL_VERIFICATION_PASSED")),
+            .any(|line| line.words().contains("LOTL_VERIFICATION_PASSED")),
         "{:?}",
         refreshed.said
     );
@@ -510,7 +517,10 @@ fn a_referenced_list_is_named_fetched_and_handed_to_the_core() {
     let after = names(&refreshed.trust);
     assert!(after.contains(&stored_name(MIRROR)), "{after:?}");
     assert!(
-        refreshed.said.iter().any(|line| line.contains(MIRROR)),
+        refreshed
+            .said
+            .iter()
+            .any(|line| line.words().contains(MIRROR)),
         "{:?}",
         refreshed.said
     );

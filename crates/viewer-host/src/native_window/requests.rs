@@ -264,7 +264,7 @@ pub(super) fn answer<W: NativeWindow + ?Sized>(window: &mut W, about: Asked, pro
         about @ (Asked::Import { .. } | Asked::FullScreen) => acted(window, about, proceed),
         Asked::LaunchedDocument { name, path } => {
             if proceed {
-                window.hand_launched_over(&name, &path, &crate::policy::handed(&name));
+                window.hand_launched_over(&name, &path, None);
             } else {
                 window.say(&crate::remote_declined(Purpose::LaunchDocument, &name));
             }
@@ -406,7 +406,7 @@ fn trusted_lists_answered<W: NativeWindow + ?Sized>(
 fn start_refresh<W: NativeWindow + ?Sized>(
     window: &mut W,
     references: Vec<String>,
-    warned: Option<String>,
+    warned: Option<crate::Warning>,
 ) {
     let trusting = window.state().trusting.clone();
     if let Some(directory) = &trusting.trusted_lists {
@@ -499,7 +499,7 @@ pub(super) fn extracted<W: NativeWindow + ?Sized>(
     ) {
         crate::Unpacking::Open => window.open_embedded(document, name, bytes, fragment),
         crate::Unpacking::Warn(note) => {
-            window.say(&note);
+            window.warn(&note);
             window.open_embedded(document, name, bytes, fragment);
         }
         crate::Unpacking::Refuse(why) => window.tell(&why),
@@ -545,7 +545,7 @@ fn start_fetch<W: NativeWindow + ?Sized>(
     window: &mut W,
     document: DocumentId,
     url: String,
-    warned: Option<String>,
+    warned: Option<crate::Warning>,
 ) {
     window.say(&crate::fetch_note(&url, None));
     let first = !window.state().looking();
@@ -685,7 +685,7 @@ fn remote<W: NativeWindow + ?Sized>(
             let bytes = read_remote(window, purpose, name, &path);
             if let Some(read) = bytes.as_deref() {
                 if let Some(note) = note {
-                    window.say(&note);
+                    window.warn(&note);
                 }
                 window.offer_a_name(&path, read, purpose, queue);
                 if purpose == Purpose::LaunchDocument {
@@ -727,7 +727,9 @@ fn launched_elsewhere<W: NativeWindow + ?Sized>(
     match crate::policy::launched(path, name, read, level) {
         None => {}
         Some(crate::Launched::Program(said) | crate::Launched::Refuse(said)) => window.tell(&said),
-        Some(crate::Launched::Hand(said)) => window.hand_launched_over(name, path, &said),
+        Some(crate::Launched::Hand { warning }) => {
+            window.hand_launched_over(name, path, warning.as_ref());
+        }
         Some(crate::Launched::Ask(question)) => window.ask(
             Asked::LaunchedDocument {
                 name: name.to_owned(),

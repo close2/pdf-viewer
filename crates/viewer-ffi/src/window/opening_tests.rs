@@ -174,7 +174,7 @@ fn a_launched_document_is_owed_to_the_host() {
     let (mut window, pdf) = window("launched", MediaFiles::Ask);
     let letter = pdf.with_extension("txt");
     std::fs::write(&letter, "a letter").expect("the launched file");
-    window.hand_launched_over("letter.txt", &letter, "not this sentence");
+    window.hand_launched_over("letter.txt", &letter, None);
     let records = owed(&mut window);
     assert!(
         records

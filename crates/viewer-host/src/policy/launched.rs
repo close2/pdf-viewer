@@ -128,8 +128,13 @@ pub fn launched_documents(word: &str) -> Result<LaunchedDocuments, String> {
 pub enum Launched {
     /// A program: started at no level. The sentence says which and why.
     Program(String),
-    /// Hand it to [`hand_over`] now, then say this.
-    Hand(String),
+    /// Hand it to [`hand_over`] now, then say [`handed`]'s sentence — or the opener's own — with
+    /// [`LaunchedDocuments::Warn`]'s warning after it where the level asks for one, told whatever
+    /// the document asked of the window (ADR 4062).
+    Hand {
+        /// [`LaunchedDocuments::Warn`]'s sentence; `None` at [`LaunchedDocuments::Open`].
+        warning: Option<crate::Warning>,
+    },
     /// Put this question to the person, and hand it over on a `yes`.
     Ask(crate::restriction::Question),
     /// Do not hand it over. The sentence says why.
@@ -166,12 +171,14 @@ pub fn launched(
             LaunchedDocuments::Ask.as_str()
         )),
         LaunchedDocuments::Ask => Launched::Ask(asked_to_hand_over(name, path)),
-        LaunchedDocuments::Warn => Launched::Hand(format!(
-            "Launch: {name} was handed to this machine's own handler ({URI_HANDLER}) without \
-             asking you first, because this reader is set to {LAUNCHED_DOCUMENTS}{}",
-            LaunchedDocuments::Warn.as_str()
-        )),
-        LaunchedDocuments::Open => Launched::Hand(handed(name)),
+        LaunchedDocuments::Warn => Launched::Hand {
+            warning: Some(crate::Warning::new(format!(
+                "it was handed over without asking you first, because this reader is set to \
+                 {LAUNCHED_DOCUMENTS}{}",
+                LaunchedDocuments::Warn.as_str()
+            ))),
+        },
+        LaunchedDocuments::Open => Launched::Hand { warning: None },
     })
 }
 
@@ -335,11 +342,12 @@ mod tests {
         ));
         assert!(matches!(
             at(LaunchedDocuments::Warn),
-            Some(Launched::Hand(said)) if said.contains("without asking")
+            Some(Launched::Hand { warning: Some(warning) })
+                if warning.told().contains("without asking")
         ));
         assert!(matches!(
             at(LaunchedDocuments::Open),
-            Some(Launched::Hand(_))
+            Some(Launched::Hand { warning: None })
         ));
     }
 

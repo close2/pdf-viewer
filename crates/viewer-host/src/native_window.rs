@@ -690,6 +690,22 @@ pub trait NativeWindow {
         self.say(what);
     }
 
+    /// Tells a reader's `warn` level's sentence, as [`Self::tell`] tells a refusal: a warning
+    /// is owed where the reader sees it whatever the document asked of the window (review 2388
+    /// finding Y19, ADR 4062).
+    fn warn(&mut self, warning: &crate::Warning) {
+        self.tell(warning.told());
+    }
+
+    /// Says a [`crate::Said`]: told where a warning is in it, said where none is (ADR 4062).
+    fn speak(&mut self, said: &crate::Said) {
+        if said.warns() {
+            self.tell(said.words());
+        } else {
+            self.say(said.words());
+        }
+    }
+
     /// Runs one command through the viewer and answers everything it produced.
     fn dispatch(&mut self, command: Command);
 
@@ -1337,9 +1353,9 @@ pub trait NativeWindow {
             crate::Handing::Hand {
                 handed: crate::Handed::Here { name, sound },
                 note,
-            } => self.play_here(document, &label, &name, sound, note.as_deref()),
+            } => self.play_here(document, &label, &name, sound, note.as_ref()),
             crate::Handing::Hand { handed, note } => {
-                self.hand_media_over(&label, &handed, note.as_deref());
+                self.hand_media_over(&label, &handed, note.as_ref());
             }
             crate::Handing::Ask { handed, question } => self.ask(
                 Asked::Media {
@@ -1362,7 +1378,7 @@ pub trait NativeWindow {
         document: &str,
         name: &str,
         sound: viewer_core::SoundData,
-        note: Option<&str>,
+        note: Option<&crate::Said>,
     ) {
         let first = !self.state().looking();
         let wake = (!self.state().sounds.started()).then(|| self.sound_wake());
@@ -1385,7 +1401,11 @@ pub trait NativeWindow {
             self.look_at_the_pictures();
         }
         if let Some(note) = note {
-            self.tell(&format!("{document}: the sound {name:?} {note}"));
+            self.speak(
+                &note
+                    .clone()
+                    .after(&format!("{document}: the sound {name:?} ")),
+            );
         }
         if first && self.state().looking() {
             self.look_for_answers();
@@ -1445,22 +1465,28 @@ pub trait NativeWindow {
     /// became of it: through the desktop portal, whose failure after the call is taken in with the
     /// window's other answers and said here (ADR 3219). The C ABI's window hands it to the program
     /// hosting it instead, which is the platform's own (ADR 3217).
-    fn hand_media_over(&mut self, document: &str, handed: &crate::Handed, note: Option<&str>) {
+    fn hand_media_over(
+        &mut self,
+        document: &str,
+        handed: &crate::Handed,
+        note: Option<&crate::Said>,
+    ) {
         let first = !self.state().looking();
         let portal = self.state().portal_calls.portal();
         let said = crate::policy::hand_over_media_to(document, handed, note, &portal);
-        self.say(&said);
+        self.speak(&said);
         if first && self.state().looking() {
             self.look_for_answers();
         }
     }
 
-    /// Hands §12.6.4.6's launched document at `path` to this machine's own handler, saying `said`
-    /// once it is started and the reason where it could not be (ADR 2171). The C ABI's window
+    /// Hands §12.6.4.6's launched document at `path` to this machine's own handler, saying so
+    /// once it is started — with `warning`, told, where the level gave one (ADR 4062) — and the
+    /// reason where it could not be (ADR 2171). The C ABI's window
     /// hands it to the program hosting it instead (ADR 3217).
-    fn hand_launched_over(&mut self, name: &str, path: &Path, said: &str) {
+    fn hand_launched_over(&mut self, name: &str, path: &Path, warning: Option<&crate::Warning>) {
         match crate::policy::hand_over(path) {
-            Ok(()) => self.say(said),
+            Ok(()) => self.speak(&crate::Said::with(crate::policy::handed(name), warning)),
             Err(error) => self.say(&format!(
                 "Launch: {name} could not be handed over — {error}"
             )),
@@ -1715,7 +1741,7 @@ pub trait NativeWindow {
         &mut self,
         document: DocumentId,
         submission: pdf_model::submission::Submission,
-        warned: Option<String>,
+        warned: Option<crate::Warning>,
     ) {
         self.say(&crate::policy::submission_note(&submission, None));
         let first = !self.state().looking();
@@ -1739,7 +1765,7 @@ pub trait NativeWindow {
         &mut self,
         document: DocumentId,
         policy: crate::PublishedPolicy,
-        warned: Option<String>,
+        warned: Option<crate::Warning>,
     ) {
         self.say(&crate::policy::policy_fetch_note(&policy));
         let first = !self.state().looking();
@@ -2520,7 +2546,7 @@ pub trait NativeWindow {
                     bytes,
                     note,
                 } => {
-                    self.say(&note);
+                    self.speak(&note);
                     self.dispatch(Command::Respond {
                         document,
                         answers,
@@ -2529,19 +2555,23 @@ pub trait NativeWindow {
                         bytes,
                     });
                 }
-                crate::submit::Reply::Document { bytes, note } => {
+                crate::submit::Reply::Document { bytes, mut note } => {
                     match crate::submit::keep_answer(&bytes) {
                         Ok(path) => {
-                            self.say(&format!("{note}; kept at {}", path.display()));
+                            note.push_str(&format!("; kept at {}", path.display()));
+                            self.speak(&note);
                             self.state_mut()
                                 .arrivals
                                 .wait(crate::Named::file(path), false);
                             self.open_the_next();
                         }
-                        Err(sentence) => self.say(&format!("{note}; {sentence}")),
+                        Err(sentence) => {
+                            note.push_str(&format!("; {sentence}"));
+                            self.speak(&note);
+                        }
                     }
                 }
-                crate::submit::Reply::Say(note) => self.say(&note),
+                crate::submit::Reply::Say(note) => self.speak(&note),
             }
             if let Some(command) = follow_up {
                 self.dispatch(command);
@@ -2551,7 +2581,7 @@ pub trait NativeWindow {
         // handed to the core, which words every verdict from it afresh (ADR 2886).
         if let Some(refreshed) = self.state_mut().refresher.collect() {
             for line in &refreshed.said {
-                self.say(line);
+                self.speak(line);
             }
             self.dispatch(Command::Trust(refreshed.trust));
         }
