@@ -40,7 +40,8 @@
 //! certificate (h)). [`determine`] runs this tree's verdict again over the listed service's
 //! identities under exactly those constraints — [`crate::trust::PathInputs::revocation_issuance`]
 //! for the freshness, [`crate::trust::EndEntityAnchors::Unconstrained`] for d) and
-//! [`Acceptance::RevocationMustBeGood`] for the check — and its [`Valid`] is the `TOTAL-PASSED`
+//! [`Acceptance::RevocationMustBeGood`] for the check, except on the path of no certificates d)
+//! makes, where no status is owed (ADR 4059) — and its [`Valid`] is the `TOTAL-PASSED`
 //! REQ-4.4.2-06 c) asks for. A host's own acceptance of an unknown status, which may make the word
 //! *valid* sayable, does not make this one.
 //!
@@ -297,13 +298,20 @@ pub fn determine(valid: &Valid, asked: &Asked<'_, '_>) -> Option<Level> {
     );
     let total_passed = references_its_certificate
         && Anchored::listed(&trust, listing.as_ref().clone()).is_some_and(|anchored| {
+            // REQ-4.2-03 c) i): the status is checked, and an unknown one is not accepted —
+            // except on a path of no certificates, whose target d) holds to no constraint, so
+            // there is no status owed (ADR 4005, ADR 4059).
+            let acceptance = if anchored.path_length() == 0 {
+                Acceptance::UnknownRevocationAccepted
+            } else {
+                Acceptance::RevocationMustBeGood
+            };
             Verdict::reached(
                 asked.integrity,
                 asked.binding,
                 asked.authenticity,
                 &anchored,
-                // REQ-4.2-03 c) i): the status is checked, and an unknown one is not accepted.
-                Acceptance::RevocationMustBeGood,
+                acceptance,
                 asked.timestamps,
                 when,
             )

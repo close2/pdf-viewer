@@ -559,6 +559,17 @@ pub enum EndEntityAnchors {
     /// is accepted with no constraint applied — no validity, no revocation, no policy — as a path
     /// of no certificates beneath the anchor.
     Unconstrained,
+    /// Step 1) b)'s acceptance as a local configuration may give it, with RFC 5280 section 6.1.3
+    /// (a)(2)'s validity still asked of the target: an end-entity anchor current at the instant
+    /// asked about is a path of no certificates, and one that is not is refused as
+    /// [`PathRefusal::NotCurrent`] — the refusal any path gives it.
+    ///
+    /// This is the reader's own verdict (ISO 32000-2 §12.8.3.4.5 (b)), where a list naming the
+    /// signer's certificate as a service identity is a constraint of the EU validation and not
+    /// a waiver of the signer's validity (review 2388 Y11, ADR 4059). Revocation stays
+    /// [`Revocation::NotChecked`] — no issuer's key is on the path to verify a status with — and
+    /// [`crate::verdict::Acceptance::RevocationMustBeGood`] refuses that.
+    Current,
 }
 
 /// Whether `target` is an end-entity certificate representing one of `anchors`: RFC 5280 section
@@ -845,9 +856,26 @@ pub fn validate_constrained<'p, 'c: 'p>(
             policies: Policies::default(),
         };
     }
-    if inputs.end_entity_anchors == EndEntityAnchors::Unconstrained
+    if inputs.end_entity_anchors != EndEntityAnchors::IssuersOnly
         && represents_an_anchor(target, anchors)
     {
+        if inputs.end_entity_anchors == EndEntityAnchors::Current {
+            let refusal = match target.validity {
+                None => Some(PathRefusal::ValidityUnreadable),
+                Some(validity) if !validity.includes(at) => Some(PathRefusal::NotCurrent),
+                Some(_) => None,
+            };
+            if let Some(refusal) = refusal {
+                return Validation {
+                    trust: Trust::Refused {
+                        refusal,
+                        examined: 1,
+                    },
+                    path: Vec::new(),
+                    policies: Policies::default(),
+                };
+            }
+        }
         return Validation {
             trust: Trust::Anchored {
                 length: 0,

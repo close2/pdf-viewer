@@ -417,6 +417,23 @@ fn a_confined_process_decodes_in_process_on_its_own_thread() {
     );
 }
 
+/// **A confined interpreter makes threads and cannot fork** (review 2387 Y06, ADR 4060). Its filter
+/// admits `clone` only with `CLONE_THREAD` set, so `clone(SIGCHLD)` — what `fork` is — is the
+/// filter's kill; and a thread still starts, through `glibc`'s fallback from the `clone3` the
+/// filter answers with `ENOSYS`. The thread is the control: a filter that refused every `clone`
+/// would pass the first half and fail this one.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_confined_interpreter_starts_threads_and_no_process() {
+    assert_the_filter_kills("interpreter-fork");
+    let status = run_probe("interpreter-thread");
+    assert_eq!(
+        status.code(),
+        Some(ALLOWED),
+        "a thread was refused: {status:?}"
+    );
+}
+
 /// None of what a script worker is denied is reachable: a file, a socket, a descriptor's flags, a
 /// thread, or memory made executable after it was written (ADR 1608).
 ///
@@ -547,6 +564,9 @@ fn confined_probe() {
     if let Some(denied) = probe.strip_prefix("media-") {
         script_probe(pdf_sandbox::lockdown::Profile::Media, denied);
     }
+    if let Some(probe) = probe.strip_prefix("interpreter-") {
+        interpreter_probe(probe);
+    }
 
     pdf_sandbox::lockdown::apply().expect("a probe that cannot confine itself proves nothing");
 
@@ -562,6 +582,51 @@ fn confined_probe() {
         other => panic!("no probe named {other}"),
     };
 
+    std::process::exit(if permitted { ALLOWED } else { REFUSED });
+}
+
+/// The interpreter's process-creation probes: confine with `Profile::Interpreter`, then start a
+/// thread, or fork, and say how it went in the exit code.
+#[cfg(target_os = "linux")]
+#[expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "the child half of a test, called only from `confined_probe`: a probe that cannot \
+              confine itself, or is asked for a probe it does not have, should fail as loudly as \
+              the test that started it"
+)]
+fn interpreter_probe(probe: &str) -> ! {
+    pdf_sandbox::lockdown::apply_for(pdf_sandbox::lockdown::Profile::Interpreter)
+        .expect("a probe that cannot confine itself proves nothing");
+    let permitted = match probe {
+        "thread" => std::thread::Builder::new()
+            .spawn(|| ())
+            .is_ok_and(|thread| thread.join().is_ok()),
+        // `fork` as the kernel sees it: `clone` with no flag but the exit signal. No safe call
+        // asks for exactly this — `std::process::Command` opens and pipes before it clones, and
+        // the filter would kill one of those first — so this probe holds the second `unsafe` of
+        // this file.
+        "fork" => {
+            let none: libc::c_long = 0;
+            // SAFETY: a `clone` without `CLONE_VM` gives the child its own copy of the address
+            // space, as `fork` does; the child does nothing but exit.
+            let child = unsafe {
+                libc::syscall(
+                    libc::SYS_clone,
+                    libc::c_long::from(libc::SIGCHLD),
+                    none,
+                    none,
+                    none,
+                    none,
+                )
+            };
+            if child == 0 {
+                std::process::exit(ALLOWED);
+            }
+            child > 0
+        }
+        other => panic!("no interpreter probe named {other}"),
+    };
     std::process::exit(if permitted { ALLOWED } else { REFUSED });
 }
 
@@ -683,7 +748,7 @@ fn ring_probe(probe: &str) -> ! {
                 .is_ok()
         }),
         // `PROT_READ | PROT_EXEC` of the ring itself. No safe call asks for an executable mapping
-        // of a descriptor, so this probe holds the one `unsafe` of this file (ADR 3514).
+        // of a descriptor, so this probe holds the first `unsafe` of this file (ADR 3514).
         "-exec" => first.is_some_and(|object| {
             // SAFETY: the mapping is never dereferenced — the probe asks only whether the filter
             // admits the call — and the process exits on the next line either way.

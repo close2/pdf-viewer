@@ -3627,6 +3627,36 @@ pub fn field_mdp_of(document: &Document, signature: &Signature) -> Vec<FieldMdp>
     out
 }
 
+/// §12.8.2.2's level `signature` states in `document`: the `/P` of the `DocMDP` transform in its
+/// own `/Reference`, read from the dictionary that is the value of a signature field or that
+/// §12.8.6's `/Perms` names in `/DocMDP`.
+///
+/// What makes a signature a certification is its own transform — §12.8.1 requires the
+/// certification signature's dictionary to hold a signature reference dictionary with the
+/// `DocMDP` transform method — and the permissions dictionary only adds prevention to it, so a
+/// signature that states the transform is ranked whether or not `/Perms` names it. Asked of the
+/// **revision the signature signed** (`revision::Comparison::signed_revision`), this is the level
+/// the author certified, which no later update can lift or loosen (review 2387 Y02, ADR 4058).
+#[must_use]
+pub fn certification(document: &Document, signature: &Signature) -> Option<Modification> {
+    let mut level = None;
+    for_each_signed_field(document, |_field, dict| {
+        if level.is_none() && read(document, dict).as_ref() == Some(signature) {
+            level = modification(document, dict);
+        }
+    });
+    if level.is_some() {
+        return level;
+    }
+    let catalog = document.catalog().ok()?;
+    let perms = document.get_key(&catalog, "Perms");
+    let doc_mdp = document.get_key(perms.as_dict()?, "DocMDP");
+    let doc_mdp = doc_mdp.as_dict()?;
+    (read(document, doc_mdp).as_ref() == Some(signature))
+        .then(|| modification(document, doc_mdp))
+        .flatten()
+}
+
 /// Every signature field in this document that **has been signed**, as its field dictionary and
 /// the signature dictionary that signed it.
 ///

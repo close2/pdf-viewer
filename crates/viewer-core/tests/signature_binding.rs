@@ -15,8 +15,22 @@ const PADES_ANCHOR: &[u8] = include_bytes!("fixtures/pades_audit/pades-test-cert
 /// The fixture's own `startxref`, which an update's trailer names as `/Prev`.
 const PREVIOUS_XREF: usize = 16_944;
 
+/// A `/P 1` certification signature with `/Perms` naming it, signed offline under
+/// `signer-cert.der` (the `docmdp_dts` fixture `pdf-signature`'s own tests read).
+const CERTIFIED: &[u8] =
+    include_bytes!("../../pdf-signature/tests/fixtures/docmdp_dts/base-signed.pdf");
+const CERTIFIED_ANCHOR: &[u8] =
+    include_bytes!("../../pdf-signature/tests/fixtures/docmdp_dts/signer-cert.der");
+/// That fixture's own `startxref`.
+const CERTIFIED_XREF: usize = 17_103;
+
 /// The report's document-level sentences for `bytes`, under the fixture's anchor.
 fn report(bytes: &[u8]) -> String {
+    report_under(bytes, PADES_ANCHOR)
+}
+
+/// The report's document-level sentences for `bytes`, under `anchor`.
+fn report_under(bytes: &[u8], anchor: &[u8]) -> String {
     let mut viewer = Viewer::new(800, 1000, 1.0);
     viewer
         .handle(Command::Open {
@@ -29,7 +43,7 @@ fn report(bytes: &[u8]) -> String {
     viewer
         .handle(Command::Trust(viewer_core::TrustPolicy {
             anchors: pdf_signature::trust::Supply::of(
-                vec![("pades-test-cert.der".to_owned(), PADES_ANCHOR.to_vec())],
+                vec![("the-fixture-anchor.der".to_owned(), anchor.to_vec())],
                 "the PAdES test fixture".to_owned(),
                 pdf_signature::x509::Instant::from_unix_seconds(1_800_000_000),
             ),
@@ -57,7 +71,12 @@ fn report(bytes: &[u8]) -> String {
 /// The fixture with one incremental update appended: `objects` written after the signed bytes,
 /// a cross-reference section naming each, and a trailer pointing back at the fixture's.
 fn updated(objects: &[(u32, Vec<u8>)]) -> Vec<u8> {
-    let mut bytes = PADES_VALID.to_vec();
+    updated_over(PADES_VALID, PREVIOUS_XREF, objects)
+}
+
+/// `base` with one incremental update appended, its trailer naming `previous` as `/Prev`.
+fn updated_over(base: &[u8], previous: usize, objects: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let mut bytes = base.to_vec();
     let mut offsets = Vec::new();
     for (number, body) in objects {
         offsets.push((*number, bytes.len()));
@@ -78,7 +97,7 @@ fn updated(objects: &[(u32, Vec<u8>)]) -> Vec<u8> {
         .max(6);
     bytes.extend_from_slice(
         format!(
-            "trailer\n<< /Size {size} /Root 1 0 R /Prev {PREVIOUS_XREF} >>\nstartxref\n{xref}\n%%EOF\n"
+            "trailer\n<< /Size {size} /Root 1 0 R /Prev {previous} >>\nstartxref\n{xref}\n%%EOF\n"
         )
         .as_bytes(),
     );
@@ -194,4 +213,251 @@ fn a_locked_field_changed_after_signing_withholds_the_word_and_is_named() {
     assert!(!notes.contains("is locally valid"), "{notes}");
     let notes = report(&locking("Other"));
     assert!(!notes.contains("FieldMDP transform locks ("), "{notes}");
+}
+
+/// The certified fixture's page 1 given a content stream, which Table 257's `/P 1` does not permit.
+fn a_page_drawn_on() -> [(u32, Vec<u8>); 2] {
+    [
+        (
+            3,
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> \
+              /Annots [5 0 R] /Contents 6 0 R >>"
+                .to_vec(),
+        ),
+        (6, b"<< /Length 9 >>\nstream\n0 0 10 10\nendstream".to_vec()),
+    ]
+}
+
+/// The control under every test below: the certified fixture as it was signed is the word, so
+/// what they withhold they withhold for the update.
+#[test]
+fn a_certification_nothing_was_appended_to_is_the_word() {
+    let notes = report_under(CERTIFIED, CERTIFIED_ANCHOR);
+    assert!(notes.contains("signature is locally valid"), "{notes}");
+}
+
+/// **A certification is what the signed revision states** (§12.8.2.2.2: the signed range "is known
+/// to correspond to the state of the document at the time of signing", and the changes are ranked
+/// against "the transform parameters" that state carries; review 2387 Y02). The update writes a
+/// catalog without `/Perms` and draws on the page; the `/P 1` the signed revision states still
+/// ranks the change, and the report says the later revision dropped it.
+#[test]
+fn an_update_that_drops_perms_does_not_lift_the_certification() {
+    let mut objects = vec![(
+        1,
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /SigFlags 3 >> >>".to_vec(),
+    )];
+    objects.extend(a_page_drawn_on());
+    let notes = report_under(
+        &updated_over(CERTIFIED, CERTIFIED_XREF, &objects),
+        CERTIFIED_ANCHOR,
+    );
+    assert!(!notes.contains("is locally valid"), "{notes}");
+    assert!(!notes.contains("that signature is valid"), "{notes}");
+    assert!(
+        notes.contains("§12.8.2.2's Table 257 does not permit"),
+        "{notes}"
+    );
+    assert!(
+        notes.contains("a later revision no longer names it in the permissions dictionary"),
+        "{notes}"
+    );
+}
+
+/// The same with `/Perms` kept: the restriction was always read where the current catalog still
+/// states it, and still is.
+#[test]
+fn an_update_that_keeps_perms_is_ranked_as_before() {
+    let notes = report_under(
+        &updated_over(CERTIFIED, CERTIFIED_XREF, &a_page_drawn_on()),
+        CERTIFIED_ANCHOR,
+    );
+    assert!(!notes.contains("is locally valid"), "{notes}");
+    assert!(
+        notes.contains("§12.8.2.2's Table 257 does not permit"),
+        "{notes}"
+    );
+    assert!(!notes.contains("a later revision"), "{notes}");
+}
+
+/// **A looser `/P` restated after signing does not loosen the certification** (review 2387 Y02).
+/// The update rewrites the signature dictionary with `/P 3` and adds a text annotation, which
+/// Table 257's 3 permits and its 1 does not; the signed revision's 1 is what ranks it.
+#[test]
+fn a_looser_level_restated_after_signing_does_not_loosen_it() {
+    let start = CERTIFIED
+        .windows(8)
+        .position(|window| window == b"4 0 obj\n")
+        .expect("the fixture's signature dictionary")
+        .saturating_add(8);
+    let end = start.saturating_add(
+        CERTIFIED[start..]
+            .windows(7)
+            .position(|window| window == b"\nendobj")
+            .expect("its end"),
+    );
+    let looser = String::from_utf8(CERTIFIED[start..end].to_vec())
+        .expect("ASCII")
+        .replacen("/P 1 /V", "/P 3 /V", 1);
+    let bytes = updated_over(
+        CERTIFIED,
+        CERTIFIED_XREF,
+        &[
+            (
+                3,
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> \
+                  /Annots [5 0 R 7 0 R] >>"
+                    .to_vec(),
+            ),
+            (4, looser.into_bytes()),
+            (
+                7,
+                b"<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /Contents (a note) \
+                  /P 3 0 R >>"
+                    .to_vec(),
+            ),
+        ],
+    );
+    let notes = report_under(&bytes, CERTIFIED_ANCHOR);
+    assert!(!notes.contains("is locally valid"), "{notes}");
+    assert!(
+        notes.contains("§12.8.2.2's Table 257 does not permit"),
+        "{notes}"
+    );
+    assert!(notes.contains("a later revision restates it at"), "{notes}");
+}
+
+/// RFC 4648 section 4's base64, for a certificate written into a trusted list.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let mut padded = [0_u8; 3];
+        for (slot, byte) in padded.iter_mut().zip(chunk) {
+            *slot = *byte;
+        }
+        let [first, second, third] = padded;
+        let word = u32::from_be_bytes([0, first, second, third]);
+        for (at, shift) in [18_u32, 12, 6, 0].into_iter().enumerate() {
+            out.push(if at <= chunk.len() {
+                let sextet = word.checked_shr(shift).unwrap_or(0) & 63;
+                char::from(ALPHABET[sextet as usize])
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
+/// The certified fixture's report under a trusted list that publishes its signer's own
+/// end-entity certificate as a granted `CA/QC` service's identity, the reader's clock at `at`,
+/// no anchor of the reader's own, and the host accepting `acceptance`.
+fn report_under_a_list_naming_the_signer(
+    at: i64,
+    acceptance: pdf_signature::verdict::Acceptance,
+) -> String {
+    let list = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+         <tsl:TrustServiceStatusList xmlns:tsl=\"{}\" TSLTag=\"http://uri.etsi.org/19612/TSLTag\">\
+         <tsl:SchemeInformation><tsl:TSLVersionIdentifier>6</tsl:TSLVersionIdentifier>\
+         <tsl:TSLSequenceNumber>1</tsl:TSLSequenceNumber><tsl:SchemeTerritory>AT</tsl:SchemeTerritory>\
+         <tsl:ListIssueDateTime>2026-11-01T00:00:00Z</tsl:ListIssueDateTime>\
+         <tsl:NextUpdate><tsl:dateTime>2040-01-01T00:00:00Z</tsl:dateTime></tsl:NextUpdate>\
+         </tsl:SchemeInformation><tsl:TrustServiceProviderList><tsl:TrustServiceProvider>\
+         <tsl:TSPInformation><tsl:TSPName><tsl:Name xml:lang=\"en\">A provider</tsl:Name></tsl:TSPName>\
+         </tsl:TSPInformation><tsl:TSPServices><tsl:TSPService><tsl:ServiceInformation>\
+         <tsl:ServiceTypeIdentifier>{}</tsl:ServiceTypeIdentifier>\
+         <tsl:ServiceName><tsl:Name xml:lang=\"en\">Qualified certificates</tsl:Name></tsl:ServiceName>\
+         <tsl:ServiceDigitalIdentity><tsl:DigitalId><tsl:X509Certificate>{}</tsl:X509Certificate>\
+         </tsl:DigitalId></tsl:ServiceDigitalIdentity><tsl:ServiceStatus>{}</tsl:ServiceStatus>\
+         <tsl:StatusStartingTime>2024-01-01T00:00:00Z</tsl:StatusStartingTime>\
+         </tsl:ServiceInformation></tsl:TSPService></tsl:TSPServices></tsl:TrustServiceProvider>\
+         </tsl:TrustServiceProviderList></tsl:TrustServiceStatusList>",
+        pdf_signature::trusted_list::NAMESPACE,
+        pdf_signature::trusted_list::CA_QC,
+        base64(CERTIFIED_ANCHOR),
+        pdf_signature::trusted_list::GRANTED,
+    );
+    let at = pdf_signature::x509::Instant::from_unix_seconds(at);
+    let mut viewer = Viewer::new(800, 1000, 1.0);
+    viewer
+        .handle(Command::Open {
+            id: DOCUMENT,
+            bytes: CERTIFIED.to_vec().into(),
+            password: None,
+            fragment: None,
+        })
+        .for_each(drop);
+    viewer
+        .handle(Command::Trust(viewer_core::TrustPolicy {
+            anchors: pdf_signature::trust::Supply::of(Vec::new(), "no directory".to_owned(), at),
+            acceptance,
+            lists: pdf_signature::trusted_list::Lists::of(
+                vec![("tl.xml".to_owned(), list.into_bytes())],
+                "the tests".to_owned(),
+            ),
+            suites: pdf_signature::verdict::SuiteConstraint::PhasedOutAccepted,
+        }))
+        .for_each(drop);
+    viewer
+        .handle(Command::Report)
+        .filter_map(|event| match event {
+            Event::Reported {
+                page: None, notes, ..
+            } => Some(notes),
+            _ => None,
+        })
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 2027-01-15, inside the certified fixture's signer's validity (2026-11-16 to 2036-11-13).
+const INSIDE_THE_SIGNERS_VALIDITY: i64 = 1_800_000_000;
+/// 2037-01-01, after it.
+const AFTER_THE_SIGNERS_VALIDITY: i64 = 2_114_380_800;
+
+/// **A listed end-entity certificate is not thereby the signer's anchor for the reader's word**
+/// (review 2388 Y11, ADR 4059). ETSI TS 119 172-4 REQ-4.2-03 d) holds such a certificate to no
+/// constraint in the EU validation a level is determined from; the reader's own verdict is
+/// §12.8.3.4.5 (b)'s RFC 5280 validation, which asks the signer's validity at the best signature
+/// time and its revocation. Past its `notAfter` the signer is not current, and the word is not
+/// said under either acceptance.
+#[test]
+fn a_listed_signer_past_its_validity_is_not_called_valid() {
+    for acceptance in [
+        pdf_signature::verdict::Acceptance::RevocationMustBeGood,
+        pdf_signature::verdict::Acceptance::UnknownRevocationAccepted,
+    ] {
+        let notes = report_under_a_list_naming_the_signer(AFTER_THE_SIGNERS_VALIDITY, acceptance);
+        assert!(!notes.contains("that signature is valid"), "{notes}");
+        assert!(!notes.contains("is locally valid"), "{notes}");
+        assert!(
+            notes.contains("that signature is not called valid"),
+            "{notes}"
+        );
+    }
+}
+
+/// The same list inside the signer's validity: a host that requires good revocation does not get
+/// the word, because nothing on a path of no certificates has its revocation asked; a host that
+/// accepts an unknown status does, and the listed path is what it rests on (the control that the
+/// list is read at all).
+#[test]
+fn a_listed_signer_inside_its_validity_is_valid_only_where_the_host_accepts_no_status() {
+    let required = report_under_a_list_naming_the_signer(
+        INSIDE_THE_SIGNERS_VALIDITY,
+        pdf_signature::verdict::Acceptance::RevocationMustBeGood,
+    );
+    assert!(!required.contains("that signature is valid"), "{required}");
+    assert!(
+        required.contains("that signature is not called valid"),
+        "{required}"
+    );
+    let accepted = report_under_a_list_naming_the_signer(
+        INSIDE_THE_SIGNERS_VALIDITY,
+        pdf_signature::verdict::Acceptance::UnknownRevocationAccepted,
+    );
+    assert!(accepted.contains("that signature is valid"), "{accepted}");
 }

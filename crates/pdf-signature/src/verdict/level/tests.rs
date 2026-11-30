@@ -462,9 +462,11 @@ fn listed_level(crl: &str) -> Option<Level> {
 
 /// The verdict and level of `signature` over the verdict fixture's range, with a list publishing
 /// `identity` as a `CA/QC` service, `crl` as the document's material where there is one, the best
-/// signature time the reader's clock at [`LISTED_AT`], the host accepting nothing short of a
-/// computed status and choosing `rules` — the path `viewer_core::notes` takes, its listed run
-/// accepting an end-entity anchor as REQ-4.2-03 d) asks.
+/// signature time the reader's clock at [`LISTED_AT`], and the host choosing `rules` — the path
+/// `viewer_core::notes` takes. Its listed run accepts an end-entity anchor that is current
+/// ([`EndEntityAnchors::Current`]), and the host here accepts an unknown status, which is the
+/// one acceptance under which such a path of no certificates reaches the reader's word (ADR
+/// 4059); every other path these tests take has the CRL's good status.
 fn level_of(signature: &str, identity: &str, crl: Option<&str>, rules: Rules) -> Option<Level> {
     use crate::trusted_list::tests::{GRANTED_AT_LATER, Written, list_xml};
     let (document, signature) =
@@ -496,7 +498,7 @@ fn level_of(signature: &str, identity: &str, crl: Option<&str>, rules: Rules) ->
         LISTED_AT,
         KeyUse::Unstated,
         &PathInputs {
-            end_entity_anchors: EndEntityAnchors::Unconstrained,
+            end_entity_anchors: EndEntityAnchors::Current,
             ..PathInputs::default()
         },
     );
@@ -508,11 +510,13 @@ fn level_of(signature: &str, identity: &str, crl: Option<&str>, rules: Rules) ->
         &crate::verdict::Binding::whole(),
         &authenticity,
         &anchored,
-        Acceptance::RevocationMustBeGood,
+        Acceptance::UnknownRevocationAccepted,
         Timestamps::None,
         crate::verdict::BestSignatureTime::now(LISTED_AT),
     );
-    let valid = verdict.valid().expect("valid: the CRL lists nothing");
+    let valid = verdict
+        .valid()
+        .expect("valid: the CRL lists nothing, or the path holds no certificate");
     determine(
         valid,
         &Asked {
@@ -686,6 +690,101 @@ fn only_an_unconstrained_search_accepts_an_end_entity_target_that_is_an_anchor()
         run(&root, EndEntityAnchors::Unconstrained),
         Trust::Anchored { length: 1, .. }
     ));
+}
+
+/// **The reader's own verdict still asks the signer's validity** (review 2388 Y11, ADR 4059):
+/// [`EndEntityAnchors::Current`] accepts an end-entity anchor current at the instant asked about,
+/// as [`EndEntityAnchors::Unconstrained`] does, and refuses one past its `notAfter` with RFC 5280
+/// section 6.1.3 (a)(2)'s refusal, which `Unconstrained` — REQ-4.2-03 d)'s EU validation — does
+/// not ask.
+#[test]
+fn a_current_search_refuses_an_end_entity_anchor_past_its_validity() {
+    use crate::trust::{PathRefusal, Trust, validate_constrained};
+    let listed = crate::x509_fixtures::hex(DIRECTLY_LISTED);
+    let listed = crate::x509::parse(&listed).expect("the certificate parses");
+    let after = listed
+        .validity
+        .expect("the fixture's validity reads")
+        .not_after
+        .unix_seconds()
+        .saturating_add(1);
+    let run = |at, end_entity_anchors| {
+        let anchors = TrustAnchors::of(std::slice::from_ref(&listed));
+        validate_constrained(
+            &listed,
+            &[],
+            &anchors,
+            &Material::none(),
+            at,
+            KeyUse::Unstated,
+            &PathInputs {
+                end_entity_anchors,
+                ..PathInputs::default()
+            },
+        )
+        .trust
+    };
+    let expired = crate::x509::Instant::from_unix_seconds(after);
+    assert!(matches!(
+        run(LISTED_AT, EndEntityAnchors::Current),
+        Trust::Anchored { length: 0, .. }
+    ));
+    assert!(
+        matches!(
+            run(expired, EndEntityAnchors::Current),
+            Trust::Refused {
+                refusal: PathRefusal::NotCurrent,
+                ..
+            }
+        ),
+        "{:?}",
+        run(expired, EndEntityAnchors::Current)
+    );
+    assert!(matches!(
+        run(expired, EndEntityAnchors::Unconstrained),
+        Trust::Anchored { length: 0, .. }
+    ));
+}
+
+/// **A path of no certificates does not waive a host's required status** (ADR 4059): its target's
+/// revocation was never asked, so `RevocationMustBeGood` is not met, and the reader's verdict says
+/// so; [`determine`] keeps REQ-4.2-03 d)'s waiver for its own run, which
+/// [`an_end_entity_certificate_representing_a_trust_anchor_is_held_to_no_constraint`] holds.
+#[test]
+fn a_path_of_no_certificates_is_not_valid_where_good_revocation_is_required() {
+    use crate::verdict::Reservation;
+    let (document, signature) = crate::verdict::tests::opened(
+        crate::verdict::tests::fixtures::document(DIRECTLY_LISTED_SIGNATURE),
+    );
+    let identity = crate::x509_fixtures::hex(DIRECTLY_LISTED);
+    let identity = crate::x509::parse(&identity).expect("the identity parses");
+    let trust = signature.trust_under(
+        &TrustAnchors::of(std::slice::from_ref(&identity)),
+        &Material::none(),
+        LISTED_AT,
+        KeyUse::Unstated,
+        &PathInputs {
+            end_entity_anchors: EndEntityAnchors::Current,
+            ..PathInputs::default()
+        },
+    );
+    let anchored = Anchored::of(&trust).expect("the path reaches the anchor");
+    let verdict = Verdict::reached(
+        &signature.integrity(document.bytes()),
+        &crate::verdict::Binding::whole(),
+        &signature.authenticity(document.bytes()),
+        &anchored,
+        Acceptance::RevocationMustBeGood,
+        Timestamps::None,
+        crate::verdict::BestSignatureTime::now(LISTED_AT),
+    );
+    assert!(
+        matches!(
+            verdict,
+            Verdict::Reserved(Reservation::RevocationNotChecked)
+        ),
+        "{verdict:?}"
+    );
 }
 
 /// A second root generated for these tests, `C=AT, O=quorra`, 2026 to 2036, whose key signs
