@@ -123,6 +123,9 @@ pub struct Host {
     notices: Option<Listener>,
     /// The ring the worker holds, once one is attached (ADR 3513).
     ring: Option<HostRing>,
+    /// How many resource requests this worker has sent in its whole life, counted against
+    /// [`frame::MAX_RESOURCE_REQUESTS`] (ADR 4088).
+    requests_brokered: usize,
 }
 
 /// Written by hand because a [`Broker`] and a [`Listener`] are closures and have nothing to print.
@@ -136,6 +139,7 @@ impl std::fmt::Debug for Host {
             .field("resources", &self.resources.as_ref().map(|_| "a broker"))
             .field("notices", &self.notices.as_ref().map(|_| "a listener"))
             .field("ring", &self.ring)
+            .field("requests_brokered", &self.requests_brokered)
             .finish()
     }
 }
@@ -242,6 +246,7 @@ impl Host {
             resources: None,
             notices: None,
             ring: None,
+            requests_brokered: 0,
         })
     }
 
@@ -462,9 +467,6 @@ impl Host {
     /// The header of the worker's next frame that is the caller's to read, after answering any
     /// resource request or notice that comes first.
     fn next_header(&mut self) -> Result<(u8, usize), TransportError> {
-        // Counted per frame waited for: past the bound a request is still answered, with nothing,
-        // and the broker is not called (ADR 3931).
-        let mut requests = 0usize;
         loop {
             let mut header = [0u8; frame::HEADER_LEN];
             self.read_exactly(&mut header)?;
@@ -474,8 +476,12 @@ impl Host {
             // an answer to anything the caller asked. The worker is blocked on this reply, so the
             // loop goes straight back to reading the frame that *is* the answer.
             if kind == frame::RESOURCE_REQUEST {
-                requests = requests.saturating_add(1);
-                self.answer_a_resource_request(length, requests <= frame::MAX_RESOURCE_REQUESTS)?;
+                // Counted over the worker's life, not per frame waited for, so neither another
+                // exchange nor another frame of a stream starts the count again: past the bound a
+                // request is still answered, with nothing, and the broker is not called (ADR 4088).
+                self.requests_brokered = self.requests_brokered.saturating_add(1);
+                let within = self.requests_brokered <= frame::MAX_RESOURCE_REQUESTS;
+                self.answer_a_resource_request(length, within)?;
                 continue;
             }
             // A notice is not an answer either, and the worker is not waiting for one: it is handed
@@ -491,8 +497,8 @@ impl Host {
     /// Reads what a confined worker asked for, and hands it the resource or nothing.
     ///
     /// Nothing is the answer wherever this host has no [`Broker`], the request is longer than a
-    /// description can be, the wait has already handed its broker
-    /// [`frame::MAX_RESOURCE_REQUESTS`] requests (`within` is false), or the broker declines — and
+    /// description can be, this worker has already sent [`frame::MAX_RESOURCE_REQUESTS`] requests
+    /// in its life (`within` is false), or the broker declines — and
     /// none of those is an error, because a worker that is offered nothing draws the page without
     /// it.
     fn answer_a_resource_request(

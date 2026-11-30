@@ -92,14 +92,17 @@ pub const MAX_NOTICE: usize = 256;
 /// worker is the untrusted side of this boundary and a length it states is a claim.
 pub const MAX_RESOURCE_REQUEST: usize = 64 * 1024;
 
-/// Most resource requests a host hands its broker while it waits for one frame (ADR 3931).
+/// Most resource requests a host hands its broker from one worker in the worker's whole life (ADR
+/// 3931, ADR 4088).
 ///
 /// The broker's answer is a machine font read from disk and copied out — up to [`MAX_RESOURCE`] —
 /// so a worker that asked without end would keep its host's thread reading files for as long as
-/// nobody cancelled it (review 2307, S03). An honest worker asks once per distinct description for
-/// its whole life, because `pdf_font::provider` keeps every answer it was given, and a page names
-/// a few dozen fonts at most; past this many requests in one wait each is answered with nothing
-/// offered, which the worker reads as a machine with no such face, so the page is still drawn.
+/// nobody cancelled it (review 2307, S03). The count is the host's and is never started again by
+/// another exchange or another frame of a stream (review 2391, Y11). An honest worker asks once per
+/// distinct description for its whole life, because `pdf_font::provider` keeps every answer it was
+/// given, and this is a hundred pages each naming forty distinct descriptions. Past it, every
+/// request is answered with nothing offered, which the worker reads as a machine with no such face:
+/// its text is drawn from the compiled-in faces, so the page is still drawn.
 pub const MAX_RESOURCE_REQUESTS: usize = 4096;
 /// Largest resource that crosses this wire, in bytes.
 ///

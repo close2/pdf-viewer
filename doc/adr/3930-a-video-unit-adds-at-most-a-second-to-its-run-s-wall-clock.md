@@ -5,6 +5,8 @@ Session 2310. Status: **accepted and built**. Code: `pdf-media-worker`'s `client
 `client::video::tests::a_unit_s_stated_duration_adds_at_most_a_second_to_its_run_s_wall`. Amends ADR
 3527's deadline; review 2307's finding S16.
 
+**Amended by ADR 4087 (session 2413): the run that ends a backward group counted the whole group, so the sentence "its wall is at most 33 s whatever the file states" held for every run but that one; ADR 4087 makes it hold for all.**
+
 ## Context
 
 A video run's wall clock is `PROCESSOR_BUDGET` (one second) plus the run's media time (ADR 3527, as

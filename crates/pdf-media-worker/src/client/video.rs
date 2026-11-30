@@ -320,10 +320,6 @@ impl MediaWorker {
             u32::try_from(part.start).unwrap_or(u32::MAX),
             u32::try_from(part.end).unwrap_or(u32::MAX),
         );
-        let media: u64 = units
-            .iter()
-            .map(|&(_, _, duration)| unit_media(duration, track.time_scale))
-            .sum();
         let runs = runs(units);
         let count = runs.len();
         for (index, run) in runs.into_iter().enumerate() {
@@ -337,17 +333,10 @@ impl MediaWorker {
                 ));
             }
             let ends = index.saturating_add(1) == count;
-            // The run that ends the group lets out every picture of the part, over the group's
-            // whole media time; the runs before it decode their own and let out none.
-            let (items, wall_media) = if ends {
-                (held, media)
-            } else {
-                let own = run
-                    .iter()
-                    .map(|&(_, _, duration)| unit_media(duration, track.time_scale))
-                    .sum();
-                (0, own)
-            };
+            // The run that ends the group lets out every picture of the part; the runs before it
+            // decode their own and let out none.
+            let items = if ends { held } else { 0 };
+            let wall_media = backward_run_media(units, &run, ends, track.time_scale);
             let run = VideoRun::Backward { ends, from, to };
             if self.run(
                 track,
@@ -748,6 +737,32 @@ fn unit_media(duration: u32, time_scale: u32) -> u64 {
     u64::from(duration).min(u64::from(time_scale.max(1)).saturating_mul(MAX_UNIT_MEDIA_SECONDS))
 }
 
+/// Most media time any one run's wall clock counts, in seconds: [`MAX_UNITS_PER_RUN`] units of at
+/// most [`MAX_UNIT_MEDIA_SECONDS`] each (ADR 3930, ADR 4087).
+const MAX_RUN_MEDIA_SECONDS: u64 = (MAX_UNITS_PER_RUN as u64) * MAX_UNIT_MEDIA_SECONDS;
+
+/// The media time a backward run's wall clock counts, in the track's ticks (ADR 4087).
+///
+/// The runs before the last decode their own units and count their own. The run that ends the
+/// group counts the group's, `group`, because it is the run that lets the held pictures out — but
+/// no more than [`MAX_RUN_MEDIA_SECONDS`], the most any run counts: a group's length is bounded
+/// only by its pictures' bytes, so a small picture's group reaches `MAX_ACCESS_UNITS` units, and
+/// letting out pictures already decoded is copying, which the processor budget covers (review
+/// 2391, Y10).
+fn backward_run_media(
+    group: &[(u64, u32, u32)],
+    run: &[(u64, u32, u32)],
+    ends: bool,
+    time_scale: u32,
+) -> u64 {
+    let counted = if ends { group } else { run };
+    let media: u64 = counted
+        .iter()
+        .map(|&(_, _, duration)| unit_media(duration, time_scale))
+        .sum();
+    media.min(u64::from(time_scale.max(1)).saturating_mul(MAX_RUN_MEDIA_SECONDS))
+}
+
 /// A run's wall clock: the processor budget every request has, and the run's own media time
 /// besides, so a decoder that falls behind real time by more than the budget is stopped and the
 /// clip handed off (RFC 0015 section 4.1's deadline, ADR 3527). It counts the time the caller
@@ -771,7 +786,7 @@ fn wall(media: u64, time_scale: u32) -> Duration {
 mod tests {
     use super::{
         MAX_GROUP_BYTES, MAX_GROUP_PARTS, MAX_UNIT_MEDIA_SECONDS, MAX_UNITS_PER_RUN,
-        PROCESSOR_BUDGET, parts, unit_media, wall,
+        PROCESSOR_BUDGET, backward_run_media, parts, unit_media, wall,
     };
     use std::time::Duration;
 
@@ -794,6 +809,41 @@ mod tests {
         );
         // A frame of a 25 Hz clip at a 90 kHz clock is 3 600 ticks, and counts whole.
         assert_eq!(unit_media(3_600, 90_000), 3_600);
+    }
+
+    /// The run that ends a backward group is a run like any other, and its wall is at most
+    /// [`MAX_UNITS_PER_RUN`] seconds past the budget whatever the group's length: a group of a
+    /// small picture reaches a hundred thousand units, each stating `u32::MAX` ticks at a time
+    /// scale of one, and a group the file states as a minute of an ordinary clip is counted as no
+    /// more than the most a run counts (review 2391, Y10; ADR 4087).
+    #[test]
+    fn the_run_that_ends_a_backward_group_counts_at_most_a_run_s_media_time() {
+        let most = PROCESSOR_BUDGET
+            + Duration::from_secs(
+                u64::try_from(MAX_UNITS_PER_RUN).expect("a small count") * MAX_UNIT_MEDIA_SECONDS,
+            );
+        let group: Vec<(u64, u32, u32)> = (0..100_000).map(|at| (at, 1, u32::MAX)).collect();
+        let last = group
+            .get(group.len().saturating_sub(8)..)
+            .expect("the group's last run");
+        assert!(wall(backward_run_media(&group, last, true, 1), 1) <= most);
+        assert_eq!(
+            wall(backward_run_media(&group, last, false, 1), 1),
+            PROCESSOR_BUDGET + Duration::from_secs(8 * MAX_UNIT_MEDIA_SECONDS)
+        );
+        // A minute of a 25 Hz clip at a 90 kHz clock: 1 500 units of 3 600 ticks.
+        let minute: Vec<(u64, u32, u32)> = (0..1_500).map(|at| (at, 1, 3_600)).collect();
+        let tail = minute.get(1_480..).expect("the minute's last run");
+        assert_eq!(
+            wall(backward_run_media(&minute, tail, true, 90_000), 90_000),
+            most
+        );
+        // A group shorter than the most a run counts keeps the whole of its own media time.
+        let second: Vec<(u64, u32, u32)> = (0..25).map(|at| (at, 1, 3_600)).collect();
+        assert_eq!(
+            wall(backward_run_media(&second, &second, true, 90_000), 90_000),
+            PROCESSOR_BUDGET + Duration::from_secs(1)
+        );
     }
 
     /// A 1080-line picture's planes: 1920 by 1088 luma and two chroma planes of a quarter each.
