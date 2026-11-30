@@ -1,7 +1,6 @@
 //! Nested content: a `Do` operator, a form, an image, an inline image, and the one place a nested stream is opened.
 
 use crate::finding::Where;
-use pdf_model::content::grammar::Spaces;
 use pdf_model::content::ledger::Route as Via;
 use pdf_model::content::reader::ContentReader;
 use pdf_model::content::reader::LOOKAHEAD;
@@ -137,14 +136,22 @@ impl Walk<'_> {
             self.survey.stopped_short = true;
             return;
         }
-        // A stream reached twice on one page draws the same marks twice, and following it once
-        // is what stops a `/Resources` cycle from becoming an unbounded walk.
-        let within = state.within;
+        // A stream reached twice on one page in the same spaces draws the same marks twice, and
+        // following it once is what stops a `/Resources` cycle from becoming an unbounded walk;
+        // one begun in other spaces is judged again (`Walk::visited`, ADR 4111).
+        let key = |id| {
+            (
+                page,
+                id,
+                state.within,
+                (state.spaces.stroke, state.spaces.fill),
+            )
+        };
         // A form `XObject` reached by `Do` inherits the leading in force there (§8.10.1); every
         // other stream starts from one the walk does not state (`doc/adr/3893`).
         let leading = state.leading.stated().filter(|_| route == Via::Form);
         if let Some(id) = id {
-            if let Some(&earlier) = self.visited.get(&(page, id, within)) {
+            if let Some(&earlier) = self.visited.get(&key(id)) {
                 // The second route to the stream is not followed again, but it is remembered:
                 // a stream also reached some other way has another name for it to be changed at,
                 // and one invoked again under another leading starts from neither.
@@ -152,7 +159,7 @@ impl Walk<'_> {
                     return;
                 };
                 self.note_reached(at, state);
-                let (mut other_leading, mut other_spaces) = (false, false);
+                let mut other_leading = false;
                 if let Some(record) = self.survey.streams.get_mut(at) {
                     if !through_page_table {
                         record.through_page_table = false;
@@ -161,16 +168,13 @@ impl Walk<'_> {
                         record.leading = None;
                         other_leading = true;
                     }
-                    // As `as_drawn` reads streams the survey began in two states (ADR 3697).
-                    if record.began_in != state.spaces {
-                        record.began_in = Spaces::UNCOUNTED;
-                        other_spaces = true;
-                    }
                 }
-                self.unsettle_reached(at, other_leading, other_spaces);
+                if other_leading {
+                    self.unsettle_reached(at);
+                }
                 return;
             }
-            self.visited.insert((page, id, within), None);
+            self.visited.insert(key(id), None);
         }
         let Ok(content) = NestedContent::of(self.document, stream, description.to_owned()) else {
             return;
@@ -186,7 +190,7 @@ impl Walk<'_> {
             through_page_table,
         );
         if let Some(id) = id {
-            self.visited.insert((page, id, within), origin.record);
+            self.visited.insert(key(id), origin.record);
         }
         if let Some(at) = origin.record {
             self.note_reached(at, state);
@@ -215,8 +219,7 @@ impl Walk<'_> {
             let frame = if route == Via::SoftMask { None } else { id };
             ledger.enter(route, frame);
         }
-        self.walking
-            .push((origin.record, state.leading, state.spaces));
+        self.walking.push((origin.record, state.leading));
         self.run(
             &mut reader,
             resources,
@@ -238,47 +241,40 @@ impl Walk<'_> {
 
     /// Records that the stream being walked reached the one at `record`, invoked in `state`.
     fn note_reached(&mut self, record: usize, state: &State) {
-        let Some(&(Some(parent), leading, spaces)) = self.walking.last() else {
+        let Some(&(Some(parent), leading)) = self.walking.last() else {
             return;
         };
         self.reached.entry(parent).or_default().push(Reached {
             record,
             leading: state.leading == leading,
-            spaces: state.spaces == spaces,
         });
     }
 
-    /// Clears what every stream reached from `record` in its starting state records of that
-    /// state, once a second invocation of `record` began it in another: the leading where
-    /// `leading`, the colour spaces where `spaces`. ISO 32000-2 §8.10.1 has each such stream
-    /// draw under the state at the invocation, and the walk did not follow the second one.
-    fn unsettle_reached(&mut self, record: usize, leading: bool, spaces: bool) {
-        let mut pending = vec![(record, leading, spaces)];
-        // A stream reached along two paths is cleared once for each reading it loses.
-        let mut done: BTreeSet<(usize, bool, bool)> = BTreeSet::new();
-        while let Some((at, leading, spaces)) = pending.pop() {
-            if !(leading || spaces) || !done.insert((at, leading, spaces)) {
+    /// Clears the leading every stream reached from `record` in its starting leading records,
+    /// once a second invocation of `record` began it in another. ISO 32000-2 §8.10.1 has each
+    /// such stream draw under the leading at the invocation, and the walk did not follow the
+    /// second one. A second invocation in other colour spaces is walked again instead
+    /// ([`Walk::visited`]), and reaches each stream under the spaces it hands on.
+    fn unsettle_reached(&mut self, record: usize) {
+        let mut pending = vec![record];
+        // A stream reached along two paths is cleared once.
+        let mut done: BTreeSet<usize> = BTreeSet::new();
+        while let Some(at) = pending.pop() {
+            if !done.insert(at) {
                 continue;
             }
             let Some(reached) = self.reached.get(&at) else {
                 continue;
             };
-            for child in reached {
-                let (leading, spaces) = (leading && child.leading, spaces && child.spaces);
+            for child in reached.iter().filter(|child| child.leading) {
                 if let Some(opened) = self.survey.streams.get_mut(child.record) {
-                    if leading {
-                        opened.leading = None;
-                    }
-                    if spaces {
-                        opened.began_in = Spaces::UNCOUNTED;
-                    }
+                    opened.leading = None;
                 }
-                pending.push((child.record, leading, spaces));
+                pending.push(child.record);
             }
         }
     }
 
-    /// An image `XObject`: its colour space, and Annex Q.4's two transparency conditions.
     fn image(&mut self, stream: &Stream, id: Option<ObjectId>, context: &Context<'_>) {
         let place = id.map_or_else(|| Where::page(context.page), Where::object);
         if matches!(

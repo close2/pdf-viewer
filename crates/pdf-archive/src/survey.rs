@@ -1245,6 +1245,10 @@ struct State {
     leading: Leading,
 }
 
+/// One walk of a stream ([`Walk::visited`]): the page, the stream, the route, and the stroking
+/// and non-stroking component counts of the colour spaces it began in.
+type Visit = (usize, ObjectId, Within, (Option<usize>, Option<usize>));
+
 /// A nested stream one stream's walk reached ([`Walk::reached`]).
 #[derive(Clone, Copy)]
 struct Reached {
@@ -1254,8 +1258,6 @@ struct Reached {
     /// and not a `TL` of the parent's own — the equal value of a `TL` restating it is counted
     /// the same, which can only clear a record that would have held.
     leading: bool,
-    /// Whether it began in the colour spaces its parent began in, read the same way.
-    spaces: bool,
 }
 
 /// What the walk knows of the text leading Tl (ISO 32000-2 §9.3.5), `doc/adr/3893`.
@@ -1785,18 +1787,26 @@ struct Walk<'a> {
     /// the two are different walks of the same stream: what the mask's walk finds is taken back
     /// from the page (ADR 2994), so a form it opened and the page then draws itself must be walked
     /// again for the page, or its content is never the page's (ADR 3790).
-    visited: BTreeMap<(usize, ObjectId, Within), Option<usize>>,
-    /// For each record of [`Survey::streams`], the nested streams its walk reached, opened or
-    /// met again, and which of its starting state each began in.
     ///
-    /// A stream invoked a second time on one page is not walked again ([`Self::visited`]), so
-    /// what the second invocation changes about the state it starts in — its leading, its colour
-    /// spaces — is also a change for every stream it reached in that state, and this is how the
+    /// Keyed by the colour spaces the stream begins in as well, because a stream begun in other
+    /// spaces is judged again: ISO 32000-2 §8.10.1 has a form inherit the spaces in force at its
+    /// `Do`, so whether its colour operators fit (§8.6.8) is a question of each start, and a
+    /// repair the interpreter makes under the second is one only a second walk finds (ADR 4111).
+    /// Each record keeps the spaces its own walk began in, and `as_drawn` judges a stream begun
+    /// in two in neither (ADR 3697). The spaces are held as their stroking and non-stroking
+    /// component counts, which is all [`Spaces`] is.
+    visited: BTreeMap<Visit, Option<usize>>,
+    /// For each record of [`Survey::streams`], the nested streams its walk reached, opened or
+    /// met again, and whether each began in its starting leading.
+    ///
+    /// A stream invoked a second time on one page in the same colour spaces is not walked again
+    /// ([`Self::visited`]), so what the second invocation changes about the leading it starts
+    /// in is also a change for every stream it reached in that leading, and this is how the
     /// revisit finds them (2391-Y19).
     reached: BTreeMap<usize, Vec<Reached>>,
     /// The nested streams being walked where the walk stands, innermost last: each one's record,
-    /// and the leading and colour spaces it began in.
-    walking: Vec<(Option<usize>, Leading, Spaces)>,
+    /// and the leading it began in.
+    walking: Vec<(Option<usize>, Leading)>,
     /// How many nested streams have been opened.
     opened: usize,
     /// How many more tokens may be read.
@@ -2513,6 +2523,7 @@ mod tests {
     use pdf_syntax::{Dictionary, Document, Name, Object};
 
     use super::{DeviceFamily, Replacement, Route, SpaceKind, Survey, classify, device_uses};
+    use pdf_model::content::grammar::Spaces;
 
     /// A file assembled from object bodies, with a cross-reference table over them.
     ///
@@ -2977,6 +2988,75 @@ mod tests {
             nested_leadings("/In Do", "14 TL /Out Do /Out Do"),
             [(outer, Some(14.0)), (inner, Some(14.0))],
             "one leading twice is one leading"
+        );
+    }
+
+    /// What each form of [`nested_leadings`]'s shape began in, its inner form stroking
+    /// `1 0 0 SC`: the colour spaces of every record.
+    fn nested_spaces(outer: &str, page: &str) -> Vec<(Option<pdf_syntax::ObjectId>, Spaces)> {
+        let inner = stream_object(
+            "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << >>",
+            "1 0 0 SC 0 0 1 1 re S",
+        );
+        let outer = stream_object(
+            "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /In 5 0 R \
+             >> >>",
+            outer,
+        );
+        let document = page_with(
+            page,
+            "/Resources << /XObject << /Out 6 0 R >> >>",
+            &[&inner, &outer],
+        );
+        Survey::of(&document)
+            .opened_streams()
+            .iter()
+            .filter(|opened| opened.what == "a form XObject")
+            .map(|opened| (opened.object, opened.began_in))
+            .collect()
+    }
+
+    /// ISO 32000-2 §8.10.1 with §8.6.8 (ADR 4111): a form invoked a second time on one page in
+    /// other colour spaces is walked again, and so is a form it invokes in spaces that differ
+    /// from the first walk's — here the stroking space the outer form leaves inherited while it
+    /// sets its own fill — so each start is judged and recorded. A form begun twice in the same
+    /// spaces is walked once.
+    #[test]
+    fn a_form_begun_in_other_spaces_is_walked_again_with_what_it_hands_them_to() {
+        let (outer, inner) = (
+            Some(pdf_syntax::ObjectId::new(6, 0)),
+            Some(pdf_syntax::ObjectId::new(5, 0)),
+        );
+        let spaces = |stroke, fill| Spaces {
+            stroke: Some(stroke),
+            fill: Some(fill),
+        };
+        assert_eq!(
+            nested_spaces("/DeviceRGB cs /In Do", "/Out Do /DeviceCMYK CS /Out Do"),
+            [
+                (outer, spaces(1, 1)),
+                (inner, spaces(1, 3)),
+                (outer, spaces(4, 1)),
+                (inner, spaces(4, 3))
+            ],
+            "the inner form strokes in DeviceGray and then in DeviceCMYK"
+        );
+        assert_eq!(
+            nested_spaces("/DeviceRGB cs /In Do", "/Out Do /DeviceGray CS /Out Do"),
+            [(outer, spaces(1, 1)), (inner, spaces(1, 3))],
+            "one space twice is one walk"
+        );
+        assert_eq!(
+            nested_spaces(
+                "/DeviceRGB cs /DeviceRGB CS /In Do",
+                "/Out Do /DeviceCMYK CS /Out Do"
+            ),
+            [
+                (outer, spaces(1, 1)),
+                (inner, spaces(3, 3)),
+                (outer, spaces(4, 1))
+            ],
+            "the outer form sets both spaces itself, so the inner one begins in one state"
         );
     }
 
