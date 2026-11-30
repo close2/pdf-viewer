@@ -1,6 +1,6 @@
 # 3889 — A rich media snapshot stands while a player holds the clip
 
-Session 2297. Status: **accepted and built**. Code: `viewer-core`'s `Command::InHand`,
+Session 2297. Status: **accepted and built**; ADR 4071 puts the image above the background its clip plays over. Code: `viewer-core`'s `Command::InHand`,
 `interact/rich_media.rs` (`in_hand`, `played`), `open.rs` (`Open::in_hand`); `pdf-model`'s
 `view.rs` (`ViewState::show_snapshot`, `AnnotationView::snapshot`), `annotation.rs`
 (`stored_set_aside`), `appearance.rs` (`rich_media_snapshot`, `fitted_image`); `viewer-host`'s

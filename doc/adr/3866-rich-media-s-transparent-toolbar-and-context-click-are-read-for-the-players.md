@@ -1,6 +1,6 @@
 # 3866 — Rich media's transparency, toolbar and context click are read for the players
 
-Session 2291. Status: **accepted and built**. Code: `pdf-model`'s `media/rich_media.rs`
+Session 2291. Status: **accepted and built**; decision 3 is **superseded by ADR 4072**, §13.7.2.2.5 giving `/Toolbar` effect only for `3D`. Code: `pdf-model`'s `media/rich_media.rs`
 (`presentation`, `embedded`, `activated`). Clauses: ISO 32000-2 §13.7.2.2.5, Table 338.
 
 ## Context
