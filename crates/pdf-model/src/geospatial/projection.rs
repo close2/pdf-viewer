@@ -14,10 +14,10 @@
 //! `/PCSM` onto the page.
 //!
 //! The method set began as the census's — the methods the documents of the crawl name, from
-//! Transverse Mercator (85 documents) to the oblique stereographic (3) — and grows by
-//! `doc/todo/79`'s list of the methods the carried EPSG table's systems state, in its order. A
-//! method neither carries — the vertical perspective — is refused by its name, as is every other
-//! (ADR 1586, ADR 3823).
+//! Transverse Mercator (85 documents) to the oblique stereographic (3) — grew by `doc/todo/79`'s
+//! list of the methods the carried EPSG table's systems state, and is now every method whose
+//! formulas Guidance Note 7-2 prints (ADR 4091). A method it does not print is refused by its
+//! name (ADR 1586, ADR 3823).
 //!
 //! Angles in and out are radians and lengths metres; [`super::system`] converts the file's units
 //! on the way in.
@@ -39,6 +39,7 @@ mod bonne;
 mod cassini;
 mod cylindrical;
 mod equal_earth;
+mod equidistant_conic;
 mod geodesic;
 mod krovak;
 mod laborde;
@@ -47,6 +48,7 @@ mod micronesia;
 mod near_conformal;
 mod new_zealand;
 mod oblique;
+mod perspective;
 mod polar;
 mod polyconic;
 mod spherical;
@@ -211,6 +213,24 @@ pub enum Method {
     /// Local Orthographic, EPSG method 1130, section 3.6.6: the ellipsoidal orthographic at a
     /// projection centre, turned by [`Parameters::azimuth`] and scaled there.
     LocalOrthographic,
+    /// Mercator (variant C), EPSG method 1108, section 3.5.1: variant B's cylinder, its false
+    /// easting and northing applied at a false origin rather than on the equator.
+    MercatorVariantC,
+    /// Equidistant Conic, EPSG method 1119, section 3.4.5: the ellipsoidal cone true along its
+    /// meridians, placed by a false origin.
+    EquidistantConic,
+    /// Pseudo Plate Carrée, EPSG method 9825, section 3.5.5.2: the longitude and the latitude as
+    /// the two coordinates, in the system's angular unit.
+    PseudoPlateCarree,
+    /// Vertical Perspective, EPSG method 9838, section 3.6.4.2: the view from a point
+    /// [`Parameters::viewpoint_height`] above the topocentric origin.
+    VerticalPerspective,
+    /// Vertical Perspective (orthographic case), EPSG method 9839, section 3.6.4.3: the view along
+    /// the topocentric origin's normal from infinitely far away.
+    VerticalPerspectiveOrthographic,
+    /// Orthographic, EPSG method 9840, section 3.6.5: the orthographic case on the ellipsoid,
+    /// placed by a false easting and northing.
+    Orthographic,
 }
 
 impl Method {
@@ -268,6 +288,12 @@ impl Method {
             Self::LambertConicConformal1SpVariantB => "Lambert Conic Conformal (1SP variant B)",
             Self::AzimuthalEquidistant => "Azimuthal Equidistant",
             Self::LocalOrthographic => "Local Orthographic",
+            Self::MercatorVariantC => "Mercator (variant C)",
+            Self::EquidistantConic => "Equidistant Conic",
+            Self::PseudoPlateCarree => "Pseudo Plate Carrée",
+            Self::VerticalPerspective => "Vertical Perspective",
+            Self::VerticalPerspectiveOrthographic => "Vertical Perspective (orthographic case)",
+            Self::Orthographic => "Orthographic",
         }
     }
 }
@@ -306,8 +332,12 @@ pub struct Parameters {
     pub azimuth: Option<f64>,
     /// Hotine's angle from the rectified to the skew grid, γC.
     pub rectified_grid_angle: Option<f64>,
-    /// Colombia Urban's height of the projection origin, hO, in metres above the ellipsoid.
+    /// Colombia Urban's height of the projection origin, or the perspectives' ellipsoidal height
+    /// of the topocentric origin, hO, in metres above the ellipsoid.
     pub origin_height: Option<f64>,
+    /// The Vertical Perspective's height of the viewpoint above the topocentric origin, hV, in
+    /// metres (section 3.6.4.2).
+    pub viewpoint_height: Option<f64>,
     /// The Michigan variant's ellipsoid scaling factor, K (section 3.4.1.6).
     pub ellipsoid_scale: Option<f64>,
     /// Krovak Modified's ordinates of the evaluation point, XO and YO, in metres (section
@@ -504,6 +534,73 @@ fn required_v74(p: &Parameters, method: Method) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The required parameters of the methods no carried EPSG system states that state more than a
+/// natural origin or a false origin and two parallels (ADR 4091).
+fn required_unstated_by_carried(p: &Parameters, method: Method) -> Result<(), Refusal> {
+    match method {
+        Method::MercatorVariantC => {
+            required(p.parallel_1, method, "latitude of 1st standard parallel")?;
+            required(p.origin_latitude, method, "latitude of false origin")?;
+            required(p.origin_longitude, method, "longitude of false origin")?;
+        }
+        Method::VerticalPerspective => {
+            required(p.origin_latitude, method, "latitude of topocentric origin")?;
+            required(
+                p.origin_longitude,
+                method,
+                "longitude of topocentric origin",
+            )?;
+            required(
+                p.origin_height,
+                method,
+                "ellipsoidal height of topocentric origin",
+            )?;
+            required(p.viewpoint_height, method, "viewpoint height")?;
+        }
+        Method::VerticalPerspectiveOrthographic => {
+            required(p.origin_latitude, method, "latitude of topocentric origin")?;
+            required(
+                p.origin_longitude,
+                method,
+                "longitude of topocentric origin",
+            )?;
+        }
+        // Section 3.5.5.2: "The origin is at latitude (φ) = 0, longitude (λ) = 0", and the
+        // Pseudo Plate Carrée has no parameter.
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The required parameters of the three Polar Stereographic variants, refused where section
+/// 3.6.1.2's notes leave the pole unnamed.
+fn required_polar(p: &Parameters, method: Method) -> Result<(), Refusal> {
+    if method == Method::PolarStereographicA {
+        let origin = required(p.origin_latitude, method, "latitude of natural origin")?;
+        required(p.origin_longitude, method, "longitude of natural origin")?;
+        required(p.scale, method, "scale factor at natural origin")?;
+        // Section 3.6.1.2's note 1: the latitude of natural origin only names the pole,
+        // and "the only valid entries are ±90°".
+        if (origin.abs() - FRAC_PI_2).abs() > 1e-12 {
+            return Err(Refusal::Unsupported {
+                method: method.name(),
+                reason: "a latitude of natural origin other than a pole",
+            });
+        }
+    } else {
+        let parallel = required(p.parallel_1, method, "latitude of standard parallel")?;
+        required(p.origin_longitude, method, "longitude of origin")?;
+        // Note 2 takes the pole from the parallel's hemisphere, which the equator has not.
+        if parallel.abs() < f64::MIN_POSITIVE {
+            return Err(Refusal::Unsupported {
+                method: method.name(),
+                reason: "a standard parallel on the equator",
+            });
+        }
+    }
+    Ok(())
+}
+
 fn required_parameters(p: &Parameters, method: Method) -> Result<(), Refusal> {
     match method {
         Method::TransverseMercator
@@ -518,7 +615,8 @@ fn required_parameters(p: &Parameters, method: Method) -> Result<(), Refusal> {
         }
         Method::LambertConicConformal2Sp
         | Method::LambertConicConformal2SpBelgium
-        | Method::AlbersEqualArea => {
+        | Method::AlbersEqualArea
+        | Method::EquidistantConic => {
             required(p.origin_latitude, method, "latitude of false origin")?;
             required(p.origin_longitude, method, "longitude of false origin")?;
             required(p.parallel_1, method, "latitude of 1st standard parallel")?;
@@ -528,6 +626,10 @@ fn required_parameters(p: &Parameters, method: Method) -> Result<(), Refusal> {
             required(p.origin_longitude, method, "longitude of natural origin")?;
             required(p.scale, method, "scale factor at natural origin")?;
         }
+        Method::MercatorVariantC
+        | Method::PseudoPlateCarree
+        | Method::VerticalPerspective
+        | Method::VerticalPerspectiveOrthographic => required_unstated_by_carried(p, method)?,
         Method::MercatorVariantB
         | Method::LambertCylindricalEqualArea
         | Method::LambertCylindricalEqualAreaSpherical
@@ -543,6 +645,7 @@ fn required_parameters(p: &Parameters, method: Method) -> Result<(), Refusal> {
             required_v74(p, method)?;
         }
         Method::CassiniSoldner
+        | Method::Orthographic
         | Method::AzimuthalEquidistant
         | Method::HyperbolicCassiniSoldner
         | Method::ModifiedAzimuthalEquidistant
@@ -555,18 +658,8 @@ fn required_parameters(p: &Parameters, method: Method) -> Result<(), Refusal> {
             required(p.origin_latitude, method, "latitude of natural origin")?;
             required(p.origin_longitude, method, "longitude of natural origin")?;
         }
-        Method::PolarStereographicA => {
-            let origin = required(p.origin_latitude, method, "latitude of natural origin")?;
-            required(p.origin_longitude, method, "longitude of natural origin")?;
-            required(p.scale, method, "scale factor at natural origin")?;
-            // Section 3.6.1.2's note 1: the latitude of natural origin only names the pole,
-            // and "the only valid entries are ±90°".
-            if (origin.abs() - FRAC_PI_2).abs() > 1e-12 {
-                return Err(Refusal::Unsupported {
-                    method: method.name(),
-                    reason: "a latitude of natural origin other than a pole",
-                });
-            }
+        Method::PolarStereographicA | Method::PolarStereographicB | Method::PolarStereographicC => {
+            required_polar(p, method)?;
         }
         Method::HotineObliqueMercatorA
         | Method::HotineObliqueMercatorB
@@ -593,17 +686,6 @@ fn required_parameters(p: &Parameters, method: Method) -> Result<(), Refusal> {
         Method::TunisiaMiningGrid => {
             required(p.origin_latitude, method, "latitude of false origin")?;
             required(p.origin_longitude, method, "longitude of false origin")?;
-        }
-        Method::PolarStereographicB | Method::PolarStereographicC => {
-            let parallel = required(p.parallel_1, method, "latitude of standard parallel")?;
-            required(p.origin_longitude, method, "longitude of origin")?;
-            // Note 2 takes the pole from the parallel's hemisphere, which the equator has not.
-            if parallel.abs() < f64::MIN_POSITIVE {
-                return Err(Refusal::Unsupported {
-                    method: method.name(),
-                    reason: "a standard parallel on the equator",
-                });
-            }
         }
     }
     Ok(())
@@ -644,26 +726,37 @@ impl Projection {
     /// # Errors
     ///
     /// [`Refusal::MissingParameter`] naming the first parameter missing, and
-    /// [`Refusal::Unsupported`] for the one case a method's section leaves open — the oblique
-    /// stereographic centred south of the equator (see [`Self::inverse`]).
+    /// [`Refusal::Unsupported`] for the cases a method's section leaves open: an Equidistant Conic
+    /// whose standard parallels state no cone (ADR 4093), and a Vertical Perspective whose
+    /// viewpoint is on or inside the ellipsoid (ADR 4092).
     pub fn new(
         method: Method,
         ellipsoid: Ellipsoid,
         parameters: Parameters,
     ) -> Result<Self, Refusal> {
-        let p = &parameters;
-        required_parameters(p, method)?;
-        if method == Method::ObliqueStereographic && p.origin_latitude.is_some_and(|v| v < 0.0) {
-            return Err(Refusal::Unsupported {
-                method: method.name(),
-                reason: "a stereographic projection centred south of the equator",
-            });
-        }
-        Ok(Self {
+        required_parameters(&parameters, method)?;
+        let projection = Self {
             method,
             ellipsoid,
             parameters,
-        })
+        };
+        let open = match method {
+            Method::EquidistantConic => {
+                let n = projection.equidistant_cone().n;
+                (!n.is_finite() || n.abs() < f64::EPSILON)
+                    .then_some("standard parallels that state no cone")
+            }
+            Method::VerticalPerspective => (!projection.viewpoint_outside())
+                .then_some("a viewpoint on or inside the ellipsoid"),
+            _ => None,
+        };
+        match open {
+            Some(reason) => Err(Refusal::Unsupported {
+                method: method.name(),
+                reason,
+            }),
+            None => Ok(projection),
+        }
     }
 
     /// The reverse of the two azimuthal methods first printed in Guidance Note 7-2's July 2026
@@ -782,6 +875,12 @@ impl Projection {
             Method::MercatorVariantA | Method::MercatorVariantB => {
                 self.mercator_forward(latitude, delta)?
             }
+            Method::MercatorVariantC
+            | Method::EquidistantConic
+            | Method::PseudoPlateCarree
+            | Method::VerticalPerspective
+            | Method::VerticalPerspectiveOrthographic
+            | Method::Orthographic => self.unstated_by_carried_forward(latitude, delta)?,
             Method::PseudoMercator => self.pseudo_mercator_forward(latitude, delta)?,
             Method::AlbersEqualArea => self.albers_forward(latitude, delta),
             Method::ObliqueStereographic => self.oblique_stereographic_forward(latitude, delta)?,
@@ -882,7 +981,69 @@ impl Projection {
         // not a repair: this evaluates a reading logged where the string is read, as in `forward`.
         let x = easting - p.false_easting.unwrap_or(0.0);
         let y = northing - p.false_northing.unwrap_or(0.0);
-        let answer = match self.method {
+        let answer = self.plane_inverse(x, y)?;
+        let within_method = !matches!(
+            self.method,
+            Method::PseudoMercator | Method::MercatorSpherical
+        ) || answer.latitude.abs() <= PSEUDO_MERCATOR_LIMIT;
+        if answer.latitude.is_finite()
+            && answer.longitude.is_finite()
+            && answer.latitude.abs() <= FRAC_PI_2 + 1e-12
+            && within_method
+        {
+            Ok(LatLon {
+                // not a repair: a rounding guard on a latitude already checked to lie within the
+                // sphere, not a file value.
+                latitude: answer.latitude.clamp(-FRAC_PI_2, FRAC_PI_2),
+                longitude: wrap(answer.longitude),
+            })
+        } else {
+            Err(self.outside())
+        }
+    }
+
+    /// The forward formulas of the methods no carried EPSG system states (ADR 4091), less the
+    /// false easting and northing.
+    fn unstated_by_carried_forward(
+        &self,
+        latitude: f64,
+        delta: f64,
+    ) -> Result<(f64, f64), Refusal> {
+        Ok(match self.method {
+            // Section 3.5.1's variant C: `N = (NF – M) + a kO ln{…}`, variant B's northing less
+            // the false origin's `M`.
+            Method::MercatorVariantC => {
+                let (x, y) = self.mercator_forward(latitude, delta)?;
+                (x, y - self.mercator_false_origin())
+            }
+            Method::EquidistantConic => self.equidistant_conic_forward(latitude, delta),
+            // Section 3.5.5.2: `X = λ` and `Y = φ`, the origin at λ = 0.
+            Method::PseudoPlateCarree => (delta, latitude),
+            _ => self.perspective_forward(latitude, delta)?,
+        })
+    }
+
+    /// The reverse formulas of the methods no carried EPSG system states (ADR 4091), `x` and `y`
+    /// being the easting and northing less the false easting and northing.
+    fn unstated_by_carried_reverse(&self, x: f64, y: f64) -> Result<LatLon, Refusal> {
+        Ok(match self.method {
+            // Section 3.5.1's variant C: `t = B^((NF – M – N)/(a kO))`, variant B's with the
+            // false origin's `M` added back to the northing.
+            Method::MercatorVariantC => self.mercator(x, y + self.mercator_false_origin()),
+            Method::EquidistantConic => self.equidistant_conic(x, y),
+            // Section 3.5.5.2: `φ = Y` and `λ = X`.
+            Method::PseudoPlateCarree => LatLon {
+                latitude: y,
+                longitude: x,
+            },
+            _ => self.perspective_reverse(x, y)?,
+        })
+    }
+
+    /// Each method's reverse formulas but Krovak's and the zoned grid's, `x` and `y` being the
+    /// easting and northing less the false easting and northing.
+    fn plane_inverse(&self, x: f64, y: f64) -> Result<LatLon, Refusal> {
+        Ok(match self.method {
             Method::TransverseMercator | Method::TransverseMercator3D => {
                 self.transverse_mercator(x, y)?
             }
@@ -910,6 +1071,12 @@ impl Projection {
             }
             Method::AzimuthalEquidistant | Method::LocalOrthographic => self.v74_reverse(x, y)?,
             Method::MercatorVariantA | Method::MercatorVariantB => self.mercator(x, y),
+            Method::MercatorVariantC
+            | Method::EquidistantConic
+            | Method::PseudoPlateCarree
+            | Method::VerticalPerspective
+            | Method::VerticalPerspectiveOrthographic
+            | Method::Orthographic => self.unstated_by_carried_reverse(x, y)?,
             Method::PseudoMercator => self.pseudo_mercator(x, y),
             Method::AlbersEqualArea => self.albers(x, y),
             Method::ObliqueStereographic => self.oblique_stereographic(x, y)?,
@@ -948,25 +1115,7 @@ impl Projection {
             | Method::KrovakModified
             | Method::KrovakModifiedNorthOrientated
             | Method::TransverseMercatorZonedGridSystem => return Err(self.outside()),
-        };
-        let within_method = !matches!(
-            self.method,
-            Method::PseudoMercator | Method::MercatorSpherical
-        ) || answer.latitude.abs() <= PSEUDO_MERCATOR_LIMIT;
-        if answer.latitude.is_finite()
-            && answer.longitude.is_finite()
-            && answer.latitude.abs() <= FRAC_PI_2 + 1e-12
-            && within_method
-        {
-            Ok(LatLon {
-                // not a repair: a rounding guard on a latitude already checked to lie within the
-                // sphere, not a file value.
-                latitude: answer.latitude.clamp(-FRAC_PI_2, FRAC_PI_2),
-                longitude: wrap(answer.longitude),
-            })
-        } else {
-            Err(self.outside())
-        }
+        })
     }
 
     /// A parameter [`Self::new`] has already required.
@@ -1234,17 +1383,32 @@ impl Projection {
         })
     }
 
-    /// Section 3.5.1's scale factor on the equator: stated for variant A, and for variant B
-    /// derived from the standard parallel, which the section takes as its absolute value.
+    /// Section 3.5.1's scale factor on the equator: stated for variant A, and for variants B and
+    /// C derived from the standard parallel, which the section takes as its absolute value.
     fn mercator_scale(&self) -> f64 {
         let p = &self.parameters;
-        if self.method == Method::MercatorVariantB {
+        if matches!(
+            self.method,
+            Method::MercatorVariantB | Method::MercatorVariantC
+        ) {
             let e2 = self.ellipsoid.eccentricity_squared();
             let parallel = Self::get(p.parallel_1).abs();
             parallel.cos() / (1.0 - e2 * parallel.sin().powi(2)).sqrt()
         } else {
             Self::get(p.scale)
         }
+    }
+
+    /// Section 3.5.1's `M` of variant C, the northing of the false origin on the variant B grid:
+    /// `M = a kO ln{tan(π/4 + φF/2)[(1 – e sin φF)/(1 + e sin φF)]^(e/2)}`.
+    fn mercator_false_origin(&self) -> f64 {
+        let a = self.ellipsoid.semi_major_axis;
+        let e = self.ellipsoid.eccentricity();
+        let latitude = Self::get(self.parameters.origin_latitude);
+        let s = latitude.sin();
+        a * self.mercator_scale()
+            * ((FRAC_PI_4 + latitude / 2.0).tan() * ((1.0 - e * s) / (1.0 + e * s)).powf(e / 2.0))
+                .ln()
     }
 
     /// Guidance Note 7-2 section 3.5.1's forward formulas for variants A and B; both poles are at
@@ -1373,11 +1537,30 @@ impl Projection {
         }
     }
 
-    /// Section 3.6.1.1's conformal sphere at the projection's origin.
+    /// Section 3.6.1.1's hemisphere of the origin: `1` for an origin on or north of the equator,
+    /// `−1` south of it.
+    ///
+    /// The section has the signs of E, N, λO and λ reversed in its equations for a centre in the
+    /// southern hemisphere (its sentence is quoted in ADR 4094). Reversing those four alone changes nothing a southern centre needs: the formulas are odd in
+    /// `λ – λO` through `E` and even through `N`, so the first three reversals cancel, and the
+    /// reversal of `N` alone sends the centre's southern neighbours north. The sentence is read as
+    /// the reflection in the equator it describes — the equations evaluated for the northern
+    /// mirror of the centre and the point, φO and φ reversed with `N` (ADR 4094).
+    fn stereographic_hemisphere(&self) -> f64 {
+        if Self::get(self.parameters.origin_latitude) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        }
+    }
+
+    /// Section 3.6.1.1's conformal sphere at the projection's origin, or at its northern mirror
+    /// for a southern origin.
     fn conformal_sphere(&self) -> ConformalSphere {
         let e = self.ellipsoid.eccentricity();
         let e2 = self.ellipsoid.eccentricity_squared();
-        let latitude_0 = Self::get(self.parameters.origin_latitude);
+        let latitude_0 =
+            self.stereographic_hemisphere() * Self::get(self.parameters.origin_latitude);
         let s0 = latitude_0.sin();
         let r = (self.ellipsoid.meridian_radius(latitude_0)
             * self.ellipsoid.prime_vertical_radius(latitude_0))
@@ -1398,6 +1581,8 @@ impl Projection {
     ///
     /// `sin χ` is evaluated as `1 − 2/(w + 1)`, the section's `(w − 1)/(w + 1)` rearranged, so
     /// that a pole — where `w` is infinite or zero — gives ±1 rather than infinity over infinity.
+    /// A southern centre is evaluated through its northern mirror
+    /// ([`Self::stereographic_hemisphere`]).
     fn oblique_stereographic_forward(
         &self,
         latitude: f64,
@@ -1405,8 +1590,9 @@ impl Projection {
     ) -> Result<(f64, f64), Refusal> {
         let e = self.ellipsoid.eccentricity();
         let k0 = Self::get(self.parameters.scale);
+        let hemisphere = self.stereographic_hemisphere();
         let ConformalSphere { r, n, c, chi_0 } = self.conformal_sphere();
-        let s = latitude.sin();
+        let s = (hemisphere * latitude).sin();
         let sa = (1.0 + s) / (1.0 - s);
         let sb = (1.0 - e * s) / (1.0 + e * s);
         let w = c * (sa * sb.powf(e)).powf(n);
@@ -1422,13 +1608,16 @@ impl Projection {
         let scale = 2.0 * r * k0 / b;
         Ok((
             scale * chi.cos() * lambda.sin(),
-            scale * (chi.sin() * chi_0.cos() - chi.cos() * chi_0.sin() * lambda.cos()),
+            hemisphere * scale * (chi.sin() * chi_0.cos() - chi.cos() * chi_0.sin() * lambda.cos()),
         ))
     }
 
     /// Guidance Note 7-2 section 3.6.1.1's reverse formulas: through the conformal sphere to the
-    /// isometric latitude, then the section's iteration back to the ellipsoid.
+    /// isometric latitude, then the section's iteration back to the ellipsoid; a southern centre
+    /// through its northern mirror, as in the forward.
     fn oblique_stereographic(&self, x: f64, y: f64) -> Result<LatLon, Refusal> {
+        let hemisphere = self.stereographic_hemisphere();
+        let y = hemisphere * y;
         let e = self.ellipsoid.eccentricity();
         let e2 = self.ellipsoid.eccentricity_squared();
         let k0 = Self::get(self.parameters.scale);
@@ -1456,7 +1645,7 @@ impl Projection {
             latitude = next;
             if done {
                 return Ok(LatLon {
-                    latitude,
+                    latitude: hemisphere * latitude,
                     longitude,
                 });
             }

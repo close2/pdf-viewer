@@ -307,8 +307,8 @@ exactly the rows `Ledger::is_aggregate` names and the frontier gate fails on any
 — do not brief a round to *take* one; they flip when the last binding row flips.
 
 None is left. The last, §13.7, §13.7.2 and §13.7.2.3, are `implemented` with §13.7.2.3.3 and §13.7.2.3.5
-(ADRs 4079, 4080). The one before them, §12.10, is `implemented` with §12.10.4, the last projection method a carried
-EPSG system states (ADR 3921). The four before it, §13.2 (its last leaf §13.2.5, ADR 3901), §12.6,
+(ADRs 4079, 4080). The one before them, §12.10, is `implemented` with §12.10.4, every projection method Guidance
+Note 7-2 prints formulas for, two codes excluded by name (ADRs 3921, 4091). The four before it, §13.2 (its last leaf §13.2.5, ADR 3901), §12.6,
 then §12.6.4 and §12.6.4.14, are `implemented`, the window holding the
 association a rendition's stop, pause and resume act through (ADR 3433).
 
