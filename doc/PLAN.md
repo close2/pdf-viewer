@@ -200,8 +200,8 @@ has the rounds.
 - **The GPU backend renders headless**, with no window and no display server, and agrees with
   `render-cpu` within measured tolerances — including the row-padding readback
   (`render-gpu/tests/headless_gpu.rs`). The interactive half is the viewer itself, `viewer-ui`'s
-  `quorra`, which draws through `raster` rather than `render-gpu`; the agent has no X authority
-  cookie for the owner's display, so `tools/drive-windows.sh` drives it, and the two other windows,
+  `quorra`, which draws through `raster` rather than `render-gpu`; this machine has no display
+  but the agent's own, so `tools/drive-windows.sh` drives it, and the two other windows,
   under Xvfb (ADR 1453), each step waiting for the window's own word under a ceiling rather than
   for a fixed time (ADR 1605).
 - **The Arlington TSVs generate `static` validation tables** with zero startup cost, verified
@@ -731,7 +731,8 @@ numbers — all four expose safe interfaces.
 
 **The machine, the agent's account and the display are [`doc/environment.md`](environment.md)'s**,
 together with the working agreements and the one command a fresh clone needs. A second copy of an
-installed version is a number nothing checks — `pacman -Q` is what counts them — so what stays here
+installed version is a number nothing checks — `dpkg -l` is what counts them on this Debian VM —
+so what stays here
 is the *policy* about dependencies rather than the inventory of them.
 
 ### Dependency policy notes
@@ -751,15 +752,18 @@ is the *policy* about dependencies rather than the inventory of them.
 
 ### Packages
 
-**`vulkan-swrast` matters more than it looks**: it is lavapipe, the software adapter CI's
-`mesa-vulkan-drivers` gives the tests, so a visual difference CI reports is reproduced here on the
-same driver rather than on a hardware one that moves with every update. `vulkaninfo --summary` says which adapters this machine
+**`mesa-vulkan-drivers` matters more than it looks**: it carries both the RX 580's RADV driver and
+lavapipe, the software adapter CI's own `mesa-vulkan-drivers` gives the tests, so a visual
+difference CI reports is reproduced here on the same driver (`WGPU_BACKEND=vulkan` with the
+`lvp_icd.json` path, ADR 2663) rather than on a hardware one that moves with every update. `vulkaninfo --summary` says which adapters this machine
 offers.
 
-**KDE Frameworks 6 on Arch has no `kf6-` prefix** — the packages `kio/`'s worker builds against are
-`kio`, `kconfig` and `ki18n`, and `doc/stack.md` prices that face's toolchain.
+**KDE Frameworks 6 on Debian is the `libkf6…-dev` packages** — `kio/`'s worker builds against
+`libkf6kio-dev`, `libkf6config-dev` and `libkf6i18n-dev`, and `doc/stack.md` prices that face's
+toolchain. System packages are the owner's to install (`doc/environment.md`).
 
-**Wanted and absent**: `pdfium` (AUR), which would be the fourth voting reference renderer.
+**Wanted and absent**: `pdfium`, which Debian does not package, and which would be the fourth
+voting reference renderer.
 
 ## 8. Open questions
 

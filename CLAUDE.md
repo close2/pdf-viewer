@@ -30,7 +30,11 @@ section disagree about the machine, **this section is the machine**. The rules a
   `gh run list -R close2/pdf-viewer`, `gh run view <id> -R close2/pdf-viewer --log-failed`.
 - **The GPU is shared, and the code that uses it holds the lock — for the device work only.** A
   physical AMD Radeon RX 580 (Polaris, RADV, `/dev/dri/renderD128`) is shared with a second agent
-  user (`spacescuffle`), serialised on an exclusive `flock` of `/run/lock/gpu.lock`. The device is
+  user (`spacescuffle`), serialised on an exclusive `flock` of `/run/lock/gpu.lock` behind a ticket
+  queue in `/run/lock/gpu.queue`: `with-gpu-lock` and the code's own lock (`gpu_lock.rs`, ADR 3093)
+  each write a ticket there and take the `flock` only once theirs is the earliest live one, so
+  waiters are served in arrival order — and a bare `flock` of the file jumps that queue, which is
+  why nothing here takes one. The device is
   selected with `WGPU_BACKEND=vulkan VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/radeon_icd.json`, and
   software Vulkan with `WGPU_BACKEND=vulkan VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`.
   **Both halves are needed** (ADR 2663): an ICD path naming no file leaves Vulkan without a driver,
@@ -58,8 +62,14 @@ section disagree about the machine, **this section is the machine**. The rules a
   still a reading, and nothing moves to the software adapter to avoid the device;
   `PDF_VIEWER_GPU_LOCK_LOG=<file>` makes every hold a line, and `tools/gpu-holds.sh <file>` sums them.
 - **Processor and memory**: CPUs `0-31` of one EPYC socket, NUMA node 0, in slice
-  `user-1001.slice` (`Delegate=yes`, nested cgroup v2 bounds work); memory capped at 70 GiB
-  (`MemoryHigh=66G`) with **no swap** — a walk past the cap is killed, not slowed.
+  `user-1001.slice`; the slice itself is `Delegate=no`, and the delegation is the user manager's
+  (`user@1001.service`, `Delegate=yes` over the `cpu`, `memory` and `pids` controllers). Memory is
+  a hard `memory.max` of 70 GiB with no `memory.high` below it (`MemoryHigh=infinity`), and swap is
+  allowed up to 16 GiB (`memory.swap.max`) on a 32 GiB zram device — so a walk past the cap first
+  slows into compressed swap, which takes memory to hold, and is then killed. Read them, never
+  remember them: `systemctl show user-1001.slice -p Delegate -p MemoryHigh -p MemoryMax -p
+  MemorySwapMax`, `systemctl show user@1001.service -p Delegate -p DelegateControllers`,
+  `cat /proc/swaps` and `cat /sys/block/zram0/disksize`.
 - **Storage — hot builds on the fast disk, everything large and cold under `~/scratch`.** Both disks
   carry a per-user quota (`quota -s` is the check; `df` shows the whole filesystem). `/` is NVMe, and
   this user's share of it (350 GiB hard) holds the checkout, the worktrees and the build directories

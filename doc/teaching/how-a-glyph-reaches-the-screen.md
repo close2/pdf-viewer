@@ -337,30 +337,43 @@ thousand, Table 109's unit:
 > The glyph widths shall be measured in units in which 1000 units correspond to 1 unit in text space.
 
 The table is built once at load, so the per-character path neither allocates nor consults a
-program. **What goes into it**, in descending authority, for a simple font
-(`crates/pdf-font/src/metrics.rs::simple_widths`), the first two chosen per font and not per
-code:
+program. **What goes into it** for a simple font is decided once per font by
+`crates/pdf-font/src/metrics.rs::simple_widths`, and which list of sources it walks depends on what
+the dictionary states:
 
-1. **`/FirstChar` and `/Widths`**, read by `stated_widths`: the document's own statement. When the
-   font states any width at all, that is the whole table, and the two sources below are not
-   consulted for the codes it leaves out.
-2. **Only for a substitute whose dictionary states no widths** — which only the standard 14 are
-   allowed to do — **the published metrics of the face it stands for**:
-   `crates/pdf-font/src/standard_metrics.rs::for_request` and its `width` by glyph name, so the
-   running example's line is laid out by Times-Roman's metrics and not by the Foxit face's, and the
-   layout is a property of the document rather than of the face this tree happened to carry. The
-   same widths are what `pdf-transform` writes into the dictionary when it embeds that face for an
-   archive (ADR 2146), so the converted file lays out exactly as the viewer showed it.
-3. **In that same case, a code the published metrics do not name falls to the substitute's own
-   advances**, `program_widths` — in practice a glyph outside the standard character set.
-
-A code the finished table does not hold, from whichever source it was built, takes
-`/MissingWidth`, `missing_width`, zero when absent.
+1. **`/FirstChar` and `/Widths`**, read by `stated_widths`: the document's own statement, which
+   governs every code in its range and always wins. A code outside the range takes Table 120's
+   `/MissingWidth` (`missing_width`), which `LoadedFont::advance` supplies as the default width —
+   except that a font stating no descriptor has no `/MissingWidth` to read, so such a code takes
+   the advance of the glyph the drawn face actually paints for it (`painted_glyph_widths`, ADR
+   3046).
+2. **No `/Widths`, and one of §9.6.2.2's fourteen**, which Table 109 lets omit the array
+   ("Required; optional in PDF 1.0-1.7 for the standard 14 fonts"): **the published metrics of the
+   face it names** first — `crates/pdf-font/src/standard_metrics.rs::for_request` and its `width` by
+   glyph name, so the running example's line is laid out by Times-Roman's metrics and not by the
+   Foxit face's, and the layout is a property of the document rather than of the face this tree
+   happened to carry (ADRs 0007, 2687). The same widths are what `pdf-transform` writes into the
+   dictionary when it embeds that face for an archive (ADR 2146), so the converted file lays out
+   exactly as the viewer showed it. A code the metrics do not name falls to the advances of the
+   program this reader draws (`program_widths`; an embedded Type 1 program under one of the
+   fourteen names is not asked), and a code naming a glyph neither holds is advanced by that
+   program's `.notdef` (`notdef_advanced`, ADR 2942).
+3. **No `/Widths`, and outside the fourteen**: the font is missing an array the table requires,
+   and the file states no layout. The order is the owner's (answer A859, ADR 2898): the
+   embedded program's own advance for a code that reaches a glyph other than `.notdef` — Table
+   109's "consistent with the actual widths given in the font program" — then the resembling
+   standard font's published metrics (`resembling_widths`), then `/MissingWidth`, or for a font
+   with no descriptor the painted glyph's advance as in item 1. A substitute's face is no program
+   of the file's, so it is not the first step. Which steps answered is recorded
+   (`SuppliedWidths`) for the report the caller owes and for the archive's
+   `layout-from-this-viewer`.
 
 A composite font's table is `/W`, `composite_widths`, with `/DW` behind it and 1000 behind that
-(§9.7.4.3). The program's own advance, `program_advance`, is never a layout fallback; it exists for
-the archive's check that the dictionary and the program agree (§9.2.4's "These widths shall be
-consistent with the actual widths given in the font program.").
+(§9.7.4.3). The public `LoadedFont::program_advance`
+(`crates/pdf-font/src/loading/advances.rs`) is not read by layout at all — a program's advances
+reach the table only through the steps above — and exists for the archive's check that the
+dictionary and the program agree (§9.2.4's "These widths shall be consistent with the actual
+widths given in the font program.").
 
 **The pen moves, and the glyph is placed, in `pdf-model`.** §9.4.4 gives the displacement; for
 horizontal writing `crates/pdf-model/src/content/text/placement.rs::advance_step` computes it as
@@ -377,17 +390,21 @@ flowchart TD
     CODE["code 65, then 86"]
     ADV["LoadedFont::advance: table by selector, divided by 1000<br/>pdf-font/src/loading/advances.rs"]
     BUILT["built once at load"]
-    W["1. /FirstChar and /Widths: stated_widths"]
-    STD["2. a substitute: the published metrics, StandardFont::for_request, ADR 2146"]
-    PROG["3. the substitute's own advances, then /MissingWidth"]
+    W["1. /FirstChar and /Widths: stated_widths<br/>outside the range /MissingWidth, or the painted glyph, ADR 3046"]
+    STD["2. no /Widths, one of the fourteen: published metrics, then the drawn program, then its .notdef<br/>StandardFont::for_request, ADRs 2146, 2687, 2942"]
+    PROG["3. no /Widths, outside the fourteen: the embedded program, resembling metrics, /MissingWidth<br/>A859, ADR 2898; recorded as SuppliedWidths"]
     CW["composite: /W, then /DW, then 1000"]
     G2T["glyph_to_text: size, Th, rise<br/>pdf-model/src/content/text/placement.rs"]
     STEP["advance_step: (w0 times Tfs plus Tc plus Tw) times Th<br/>clause 9.4.4"]
     MATRIX["then the text matrix, then the CTM: the glyph's transform"]
 
-    BUILT --> W --> STD --> PROG
+    BUILT -->|"/Widths stated"| W
+    BUILT -->|"none, of the fourteen"| STD
+    BUILT -->|"none, outside them"| PROG
     BUILT --> CW
     W -.-> ADV
+    STD -.-> ADV
+    PROG -.-> ADV
     CW -.-> ADV
     CODE --> ADV
     CODE --> G2T --> MATRIX
@@ -396,9 +413,9 @@ flowchart TD
 
 **Maintenance note.** Depends on: `crates/pdf-font/src/loading/advances.rs`,
 `crates/pdf-font/src/metrics.rs`, `crates/pdf-font/src/standard_metrics.rs`,
-`crates/pdf-model/src/content/text/placement.rs`, `crates/pdf-model/src/content/text/show.rs` and
-ADR 2146. Redraw it when the advance stops being a table built at load, when the order of the width
-sources changes, or when a program's advance becomes a layout fallback.
+`crates/pdf-model/src/content/text/placement.rs`, `crates/pdf-model/src/content/text/show.rs`,
+ADR 2146, ADR 2687, ADR 2898, ADR 2942 and ADR 3046. Redraw it when the advance stops being a table built at load, when the order of the width
+sources changes, or when `LoadedFont::program_advance` starts being read by layout.
 
 ## Stage 5 — a fill or a stroke in the display list, and three rasterisers (`pdf-model`, `pdf-render`, the backends)
 

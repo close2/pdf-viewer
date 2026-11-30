@@ -245,17 +245,28 @@ and where is it kept?
 (`crates/viewer-core/src/command.rs`) and hands it to
 `crates/viewer-core/src/viewer/editing.rs::edit`, which does three things in order.
 
-1. **It asks the reader's policy, once.** A document can restrict filling in a form — Table 22's
-   bit 9, "[f]ill in existing interactive form fields (including signature fields), even if bit 6 is
-   clear" — and `CLAUDE.md` makes how much of that is obeyed the *reader's* choice, at four levels.
-   So the question is asked in one place a host can reach, `editing.rs::standing`, through
-   `crates/pdf-model/src/restriction.rs::decide`, and its answer is to proceed, to refuse with a
-   sentence, to warn, or to ask (ADR 0212). It is never a refusal hard-coded at the field.
+1. **It asks whether the edit may happen.** First, a tab that shows a signature's signed revision
+   is read-only, and `crates/viewer-core/src/viewer/signed_revision.rs::read_only` refuses an edit
+   there before anything else: it is not a restriction the document asserts, so no level lifts it
+   — the view is the file as somebody signed it (ADR 3992). Then the reader's policy, which is
+   asked of two restrictions. A document can restrict filling in a form — Table 22's bit 9,
+   "[f]ill in existing interactive form fields (including signature fields), even if bit 6 is
+   clear" — and it can mark the field itself read-only, Table 227's bit 1. `CLAUDE.md` makes how
+   much of either is obeyed the *reader's* choice, at four levels, so both are questions asked in a
+   place a host can reach: `editing.rs::standing` asks the edit's own operation,
+   `Operation::FillInForm`, through `crates/pdf-model/src/restriction.rs::decide`, and
+   `editing.rs::read_only_standing` asks `Operation::ChangeReadOnly` at its own level wherever
+   `restriction::read_only` finds the field or the annotation marked read-only. The stricter of the
+   two verdicts is the one carried out (`editing.rs::stricter`, ADR 4007): proceed, refuse with a
+   sentence, warn, or ask (ADR 0212). Neither is a refusal hard-coded at the field.
 2. **It resolves the edit and logs it.** `crates/viewer-core/src/open.rs::Done` is what was *done*,
    as opposed to what was asked; `Open::commit` applies the entry to the view state and pushes it, so
    that an undo and a redo replay the log (ADR 1787), and marks the page stale.
 3. **The view state takes the value.** `crates/pdf-model/src/view/fields.rs::set_field` finds every
-   widget of the field by name (stage 1), drops the ones Table 227's bit 1 makes read-only, asks the
+   widget of the field by name (stage 1), drops the ones Table 227's bit 1 (or a script's
+   `readonly`) makes read-only — unless the reader's level for `ChangeReadOnly` is below `on`, in
+   which case the host has lifted the flag through `ViewState::reach_read_only` and those widgets
+   take the value too (`viewer.rs::reach_read_only`, ADR 4007) — asks the
    keystroke script (stage 4), encodes the text once as §7.9.2.2's text string, and stores it in the
    view state as an `Entry` beside the document. Where Table 231's bit 24, DoNotScroll, is set, the
    value a widget takes is the longest prefix that fits its rectangle (ADR 0197) — the place where
@@ -279,15 +290,19 @@ committed first (`crates/viewer-core/src/viewer/pointer.rs::raise`, ADR 1592). T
 sequenceDiagram
     participant H as host<br/>viewer-ui, viewer-gtk, viewer-qt
     participant E as Viewer::edit<br/>viewer-core/src/viewer/editing.rs
-    participant P as restriction::decide<br/>pdf-model/src/restriction.rs, ADR 0212
+    participant R as signed_revision::read_only<br/>viewer-core/src/viewer/signed_revision.rs, ADR 3992
+    participant P as restriction::decide<br/>pdf-model/src/restriction.rs, ADRs 0212, 4007
     participant O as Open::commit<br/>viewer-core/src/open/edits.rs, ADR 1787
     participant V as ViewState::set_field<br/>pdf-model/src/view/fields.rs
 
     H->>E: Command::Edit(Edit::SetField)
-    E->>P: Table 22 bit 9 at the reader's level
-    P-->>E: proceed, warn, ask or refuse
+    E->>R: a signed revision's tab?
+    R-->>E: refused there, whatever the level
+    E->>P: FillInForm (Table 22 bit 9) at the reader's level
+    E->>P: ChangeReadOnly (Table 227 bit 1) at its own level
+    P-->>E: the stricter verdict: proceed, warn, ask or refuse
     E->>O: Done::SetField
-    O->>V: apply: read-only, keystroke script, fits
+    O->>V: apply: read-only unless lifted, keystroke script, fits
     V-->>O: widgets that took it
     O-->>H: Event::Dirty, the page stale
     H->>E: Command::CommitField (or Tab: Command::Focused)
@@ -297,9 +312,10 @@ sequenceDiagram
 
 **Maintenance note.** Depends on: `crates/viewer-core/src/command.rs`, `crates/viewer-core/src/viewer.rs`,
 `crates/viewer-core/src/viewer/editing.rs`, `crates/viewer-core/src/viewer/pointer.rs`,
+`crates/viewer-core/src/viewer/signed_revision.rs`,
 `crates/viewer-core/src/open.rs`, `crates/pdf-model/src/restriction.rs`,
 `crates/pdf-model/src/view.rs`, `crates/pdf-model/src/view/fields.rs`, ADR 0065, ADR 0197, ADR 0212,
-ADR 1592 and ADR 1787. Redraw it when `Edit::SetField` gains or loses a field, when the restriction
+ADR 1592, ADR 1787, ADR 3992 and ADR 4007. Redraw it when `Edit::SetField` gains or loses a field, when the restriction
 question moves, when the log stops being replayed by an undo, or when the commit stops being an entry
 of its own.
 
@@ -456,9 +472,13 @@ toolkit host starts drawing the widget's appearance under its control.
 **Question answered:** how does the edit leave the program without touching a byte the producer
 wrote?
 
-`Command::Save` reaches `crates/viewer-core/src/viewer/editing.rs::save`, which runs Table 200's
-`/WS` document script first, so that whatever it writes into a field is in the update, then
-`crates/pdf-model/src/view/writing.rs::save`, then `/DS` after a save that was written.
+`Command::Save` reaches `crates/viewer-core/src/viewer/editing.rs::save`. A tab showing a
+signature's signed revision refuses the save first, as it refused the edit in stage 3, whatever
+the level (ADR 3992). Then `before_save` runs Table 200's `/WS` document script and an XFA form's
+`preSave`, so that whatever they write into a field is in the update; a `preSave` that declines the
+save is the document's restriction on its reader, asked at the reader's level for
+`Operation::Save` (ADR 2763). Then `crates/pdf-model/src/view/writing.rs::save`, then `/DS` after
+a save that was written.
 
 1. **One replacement object per field typed into.** `ViewState::save` walks the log's edits and, for
    object 6, writes a copy of the field dictionary with the new `/V`. §12.7.4.1's `/V` is
@@ -466,11 +486,28 @@ wrote?
    since field and widget are merged.
 2. **The appearance goes with it**: `writing.rs`'s `Update::write_appearance` asks
    `crates/pdf-model/src/appearance.rs::for_saving` for the bytes this program would draw (stage 5)
-   and writes them under stream 5's own object number, so the saved file shows what the viewer
-   showed and no object is orphaned.
+   and writes them as a **new object**, under a number the update allocates, carrying stream 5's
+   dictionary (`/Matrix` and whatever else its producer stated) but not its number. The widget's
+   own copy — object 6 again, since field and widget are merged — gets an `/AP` dictionary of its
+   own whose `/N` points at the new stream (§12.7.4.3: "[t]he new appearance stream becomes the
+   normal appearance ( N ) in the appearance dictionary associated with the field's widget
+   annotation"), and a stored `/R` or `/D` is rewritten beside it or removed (ADR 3954). Stream 5
+   is left exactly as it was, unreferenced. That is deliberate (ADR 3953): §7.5.6's update replaces
+   an object for every reader of the file, and a generated form often gives every blank field the
+   same `/Tx BMC EMC` stream, so writing under stream 5's number would draw this value in every
+   widget that names it. The cost is one object nothing points at, which a reader ignores.
 3. **What could not be written is said.** A widget whose appearance could not be laid out is named
    and Table 224's `/NeedAppearances` is set for exactly that case (ADR 1159); a Table 231 bit 14
    password field's value is not written at all, and the person is told (`Written::withheld`).
+   The walk follows the one field typed into; the same update also carries, through their own
+   writers in `writing.rs`, every annotation a person added (`write_additions`), a free text note
+   of the file's own that a person retyped (`write_retypings`), every field an import replaced
+   (`write_imported_values`) and every field a reset set back (`write_resets`). Where the form is a
+   hybrid one, §K.2's "[t]he XFA field values shall be consistent with the corresponding V entries
+   of the PDF field objects" makes the save replace the `datasets` packet's stream too, with each
+   changed field's data value holding its new `/V` and every other byte the producer's
+   (`ViewState::write_xfa_data`, ADR 2396); `Written::xfa_unkept` names a field it could not
+   follow. A save with nothing to write appends nothing (`Written::unchanged`, ADR 4021).
 4. **The bytes are §7.5.6's.** `crates/pdf-syntax/src/write.rs::incremental_update_freeing` returns
    the whole file: the original bytes untouched, then the new objects, a cross-reference section for
    them, and a trailer whose `/Prev` points at the old one. The host writes them somewhere —
@@ -480,8 +517,8 @@ wrote?
 **And the loop closes when the file is opened again.** §7.5.6 binds the reader too: "it shall build
 its cross-reference information in such a way that the most recent copy of each object shall be the
 one accessed from the PDF file." `crates/pdf-syntax/src/xref.rs` reads sections newest first and the
-first writer of an object wins (ADR 0100), so the next open reads object 6's new `/V` and stream 5's
-new appearance, and the field says what the person typed — with the producer's bytes still in the
+first writer of an object wins (ADR 0100), so the next open reads object 6's new `/V` and its new
+`/AP`, which leads to the new stream and never to stream 5, and the field says what the person typed — with the producer's bytes still in the
 file beneath it.
 
 ```mermaid
@@ -489,7 +526,7 @@ flowchart TD
     CMD["Command::Save<br/>viewer-core/src/viewer/editing.rs::save<br/>Table 200 /WS, /DS"]
     LOGW["ViewState::save over the log<br/>pdf-model/src/view/writing.rs<br/>clause 12.7.4.1"]
     VAL["the field dictionary with its new /V"]
-    AP["the appearance, under its own number<br/>Update::write_appearance, appearance.rs::for_saving"]
+    AP["the appearance as a new object, /AP /N on the widget<br/>Update::write_appearance, appearance.rs::for_saving<br/>ADRs 3953, 3954"]
     OWED["what could not be written, named<br/>/NeedAppearances, ADR 1159; Table 231 bit 14"]
     INC["original bytes, new objects, xref, trailer /Prev<br/>pdf-syntax/src/write.rs<br/>clause 7.5.6"]
     HOST["Event::Saved: the host writes the bytes<br/>viewer-ui/src/bin/quorra/files.rs, viewer-host/src/native_window.rs"]
@@ -508,9 +545,9 @@ flowchart TD
 **Maintenance note.** Depends on: `crates/viewer-core/src/viewer/editing.rs`,
 `crates/pdf-model/src/view/writing.rs`, `crates/pdf-model/src/appearance.rs`,
 `crates/pdf-syntax/src/write.rs`, `crates/pdf-syntax/src/xref.rs`,
-`crates/viewer-ui/src/bin/quorra/files.rs`, `crates/viewer-host/src/native_window.rs`, ADR 0100 and
-ADR 1159. Redraw it when a save stops being an incremental update, when the appearance stops being
-written beside the value, when the document scripts around a save move, or when a host's writing of
+`crates/viewer-ui/src/bin/quorra/files.rs`, `crates/viewer-host/src/native_window.rs`, ADR 0100,
+ADR 1159, ADR 3953 and ADR 3954. Redraw it when a save stops being an incremental update, when the appearance stops being
+written as a new object beside the value, when the document scripts around a save move, or when a host's writing of
 `Event::Saved` changes.
 
 ## What the walk leaves out
