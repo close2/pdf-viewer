@@ -269,14 +269,22 @@ impl Interpreter<'_> {
         // content only sets state leaves nothing anywhere (ADR 4075) — a group is read even so,
         // because §11.6.6 composites it whatever it holds. This is what reads a fan-out of `Do`s
         // in time linear in its forms rather than in its paths through them (review 2307, S04).
+        // One that leaves besides only reports the file earns at every invocation is read once a
+        // page, to say them, and is then left unread like the rest (ADR 4103).
         let culled = inner
             .clip
             .is_some_and(|clip| self.clip_extent(clip).is_none());
-        if (culled && self.leaves_only_marks(stream))
-            || (group.is_none() && self.reads_nothing(stream))
-        {
+        if culled && self.leaves_only_marks(stream) {
             return;
         }
+        let reading = match group {
+            None => self.form_reading(stream, named),
+            Some(_) => super::markless::Reading::Read,
+        };
+        if reading == super::markless::Reading::Unread {
+            return;
+        }
+        let notes_before = self.notes_raised;
 
         // §8.7.2: a pattern's matrix maps pattern space to "the default coordinate system of
         // the pattern's parent content stream", and the clause says what that means here:
@@ -320,6 +328,9 @@ impl Interpreter<'_> {
         self.leave_stream_structure(outer_structure);
         self.stream = outer_stream;
         self.base = outer_base;
+        if let super::markless::Reading::ReadOnce(key) = reading {
+            self.said(key, self.notes_raised.saturating_sub(notes_before));
+        }
     }
 
     /// Reads a form dictionary's `/Matrix` (§8.10.2 Table 93).
