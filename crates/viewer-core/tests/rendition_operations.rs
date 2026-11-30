@@ -209,7 +209,8 @@ fn a_played_sound_carries_its_annotation_and_whether_it_resumes_instead() {
             associations(&events),
             [Some(Associated {
                 annotation: SCREEN,
-                or_resume
+                or_resume,
+                snapshot: false,
             })],
             "/OP {op}: {events:?}"
         );

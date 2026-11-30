@@ -731,7 +731,8 @@ fn snapshot_drawn(app: &App) -> bool {
 /// configuration activated plays in its rectangle, the window tells the core its player holds the
 /// clip, and the page is drawn with Table 344's image in place of the appearance until the clip
 /// has ended, when the window tells the core the clip has left its player; and the same for a clip
-/// Escape stops before its end.
+/// Escape stops before its end. While the image stands "in place of the current artwork", no
+/// picture of the clip is put up over it, and the controller bar is (ADR 4080).
 #[test]
 fn a_rich_media_snapshot_stands_while_the_clip_plays() {
     let (sets, units, _) = pcm_stream::stream(12, 16, 16, pcm_stream::Coding::Progressive);
@@ -745,10 +746,19 @@ fn a_rich_media_snapshot_stands_while_the_clip_plays() {
     assert!(!snapshot_drawn(&app), "the appearance before");
 
     app.dispatch(Command::Activate(showing::RICH_MEDIA));
-    show_until(&mut app, "drawn the snapshot", snapshot_drawn);
+    let pictured = std::cell::Cell::new(false);
+    show_until(&mut app, "drawn the snapshot under the bar", |app| {
+        pictured.set(pictured.get() || app.picture.is_some());
+        snapshot_drawn(app) && app.controller_list(64, 64).is_some()
+    });
     show_until(&mut app, "ended the clip", |app| {
+        pictured.set(pictured.get() || app.picture.is_some());
         app.video.as_ref().is_some_and(|video| !video.in_hand())
     });
+    assert!(
+        !pictured.get(),
+        "no picture of the clip was put up over the snapshot"
+    );
     assert!(!snapshot_drawn(&app), "the appearance after the clip's end");
 
     app.dispatch(Command::Activate(showing::RICH_MEDIA));

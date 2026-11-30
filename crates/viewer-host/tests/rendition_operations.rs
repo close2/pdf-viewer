@@ -162,6 +162,7 @@ fn played(or_resume: bool) -> Played {
             rendition: Some(Associated {
                 annotation: SCREEN,
                 or_resume,
+                snapshot: false,
             }),
             window: None,
         },

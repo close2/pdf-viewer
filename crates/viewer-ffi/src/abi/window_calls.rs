@@ -1206,10 +1206,11 @@ pub unsafe extern "C" fn quorra_window_picture(
     }
 }
 
-/// Table 307's movie controller bar for the clip whose picture is shown (ADR 3595): `*playing` 1
-/// while the clip runs and 0 while it is paused or held, `*position_ms` its place in its pass, and
-/// `*length_ms` the pass's length or -1 where it is not known — what a host draws its own bar from.
-/// `QUORRA_NO_ANSWER` where no picture is shown or the clip asks for no bar.
+/// Table 307's movie controller bar for the clip in hand (ADR 3595): `*playing` 1 while the clip
+/// runs and 0 while it is paused or held, `*position_ms` its place in its pass, and `*length_ms`
+/// the pass's length or -1 where it is not known — what a host draws its own bar from, over the
+/// picture or over the rich media snapshot that stands in its place (ADR 4080).
+/// `QUORRA_NO_ANSWER` where no clip is in hand on a page now placed or the clip asks for no bar.
 ///
 /// # Safety
 ///

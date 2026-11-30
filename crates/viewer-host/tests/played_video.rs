@@ -70,6 +70,7 @@ fn shown(file: Arc<[u8]>) -> Shown {
         backward: false,
         palindrome: false,
         synchronous: false,
+        snapshot: false,
     }
 }
 

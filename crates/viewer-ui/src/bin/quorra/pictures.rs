@@ -60,8 +60,14 @@ impl App {
         let holds = video.holds_a_picture();
         // A clip in a window of its own is drawn there by the processor (ADR 3587).
         let windowed = video.window().is_some();
+        let withheld = video.withholds_pictures();
         let mut changed = false;
-        if let Some(frame) = frame {
+        if frame.is_some() && withheld {
+            // Table 344's snapshot stands in the pictures' place: none is converted or uploaded,
+            // and the window is drawn again all the same, so the controller bar over the image
+            // moves with the clip (ADR 4080).
+            changed = true;
+        } else if let Some(frame) = frame {
             let placed = self.picture_placed();
             let device = if windowed { None } else { self.device_window() };
             let shown = match device {

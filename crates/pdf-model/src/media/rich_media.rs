@@ -157,9 +157,9 @@ pub struct Activated {
 ///
 /// The configuration is Table 335's `/Configuration`, or "the first element within the
 /// Configurations array" of Table 341. Its kind is Table 342's `/Subtype`, or where it states none,
-/// the first instance's — the table's "the run time shall determines the scene type by referring
-/// to the type of asset file specified by the first element in the Instances array", read through
-/// Table 343's "the subtype shall match the asset file type". The instance played is the first of
+/// the type of its first instance's asset — the table's "the run time shall determines the scene
+/// type by referring to the type of asset file specified by the first element in the Instances
+/// array" (ADR 4079). The instance played is the first of
 /// that kind whose asset the players take, the asset's type its Table 44 `/Subtype` or else its
 /// file name's (ADRs 3855, 3867): a `Sound` instance's asset is a RIFF WAVE file or an MP4 file of
 /// sound alone and the host plays sound; a `Video` instance's an MP4 file of `video/` type and the
@@ -169,18 +169,24 @@ pub struct Activated {
 ///
 /// The sentence a person is told, ending where the configuration stops: an annotation of another
 /// subtype or with no content, no configuration, a `3D` configuration (excluded), a kind Table 342
-/// does not define, no instance of the kind, and — where no instance of the kind plays — the
-/// first instance's reason: an asset that is not an embedded file, of a type the players do not
-/// take, of no type this reader can tell, or of a type that is not the instance's.
+/// does not define or no first instance whose asset decides one, no instance of the kind, and —
+/// where no instance of the kind plays — the first instance's reason: an asset that is not an
+/// embedded file, of a type the players do not take, of no type this reader can tell, or of a type
+/// that is not the instance's.
 pub fn activated(
     document: &Document,
     annotation: &Dictionary,
     processor: Processor<'_>,
 ) -> Result<Activated, String> {
     let (activation, configuration) = configuration(document, annotation)?;
-    let (video, instances, others) = instances(document, &configuration)?;
+    let Instances {
+        video,
+        of_kind: instances,
+        others,
+        notes: read,
+    } = instances(document, &configuration)?;
     let kind_said = if video { "Video" } else { "Sound" };
-    let mut notes = Vec::new();
+    let mut notes = read;
     if others > 0 {
         notes.push(format!(
             "its configuration's {others} instance(s) of a kind other than {kind_said} are not \
@@ -749,34 +755,44 @@ fn configuration(
     }
 }
 
-/// The configuration's kind — `true` for `Video`, `false` for `Sound` — its instances of that kind
-/// in the order Table 342's `/Instances` gives them, and how many instances are of another kind;
-/// the `3D` kind and every other refused by name.
-fn instances(
-    document: &Document,
-    configuration: &Dictionary,
-) -> Result<(bool, Vec<Dictionary>, usize), String> {
-    let instances: Vec<Dictionary> = document
+/// The configuration's instances of its kind, as [`instances`] reads them.
+struct Instances {
+    /// The kind: `true` for `Video`, `false` for `Sound`.
+    video: bool,
+    /// The instances of that kind, in the order Table 342's `/Instances` gives them.
+    of_kind: Vec<Dictionary>,
+    /// How many instances are of another kind.
+    others: usize,
+    /// What was read other than as the file states it, each said.
+    notes: Vec<String>,
+}
+
+/// The configuration's kind, its instances of that kind and how many are of another; the `3D`
+/// kind and every other refused by name.
+///
+/// ISO 32000-2 §13.7.2.3.3, Table 342's `/Subtype`, where the configuration states none:
+///
+/// > If no value is specified, the run time shall determines the scene type by referring to the
+/// > type of asset file specified by the first element in the Instances array.
+///
+/// So the first element's asset decides, by [`asset_scene`]; only where its type names no scene
+/// is the first instance's own Table 343 `/Subtype` read, and that repair is said. An instance
+/// stating no `/Subtype` — Table 343 makes it "Required" — is of its asset's scene, said, and an
+/// element of `/Instances` that is not a dictionary is passed over, said.
+fn instances(document: &Document, configuration: &Dictionary) -> Result<Instances, String> {
+    let elements: Vec<Object> = document
         .get_key(configuration, "Instances")
         .as_array()
-        .map_or_else(Vec::new, |instances| {
-            instances
+        .map_or_else(Vec::new, |elements| {
+            elements
                 .iter()
-                .filter_map(|instance| document.resolve(instance).as_dict().cloned())
+                .map(|element| document.resolve(element).clone())
                 .collect()
         });
-    let subtype = |dict: &Dictionary| {
-        document
-            .get_key(dict, "Subtype")
-            .as_name()
-            .map(|name| name.as_bytes().to_vec())
-    };
-    let Some(kind) = subtype(configuration).or_else(|| instances.first().and_then(subtype)) else {
-        return Err(
-            "its configuration states no Table 342 /Subtype and has no instance whose Table 343 \
-             /Subtype would decide one"
-                .to_owned(),
-        );
+    let mut notes = Vec::new();
+    let kind = match subtype(document, configuration) {
+        Some(kind) => kind,
+        None => default_kind(document, elements.first(), &mut notes)?,
     };
     let video = match kind.as_slice() {
         b"Sound" => false,
@@ -797,18 +813,125 @@ fn instances(
         }
     };
     let kind_said = if video { "Video" } else { "Sound" };
+    let not_dictionaries = elements
+        .iter()
+        .filter(|element| element.as_dict().is_none())
+        .count();
+    if not_dictionaries > 0 {
+        notes.push(format!(
+            "{not_dictionaries} element(s) of /Instances are not RichMediaInstance dictionaries, \
+             which Table 342 makes every element, and are passed over"
+        ));
+    }
+    let instances: Vec<&Dictionary> = elements.iter().filter_map(Object::as_dict).collect();
     let total = instances.len();
-    let of_kind: Vec<Dictionary> = instances
-        .into_iter()
-        .filter(|instance| subtype(instance).as_deref() == Some(kind.as_slice()))
-        .collect();
+    let mut of_kind = Vec::new();
+    for (index, instance) in instances.into_iter().enumerate() {
+        let matches = if let Some(stated) = subtype(document, instance) {
+            stated == kind
+        } else {
+            let of_its_scene = asset_scene(document, instance) == Some(kind.as_slice());
+            if of_its_scene {
+                notes.push(format!(
+                    "instance {} states no Table 343 /Subtype, which the table makes required, \
+                     so its asset's type is read as its kind, {kind_said}",
+                    index.saturating_add(1)
+                ));
+            }
+            of_its_scene
+        };
+        if matches {
+            of_kind.push(instance.clone());
+        }
+    }
     if of_kind.is_empty() {
         return Err(format!(
             "its {kind_said} configuration has no instance whose Table 343 /Subtype is {kind_said}"
         ));
     }
     let others = total.saturating_sub(of_kind.len());
-    Ok((video, of_kind, others))
+    Ok(Instances {
+        video,
+        of_kind,
+        others,
+        notes,
+    })
+}
+
+/// A dictionary's `/Subtype` name, as its bytes.
+fn subtype(document: &Document, dict: &Dictionary) -> Option<Vec<u8>> {
+    document
+        .get_key(dict, "Subtype")
+        .as_name()
+        .map(|name| name.as_bytes().to_vec())
+}
+
+/// Table 342's default kind, for a configuration stating no `/Subtype`: the scene of the asset of
+/// `first`, the first element of `/Instances` ([`asset_scene`]), else — said as a repair — that
+/// instance's own Table 343 `/Subtype`; refused by name where the element is missing or not an
+/// instance, or neither names a scene.
+fn default_kind(
+    document: &Document,
+    first: Option<&Object>,
+    notes: &mut Vec<String>,
+) -> Result<Vec<u8>, String> {
+    let Some(first) = first else {
+        return Err(
+            "its configuration states no Table 342 /Subtype and has no instance whose asset \
+             would decide one"
+                .to_owned(),
+        );
+    };
+    let Some(first) = first.as_dict() else {
+        return Err(
+            "its configuration states no Table 342 /Subtype, and the first element of its \
+             /Instances, whose asset's type would decide one, is not a RichMediaInstance \
+             dictionary"
+                .to_owned(),
+        );
+    };
+    if let Some(scene) = asset_scene(document, first) {
+        return Ok(scene.to_vec());
+    }
+    let Some(stated) = subtype(document, first) else {
+        return Err(
+            "its configuration states no Table 342 /Subtype, and neither its first instance's \
+             asset's type nor that instance's Table 343 /Subtype names a scene"
+                .to_owned(),
+        );
+    };
+    notes.push(format!(
+        "its configuration states no Table 342 /Subtype and its first instance's asset is of no \
+         type that names a scene, so the first instance's Table 343 /Subtype, /{}, is read as the \
+         configuration's kind",
+        String::from_utf8_lossy(&stated)
+    ));
+    Ok(stated)
+}
+
+/// The scene an instance's asset is of, by its type: Table 342's default reads "the type of asset
+/// file", and Table 343 binds an instance's `/Subtype` to it — "The subtype shall match the asset
+/// file type of the instance". The type is [`asset_type`]'s, the one the players match an asset by;
+/// a media type of `video/`, `audio/` or `model/` (U3D's and PRC's) names `Video`, `Sound` or `3D`.
+/// `None` where the type names no scene — an `.mp4` name stating no type, which sound or video may
+/// fill, among them — or the asset is no file this reader can read.
+fn asset_scene(document: &Document, instance: &Dictionary) -> Option<&'static [u8]> {
+    let data = file(document, &document.get_key(instance, "Asset"), "asset")?;
+    let (as_sound, _) = asset_type(&data, false)?;
+    let (as_video, _) = asset_type(&data, true)?;
+    if as_sound != as_video {
+        return None;
+    }
+    let stated = as_sound.to_ascii_lowercase();
+    if stated.starts_with("video/") {
+        Some(b"Video")
+    } else if stated.starts_with("audio/") {
+        Some(b"Sound")
+    } else if stated.starts_with("model/") {
+        Some(b"3D")
+    } else {
+        None
+    }
 }
 
 /// The asset of one `Sound` or `Video` instance, where the players take it: the embedded file, its
@@ -1280,6 +1403,40 @@ mod tests {
         let doc = rich_media("<< >>", "Sound", "video#2Fmp4");
         let refused = activated(&doc, &annotation(&doc), windowing()).expect_err("a mismatch");
         assert!(refused.contains("shall match"), "{refused}");
+    }
+
+    /// Table 342's default: a configuration stating no `/Subtype` takes "the type of asset file
+    /// specified by the first element in the Instances array" — here an embedded file of Table 44
+    /// type `video/mp4` — so it plays as `Video` even where that instance omits Table 343's
+    /// required `/Subtype`, which is said; an element of `/Instances` that is not a dictionary is
+    /// said and passed over, and one standing first decides nothing.
+    #[test]
+    fn a_configuration_stating_no_kind_takes_its_first_assets_type() {
+        let doc = document(&[
+            "<< /Type /Catalog >>",
+            "<< /Type /Annot /Subtype /RichMedia /Rect [0 0 10 10] /RichMediaContent << /Assets \
+             << /Names [(clip.mp4) 5 0 R] >> /Configurations [3 0 R] >> >>",
+            "<< /Type /RichMediaConfiguration /Instances [4 0 R 7] >>",
+            "<< /Type /RichMediaInstance /Asset 5 0 R >>",
+            "<< /Type /Filespec /F (clip.mp4) /UF (clip.mp4) /EF << /F 6 0 R >> >>",
+            "<< /Type /EmbeddedFile /Subtype /video#2Fmp4 /Length 4 >>\nstream\nmoov\nendstream",
+        ]);
+        let played = activated(&doc, &annotation(&doc), players(Players::AlsoVideoHere))
+            .expect("Table 342's default decides Video from the asset's type");
+        assert_eq!(played.clip.content_type.as_deref(), Some("video/mp4"));
+        let said = played.notes.join(" | ");
+        assert!(said.contains("states no Table 343 /Subtype"), "{said}");
+        assert!(said.contains("1 element(s) of /Instances"), "{said}");
+        let doc = document(&[
+            "<< /Type /Catalog >>",
+            "<< /Type /Annot /Subtype /RichMedia /Rect [0 0 10 10] /RichMediaContent \
+             << /Configurations [3 0 R] >> >>",
+            "<< /Instances [(not an instance) 4 0 R] >>",
+            "<< /Subtype /Video /Asset 5 0 R >>",
+        ]);
+        let refused = activated(&doc, &annotation(&doc), players(Players::AlsoVideoHere))
+            .expect_err("the first element decides, and it is no instance");
+        assert!(refused.contains("first element"), "{refused}");
     }
 
     /// Table 335's `/Animation` and `/View` reach the clip played: a `Linear` animation is set

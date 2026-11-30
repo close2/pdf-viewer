@@ -81,9 +81,11 @@ impl Host {
     }
 
     /// The controller bar over the bottom of the clip's rectangle, where the clip in hand asks for
-    /// one — Table 307's `/ShowControls` (ADR 3595) — placed as the picture is, or `None`.
+    /// one — Table 307's `/ShowControls` (ADR 3595) — placed as the picture is, or `None`. Over
+    /// the rectangle whether a picture is held up there or Table 344's snapshot stands in its
+    /// place (ADR 4080).
     pub(super) fn shown_bar(&self) -> Option<Shown<'static>> {
-        let (_, document, screen) = self.state.pictures.picture()?;
+        let (document, screen) = self.state.pictures.screen()?;
         if document != self.state.documents.focused() {
             return None;
         }
@@ -111,7 +113,7 @@ impl Host {
     /// picture is shown: the bar's button pauses or resumes it, and the press is the bar's (Table
     /// 307's `/ShowControls`, Table 291's `/C`; ADR 3610). Answers whether it was.
     pub(super) fn press_the_bar(&mut self, at: (f32, f32)) -> bool {
-        let Some((_, document, screen)) = self.state.pictures.picture() else {
+        let Some((document, screen)) = self.state.pictures.screen() else {
             return false;
         };
         if document != self.state.documents.focused() {

@@ -465,7 +465,9 @@ fn snapshot_drawn(window: &Window) -> bool {
 /// configuration activated plays in its rectangle, the window tells the core its player holds the
 /// clip, and the page is drawn with Table 344's image in place of the annotation's appearance
 /// until the clip has ended, when the window tells the core it has left the player's hands and the
-/// appearance is drawn again (ADR 3889).
+/// appearance is drawn again (ADR 3889). While the image stands "in place of the current artwork"
+/// no picture of the clip is handed to the host over it, and the controller bar's facts are, for
+/// the bar the host draws over the image (ADR 4080).
 #[test]
 fn a_rich_media_snapshot_stands_while_the_clip_plays_in_a_window_driven_from_c() {
     let document = temporary("snapshot.pdf");
@@ -473,12 +475,24 @@ fn a_rich_media_snapshot_stands_while_the_clip_plays_in_a_window_driven_from_c()
     let mut host = Host::default();
     assert!(!snapshot_drawn(&window), "the appearance before activation");
     window.dispatch(Command::Activate(showing::RICH_MEDIA));
-    timer_until(&mut window, &mut host, "drawn the snapshot", |window, _| {
-        snapshot_drawn(window)
-    });
-    timer_until(&mut window, &mut host, "ended the clip", |_, host| {
+    let pictured = std::cell::Cell::new(false);
+    timer_until(
+        &mut window,
+        &mut host,
+        "drawn the snapshot under the bar",
+        |window, _| {
+            pictured.set(pictured.get() || window.picture().is_ok());
+            snapshot_drawn(window) && window.controller().is_ok()
+        },
+    );
+    timer_until(&mut window, &mut host, "ended the clip", |window, host| {
+        pictured.set(pictured.get() || window.picture().is_ok());
         host.last().contains("ended after")
     });
+    assert!(
+        !pictured.get(),
+        "no picture of the clip was handed over the snapshot"
+    );
     rest(&mut window);
     assert!(
         !snapshot_drawn(&window),

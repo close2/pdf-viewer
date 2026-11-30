@@ -166,6 +166,7 @@ fn a_press_plays_a_video_configuration_and_hands_no_file_out() {
         Some(viewer_core::Associated {
             annotation: ANNOTATION,
             or_resume: true,
+            snapshot: false,
         })
     );
     assert!(!extracted(&events), "{events:?}");

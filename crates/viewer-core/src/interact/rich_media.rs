@@ -22,7 +22,9 @@
 //! clip over, and the reader's stop, the clip's end and the stop a `PC` or `PI` asks for each take
 //! it out of their hands, which the window says with [`crate::Command::InHand`]. [`in_hand`]
 //! displays the image while a player holds such a clip and takes it away once none does, and
-//! `pdf_model::annotation::decide` sets the stored appearance aside for it (ADR 3889). A window
+//! `pdf_model::annotation::decide` sets the stored appearance aside for it (ADR 3889). The clip
+//! goes to the players with [`crate::Associated::snapshot`] set, so that they hold a video's
+//! pictures back while the image stands and draw the controller bar over it (ADR 4080). A window
 //! that hands every clip to this machine's player takes no rich media clip at all, so the
 //! annotation stays inactive there and no view is invoked.
 //!
@@ -248,6 +250,8 @@ fn played(
         Some(crate::Associated {
             annotation,
             or_resume: true,
+            // The players hold the pictures back while the image stands (ADR 4080).
+            snapshot: snapshot.is_some(),
         }),
     ));
 }

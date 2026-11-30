@@ -201,6 +201,11 @@ pub struct Shown {
     /// Table 307's `/Synchronous` true: "the movie player shall retain control until the movie is
     /// completed or dismissed by the user" ([`VideoPlayer::holds_the_reader`], ADR 3853).
     pub synchronous: bool,
+    /// Whether Table 344's snapshot stands in place of the clip's artwork while it is in hand —
+    /// ISO 32000-2 §13.7.2.3.5's "displayed in place of the current artwork" — so that its
+    /// pictures are held back and its controller bar is drawn over the image
+    /// ([`VideoPlayer::withholds_pictures`], ADR 4080).
+    pub snapshot: bool,
 }
 
 impl Shown {
@@ -235,6 +240,7 @@ impl Shown {
             backward: playing.backward,
             palindrome: playing.palindrome,
             synchronous: playing.synchronous,
+            snapshot: sound.rendition.is_some_and(|rendition| rendition.snapshot),
         })
     }
 }
@@ -1230,11 +1236,12 @@ impl VideoPlayer {
     /// Where the clip's picture goes inside `quad`, the screen annotation in window pixels: the
     /// part of the picture shown and the quadrilateral it covers, by the clip's Table 291 `/F`
     /// turned by Table 306's `/Rotate` ([`placed_turned`]), and an `/F 3` picture's part where
-    /// the reader scrolled it ([`Self::scroll_over`]); `None` before the first picture or where
-    /// nothing of it is shown.
+    /// the reader scrolled it ([`Self::scroll_over`]); `None` before the first picture, where
+    /// nothing of it is shown, and while a snapshot stands in its place
+    /// ([`Self::withholds_pictures`]).
     #[must_use]
     pub fn placed(&self, quad: [f32; 8]) -> Option<Placed> {
-        let hand = self.in_hand.as_ref()?;
+        let hand = self.in_hand.as_ref().filter(|hand| !hand.shown.snapshot)?;
         placed_scrolled(
             hand.shown.fit,
             hand.size?,
@@ -1345,6 +1352,25 @@ impl VideoPlayer {
         };
         self.press(x);
         true
+    }
+
+    /// Whether the clip in hand's pictures are held back, because Table 344's snapshot stands in
+    /// their place. ISO 32000-2 §13.7.2.3.5:
+    ///
+    /// > If the Snapshot entry exists, the image it describes shall be displayed in place of the
+    /// > current artwork. Because the snapshot image should be integrated by the player with other
+    /// > elements, such as user interface controls for video playback, the colour space of the
+    /// > image may be modified by the interactive PDF processor.
+    ///
+    /// The page draws the image for as long as a player holds the clip (ADR 3889), so the clock
+    /// still runs and takes each picture as it falls due — the sound it follows, the bar's time and
+    /// the clip's end go on — but no window converts, uploads or places one, and the controller
+    /// bar is drawn over the image, the player's control integrated with it (ADR 4080).
+    #[must_use]
+    pub fn withholds_pictures(&self) -> bool {
+        self.in_hand
+            .as_ref()
+            .is_some_and(|hand| hand.shown.snapshot)
     }
 
     /// Whether the window should draw the picture it holds: a clip is in hand. A clip that ended,

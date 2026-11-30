@@ -110,6 +110,12 @@ impl HeldUp {
     pub(super) fn widget(&self) -> Option<&gtk4::Picture> {
         self.widget.as_ref()
     }
+
+    /// Whether the controller bar is held up, for a test.
+    #[cfg(test)]
+    pub(super) fn bar_shown(&self) -> bool {
+        self.bar.as_ref().is_some_and(WidgetExt::is_visible)
+    }
 }
 
 impl Host {
@@ -162,23 +168,28 @@ impl Host {
         }
         // Under the playing picture and its bar, which are held up after them.
         self.hold_up_the_posters();
-        let screen = self
+        // The clip's rectangle, whether a picture is held up over it or Table 344's snapshot
+        // stands in the picture's place, which the bar goes over all the same (ADR 4080).
+        let screen_quad = self
             .state
             .pictures
-            .picture()
-            .filter(|(_, document, _)| *document == self.state.documents.focused())
+            .screen()
+            .filter(|(document, _)| *document == self.state.documents.focused())
             .and_then(
-                |(raster, _, screen)| match self.state.viewer.query(Query::Screen(screen)) {
-                    Answer::Screen(quad) => Some((raster, quad)),
+                |(_, screen)| match self.state.viewer.query(Query::Screen(screen)) {
+                    Answer::Screen(quad) => Some(quad),
                     _ => None,
                 },
             );
         // The bar goes over the picture, so it is held up after it.
-        let screen_quad = screen.map(|(_, quad)| quad);
-        let placed = screen
+        let placed = self
+            .state
+            .pictures
+            .picture()
+            .zip(screen_quad)
             // Fitted by the clip's Table 291 `/F` (ADR 3553): the part of the picture shown, over
             // the part of the rectangle it covers.
-            .and_then(|(raster, quad)| {
+            .and_then(|((raster, _, _), quad)| {
                 let placed = self.state.pictures.placed(quad)?;
                 Some((crate::page::texture(&placed.part_of(raster)), placed.quad))
             });
@@ -187,7 +198,7 @@ impl Host {
                 widget.set_paintable(gtk4::gdk::Paintable::NONE);
                 widget.set_visible(false);
             }
-            self.hold_up_the_bar(None);
+            self.hold_up_the_bar(screen_quad);
             return;
         };
         let texture = match texture {
@@ -257,9 +268,10 @@ impl Host {
 
     /// A press at `at`, device pixels of the viewport, on the controller bar of the clip whose
     /// picture is held up: the bar's button pauses or resumes it, and the press is the bar's
-    /// (Table 307's `/ShowControls`, Table 291's `/C`; ADR 3610). Answers whether it was.
+    /// (Table 307's `/ShowControls`, Table 291's `/C`; ADR 3610), or over the snapshot that stands
+    /// in the picture's place (ADR 4080). Answers whether it was.
     pub(super) fn press_the_bar(&mut self, at: (f32, f32)) -> bool {
-        let Some((_, document, screen)) = self.state.pictures.picture() else {
+        let Some((document, screen)) = self.state.pictures.screen() else {
             return false;
         };
         if document != self.state.documents.focused() {
