@@ -94,7 +94,7 @@ fn each_level_answers_as_it_is_named() {
     ));
     assert!(matches!(
         at(MediaFiles::Warn),
-        Handing::Hand { note: Some(note), .. } if note.contains("without asking")
+        Handing::Hand { note: Some(note), .. } if note.words().contains("without asking")
     ));
     assert!(matches!(
         at(MediaFiles::Open),
@@ -124,12 +124,12 @@ fn a_window_without_its_helper_hands_a_sound_on_and_says_why() {
         at(MediaFiles::Open),
         Handing::Hand { handed: Handed::Written { file_name, bytes, .. }, note: Some(note) }
             if file_name == "clip.wav" && bytes == RIFF
-                && note.contains(MISSING) && note.contains("this machine's player")
+                && note.words().contains(MISSING) && note.words().contains("this machine's player")
     ));
     assert!(matches!(
         at(MediaFiles::Warn),
         Handing::Hand { note: Some(note), .. }
-            if note.contains(MISSING) && note.contains("without asking")
+            if note.words().contains(MISSING) && note.words().contains("without asking")
     ));
     assert!(matches!(
         at(MediaFiles::Ask),

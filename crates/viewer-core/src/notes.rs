@@ -838,7 +838,10 @@ fn signatures(
     // two revisions has a transform to be ranked against — and which two of the signatures below
     // are reachable from nowhere else.
     let permissions = pdf_signature::signature::permissions(document);
-    let signatures = every_signature(&permissions, document);
+    // Every revision's `/UR3`, read once: a usage rights signature an update dropped from `/Perms`
+    // is still the signer's (ADR 4063).
+    let usage_rights = pdf_signature::signature::usage_rights_signatures(document);
+    let signatures = signatures_with(&permissions, &usage_rights, document);
     if signatures.is_empty() {
         return;
     }
@@ -905,7 +908,7 @@ fn signatures(
         };
         // Compared once and lent twice: the verdict needs what the comparison came to before it
         // says the word, and `modifications` words the comparison itself.
-        let compared = Compared::of(signature, document, &permissions);
+        let compared = Compared::of(signature, document, &permissions, &usage_rights);
         let asked = Asked {
             later: compared.later(),
             ..asked
@@ -1354,18 +1357,28 @@ fn authority_words(through: &pdf_signature::timestamp::Authority) -> String {
 ///
 /// §12.8.1 puts a usage rights signature's dictionary in the permissions dictionary "(not from a
 /// signature field)", so the field walk cannot reach one and three corpus documents carry nothing
-/// else. A certification signature is normally in both and is said once.
+/// else. A certification signature is normally in both and is said once. A usage rights
+/// signature is looked for in every revision's `/Perms`, because an update that drops the entry
+/// leaves the signature in the revision it signed and nowhere else (ADR 4063).
 pub(crate) fn every_signature(
     permissions: &pdf_signature::signature::Permissions,
     document: &Document,
 ) -> Vec<pdf_signature::signature::Signature> {
+    let usage_rights = pdf_signature::signature::usage_rights_signatures(document);
+    signatures_with(permissions, &usage_rights, document)
+}
+
+/// [`every_signature`], with the usage rights signatures every revision names already read.
+fn signatures_with(
+    permissions: &pdf_signature::signature::Permissions,
+    usage_rights: &[pdf_signature::signature::Signature],
+    document: &Document,
+) -> Vec<pdf_signature::signature::Signature> {
     let mut signatures = pdf_signature::signature::signatures(document);
-    for extra in [
-        permissions.usage_rights_signature.clone(),
-        permissions.doc_mdp_signature.clone(),
-    ]
-    .into_iter()
-    .flatten()
+    for extra in usage_rights
+        .iter()
+        .cloned()
+        .chain(permissions.doc_mdp_signature.clone())
     {
         if !signatures.contains(&extra) {
             signatures.push(extra);
@@ -2354,7 +2367,7 @@ fn permissions_stated(
 /// may change is owed an answer whether or not anything did. The rankings are two and they fire
 /// separately: Table 257's levels are asked of the `/DocMDP` signature and Table 258's rights of
 /// the `/UR3` one, which is where §12.8.6's table puts each.
-fn modifications(compared: &Compared<'_>, notes: &mut Vec<String>) {
+fn modifications(compared: &Compared, notes: &mut Vec<String>) {
     let Some(comparison) = compared.comparison.as_ref() else {
         return;
     };
@@ -2399,7 +2412,7 @@ fn modifications(compared: &Compared<'_>, notes: &mut Vec<String>) {
         }
         ranked_by_level(comparison, level, notes);
     }
-    if let Some(rights) = compared.rights {
+    if let Some(rights) = &compared.rights {
         ranked_by_rights(comparison, rights, notes);
     }
     for transform in &compared.field_mdps {
@@ -2456,14 +2469,15 @@ fn ranked_by_field_mdp(
 
 /// The comparison of the current file with the revision one signature signed, and the transforms
 /// it is ranked against.
-struct Compared<'p> {
+struct Compared {
     /// §12.8.2.2's level this signature certified: the one the revision it signed states, and a
     /// later revision's only where the signed one states none (ADR 4058).
     level: Option<pdf_signature::signature::Modification>,
     /// What a later revision changed about that certification, where it changed anything.
     restated: Option<Restated>,
-    /// §12.8.2.3's rights, where this signature is the `/UR3` one.
-    rights: Option<&'p pdf_signature::signature::UsageRights>,
+    /// §12.8.2.3's rights, where this signature is a `/UR3` one: those the revision it signed
+    /// states, and the current catalog's only where the signed one states none (ADR 4063).
+    rights: Option<pdf_signature::signature::UsageRights>,
     /// §12.8.2.4's transforms this signature states (review 2319 G02).
     field_mdps: Vec<pdf_signature::signature::FieldMdp>,
     /// `None` where there is nothing to compare: the range covers the whole file and no transform
@@ -2472,16 +2486,19 @@ struct Compared<'p> {
         Option<Result<pdf_signature::revision::Comparison, pdf_signature::revision::NotComparable>>,
 }
 
-impl<'p> Compared<'p> {
-    /// The comparison for `signature`, taken where `modifications`' doc comment says it is.
+impl Compared {
+    /// The comparison for `signature`, taken where `modifications`' doc comment says it is;
+    /// `usage_rights` is every `/UR3` signature a revision of `document` names.
     fn of(
         signature: &pdf_signature::signature::Signature,
         document: &Document,
-        permissions: &'p pdf_signature::signature::Permissions,
+        permissions: &pdf_signature::signature::Permissions,
+        usage_rights: &[pdf_signature::signature::Signature],
     ) -> Self {
         let current_level = pdf_signature::signature::certification(document, signature);
-        let rights = if permissions.usage_rights_signature.as_ref() == Some(signature) {
-            permissions.usage_rights.as_ref()
+        let grants_rights = usage_rights.contains(signature);
+        let current_rights = if permissions.usage_rights_signature.as_ref() == Some(signature) {
+            permissions.usage_rights.clone()
         } else {
             None
         };
@@ -2492,7 +2509,7 @@ impl<'p> Compared<'p> {
         // appended after it and no second state to be put beside the first.
         let covers_everything = signature.coverage(document.bytes().len() as u64)
             == pdf_signature::signature::Coverage::WholeFile;
-        let asks = !covers_everything || current_level.is_some() || rights.is_some();
+        let asks = !covers_everything || current_level.is_some() || grants_rights;
         let comparison = asks.then(|| pdf_signature::revision::Comparison::of(signature, document));
         // §12.8.2.2.2: the signed range "is known to correspond to the state of the document at
         // the time of signing", so that state is where the author's level is read; the current
@@ -2517,6 +2534,17 @@ impl<'p> Compared<'p> {
                 (signed_level.or(current_level), restated)
             }
             _ => (current_level, None),
+        };
+        // §12.8.2.3's rights are the signer's, so they are read where the signer stated them: the
+        // revision the signature signed, which a later catalog cannot widen, narrow or drop
+        // (ADR 4063). Where the two states cannot be compared, the current catalog's reading is
+        // all there is, and the comparison's refusal already withholds the word.
+        let rights = match comparison.as_ref() {
+            Some(Ok(comparison)) if grants_rights => {
+                pdf_signature::signature::usage_rights_of(comparison.signed_revision(), signature)
+                    .or(current_rights)
+            }
+            _ => current_rights,
         };
         Self {
             level,
@@ -2548,7 +2576,7 @@ impl<'p> Compared<'p> {
         let Ok(comparison) = self.comparison.as_ref()? else {
             return [
                 self.level.map(|_| Transform::DocMdp),
-                self.rights.map(|_| Transform::UsageRights),
+                self.rights.as_ref().map(|_| Transform::UsageRights),
                 (!self.field_mdps.is_empty()).then_some(Transform::FieldMdp),
             ]
             .into_iter()
@@ -2573,7 +2601,7 @@ impl<'p> Compared<'p> {
                 _ => {}
             }
         }
-        if let Some(rights) = self.rights {
+        if let Some(rights) = &self.rights {
             match comparison.against_usage_rights(rights).judgement() {
                 RightsJudgement::OutsideTheRightsGranted { objects } => {
                     return Some(Later::NotPermitted {
@@ -4658,6 +4686,49 @@ mod tests {
         assert!(
             said.contains("1 of those changes are modifications Table 258's rights do not permit"),
             "{said}"
+        );
+    }
+
+    /// **An update that drops `/UR3` does not take the signature out of the report** (ADR 4063):
+    /// §12.8.1 keeps a usage rights signature's dictionary in `/Perms` alone, so a catalog written
+    /// without the entry left the current file naming no signature at all. The signature is read
+    /// from the revision it signed, the changes are ranked against the rights that revision
+    /// states, and the catalog rewritten without `/Perms` is one of those changes.
+    #[test]
+    fn a_usage_rights_signature_an_update_dropped_is_still_reported_and_ranked() {
+        let signature = "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
+                         /Reference [ << /Type /SigRef /TransformMethod /UR3 /TransformParams \
+                         << /Type /TransformParams /V /2.2 /P true /Annots [/Create] >> >> ] \
+                         /ByteRange [0000000000 0000000000 0000000000 0000000000] \
+                         /Contents <00112233445566778899aabbccddeeff> >>";
+        let catalog = "<< /Type /Catalog /Pages 2 0 R /Perms << /UR3 4 0 R >> >>";
+        let mut bytes = signed_document(catalog, signature);
+        append(
+            &mut bytes,
+            &[
+                (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                (6, "<< /Type /Annot /Subtype /Text /Rect [1 1 6 6] >>"),
+            ],
+        );
+        let document = Document::open(bytes).expect("a valid file");
+        assert_eq!(
+            pdf_signature::signature::permissions(&document).usage_rights_signature,
+            None,
+            "the control: the current catalog names no /UR3"
+        );
+        let said = about(&document, &crate::TrustPolicy::default())
+            .notes
+            .join("\n");
+        assert!(
+            said.contains("this document's /UR3"),
+            "the signature is reported and its rights ranked: {said}"
+        );
+        assert!(
+            said.contains(
+                "none of the rights Table 258 names, so they are refused rather than \
+                           ranked — object(s) 1"
+            ),
+            "the catalog rewritten without /Perms is a change Table 258 ranks: {said}"
         );
     }
 

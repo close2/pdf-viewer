@@ -122,14 +122,16 @@ fn a_policy_document_whose_copy_hashes_to_the_signed_digest_is_bound_and_shown()
     );
     assert_eq!(bytes, POLICY);
     assert!(
-        note.starts_with(&format!("signature policy {IDENTIFIER}: ")),
+        note.words()
+            .starts_with(&format!("signature policy {IDENTIFIER}: ")),
         "{note}"
     );
     assert!(
-        note.contains("is the document the signer committed to: it hashes to the SHA1 digest"),
+        note.words()
+            .contains("is the document the signer committed to: it hashes to the SHA1 digest"),
         "{note}"
     );
-    assert!(note.contains(HANDED), "{note}");
+    assert!(note.words().contains(HANDED), "{note}");
 }
 
 /// The control for the test above (trap 13): the same exchange with one octet of the served copy
@@ -145,14 +147,16 @@ fn a_copy_that_differs_by_one_octet_is_said_and_not_shown() {
     };
     let _ = server.join();
     assert!(
-        note.contains("does not hash to the SHA1 digest the signer signed over it"),
+        note.words()
+            .contains("does not hash to the SHA1 digest the signer signed over it"),
         "{note}"
     );
     assert!(
-        note.contains("this signature does not name and leaves to its context"),
+        note.words()
+            .contains("this signature does not name and leaves to its context"),
         "{note}"
     );
-    assert!(note.contains(HANDED), "{note}");
+    assert!(note.words().contains(HANDED), "{note}");
 }
 
 /// Not fetched at this level: the four levels' answers, and the sentence a refusal becomes.
@@ -213,12 +217,13 @@ fn a_server_that_answers_not_found_returns_no_copy() {
         panic!("a 404 opens nothing");
     };
     let _ = server.join();
-    assert!(note.contains("answered 404"), "{note}");
+    assert!(note.words().contains("answered 404"), "{note}");
     assert!(
-        note.contains("so no copy of the policy's document came back"),
+        note.words()
+            .contains("so no copy of the policy's document came back"),
         "{note}"
     );
-    assert!(note.contains(NOT_HANDED), "{note}");
+    assert!(note.words().contains(NOT_HANDED), "{note}");
 }
 
 /// A signature whose stated specification is named where its copy does not match: the one shape
@@ -235,7 +240,8 @@ fn a_named_specification_is_said_where_a_copy_does_not_match() {
     };
     let _ = server.join();
     assert!(
-        note.contains("which this signature names as the specification identified by 1.2.3.6"),
+        note.words()
+            .contains("which this signature names as the specification identified by 1.2.3.6"),
         "{note}"
     );
 }
@@ -250,11 +256,12 @@ fn a_copy_a_c_caller_was_handed_is_compared_and_enforced_once_handed_on() {
         panic!("a bound PDF is opened beside the document");
     };
     assert!(
-        note.contains("that this program was handed (142 byte(s)), and that copy is the document"),
+        note.words()
+            .contains("that this program was handed (142 byte(s)), and that copy is the document"),
         "{note}"
     );
     assert!(
-        note.contains(
+        note.words().contains(
             "they are enforced from this copy once it is handed on to this document's \
              validation, which binds it to the signature and says what came of them"
         ),
@@ -278,10 +285,11 @@ fn a_handed_copy_that_is_not_a_pdf_names_no_media_type_it_was_not_given() {
         panic!("a copy that is not a PDF is said, not opened");
     };
     assert!(
-        note.contains("It is not a PDF, so this reader cannot show it; what kind of document"),
+        note.words()
+            .contains("It is not a PDF, so this reader cannot show it; what kind of document"),
         "{note}"
     );
-    assert!(!note.contains("media type is above"), "{note}");
+    assert!(!note.words().contains("media type is above"), "{note}");
 }
 
 /// How long a loopback answer may take before the test calls it lost. A bound on a failure only:
@@ -350,7 +358,7 @@ fn a_window_s_fetch_of_a_policy_is_collected_as_its_bound_copy() {
         panic!("a bound PDF is opened beside the document");
     };
     assert_eq!(bytes, POLICY);
-    assert!(note.contains(HANDED), "{note}");
+    assert!(note.words().contains(HANDED), "{note}");
 }
 
 /// The control (trap 13): the same window path to a server that answers 404 says so and opens
@@ -366,7 +374,7 @@ fn a_window_s_fetch_of_a_policy_that_is_not_found_is_said() {
     let Reply::Say(note) = returned.reply() else {
         panic!("a 404 is said, not opened");
     };
-    assert!(note.contains("answered 404"), "{note}");
+    assert!(note.words().contains("answered 404"), "{note}");
 }
 
 /// The policy document the finish line's loopback serves: ETSI TS 119 172-2's XML syntax, under
@@ -599,12 +607,16 @@ fn a_policy_the_window_fetched_is_enforced_by_the_document_s_validation() {
         let Reply::Say(note) = returned.reply() else {
             panic!("a copy that is not a PDF is said, not opened");
         };
-        assert!(note.contains(HANDED), "{note}");
+        assert!(note.words().contains(HANDED), "{note}");
         // The control for the handed copy's sentence: a fetched copy's printed the server's
         // media type, so a bound one that is not a PDF may point at it.
-        if note.contains("is the document the signer committed to") {
+        if note
+            .words()
+            .contains("is the document the signer committed to")
+        {
             assert!(
-                note.contains("(application/xml, ") && note.contains("its media type is above"),
+                note.words().contains("(application/xml, ")
+                    && note.words().contains("its media type is above"),
                 "{note}"
             );
         }

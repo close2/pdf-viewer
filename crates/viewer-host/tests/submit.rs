@@ -374,7 +374,7 @@ fn an_fdf_answer_is_imported_into_the_document_that_sent_the_form() {
     };
     assert_eq!(answers, viewer_core::Answered::Submission);
     assert_eq!(format, DataFormat::Fdf);
-    assert!(note.contains("answered 200"), "{note}");
+    assert!(note.words().contains("answered 200"), "{note}");
 
     let notes: Vec<String> = viewer
         .handle(Command::Respond {

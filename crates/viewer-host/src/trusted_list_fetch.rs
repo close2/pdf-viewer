@@ -75,12 +75,12 @@ pub fn may_fetch_trusted_lists(
             Submissions::Ask.as_str()
         )),
         Submissions::Ask => Sending::Ask(asked_to_fetch_trusted_lists(directory, references)),
-        Submissions::Warn => Sending::Warn(format!(
+        Submissions::Warn => Sending::Warn(crate::Warning::new(format!(
             "the trusted lists were fetched without asking you first, because this reader is set \
              to {} ({})",
             Submissions::Warn.as_str(),
             crate::restriction::SUBMITTING
-        )),
+        ))),
         Submissions::Send => Sending::Send,
     }
 }
@@ -133,7 +133,7 @@ pub fn asked_to_fetch_trusted_lists(
 }
 
 /// Fetches the lists into `directory` over the network, blocking, at `at`, and says what became
-/// of them, one sentence a line.
+/// of them, one sentence a line — the first told where the level's warning is in it (ADR 4062).
 ///
 /// Asked first: a window calls this only after [`may_fetch_trusted_lists`] answered
 /// [`Sending::Send`] or [`Sending::Warn`], or a person answered its question yes, and off its
@@ -144,14 +144,22 @@ pub fn fetch_trusted_lists(
     directory: &Path,
     at: Instant,
     references: &[String],
-    warned: Option<&str>,
-) -> Vec<String> {
+    warned: Option<&crate::Warning>,
+) -> Vec<crate::Said> {
     let mut obtain = |uri: &str| obtained(crate::submit::fetch(uri));
-    let mut said = refresh_trusted_lists(directory, at, references, &mut obtain);
-    if let Some(warned) = warned {
-        said.insert(0, format!("trusted lists: {warned}"));
-    }
-    said
+    warned_first(
+        warned.cloned(),
+        refresh_trusted_lists(directory, at, references, &mut obtain),
+    )
+}
+
+/// The refresh's sentences, after the level's warning where it gave one, told (ADR 4062).
+fn warned_first(warned: Option<crate::Warning>, said: Vec<String>) -> Vec<crate::Said> {
+    warned
+        .map(|warned| crate::Said::from(warned).after("trusted lists: "))
+        .into_iter()
+        .chain(said.into_iter().map(crate::Said::plain))
+        .collect()
 }
 
 /// The octets of a fetch's answer, where it was a 2xx, for `crate::submit::reply`'s reason.
@@ -328,8 +336,8 @@ pub type Transport = Box<dyn FnMut(&str) -> Result<Vec<u8>, String> + Send>;
 #[derive(Debug)]
 pub struct Refreshed {
     /// What became of the lists, one sentence a line, and each file in either directory that did
-    /// not take when they were read again.
-    pub said: Vec<String>,
+    /// not take when they were read again; the level's warning, where it gave one, first.
+    pub said: Vec<crate::Said>,
     /// The policy read from the directories after the refresh, which the window hands the core as
     /// [`viewer_core::Command::Trust`] so that every verdict is worded from the lists now held.
     pub trust: viewer_core::TrustPolicy,
@@ -382,7 +390,7 @@ impl Refresher {
         trusting: crate::Trusting,
         at: Instant,
         references: Vec<String>,
-        warned: Option<String>,
+        warned: Option<crate::Warning>,
         wake: Option<Box<dyn Fn() + Send>>,
     ) -> Result<(), String> {
         let transport: Transport = Box::new(|uri: &str| obtained(crate::submit::fetch(uri)));
@@ -401,7 +409,7 @@ impl Refresher {
         trusting: crate::Trusting,
         at: Instant,
         references: Vec<String>,
-        warned: Option<String>,
+        warned: Option<crate::Warning>,
         mut transport: Transport,
         wake: Option<Box<dyn Fn() + Send>>,
     ) -> Result<(), String> {
@@ -420,16 +428,14 @@ impl Refresher {
         std::thread::Builder::new()
             .name("fetch-trusted-lists".to_owned())
             .spawn(move || {
-                let mut said = refresh_trusted_lists(&directory, at, &references, &mut *transport);
-                if let Some(warned) = warned {
-                    said.insert(0, format!("trusted lists: {warned}"));
-                }
-                let (trust, refused) = trusting.policy();
-                said.extend(
-                    refused
-                        .into_iter()
-                        .map(|refusal| format!("trusted lists: read again: {refusal}")),
+                let mut said = warned_first(
+                    warned,
+                    refresh_trusted_lists(&directory, at, &references, &mut *transport),
                 );
+                let (trust, refused) = trusting.policy();
+                said.extend(refused.into_iter().map(|refusal| {
+                    crate::Said::plain(format!("trusted lists: read again: {refusal}"))
+                }));
                 // A window that has closed has no receiver, and `crate::submit::Submitter::send`'s
                 // reason holds: an answer nobody can read is one nobody is owed.
                 let _ = sender.send(Refreshed { said, trust });

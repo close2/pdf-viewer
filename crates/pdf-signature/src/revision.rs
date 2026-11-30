@@ -4029,6 +4029,89 @@ mod tests {
             .expect("a /UR3 with UR transform parameters")
     }
 
+    /// A usage rights signature reached only from `/Perms`, as §12.8.1 places one — "(not from a
+    /// signature field)" — granting `/Annots [/Create]`.
+    fn rights_only_in_perms() -> Vec<u8> {
+        signed_file_over(
+            "<< /Type /Catalog /Pages 2 0 R /Perms << /UR3 4 0 R >> >>",
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            ur_signature("/V /2.2 /P true /Annots [/Create]").as_str(),
+            &[],
+        )
+    }
+
+    /// **An update that drops `/UR3` does not unsign the document** (ADR 4063): the signature is
+    /// in the revision it signed, its rights are read there, and the current catalog — which no
+    /// longer names it — is a later revision's word. The control (trap 13) is the current
+    /// catalog's own reading, which has lost both.
+    #[test]
+    fn a_usage_rights_signature_an_update_dropped_is_read_from_the_revision_it_signed() {
+        let mut bytes = rights_only_in_perms();
+        let signed = Document::open(bytes.clone()).expect("a valid file");
+        let [stated] =
+            <[Signature; 1]>::try_from(crate::signature::usage_rights_signatures(&signed))
+                .expect("the one /UR3 the signed revision states");
+        update(
+            &mut bytes,
+            &[(1, "<< /Type /Catalog /Pages 2 0 R >>")],
+            &[],
+            1,
+        );
+        let document = Document::open(bytes).expect("a valid file");
+
+        let current = crate::signature::permissions(&document);
+        assert_eq!(current.usage_rights_signature, None, "the control");
+        assert_eq!(current.usage_rights, None, "the control");
+
+        assert_eq!(
+            crate::signature::usage_rights_signatures(&document),
+            std::slice::from_ref(&stated),
+            "found in the revision it signed"
+        );
+        let comparison = Comparison::of(&stated, &document).expect("two comparable states");
+        let rights = crate::signature::usage_rights_of(comparison.signed_revision(), &stated)
+            .expect("the rights the signed revision states");
+        assert_eq!(rights.annots, ["Create"], "{rights:?}");
+        assert_eq!(
+            crate::signature::usage_rights_of(&document, &stated),
+            None,
+            "the current catalog states none"
+        );
+    }
+
+    /// The same signature in a file never updated is found once, from the current catalog; two
+    /// revisions naming it name it once; and a file with no `/UR3` anywhere has none.
+    #[test]
+    fn a_usage_rights_signature_is_found_once_and_none_is_invented() {
+        let document = Document::open(rights_only_in_perms()).expect("a valid file");
+        assert_eq!(
+            crate::signature::usage_rights_signatures(&document).len(),
+            1,
+            "named by the current catalog alone"
+        );
+        let mut bytes = rights_only_in_perms();
+        update(
+            &mut bytes,
+            &[(6, "<< /Type /Annot /Subtype /Text /Rect [1 1 6 6] >>")],
+            &[],
+            1,
+        );
+        let document = Document::open(bytes).expect("a valid file");
+        assert_eq!(
+            crate::signature::usage_rights_signatures(&document).len(),
+            1,
+            "two revisions naming the same signature name it once"
+        );
+        let unsigned = signed_file_over(
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            ur_signature("/V /2.2 /P true").as_str(),
+            &[],
+        );
+        let document = Document::open(unsigned).expect("a valid file");
+        assert_eq!(crate::signature::usage_rights_signatures(&document), []);
+    }
+
     /// An annotation created under a `/UR3` that names `/Annots [/Create]` is within the rights.
     ///
     /// The positive half, and the one a refusing implementation would pass trivially (trap 13):

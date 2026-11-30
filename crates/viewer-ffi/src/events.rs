@@ -512,9 +512,9 @@ impl Events {
             .ok_or(Status::OutOfRange)?;
         Ok(
             match viewer_host::policy::signature_policy_handed(named, copy) {
-                viewer_host::submit::Reply::Document { note, .. } => (true, note),
+                viewer_host::submit::Reply::Document { note, .. } => (true, note.into_words()),
                 viewer_host::submit::Reply::Say(note)
-                | viewer_host::submit::Reply::Import { note, .. } => (false, note),
+                | viewer_host::submit::Reply::Import { note, .. } => (false, note.into_words()),
             },
         )
     }

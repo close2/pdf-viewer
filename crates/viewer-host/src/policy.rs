@@ -714,8 +714,9 @@ impl Submissions {
 pub enum Sending {
     /// Hand it to `crate::submit::Submitter` now.
     Send,
-    /// Hand it over now, and say this beside what comes back.
-    Warn(String),
+    /// Hand it over now, and say this beside what comes back: a [`crate::Warning`], told
+    /// whatever the document asked of the window (ADR 4062).
+    Warn(crate::Warning),
     /// Put this question to the person, and send it on a `yes`.
     Ask(crate::restriction::Question),
     /// Send nothing. The sentence says why, for [`submission_note`].
@@ -760,11 +761,11 @@ pub fn may_submit(submission: &Submission, level: Submissions) -> Sending {
             Submissions::Ask.as_str()
         )),
         Submissions::Ask => Sending::Ask(asked_to_submit(submission)),
-        Submissions::Warn => Sending::Warn(format!(
+        Submissions::Warn => Sending::Warn(crate::Warning::new(format!(
             "it was sent without asking you first, because this reader is set to {} ({})",
             Submissions::Warn.as_str(),
             crate::restriction::SUBMITTING
-        )),
+        ))),
         Submissions::Send => Sending::Send,
     }
 }
@@ -896,11 +897,11 @@ pub fn may_fetch_import(url: &str, level: Submissions) -> Sending {
             Submissions::Ask.as_str()
         )),
         Submissions::Ask => Sending::Ask(asked_to_fetch(url)),
-        Submissions::Warn => Sending::Warn(format!(
+        Submissions::Warn => Sending::Warn(crate::Warning::new(format!(
             "it was fetched without asking you first, because this reader is set to {} ({})",
             Submissions::Warn.as_str(),
             crate::restriction::SUBMITTING
-        )),
+        ))),
         Submissions::Send => Sending::Send,
     }
 }
@@ -974,11 +975,11 @@ pub fn may_fetch_signature_policy(
             Submissions::Ask.as_str()
         )),
         Submissions::Ask => Sending::Ask(asked_to_fetch_policy(policy)),
-        Submissions::Warn => Sending::Warn(format!(
+        Submissions::Warn => Sending::Warn(crate::Warning::new(format!(
             "it was fetched without asking you first, because this reader is set to {} ({})",
             Submissions::Warn.as_str(),
             crate::restriction::SUBMITTING
-        )),
+        ))),
         Submissions::Send => Sending::Send,
     }
 }
@@ -1022,7 +1023,7 @@ pub fn asked_to_fetch_policy(
 #[must_use]
 pub fn fetch_signature_policy(
     policy: &pdf_signature::policy::PublishedPolicy,
-    warned: Option<&str>,
+    warned: Option<&crate::Warning>,
 ) -> crate::submit::Reply {
     signature_policy_fetched(policy, crate::submit::fetch(&policy.url), warned)
 }
@@ -1050,7 +1051,7 @@ pub fn fetch_signature_policy(
 pub fn signature_policy_fetched(
     policy: &pdf_signature::policy::PublishedPolicy,
     answer: Result<crate::submit::Response, crate::submit::TransmitError>,
-    warned: Option<&str>,
+    warned: Option<&crate::Warning>,
 ) -> crate::submit::Reply {
     use crate::submit::Reply;
     use std::fmt::Write as _;
@@ -1118,7 +1119,7 @@ fn bound(
     policy: &pdf_signature::policy::PublishedPolicy,
     copy: Vec<u8>,
     mut note: String,
-    warned: Option<&str>,
+    warned: Option<&crate::Warning>,
     onward: Onward,
 ) -> crate::submit::Reply {
     use crate::submit::Reply;
@@ -1206,6 +1207,8 @@ pub fn signature_policy_declined(
         None,
         Onward::NoCopy,
     )
+    .words()
+    .to_owned()
 }
 
 /// What a host says as a signature policy's copy is fetched, before the answer arrives — the
@@ -1238,12 +1241,9 @@ enum Onward {
 
 /// The sentences every signature-policy note ends with: the level's warning where it gave one,
 /// and where §12.8.3.4.4's constraints are enforced from, which `onward` decides.
-fn closed(mut note: String, warned: Option<&str>, onward: Onward) -> String {
-    if let Some(warned) = warned {
-        note.push_str(" — ");
-        note.push_str(warned);
-    }
-    note.push_str(match onward {
+fn closed(note: String, warned: Option<&crate::Warning>, onward: Onward) -> crate::Said {
+    let mut said = crate::Said::with(note, warned);
+    said.push_str(match onward {
         Onward::ToValidation => {
             ". §12.8.3.4.4 also requires a signature handler to enforce the policy's constraints: \
              the copy goes on to this document's validation, which enforces them from it where it \
@@ -1259,7 +1259,7 @@ fn closed(mut note: String, warned: Option<&str>, onward: Onward) -> String {
              which binds it to the signature and says what came of them"
         }
     });
-    note
+    said
 }
 
 /// How a signature named the specification its policy document is written under.
@@ -1943,8 +1943,8 @@ pub enum Remote {
     Supply {
         /// The file, resolved by [`resolve_import`]'s rule and nothing else.
         path: PathBuf,
-        /// What to say once it has been opened, where the level asks for a sentence.
-        note: Option<String>,
+        /// What to tell once it has been opened, where the level asks for a sentence.
+        note: Option<crate::Warning>,
     },
     /// Put this question to the person; on a `yes`, read `path` and supply it.
     Ask {
@@ -2010,11 +2010,11 @@ pub fn remote(
         },
         RemoteDocuments::Warn => Remote::Supply {
             path,
-            note: Some(format!(
+            note: Some(crate::Warning::new(format!(
                 "it was opened without asking you first, because this reader is set to \
                  {REMOTE_DOCUMENTS}{}",
                 RemoteDocuments::Warn.as_str()
-            )),
+            ))),
         },
         RemoteDocuments::Open => Remote::Supply { path, note: None },
     }
@@ -2547,8 +2547,8 @@ impl EmbeddedDocuments {
 pub enum Unpacking {
     /// Open it now.
     Open,
-    /// Open it now, and say this.
-    Warn(String),
+    /// Open it now, and tell this.
+    Warn(crate::Warning),
     /// Put this question to the person, and open it on a `yes`.
     Ask(crate::restriction::Question),
     /// Open nothing. The sentence says why.
@@ -2590,12 +2590,12 @@ pub fn may_open_extracted(asked: Extraction, name: &str, level: EmbeddedDocument
             )),
         )),
         EmbeddedDocuments::Ask => Unpacking::Ask(asked_to_open_embedded(name)),
-        EmbeddedDocuments::Warn => Unpacking::Warn(format!(
+        EmbeddedDocuments::Warn => Unpacking::Warn(crate::Warning::new(format!(
             "{} — it was opened without asking you first, because this reader is set to {} \
              ({OPENING_EMBEDDED})",
             embedded_note(name, None),
             EmbeddedDocuments::Warn.as_str()
-        )),
+        ))),
         EmbeddedDocuments::Open => Unpacking::Open,
     }
 }

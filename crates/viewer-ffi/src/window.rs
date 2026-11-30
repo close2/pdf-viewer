@@ -58,6 +58,8 @@ mod shown;
 mod trusted_list_tests;
 #[cfg(test)]
 mod turn_tests;
+#[cfg(test)]
+mod warning_tests;
 mod wheel;
 
 use std::collections::VecDeque;
@@ -1106,7 +1108,7 @@ impl NativeWindow for Window {
         &mut self,
         document: &str,
         handed: &viewer_host::Handed,
-        note: Option<&str>,
+        note: Option<&viewer_host::Said>,
     ) {
         self.media_for_the_host(document, handed, note);
     }
@@ -1123,8 +1125,13 @@ impl NativeWindow for Window {
     }
 
     /// Owed to the host, which opens it with the platform's opener (ADR 3217).
-    fn hand_launched_over(&mut self, name: &str, path: &Path, _said: &str) {
-        self.launched_for_the_host(name, path);
+    fn hand_launched_over(
+        &mut self,
+        name: &str,
+        path: &Path,
+        warning: Option<&viewer_host::Warning>,
+    ) {
+        self.launched_for_the_host(name, path, warning);
     }
 
     /// Owed to the host, which opens it with the platform's opener (ADR 3280).

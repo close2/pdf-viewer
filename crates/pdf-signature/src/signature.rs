@@ -3783,6 +3783,120 @@ pub fn permissions(document: &Document) -> Permissions {
     }
 }
 
+/// Every `/UR3` usage rights signature a revision of `document` names in its permissions
+/// dictionary: the current revision's first, then each earlier one's, newest first, each once.
+///
+/// §12.8.1 puts a usage rights signature's dictionary only in `/Perms` — "(not from a signature
+/// field)" — so the current catalog is not enough: an incremental update that writes a catalog
+/// without `/UR3` leaves the signature in the revision it signed and nowhere a reader of the
+/// current file would look. §12.8.2.3's rights are the signer's, stated in the revision they
+/// signed, and an update that drops the entry has changed the document after signing rather than
+/// unsigned it (ADR 4063, the `/UR3` half of ADR 4058).
+///
+/// **What it costs**: each earlier revision is opened as a prefix of the file — its
+/// cross-reference chain read, no object resolved but its catalog, `/Perms` and `/UR3` — so a
+/// file of *n* updates reads *n*(*n* + 1)/2 sections, bounded by `pdf_syntax`'s section budget.
+/// Nothing on the launch path asks: `viewer_core::notes` does, after the first frame.
+#[must_use]
+pub fn usage_rights_signatures(document: &Document) -> Vec<Signature> {
+    let mut found = Vec::new();
+    let mut keep = |revision: &Document| {
+        let Some(signature) = stated_usage_rights_signature(revision) else {
+            return;
+        };
+        if !found.contains(&signature) {
+            found.push(signature);
+        }
+    };
+    keep(document);
+    let file = document.bytes();
+    // The newest section is the current revision, read above; a file recovered by scanning
+    // states no sections.
+    for section in pdf_syntax::xref::sections(file, document.limits())
+        .iter()
+        .skip(1)
+    {
+        let Some(end) = revision_end(file, section.offset) else {
+            continue;
+        };
+        let Ok(prefix) = file.prefix(end) else {
+            continue;
+        };
+        if let Ok(revision) = Document::open_with_limits(prefix, document.limits())
+            && !revision.was_recovered()
+        {
+            keep(&revision);
+        }
+    }
+    found
+}
+
+/// The `/UR3` signature `document`'s own `/Perms` names, read as that revision states it.
+fn stated_usage_rights_signature(document: &Document) -> Option<Signature> {
+    let catalog = document.catalog().ok()?;
+    let perms = document.get_key(&catalog, "Perms");
+    let ur3 = document.get_key(perms.as_dict()?, "UR3");
+    read(document, ur3.as_dict()?)
+}
+
+/// §12.8.2.3's rights `signature` states in `document`: Table 258's parameters of the UR transform
+/// in its own `/Reference`, where `document`'s `/Perms` names it in `/UR3`.
+///
+/// Asked of the **revision the signature signed** (`revision::Comparison::signed_revision`), this
+/// is the grant the signer made, which no later update can widen, narrow or drop (ADR 4063);
+/// [`permissions`] reads the current catalog, which a later update may have rewritten.
+#[must_use]
+pub fn usage_rights_of(document: &Document, signature: &Signature) -> Option<UsageRights> {
+    let catalog = document.catalog().ok()?;
+    let perms = document.get_key(&catalog, "Perms");
+    let ur3 = document.get_key(perms.as_dict()?, "UR3");
+    let ur3 = ur3.as_dict()?;
+    (read(document, ur3).as_ref() == Some(signature))
+        .then(|| usage_rights(document, ur3))
+        .flatten()
+}
+
+/// Where the revision whose cross-reference section begins at `section` ends: after the first
+/// `%%EOF` past the `startxref` that follows the section, and its optional EOL (§7.5.5, §7.2.3).
+///
+/// Read a window at a time, as [`Signature::signed_end`] reads, so that a file held on disk is
+/// never held whole (ADR 0812). A section is a table or a stream and the trailer follows it, so
+/// the first marker after it is the one that ends its revision; a stream's bytes that happen to
+/// spell the marker end the prefix early, and a prefix that is no document is skipped by
+/// [`usage_rights_signatures`].
+fn revision_end(file: &FileBytes, section: usize) -> Option<usize> {
+    /// The window read at a time.
+    const WINDOW: usize = 64 * 1024;
+    /// §7.5.5's keyword, then its end-of-file marker.
+    const MARKERS: [&[u8]; 2] = [b"startxref", b"%%EOF"];
+    let mut from = section;
+    for marker in MARKERS {
+        loop {
+            if from >= file.len() {
+                return None;
+            }
+            let window = file.read(from..from.saturating_add(WINDOW).min(file.len()));
+            if let Some(at) = window
+                .windows(marker.len())
+                .position(|candidate| candidate == marker)
+            {
+                from = from.saturating_add(at).saturating_add(marker.len());
+                break;
+            }
+            // The marker may straddle two windows, so the next starts short of this one's end.
+            let advance = window.len().saturating_sub(marker.len()).max(1);
+            from = from.saturating_add(advance);
+        }
+    }
+    let after = file.read(from..from.saturating_add(2).min(file.len()));
+    let eol = match after.as_ref() {
+        [b'\r', b'\n', ..] => 2,
+        [b'\r' | b'\n', ..] => 1,
+        _ => 0,
+    };
+    Some(from.saturating_add(eol))
+}
+
 /// Table 258's parameters, found through the signature's `/Reference` chain.
 ///
 /// The walk is `modification`'s, one transform method over: §12.8.2.1 makes `/Reference` an

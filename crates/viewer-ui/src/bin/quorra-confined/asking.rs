@@ -118,7 +118,7 @@ impl Host {
             false,
         ) {
             viewer_host::Remote::Supply { path, note } => {
-                self.supply_remote(purpose, name, path, note.as_deref());
+                self.supply_remote(purpose, name, path, note.as_ref());
             }
             viewer_host::Remote::Ask { path, question } => self.put_the_question(
                 Asked::Remote {
@@ -326,7 +326,7 @@ impl Host {
         ) {
             viewer_host::Handing::Hand { handed, note } => eprintln!(
                 "note: {}",
-                viewer_host::hand_over_media(&label, &handed, note.as_deref())
+                viewer_host::hand_over_media(&label, &handed, note.as_ref())
             ),
             viewer_host::Handing::Ask { handed, question } => self.put_the_question(
                 Asked::Media {
@@ -348,7 +348,12 @@ impl Host {
             Some(viewer_host::Launched::Program(said) | viewer_host::Launched::Refuse(said)) => {
                 eprintln!("note: {said}");
             }
-            Some(viewer_host::Launched::Hand(said)) => hand_over(name, path, &said),
+            Some(viewer_host::Launched::Hand { warning }) => hand_over(
+                name,
+                path,
+                &viewer_host::Said::with(viewer_host::policy::handed(name), warning.as_ref())
+                    .into_words(),
+            ),
             Some(viewer_host::Launched::Ask(question)) => self.put_the_question(
                 Asked::Launched {
                     name: name.to_owned(),
@@ -364,7 +369,13 @@ impl Host {
     /// Read rather than opened as a descriptor because `Command::Supply` carries bytes; this side
     /// reads them and never parses one, and the worker opens them under its own limits (ADR 1358).
     /// `note` is what [`viewer_host::RemoteDocuments::Warn`] adds, said once the file was read.
-    fn supply_remote(&mut self, purpose: Purpose, name: &str, path: PathBuf, note: Option<&str>) {
+    fn supply_remote(
+        &mut self,
+        purpose: Purpose,
+        name: &str,
+        path: PathBuf,
+        note: Option<&viewer_host::Warning>,
+    ) {
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => {
                 if let Some(note) = note {

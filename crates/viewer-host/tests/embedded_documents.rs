@@ -55,7 +55,7 @@ fn each_level_answers_the_fragment_in_its_own_way() {
         panic!("warn opens and says so");
     };
     assert!(
-        said.contains("without asking") && said.contains(NAME),
+        said.told().contains("without asking") && said.told().contains(NAME),
         "{said}"
     );
     assert_eq!(

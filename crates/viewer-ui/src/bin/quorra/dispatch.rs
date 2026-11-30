@@ -338,7 +338,7 @@ impl App {
         &mut self,
         document: viewer_core::DocumentId,
         submission: pdf_model::submission::Submission,
-        warned: Option<String>,
+        warned: Option<viewer_host::Warning>,
     ) {
         println!(
             "{}",
@@ -452,7 +452,7 @@ impl App {
         &mut self,
         document: viewer_core::DocumentId,
         policy: viewer_host::PublishedPolicy,
-        warned: Option<String>,
+        warned: Option<viewer_host::Warning>,
     ) {
         println!("{}", viewer_host::policy::policy_fetch_note(&policy));
         let wake = self.waker.clone().map(|waker| -> Box<dyn Fn() + Send> {
@@ -542,7 +542,7 @@ impl App {
 
     /// Puts the refresh on a `fetch-trusted-lists` thread of its own, woken and collected as a
     /// submission is, at this machine's clock.
-    fn start_refresh(&mut self, references: Vec<String>, warned: Option<String>) {
+    fn start_refresh(&mut self, references: Vec<String>, warned: Option<viewer_host::Warning>) {
         if let Some(directory) = &self.trusting.trusted_lists {
             println!(
                 "{}",
@@ -571,7 +571,7 @@ impl App {
         &mut self,
         document: viewer_core::DocumentId,
         url: String,
-        warned: Option<String>,
+        warned: Option<viewer_host::Warning>,
     ) {
         println!("{}", viewer_host::fetch_note(&url, None));
         let wake = self.waker.clone().map(|waker| -> Box<dyn Fn() + Send> {
@@ -1364,7 +1364,7 @@ impl App {
         document: &str,
         name: &str,
         sound: viewer_core::SoundData,
-        note: Option<&str>,
+        note: Option<&viewer_host::Said>,
     ) {
         self.handed_on = false;
         // A clip with pictures shows them here and sounds its sound through the same player as
@@ -1555,11 +1555,11 @@ impl App {
             viewer_host::Handing::Hand {
                 handed: viewer_host::Handed::Here { name, sound },
                 note,
-            } => self.play(document, &label, &name, sound, note.as_deref()),
+            } => self.play(document, &label, &name, sound, note.as_ref()),
             viewer_host::Handing::Hand { handed, note } => {
                 println!(
                     "note: {}",
-                    viewer_host::hand_over_media(&label, &handed, note.as_deref())
+                    viewer_host::hand_over_media(&label, &handed, note.as_ref())
                 );
                 if missing.is_some() {
                     self.handed_on = true;
@@ -1619,7 +1619,12 @@ impl App {
             Some(viewer_host::Launched::Program(said) | viewer_host::Launched::Refuse(said)) => {
                 println!("note: {said}");
             }
-            Some(viewer_host::Launched::Hand(said)) => Self::hand_over(name, path, &said),
+            Some(viewer_host::Launched::Hand { warning }) => Self::hand_over(
+                name,
+                path,
+                &viewer_host::Said::with(viewer_host::policy::handed(name), warning.as_ref())
+                    .into_words(),
+            ),
             Some(viewer_host::Launched::Ask(question)) => self.put_a_question(
                 crate::app::Pending::LaunchedDocument {
                     name: name.to_owned(),

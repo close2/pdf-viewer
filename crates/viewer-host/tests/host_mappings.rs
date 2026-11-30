@@ -2066,7 +2066,7 @@ fn a_remote_go_to_is_confined_to_the_documents_directory_at_every_level() {
     };
     assert_eq!(path, beside);
     assert!(
-        note.is_some_and(|note| note.contains(RemoteDocuments::Warn.as_str())),
+        note.is_some_and(|note| note.told().contains(RemoteDocuments::Warn.as_str())),
         "the sentence names the level that produced it"
     );
     let Remote::Ask { path, question } = remote(
