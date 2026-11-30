@@ -90,6 +90,40 @@ impl ViewState {
         };
         let mut named = NamedPageAppearances::default();
         let mut awaiting = Vec::new();
+        self.import_matched(
+            document,
+            &table,
+            &matched,
+            &mut named,
+            &mut outcome,
+            &mut awaiting,
+        );
+        self.awaiting.append(&mut awaiting);
+        self.append_templates(document, data, &table, &mut outcome);
+        self.place_annotations(document, data, &mut outcome);
+        // An import changes values, and Table 224's `/CO` recalculates on any change.
+        self.recalculate(document, &widgets_by_field_name(document));
+        outcome
+    }
+
+    /// The FDF field dictionaries an import matched to this document's widgets, imported: the one
+    /// place §12.7.8.3.2's rule is applied, to the FDF catalog's `/Fields` and to a template's
+    /// alike. Table 252's `/Fields` is "\[a]n array of references to FDF field dictionaries",
+    /// citing Table 249 for them, so a template's field is the catalog's dictionary and takes the
+    /// same replacement: what it states and nothing else, in the field's own terms (ADRs 3965,
+    /// 3968, 4115).
+    ///
+    /// `table` is the document's §12.7.4.2 name table `matched` was matched against; `appearances`
+    /// resolves an `/APRef`, and `outcome` and `awaiting` take what it could not resolve.
+    pub(super) fn import_matched<'a>(
+        &mut self,
+        document: &'a Document,
+        table: &BTreeMap<String, Vec<ObjectId>>,
+        matched: &[(ObjectId, crate::forms_data::Import)],
+        appearances: &mut NamedPageAppearances<'a>,
+        outcome: &mut Imported,
+        awaiting: &mut Vec<super::AwaitedPage>,
+    ) {
         // §12.7.8.3.2 replaces "the values of the entries in the FDF field dictionary", so an
         // import replaces what it states and nothing else (ADR 3965). Each earlier import's
         // entries are kept to be stood under the new one's.
@@ -104,7 +138,7 @@ impl ViewState {
             .filter(|(_, import)| import.value.is_some())
             .map(|(widget, _)| *widget)
             .collect();
-        self.forget_statements(&table, &replaced);
+        self.forget_statements(table, &replaced);
         let siblings: BTreeMap<ObjectId, &[ObjectId]> = table
             .values()
             .flat_map(|widgets| {
@@ -113,7 +147,7 @@ impl ViewState {
                     .map(move |widget| (*widget, widgets.as_slice()))
             })
             .collect();
-        for (widget, import) in &matched {
+        for (widget, import) in matched {
             let mut import = import.clone();
             let stated = import.value.take().map(|value| {
                 in_the_fields_terms(
@@ -127,17 +161,11 @@ impl ViewState {
             });
             import.value =
                 held_to_max_len(document, *widget, self.script_char_limit(*widget), stated);
-            named.resolve(document, *widget, &mut import, &mut outcome, &mut awaiting);
+            appearances.resolve(document, *widget, &mut import, outcome, awaiting);
             self.import_options(document, *widget, import.options.as_deref());
             let import = self.under_the_import(document, *widget, import, earlier.get(widget));
             self.imported.insert(*widget, import);
         }
-        self.awaiting.append(&mut awaiting);
-        self.append_templates(document, data, &table, &mut outcome);
-        self.place_annotations(document, data, &mut outcome);
-        // An import changes values, and Table 224's `/CO` recalculates on any change.
-        self.recalculate(document, &widgets_by_field_name(document));
-        outcome
     }
 
     /// One import over what already stands for the widget: §12.7.8.3.2 replaces the entries the
