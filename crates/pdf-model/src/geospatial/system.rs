@@ -495,6 +495,8 @@ enum Role {
     InitialLongitude,
     /// The zoned Transverse Mercator's zone width.
     ZoneWidth,
+    /// The Vertical Perspective's height of the viewpoint above the topocentric origin.
+    ViewpointHeight,
 }
 
 /// The EPSG codes of Krovak Modified's coefficients C1 to C10 (Guidance Note 7-2 section 3.4.2.3).
@@ -508,8 +510,8 @@ fn role(name: &str, code: Option<i64>) -> Option<Role> {
     // The EPSG Dataset's parameter codes, which Guidance Note 7-2 prints beside each method.
     if let Some(code) = code {
         return match code {
-            8801 | 8811 | 8821 => Some(Role::OriginLatitude),
-            8802 | 8812 | 8822 | 8833 => Some(Role::OriginLongitude),
+            8801 | 8811 | 8821 | 8834 => Some(Role::OriginLatitude),
+            8802 | 8812 | 8822 | 8833 | 8835 => Some(Role::OriginLongitude),
             8805 | 8815 | 8819 => Some(Role::Scale),
             8806 | 8816 | 8826 => Some(Role::FalseEasting),
             8807 | 8817 | 8827 => Some(Role::FalseNorthing),
@@ -517,7 +519,8 @@ fn role(name: &str, code: Option<i64>) -> Option<Role> {
             8824 => Some(Role::Parallel2),
             8813 | 1036 => Some(Role::Azimuth),
             8814 => Some(Role::RectifiedGridAngle),
-            1039 => Some(Role::OriginHeight),
+            1039 | 8836 => Some(Role::OriginHeight),
+            8840 => Some(Role::ViewpointHeight),
             1038 => Some(Role::EllipsoidScale),
             8617 => Some(Role::EvaluationPoint(0)),
             8618 => Some(Role::EvaluationPoint(1)),
@@ -535,13 +538,15 @@ fn role(name: &str, code: Option<i64>) -> Option<Role> {
         | "latitudeofnaturalorigin"
         | "latitudeoffalseorigin"
         | "latitudeofcenter"
-        | "latitudeofprojectioncentre" => Some(Role::OriginLatitude),
+        | "latitudeofprojectioncentre"
+        | "latitudeoftopocentricorigin" => Some(Role::OriginLatitude),
         "centralmeridian"
         | "longitudeoforigin"
         | "longitudeofnaturalorigin"
         | "longitudeoffalseorigin"
         | "longitudeofcenter"
-        | "longitudeofprojectioncentre" => Some(Role::OriginLongitude),
+        | "longitudeofprojectioncentre"
+        | "longitudeoftopocentricorigin" => Some(Role::OriginLongitude),
         "scalefactor"
         | "scalefactoratnaturalorigin"
         | "scalefactoroninitialline"
@@ -560,7 +565,10 @@ fn role(name: &str, code: Option<i64>) -> Option<Role> {
         "ordinate1ofevaluationpoint" => Some(Role::EvaluationPoint(0)),
         "ordinate2ofevaluationpoint" => Some(Role::EvaluationPoint(1)),
         "anglefromrectifiedtoskewgrid" => Some(Role::RectifiedGridAngle),
-        "projectionplaneoriginheight" => Some(Role::OriginHeight),
+        "projectionplaneoriginheight" | "ellipsoidalheightoftopocentricorigin" => {
+            Some(Role::OriginHeight)
+        }
+        "viewpointheight" => Some(Role::ViewpointHeight),
         "standardparallel1"
         | "latitudeof1ststandardparallel"
         | "latitudeofstandardparallel"
@@ -645,6 +653,12 @@ fn named_by_code(code: i64) -> Option<Named> {
         1102 => Some(Named::Exact(Method::LambertConicConformal1SpVariantB)),
         1125 => Some(Named::Exact(Method::AzimuthalEquidistant)),
         1130 => Some(Named::Exact(Method::LocalOrthographic)),
+        1108 => Some(Named::Exact(Method::MercatorVariantC)),
+        1119 => Some(Named::Exact(Method::EquidistantConic)),
+        9825 => Some(Named::Exact(Method::PseudoPlateCarree)),
+        9838 => Some(Named::Exact(Method::VerticalPerspective)),
+        9839 => Some(Named::Exact(Method::VerticalPerspectiveOrthographic)),
+        9840 => Some(Named::Exact(Method::Orthographic)),
         _ => None,
     }
 }
@@ -743,6 +757,17 @@ fn named(name: &str, code: Option<i64>) -> Option<Named> {
         }
         "azimuthalequidistant" => Named::Exact(Method::AzimuthalEquidistant),
         "localorthographic" => Named::Exact(Method::LocalOrthographic),
+        // The Dataset's names, which are also ESRI's for the conic and the orthographic
+        // (`Equidistant_Conic`, `Orthographic`); the Dataset spells the plate carrée with an
+        // accent, which `normalised` drops, and without one.
+        "mercatorvariantc" => Named::Exact(Method::MercatorVariantC),
+        "equidistantconic" => Named::Exact(Method::EquidistantConic),
+        "pseudoplatecarree" | "pseudoplatecarre" => Named::Exact(Method::PseudoPlateCarree),
+        "verticalperspective" => Named::Exact(Method::VerticalPerspective),
+        "verticalperspectiveorthographiccase" => {
+            Named::Exact(Method::VerticalPerspectiveOrthographic)
+        }
+        "orthographic" => Named::Exact(Method::Orthographic),
         _ => return None,
     })
 }
@@ -830,8 +855,43 @@ fn assign(
         }
         Role::InitialLongitude => parameters.initial_longitude = Some(angle(value)?),
         Role::ZoneWidth => parameters.zone_width = Some(angle(value)?),
+        Role::ViewpointHeight => parameters.viewpoint_height = Some(length(value)?),
     }
     Ok(())
+}
+
+/// A projected system's unit: its factor to metres (or to radians) and its name.
+///
+/// The linear unit is the older form's `UNIT` at the system's level, the newer form's `LENGTHUNIT`
+/// there or on its first axis; ISO 19162 section 7.4.4's implied default is the metre. The Pseudo
+/// Plate Carrée's coordinates are angles in the system's unit (Guidance Note 7-2 section 3.5.5.2),
+/// which the newer form states as an `ANGLEUNIT`; its factor to radians is then the factor
+/// `Projection::forward`'s radians are divided by, as a linear unit's metres are. Its angles are in
+/// no unit a reader may assume, and a length is not one, so a system stating neither is refused.
+fn projected_unit(node: &Node, family: Named, noted: &mut Noted) -> Result<(f64, String), Refusal> {
+    let angular = family == Named::Exact(Method::PseudoPlateCarree);
+    let unit_keywords: &[&str] = if angular {
+        &["ANGLEUNIT", "LENGTHUNIT", "UNIT"]
+    } else {
+        &["LENGTHUNIT", "UNIT"]
+    };
+    let unit_node = node.child(unit_keywords).or_else(|| {
+        node.child(&["AXIS"])
+            .and_then(|axis| axis.child(unit_keywords))
+    });
+    if angular && unit_node.is_none_or(|unit| unit.keyword == "LENGTHUNIT") {
+        return Err(Refusal::Missing {
+            what: "an angular unit",
+            of: node.to_string(),
+        });
+    }
+    let factor = unit_factor(unit_node, 1.0)?;
+    let name = match unit_node {
+        Some(unit) => stated_name(unit, noted),
+        // not a repair: ISO 19162 section 7.4.4's implied default, which `unit_factor` takes too.
+        None => "metre".to_owned(),
+    };
+    Ok((factor, name))
 }
 
 /// A projected system, from `PROJCS` or ISO 19162 section 9's `PROJCRS`.
@@ -869,18 +929,7 @@ fn projected(node: &Node, noted: &mut Noted) -> Result<ProjectedSystem, Refusal>
     let family = named(&method_name, epsg_code(method_node, noted))
         .ok_or_else(|| Refusal::UnsupportedMethod(method_name.clone()))?;
 
-    // The linear unit: the older form's `UNIT` at the system's level, the newer form's
-    // `LENGTHUNIT` there or on its first axis; section 7.4.4's implied default is the metre.
-    let unit_node = node.child(&["LENGTHUNIT", "UNIT"]).or_else(|| {
-        node.child(&["AXIS"])
-            .and_then(|axis| axis.child(&["LENGTHUNIT"]))
-    });
-    let linear_unit = unit_factor(unit_node, 1.0)?;
-    let linear_unit_name = match unit_node {
-        Some(unit) => stated_name(unit, noted),
-        // not a repair: ISO 19162 section 7.4.4's implied default, which `unit_factor` takes too.
-        None => "metre".to_owned(),
-    };
+    let (linear_unit, linear_unit_name) = projected_unit(node, family, noted)?;
 
     let mut parameters = Parameters::default();
     let mut auxiliary_sphere = None;
@@ -939,7 +988,19 @@ fn projected(node: &Node, noted: &mut Noted) -> Result<ProjectedSystem, Refusal>
     // lists a false easting and a false northing (or the easting and northing at the false
     // origin) among the parameters that define every method `resolve` admits. One stated without
     // either is evaluated with a zero offset, `Projection::forward` and `inverse`'s reading.
-    if parameters.false_easting.is_none() || parameters.false_northing.is_none() {
+    // The Pseudo Plate Carrée and the two vertical perspectives define no false origin at all, so
+    // stating none is no reading.
+    let defines_false_origin = !matches!(
+        family,
+        Named::Exact(
+            Method::PseudoPlateCarree
+                | Method::VerticalPerspective
+                | Method::VerticalPerspectiveOrthographic
+        )
+    );
+    if defines_false_origin
+        && (parameters.false_easting.is_none() || parameters.false_northing.is_none())
+    {
         noted.push(&WKT_FALSE_ORIGIN_ABSENT);
     }
     let method = resolve(family, &method_name, &mut parameters, auxiliary_sphere)?;

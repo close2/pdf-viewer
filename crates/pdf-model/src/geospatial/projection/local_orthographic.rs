@@ -14,7 +14,7 @@
 
 use super::{LatLon, Projection, Refusal};
 
-/// The quantities both directions start from: the centre `φC` as its sine and cosine, its prime
+/// The quantities the forward starts from: the centre `φC` as its sine and cosine, its prime
 /// vertical radius `νC`, and the turn `αC` as its sine and cosine.
 struct Centre {
     /// `sin φC`.
@@ -81,28 +81,38 @@ impl Projection {
 
     /// Section 3.6.6's reverse formulas, `x` and `y` being the easting and northing less the
     /// easting and northing at the projection centre; refused off the disc.
+    pub(super) fn local_orthographic_reverse(&self, x: f64, y: f64) -> Result<LatLon, Refusal> {
+        let c = self.local_centre();
+        let x_p = (c.cos_alpha * x + c.sin_alpha * y) / c.scale;
+        let y_p = (-c.sin_alpha * x + c.cos_alpha * y) / c.scale;
+        self.orthographic_plane_reverse(x_p, y_p)
+    }
+
+    /// Section 3.6.6's reverse from the unturned, unscaled plane coordinates `Xp` and `Yp` about
+    /// the centre φC, λC — which is section 3.6.5's Orthographic, whose forward formulas are
+    /// section 3.6.6's at `αC = 0` and `kC = 1` term by term; refused off the disc.
     ///
     /// - `B = 1 – e² cos²(φC)`
     /// - `C = Yp – νC sin(φC) cos(φC) + νC (1 – e²) cos(φC) sin(φC)`
     /// - `D = {(1 – e²) [(a² – Xp²) (1 – e² cos²(φC)) – C²]}^½`
     /// - `Xg = [–C sin(φC) + D cos(φC)] / B, Yg = Xp, Zg = [C cos(φC) (1 – e²) + D sin(φC)] / B`
     /// - `φ = atan2(Zg, (1 – e²) [Xg² + Yg²]^½), λ = λC + atan2(Yg, Xg)`
-    pub(super) fn local_orthographic_reverse(&self, x: f64, y: f64) -> Result<LatLon, Refusal> {
+    pub(super) fn orthographic_plane_reverse(&self, x_p: f64, y_p: f64) -> Result<LatLon, Refusal> {
         let a = self.ellipsoid.semi_major_axis;
         let e2 = self.ellipsoid.eccentricity_squared();
-        let c = self.local_centre();
-        let x_p = (c.cos_alpha * x + c.sin_alpha * y) / c.scale;
-        let y_p = (-c.sin_alpha * x + c.cos_alpha * y) / c.scale;
-        let b = 1.0 - e2 * c.cos_phi * c.cos_phi;
-        let c_term = y_p - c.nu * c.sin_phi * c.cos_phi + c.nu * (1.0 - e2) * c.cos_phi * c.sin_phi;
+        let phi = Self::get(self.parameters.origin_latitude);
+        let (sin_phi, cos_phi) = phi.sin_cos();
+        let nu = self.ellipsoid.prime_vertical_radius(phi);
+        let b = 1.0 - e2 * cos_phi * cos_phi;
+        let c_term = y_p - nu * sin_phi * cos_phi + nu * (1.0 - e2) * cos_phi * sin_phi;
         let radicand = (1.0 - e2) * ((a * a - x_p * x_p) * b - c_term * c_term);
         if radicand < 0.0 {
             return Err(self.outside());
         }
         let d = radicand.sqrt();
-        let x_g = (-c_term * c.sin_phi + d * c.cos_phi) / b;
+        let x_g = (-c_term * sin_phi + d * cos_phi) / b;
         let y_g = x_p;
-        let z_g = (c_term * c.cos_phi * (1.0 - e2) + d * c.sin_phi) / b;
+        let z_g = (c_term * cos_phi * (1.0 - e2) + d * sin_phi) / b;
         Ok(LatLon {
             latitude: z_g.atan2((1.0 - e2) * x_g.hypot(y_g)),
             longitude: Self::get(self.parameters.origin_longitude) + y_g.atan2(x_g),

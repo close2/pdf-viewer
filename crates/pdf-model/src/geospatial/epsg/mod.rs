@@ -283,6 +283,12 @@ fn method(code: u32) -> Option<ProjectionMethod> {
         1102 => ProjectionMethod::LambertConicConformal1SpVariantB,
         1125 => ProjectionMethod::AzimuthalEquidistant,
         1130 => ProjectionMethod::LocalOrthographic,
+        1108 => ProjectionMethod::MercatorVariantC,
+        1119 => ProjectionMethod::EquidistantConic,
+        9825 => ProjectionMethod::PseudoPlateCarree,
+        9838 => ProjectionMethod::VerticalPerspective,
+        9839 => ProjectionMethod::VerticalPerspectiveOrthographic,
+        9840 => ProjectionMethod::Orthographic,
         _ => return None,
     })
 }
@@ -315,8 +321,9 @@ fn projected(record: &Projected) -> Result<ProjectedSystem, Refusal> {
             }
             // Hotine's projection centre (8811, 8812), scale on the initial line (8815) and
             // easting and northing at the centre (8816, 8817) play the same roles.
-            8801 | 8811 | 8821 => parameters.origin_latitude = Some(angle()?),
-            8802 | 8812 | 8822 | 8833 => parameters.origin_longitude = Some(angle()?),
+            // The perspectives' topocentric origin (8834 to 8836) is their natural origin.
+            8801 | 8811 | 8821 | 8834 => parameters.origin_latitude = Some(angle()?),
+            8802 | 8812 | 8822 | 8833 | 8835 => parameters.origin_longitude = Some(angle()?),
             // Krovak's scale on the pseudo standard parallel (8819) is its one scale factor.
             8805 | 8815 | 8819 => parameters.scale = Some(scale_value(value, unit, code)?),
             8806 | 8816 | 8826 => parameters.false_easting = Some(length()?),
@@ -324,7 +331,8 @@ fn projected(record: &Projected) -> Result<ProjectedSystem, Refusal> {
             // Krovak's co-latitude of the cone axis (1036) is the αC Hotine's azimuth is.
             8813 | 1036 => parameters.azimuth = Some(angle()?),
             8814 => parameters.rectified_grid_angle = Some(angle()?),
-            1039 => parameters.origin_height = Some(length()?),
+            1039 | 8836 => parameters.origin_height = Some(length()?),
+            8840 => parameters.viewpoint_height = Some(length()?),
             // Polar Stereographic's latitude of standard parallel is its one parallel, and its
             // longitude of origin plays the natural origin's role,
             // and Krovak's pseudo standard parallel (8818) is its one parallel too.
@@ -358,7 +366,15 @@ fn projected(record: &Projected) -> Result<ProjectedSystem, Refusal> {
         parallel_from_natural_origin(&mut parameters);
     }
     let unit = referenced(dataset::UNITS, |u| u.0, unit_code, code)?;
-    let linear_unit = base_value(1.0, unit_code, UnitKind::Length, code)?;
+    // The Pseudo Plate Carrée's coordinates are angles in the system's unit (Guidance Note 7-2
+    // section 3.5.5.2), whose factor to radians divides the projection's radians as a length
+    // unit's divides its metres.
+    let unit_kind = if method == ProjectionMethod::PseudoPlateCarree {
+        UnitKind::Angle
+    } else {
+        UnitKind::Length
+    };
+    let linear_unit = base_value(1.0, unit_code, unit_kind, code)?;
     let ellipsoid = base.ellipsoid;
     Ok(ProjectedSystem {
         name: name.to_owned(),
@@ -380,3 +396,6 @@ mod one_system_tests;
 
 #[cfg(test)]
 mod last_methods_tests;
+
+#[cfg(test)]
+mod note_methods_tests;

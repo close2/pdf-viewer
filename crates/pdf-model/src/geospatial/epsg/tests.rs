@@ -166,14 +166,18 @@ fn epsg_2278_reads_sexagesimal_parameters_and_us_survey_feet() {
 #[test]
 fn no_system_the_table_carries_is_refused_by_its_method() {
     // `doc/todo/79`'s list is done: every method a carried projected system states is built
-    // (ADR 3823's count is zero). A method code no carried system states — Orthographic, 9840 —
-    // is still one `method` does not name, and a system stating it would be refused by its
-    // number and the method's name.
+    // (ADR 3823's count is zero). Every method whose formulas Guidance Note 7-2 v74 prints is
+    // built too, the six no carried system states among them (ADR 4091); 9814, which the Note
+    // names only as the code 9815 replaced and prints no formulas for, is refused by its number
+    // and its name.
     for record in dataset::PROJECTED {
         let refused = matches!(system(i64::from(record.0)), Err(Refusal::EpsgMethod { .. }));
         assert!(!refused, "EPSG {}", record.0);
     }
-    assert!(method(9840).is_none());
+    for code in [1108, 1119, 9825, 9838, 9839, 9840] {
+        assert!(method(code).is_some(), "method {code}");
+    }
+    assert!(method(9814).is_none());
 }
 
 #[test]

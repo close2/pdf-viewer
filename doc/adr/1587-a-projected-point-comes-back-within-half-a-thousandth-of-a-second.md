@@ -66,6 +66,7 @@ function — which leaves the northern cone and the Note's example unchanged and
 southern cone's point back where its own forward formulas put it. Albers takes it for the same
 reason. The oblique stereographic centred south of the equator is refused: the Note's sentence
 about reversing signs there is not precise enough to evaluate without an example.
+(Superseded for the southern stereographic by ADR 4094.)
 
 ## 4. What this decides for later rounds
 
