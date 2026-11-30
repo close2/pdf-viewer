@@ -2409,7 +2409,22 @@ pub(super) fn decide(
     if let Answer::AsUnderlying(rules) = remedy.answer {
         return decide_as_underlying(input, rules, (authorised, configured), prepared);
     }
-    answer_of(remedy.answer, authorised, prepared)
+    row_answer(judgement.id, remedy.answer, authorised, prepared)
+}
+
+/// [`answer_of`] for the row `requirement`, whose own reading of ISO 19005 section 6.2.4.2 is
+/// asked first: two readings share the profile alternate route, and each is refused by its own
+/// obstacle only (2391-Y18).
+fn row_answer(
+    requirement: &str,
+    answer: Answer,
+    authorised: Authorisations,
+    prepared: &Prepared,
+) -> Decision {
+    prepared.profile_alternate_refused(requirement).map_or_else(
+        || answer_of(answer, authorised, prepared),
+        Decision::Refused,
+    )
 }
 
 /// ISO 19005-2 section 6.1.13's two rows where `super::integer_reals` answers them other than

@@ -100,6 +100,8 @@ fn q2_soft_mask_state_requires_a_dictionary_value() {
         let walk = super::Walk {
             document: &document,
             visited: BTreeMap::default(),
+            reached: BTreeMap::default(),
+            walking: Vec::new(),
             opened: 0,
             budget: super::super::TOKEN_BUDGET,
             shown_budget: super::super::SHOWN_BUDGET,

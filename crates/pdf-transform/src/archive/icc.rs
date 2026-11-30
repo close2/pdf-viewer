@@ -367,26 +367,45 @@ pub(super) struct Alternates {
     pub(super) at: BTreeMap<ObjectId, Object>,
     /// The device families those spaces name.
     pub(super) families: BTreeSet<DeviceFamily>,
+    /// Each reading the route cannot answer, and why: its own requirement is refused with that
+    /// reason, and its profiles are in neither `at` nor `families`.
+    pub(super) refused: Vec<(Reading, Because)>,
 }
 
 impl Alternates {
-    /// The alternate route under every one of `readings` at once, or the first reason one of
-    /// them cannot be taken.
+    /// The alternate route under every one of `readings` that can take it, and the reason each
+    /// other one cannot.
     ///
     /// One route rather than one per reading, because a profile both readings fail is one
     /// `ICCBased` array written once, and the device families the output intent has to license
-    /// are those of every array written.
-    pub(super) fn of(document: &Document, readings: &[Reading]) -> Result<Self, Because> {
+    /// are those of every array written. One reading's obstacle is its own: it does not answer
+    /// for the other's requirement, whose profiles the route still writes (2391-Y18).
+    pub(super) fn of(document: &Document, readings: &[Reading]) -> Self {
         let mut at = BTreeMap::new();
+        let mut refused = Vec::new();
         for reading in readings {
             let short = ShortProfiles::of(document, *reading);
             if let Some(because) = short.alternate_obstacle() {
-                return Err(because);
+                refused.push((*reading, because));
+                continue;
             }
             at.extend(short.unreadable);
         }
         let families = device_families(document, &at);
-        Ok(Self { at, families })
+        Self {
+            at,
+            families,
+            refused,
+        }
+    }
+
+    /// Why the route cannot answer `requirement`, where it is one of the readings it was asked
+    /// for and that reading's obstacle stands.
+    pub(super) fn refused_for(&self, requirement: &str) -> Option<Because> {
+        self.refused
+            .iter()
+            .find(|(reading, _)| reading.site() == requirement)
+            .map(|(_, because)| *because)
     }
 
     /// Why the output intent in hand does not license these families, where it does not: grey

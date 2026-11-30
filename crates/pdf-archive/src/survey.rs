@@ -939,6 +939,8 @@ impl Survey {
         let mut walk = Walk {
             document,
             visited: BTreeMap::new(),
+            reached: BTreeMap::new(),
+            walking: Vec::new(),
             opened: 0,
             budget: TOKEN_BUDGET,
             shown_budget: SHOWN_BUDGET,
@@ -1241,6 +1243,19 @@ struct State {
     /// leading the walk does not state, after a `TL` or `TD` the reader may not have run as
     /// written, and once a stack deeper than the reader's has lost it.
     leading: Leading,
+}
+
+/// A nested stream one stream's walk reached ([`Walk::reached`]).
+#[derive(Clone, Copy)]
+struct Reached {
+    /// The reached stream's record in [`Survey::streams`].
+    record: usize,
+    /// Whether it began in the leading its parent began in, which is then the parent's start
+    /// and not a `TL` of the parent's own — the equal value of a `TL` restating it is counted
+    /// the same, which can only clear a record that would have held.
+    leading: bool,
+    /// Whether it began in the colour spaces its parent began in, read the same way.
+    spaces: bool,
 }
 
 /// What the walk knows of the text leading Tl (ISO 32000-2 §9.3.5), `doc/adr/3893`.
@@ -1771,6 +1786,17 @@ struct Walk<'a> {
     /// from the page (ADR 2994), so a form it opened and the page then draws itself must be walked
     /// again for the page, or its content is never the page's (ADR 3790).
     visited: BTreeMap<(usize, ObjectId, Within), Option<usize>>,
+    /// For each record of [`Survey::streams`], the nested streams its walk reached, opened or
+    /// met again, and which of its starting state each began in.
+    ///
+    /// A stream invoked a second time on one page is not walked again ([`Self::visited`]), so
+    /// what the second invocation changes about the state it starts in — its leading, its colour
+    /// spaces — is also a change for every stream it reached in that state, and this is how the
+    /// revisit finds them (2391-Y19).
+    reached: BTreeMap<usize, Vec<Reached>>,
+    /// The nested streams being walked where the walk stands, innermost last: each one's record,
+    /// and the leading and colour spaces it began in.
+    walking: Vec<(Option<usize>, Leading, Spaces)>,
     /// How many nested streams have been opened.
     opened: usize,
     /// How many more tokens may be read.
@@ -2897,6 +2923,60 @@ mod tests {
                 (Some(pdf_syntax::ObjectId::new(6, 0)), Some(14.0)),
                 (Some(pdf_syntax::ObjectId::new(5, 0)), Some(7.0)),
             ]
+        );
+    }
+
+    /// The form records `page` leaves, the outer form `/Out` (object 6) stating `outer` and
+    /// invoking the inner form `/In` (object 5), whose content is `T* 0 0 1 1 re f`.
+    fn nested_leadings(
+        outer: &str,
+        page: &str,
+    ) -> Vec<(Option<pdf_syntax::ObjectId>, Option<f32>)> {
+        let inner = stream_object(
+            "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << >>",
+            "T* 0 0 1 1 re f",
+        );
+        let outer = stream_object(
+            "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /In 5 0 R \
+             >> >>",
+            outer,
+        );
+        let document = page_with(
+            page,
+            "/Resources << /XObject << /Out 6 0 R >> >>",
+            &[&inner, &outer],
+        );
+        Survey::of(&document)
+            .opened_streams()
+            .iter()
+            .filter(|opened| opened.what == "a form XObject")
+            .map(|opened| (opened.object, opened.leading))
+            .collect()
+    }
+
+    /// ISO 32000-2 §8.10.1 (2391-Y19): a form invoked twice on one page under two leadings
+    /// begins in neither, and so does a form it invokes in the leading it began in, which the
+    /// walk did not follow a second time; one whose leading the outer form set itself keeps it.
+    #[test]
+    fn a_second_leading_reaches_the_forms_its_form_invokes() {
+        let (outer, inner) = (
+            Some(pdf_syntax::ObjectId::new(6, 0)),
+            Some(pdf_syntax::ObjectId::new(5, 0)),
+        );
+        assert_eq!(
+            nested_leadings("/In Do", "14 TL /Out Do 20 TL /Out Do"),
+            [(outer, None), (inner, None)],
+            "the inner form inherits 14 and then 20"
+        );
+        assert_eq!(
+            nested_leadings("7 TL /In Do", "14 TL /Out Do 20 TL /Out Do"),
+            [(outer, None), (inner, Some(7.0))],
+            "the outer form's own TL is in force at the inner Do both times"
+        );
+        assert_eq!(
+            nested_leadings("/In Do", "14 TL /Out Do /Out Do"),
+            [(outer, Some(14.0)), (inner, Some(14.0))],
+            "one leading twice is one leading"
         );
     }
 

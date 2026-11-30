@@ -137,13 +137,21 @@ pub(super) fn adopt(
         .collect();
     let mut taken_directs: HashSet<usize> = HashSet::new();
     for (page, own) in applied.iter_mut().zip(&own_directs) {
-        for form in &mut page.forms {
+        for (index, form) in page.forms.iter_mut().enumerate() {
             if form.private
                 && !form.placement_copy
                 && !drawn.contains(&form.id)
                 && taken.insert(form.id)
             {
                 form.private = false;
+                // The sequences the removal reached in it are now in the original's own stream,
+                // as the producer's marked-content references name them, and in no copy
+                // (§14.7.5.2; 2391-Y14).
+                for reached in &mut page.reached {
+                    if reached.copy == Some(index) {
+                        reached.copy = None;
+                    }
+                }
             }
         }
         for image in &mut page.images {
@@ -358,7 +366,17 @@ fn drawn(
         let own = redacted.unwrap_or(&none);
         let page_resources = [(*page.resources).clone()];
         let root = index.saturating_mul(2);
-        search.stream(&page.content(document), &page_resources, (root, own), 0);
+        // A page whose `/Contents` does not decode whole draws what this reader cannot see past
+        // the failure, so it counts as drawing everything its resources reach, as a form that
+        // does not decode does (2391-Y13): another page's edit taking an object's place where a
+        // reader recovering more of the stream draws it would change this page.
+        let (content, issues) = page.content_with_report(document);
+        search.stream(&content, &page_resources, (root, own), 0);
+        if !issues.is_empty() {
+            for dict in &page_resources {
+                search.reach_entries(dict, own, 0, &mut HashSet::new());
+            }
+        }
         // Appearances are carried as the producer wrote them, never through the page's copies,
         // so a page's own copies do not stand in for anything they draw.
         let annotations = document.get_key(&page.dict, "Annots");

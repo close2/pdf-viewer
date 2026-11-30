@@ -624,9 +624,8 @@ impl Prepared {
         // section 6.2.4.3 of either part licenses it through an output intent: so the intent is
         // prepared as the input's own device rows would have asked for it (`doc/adr/1990`).
         let readings = super::icc::Reading::failed_of(plan.target, &failed);
-        if !readings.is_empty()
-            && let Ok(alternates) = super::icc::Alternates::of(document, &readings)
-        {
+        if !readings.is_empty() {
+            let alternates = super::icc::Alternates::of(document, &readings);
             for family in alternates.families {
                 failed.insert(match family {
                     DeviceFamily::Gray => DEVICE_GRAY_ROW,
@@ -2082,6 +2081,19 @@ impl Prepared {
         }
     }
 
+    /// Why `requirement`'s own reading of ISO 19005 section 6.2.4.2 cannot take the profile
+    /// alternate route, where it is one the route was asked for and cannot answer.
+    ///
+    /// [`Self::obstacle`] is asked by rewrite, and two requirements share this one; the reading
+    /// each is refused under is its own, never the other's (2391-Y18).
+    pub(super) fn profile_alternate_refused(&self, requirement: &str) -> Option<Because> {
+        self.owed
+            .profile_alternates
+            .as_ref()
+            .ok()?
+            .refused_for(requirement)
+    }
+
     /// What stops a rewrite this document's failures asked for, where something does.
     ///
     /// **The gate between the table and the document.** [`REMEDIES`](super::decision::REMEDIES) answers a requirement with a
@@ -2726,10 +2738,10 @@ impl Owed {
                 super::overprint::zeroing(document, survey)
             }),
             profile_alternates: asked(wanted(Rewrite::ProfileAlternateWritten), || {
-                super::icc::Alternates::of(
+                Ok(super::icc::Alternates::of(
                     document,
                     &super::icc::Reading::failed_of(plan.target, failed),
-                )
+                ))
             }),
             duplicate_profiles: asked(wanted(Rewrite::DuplicateProfileWrittenDeviceCmyk), || {
                 let survey = survey.ok_or(Because::NotBuiltYet(NOT_ASKED_FOR))?;
