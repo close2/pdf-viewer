@@ -12,6 +12,9 @@ Cites no clause.
 **The read's own cost is cut by ADR 4107**, which restates sections 2 and 3's figures for the read in the
 example's unit: about a third less anonymous memory on `xfa_dhl_shipment` and a sixth fewer instructions.
 
+**Its open question is closed by ADRs 4119 and 4120**: the probe is the gate's `PDFVIEWER_LAUNCH_XFA_READ`, re-run on
+the gate's children after the cuts, and the read stays off the launch path until a page one reads it.
+
 ## 1. The instrument
 
 The launch gate's own children (`crates/viewer-ui/tests/launch_path.rs`), run by hand with a probe
