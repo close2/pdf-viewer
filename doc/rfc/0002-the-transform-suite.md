@@ -167,6 +167,16 @@ Two departures from prior art, both deliberate and to be documented as choices:
   than one file would be written is a usage error, not a silent overwrite — pdfseparate's rule.
 - **Single-file output goes to `-o out.pdf`, and `-o -` writes the bytes to stdout** (qpdf's
   convention). Nothing else is ever on stdout when `-o -` is given.
+- **What an output may replace is the owner's rule** (`doc/questions/A1413`, ADR 4047), in three
+  parts. **An output that is an input is a usage error unless `--replace-input` is given** (qpdf's
+  flag): the input is matched by device and inode, so a hard or a symbolic link to it is the same
+  file, and a glob that sweeps up the last run's output is caught with it. **Any other name the
+  operator wrote with `-o` is replaced as it always was**, with no `--force` — a flag typed on
+  every run would be typed past the input guard too. **A name the document chose never replaces a
+  file**: an expansion of `%t` or `%l`, and `-o dir/`'s `%t`, that a file already holds, or that
+  an earlier output of the same run took, is refused by name and the run goes on to the next. It
+  is put in place with `link(2)`, which fails rather than replace, so a file that appears during
+  the run is not lost either.
 - **Diagnostics go to stderr, always.** stdout carries bytes (under `-o -`) or the report
   (§4.5), never prose.
 - **Inputs are positional.** `merge` interleaves per-input ranges with a colon:
@@ -190,11 +200,16 @@ own:
 | 0 | success, no warnings |
 | 2 | error — the operation did not produce usable output; the message on stderr says why |
 | 3 | success with warnings — output written, recoverable malformations reported on stderr; `--strict` turns this into 2, `--quiet-warnings` into 0 (qpdf's `--warning-exit-0`) |
-| 4 | **refused by name** — the operation is well-formed but this program declines it: a policy refusal (§8), or an unsupported construct hit on the path (trap 5: unsupported input stays loud; a transform that silently dropped what it could not carry would be the quiet-corruption failure mode) |
+| 4 | **refused by name** — the operation is well-formed but this program declines it: a policy refusal (§8), or an unsupported construct hit on the path (trap 5: unsupported input stays loud; a transform that silently dropped what it could not carry would be the quiet-corruption failure mode). Nothing was written |
+| 5 | **refused in part** — as 4, and some outputs were written: a page over the pixel budget among pages drawn, an attachment whose name is taken among attachments saved, a redaction written under `--partial-output` |
+| 6 | **this program could not run** — the confined worker is missing or does not start, the broker stopped, no thread could be started, or the program panicked: the installation or the machine failed, not the document |
 
 Exit 1 is left to the shell and to argument-parsing failures, following qpdf's argument.
 The distinction between 2 and 4 is the point: 2 means the *file* defeated us, 4 means *we*
-declined, and a caller scripting the suite can tell them apart without parsing stderr.
+declined, and a caller scripting the suite can tell them apart without parsing stderr. 5 and 6
+are the owner's (`doc/questions/A1412`, ADR 4048): 5 tells a caller that cleans up after a
+refusal that there are files to clean up, and 6 lets a batch halt on a broken installation
+instead of setting aside, as defeated documents, the healthy ones it was given.
 
 ### 4.5 The report
 
@@ -203,7 +218,11 @@ with `-o -`): per output file — pages taken and from where, objects written, b
 `optimize` — per-category savings; for `images --list` and `attachments --list` — the inventory
 without extraction (pdfimages `-list` / pdfdetach `-list` precedent). Same discipline as
 `pdf-retrieve`: a fixed shape this tree writes and never parses, one small hand-rolled module, no
-serde dependency for a shape this small unless `doc/stack.md` decides otherwise.
+serde dependency for a shape this small unless `doc/stack.md` decides otherwise. A run that ends
+in a failure rather than a report still writes the object: every field empty, and `error` with
+the exit status and the sentence standard error carries, so a script that asked for JSON gets it
+whatever the status. Under `-o -` the archive conversion's report goes to stderr, its one place
+there, and `--list` is a usage error, since a listing has no bytes to send.
 
 ## 5. The transform seam — what round 786 sits on
 

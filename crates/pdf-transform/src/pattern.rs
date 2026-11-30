@@ -119,6 +119,19 @@ impl Pattern {
             .any(|piece| matches!(piece, Piece::Title))
     }
 
+    /// Whether the document chooses part of every name: `%l` or `%t`, a page label or a title
+    /// the file states.
+    ///
+    /// A name the document chooses never replaces a file (A1413): the operator who wrote the
+    /// pattern did not name the file it would land on, so whatever is there is not theirs to
+    /// lose by it.
+    #[must_use]
+    pub fn document_chooses(&self) -> bool {
+        self.pieces
+            .iter()
+            .any(|piece| matches!(piece, Piece::Label | Piece::Title))
+    }
+
     /// The name for one output.
     ///
     /// An escape the fill cannot answer — `%p` for an output that is not a page's, `%t` where

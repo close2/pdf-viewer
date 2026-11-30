@@ -8590,6 +8590,48 @@ fn one_command_converts_a_document_whose_configuration_names_a_tool() {
     );
 }
 
+/// 2397-C03 and A1412: a tool this program cannot even attempt — here because the directory the
+/// executor makes for it cannot be made — is this program unable to run, status 6, and not the
+/// operator's arguments: no usage text above it.
+#[test]
+fn a_tool_that_cannot_be_attempted_is_status_six_and_no_usage() {
+    let scratch = Scratch::make("unattempted");
+    let derived = Conforming::default().build();
+    let script = a_stand_in_converter(&scratch.0, &derived);
+    let site = "embedded-files/embedded-file-is-itself-pdfa-in-the-plain-profile";
+    let source = scratch.0.join("in.pdf");
+    std::fs::write(
+        &source,
+        a_part_four_document_with_an_attachment(Some("text#2Fcsv")),
+    )
+    .expect("the source");
+    let config = scratch.0.join("remedies.toml");
+    std::fs::write(&config, a_derive_configuration(site, &script)).expect("the configuration");
+    let out = scratch.0.join("out.pdf");
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_quorra-transform"))
+        .args([
+            "archive",
+            source.to_str().expect("utf-8"),
+            "--to",
+            "4",
+            "--config",
+            config.to_str().expect("utf-8"),
+            "-o",
+            out.to_str().expect("utf-8"),
+        ])
+        .env("TMPDIR", scratch.0.join("no-such-directory"))
+        .output()
+        .expect("the program runs");
+    let said = String::from_utf8_lossy(&run.stderr).into_owned();
+    assert_eq!(run.status.code(), Some(6), "{said}");
+    assert!(!said.contains("usage:"), "no usage text: {said}");
+    assert!(
+        said.contains("working directory"),
+        "the cause is named: {said}"
+    );
+    assert!(!out.exists(), "no file is written");
+}
+
 /// Every Liberation Sans advance for the codes `/WinAnsiEncoding` gives 32 to 126, in thousandths.
 ///
 /// Read off the shipped program's own `hmtx` at its 2048-unit em and rounded to the em-thousandth

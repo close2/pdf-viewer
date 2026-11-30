@@ -182,6 +182,17 @@ for window in "${WINDOWS[@]}"; do
 done
 
 export DISPLAY=$DISPLAY_NUMBER
+# Every window draws on software Vulkan, pinned by both halves (ADR 2663, review 2394's U05, ADR
+# 4049). Unpinned, wgpu picks the shared RX 580, and a window holds the device it brought up for
+# its whole life — minutes of a drive step — while the shipped binaries install no lock hook (ADR
+# 2664); another process's allocation during that life corrupts a job and can reset the card (ADR
+# 2675). Locking each window instead would hold the shared lock for every step's whole life, which
+# is the hold the owner asked to end. And this drive judges what the windows do, not how fast the
+# card draws it. A missing driver file is refused here: Vulkan with no driver falls back to OpenGL
+# on the hardware card without a word, so a pin naming nothing would be a hardware run.
+LAVAPIPE=/usr/share/vulkan/icd.d/lvp_icd.json
+[ -f "$LAVAPIPE" ] || { echo "drive-windows: no $LAVAPIPE — the windows would draw on the shared card" >&2; exit 2; }
+export WGPU_BACKEND=vulkan VK_ICD_FILENAMES=$LAVAPIPE
 FIXTURES="$OUT/fixtures"
 mkdir -p "$FIXTURES"
 RESULTS="$OUT/results.tsv"

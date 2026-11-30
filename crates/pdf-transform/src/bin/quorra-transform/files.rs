@@ -11,6 +11,14 @@
 //! verb has answered; sinks dropped uncommitted remove what they staged. The same directory
 //! because a rename within one file system is the one step that replaces a file whole (POSIX
 //! `rename(2)`): a reader of the name sees the old file or the new one, never a part.
+//!
+//! **What a name may replace is the owner's rule** (`doc/questions/A1413`, ADR 4047), and
+//! [`Guard`] holds it for the run. An output that is an input — the same file, however it was
+//! named, so a hard or a symbolic link to it counts — is a usage error unless `--replace-input`
+//! says otherwise. A name the operator wrote replaces what stands there, as it always has, with
+//! no `--force` to learn to type reflexively. And a name the document chose (`%t`, `%l`) never
+//! replaces anything: it is put in place with `link(2)`, which fails where the name exists, so
+//! not even a file that appears during the pass is lost to it.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -27,6 +35,143 @@ struct Staged {
     name: PathBuf,
 }
 
+/// A file as the file system knows it, whatever path named it: its device and inode where the
+/// platform states them, which is what makes a hard link and a symbolic link the same file.
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Identity {
+    /// `st_dev`.
+    device: u64,
+    /// `st_ino`.
+    inode: u64,
+}
+
+/// A file as the file system knows it: its canonical path, which resolves a symbolic link, where
+/// the standard library states no file index.
+#[cfg(not(unix))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Identity {
+    /// The path with every link and `..` resolved.
+    path: PathBuf,
+}
+
+/// The file `path` names, following symbolic links; `None` where nothing is there to identify.
+#[cfg(unix)]
+fn identity(path: &Path) -> Option<Identity> {
+    use std::os::unix::fs::MetadataExt as _;
+    let metadata = std::fs::metadata(path).ok()?;
+    Some(Identity {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+    })
+}
+
+/// The file `path` names, following symbolic links; `None` where nothing is there to identify.
+#[cfg(not(unix))]
+fn identity(path: &Path) -> Option<Identity> {
+    std::fs::canonicalize(path)
+        .ok()
+        .map(|path| Identity { path })
+}
+
+/// What one run's outputs may replace, read off its command line once (A1413, ADR 4047).
+#[derive(Debug, Clone, Default)]
+pub(super) struct Guard {
+    /// Each input that exists, as the file it is.
+    inputs: Vec<Identity>,
+    /// `--replace-input`: the operator said an output may be an input.
+    replace_input: bool,
+    /// Whether the document chooses part of every output name (`Pattern::document_chooses`).
+    document_chooses: bool,
+}
+
+impl Guard {
+    /// The rule for a run that reads `inputs` and writes names the document does or does not
+    /// choose.
+    pub(super) fn new<'a>(
+        inputs: impl IntoIterator<Item = &'a Path>,
+        replace_input: bool,
+        document_chooses: bool,
+    ) -> Self {
+        Self {
+            inputs: inputs.into_iter().filter_map(identity).collect(),
+            replace_input,
+            document_chooses,
+        }
+    }
+
+    /// Whether a file may be put at `name`, asked when the output is opened and again just
+    /// before it is put in place.
+    fn admits(&self, name: &Path) -> std::io::Result<()> {
+        // First, because it is the stronger rule and covers the input too: a name the document
+        // chose replaces nothing, so an attachment named like the input is that one file
+        // declined rather than the operator's mistake. `symlink_metadata`, because a link that
+        // points nowhere is still a name a file stands at.
+        if self.document_chooses && std::fs::symlink_metadata(name).is_ok() {
+            return Err(taken(name));
+        }
+        if !self.replace_input
+            && let Some(file) = identity(name)
+            && self.inputs.contains(&file)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "{} is an input of this run, and an output replaces an input only under \
+                     --replace-input",
+                    name.display()
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The refusal of a name the document chose that a file already holds.
+fn taken(name: &Path) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        format!(
+            "{} already exists, and a name the document chose never replaces a file",
+            name.display()
+        ),
+    )
+}
+
+/// Puts `hidden` at `name` only where nothing stands at `name`, atomically: `link(2)` fails with
+/// `EEXIST` rather than replace, which a check followed by a rename cannot promise. A file system
+/// that has no hard links gets the file copied into one created with `create_new`, the same
+/// promise made by `O_EXCL`.
+fn place_without_replacing(hidden: &Path, name: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(hidden, name) {
+        Ok(()) => return std::fs::remove_file(hidden),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Err(taken(name)),
+        Err(_) => {}
+    }
+    let mut placed = std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .open(name)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                taken(name)
+            } else {
+                error
+            }
+        })?;
+    let copied = std::fs::File::open(hidden)
+        .and_then(|mut from| std::io::copy(&mut from, &mut placed))
+        .and_then(|_| placed.sync_all());
+    if let Err(error) = copied {
+        // The file at `name` is the one this call created, so a part of it is this run's own
+        // to take back; the error says why the output is not there.
+        drop(placed);
+        let _ = std::fs::remove_file(name);
+        return Err(error);
+    }
+    std::fs::remove_file(hidden)
+}
+
 /// Sinks that write files at the names the plan expands, staged until the pass is committed.
 ///
 /// The name is a path as given: relative to the working directory, its parent directory
@@ -35,6 +180,18 @@ struct Staged {
 pub(super) struct FileSinks {
     /// Every output opened and not yet put in place.
     staged: Mutex<Vec<Staged>>,
+    /// What the outputs may replace.
+    guard: Guard,
+}
+
+impl FileSinks {
+    /// Sinks held to `guard`.
+    pub(super) fn new(guard: Guard) -> Self {
+        Self {
+            staged: Mutex::default(),
+            guard,
+        }
+    }
 }
 
 /// The hidden sibling `name` is written as: in its directory, so the rename is within one file
@@ -54,6 +211,18 @@ impl Sinks for FileSinks {
             .staged
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // One name twice in a pass would have the second rename replace the first, which is
+        // the confined broker's rule too (`confined::OpenedSinks`).
+        if staged.iter().any(|output| output.name == name) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!(
+                    "{} is already written by this run, and a second file would replace the first",
+                    name.display()
+                ),
+            ));
+        }
+        self.guard.admits(&name)?;
         let hidden = hidden_beside(&name, staged.len());
         // `create_new`: a file already at the hidden name is another writer's, never this one's
         // to truncate.
@@ -71,12 +240,22 @@ impl Sinks for FileSinks {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         while let Some(output) = staged.first() {
-            std::fs::rename(&output.hidden, &output.name).map_err(|error| {
-                std::io::Error::new(
-                    error.kind(),
-                    format!("{} cannot be put in place ({error})", output.name.display()),
-                )
-            })?;
+            // Asked again: the names were checked when opened, and the pass ran in between.
+            self.guard
+                .admits(&output.name)
+                .and_then(|()| {
+                    if self.guard.document_chooses {
+                        place_without_replacing(&output.hidden, &output.name)
+                    } else {
+                        std::fs::rename(&output.hidden, &output.name)
+                    }
+                })
+                .map_err(|error| {
+                    std::io::Error::new(
+                        error.kind(),
+                        format!("{} cannot be put in place ({error})", output.name.display()),
+                    )
+                })?;
             staged.remove(0);
         }
         Ok(())
@@ -150,6 +329,35 @@ mod tests {
             "a failed pass wrote over the file at its name"
         );
         assert_eq!(listed(&at), ["out.pdf"], "the staged part was left behind");
+        let _ = std::fs::remove_dir_all(&at);
+    }
+
+    #[test]
+    fn a_name_the_document_chose_is_not_replaced_even_by_a_file_that_appears_during_the_pass() {
+        let at = directory("chosen");
+        let name = at.join("a.txt");
+        let sinks = FileSinks::new(Guard::new([], false, true));
+        let mut writer = sinks
+            .open(&name.to_string_lossy())
+            .expect("nothing is there yet");
+        writer.write_all(b"the document's").expect("written");
+        writer.flush().expect("flushed");
+        drop(writer);
+        assert_eq!(
+            sinks
+                .open(&name.to_string_lossy())
+                .err()
+                .map(|error| error.kind()),
+            Some(std::io::ErrorKind::AlreadyExists),
+            "a second output of one name in a pass"
+        );
+        // Another writer puts a file at the name between the open and the commit.
+        std::fs::write(&name, b"somebody's").expect("the other file");
+        let refused = sinks.commit().expect_err("the commit does not replace it");
+        assert_eq!(refused.kind(), std::io::ErrorKind::AlreadyExists);
+        drop(sinks);
+        assert_eq!(std::fs::read(&name).expect("it reads"), b"somebody's");
+        assert_eq!(listed(&at), ["a.txt"], "the staged file is taken back");
         let _ = std::fs::remove_dir_all(&at);
     }
 
