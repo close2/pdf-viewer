@@ -1,5 +1,5 @@
 //! What XFA 3.3's merge would add to page one of a dynamic form, beside what page one costs
-//! today (`doc/todo/78` section 5, ADR 3918).
+//! today (`doc/todo/78` section 6, ADRs 3918 and 4099).
 //!
 //! The processing model puts the whole merge before the first page (XFA 3.3 pages 181 and 288),
 //! so before any layout is written the merge is priced against the page one this program shows
@@ -13,11 +13,13 @@
 //! <target>/release/examples/xfa_merge_cost --only merge < one  # one stage, for /usr/bin/time
 //! ```
 //!
-//! Each line: the path, the open, today's page one (page tree to page one and its
+//! Each line: the path, the file's read (`std::fs::read`, cold where the caller dropped the
+//! file's pages first, as the launch gate does with `dd oflag=nocache`), the open, today's page one (page tree to page one and its
 //! interpretation), the merge (the resource's packets decoded and parsed, the template read, the
 //! data merged), the merge alone over what `Resource::read` read (only without `--only`, and only
-//! where the resource has a `datasets` packet), all in milliseconds; the process's peak resident
-//! set in KiB; then the Form DOM's nodes, its bound nodes, whether the merge was empty, its
+//! where the resource has a `datasets` packet), all in milliseconds; the anonymous high-water in
+//! KiB above what the process had allocated before the read, the launch gate's unit (ADRs 0910,
+//! 4055), and its whole `VmHWM` beside it, unbanded; then the Form DOM's nodes, its bound nodes, whether the merge was empty, its
 //! `initialize` scripts not run, and the constructions it declined. `--only` runs one stage after
 //! the open so that a process's peak memory is that stage's.
 
@@ -32,17 +34,39 @@ use std::time::Instant;
 
 use pdf_syntax::Document;
 
-/// This process's peak resident set (`VmHWM`), in KiB; `-` where `/proc` does not say.
-fn peak_kib() -> String {
-    std::fs::read_to_string("/proc/self/status")
+/// One `key:` of a `/proc/self` file, in KiB; `None` where `/proc` does not say.
+fn proc_kib(file: &str, key: &str) -> Option<u64> {
+    std::fs::read_to_string(format!("/proc/self/{file}"))
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix(key))?
+        .split_whitespace()
+        .next()?
+        .parse()
         .ok()
-        .and_then(|status| {
-            status
-                .lines()
-                .find_map(|line| line.strip_prefix("VmHWM:"))
-                .and_then(|kib| kib.split_whitespace().next().map(str::to_owned))
-        })
-        .unwrap_or_else(|| "-".to_owned())
+}
+
+/// What this process has allocated, its `Anonymous:` pages, read from the page tables rather
+/// than the per-processor counters `VmHWM` reads (ADR 4055 section 2).
+fn anonymous_kib() -> Option<u64> {
+    proc_kib("smaps_rollup", "Anonymous:")
+}
+
+/// The anonymous high-water above `before`, in KiB, and the whole `VmHWM` beside it: the high-water
+/// less the resident pages of mapped files (`Rss` less `Anonymous`), which is the launch gate's
+/// `anonymous_high_water_mib` (ADR 0910), less what was allocated before the stage began, as its
+/// open child's figure is (ADR 4055). `-` where `/proc` does not say.
+fn high_water_kib(before: Option<u64>) -> (String, String) {
+    let peak = proc_kib("status", "VmHWM:");
+    let mapped = proc_kib("smaps_rollup", "Rss:")
+        .zip(anonymous_kib())
+        .map(|(rss, anonymous)| rss.saturating_sub(anonymous));
+    let above = peak
+        .zip(mapped)
+        .zip(before)
+        .map(|((peak, mapped), before)| peak.saturating_sub(mapped).saturating_sub(before));
+    let text = |kib: Option<u64>| kib.map_or_else(|| "-".to_owned(), |kib| kib.to_string());
+    (text(above), text(peak))
 }
 
 fn main() {
@@ -57,10 +81,13 @@ fn main() {
         }
     }
     for path in std::io::stdin().lock().lines().map_while(Result::ok) {
+        let before = anonymous_kib();
+        let reading = Instant::now();
         let Ok(bytes) = std::fs::read(&path) else {
             println!("{path}\tunreadable");
             continue;
         };
+        let read_time = reading.elapsed();
         let began = Instant::now();
         let Ok(document) = Document::open(bytes) else {
             println!("{path}\tunopened");
@@ -123,13 +150,14 @@ fn main() {
                 )
             }
         };
+        let (anonymous, peak) = high_water_kib(before);
         println!(
-            "{path}\t{}\t{}\t{}\t{}\t{}\t{summary}",
+            "{path}\t{}\t{}\t{}\t{}\t{}\t{anonymous}\t{peak}\t{summary}",
+            ms(Some(read_time)),
             ms(Some(open)),
             ms(page),
             ms(merge_time),
             ms(read),
-            peak_kib()
         );
     }
 }
