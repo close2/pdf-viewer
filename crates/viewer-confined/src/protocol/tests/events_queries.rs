@@ -248,6 +248,7 @@ fn every_carried_event_round_trips() {
                 rendition: Some(viewer_core::Associated {
                     annotation: ObjectId::new(4, 0),
                     or_resume: true,
+                    snapshot: true,
                 }),
                 window: None,
             })),

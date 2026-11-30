@@ -331,7 +331,8 @@ fn snapshot_drawn(host: &Host) -> bool {
 /// §13.7.2.3.5, ADR 3889): a rich media annotation's `Video` configuration activated plays in its
 /// rectangle, the window tells the core its player holds the clip, and the page is drawn with
 /// Table 344's image in place of the appearance until the clip has ended, when the window tells
-/// the core the clip has left its player.
+/// the core the clip has left its player. While the image stands "in place of the current
+/// artwork", no picture of the clip is painted over it, and the controller bar is (ADR 4080).
 #[test]
 fn a_rich_media_snapshot_stands_while_the_clip_plays_in_the_qt_window() {
     let document = temporary("snapshot.pdf");
@@ -339,10 +340,24 @@ fn a_rich_media_snapshot_stands_while_the_clip_plays_in_the_qt_window() {
     let mut said = Vec::new();
     assert!(!snapshot_drawn(&host), "the appearance before");
     host.dispatch(Command::Activate(showing::RICH_MEDIA));
-    timer_until(&mut host, &mut said, "drawn the snapshot", snapshot_drawn);
+    let pictured = std::cell::Cell::new(false);
+    timer_until(
+        &mut host,
+        &mut said,
+        "drawn the snapshot under the bar",
+        |host| {
+            pictured.set(pictured.get() || host.shown_picture().is_some());
+            snapshot_drawn(host) && host.shown_bar().is_some()
+        },
+    );
     timer_until(&mut host, &mut said, "ended the clip", |host| {
+        pictured.set(pictured.get() || host.shown_picture().is_some());
         !snapshot_drawn(host)
     });
+    assert!(
+        !pictured.get(),
+        "no picture of the clip was painted over the snapshot"
+    );
     assert!(
         said.iter().any(|line| line.contains("ended after"))
             || host.message.contains("ended after"),

@@ -654,6 +654,12 @@ pub struct Associated {
     /// with the annotation, resume the rendition if it is paused; otherwise, do nothing" — rather
     /// than `/OP` 0, which stops the one already associated and plays this one.
     pub or_resume: bool,
+    /// Whether the annotation is a rich media annotation whose activation invoked a view naming a
+    /// snapshot: ISO 32000-2 §13.7.2.3.5's "If the Snapshot entry exists, the image it describes
+    /// shall be displayed in place of the current artwork". The page draws the image while a
+    /// player holds the clip ([`crate::Command::InHand`], ADR 3889), so a player that holds one
+    /// holds its pictures back and draws its controller bar over the image (ADR 4080).
+    pub snapshot: bool,
 }
 
 /// Table 218's `/OP` 1, 2 and 3: what [`Event::OperateMedia`] asks of the rendition associated with

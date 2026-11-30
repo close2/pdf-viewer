@@ -196,8 +196,10 @@ fn the_snapshot_stands_in_for_the_appearance_while_the_player_holds_the_clip() {
             event,
             Event::Media { sound: Some(sound), .. }
                 if sound.rendition.map(|associated| associated.annotation) == Some(ANNOTATION)
+                    && sound.rendition.is_some_and(|associated| associated.snapshot)
         )),
-        "the press hands the clip to the player, associated with the annotation: {events:?}"
+        "the press hands the clip to the player, associated with the annotation and saying \
+         that its snapshot stands in place of the pictures (ADR 4080): {events:?}"
     );
     assert!(
         said(&events)

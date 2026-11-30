@@ -292,6 +292,7 @@ fn handed(
             let associated = annotation.map(|annotation| crate::Associated {
                 annotation,
                 or_resume: false,
+                snapshot: false,
             });
             outcome
                 .media

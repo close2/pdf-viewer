@@ -34,6 +34,7 @@ fn shown(repeat: f64) -> Shown {
         backward: false,
         palindrome: false,
         synchronous: false,
+        snapshot: false,
     }
 }
 
@@ -745,4 +746,47 @@ fn the_wheel_over_an_overflowing_scroll_picture_scrolls_it() {
         hand.size = Some((300, 80));
     }
     assert!(!player.scroll_over(quad, over, (10.0, 0.0)));
+}
+
+/// **ISO 32000-2 §13.7.2.3.5**: "If the Snapshot entry exists, the image it describes shall be
+/// displayed in place of the current artwork. Because the snapshot image should be integrated by
+/// the player with other elements, such as user interface controls for video playback, the colour
+/// space of the image may be modified by the interactive PDF processor." While a rich media
+/// snapshot stands, the player's clock still takes its pictures, but none is placed over the
+/// rectangle, and the controller bar is drawn over the image the page shows there (ADR 4080). The
+/// wrong answers excluded: a picture placed over the image, and the bar going with the pictures.
+#[test]
+fn a_standing_snapshot_holds_the_pictures_back_and_keeps_the_bar() {
+    let quad = [0.0, 0.0, 120.0, 0.0, 120.0, 90.0, 0.0, 90.0];
+    let mut asked = shown(1.0);
+    asked.controls = true;
+    asked.snapshot = true;
+    let (mut player, outbox, began) = holding(asked.clone());
+    send(&outbox, 1, 0);
+    assert!(
+        player.due(began).is_some(),
+        "the clock takes the picture that is due"
+    );
+    assert!(player.withholds_pictures());
+    assert!(player.placed(quad).is_none(), "no picture over the image");
+    assert!(
+        player.controller_bar(quad, began).is_some(),
+        "the bar over the image"
+    );
+    let mut pictures = Pictures::holding(player);
+    let looked = pictures.look(began);
+    assert!(pictures.picture().is_none(), "nothing converted to hold up");
+    assert_eq!(
+        pictures.screen(),
+        Some((DocumentId(1), ObjectId::new(9, 0))),
+        "the rectangle the bar is drawn over: {looked:?}"
+    );
+    assert!(pictures.controller_bar(quad, began).is_some());
+    // The same clip with no snapshot standing places its picture.
+    asked.snapshot = false;
+    let (mut player, outbox, began) = holding(asked);
+    send(&outbox, 1, 0);
+    assert!(player.due(began).is_some());
+    assert!(!player.withholds_pictures());
+    assert!(player.placed(quad).is_some());
 }

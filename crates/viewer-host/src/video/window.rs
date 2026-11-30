@@ -169,7 +169,14 @@ impl Pictures {
             return Looked::default();
         };
         let mut changed = false;
-        if let Some(frame) = player.due(now) {
+        let due = player.due(now);
+        if due.is_some() && player.withholds_pictures() {
+            // Table 344's snapshot stands in the pictures' place: none is converted, and the look
+            // still counts as a change, so the controller bar over the image moves with the clip
+            // (ADR 4080).
+            self.raster = None;
+            changed = true;
+        } else if let Some(frame) = due {
             match super::on_the_processor(&frame) {
                 Ok(raster) => {
                     self.raster = Some(raster);
@@ -306,7 +313,25 @@ impl Pictures {
             .is_some_and(|player| player.scroll_over(quad, point, by))
     }
 
-    /// The picture held up and the document and screen annotation it is drawn over.
+    /// The document and screen annotation the clip in hand plays in, whether or not a picture is
+    /// held up there: where its controller bar goes, over the picture or over the snapshot that
+    /// stands in the pictures' place ([`VideoPlayer::withholds_pictures`], ADR 4080).
+    #[must_use]
+    pub fn screen(&self) -> Option<(DocumentId, ObjectId)> {
+        self.player.as_ref()?.screen()
+    }
+
+    /// The pictures of a window whose player is `player`, for the player's own tests.
+    #[cfg(test)]
+    pub(super) fn holding(player: VideoPlayer) -> Self {
+        Self {
+            player: Some(player),
+            ..Self::default()
+        }
+    }
+
+    /// The picture held up and the document and screen annotation it is drawn over; `None` while
+    /// a snapshot stands in the pictures' place.
     #[must_use]
     pub fn picture(&self) -> Option<(&pdf_render::Raster, DocumentId, ObjectId)> {
         let raster = self.raster.as_ref()?;

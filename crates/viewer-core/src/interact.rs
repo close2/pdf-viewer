@@ -609,6 +609,7 @@ fn rendered(
     let associated = Some(crate::Associated {
         annotation,
         or_resume: rendition.operation == RenditionOperation::PlayOrResume,
+        snapshot: false,
     });
     let report = pdf_model::media::judge(
         &open.document,

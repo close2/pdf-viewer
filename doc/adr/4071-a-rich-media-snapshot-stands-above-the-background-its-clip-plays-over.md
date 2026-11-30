@@ -1,6 +1,6 @@
 # 4071 — A rich media snapshot stands above the background its clip plays over
 
-Session 2409. Status: **accepted and built**; the pictures are the remainder below. Code:
+Session 2409. Status: **accepted and built**; ADR 4080 builds the pictures' remainder below. Code:
 `pdf-model`'s `content/annotations.rs` (`draw_annotation`). Clauses: ISO 32000-2 §13.7.2.3.5,
 Tables 338 and 344. Builds on ADR 3889; review 2391 finding Y03.
 

@@ -1270,7 +1270,8 @@ fn read_window(reader: &mut Reader<'_>) -> Result<Option<pdf_model::media::Windo
 }
 
 /// The screen annotation a rendition action associated a sound with (ADR 3433): a byte saying
-/// whether, then the annotation and whether the action was Table 218's `/OP` 4.
+/// whether, then the annotation, whether the action was Table 218's `/OP` 4, and whether a rich
+/// media snapshot stands in place of the clip's pictures (ADR 4080).
 fn write_rendition(writer: &mut Writer, rendition: Option<viewer_core::Associated>) {
     match rendition {
         None => {
@@ -1280,7 +1281,8 @@ fn write_rendition(writer: &mut Writer, rendition: Option<viewer_core::Associate
             writer
                 .u8(1)
                 .object(associated.annotation)
-                .u8(u8::from(associated.or_resume));
+                .u8(u8::from(associated.or_resume))
+                .u8(u8::from(associated.snapshot));
         }
     }
 }
@@ -1310,9 +1312,20 @@ fn read_rendition(
             });
         }
     };
+    let snapshot = match reader.u8("whether a rich media snapshot stands in place of a clip")? {
+        0 => false,
+        1 => true,
+        other => {
+            return Err(ProtocolError::Unrecognised {
+                what: "whether a rich media snapshot stands in place of a clip",
+                value: u32::from(other),
+            });
+        }
+    };
     Ok(Some(viewer_core::Associated {
         annotation,
         or_resume,
+        snapshot,
     }))
 }
 

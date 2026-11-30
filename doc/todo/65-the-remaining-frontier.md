@@ -192,10 +192,9 @@ in every window that shows pictures, so /F 3 is honoured in MH and BE alike (ADR
 its timespan, a section's `/B` and `/E` and a `BE` media duration's `/T` alike, and an unrecognised Table 296
 or Table 300 `/S` makes "the rendition" non-viable from either dictionary (ADRs 2447, 2452, 2472, 2473).
 
-- §13.7.2.3.5 — the snapshot stands above the background its clip plays over (ADR 4071); a video's
-  pictures, which the windows' players paint over the rectangle, still cover the image the clause puts
-  "in place of the current artwork", and withholding them while it stands, the controller bar over
-  the image, is `viewer-host`'s and the four windows' (review 2391 Y03).
+§13.7.2.3.5 is `implemented`: while the snapshot stands no window paints a video's pictures over it,
+and the controller bar is drawn over the image (ADR 4080).
+
 - **Beside this bucket and not in it** — §12.5.6.23 is `departed` on two refusals with their cost
   recorded, a `JPXDecode` component past the twenty-four bits the decoder reads exactly (ADRs 1371,
   2470) and a two-input calculator function under a function-based shading the region meets (ADR
@@ -291,10 +290,8 @@ departed from is Table 269's eastings and northings, read as the base system's d
 PDF opens under the reader's remote-documents level, and one that names an application is the one
 requirement withheld, by principle 3's sandbox (ADRs 1368, 1358).
 
-- §13.7.2.3.3 — Table 342's /Subtype default is read from the first instance's own /Subtype rather
-  than from "the type of asset file specified by the first element in the Instances array", and an
-  instance that is not a dictionary is passed over unsaid (review 2391 Y16); `asset_type` already
-  reads the asset's type.
+§13.7.2.3.3 is `implemented`: Table 342's /Subtype default is read from the type of the first
+instance's asset (ADR 4079).
 
 Bucket 4's rows are buildable by a normal round as well; what separates them is that each of
 those closes a *case* while a row here closes the row. The seven this bucket last named — §7.5.6,
@@ -309,9 +306,8 @@ exactly the rows `Ledger::is_aggregate` names and the frontier gate fails on any
 "Aggregate of the rows below" and the reason is the owing row's. They are not independently actionable
 — do not brief a round to *take* one; they flip when the last binding row flips.
 
-§13.7, §13.7.2 and §13.7.2.3, over the rich media snapshot's row in bucket 4 and the configuration default's in bucket 6.
-
-None other is left. The last before them, §12.10, is `implemented` with §12.10.4, the last projection method a carried
+None is left. The last, §13.7, §13.7.2 and §13.7.2.3, are `implemented` with §13.7.2.3.3 and §13.7.2.3.5
+(ADRs 4079, 4080). The one before them, §12.10, is `implemented` with §12.10.4, the last projection method a carried
 EPSG system states (ADR 3921). The four before it, §13.2 (its last leaf §13.2.5, ADR 3901), §12.6,
 then §12.6.4 and §12.6.4.14, are `implemented`, the window holding the
 association a rendition's stop, pause and resume act through (ADR 3433).

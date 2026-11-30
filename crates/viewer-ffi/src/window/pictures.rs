@@ -149,13 +149,7 @@ impl Window {
     /// press is the bar's (Table 307's `/ShowControls`, Table 291's `/C`; ADR 3610). Answers
     /// whether it was. A host reaches it through `quorra_window_pointer`, as every press.
     pub(super) fn press_the_bar(&mut self, at: (f32, f32)) -> bool {
-        let Some((_, document, screen)) = self.state.pictures.picture() else {
-            return false;
-        };
-        if document != self.state.documents.focused() {
-            return false;
-        }
-        let Answer::Screen(quad) = self.state.viewer.query(Query::Screen(screen)) else {
+        let Some(quad) = self.clip_quad() else {
             return false;
         };
         let pressed = self.state.pictures.press_over(quad, at);
@@ -189,14 +183,30 @@ impl Window {
         scrolled
     }
 
-    /// The controller bar's three facts for the clip whose picture is shown, where it asks for one:
-    /// `quorra_window_controller` (Table 307's `/ShowControls`, ADR 3595).
+    /// The rectangle of the clip in hand, in device pixels of the viewport, where its document is
+    /// the one in front and its screen annotation is on a page now placed — whether a picture is
+    /// shown there or Table 344's snapshot stands in the picture's place (ADR 4080).
+    fn clip_quad(&self) -> Option<[f32; 8]> {
+        let (document, screen) = self.state.pictures.screen()?;
+        if document != self.state.documents.focused() {
+            return None;
+        }
+        let Answer::Screen(quad) = self.state.viewer.query(Query::Screen(screen)) else {
+            return None;
+        };
+        Some(quad)
+    }
+
+    /// The controller bar's three facts for the clip in hand on a page now placed, where it asks
+    /// for one: `quorra_window_controller` (Table 307's `/ShowControls`, ADR 3595). The bar goes
+    /// over the picture shown, or over the snapshot that stands in its place (ADR 4080).
     ///
     /// # Errors
     ///
-    /// [`Status::NoAnswer`] where no picture is shown or the clip asks for no bar.
+    /// [`Status::NoAnswer`] where no clip is in hand on a page now placed or the clip asks for no
+    /// bar.
     pub fn controller(&self) -> Result<viewer_host::video::Controller, Status> {
-        self.placed_clip().ok_or(Status::NoAnswer)?;
+        self.clip_quad().ok_or(Status::NoAnswer)?;
         self.state
             .pictures
             .controller(Instant::now())
