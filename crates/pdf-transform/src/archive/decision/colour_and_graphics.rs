@@ -23,7 +23,7 @@ use super::{
 /// intent is what a conforming reader colour-manages device colours *through*, so writing one
 /// down records the interpretation this renderer was applying anyway (§10.4.2) and at the same
 /// time changes what a *different* reader is told those colours mean.
-const OUTPUT_INTENT_REINTERPRETS: &str = "a PDF/A output intent is what a conforming reader \
+pub(super) const OUTPUT_INTENT_REINTERPRETS: &str = "a PDF/A output intent is what a conforming reader \
      colour-manages device colours through, so every DeviceGray, DeviceRGB and DeviceCMYK value \
      in this file now means what the destination \
      profile says it means, and the same profile becomes the default blending space for \
@@ -101,51 +101,90 @@ const OUTPUT_INTENT_STATES_THE_ASSUMED_INKS: &str = "a PDF/A output intent is wh
      profile becomes the default blending space for transparency. This file named no press, and \
      that profile states the process inks this renderer assumed for its DeviceCMYK colours, so \
      this renderer already showed those colours that way, and another reader following the \
-     profile shows them the same way. Its DeviceGray colours are another matter: a conforming \
-     reader draws them as the profile's black ink alone, and so does this renderer, so grey and \
-     black content now draws in the press's black rather than in the neutral grey this renderer \
-     showed in the source (pure black, for instance, draws as the ink's dark grey), while a soft \
-     mask built of grey masks as it did. The profile characterises this \
+     profile shows them the same way. Its DeviceGray colours a conforming reader draws as the \
+     profile's black ink alone unless a DefaultGray reads them first, and this conversion writes \
+     one stating the neutral grey this renderer showed wherever the file paints grey, except in \
+     a file compositing grey in four components, as a soft mask built of grey does: there the \
+     black ink alone is what the source drew too, so the mask masks as it did, and the file's \
+     DeviceGray row in this report says which was done. The profile characterises this \
      renderer and not a physical press, so for content separated for a particular press, \
      supply that press's profile with --output-intent-profile instead";
 
-/// The sentence a stated output intent carries: `row`'s own, unless the intent is a CMYK press
-/// this conversion adds. Where that press is a real one this renderer did not draw the source
-/// through, the drawing moves with it (`doc/adr/2691`); where it is the assumed inks it does not
-/// (`doc/adr/2700`).
+/// The sentence a `DeviceGray` row carries where a CMYK intent this conversion adds answers it
+/// and no `/DefaultGray` could be written beside it (`doc/adr/4066`): ISO 19005-2 and ISO 19005-4
+/// section 6.2.4.3 have a conforming reader draw the grey as the press's black ink alone, and so
+/// does this renderer (ADR 2712), which moves every grey drawn outside a blending space of four
+/// components.
+pub(super) const GREY_AS_THE_PRESS_BLACK: &str = "a PDF/A output intent is what a conforming \
+     reader colour-manages device colours through, and under this CMYK one it draws every \
+     DeviceGray colour in this file as the press's black ink alone, and so does this renderer: \
+     grey and black content outside a soft mask now draws in that ink rather than in the neutral \
+     grey this renderer showed in the source (pure black, for instance, draws as the ink's dark \
+     grey), while a soft mask built of grey masks as it did. No DefaultGray stating the neutral \
+     grey was written beside it: one is withheld from a file that composites grey in four \
+     components, where the black ink is what the source drew, and from one whose content this \
+     conversion could not walk to the end";
+
+/// [`OUTPUT_INTENT_REINTERPRETS`] where the destination profile is an RGB one the operator
+/// supplied with `--output-intent-profile` (`doc/adr/4067`).
+///
+/// The row's own claim that this renderer already showed the colours that way is true of the
+/// shipped sRGB profile only: the source's `DeviceRGB` was drawn as sRGB (ADR 0009), and the
+/// output's is drawn through the intent of the same component count, so a profile with other
+/// primaries or other curves moves every `DeviceRGB` colour, here as in other readers, and every
+/// transparent page's blending with it (ISO 19005-2 section 6.2.10).
+const OUTPUT_INTENT_STATES_THE_SUPPLIED_RGB: &str = "a PDF/A output intent is what a conforming \
+     reader colour-manages device colours through, so every DeviceRGB value in this file now means \
+     what the destination profile says it means, and the same profile becomes the default \
+     blending space for transparency. That profile is the RGB one you supplied with \
+     --output-intent-profile, your statement of what those values mean; this file named none, and \
+     this renderer drew its DeviceRGB colours as sRGB, so wherever your profile differs from sRGB \
+     they now draw differently here as well as in other readers";
+
+/// [`OUTPUT_INTENT_REINTERPRETS`] where the destination profile is a grey one the operator
+/// supplied (`doc/adr/4067`): the source's `DeviceGray` was drawn as a neutral grey of equal sRGB
+/// components (§10.4.2.2), and the output's is drawn through the profile's own curve.
+const OUTPUT_INTENT_STATES_THE_SUPPLIED_GREY: &str = "a PDF/A output intent is what a conforming \
+     reader colour-manages device colours through, so every DeviceGray value in this file now \
+     means what the destination profile says it means, and the same profile becomes the default \
+     blending space for transparency. That profile is the grey one you supplied with \
+     --output-intent-profile, your statement of what those values mean; this file named none, and \
+     this renderer drew its DeviceGray colours as sRGB greys of the same value, so wherever your \
+     profile's tone curve differs from sRGB's they now draw differently here as well as in other \
+     readers";
+
+/// The sentence a stated output intent carries: `row`'s own, unless the intent is a profile this
+/// conversion adds that this renderer did not draw the source through. A CMYK press moves the
+/// drawing where it is a real one (`doc/adr/2691`) and not where it is the assumed inks
+/// (`doc/adr/2700`); an RGB or grey profile the operator supplied moves it as far as it differs
+/// from what this renderer drew those device colours as (`doc/adr/4067`). The shipped sRGB
+/// profile draws `DeviceRGB` within a level, so it keeps the row's sentence, and no grey profile
+/// is shipped as an intent nor configured.
 ///
 /// A profile the file already held is the one this renderer drew the source through, so the row's
 /// sentence stays true of it whatever its family.
 pub(super) fn output_intent_sentence(intent: &Intent, row: &'static str) -> &'static str {
-    if row != OUTPUT_INTENT_REINTERPRETS || intent.family != DeviceFamily::Cmyk {
+    if row != OUTPUT_INTENT_REINTERPRETS {
         return row;
     }
-    match intent.reported.source {
-        ProfileSource::Shipped if intent.assumed_inks => OUTPUT_INTENT_STATES_THE_ASSUMED_INKS,
-        ProfileSource::Shipped => OUTPUT_INTENT_STATES_THE_SHIPPED_PRESS,
-        ProfileSource::Supplied => OUTPUT_INTENT_STATES_THE_SUPPLIED_PRESS,
-        ProfileSource::Configured => OUTPUT_INTENT_STATES_THE_CONFIGURED_PRESS,
-        ProfileSource::AlreadyInTheFile => row,
+    match (intent.family, intent.reported.source) {
+        (DeviceFamily::Cmyk, ProfileSource::Shipped) if intent.assumed_inks => {
+            OUTPUT_INTENT_STATES_THE_ASSUMED_INKS
+        }
+        (DeviceFamily::Cmyk, ProfileSource::Shipped) => OUTPUT_INTENT_STATES_THE_SHIPPED_PRESS,
+        (DeviceFamily::Cmyk, ProfileSource::Supplied) => OUTPUT_INTENT_STATES_THE_SUPPLIED_PRESS,
+        (DeviceFamily::Cmyk, ProfileSource::Configured) => {
+            OUTPUT_INTENT_STATES_THE_CONFIGURED_PRESS
+        }
+        (DeviceFamily::Rgb, ProfileSource::Supplied) => OUTPUT_INTENT_STATES_THE_SUPPLIED_RGB,
+        (DeviceFamily::Gray, ProfileSource::Supplied) => OUTPUT_INTENT_STATES_THE_SUPPLIED_GREY,
+        (_, ProfileSource::AlreadyInTheFile)
+        | (
+            DeviceFamily::Rgb | DeviceFamily::Gray,
+            ProfileSource::Shipped | ProfileSource::Configured,
+        ) => row,
     }
 }
-
-/// What the `DeviceN` `/DefaultCMYK` asserts, which is `doc/questions/A48`'s condition on it.
-///
-/// `doc/adr/0927`: the sentence travels with the decision. What a reader is told afterwards is
-/// §8.6.5.6's remapping — "if such an entry is present, its value shall be used as the colour
-/// space for the operation currently being performed" — through a transform §10.4.2.5 states and
-/// §10.4.2.1 ranks below §10.3's ICC route in the same breath: "These algorithms are, however,
-/// very simple and as perceived by a human viewer they produce only crude approximations of the
-/// original colours."
-const DEFAULT_CMYK_REINTERPRETS: &str = "every DeviceCMYK value in this file is now read through \
-     ISO 32000-2 §10.4.2.5's conversion into this file's sRGB, because ISO 19005-2 section \
-     6.2.4.3's NOTE 2 makes a DeviceN-based DefaultCMYK device independent and that is the one \
-     licence the standard offers a file with no CMYK profile. The content stream still says what \
-     its producer wrote and nothing on any page moves; what changes is how the four numbers are \
-     read. §10.4.2.1 calls this family of conversions a crude approximation, which for a \
-     photograph separated for a press is a visible loss of fidelity and for a rule or a logo \
-     drawn in k is imperceptible — supply that press's profile with --output-intent-profile \
-     and the output intent answers the clause instead";
 
 /// What restating a rendering intent asserts, which is `doc/adr/0948`'s condition on it.
 ///
@@ -283,14 +322,16 @@ pub(super) const REMEDIES: &[Remedy] = &[
         answer: Answer::CmykUnderPartFour,
     },
     // Both parts license `DeviceGray` through a PDF/A output intent of *any* family, and neither
-    // page-level rule below asks anything of the profile either.
+    // page-level rule below asks anything of the profile either. Beside a CMYK intent this
+    // conversion adds, which would draw the grey as the press's black ink, the `/DefaultGray` the
+    // same sentence admits keeps the grey the window drew (`doc/adr/4066`).
     Remedy {
         requirement: "graphics/device-gray-needs-a-default-or-an-output-intent",
-        answer: Answer::Stated(None, Rewrite::OutputIntent, OUTPUT_INTENT_REINTERPRETS),
+        answer: Answer::GreyUnderAnyIntent,
     },
     Remedy {
         requirement: "graphics/device-gray-needs-a-default-or-a-current-output-intent",
-        answer: Answer::Stated(None, Rewrite::OutputIntent, OUTPUT_INTENT_REINTERPRETS),
+        answer: Answer::GreyUnderAnyIntent,
     },
     // ISO 19005-4 section 6.2.3's page-level rule binds only where the *document* states no
     // PDF/A output intent, so a document-level one answers it outright. Page-level intents are
@@ -613,6 +654,15 @@ pub(super) const CONDITIONAL: &[(&str, Conditional)] = &[
     (
         CMYK_UNDER_PART_FOUR,
         Conditional::PerDocument(Losses::one(Loss::PressAssumed)),
+    ),
+    // ISO 19005-2 section 6.2.4.3's `DeviceCMYK` row: the inks' `ICCBased` default is a
+    // statement, and the `DeviceN` default written where it cannot be is `cmyk-by-formula`. The
+    // press this program ships is `press-assumed`, which the part 4 row authorises at every target
+    // (`config::ASKED_AT_EVERY_TARGET`), and `overprint-mode` is the overprint row's, so neither is
+    // listed here (`doc/adr/4065`).
+    (
+        "graphics/device-cmyk-needs-a-default-or-a-cmyk-output-intent",
+        Conditional::PerDocument(Losses::one(Loss::CmykByFormula)),
     ),
 ];
 
@@ -1003,8 +1053,7 @@ pub(super) fn rgb_answer(
         }
         // The same, where something stood in for a supply: the press is the part 4 `DeviceCMYK`
         // row's, a statement or a named loss as that row's own decision is, and the preparation
-        // built it only where the document draws in `DeviceCMYK` — at part 2, only where a group
-        // blends in it (`doc/adr/2795`). Without either the row takes the intent's answer and the
+        // built it only where the document draws in `DeviceCMYK` (`doc/adr/2795`, `doc/adr/4065`). Without either the row takes the intent's answer and the
         // output's own verdict settles it: a sentence about `DeviceCMYK` would be wrong for a row
         // an RGB alternate failed.
         (Err(_), Ok(_)) if family.is_none() => cmyk_answer_under_part_four(prepared, authorised),
@@ -1019,11 +1068,14 @@ pub(super) fn rgb_answer(
 /// ISO 19005-2 section 6.2.4.3's `DeviceCMYK` sentence, whose licences `Prepared` has already
 /// chosen between: a CMYK destination profile answers it outright; where the profile in hand is of
 /// another family, the press profile the operator supplied is the default (`doc/adr/2130`), and
-/// without one the `DeviceN` default is what NOTE 2 leaves.
+/// without one the press part 4 stands in for a supply, decided as part 4 decides it — the inks
+/// this reader drew the source through as a statement, the shipped or configured press as the loss
+/// `press-assumed` (`doc/adr/2747`, `doc/adr/4065`). One `/DefaultCMYK` then answers the marks and
+/// any group blending in `DeviceCMYK` together (`doc/adr/2795`).
 ///
-/// Where a transparency group blends in `DeviceCMYK`, which the `DeviceN` default cannot answer,
-/// the preparation stood the part 4 press in for a supply, and one `/DefaultCMYK` then answers the
-/// marks and the group together, decided as part 4 decides it (`doc/adr/2795`).
+/// The `DeviceN` default NOTE 2 leaves answers only where that `ICCBased` one could not be
+/// written, and draws every mark through §10.4.2.5's formula, so it is the loss `cmyk-by-formula`
+/// and not a statement (`doc/adr/4065`).
 pub(super) fn cmyk_answer_under_part_two(
     prepared: &Prepared,
     authorised: Authorisations,
@@ -1033,20 +1085,17 @@ pub(super) fn cmyk_answer_under_part_two(
             rewrite: Rewrite::OutputIntent,
             reinterprets: output_intent_sentence(intent, OUTPUT_INTENT_REINTERPRETS),
         },
-        _ if prepared.supplied_cmyk.as_ref().is_ok_and(|supplied| {
-            supplied.press == super::super::supplied_cmyk::Press::Supplied
-        }) =>
-        {
-            Decision::Stated {
-                rewrite: Rewrite::SuppliedDefaultCmyk,
-                reinterprets: super::super::supplied_cmyk::REINTERPRETS,
-            }
-        }
+        // A supplied press and a stand-in alike, with the overprint mode the default costs
+        // (`doc/adr/2749`).
         _ if prepared.supplied_cmyk.is_ok() => cmyk_answer_under_part_four(prepared, authorised),
-        (_, Ok(_)) => Decision::Stated {
-            rewrite: Rewrite::DefaultCmyk,
-            reinterprets: DEFAULT_CMYK_REINTERPRETS,
-        },
+        // The `DeviceN` default, where no `ICCBased` one could be written: §8.6.5.6 has it "shall
+        // be used", so every mark draws through §10.4.2.5's formula and not through the inks the
+        // source was drawn with, which is the loss `cmyk-by-formula` (`doc/adr/4065`).
+        (_, Ok(_)) => losing(
+            Losses::one(Loss::CmykByFormula),
+            Rewrite::DefaultCmyk,
+            authorised,
+        ),
         (_, Err(because)) => Decision::Refused(*because),
     }
 }

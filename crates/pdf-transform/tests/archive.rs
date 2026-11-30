@@ -1052,6 +1052,7 @@ fn image_interpolation_is_a_loss_and_needs_authorising() {
         tagging_of_preserved_marks_stated: false,
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
+        cmyk_by_formula: false,
     };
     let (report, output) = convert(&source, Target::Four(Flavour::Plain), authorised);
     assert_eq!(
@@ -1229,6 +1230,7 @@ fn an_annotation_stating_no_flags_is_made_printable_only_with_authorisation() {
         tagging_of_preserved_marks_stated: false,
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
+        cmyk_by_formula: false,
     };
     let (report, output) = convert(&source, target, authorised);
     assert_eq!(
@@ -1337,6 +1339,7 @@ fn a_property_its_own_schema_does_not_define_is_removed_only_with_authorisation(
         tagging_of_preserved_marks_stated: false,
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
+        cmyk_by_formula: false,
     };
     let (report, output) = convert(&source, target, authorised);
     assert_eq!(
@@ -2613,22 +2616,26 @@ fn a_device_cmyk_page_under_part_two_gets_the_devicen_default() {
     // thereby device independent. `doc/questions/A48` allows writing one, on two conditions —
     // that it is reported per document, and that it is recorded in xmpMM:History naming the
     // clause. Both are asserted here, because the permission is the two of them together.
+    //
+    // It is the answer only where the inks' `ICCBased` default cannot be written, and §8.6.5.6
+    // then draws every mark through §10.4.2.5's formula, so it is the loss `cmyk-by-formula` a
+    // caller authorises (`doc/adr/4065`).
     let (report, output) = converted_cmyk_page();
     let decided = decision(
         &report,
         "graphics/device-cmyk-needs-a-default-or-a-cmyk-output-intent",
     );
-    let Decision::Stated {
-        rewrite,
-        reinterprets,
-    } = decided
-    else {
-        panic!("the DeviceN default states an interpretation the standard defines: {decided:?}");
+    let Decision::Authorised { losses, rewrite } = decided else {
+        panic!("the DeviceN default is the loss cmyk-by-formula: {decided:?}");
     };
     assert_eq!(rewrite, Rewrite::DefaultCmyk);
+    assert_eq!(losses, Losses::one(Loss::CmykByFormula));
     assert!(
-        reinterprets.contains("crude approximation"),
-        "§10.4.2.1's own word for what this costs is in the sentence: {reinterprets}"
+        Loss::CmykByFormula
+            .describe()
+            .contains("crude approximation"),
+        "§10.4.2.1's own word for what this costs is in the sentence: {}",
+        Loss::CmykByFormula.describe()
     );
 
     assert_eq!(
@@ -2703,20 +2710,30 @@ fn a_device_cmyk_page_under_part_two_gets_the_devicen_default() {
     }
 }
 
-/// A part-2 document whose one page paints in **both** device spaces, converted.
+/// A part-2 document whose one page paints in **both** device spaces, its `DeviceCMYK` mark
+/// overprinting under mode 1, converted with `cmyk-by-formula` authorised.
 ///
 /// The `DeviceN` `/DefaultCMYK` is the second licence ISO 19005-2 section 6.2.4.3 offers, and
-/// this is the document that needs it: the one destination profile section 6.2.3 allows goes to
-/// the RGB row, so the CMYK row is answered by the construction or not at all
-/// (`doc/adr/1153`). A page painting in CMYK *alone* gets the shipped CMYK profile instead,
-/// which is the ranking `prepare::Prepared::of` states and the test below it asserts.
+/// this is a document that needs it: the one destination profile section 6.2.3 allows goes to
+/// the RGB row (`doc/adr/1153`), and the inks' `ICCBased` default would make the overprinting
+/// mark one section 6.2.4.2 forbids mode 1 for, which nothing here authorises writing 0
+/// (`doc/adr/2749`, `doc/adr/4065`). A page painting in CMYK *alone* gets the CMYK intent
+/// instead, which is the ranking `prepare::Prepared::of` states and the test above asserts.
 fn converted_cmyk_page() -> (Report, Vec<u8>) {
     let source = Conforming {
-        contents: Some(paints_in_both_device_spaces()),
+        resources: "/ExtGState << /O << /Type /ExtGState /OP true /op true /OPM 1 >> >>".to_owned(),
+        contents: Some((
+            String::new(),
+            b"1 0 0 rg 0 0 10 10 re f /O gs 0 0 0 1 k 10 10 10 10 re f".to_vec(),
+        )),
         ..Conforming::part_two()
     }
     .build();
-    let (report, output) = convert(&source, Target::Two(Level::B), Authorisations::default());
+    let authorised = Authorisations {
+        cmyk_by_formula: true,
+        ..Authorisations::default()
+    };
+    let (report, output) = convert(&source, Target::Two(Level::B), authorised);
     let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
     (report, output)
 }
@@ -5147,6 +5164,7 @@ fn a_signature_widgets_missing_flags_are_answered_by_the_annotation_rule_that_st
         tagging_of_preserved_marks_stated: false,
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
+        cmyk_by_formula: false,
     };
     let (report, output) = convert(&source, Target::Four(Flavour::Plain), authorised);
     assert_eq!(
@@ -6336,6 +6354,7 @@ fn a_colour_specification_the_part_ignores_is_removed_only_with_authorisation() 
         tagging_of_preserved_marks_stated: false,
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
+        cmyk_by_formula: false,
     };
     let (report, output) = convert(&source, target, authorised);
     assert_eq!(
@@ -6413,6 +6432,7 @@ fn a_file_marking_no_specification_best_keeps_the_one_a_jp2_reader_uses() {
         tagging_of_preserved_marks_stated: false,
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
+        cmyk_by_formula: false,
     };
     let (report, output) = convert(&source, target, authorised);
     assert_eq!(
@@ -6488,6 +6508,7 @@ fn two_specifications_marked_best_stay_refused() {
         tagging_of_preserved_marks_stated: false,
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
+        cmyk_by_formula: false,
     };
     let (report, output) = convert(&source, Target::Four(Flavour::Plain), authorised);
     assert!(
@@ -6556,6 +6577,7 @@ fn one_specification_with_a_method_the_part_forbids_stays_refused() {
         tagging_of_preserved_marks_stated: false,
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
+        cmyk_by_formula: false,
     };
     let (report, output) = convert(&source, Target::Four(Flavour::Plain), authorised);
     assert!(
@@ -10310,6 +10332,7 @@ fn an_annotation_of_a_forbidden_subtype_goes_only_with_authorisation() {
         tagging_of_preserved_marks_stated: false,
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
+        cmyk_by_formula: false,
     };
     let (report, output) = convert(&source, target, authorised);
     assert_eq!(
@@ -10695,6 +10718,7 @@ fn an_annotation_that_drew_nothing_refuses_a_preserve_by_name() {
         tagging_of_preserved_marks_stated: false,
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
+        cmyk_by_formula: false,
     };
     let (report, output) = convert(&source, target, authorised);
     let output = output.expect("the authorised loss converts");
@@ -10756,6 +10780,7 @@ fn every_loss() -> Authorisations {
         tagging_of_preserved_marks_stated: false,
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
+        cmyk_by_formula: false,
     }
 }
 
@@ -16192,10 +16217,11 @@ fn a_group_blending_in_device_cmyk_beside_an_rgb_intent_takes_the_assumed_inks()
 }
 
 #[test]
-fn a_device_cmyk_mark_at_part_two_keeps_the_device_n_default_beside_no_cmyk_group() {
-    // The stand-in press is asked at part 2 only for a group: a DeviceCMYK mark under an RGB
-    // intent keeps ISO 19005-2 section 6.2.4.3 NOTE 2's DeviceN default, which states no press
-    // (ADRs 2518, 2795).
+fn a_device_cmyk_mark_at_part_two_takes_the_inks_beside_no_cmyk_group() {
+    // A DeviceCMYK mark under an RGB intent at part 2 takes what part 4's row takes, an ICCBased
+    // DefaultCMYK over the inks this renderer drew it through, whether or not a group blends in
+    // DeviceCMYK: ISO 19005-2 section 6.2.4.3 NOTE 2's DeviceN default would draw it through
+    // §10.4.2.5's formula instead, and is left for where the inks cannot be written (ADR 4065).
     let source = Conforming {
         page: "/Group << /S /Transparency /CS /DeviceRGB >>".to_owned(),
         contents: Some((
@@ -16205,17 +16231,27 @@ fn a_device_cmyk_mark_at_part_two_keeps_the_device_n_default_beside_no_cmyk_grou
         ..Conforming::part_two()
     }
     .build();
-    let (report, _) = convert(&source, Target::Two(Level::B), Authorisations::default());
-    assert!(matches!(
-        decision(
-            &report,
-            "graphics/device-cmyk-needs-a-default-or-a-cmyk-output-intent"
+    let target = Target::Two(Level::B);
+    let (report, output) = convert(&source, target, Authorisations::default());
+    let decided = decision(
+        &report,
+        "graphics/device-cmyk-needs-a-default-or-a-cmyk-output-intent",
+    );
+    assert!(
+        matches!(
+            decided,
+            Decision::Stated {
+                rewrite: Rewrite::SuppliedDefaultCmyk,
+                ..
+            }
         ),
-        Decision::Stated {
-            rewrite: Rewrite::DefaultCmyk,
-            ..
-        }
-    ));
+        "{decided:?}"
+    );
+    let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+    let held = holds(&output, target);
+    assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
+    let document = Document::open_with_limits(output, Limits::DEFAULT).expect("it opens");
+    assert_eq!(default_cmyk(&document).len(), 2, "an ICCBased array");
 }
 
 /// A page showing `Hello` in one of §9.6.2.2's fourteen, stated by name alone as Table 109

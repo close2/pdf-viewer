@@ -180,22 +180,24 @@ fn a_mark_blended_in_four_components_keeps_the_refusal_under_as_shown() {
 }
 
 #[test]
-fn part_two_keeps_the_device_n_default_and_the_mode_beside_a_supplied_press() {
+fn part_two_writes_a_supplied_press_and_the_mode_zero_where_the_mode_is_authorised() {
     // ISO 19005-2 section 6.2.4.3 admits a DeviceN-based DefaultCMYK, which leaves the mark a
-    // DeviceCMYK one, so section 6.2.4.2 does not reach it and the mode costs nothing to keep:
-    // a supplied press is not written over a state the conversion would have to change.
+    // DeviceCMYK one under mode 1, but draws it through §10.4.2.5's formula rather than through
+    // the press the operator stated, so the supplied press is the default at part 2 as at part 4,
+    // and the mode 1 its ICCBased marks may not keep (section 6.2.4.2) is written 0 as the loss
+    // `overprint-mode` the profile authorised (ADRs 2749, 4065).
     let target = Target::Two(Level::B);
     let mut plan = planned(AS_IF_PRINTED, target);
     plan.profile = Some(std::sync::Arc::from(super::PRESS));
     let (report, output) = convert_with_plan(&source(Conforming::part_two(), ""), &plan);
-    assert_eq!(
-        decision(&report, ROW_PART_TWO).rewrite(),
-        Some(Rewrite::DefaultCmyk),
-        "{:?}",
-        decision(&report, ROW_PART_TWO)
-    );
+    let decided = decision(&report, ROW_PART_TWO);
+    let Decision::Authorised { losses, rewrite } = decided else {
+        panic!("a loss the profile authorised: {decided:?}");
+    };
+    assert_eq!(rewrite, Rewrite::SuppliedDefaultCmyk);
+    assert_eq!(losses, Losses::one(Loss::OverprintMode));
     let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
     let held = holds(&output, target);
     assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
-    assert!(outside_the_packet(&output).contains("/OPM 1"));
+    assert!(!outside_the_packet(&output).contains("/OPM 1"));
 }

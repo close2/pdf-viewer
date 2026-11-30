@@ -292,6 +292,9 @@ pub(super) struct Prepared {
     /// Prepared after the survey, because whether the document draws in `DeviceRGB` at all is
     /// the survey's to say: six of the rows it answers state no family of their own.
     pub(super) default_rgb: Result<super::default_rgb::DefaultRgb, Because>,
+    /// The `/DefaultGray` to write beside a CMYK intent this conversion adds, or why one cannot
+    /// be (`doc/adr/4066`). Prepared after the survey, which says whether anything is grey.
+    pub(super) default_gray: Result<super::default_gray::DefaultGray, Because>,
     /// The `/DefaultCMYK` over the operator's press profile, or why one cannot be
     /// (`doc/adr/2130`).
     ///
@@ -764,16 +767,16 @@ impl Prepared {
         // The `/DefaultCMYK` over the operator's press profile asks the survey only where a
         // profile was supplied beside a file whose own intent is of another family, so a
         // conversion nobody supplied a press for walks nothing more than it did (`doc/adr/2130`).
-        // At part 4, whose second licence states no press at all, something stands in for a
+        // Where the target's own second licence states no press, something stands in for a
         // supply: the shipped press where the caller authorised the loss `press-assumed`
         // (`doc/adr/2518`), or the operator's configured press there (`doc/adr/2705`); and
         // otherwise the profile of this renderer's own assumed inks, which states what the
-        // window drew and is no loss (`doc/adr/2747`). Part 2 has the `DeviceN` default, which
-        // §11.6.6's Table 145 forbids as a group's colour space, so at part 2 the same stand-in is
-        // asked for where a transparency group's `CS` failed and only for a group blending in
-        // `DeviceCMYK` (`doc/adr/2795`).
-        let groups_only = plan.target.part() != pdf_archive::Part::Four;
-        let assumed_press = (!groups_only || failed.contains(GROUP_SPACES_ROW)).then(|| {
+        // window drew and is no loss (`doc/adr/2747`). Part 2 asks for the same stand-in: its
+        // `DeviceN` default draws every mark through §10.4.2.5's formula where the source drew
+        // them through the inks, so it is the answer only where no `ICCBased` default can be
+        // written, and then a named loss (`doc/adr/4065`).
+        let part_four = plan.target.part() == pdf_archive::Part::Four;
+        let assumed_press = Some(
             match (
                 plan.authorised.grants(Loss::PressAssumed),
                 plan.press.as_deref(),
@@ -781,8 +784,8 @@ impl Prepared {
                 (true, Some(configured)) => (super::supplied_cmyk::Press::Configured, configured),
                 (true, None) => (super::supplied_cmyk::Press::Assumed, CMYK),
                 (false, _) => (super::supplied_cmyk::Press::Inks, ASSUMED_INKS),
-            }
-        });
+            },
+        );
         let cmyk_by_supply = wanted(Rewrite::SuppliedDefaultCmyk)
             && !by_intent
             && (plan.profile.is_some() || assumed_press.is_some())
@@ -805,6 +808,10 @@ impl Prepared {
                 .as_ref()
                 .is_ok_and(|intent| intent.family != DeviceFamily::Rgb)
             || matches!(&rgb_page_contexts, Ok(Some(_)));
+        // A grey row asks the survey only where the intent is a CMYK one this conversion adds,
+        // the one intent that moves a grey the window drew (`doc/adr/4066`).
+        let grey_by_default =
+            wanted(Rewrite::DefaultGray) && intent.as_ref().is_ok_and(super::default_gray::beside);
         // The pages that hold a fault of their content stream are found in the survey, so a
         // profile that photographs them asks for it as a font rewrite does (A694 item 1).
         let photographs_anywhere =
@@ -823,7 +830,7 @@ impl Prepared {
         // photographs: those answer the `DeviceCMYK` row where they take its page groups (ADR
         // 2804), and a further page this reader does not draw whole would refuse every photograph.
         let photographs_blended =
-            photographs_anywhere && cmyk_by_supply && !groups_only && !photographs_fenced;
+            photographs_anywhere && cmyk_by_supply && part_four && !photographs_fenced;
         // A run the reader draws as a number is found in the content streams the survey reaches,
         // where the profile authorised writing it so (`doc/adr/2638`).
         let runs_drawn = plan.authorised.grants(Loss::ContentAsDrawn)
@@ -846,6 +853,7 @@ impl Prepared {
             || operators_drawn
             || intents_drawn
             || rgb_by_default
+            || grey_by_default
             || cmyk_by_supply
             || photographs_fenced
             || photographs_repaired
@@ -897,13 +905,9 @@ impl Prepared {
                 plan.profile.as_deref(),
                 assumed_press,
                 survey.as_ref(),
-                if groups_only {
-                    super::supplied_cmyk::Reach::PartTwo
-                } else {
-                    super::supplied_cmyk::Reach::PartFour {
-                        zero_modes: plan.authorised.grants(Loss::OverprintMode),
-                        photographed: photographs_blended,
-                    }
+                super::supplied_cmyk::Reach {
+                    zero_modes: plan.authorised.grants(Loss::OverprintMode),
+                    photographed: photographs_blended,
                 },
                 &mut spare,
             ),
@@ -915,6 +919,13 @@ impl Prepared {
             intent.as_ref(),
         ) {
             (true, Ok(intent)) => prepare_default_cmyk(document, intent, &mut spare),
+            (true, Err(because)) => Err(*because),
+            (false, _) => Err(Because::NotBuiltYet(NOT_ASKED_FOR)),
+        };
+        let default_gray = match (wanted(Rewrite::DefaultGray), intent.as_ref()) {
+            (true, Ok(intent)) => {
+                super::default_gray::prepare(document, intent, survey.as_ref(), &mut spare)
+            }
             (true, Err(because)) => Err(*because),
             (false, _) => Err(Because::NotBuiltYet(NOT_ASKED_FOR)),
         };
@@ -2012,6 +2023,7 @@ impl Prepared {
             supplied_destination,
             default_cmyk,
             default_rgb,
+            default_gray,
             supplied_cmyk,
             metadata,
             to_unicode,
@@ -2335,6 +2347,32 @@ impl Prepared {
                 .is_ok_and(|metrics| metrics.at.contains_key(&id))
     }
 
+    /// The four `/Default` constructions' objects, each a profile stream and an array naming it:
+    /// the `DeviceN` and the `ICCBased` `/DefaultCMYK`, the `/DefaultRGB` and the `/DefaultGray`.
+    fn add_defaults(&self, out: &mut BTreeMap<ObjectId, Object>) {
+        let defaults = [
+            self.default_cmyk
+                .as_ref()
+                .ok()
+                .map(|default| &default.written),
+            self.supplied_cmyk
+                .as_ref()
+                .ok()
+                .map(|default| &default.written),
+            self.default_rgb
+                .as_ref()
+                .ok()
+                .map(|default| &default.written),
+            self.default_gray
+                .as_ref()
+                .ok()
+                .map(|default| &default.written),
+        ];
+        for (id, object) in defaults.into_iter().flatten().flatten() {
+            out.insert(*id, object.clone());
+        }
+    }
+
     pub(super) fn added(&self) -> BTreeMap<ObjectId, Object> {
         let mut out: BTreeMap<ObjectId, Object> = self.type3_procedures().collect();
         if let Ok(intent) = &self.intent
@@ -2347,24 +2385,10 @@ impl Prepared {
         {
             out.insert(metadata.at, object.clone());
         }
-        if let Ok(default) = &self.default_cmyk {
-            for (id, object) in &default.written {
-                out.insert(*id, object.clone());
-            }
-        }
-        if let Ok(default) = &self.default_rgb {
-            for (id, object) in &default.written {
-                out.insert(*id, object.clone());
-            }
-        }
+        self.add_defaults(&mut out);
         // The streams bracketing a page restated in larger units (`doc/adr/2888`).
         if let Ok(boundaries) = &self.boundaries {
             for (id, object) in &boundaries.restated.written {
-                out.insert(*id, object.clone());
-            }
-        }
-        if let Ok(default) = &self.supplied_cmyk {
-            for (id, object) in &default.written {
                 out.insert(*id, object.clone());
             }
         }
@@ -2885,10 +2909,6 @@ const DEVICE_GRAY_ROW: &str = "graphics/device-gray-needs-a-default-or-an-output
 /// Why no `/DefaultCMYK` is kept where only photographed page groups asked for one.
 const ONLY_PHOTOGRAPHED_GROUPS: &str = "the only transparency groups blending in DeviceCMYK are \
      the /Group entries of pages this conversion photographs, which are written without them";
-
-/// ISO 19005-2 section 6.2.10's row for a transparency group's `CS`, the one part 2 answers with an
-/// `ICCBased` `/DefaultCMYK` where the group blends in `DeviceCMYK` (`doc/adr/2795`).
-const GROUP_SPACES_ROW: &str = "graphics/transparency-group-colour-spaces-obey-the-colour-rules";
 
 /// Every annotation a target's part does not admit, and what taking each off the page costs.
 ///

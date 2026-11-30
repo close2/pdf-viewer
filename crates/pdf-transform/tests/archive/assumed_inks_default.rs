@@ -189,19 +189,22 @@ fn the_configured_press_does_not_stand_in_for_the_inks() {
 }
 
 #[test]
-fn part_two_keeps_the_device_n_default() {
-    // ISO 19005-2 section 6.2.4.3 admits a DeviceN-based DefaultCMYK, which states no press, so
-    // part 2's row is answered by it and the inks are not offered there.
+fn part_two_takes_the_inks_as_well() {
+    // ISO 19005-2 section 6.2.4.3 admits a DeviceN-based DefaultCMYK beside a device independent
+    // one, and the DeviceN one draws every mark through §10.4.2.5's formula where the source drew
+    // it through the inks, so part 2's row takes the inks' ICCBased default as part 4's does
+    // (ADR 4065).
     let target = Target::Two(Level::B);
     let source = with_its_own_rgb_intent(Conforming::part_two(), "", "0 0 0 1 k 0 0 10 10 re f");
     let (report, output) = convert(&source, target, Authorisations::default());
-    assert!(output.is_some(), "{}", conversion(&report).render());
     assert_eq!(
         decision(&report, ROW_PART_TWO).rewrite(),
-        Some(Rewrite::DefaultCmyk),
+        Some(Rewrite::SuppliedDefaultCmyk),
         "{:?}",
         decision(&report, ROW_PART_TWO)
     );
+    let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+    assert_eq!(default_profile(&output), INKS);
 }
 
 #[test]

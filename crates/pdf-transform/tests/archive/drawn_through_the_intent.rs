@@ -541,3 +541,202 @@ fn a_page_blending_in_device_cmyk_draws_as_its_source_under_the_assumed_inks() {
         );
     }
 }
+
+/// The `as-shown` profile, which archives what this viewer's window showed of each page.
+const AS_SHOWN: &str = include_str!("../../../../doc/profiles/as-shown.toml");
+
+#[test]
+fn a_page_painting_device_rgb_and_device_cmyk_draws_as_its_source_at_part_two() {
+    // A page drawing in both device families takes the sRGB intent (ADR 1153), and its
+    // `DeviceCMYK` marks then take the `/DefaultCMYK` ISO 19005-2 section 6.2.4.3 admits, which
+    // §8.6.5.6 says "shall be used". The source drew them through this renderer's assumed inks
+    // (ADR 0263), so the default the archive draws them through has to be those inks, which the
+    // inks' `ICCBased` profile states to a level (ADR 2700), and not §10.4.2.5's formula, which
+    // puts process magenta at (255, 0, 255) where the inks drew (236, 0, 140).
+    let source = part_two_drawing(
+        "1 0 0 rg 0 0 100 200 re f 0 1 0 0 k 100 0 100 100 re f 0 0 0 1 k 100 100 100 100 re f",
+    );
+    let target = Target::Two(Level::B);
+    let (report, output) = convert_under(&source, AS_SHOWN, target);
+    let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+    let largest = largest_difference(&source, &output);
+    assert!(
+        largest <= 1,
+        "a DeviceCMYK mark moved by {largest} levels: {:?}",
+        decision(&report, CMYK_ROW_PART_TWO)
+    );
+}
+
+#[test]
+fn a_grey_beside_a_cmyk_intent_draws_as_its_source() {
+    // A document whose unlicensed device colour is `DeviceCMYK` alone takes a CMYK intent
+    // (ADR 1153), and under one ISO 19005-2 section 6.2.4.3 has a conforming reader draw
+    // `DeviceGray` as the press's black ink alone, as this renderer does (ADR 2712), where the
+    // source drew `0 g` as (0, 0, 0). The subclause's first licence, a device independent
+    // `/DefaultGray`, outranks that rule (§8.6.5.6, ADR 2765), so the archive can draw the grey
+    // the window drew.
+    let source = part_two_drawing(
+        "0 0 0 1 k 0 0 200 100 re f 0 g 0 100 100 100 re f 0.5 g 100 100 100 100 re f",
+    );
+    for (name, text, _) in PROFILES {
+        let target = Target::Two(Level::B);
+        let (report, output) = convert_under(&source, text, target);
+        let output = output.unwrap_or_else(|| panic!("{name}: {}", conversion(&report).render()));
+        let (before, after) = (drawn(&source), drawn(&output));
+        for (x, y) in [(50, 50), (150, 50)] {
+            let (was, is) = (pixel(&before, x, y), pixel(&after, x, y));
+            let moved = was
+                .iter()
+                .zip(&is)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max);
+            assert!(
+                moved <= 1.0,
+                "{name}: the grey at ({x}, {y}) drew {was:?} and draws {is:?}: {}",
+                conversion(&report).render()
+            );
+        }
+    }
+}
+
+/// The data of the tag `signature` in an ICC profile, by its tag table (ICC.1 section 6.3).
+fn tag_data(profile: &mut [u8], signature: [u8; 4]) -> &mut [u8] {
+    let count = u32::from_be_bytes(profile[128..132].try_into().expect("a tag count"));
+    let (offset, size) = profile[132..]
+        .as_chunks::<12>()
+        .0
+        .iter()
+        .take(usize::try_from(count).expect("a count"))
+        .find(|entry| entry[..4] == signature)
+        .map(|entry| {
+            let field = |bytes: &[u8]| {
+                let bytes: [u8; 4] = bytes.try_into().expect("four bytes");
+                usize::try_from(u32::from_be_bytes(bytes)).expect("a field")
+            };
+            (field(&entry[4..8]), field(&entry[8..12]))
+        })
+        .expect("the profile states the tag");
+    let end = offset.checked_add(size).expect("inside the profile");
+    &mut profile[offset..end]
+}
+
+/// The shipped sRGB profile with its three colorant tags restated as Adobe RGB (1998)'s
+/// primaries adapted to D50 — the values Adobe's own profile of that space states — and its
+/// profile identifier cleared, since the bytes it was computed over have changed.
+fn wider_rgb_profile() -> Vec<u8> {
+    let mut profile = SRGB.to_vec();
+    for (signature, xyz) in [
+        (b"rXYZ", [0.6097, 0.3111, 0.0195]),
+        (b"gXYZ", [0.2053, 0.6257, 0.0609]),
+        (b"bXYZ", [0.1492, 0.0632, 0.7446]),
+    ] {
+        // ICC.1 section 5.1.11's s15Fixed16Number, after the `XYZType`'s eight-byte header.
+        let values = &mut tag_data(&mut profile, *signature)[8..20];
+        for (slot, value) in values.as_chunks_mut::<4>().0.iter_mut().zip(xyz) {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "a colorant's component lies in 0..1, far inside an i32 of 1/65536ths"
+            )]
+            let fixed = (value * 65536.0_f64).round() as i32;
+            *slot = fixed.to_be_bytes();
+        }
+    }
+    profile[84..100].fill(0);
+    profile
+}
+
+#[test]
+fn an_rgb_intent_the_operator_supplied_says_the_drawing_moves_where_it_does() {
+    // The source's DeviceRGB was drawn as sRGB (ADR 0009) and the output's through the intent of
+    // the same component count, so a supplied RGB profile with Adobe RGB's wider primaries moves
+    // the green ramp, and the sentence says so instead of "already showed" (ADR 4067).
+    let target = Target::Two(Level::B);
+    let source = part_two_drawing(&device_rgb_ramps());
+    let mut plan = plan_from("", target);
+    plan.profile = Some(std::sync::Arc::from(wider_rgb_profile()));
+    let sinks = MemorySinks::new();
+    let report = apply(
+        &Plan::Archive(plan),
+        &[Source::new(source.clone())],
+        &sinks,
+        &Policy::default(),
+        &Budget::default(),
+    )
+    .expect("the conversion applies");
+    let output = sinks.into_outputs().pop().map_or_else(
+        || panic!("{}", conversion(&report).render()),
+        |(_, bytes)| bytes,
+    );
+    let sentence = intent_sentence(&report, RGB_ROW_PART_TWO);
+    assert!(!sentence.contains("already showed"), "{sentence}");
+    assert!(
+        sentence.contains("RGB one you supplied") && sentence.contains("differs from sRGB"),
+        "{sentence}"
+    );
+    let largest = largest_difference(&source, &output);
+    assert!(
+        largest > 1,
+        "the profile moves the drawing, which is what the sentence says: {largest}"
+    );
+}
+
+/// The grey profile this program writes of its own grey, with its tone curve made linear: a
+/// statement that a grey value is its luminance, where this renderer drew it as sRGB's encoding.
+fn linear_grey_profile() -> Vec<u8> {
+    let mut profile = include_bytes!("../../../../data/icc/quorra-srgb-grey.icc").to_vec();
+    // ICC.1 section 6.5.3's `curveType`: the entry count after the type's eight bytes, then the
+    // entries.
+    let curve = tag_data(&mut profile, *b"kTRC");
+    let count: [u8; 4] = curve[8..12].try_into().expect("a count");
+    let last = u32::from_be_bytes(count)
+        .checked_sub(1)
+        .expect("a sampled curve");
+    for (at, slot) in (0u32..).zip(curve[12..].as_chunks_mut::<2>().0.iter_mut()) {
+        let value = at
+            .checked_mul(65535)
+            .and_then(|scaled| scaled.checked_div(last))
+            .and_then(|value| u16::try_from(value).ok())
+            .expect("at most 65535");
+        *slot = value.to_be_bytes();
+    }
+    profile
+}
+
+#[test]
+fn a_grey_intent_the_operator_supplied_says_the_drawing_moves_where_it_does() {
+    // The source's DeviceGray was drawn as the sRGB grey of equal components and the output's
+    // through the intent of one component, so a supplied grey profile whose tone curve is linear
+    // moves every grey between black and white, and the sentence says so instead of "already
+    // showed" (ADR 4067).
+    let target = Target::Two(Level::B);
+    let source = part_two_drawing("0.5 g 0 0 200 200 re f");
+    let mut plan = plan_from("", target);
+    plan.profile = Some(std::sync::Arc::from(linear_grey_profile()));
+    let sinks = MemorySinks::new();
+    let report = apply(
+        &Plan::Archive(plan),
+        &[Source::new(source.clone())],
+        &sinks,
+        &Policy::default(),
+        &Budget::default(),
+    )
+    .expect("the conversion applies");
+    let output = sinks.into_outputs().pop().map_or_else(
+        || panic!("{}", conversion(&report).render()),
+        |(_, bytes)| bytes,
+    );
+    let sentence = intent_sentence(
+        &report,
+        "graphics/device-gray-needs-a-default-or-an-output-intent",
+    );
+    assert!(!sentence.contains("already showed"), "{sentence}");
+    assert!(
+        sentence.contains("grey one you supplied") && sentence.contains("tone curve differs"),
+        "{sentence}"
+    );
+    let largest = largest_difference(&source, &output);
+    assert!(
+        largest > 1,
+        "the profile moves the drawing, which is what the sentence says: {largest}"
+    );
+}

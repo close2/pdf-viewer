@@ -1054,7 +1054,7 @@ impl Rewriter<'_> {
         true
     }
 
-    /// §8.6.5.6's `/DefaultCMYK` and `/DefaultRGB`, each written wherever [`DefaultSites`] found
+    /// §8.6.5.6's `/DefaultCMYK`, `/DefaultRGB` and `/DefaultGray`, each written wherever [`DefaultSites`] found
     /// a place for it, where this conversion writes it.
     ///
     /// Four places, and they are one rule read through four shapes a document can take: the
@@ -1083,6 +1083,10 @@ impl Rewriter<'_> {
             .default_rgb
             .filter(|_| self.wants(Rewrite::DefaultRgb))
             .map(|default| (Rewrite::DefaultRgb, "DefaultRGB", default.space));
+        let gray = self
+            .default_gray
+            .filter(|_| self.wants(Rewrite::DefaultGray))
+            .map(|default| (Rewrite::DefaultGray, "DefaultGray", default.space));
         // The preparation builds at most one of the two `/DefaultCMYK` constructions, so the key
         // is never asked for twice (`doc/adr/2130`).
         let supplied = self
@@ -1090,7 +1094,7 @@ impl Rewriter<'_> {
             .filter(|_| self.wants(Rewrite::SuppliedDefaultCmyk))
             .map(|default| (Rewrite::SuppliedDefaultCmyk, "DefaultCMYK", default.space));
         let mut changed = false;
-        for (rewrite, key, space) in [cmyk, supplied, rgb].into_iter().flatten() {
+        for (rewrite, key, space) in [cmyk, supplied, rgb, gray].into_iter().flatten() {
             if self.write_default(id, out, key, space) {
                 count(applied, rewrite);
                 changed = true;
@@ -1099,7 +1103,7 @@ impl Rewriter<'_> {
         // A page given an inherited dictionary whose own `/ColorSpace` is another object has
         // still been changed: the entry itself goes into that object.
         changed
-            || (cmyk.is_some() || supplied.is_some() || rgb.is_some())
+            || (cmyk.is_some() || supplied.is_some() || rgb.is_some() || gray.is_some())
                 && self.sites.defaults.pages.contains_key(&id)
     }
 

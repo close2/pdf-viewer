@@ -247,6 +247,14 @@ on-failure = "stop"
 [site."graphics/halftone-type-is-one-or-five"]
 try = ["append-statement", "discard"]
 
+# A part 2 file drawing in DeviceCMYK beside an RGB destination profile, where the ICCBased
+# DefaultCMYK of the inks the window drew it through cannot be written (an overprinting mark under
+# mode 1, which this profile does not write 0): the DeviceN DefaultCMYK of ISO 19005-2 6.2.4.3,
+# whose tint transform is ISO 32000-2 10.4.2.5's formula, the loss `cmyk-by-formula`, stated on the
+# appended page (ADR 4065).
+[site."graphics/device-cmyk-needs-a-default-or-a-cmyk-output-intent"]
+try = ["append-statement", "discard"]
+
 [site."graphics/no-halftone-name"]
 try = ["append-statement", "discard"]
 
