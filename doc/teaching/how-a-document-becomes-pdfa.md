@@ -8,13 +8,11 @@ fails, the remedy that carries the decision out, the second look at the output, 
 says what was done. `doc/crate-map.md` says what each crate is responsible for; this says what
 happens **in order**.
 
-**It describes the converter as of commit 0c34fee4** — the code `pdf-transform` and `pdf-archive`
-held when this walk was drawn. What comes next is RFC 0014,
-`doc/rfc/0014-a-profile-answers-each-site-in-order-and-states-what-it-could-not-keep.md`:
-an ordered `try` list per site, a page appended to state what a loss took, `derive` widened to an
-external program's conversion, and the operator's own profile beside the shipped ones. When those
-land, stage 1 and stage 3 below are the sections to redraw (see
-[Keeping this document true](#keeping-this-document-true)).
+**It describes the converter as `pdf-transform` and `pdf-archive` hold it now**, RFC 0014
+(`doc/rfc/0014-a-profile-answers-each-site-in-order-and-states-what-it-could-not-keep.md`,
+adopted in the owner's answer A706) included: an ordered `try` list per site, a page appended to
+state what a loss took, a profile that names a shipped one as its `base`, and the operator's own
+profiles offered beside the shipped ones. Stage 1 and stage 3 are where those stand.
 
 **This document is checked and it is also allowed to be wrong, and those two facts are the reason
 for its last section.** `tools/conformance/tests/teaching.rs` holds every path and every
@@ -85,7 +83,7 @@ and the file's own history.
 flowchart TD
     ASK["quorra-transform archive --to 2b --profile as-if-printed<br/>or a window's archive command"]
     PROFILE["stage 1: the profile, read and checked<br/>pdf-transform/src/profiles.rs, pdf-transform/src/archive/config.rs, pdf-transform/src/archive/toml.rs<br/>ADR 1942, ADR 1954"]
-    PLAN["ArchivePlan: target, authorisations, remedies, tools<br/>pdf-transform/src/archive/mod.rs"]
+    PLAN["ArchivePlan: target, authorised, remedies, tools<br/>pdf-transform/src/archive/mod.rs"]
     CHECK["stage 2: the verdict, then one decision per failure<br/>pdf-archive/src/lib.rs, pdf-transform/src/archive/decision.rs, pdf-transform/src/archive/prepare.rs<br/>ADR 0947"]
     COPY["already conforms: copied byte for byte"]
     REFUSE["a decision that does not proceed: refused by name, nothing written"]
@@ -135,7 +133,14 @@ converter asks, so its answer can be written down in advance**, in a file. That 
    is installed, and the command line and a window offer the same list (ADR 1954;
    `crates/viewer-host/src/archiving.rs` is the window's side). `--config <file>` names the
    operator's own instead; `crates/pdf-transform/src/bin/quorra-transform.rs::configuration_text`
-   reads one or the other and refuses both at once. **The file is read by the caller**, never by
+   reads one or the other and refuses both at once. A window offers the operator's own profiles
+   beside the shipped ones from a directory a host names (`archiving.rs::offer_profiles_from`):
+   `crates/pdf-transform/src/profiles.rs::operators_profiles` reads its `.toml` files when the
+   chooser opens, never at launch, under a bound on how many and how long, and offers only those
+   that read at all six targets and state a name no other profile states. An operator's file may
+   name a shipped profile as its `[profile] base` and state only the sites it answers
+   differently: `crates/pdf-transform/src/archive/base.rs` merges the two files' tables before
+   either is checked, a site the file names being wholly the file's, one level deep only. **The file is read by the caller**, never by
    the library: `apply` opens no path, reads no clock and starts no process, so the configuration
    reaches it as data, exactly as the document's own restrictions' `Policy` does.
 2. **The text becomes rows.** `crates/pdf-transform/src/archive/toml.rs::parse` reads the small
@@ -145,14 +150,22 @@ converter asks, so its answer can be written down in advance**, in a file. That 
    one sentence, and its `default` may only be `stop` — a default of anything else would authorise
    a loss at every site at once. Each `[site."<requirement>"]` table is one row:
    `site_identifier` holds the name to a requirement `pdf_archive`'s tables define, `site_remedy`
-   to the five words of `crates/pdf-transform/src/archive/config.rs::Kind` (`stop`, `discard`,
-   `preserve`, `derive`, `supply`), and `check_rows` to the keys and tools the remedy needs. A row
+   to the words of `crates/pdf-transform/src/archive/config.rs::Kind` (`stop`, `discard`,
+   `append-statement`, `preserve`, `derive`, `supply`), and `check_rows` to the keys and tools the
+   remedy needs. **A row answers in order**: `try = [...]` lists the steps
+   (`crates/pdf-transform/src/archive/config/steps.rs`), and `remedy` with `on-failure` is the
+   two-step list written the older way. Each step is resolved against the target when the file is
+   read: one the target refuses by name is passed over and listed with its sentence, which is what
+   lets one line serve six targets, and a list no step of which the target admits is an error
+   then and there. What is carried out is two steps per object — a keeping step, then `stop`,
+   `discard` or `append-statement` for each object it could not keep — at the rows whose keeping
+   step reports per object; a second step anywhere else is refused by name. A row
    qualified `.target."4f"` wins its site over the unqualified one whatever order the file wrote
    them in. A site the target does not bind is not an error — the refusal never arises there —
    which is why one profile serves all six targets.
 3. **The rows become the plan's inputs.**
    `crates/pdf-transform/src/profiles.rs::Contribution` splits the configuration into what a
-   conversion consumes: `authorisations` (a `discard` at a site the decision table answers with a
+   conversion consumes: `authorised` (a `discard` at a site the decision table answers with a
    loss *is* `--authorise <that loss>`, read off the same table by `loss_sites`), the departures,
    the form answers, the `derive`, `supply` and `preserve` rows, the tools they declare, and
    `unbuilt` — the sites the profile answers with a remedy this version does not carry out, which
@@ -182,23 +195,25 @@ flowchart TD
     OWN["--config file: the operator's own"]
     TEXT["configuration_text: one or the other, read by the caller"]
     PARSE["toml.rs::parse: the fixed subset"]
-    READ["Configuration::read against one target<br/>site_identifier, site_remedy, check_rows; qualified rows win"]
-    CONTRIB["Contribution::read<br/>authorisations, departures, forms, derivations, supplies, preservations, unbuilt, tools"]
+    BASE["base.rs: a shipped profile under the operator's file, one level"]
+    READ["Configuration::read against one target<br/>site_identifier, site_remedy, check_rows; qualified rows win<br/>try = [...] resolved per target, pdf-transform/src/archive/config/steps.rs"]
+    CONTRIB["Contribution::read<br/>authorised, departures, forms, derivations, supplies, preservations, unbuilt, tools"]
     FLAGS["--authorise, --font, --output-intent-profile, --no-substitute"]
     PLAN["archive_plan: one ArchivePlan, data only"]
 
     SHIPPED --> TEXT
     OWN --> TEXT
-    TEXT --> PARSE --> READ --> CONTRIB --> PLAN
+    TEXT --> PARSE --> BASE --> READ --> CONTRIB --> PLAN
     FLAGS --> PLAN
 ```
 
 **Maintenance note.** Depends on: `crates/pdf-transform/src/profiles.rs`,
 `crates/pdf-transform/src/archive/config.rs`, `crates/pdf-transform/src/archive/toml.rs`,
 `crates/pdf-transform/src/bin/quorra-transform.rs`, `crates/viewer-host/src/archiving.rs`,
-`doc/profiles/`, ADR 1942 and ADR 1954. Redraw it when RFC 0014's `try` list replaces the single
-`remedy` word, when a profile can state a `default` other than `stop`, when a sixth remedy word
-joins `Kind`, or when the library starts reading the file itself.
+`crates/pdf-transform/src/archive/config/steps.rs`, `crates/pdf-transform/src/archive/base.rs`,
+`doc/profiles/`, ADR 1942 and ADR 1954. Redraw it when a row carries out more than two steps per
+object, when a profile can state a `default` other than `stop`, when a remedy word joins `Kind`,
+when a base may name a base, or when the library starts reading the file itself.
 
 ## Stage 2 — the verdict, and one decision per failure (`pdf-archive`, `pdf-transform`)
 
@@ -252,7 +267,9 @@ six different things rather than six degrees of one:
 | `Refused` | no file; the `Because` says which kind of *no* | — |
 
 `Because` keeps the kinds of *no* apart, because a person told each has somewhere different to go:
-`TheFence` (the fix would edit a producer's content stream or invent a mark, ADR 0816 — final),
+`TheFence` (the fix would edit a producer's content stream or invent a mark, ADR 0816 — no remedy
+crosses it, but where the profile authorised `page-as-image` and every page the row fails on was
+photographed, the photograph answers the row instead of the fence, ADR 2516),
 `NotBuiltYet` (the converter owes it), `NotThisTarget` (no conforming file exists for this target),
 `Declined` (the caller asked for the refusal, as `--no-substitute` does) and `AwaitingTool` (this
 pass is waiting for a program's result). A `Loss` is one of the named things a conversion can throw
@@ -307,7 +324,7 @@ Each `Rewrite` variant reaches every place its requirement is about and nothing 
 of places done becomes the `changed` the report prints as *(1 done)*. Nothing in `rewrite.rs`
 decides anything; the objects it inserts were built in stage 2.
 
-The remedies come in four shapes, and they differ by what happens to the document's content:
+The remedies come in five shapes, and they differ by what happens to the document's content:
 
 1. **A rewrite that loses nothing, or states what the standard defines.** The invoice's output
    intent embeds the sRGB profile this program ships, because its device colours are RGB
@@ -335,6 +352,15 @@ The remedies come in four shapes, and they differ by what happens to the documen
    (`crates/pdf-transform/src/archive/in_place.rs`, ADR 1285), and a page *photographed*
    as the window draws it where no face can carry its text
    (`crates/pdf-transform/src/archive/fonts/photographed.rs::photograph`, ADR 2394, ADR 2516).
+5. **A page stating a loss.** A row whose step is `append-statement` removes what its site
+   refuses and appends a page saying so, composed by `crates/pdf-transform/src/archive/statement.rs`
+   under the second half of the same amendment (owner's answer A706): its text is only facts
+   computed from the file — the object's number and name, its length and media type, the SHA-256
+   of its bytes, the target and the clause — and a closed vocabulary fixed in the program, the
+   requirement's identifier, the loss word and the sentences the earlier steps were refused with.
+   No profile key can put text on it. It is bounded in objects, bytes and pages, and where it
+   cannot be composed the row's objects pass to the next step; the report names it as
+   `Conversion.statement` (ADRs 2562, 2600).
 
 The invoice's free-text annotation is the case that needs the next stage. ISO 19005-2 section 6.3.3
 asks for an appearance dictionary, and the conversion constructs one: `pdf_model::appearance` builds
@@ -359,6 +385,7 @@ flowchart TD
     REMOVE["removal under a Loss<br/>smoothing.rs, transfer.rs, boundaries.rs, actions.rs"]
     SUPPLY["a fact the operator supplied<br/>--font, supplied_cmyk.rs, a supply row<br/>ADR 2130, ADR 2518"]
     PAGE["a page: preserve.rs::compose, in_place.rs, pdf-transform/src/archive/fonts/photographed.rs<br/>ADR 1014, ADR 1123, ADR 2394"]
+    STATEMENT["a page stating a loss: append-statement<br/>pdf-transform/src/archive/statement.rs, ADRs 2562, 2600"]
     PACKET["pdf-transform/src/archive/prepare/metadata.rs::the_packet: one xmpMM:History entry per recorded action<br/>unless_recorded withdraws a remedy the packet cannot record"]
     BYTES["the converted bytes, and per-rewrite counts"]
 
@@ -367,6 +394,7 @@ flowchart TD
     REMOVE --> CONVERT
     SUPPLY --> CONVERT
     PAGE --> CONVERT
+    STATEMENT --> CONVERT
     PACKET --> CONVERT
     CONVERT --> BYTES
 ```
@@ -377,9 +405,10 @@ flowchart TD
 `crates/pdf-transform/src/archive/fonts/photographed.rs`,
 `crates/pdf-transform/src/archive/preserve.rs`, `crates/pdf-transform/src/archive/in_place.rs`,
 `crates/pdf-transform/src/archive/smoothing.rs`, `crates/pdf-transform/src/archive/supplied_cmyk.rs`,
-ADR 0927, ADR 1014, ADR 1123, ADR 2130, ADR 2306, ADR 2394, ADR 2516 and ADR 2518. Redraw it when
-RFC 0014's `append-statement` puts a page stating a loss beside the four shapes, when a remedy is
-carried out without an `xmpMM:History` entry, or when `rewrite.rs` starts deciding.
+`crates/pdf-transform/src/archive/statement.rs`, ADR 0927, ADR 1014, ADR 1123, ADR 2130, ADR 2306,
+ADR 2394, ADR 2516, ADR 2518 and ADR 2600. Redraw it when a page stating a loss may carry text that
+is neither a fact computed from the file nor the fixed vocabulary, when a remedy is carried out
+without an `xmpMM:History` entry, or when `rewrite.rs` starts deciding.
 
 ## Stage 4 — the output held to the target, and settled (`pdf-transform`, `pdf-archive`)
 
@@ -495,8 +524,8 @@ flowchart TD
 `crates/pdf-transform/src/archive/prepare.rs`, `crates/pdf-model/src/xmp.rs`,
 `crates/pdf-transform/src/bin/quorra-transform.rs`, `crates/pdf-transform/src/executor.rs`,
 `crates/pdf-transform/src/bin/quorra-transform-worker.rs`, ADR 0927 and ADR 2140. Redraw it when a
-field joins the report without joining both its forms, when RFC 0014's statement page becomes a
-fourth reader, or when the tool loop leaves the caller.
+field joins the report without joining both its forms, when the statement page
+(`Conversion.statement`) stops being named in the report, or when the tool loop leaves the caller.
 
 ## What the walk leaves out
 
@@ -528,8 +557,7 @@ Written for the round that changes the code, not for the one that reads this.
    word, changes the order in which an operator's answer and the table's are asked, or lets a file
    leave without its second verdict reads the Maintenance notes above for the files it touched,
    redraws the diagram and rewrites the sentence beside it **in the present tense, as what is** (ADR
-   1023), not as what changed. RFC 0014's build is the first such round: stage 1's row becomes an
-   ordered list and stage 3 gains the statement page.
+   1023), not as what changed.
 3. **The running example's strings were read off the tree.** A round that changes stage 2, 3 or 5
    writes the objects of [The running example](#the-running-example) out as a file, runs the
    command line above with `--report=json` and without, holds the output to PDF/A-2b with veraPDF,

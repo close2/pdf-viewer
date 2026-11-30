@@ -172,21 +172,29 @@ names; a round reads this block, and opens the section only where a line bites (
 
 ## The machine, the account and the display
 
-**Arch Linux. GPU: AMD Strix (Radeon 880M/890M, RDNA 3.5) — RADV. Session: X11.** The agent runs
-as user `AI` via `sudo -u AI`, reaching the owner's checkout through the `coders` group.
-**Hand a run on the real GPU to the user; everything else is testable here.**
+**A Debian server VM (`quorra@agents`), reached over SSH, with no graphical session of anybody's.
+GPU: a physical AMD Radeon RX 580 (Polaris, RADV), shared with a second agent user. The display is
+an `Xvfb` of the agent's own.** The agent runs as user `quorra`, which owns its checkout
+(`~/pdf-viewer`) and its worktrees outright; there is no owner account on the machine and no group
+to reach a checkout through. `CLAUDE.md`'s *The machine* section is the summary of this one, and
+both are read off the machine with the commands below rather than remembered: `cat /etc/os-release`,
+`lscpu`, `id`, `loginctl list-sessions`.
 
-- **That sentence is about a *window*, not the adapter.** A **headless** quorra device needs no
-  display, no session and no X authority cookie, and `render_raster::options()` names no adapter, so
-  `QuorraRasterizer::new_headless` comes up on the **real** Radeon 890M for user `AI`, which
-  `adapter_description()` prints on every run (ADR 0387); session 552 spent an hour writing down
-  that it could not before measuring a zoom frame from a plain `cargo run`. What genuinely needs the
-  owner's session is the swapchain, the present and the cadence. `new_headless_software` pins
-  llvmpipe on purpose, for a gate that must not depend on hardware.
+- **The device is the real card, and a headless one is used, never avoided.** A **headless** quorra
+  device needs no display, no session and no X authority cookie, and `render_raster::options()`
+  names no adapter, so `QuorraRasterizer::new_headless` comes up on the RX 580, which
+  `adapter_description()` prints on every run (ADR 0387). The card is shared: the code that brings a
+  device up takes the lock and the queue for the device's life (`CLAUDE.md`'s GPU paragraph; ADRs
+  2664, 2675, 3093), and a shell never wraps a build, a gate or a suite in `with-gpu-lock`.
+  `new_headless_software` pins lavapipe on purpose, for a gate that must not depend on hardware,
+  and a software run needs both `WGPU_BACKEND=vulkan` and the `lvp_icd.json` path (ADR 2663). What
+  this machine cannot give is a *window on a real display*: a swapchain on the card, a present and
+  its cadence, a compositor's fractional scale. Those are the owner's to measure on their own
+  machine, asked for as a question file.
 
-- **Two classes of core, and every duration taken here is affected by which one it got.** The
-  processor is an AMD Ryzen AI 9 HX 370 — four Zen 5 cores and eight denser Zen 5c, twenty-four
-  threads — and the split is a file:
+- **One class of core, so there is no class to pin to.** The slice runs on CPUs `0-31`, the 32 of
+  NUMA node 0 (`cat /sys/fs/cgroup/user.slice/user-1001.slice/cpuset.cpus.effective`), and the
+  hypervisor exposes no `cpufreq`, so the loop that splits cores by speed prints nothing:
 
   ```sh
   for c in /sys/devices/system/cpu/cpu*/cpufreq/cpuinfo_max_freq; do
@@ -194,9 +202,10 @@ as user `AI` via `sudo -u AI`, reaching the owner's checkout through the `coders
   done | sort -k2 -n
   ```
 
-  What follows for a measurement is `doc/habits/measuring.md`'s: pin with `taskset -c` to the
-  fastest class and take the minimum of several fresh processes, or the number is a lottery.
-  `crates/viewer-ui/tests/launch_path.rs` derives that list rather than naming it.
+  `crates/viewer-ui/tests/launch_path.rs` derives its pinning list from that file, and with no file
+  it pins nothing, which is right here. What still holds for a measurement is
+  `doc/habits/measuring.md`'s: the minimum of several fresh processes, read against the load
+  average, because the cores are shared with three other lanes and a second user.
 
 - **Five programs confine themselves on this kernel, and each is found beside the program that
   starts it.** `pdf-sandbox-worker` decodes an image, `pdf-view-worker` interprets and draws a
@@ -209,24 +218,23 @@ as user `AI` via `sudo -u AI`, reaching the owner's checkout through the `coders
   only with `cargo build -p pdf-script-worker --features engine --bins`, is beside no installed
   program until a host supplies a level for scripts, and is named elsewhere by `PDF_SCRIPT_WORKER`
   (ADRs 1608, 1609).
-- KDE Frameworks 6 packages on Arch have no `kf6-` prefix (`kio`, `kconfig`, `ki18n`).
-- **Launch with a login shell** so `umask 002` applies, or every file the agent creates is
-  unwritable by `cl`: `sudo -u AI bash -lc 'cd <main checkout> && claude'`
-- **`AI` has no X authority cookie**, so anything needing *the user's* display fails at
-  `XOpenDisplayFailed` — but `Xvfb` and `lavapipe` are installed, so the real window, event loop and
-  surface all run headless, `xdotool` drives them and `xwd` photographs the result (ADR 0126).
+- **System packages are the owner's to install** (`apt` on Debian); a round that needs one asks
+  for it, and installs in its own user space only what has no package or wants a pinned version.
+- **There is no display but the ones the agent starts**: no session on this machine has a seat
+  (`loginctl list-sessions`), so `DISPLAY` is unset — but `Xvfb` and `lavapipe` are installed, so
+  the real window, event loop and surface all run headless, `xdotool` drives them and `xwd` photographs the result (ADR 0126).
   `tools/drive-windows.sh` remains an explicit end-to-end drive, not a Cargo gate. Separately,
   Linux GTK allocation unit tests require Xvfb, xdpyinfo and GNU timeout, provisioned in CI;
   they own a Cairo display and fail on missing prerequisites rather than skip (ADR 2214).
   `tools/zoom-probe-drive.py --x11 --headless --host gtk|qt` is the same kind of drive for one toolkit
   window's zoom input and geometry on an Xvfb of its own, software graphics permitted, and judges
-  no latency or sharpness; without `--headless` it refuses a software adapter, so it runs only on the
-  owner's display through the loop below (ADRs 2228, 2229). **A Wayland compositor of the agent's
+  no latency or sharpness; without `--headless` it refuses a software adapter, so it runs only on a real
+  display, which this machine does not have (ADRs 2228, 2229). **A Wayland compositor of the agent's
   own** is `tools/zoom-probe-wayland.py`'s: a nested, headless KWin (`kwin_wayland --virtual`) on a
   private socket and session bus, set to each fractional scale by `kscreen-doctor` as Plasma sets
   one, read back through KWin's own screenshot interface and driven through its EIS input interface,
-  so what native Wayland does at the owner's scales is measured here and not queued for the owner
-  (ADRs 2251, 2275).
+  so what native Wayland does at a desktop's fractional scales is measured here and not asked of
+  the owner (ADRs 2251, 2275).
   **A display number is yours only after
   `/tmp/.X<n>-lock` was absent and your own Xvfb's pid holds it** (trap 181). By hand:
 
@@ -260,35 +268,14 @@ as user `AI` via `sudo -u AI`, reaching the owner's checkout through the `coders
     program draws for itself can still be photographed, its window's extent cannot;
   - **`quorra-qt` ignores key presses** until run with `QT_XCB_NO_XI2=1` and clicked once, and wants
     `xdotool windowfocus --sync <id>` before every `key` (ADR 1357).
-- **The loop runs as the *owner*, and it is for GPU and display questions and nothing else.**
-  The owner keeps a loop in their own graphical session which claims `tmp/run-on-gpu.sh`, runs it,
-  and leaves `tmp/run-on-gpu.{stdout,stderr}.txt` and `tmp/run-on-gpu.exit` behind;
-  `tmp/gpu-loop.alive` ticks each iteration. It exists because a *window* needs the owner's session
-  — a headless device does not, so anything measurable headless is measured headless and never
-  queued here.
-
-  **The owner's rule, stated by them and absolute.** It was "DO NOT USE THE LOOP FOR ANYTHING
-  ELSE! (only to measure performance!)" on 2026-10-10, and on 2026-10-23 the owner widened it to
-  "GPU related questions (also to get UI related Information)" and never "to escape your user for
-  anything not related to the GUI". **So a queued script answers a question only the real display,
-  the real adapter or the owner's session can answer** — a figure, a capture of a window, what the
-  session's display reports about itself (its platform, its scale, whether a window is the active
-  one) — and nothing else: no file access, no installs, no fetches, no builds whose output matters,
-  nothing that reaches outside the question. The script runs as `cl`, in `cl`'s session, so it can
-  read and write everything this account deliberately cannot; that privilege boundary is thin here
-  and nowhere else. A round that wants a file the agent user cannot read says so in its report and
-  leaves it to the owner. On a KDE session `tools/zoom-probe-activate.py` is how a queued script
-  makes the window it started the active one before it captures (ADR 2266).
-
-  **One thing the loop may do beyond answering, by the owner's word of 2026-10-14:** unlock the
-  owner's session when `loginctl` reads `LockedHint=yes`, with `loginctl unlock-session <id>` and no
-  other command — never a typed password, never `xdotool` on the lock screen, never a killed locker
-  (trap 174). The script says it did, and a session that stays locked gets no figure.
-
-  What a queued script must do: terminate itself (`timeout N …`, and exit the viewer with
-  `Escape` — `SIGTERM` skips the summary), never wait for input, use `./target/…` paths
-  (the agent's home directory is unreadable by `cl`), and write only under `tmp/`. `xdotool` cannot reach a
-  Wayland client, so force XWayland with `env -u WAYLAND_DISPLAY`.
+- **There is no owner's loop on this machine.** On the notebook the project was developed on until
+  2026-11-03, the owner ran a loop in their graphical session that claimed a queued script, for GPU
+  and display questions only ("DO NOT USE THE LOOP FOR ANYTHING ELSE! (only to measure
+  performance!)", 2026-10-10, widened on 2026-10-23 to "GPU related questions (also to get UI
+  related Information)"), and never as a way past the agent user's permissions. This VM has no
+  owner's session for such a loop to run in, and the card is the agent's to use directly; a
+  question that only a real display or the owner's session can answer is a question file, and the
+  fence the owner put on the loop stays the rule for anything that would stand in for it.
 
 - **Machine-local places come from one file**, `tools/places.sh` (ADR 2656): two roots,
   `PDF_VIEWER_SCRATCH` (default `$HOME/scratch`, the large disk) and `PDF_VIEWER_AGENT` (default
@@ -350,9 +337,8 @@ as user `AI` via `sudo -u AI`, reaching the owner's checkout through the `coders
   derived, not listed — `tools/round.sh` reads every tracked `build.rs` for the macro and asks the
   newest compiled binary of each (ADR 0752, trap 25).
 - **`sccache` is the `rustc-wrapper`, and `export CARGO_TARGET_DIR=…` is what makes it useless.**
-  It is set for user `AI` in `~/.cargo/config.toml` (`build.rustc-wrapper`, an absolute path to
-  `~/.cargo/bin/sccache`, which is **not on `PATH`** — `which sccache` answers nothing while every
-  build goes through it, ADR 0264). **Its Rust cache key includes every environment variable whose
+  It is set in the agent user's `~/.cargo/config.toml` (`build.rustc-wrapper = "sccache"`, the
+  system package's `/usr/bin/sccache`, ADR 0264). **Its Rust cache key includes every environment variable whose
   name begins with `CARGO_`**, so an exported `CARGO_TARGET_DIR` gives a round a private cache
   namespace nothing will read again; the same build with the directory named on the command line
   instead moves the hit rate from nothing to most of it (ADR 0344 has the A/B and the four reasons
@@ -417,8 +403,8 @@ unzip -P "$(cat doc/specifications.password)" doc/specifications.zip    # from t
 ```
 
 **The password is `doc/specifications.password`**, one line, gitignored
-(`/doc/specifications.password`), readable by the owner and the `coders` group only, on the owner's
-machine and nowhere in the tree or its history; a fresh clone gets it from the owner. It is the same
+(`/doc/specifications.password`), readable by its owner and group only (mode `0660`), in the main
+checkout on this machine and nowhere in the tree or its history; a fresh clone gets it from the owner. It is the same
 value the `SPEC_ZIP_PASSWORD` repository secret holds, and when the archive is rebuilt the file and
 the secret change together: `7z a -tzip -mem=ZipCrypto -p"$(cat doc/specifications.password)"
 doc/specifications.zip <the entries>` (Info-ZIP's `zip` is not on this machine; `unzip` reads only
@@ -512,12 +498,12 @@ cargo test -p conformance --test documents
 #   list's "decide sccache's ceiling" item is the owner's choice between raising `size` under
 #   `[cache.disk]` and leaving it to evict.
 
-# `agent's cgroup: N scope(s) hold user AI's processes, M with a limit above 16384 tasks or 40 GiB`
-#   — the agent runs in a tab's scope of the owner's own session, which no rlimit of this tree
+# `agent's cgroup: N scope(s) hold the agent user's processes, M with a limit above 16384 tasks or 40 GiB`
+#   — the agent runs in a session scope under its own user slice, which no rlimit of this tree
 #   reaches; a `scope:` line beneath names each, with the tightest `pids.max` and `memory.max` on its
 #   path. 16384 is twice the task budget every heavy command runs under, so the rlimit acts first and
 #   the cgroup holds what it cannot see; 40 GiB is ADR 0798's `MemoryMax`. The list's "bound the
-#   agent's scope" item writes both into each unbounded tab as the owner, who owns the files, or
+#   agent's scope" item writes both into each unbounded scope as the owner, who owns the slice, or
 #   starts the next session in a scope of its own with `systemd-run --user --scope` (ADR 1612).
 
 # `the owner's list, in the order to do them: N` — the items, numbered: what stops the

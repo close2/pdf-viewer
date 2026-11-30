@@ -63,7 +63,7 @@ flowchart TD
     WIN["a window presents the frame<br/>stage 7: crates/viewer-core, crates/viewer-host, crates/viewer-ui, crates/viewer-device<br/>ADR 0391, ADR 0116"]
 
     FILE -->|objects| PAGE
-    PAGE -->|"decoded content bytes + the page's transform"| LIST
+    PAGE -->|"its /Contents parts, read a window at a time, + the page's transform"| LIST
     LIST --> VOCAB
     VOCAB -->|"one list"| CPU
     VOCAB -->|"the same list"| RAS
@@ -84,7 +84,7 @@ true above all.
 
 ## Stage 1 — from bytes to objects (`pdf-syntax`)
 
-**Question answered:** given a byte slice, what is the object numbered *n*?
+**Question answered:** given a file's bytes, what is the object numbered *n*?
 
 `pdf-syntax` is the crate that touches untrusted bytes first, and it is `#![forbid(unsafe_code)]`
 (`CLAUDE.md` principle 3). It turns bytes into an object graph and nothing more: a page tree is a
@@ -92,8 +92,16 @@ dictionary here, not a page. Meaning belongs to the next stage.
 
 The steps for an object, in the order a reader takes them:
 
-1. **Read the file.** `crates/pdf-syntax/src/file.rs::read_file` returns `FileBytes`; the document
-   is then a slice and every later stage borrows from it.
+1. **Open the file, and read only what is asked for.** A window opens the document with
+   `crates/pdf-syntax/src/file.rs::on_disk`, which makes a `FileBytes` over the open file and reads
+   nothing yet: each later stage reads the range a document offset points at, and the file is
+   read whole only where a reader needs it whole (a scan for object headers in a damaged file,
+   `FileBytes::whole`). There is deliberately no `Deref` from `FileBytes` to a slice, because a
+   slice of the whole file is exactly what a reader of a large file must not need — which is how a
+   500-page document reaches its first page no slower than a 5-page one (`CLAUDE.md` principle 2).
+   `file.rs::read_file` still exists, returning the whole file as a `Vec<u8>`, for a caller that
+   has to hold the bytes; a `FileBytes` takes such a `Vec` without copying it, and the
+   interpretation is the same function of the bytes either way.
 2. **Find the cross-reference table.** `crates/pdf-syntax/src/xref.rs::read` follows the trailer's
    `startxref` to the newest section and then its `/Prev` chain, and produces an `XrefTable` that
    answers `location(n)`. §7.5.4 says what the table is for:
@@ -105,7 +113,9 @@ The steps for an object, in the order a reader takes them:
    Real files are damaged, so when the table does not work `xref.rs::rebuild` scans the whole file
    for `N G obj` headers (`xref.rs::scan_for_objects`). **Both paths are bounded**, because
    unbounded recovery is a denial of service dressed as robustness. ADR 0395 is the recovery that
-   reads an object stream's own header.
+   reads an object stream's own header, and where the rebuilt table finds one number both as an
+   ordinary object and in an object stream, the copy further into the file wins — §7.5.6's most
+   recent copy, with position as the evidence of recency once the layering is lost (ADR 4018).
 3. **Lex and parse the object at that offset.** `crates/pdf-syntax/src/lexer.rs::Lexer` makes
    tokens (§7.2), `crates/pdf-syntax/src/parser.rs::Parser` makes objects and indirect objects
    (§7.3, `Parser::parse_indirect_object`). `parser.rs::Limits` is what bounds nesting and
@@ -126,7 +136,7 @@ The document is immutable once opened. An edit is a log beside it, never a chang
 flowchart LR
     BYTES["file bytes<br/>pdf-syntax/src/file.rs"]
     XREF["XrefTable<br/>pdf-syntax/src/xref.rs<br/>clause 7.5.4, 7.5.8"]
-    REC["rebuild by scanning<br/>xref.rs, bounded<br/>ADR 0395"]
+    REC["rebuild by scanning<br/>xref.rs, bounded<br/>ADRs 0395, 4018"]
     LEX["Lexer, Parser<br/>pdf-syntax/src/lexer.rs, parser.rs<br/>clause 7.2, 7.3"]
     OBJ["Object, Dictionary, Stream<br/>pdf-syntax/src/object.rs"]
     DEC["decrypt, then filters<br/>crypt.rs, filter.rs<br/>clause 7.6, 7.4"]
@@ -144,7 +154,7 @@ flowchart LR
 
 **Maintenance note.** Depends on: `crates/pdf-syntax/src/xref.rs`, `crates/pdf-syntax/src/lexer.rs`,
 `crates/pdf-syntax/src/parser.rs`, `crates/pdf-syntax/src/crypt.rs`,
-`crates/pdf-syntax/src/filter.rs`, `crates/pdf-syntax/src/document.rs` with `document/`, and ADR 0395. Redraw it when
+`crates/pdf-syntax/src/filter.rs`, `crates/pdf-syntax/src/document.rs` with `document/`, ADR 0395 and ADR 4018. Redraw it when
 the open path changes order (a lazy phase moves, ADR 0890 and ADR 1543 are the two that moved work
 off the launch path), when a recovery stops being bounded, or when decryption moves relative to
 decoding. `CLAUDE.md` principle 2's "incremental parsing" rule is the constraint a change here has
@@ -159,8 +169,12 @@ pages, and §7.7.3.4 lets `/Resources`, `/MediaBox`, `/CropBox` and `/Rotate` be
 `Pages::get` finds a page **lazily** — it walks the tree on demand rather than building a list at
 open time, because time-to-first-page is what a person perceives (`CLAUDE.md` principle 2). The walk
 is bounded in depth and in nodes visited, and a node met again beneath itself stands for no pages
-(ADR 1496). A `Page` carries the inherited values already applied, and
-`Page::content(&Document)` is the concatenation of its `/Contents` streams, decoded.
+(ADR 1496). A `Page` carries the inherited values already applied, and its `/Contents` — one
+stream or an array of them, §7.7.3.3's Table 31 — is what stage 3 reads. The interpreter never
+assembles those parts into one buffer: `crates/pdf-model/src/content/reader.rs::ContentReader`
+(`for_page`) decodes them a window at a time and chains one part into the next.
+`Page::content(&Document)`, the whole concatenation decoded, exists for a caller that wants the
+bytes themselves and is not on the drawing path.
 
 The page also says where it sits. `crates/pdf-model/src/content.rs::base_transform` maps the page's
 default user space (§8.3.2.3, with the `/CropBox`, `/Rotate` and `/UserUnit` of §14.11.2 and
@@ -176,7 +190,7 @@ flowchart LR
     INH["inherited attributes applied<br/>clause 7.7.3.4"]
     PAGE["Page<br/>pdf-model/src/page.rs::Page"]
     BASE["base_transform<br/>pdf-model/src/content.rs<br/>clause 8.3.2.3, 14.11.2"]
-    CONT["Page::content: /Contents decoded<br/>clause 7.7.3.3 Table 31"]
+    CONT["/Contents, one stream or several, read by stage 3's ContentReader::for_page<br/>clause 7.7.3.3 Table 31"]
 
     CAT --> TREE
     TREE --> INH
@@ -240,7 +254,7 @@ view state.
 
 ```mermaid
 flowchart TD
-    CONTENT["decoded /Contents<br/>Page::content in pdf-model/src/page.rs"]
+    CONTENT["the page's /Contents parts, decoded a window at a time<br/>ContentReader::for_page, never assembled"]
     READER["ContentReader<br/>pdf-model/src/content/reader.rs<br/>clause 7.8.2, ADR 0365"]
     OPERATOR["Operator::of<br/>pdf-model/src/content/reader.rs"]
     RUN["Interpreter::run_from, run_operator<br/>one method per operator family<br/>pdf-model/src/content/run.rs"]
@@ -474,10 +488,16 @@ a **vocabulary and not a trait** (ADR 0116, `doc/ui-boundary.md`): a host sends 
 
 1. A person scrolls or zooms; the host sends `Command::…` to
    `crates/viewer-core/src/viewer.rs::handle` (a method of `Viewer`). Layout (Table 29's `/PageLayout`) decides
-   which pages are on screen (`crates/viewer-core/src/layout.rs`).
-2. The viewer interprets the page it needs (`crates/viewer-core/src/open.rs::interpret`, which calls
-   `pdf_model::content::interpret_replaceable`, stage 3) and emits `Event::NeedsRender` carrying a
-   `RenderRequest`: the display list, the target and a token.
+   which pages are on screen (`crates/viewer-core/src/layout.rs`), and
+   `crates/viewer-core/src/viewer/layout.rs` (`interpret_arranged`, `schedule`) reads those pages
+   and asks for their renders.
+2. The viewer interprets the page it needs and emits `Event::NeedsRender` carrying a
+   `RenderRequest`: the display list, the target and a token. A page wanted on the screen is read
+   by `crates/viewer-core/src/open.rs::interpret_to_draw`, which, where the page has no replacement
+   to start from, reads its marks first and leaves §14.9's structure until its text is asked for
+   (ADR 3285); page one at launch is read the same way by `open.rs::first_read`, on a thread of
+   its own while the document's state is consulted on another (ADR 1855). Both reach
+   `pdf_model::content::interpret_replaceable`, stage 3.
 3. The host owes a `Command::RenderReady { token, rendered }`. `viewer_core::Rendered` states how:
    `Raster` (pixels the viewer keeps), `Presented` (the host drew on its own surface),
    `Listed` (the host took the list and holds the page itself, per page) or `Failed`, which is
@@ -493,7 +513,10 @@ a **vocabulary and not a trait** (ADR 0116, `doc/ui-boundary.md`): a host sends 
 5. In the confined build, the document, the interpreter and the rasteriser run in a process that has
    no filesystem and no network (`crates/viewer-confined`, ADR 0218). A page then crosses to the
    host as the smaller of pixels and marks (ADR 0607), and a page past the bound as the window it
-   shows (ADR 1944, ADR 1986).
+   shows (ADR 1944, ADR 1986). `Command::RenderReady` and `Event::NeedsRender` never cross that
+   pipe: the confined process holds the rasteriser and answers the render round trip itself
+   (`crates/viewer-confined/src/protocol.rs`, `Uncarried`), so item 3's duty is the worker's there
+   and not the window's.
    What crosses is one codec per concern under `crates/viewer-confined/src/protocol/` (ADR 2256).
    A host sends a command or a question; the worker answers with events or an answer, and a frame
    answer carries the page as pixels, as marks or as a window:
@@ -528,7 +551,7 @@ sequenceDiagram
     participant S as screen
 
     H->>V: Command (scroll, zoom, open)
-    V->>M: interpret the page it needs (open.rs)
+    V->>M: interpret_to_draw, or first_read for page one (open.rs, ADRs 1855, 3285)
     M-->>V: DisplayList
     V-->>H: Event::NeedsRender (RenderRequest)
     H->>R: draw the list at the target
@@ -540,10 +563,10 @@ sequenceDiagram
 
 **Maintenance note.** Depends on: `crates/viewer-core/src/viewer.rs`,
 `crates/viewer-core/src/command.rs`, `crates/viewer-core/src/event.rs`,
-`crates/viewer-core/src/open.rs`, `crates/viewer-host/src/drawing.rs`,
+`crates/viewer-core/src/open.rs`, `crates/viewer-core/src/viewer/layout.rs`, `crates/viewer-host/src/drawing.rs`,
 `crates/viewer-device/src/renderer.rs`, `crates/viewer-ui/src/bin/quorra/dispatch.rs`,
-`crates/viewer-confined/src/lib.rs`, `crates/viewer-confined/src/protocol.rs` and its modules, `doc/ui-boundary.md`, ADR 2256, ADR 0116, ADR 0391, ADR 0461, ADR 0607 and
-ADR 1986. Redraw it when a host stops answering a `Rendered` it answered, when the render thread's
+`crates/viewer-confined/src/lib.rs`, `crates/viewer-confined/src/protocol.rs` and its modules, `doc/ui-boundary.md`, ADR 2256, ADR 0116, ADR 0391, ADR 0461, ADR 0607,
+ADR 1855, ADR 1986 and ADR 3285. Redraw it when a host stops answering a `Rendered` it answered, when the render thread's
 duties move, or when `Command` or `Event` gain a variant on the path from `NeedsRender` to a
 present. This is the stage that changed most often, and the one to check first.
 
