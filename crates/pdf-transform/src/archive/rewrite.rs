@@ -177,6 +177,13 @@ pub enum Rewrite {
     /// A `Decision::Stated` for `DefaultCmyk`'s reason: the content stream is the producer's, and
     /// the entry says how its three numbers are read — as sRGB, which this reader drew them as.
     DefaultRgb,
+    /// `/DefaultGray`, written as an `ICCBased` space over the profile of this renderer's own
+    /// grey, beside a CMYK output intent this conversion adds (`doc/adr/4066`).
+    ///
+    /// A `Decision::Stated` for `DefaultRgb`'s reason: the entry says how the one number is read —
+    /// as the sRGB grey this reader drew it as, where the intent alone would draw it in the
+    /// press's black ink.
+    DefaultGray,
     /// `/DefaultCMYK`, written as an `ICCBased` space over the CMYK profile the operator
     /// supplied, where the file's own destination profile is of another family (`doc/adr/2130`);
     /// at part 4 with none supplied, over the shipped press under `press-assumed`
@@ -1459,6 +1466,11 @@ impl Rewrite {
                  DefaultRGB: an ICCBased space over the ICC sRGB profile, beside a current page \
                  destination profile of another colour family"
             }
+            Self::DefaultGray => {
+                "every resource dictionary explicitly associated with a content stream states a \
+                 DefaultGray: an ICCBased space over a grey profile with sRGB's tone curve, \
+                 beside the CMYK output intent this conversion adds"
+            }
             Self::SuppliedDefaultCmyk => {
                 "every resource dictionary explicitly associated with a content stream states a \
                  DefaultCMYK: an ICCBased space over a CMYK profile - the operator's press \
@@ -2043,6 +2055,7 @@ impl Rewrite {
             Self::IdentificationSchema => "identification-schema",
             Self::DefaultCmyk => "default-cmyk",
             Self::DefaultRgb => "default-rgb",
+            Self::DefaultGray => "default-gray",
             Self::SuppliedDefaultCmyk => "supplied-default-cmyk",
             Self::MarkInfo => "mark-info",
             Self::ParentTreeRebuilt => "parent-tree-rebuilt",
@@ -2254,6 +2267,7 @@ impl<'a> Rewriter<'a> {
             metadata: prepared.metadata.as_ref().ok(),
             default_cmyk: prepared.default_cmyk.as_ref().ok(),
             default_rgb: prepared.default_rgb.as_ref().ok(),
+            default_gray: prepared.default_gray.as_ref().ok(),
             supplied_cmyk: prepared.supplied_cmyk.as_ref().ok(),
             to_unicode: prepared.to_unicode.as_ref().ok(),
             fresh: prepared.fresh.as_ref().ok(),
@@ -2762,6 +2776,7 @@ impl Sites {
             .collect();
         let defaults = if wanted.contains(&Rewrite::DefaultCmyk)
             || wanted.contains(&Rewrite::DefaultRgb)
+            || wanted.contains(&Rewrite::DefaultGray)
             || wanted.contains(&Rewrite::SuppliedDefaultCmyk)
         {
             DefaultSites::of(document, &tree)
@@ -3260,6 +3275,8 @@ struct Rewriter<'a> {
     default_cmyk: Option<&'a DefaultCmyk>,
     /// The `/DefaultRGB` to write, where one is being written (`doc/adr/2114`).
     default_rgb: Option<&'a super::default_rgb::DefaultRgb>,
+    /// The `/DefaultGray` to write, where one is being written (`doc/adr/4066`).
+    default_gray: Option<&'a super::default_gray::DefaultGray>,
     /// The `/DefaultCMYK` over the operator's press profile, where one is being written
     /// (`doc/adr/2130`).
     supplied_cmyk: Option<&'a super::supplied_cmyk::SuppliedCmyk>,

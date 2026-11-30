@@ -106,7 +106,7 @@ pub enum Kind {
     Stated,
     /// `Answer::Loses`: a rewrite the caller has to authorise.
     Loses,
-    /// `Answer::CmykUnderPartTwo`, `Answer::CmykUnderPartFour` and
+    /// `Answer::CmykUnderPartTwo`, `Answer::CmykUnderPartFour`, `Answer::GreyUnderAnyIntent` and
     /// `Answer::RgbUnderPartTwoOrFour`: more than one licence, chosen between on the profile in
     /// hand.
     TwoLicences,
@@ -175,6 +175,7 @@ pub fn standing(requirement: &Requirement) -> Standing {
             Answer::Loses(..) => Kind::Loses,
             Answer::CmykUnderPartTwo
             | Answer::CmykUnderPartFour
+            | Answer::GreyUnderAnyIntent
             | Answer::RgbUnderPartTwoOrFour(_) => Kind::TwoLicences,
             Answer::AsUnderlying(_) => Kind::Underlying,
         });

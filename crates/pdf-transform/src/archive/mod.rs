@@ -149,6 +149,7 @@ mod compact_reals;
 mod component_counts;
 mod config;
 mod decision;
+mod default_gray;
 mod default_rgb;
 mod derived;
 mod destination;

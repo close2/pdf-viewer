@@ -643,11 +643,20 @@ pub enum Loss {
     /// `Identity-H` read as the identity map is the common one. The report names each font and
     /// entry (ADR 3570).
     FontMapsAsRead,
+    /// ISO 19005-2 section 6.2.4.3's `DeviceN` `/DefaultCMYK` is written, whose tint transform is
+    /// ISO 32000-2 §10.4.2.5's conversion, where the `ICCBased` default of the inks this reader
+    /// drew the source through could not be (`doc/adr/4065`).
+    ///
+    /// §8.6.5.6 has the default "shall be used", so every `DeviceCMYK` mark of the output is drawn
+    /// through that formula, which §10.4.2.1 calls a crude approximation and which is up to 115
+    /// levels of 255 away from the assumed inks (`pdf_colour::colour::device_cmyk`); the colours
+    /// the window showed are gone from the page, while the content stream keeps every value.
+    CmykByFormula,
 }
 
 impl Loss {
     /// Every loss this converter knows how to ask about.
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 44] = [
         Self::ImageSmoothing,
         Self::MetadataProperty,
         Self::MetadataPacket,
@@ -691,6 +700,7 @@ impl Loss {
         Self::TaggingOfPreservedMarks,
         Self::DamagedDataAsDecoded,
         Self::FontMapsAsRead,
+        Self::CmykByFormula,
     ];
 
     /// The word a caller authorises it by.
@@ -740,6 +750,7 @@ impl Loss {
             Self::TaggingOfPreservedMarks => "tagging-of-preserved-marks",
             Self::DamagedDataAsDecoded => "damaged-data-as-decoded",
             Self::FontMapsAsRead => "font-maps-as-read",
+            Self::CmykByFormula => "cmyk-by-formula",
         }
     }
 
@@ -1070,6 +1081,13 @@ impl Loss {
                  producer's words at those places are gone, which another reader may have read by \
                  a convention of its own, and the report names each font and entry"
             }
+            Self::CmykByFormula => {
+                "every DeviceCMYK colour is read through a DeviceN DefaultCMYK whose tint \
+                 transform is ISO 32000-2 10.4.2.5's conversion into sRGB, because no ICC \
+                 default of the inks this viewer drew them with could be written; the content \
+                 stream keeps every value, and the page draws those colours as that formula's \
+                 crude approximation, up to 115 levels of 255 from what the window showed"
+            }
         }
     }
 
@@ -1257,6 +1275,8 @@ pub struct Authorisations {
     pub damaged_data_as_decoded: bool,
     /// Whether [`Loss::FontMapsAsRead`] was authorised.
     pub font_maps_as_read: bool,
+    /// Whether [`Loss::CmykByFormula`] was authorised.
+    pub cmyk_by_formula: bool,
 }
 
 impl Authorisations {
@@ -1307,6 +1327,7 @@ impl Authorisations {
             Loss::TaggingOfPreservedMarks => self.tagging_of_preserved_marks,
             Loss::DamagedDataAsDecoded => self.damaged_data_as_decoded,
             Loss::FontMapsAsRead => self.font_maps_as_read,
+            Loss::CmykByFormula => self.cmyk_by_formula,
         }
     }
 
@@ -1364,6 +1385,7 @@ impl Authorisations {
             Loss::TaggingOfPreservedMarks => self.tagging_of_preserved_marks = true,
             Loss::DamagedDataAsDecoded => self.damaged_data_as_decoded = true,
             Loss::FontMapsAsRead => self.font_maps_as_read = true,
+            Loss::CmykByFormula => self.cmyk_by_formula = true,
         }
     }
 }
@@ -1585,6 +1607,13 @@ pub(super) enum Answer {
     /// `DeviceCMYK` under PDF/A-4 is refused unless a CMYK profile is supplied. That is the
     /// standard's difference rather than this converter's.
     CmykUnderPartTwo,
+    /// ISO 19005 section 6.2.4.3's `DeviceGray` sentence, which admits a device independent
+    /// `/DefaultGray` beside a PDF/A output intent of any family (`doc/adr/4066`).
+    ///
+    /// [`decide`] takes the `/DefaultGray` where the preparation built one — the intent is a CMYK
+    /// one this conversion adds, under which a grey would draw as the press's black ink, and the
+    /// document draws in `DeviceGray` — and the output intent otherwise.
+    GreyUnderAnyIntent,
     /// ISO 19005-4 section 6.2.4.3's `DeviceCMYK` sentence, which admits a CMYK output intent or
     /// a device independent `/DefaultCMYK` and states no `DeviceN` half.
     ///
@@ -1652,6 +1681,11 @@ impl Answer {
             Self::CmykUnderPartFour => [
                 Some(Rewrite::OutputIntent),
                 Some(Rewrite::SuppliedDefaultCmyk),
+                None,
+            ],
+            Self::GreyUnderAnyIntent => [
+                Some(Rewrite::OutputIntent),
+                Some(Rewrite::DefaultGray),
                 None,
             ],
             Self::RgbUnderPartTwoOrFour(Some(_)) => {
@@ -1854,6 +1888,7 @@ pub(super) fn answered_without_authorisation(requirement: &str) -> bool {
                     | Answer::OrStated(..)
                     | Answer::CmykUnderPartTwo
                     | Answer::CmykUnderPartFour
+                    | Answer::GreyUnderAnyIntent
                     | Answer::RgbUnderPartTwoOrFour(_)
             )
     })
@@ -2061,8 +2096,9 @@ const NOT_BUILT_YET: &str = "this converter does not yet meet this requirement; 
 /// **Read off [`REMEDIES`] rather than written down a second time**, so that a `preserve` remedy
 /// cannot name a rewrite the table would not have taken for the site: what `preserve` changes is
 /// where the content goes, never what makes the file conform. `None` for a requirement the table
-/// does not answer, and for [`Answer::CmykUnderPartTwo`], [`Answer::CmykUnderPartFour`] and
-/// [`Answer::RgbUnderPartTwoOrFour`], whose rewrites the profile in hand picks between.
+/// does not answer, and for [`Answer::CmykUnderPartTwo`], [`Answer::CmykUnderPartFour`],
+/// [`Answer::GreyUnderAnyIntent`] and [`Answer::RgbUnderPartTwoOrFour`], whose rewrites the
+/// profile in hand picks between.
 pub(super) fn rewrite_for(id: &str) -> Option<Rewrite> {
     let remedy = REMEDIES.iter().find(|remedy| remedy.requirement == id)?;
     match remedy.answer {
@@ -2071,6 +2107,7 @@ pub(super) fn rewrite_for(id: &str) -> Option<Rewrite> {
         }
         Answer::CmykUnderPartTwo
         | Answer::CmykUnderPartFour
+        | Answer::GreyUnderAnyIntent
         | Answer::RgbUnderPartTwoOrFour(_)
         | Answer::AsUnderlying(_) => None,
         Answer::OrStated(inner, ..) => match inner {
@@ -2690,6 +2727,26 @@ fn answer_of(answer: Answer, authorised: Authorisations, prepared: &Prepared) ->
         Answer::CmykUnderPartTwo => cmyk_answer_under_part_two(prepared, authorised),
         Answer::CmykUnderPartFour => cmyk_answer_under_part_four(prepared, authorised),
         Answer::RgbUnderPartTwoOrFour(family) => rgb_answer(family, authorised, prepared),
+        Answer::GreyUnderAnyIntent => {
+            if prepared.default_gray.is_ok() {
+                return Decision::Stated {
+                    rewrite: Rewrite::DefaultGray,
+                    reinterprets: super::default_gray::REINTERPRETS,
+                };
+            }
+            // Where none was built beside an intent that moves the grey, the sentence says so.
+            let sentence = match &prepared.intent {
+                Ok(intent) if super::default_gray::beside(intent) => {
+                    colour_and_graphics::GREY_AS_THE_PRESS_BLACK
+                }
+                _ => colour_and_graphics::OUTPUT_INTENT_REINTERPRETS,
+            };
+            answer_of(
+                Answer::Stated(None, Rewrite::OutputIntent, sentence),
+                authorised,
+                prepared,
+            )
+        }
         Answer::Stated(family, Rewrite::OutputIntent, reinterprets) => match &prepared.intent {
             Err(because) => Decision::Refused(*because),
             // ISO 19005 section 6.2.4.3 licenses a device colour space through a destination

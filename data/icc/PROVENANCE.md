@@ -193,3 +193,19 @@ four texts, by the argument the sRGB section makes for version 2 — of class `p
 with an `XYZ ` connection space and the ten tags that text's Table 29 requires. Its `desc` says what
 it is: this renderer's `DeviceCMYK`, not a physical press. Its `cprt` places it in the public
 domain; nobody else's work is in it. The construction and its measured bounds are ADR 2700.
+
+## The grey this renderer draws
+
+`quorra-srgb-grey.icc` is **generated, not downloaded**: `pdf_colour::colour::srgb_grey_profile`
+writes it from IEC 61966-2-1's decoding, the tone curve of the sRGB grey of equal components every
+uncharacterised `DeviceGray` colour is drawn as (ISO 32000-2 10.4.2.2), and
+`cargo run -p pdf-colour --example write_srgb_grey_profile -- data/icc/quorra-srgb-grey.icc`
+regenerates it; its own `the_checked_in_profile_is_what_the_generator_writes_every_time` fails
+while the file and the generator disagree. A PDF/A conversion that adds a CMYK output intent writes
+it as an `ICCBased` `/DefaultGray`, so that the greys draw as the window drew them rather than as the
+press's black ink (`doc/adr/4066`).
+
+It is an ICC.1:1998-09 monochrome display profile, version 2.2.0 as the inks' profile is, of class
+`mntr` over `GRAY` with an `XYZ ` connection space and the four tags that text requires of one
+(`desc`, `cprt`, `wtpt`, `kTRC`). Its `cprt` places it in the public domain; nobody else's work is
+in it.

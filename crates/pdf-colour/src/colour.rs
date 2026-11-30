@@ -37,6 +37,7 @@ mod conversion;
 mod device_cmyk;
 mod entries;
 mod extended_srgb;
+mod grey_profile;
 mod grey_route;
 mod ink_search;
 mod inks_profile;
@@ -55,6 +56,7 @@ pub(crate) use cie::{D50, lab_to_xyz, srgb_to_xyz_d50, xyz_d50_to_srgb, xyz_to_l
 pub use compositing::{Compositing, Plane};
 pub use conversion::{Conversion, ConversionContext, InkScale};
 pub use extended_srgb::{ExtendedEncoding, ExtendedSrgb};
+pub use grey_profile::{DESCRIPTION as GREY_PROFILE_DESCRIPTION, srgb_grey_profile};
 pub use grey_route::{GreyIdentity, GreyRoute};
 pub(crate) use ink_search::solve_three;
 pub use inks_profile::{

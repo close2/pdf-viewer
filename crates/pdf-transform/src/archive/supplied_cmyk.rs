@@ -64,21 +64,17 @@ use pdf_syntax::object::{Name, Object, ObjectId};
 use super::decision::Because;
 use super::prepare::{Intent, Spare};
 
-/// What a `/DefaultCMYK` is prepared to answer, which differs by part (`doc/adr/2795`).
+/// What a `/DefaultCMYK` is prepared to answer: every `DeviceCMYK` use, at either part
+/// (`doc/adr/4065`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Reach {
-    /// ISO 19005-4: every `DeviceCMYK` use, and `zero_modes` is whether the caller authorised
-    /// [`Loss::OverprintMode`](super::decision::Loss::OverprintMode).
-    PartFour {
-        /// Whether a mark's overprint mode 1 may be written 0 beside the default.
-        zero_modes: bool,
-        /// Whether the pages a mark is blended in four components on are photographed
-        /// (`super::overprint::blended_pages`, `doc/adr/3358`), so that the default answers the
-        /// marks on every other page.
-        photographed: bool,
-    },
-    /// ISO 19005-2: a stand-in for a supply answers only a group blending in `DeviceCMYK`.
-    PartTwo,
+pub(super) struct Reach {
+    /// Whether the caller authorised [`Loss::OverprintMode`](super::decision::Loss::OverprintMode),
+    /// so that a mark's overprint mode 1 may be written 0 beside the default.
+    pub(super) zero_modes: bool,
+    /// Whether the pages a mark is blended in four components on are photographed
+    /// (`super::overprint::blended_pages`, `doc/adr/3358`), so that the default answers the
+    /// marks on every other page. Only part 4 photographs them.
+    pub(super) photographed: bool,
 }
 
 /// Whose statement of the press a `/DefaultCMYK` is.
@@ -292,17 +288,6 @@ pub(super) fn draws_in_cmyk(survey: &Survey) -> bool {
         })
 }
 
-/// Whether a transparency group this survey walked blends in `DeviceCMYK` with no `DefaultCMYK`
-/// in force: the one use part 2's `DeviceN` default cannot answer, because ISO 32000-2 §11.6.6's
-/// Table 145 excludes `DeviceN` from a group's colour space, and remaps a device one through the
-/// defaults of the current resource dictionary, so a `DeviceN` default there would make the group
-/// blend in a space the table forbids.
-pub(super) fn blends_in_cmyk(survey: &Survey) -> bool {
-    survey.group_spaces().iter().any(|group| {
-        group.kind == SpaceKind::Device(DeviceFamily::Cmyk) && group.default.explicit.is_none()
-    })
-}
-
 /// Whether a `DeviceCMYK` mark painted under a non-zero overprint mode leaves that mode only
 /// through the graphics state the file's own `ICCBased` CMYK marks already ask
 /// `overprint::zeroing` to set to 0.
@@ -320,20 +305,18 @@ fn zeroed_with_the_icc_marks(survey: &Survey, mark: &ProcessCmykOverprint) -> bo
 
 /// Prepares the `/DefaultCMYK`: the operator's profile as a stream, and the `ICCBased` array.
 ///
-/// `assumed` is what stands in for a supply where the target is part 4, or part 2 where a group's
-/// `CS` failed, and whose statement it is: the operator's configured press or the profile this program ships where the caller
-/// authorised [`Loss::PressAssumed`](super::decision::Loss::PressAssumed), and the assumed inks'
-/// profile otherwise. It is read only when the operator supplied none: a supply outranks it,
-/// including one that is not a CMYK profile.
+/// `assumed` is what stands in for a supply, and whose statement it is: the operator's configured
+/// press or the profile this program ships where the caller authorised
+/// [`Loss::PressAssumed`](super::decision::Loss::PressAssumed), and the assumed inks' profile
+/// otherwise. It is read only when the operator supplied none: a supply outranks it, including one
+/// that is not a CMYK profile.
 ///
-/// `reach` is what the default is written to answer: at part 4 every `DeviceCMYK` use, with
-/// `zero_modes` saying whether the caller authorised [`Loss::OverprintMode`](super::decision::Loss::OverprintMode),
-/// where the default is the only licence for `DeviceCMYK` left: a `DeviceCMYK` mark overprinting
-/// under mode 1 then has its graphics state's mode written 0 beside the default rather than
-/// keeping the default from being written (`doc/adr/2749`). At part 2 the mode is never zeroed,
-/// because its `DeviceN` default leaves the marks `DeviceCMYK` and costs nothing, and a stand-in
-/// for a supply answers only a transparency group blending in `DeviceCMYK` ([`blends_in_cmyk`]);
-/// a profile the operator supplied answers every use as at part 4 (`doc/adr/2795`).
+/// `reach` says what the default may cost: it answers every `DeviceCMYK` use, and with
+/// `zero_modes` a `DeviceCMYK` mark overprinting under mode 1 has its graphics state's mode
+/// written 0 beside the default rather than keeping the default from being written
+/// (`doc/adr/2749`). At part 2 too: the `DeviceN` default that would otherwise answer the marks
+/// draws them through §10.4.2.5's formula and not through the inks the source was drawn with, so
+/// it is the fallback and a named loss, not the free answer (`doc/adr/4065`).
 pub(super) fn prepare(
     document: &Document,
     intent: &Intent,
@@ -358,26 +341,15 @@ pub(super) fn prepare(
     if !cmyk {
         return Err(Because::NotBuiltYet(SUPPLIED_NOT_CMYK));
     }
-    // A stand-in at part 2 answers only a group, because a mark there has the `DeviceN` default.
-    let (zero_modes, groups_only) = match reach {
-        Reach::PartFour { zero_modes, .. } => (zero_modes, false),
-        Reach::PartTwo => (false, true),
-    };
-    let photographed = match (reach, survey) {
-        (
-            Reach::PartFour {
-                photographed: true, ..
-            },
-            Some(survey),
-        ) => super::overprint::blended_pages(survey),
+    let Reach {
+        zero_modes,
+        photographed,
+    } = reach;
+    let photographed = match (photographed, survey) {
+        (true, Some(survey)) => super::overprint::blended_pages(survey),
         _ => BTreeSet::new(),
     };
-    let needed = if groups_only && supplied.is_none() {
-        blends_in_cmyk
-    } else {
-        draws_in_cmyk
-    };
-    if !survey.is_some_and(needed) {
+    if !survey.is_some_and(draws_in_cmyk) {
         return Err(Because::NotBuiltYet(NOTHING_IN_CMYK));
     }
     // A `DefaultCMYK` turns every `DeviceCMYK` mark under the mode into an `ICCBased` one, which

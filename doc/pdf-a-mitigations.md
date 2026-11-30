@@ -896,16 +896,16 @@ ISO 19005-2 6.2.4.3, ISO 19005-4 6.2.4.3 · all six · today **built**: the outp
   `/DefaultCMYK` beside a file's own intent of another family — the same rows, the group, base
   and alternate rows included, reported and recorded in `xmpMM:History` as the operator's
   statement (ADR 2130, `crates/pdf-transform/src/archive/supplied_cmyk.rs`). With nothing
-  supplied, part 4 takes one of the two routes below; part 2 keeps its `DeviceN` default.
+  supplied, either part takes one of the two routes below (ADR 4065).
 - **The assumed press, the loss `press-assumed`** (A694 item 2, ADR 2518) — at part 4, with
   nothing supplied and the loss authorised, the CMYK profile this program ships (GRACoL 2006) is
   written as that `/DefaultCMYK`, named in the report and in `xmpMM:History`; an operator's profile
   outranks it and costs nothing. `as-if-printed` answers the row `discard`, `as-shown` leaves it at
   `stop`. **`as-if-printed` means "as if printed and scanned"** (the owner's words, A694): a lower
   bound on what may be lost if a company printed the document and scanned the print, never an
-  instruction to imitate printing — the profile assumes a press and does not simulate one. Part 2 is
-  not offered it: its `DeviceN` default states no press.
-- **The assumed inks** (A694 item 2 (b), A780, ADRs 2700 and 2747) — at part 4, with nothing
+  instruction to imitate printing — the profile assumes a press and does not simulate one. Part 2
+  takes it as part 4 does (ADR 4065).
+- **The assumed inks** (A694 item 2 (b), A780, ADRs 2700, 2747 and 4065) — at either part, with nothing
   supplied and `press-assumed` not authorised (`as-shown`, `no-data-loss`, `state-every-loss`, and
   every other profile), the profile of this reader's own assumed inks
   (`data/icc/quorra-assumed-inks.icc`) is written as that `/DefaultCMYK`: a statement and no loss,
@@ -917,7 +917,20 @@ ISO 19005-2 6.2.4.3, ISO 19005-4 6.2.4.3 · all six · today **built**: the outp
   report and the file's history, and keep ADR 2518's refusal elsewhere and where the mark is
   blended in four components (ADR 2750) — except under a profile granting `page-as-image`
   (`as-if-printed`), which photographs that page as drawn and writes the default for the rest
-  (ADR 3358).
+  (ADR 3358, part 4 only).
+- **The formula, the loss `cmyk-by-formula`** (ADR 4065) — part 2's other licence, the `DeviceN`
+  `/DefaultCMYK` whose tint transform is ISO 32000-2 10.4.2.5's conversion, is written only where
+  neither route above can be (a mark overprinting under mode 1 whose mode may not be written 0, a
+  walk a bound stopped): ISO 32000-2 8.6.5.6 has the default used for every `DeviceCMYK` mark, which
+  then draws through that formula, up to 115 levels of 255 from the inks the window drew it
+  through. A loss by name, which `state-every-loss` takes and states on its appended page and
+  every other shipped profile refuses.
+- **The neutral grey, `/DefaultGray`** (ADR 4066) — beside a CMYK intent this conversion adds,
+  section 6.2.4.3 of both parts has `DeviceGray` drawn as the press's black ink alone; where the
+  file paints grey, an `ICCBased` `/DefaultGray` over `data/icc/quorra-srgb-grey.icc` (sRGB's tone
+  curve) states the grey the window drew, a statement and no loss. It is withheld from a file that
+  composites grey in four components (a soft mask built of grey), where the black ink is what the
+  source drew too, and the `DeviceGray` row's sentence then says the greys move.
 - **The operator's press, named once** (A784, ADRs 2704 and 2705) — `[profile] press =
   "<file.icc>"` in an operator's configuration, a relative path taken from that file's directory,
   stands in for GRACoL wherever `press-assumed` is taken: the intent ADR 2701 writes and the
