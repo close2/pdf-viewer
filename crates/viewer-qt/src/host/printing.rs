@@ -24,6 +24,11 @@ pub(super) struct PrintJob {
     /// The last sheet a page chose by its size and the core was told of, so that a run of pages
     /// of one size states it once (ADR 2919).
     paper_by_page: Option<(f32, f32)>,
+    /// Whether a page of this job has been drawn, which is what makes its end a job that was sent.
+    drawn_any: bool,
+    /// One sentence for each page that did not print, kept for the job's last word: each page's
+    /// sentences replace the last page's in the status line (ADR 4045).
+    unprinted: Vec<String>,
 }
 
 /// One printed page, rasterised and waiting for the C++ side to paint it.
@@ -72,6 +77,8 @@ impl Host {
             defaults,
             scaling_held,
             paper_by_page: None,
+            drawn_any: false,
+            unprinted: Vec::new(),
         });
         self.update.print_dialogue = true;
         self.say(&format!(
@@ -229,9 +236,36 @@ impl Host {
     /// Draws one page of the job on the processor — the backend this project's oracle is.
     ///
     /// `[width, height]` in samples, `[0, 0]` where the page is not this document's to print or
-    /// its marks will not go onto a raster at the job's resolution. Every such refusal is a
-    /// sentence in [`Self::print_reports`] rather than a blank sheet (trap 5).
+    /// its marks will not go onto a raster at the job's resolution. Every such refusal is said,
+    /// and kept for [`Self::print_finish`]'s last word, rather than left a blank sheet (trap 5).
     pub(crate) fn print_page(&mut self, page: usize) -> Vec<u32> {
+        let size = self.draw_print_page(page);
+        let reports = self
+            .printed
+            .as_ref()
+            .map_or_default(|printed| printed.reports.clone());
+        for report in &reports {
+            self.say(report);
+        }
+        if let Some(job) = self.print.as_mut() {
+            job.drawn_any = true;
+            if size == [0, 0] {
+                let number = page.saturating_add(1);
+                // A refusal that already names its page — the rasteriser's, and the core's for a
+                // target it will not make — is kept as it was said.
+                let sentence = match reports.last() {
+                    Some(last) if last.starts_with(&format!("page {number} ")) => last.clone(),
+                    Some(last) => format!("page {number} did not print: {last}"),
+                    None => format!("page {number} did not print"),
+                };
+                job.unprinted.push(sentence);
+            }
+        }
+        size
+    }
+
+    /// [`Self::print_page`]'s drawing, with its reports left in [`Self::printed`].
+    fn draw_print_page(&mut self, page: usize) -> Vec<u32> {
         self.printed = None;
         let Answer::PrintPage(printed) = self.state.viewer.query(Query::PrintPage(page)) else {
             return vec![0, 0];
@@ -280,21 +314,27 @@ impl Host {
             .map_or(&[], |raster| raster.data.as_slice())
     }
 
-    /// What could not be drawn on it, one sentence apiece.
-    pub(crate) fn print_reports(&self) -> Vec<String> {
-        self.printed
-            .as_ref()
-            .map_or_default(|printed| printed.reports.clone())
-    }
-
     /// The end of the operation — §8.11.4.5's "then all groups shall revert to their prior
     /// states". Harmless where none is running, which is what lets the window send it from
     /// wherever its job actually ended.
+    ///
+    /// Where a page of the job was drawn, the job was sent, and its last word says so and names
+    /// every page that did not print: a refused page is a blank cell on the sheet, and the window's
+    /// last sentence is the one a person reads (review 2392-Q03, ADR 4045).
     pub(crate) fn print_finish(&mut self) {
+        let last = self.print.take().filter(|job| job.drawn_any).map(|job| {
+            if job.unprinted.is_empty() {
+                "the print job was sent".to_owned()
+            } else {
+                format!("the print job was sent, but {}", job.unprinted.join("; "))
+            }
+        });
         self.dispatch(Command::Print(Printing::Finish));
         self.printing = false;
-        self.print = None;
         self.printed = None;
+        if let Some(last) = last {
+            self.say(&last);
+        }
     }
 }
 

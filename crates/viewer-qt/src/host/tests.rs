@@ -8,6 +8,7 @@ mod played_here;
 mod print_defaults_spec_audit;
 mod shown_here;
 mod trusted_lists_shift_t;
+mod window_checks;
 
 use super::forms::describe_kind;
 use super::panels::{flatten, pages_panel_index};
@@ -886,6 +887,88 @@ fn the_print_path_answers_a_dialogue_without_one_being_on_the_screen() {
         host.print_job().pages,
         0,
         "and no job to open a dialogue on"
+    );
+}
+
+/// A document's `dc:title` reaches the title bar through `viewer_host::untrusted`: a right-to-left
+/// override it states is written as its escape, not obeyed by the window manager (ADRs 4040, 4044).
+#[test]
+fn a_documents_title_reaches_the_title_bar_escaped() {
+    let directory = std::env::temp_dir().join(format!("quorra-qt-override-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("a temporary directory");
+    let path = directory.join("titled.pdf");
+    let packet = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF \
+        xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description \
+        rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title><rdf:Alt>\
+        <rdf:li xml:lang=\"x-default\">fdp.\u{202e}exe</rdf:li></rdf:Alt></dc:title>\
+        </rdf:Description></rdf:RDF></x:xmpmeta>";
+    let metadata = format!(
+        "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{packet}\nendstream",
+        packet.len()
+    );
+    std::fs::write(
+        &path,
+        written(&[
+            "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /ViewerPreferences \
+             << /DisplayDocTitle true >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> >>",
+            &metadata,
+        ]),
+    )
+    .expect("the document is written");
+    let host = opened(&path);
+    std::fs::remove_dir_all(&directory).expect("the temporary directory is removed");
+    let title = host.title();
+    assert!(
+        title.starts_with("fdp.\\u{202e}exe"),
+        "the override is written as its escape: {title:?}"
+    );
+    assert!(
+        !title.chars().any(viewer_host::untrusted::escaped),
+        "the override reached the title: {title:?}"
+    );
+}
+
+/// 2392-Q03: a page that did not print is named in the job's last word, not only in a status
+/// line the next page's sentence replaces — and that word goes through `Host::say`, so the
+/// terminal carries it too (ADR 4045, trap 5).
+#[test]
+fn a_page_that_did_not_print_is_named_in_the_jobs_last_word() {
+    let directory =
+        std::env::temp_dir().join(format!("quorra-qt-unprinted-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("a temporary directory");
+    let path = directory.join("vast.pdf");
+    // §14.11.2.1's largest box, 14 400 units, at §7.7.3.3's `/UserUnit` 10: two hundred
+    // inches a side, which no raster at a printer's resolution holds.
+    std::fs::write(
+        &path,
+        written(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 14400 14400] /UserUnit 10 /Resources << >> >>",
+        ]),
+    )
+    .expect("the document is written");
+    let mut host = opened_under(&path, viewer_core::RestrictionLevel::Off);
+    std::fs::remove_dir_all(&directory).expect("the temporary directory is removed");
+    host.key(0x50, true, false);
+    assert!(
+        host.take_update().print_dialogue,
+        "the grant asks for a dialogue"
+    );
+    // At actual size, so the page is not shrunk onto the sheet.
+    host.print_paper(595.0, 842.0, 600.0, 0, 1);
+    assert_eq!(
+        host.print_page(0),
+        vec![0, 0],
+        "the page is refused at this size"
+    );
+    host.print_finish();
+    let last = host.status();
+    assert!(
+        last.starts_with("the print job was sent, but page 1 "),
+        "the job's last word names the page: {last:?}"
     );
 }
 

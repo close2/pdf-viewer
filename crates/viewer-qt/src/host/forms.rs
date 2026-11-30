@@ -255,7 +255,11 @@ impl Host {
             self.state
                 .trace
                 .say(Topic::Access, format_args!("refused: {said}"));
-            eprintln!("note: {said}");
+            // The name is the document's, and a terminal reads control sequences (ADR 4040).
+            eprintln!(
+                "note: {}",
+                viewer_host::untrusted::said(&said, viewer_host::untrusted::SENTENCE_BYTES)
+            );
         }
         found.unwrap_or(-1)
     }

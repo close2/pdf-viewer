@@ -951,14 +951,13 @@ pub mod ffi {
         /// Draws one page of the job on the processor and says how large the raster is.
         ///
         /// Width then height in samples, both zero where the page is not this document's to
-        /// print or its marks will not go onto a raster at the job's resolution — which is said
-        /// in `print_reports` rather than swallowed (trap 5).
+        /// print or its marks will not go onto a raster at the job's resolution — which is said,
+        /// and named again in the job's last word, rather than swallowed (trap 5, ADR 4045).
         fn print_page(self: &mut Host, page: usize) -> Vec<u32>;
         /// That page's pixels, row-major RGBA8 with no padding, as `QtFrame`'s are.
         fn print_page_pixels(self: &Host) -> &[u8];
-        /// What could not be drawn on it, one sentence apiece.
-        fn print_reports(self: &Host) -> Vec<String>;
-        /// The end of the operation — §8.11.4.5's revert. Harmless where none is running.
+        /// The end of the operation — §8.11.4.5's revert — and, where pages were drawn, the job's
+        /// last word, naming each that did not print. Harmless where none is running.
         fn print_finish(self: &mut Host);
 
         /// The archive dialogue's title (ADR 1966).
@@ -1209,6 +1208,9 @@ pub mod ffi {
         fn painted(self: &mut Host, bytes: usize, nanos: u64);
         /// One sentence from the C++ side, on the topic a host's window belongs to.
         fn note(self: &Host, what: &str);
+        /// One sentence the window says to a person: the status line and standard output, as
+        /// every sentence of the host's own is said (`Host::say`).
+        fn say_for_the_window(self: &mut Host, what: &str);
 
         /// `viewer_host::popup::reached_stop`: which of a paragraph's stops, at `positions` from
         /// its left margin nearest it first, a tab starting at `from` reaches; −1 where none lies
@@ -1248,5 +1250,10 @@ pub mod ffi {
         /// is a millisecond count after which the application quits by itself and is what makes
         /// an `Xvfb` run terminate; zero means never, which is what a person gets.
         fn run_qt_host(host: Box<Host>, quit_after: i32) -> i32;
+
+        /// The window built around `host` on Qt's offscreen platform and checked from inside: one
+        /// sentence per failed check (`cpp/host.h`). `chosen` is an existing file for the
+        /// file-select chooser to be answered with.
+        fn window_checks(host: Box<Host>, chosen: &str) -> Vec<String>;
     }
 }
