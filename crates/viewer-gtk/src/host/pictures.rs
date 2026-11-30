@@ -29,15 +29,15 @@ thread_local! {
     static SHOWING: RefCell<Vec<Weak<RefCell<Host>>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The wake for the video player `me` makes at its first clip: GTK's main context, invoked from
-/// the decoding thread.
+/// The wake for the video player `me` makes at its first clip: a call queued on GTK's main
+/// context from the decoding thread.
 pub(super) fn wake(me: Weak<RefCell<Host>>) -> viewer_host::sound::Wake {
     SHOWING.with(|showing| {
         let mut showing = showing.borrow_mut();
         showing.retain(|window| window.strong_count() > 0);
         showing.push(me);
     });
-    Box::new(|| glib::MainContext::default().invoke(seen))
+    Box::new(|| super::on_gtk_s_thread(seen))
 }
 
 /// What the wake runs on GTK's thread: one look at each window's pictures.

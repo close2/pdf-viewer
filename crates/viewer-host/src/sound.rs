@@ -173,6 +173,26 @@ impl Listening {
                 SoundTime::At(clock.heard_time(now))
             })
     }
+
+    /// A sound given to the player and not yet begun, as a clip's pictures see it before the
+    /// player's thread has opened the device or refused it.
+    #[cfg(test)]
+    pub(crate) fn not_yet_begun() -> Self {
+        Self {
+            clock: Arc::new(Mutex::new(None)),
+            listened: Arc::new(Mutex::new(Listened::default())),
+            ticket: 1,
+        }
+    }
+
+    /// The player's thread having refused this sound, which [`Self::time`] then reads as over.
+    #[cfg(test)]
+    pub(crate) fn refused(&self) {
+        self.listened
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .over = self.ticket;
+    }
 }
 
 /// One sound to play, from [`viewer_core::Event::Media`]'s `sound`.

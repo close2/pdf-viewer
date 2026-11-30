@@ -133,6 +133,34 @@ fn the_newest_due_picture_is_shown_and_the_ones_it_passes_are_dropped_late() {
     );
 }
 
+/// A clip whose sound has not begun is looked at again while it waits, before any picture has
+/// been taken from the decoding thread's queue as well as after: the wakes that announced its
+/// pictures may all have come while the sound waited, and the sound's refusal wakes nothing here,
+/// so a window that waited for a wake would never show the clip (ADR 4097).
+#[test]
+fn a_clip_waiting_for_its_sound_is_looked_at_again_before_it_holds_a_picture() {
+    let (mut player, outbox, began) = holding(shown(1.0));
+    let sound = Listening::not_yet_begun();
+    if let Some(hand) = player.in_hand.as_mut() {
+        hand.sound = Some(sound.clone());
+    }
+    send(&outbox, 1, 0);
+    assert!(
+        player.due(began).is_none(),
+        "the picture waits for the sound"
+    );
+    assert!(
+        player.next_due(began).is_some(),
+        "a clip waiting for its sound has a time to be looked at again"
+    );
+    sound.refused();
+    let shown = player.due(began + Duration::from_millis(5));
+    assert!(
+        shown.is_some_and(|frame| frame.at == Duration::ZERO),
+        "the sound refused, its pictures play on"
+    );
+}
+
 #[test]
 fn a_picture_of_a_pass_the_window_has_left_is_never_shown() {
     let (mut player, outbox, began) = holding(shown(1.0));

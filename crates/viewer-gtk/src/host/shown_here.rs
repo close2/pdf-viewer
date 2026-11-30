@@ -434,7 +434,10 @@ fn a_full_screen_window_goes_on_the_monitor_its_specifier_names_in_the_gtk_windo
 /// ISO 32000-2 §13.4's Table 306 `/Poster` `true` in the GTK window: once the window says it shows
 /// video, the movie's first picture is decoded beside it and held up over the movie annotation in
 /// a widget of its own (ADR 3609); activated, the movie plays in its place and the poster is taken
-/// down, and a press on Table 307's bar pauses it (ADR 3610).
+/// down, and a press on Table 307's bar pauses it (ADR 3610). Table 307's `/Mode /Open` gives the
+/// clip no end, its last picture held until it is stopped, so however slowly the loop turns the
+/// movie is still in its place when the condition is read; a clip stalled while it waited for its
+/// refused sound never was (ADR 4097).
 #[test]
 fn a_movie_s_poster_is_held_up_until_it_plays_in_the_gtk_window() {
     let document = temporary("poster.pdf");

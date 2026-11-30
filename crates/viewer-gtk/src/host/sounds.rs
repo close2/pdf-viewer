@@ -21,15 +21,15 @@ thread_local! {
     static HEARING: RefCell<Vec<Weak<RefCell<Host>>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The wake for the player `me` makes at its first sound: GTK's main context, invoked from the
-/// player's thread.
+/// The wake for the player `me` makes at its first sound: a call queued on GTK's main context
+/// from the player's thread.
 pub(super) fn wake(me: Weak<RefCell<Host>>) -> viewer_host::sound::Wake {
     HEARING.with(|hearing| {
         let mut hearing = hearing.borrow_mut();
         hearing.retain(|window| window.strong_count() > 0);
         hearing.push(me);
     });
-    Box::new(|| glib::MainContext::default().invoke(heard))
+    Box::new(|| super::on_gtk_s_thread(heard))
 }
 
 /// What the wake runs on GTK's thread: one look at each window's player.

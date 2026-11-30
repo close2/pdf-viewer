@@ -1115,24 +1115,27 @@ impl VideoPlayer {
         })
     }
 
-    /// When the window should next ask [`Self::due`], for a window that sleeps until then: the
-    /// next picture's time, or — once a pass's decode has ended — the moment its last picture has
-    /// been up for its interval, when the pass ends. `None` where nothing is waiting for a time,
-    /// and the decoding thread's wake is what comes next.
+    /// When the window should next ask [`Self::due`], for a window that sleeps until then: shortly,
+    /// while the clip waits for its sound to begin; else the next picture's time, or — once a
+    /// pass's decode has ended — the moment its last picture has been up for its interval, when
+    /// the pass ends. `None` where nothing is waiting for a time, and the decoding thread's wake is
+    /// what comes next.
     #[must_use]
     pub fn next_due(&self, now: Instant) -> Option<Instant> {
         let hand = self.in_hand.as_ref().filter(|hand| hand.running)?;
+        // A clip waiting for its sound to begin is looked at again shortly: the sound's start, or
+        // its refusal, wakes nothing here. That holds before a picture is taken as well as after,
+        // because [`Self::due`] takes none while the sound waits, and the decoding thread's wakes
+        // for its pictures may all have come by then (ADR 4097).
+        let Some(time) = hand.peek_time(now) else {
+            return now.checked_add(WAITING_LOOK);
+        };
         let at = match (&hand.next, &hand.over) {
             (Some((at, _)), _) => hand.timeline.in_pass(*at),
             // The pass's end has nothing after it to wake the window, so it is a time of its own;
             // an infinite duration's has none.
             (None, Some(_)) => hand.ends()?,
             (None, None) => return None,
-        };
-        // A clip waiting for its sound to begin is looked at again shortly: the sound's start
-        // wakes nothing here.
-        let Some(time) = hand.peek_time(now) else {
-            return now.checked_add(WAITING_LOOK);
         };
         let wait = hand.pass_start.saturating_add(at).saturating_sub(time);
         now.checked_add(wait)

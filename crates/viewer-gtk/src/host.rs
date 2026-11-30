@@ -88,6 +88,22 @@ mod window;
 use notes::{NoteEditor, PlacedPopup};
 use window::build_window;
 
+/// Queues `call` on GTK's main context from another thread — a decoding, playing or drawing
+/// thread's wake — so that it runs on the thread that turns the context, where the windows its
+/// thread-local list holds live (ADR 4096).
+///
+/// Never `MainContext::invoke`: where the context has no owner at that moment, `invoke` runs the
+/// call at once on the waking thread, whose list is empty, so the wake is lost; and for the call's
+/// length that thread owns the context, so GTK's own thread panics at its next local source. A
+/// loop that owns its context throughout, as `gtk4::Application::run` does, never meets either; a
+/// loop that turns it one iteration at a time meets both. The priority is `invoke`'s own.
+fn on_gtk_s_thread(call: fn()) {
+    glib::idle_add_full(glib::Priority::DEFAULT, move || {
+        call();
+        glib::ControlFlow::Break
+    });
+}
+
 /// What a window does with the word a person pressed on one of `Host::put_a_question`'s two
 /// buttons.
 ///
