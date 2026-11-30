@@ -34,7 +34,8 @@
 //!
 //! **Diagnostics go to stderr, always.** stdout carries bytes (under `-o -`) or the report, never
 //! prose — the same discipline as `tools/pdf-retrieve`. The exit status is RFC 0002 section 4.4's:
-//! 0 clean, 2 the file defeated us, 3 written with warnings, 4 refused by name, 1 a usage error.
+//! 0 clean, 2 the file defeated us, 3 written with warnings, 4 refused by name with nothing
+//! written, 5 refused in part with files written, 6 this program could not run, 1 a usage error.
 //!
 //! **This program is the first consumer of `pdf_transform`'s seam and nothing more**: it turns
 //! argv into a [`pdf_transform::Plan`], opens paths into [`pdf_transform::Source`]s and [`pdf_transform::Sinks`], and prints what
@@ -140,6 +141,10 @@ enum Failure {
     /// The seam refused.
     #[error("{0}")]
     Refused(#[from] Refusal),
+    /// This program could not go on, whatever the arguments and the document: a tool the
+    /// configuration names could not be attempted at all, or the passes did not end (A1412).
+    #[error("{0}")]
+    CouldNotRun(String),
 }
 
 impl Failure {
@@ -149,6 +154,7 @@ impl Failure {
             Self::Usage(_) | Self::Configuration(_) => Exit::Usage,
             Self::Unreadable(..) | Self::Password(..) | Self::Answer(_) => Exit::Error,
             Self::Refused(refusal) => refusal.exit(),
+            Self::CouldNotRun(_) => Exit::CouldNotRun,
         }
     }
 }
@@ -308,6 +314,7 @@ const KNOWN: &[&str] = &[
     "--every",
     "--at-bookmarks",
     "--collate",
+    "--info",
     "--no-substitute",
     "--font",
     "--cjk-pack",
@@ -346,9 +353,121 @@ const KNOWN: &[&str] = &[
     "--help",
     "-h",
     "--in-process",
+    "--replace-input",
 ];
 
+/// The options every verb reads, or that the code checks against the verb itself with a sentence
+/// of its own: the output and the report, the input's password, the reader's restriction level and
+/// the budget, the route, and three that their own check refuses outside their verbs — the
+/// encryption descriptors (`protection`) and `--or-else-to` (`or_else_target`).
+const EVERY_VERB: &[&str] = &[
+    "-o",
+    "--output",
+    "--report",
+    "--strict",
+    "--quiet-warnings",
+    "--password-fd",
+    "--restrictions",
+    "--max-pixels",
+    "--in-process",
+    "--replace-input",
+    "--help",
+    "-h",
+    "--remedy-sites",
+    "--encrypt-owner-fd",
+    "--encrypt-user-fd",
+    "--or-else-to",
+];
+
+/// The options `verb`'s plan reads, besides [`EVERY_VERB`]; `None` for a word that is no verb,
+/// which `plan` refuses in its own words.
+///
+/// **Checked once, before anything is read** (2397-C05): `KNOWN` is one list for every verb, so
+/// without this a flag of another verb — `optimize --pages 2`, `split --info Title=x` — would be
+/// accepted and read by nobody, and the run would exit 0 having done something other than what was
+/// typed. `merge`'s `--pages` is left to `merge_plan`, whose sentence says what to write instead.
+fn options_of(verb: &str) -> Option<&'static [&'static str]> {
+    Some(match verb {
+        "render" => &[
+            "--pages",
+            "--dpi",
+            "--scale-to",
+            "--format",
+            "--quality",
+            "--page-box",
+            "--no-annotations",
+        ],
+        "images" => &[
+            "--pages",
+            "--list",
+            "--min-pixels",
+            "--native",
+            "--no-mask",
+            "--format",
+            "--quality",
+        ],
+        "split" => &["--pages", "--every", "--at-bookmarks"],
+        "merge" => &["--pages", "--collate", "--info"],
+        "pages" => &["--delete", "--rotate", "--move", "--insert"],
+        "optimize" => &[
+            "--no-prune",
+            "--object-streams",
+            "--recompress",
+            "--compression-level",
+            "--linearize",
+            "--images",
+        ],
+        "redact" => &["--image-samples", "--partial-output"],
+        "archive" => &[
+            "--to",
+            "--authorise",
+            "--output-intent-profile",
+            "--config",
+            "--profile",
+            "--claim-conformance",
+            "--depart-from-the-standard",
+            "--resolve-external-data",
+            "--font",
+            "--cjk-pack",
+            "--lgc-pack",
+            "--no-substitute",
+        ],
+        "attachments" => &[
+            "--list",
+            "--save-all",
+            "--save",
+            "--attach",
+            "--name",
+            "--description",
+            "--date",
+            "--to-page",
+            "--rect",
+            "--icon",
+            "--remove",
+        ],
+        _ => return None,
+    })
+}
+
 impl Arguments {
+    /// Refuses a flag the verb does not read ([`options_of`]).
+    fn refuse_another_verbs_options(&self) -> Result<(), Failure> {
+        let Some(own) = options_of(&self.verb) else {
+            return Ok(());
+        };
+        match self
+            .flags
+            .iter()
+            .find(|(flag, _)| !EVERY_VERB.contains(&flag.as_str()) && !own.contains(&flag.as_str()))
+        {
+            Some((flag, _)) => Err(Failure::Usage(format!(
+                "{flag} is not an option of {}, which reads only the options listed under it",
+                self.verb
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// Reads argv.
     fn parse(given: Vec<String>) -> Result<Self, Failure> {
         let mut arguments = given.into_iter();
@@ -434,16 +553,50 @@ impl Arguments {
 }
 
 fn main() -> std::process::ExitCode {
-    let given: Vec<String> = std::env::args().skip(1).collect();
-    std::process::ExitCode::from(route::route(given))
+    // `args_os`, because `args` panics on an argument that is not Unicode (2397-C04). This
+    // program's grammar, its output names and the confined worker's protocol are text, so such an
+    // argument is a usage error that names it, read lossily, rather than a name read wrongly.
+    let mut given = Vec::new();
+    for argument in std::env::args_os().skip(1) {
+        match argument.into_string() {
+            Ok(argument) => given.push(argument),
+            Err(argument) => {
+                let mut here = here::Here::default();
+                err!(here, "{USAGE}");
+                errln!(
+                    here,
+                    "error: {:?} is not Unicode text, which every argument of this program is; \
+                     rename the file, or name it by a link whose name is",
+                    argument.to_string_lossy()
+                );
+                return std::process::ExitCode::from(Exit::Usage.code());
+            }
+        }
+    }
+    // A panic is this program failing, never the document's word, so it is status 6 rather than
+    // the runtime's 101, which no row of RFC 0002 section 4.4 names (A1412, ADR 4048). The hook
+    // has printed the panic's message by the time this returns.
+    let code = std::panic::catch_unwind(|| route::route(given))
+        .unwrap_or_else(|_| Exit::CouldNotRun.code());
+    std::process::ExitCode::from(code)
 }
 
 /// The whole program over `world`, from its arguments to its exit status — what this binary runs
 /// in-process and what `quorra-transform-worker` runs confined (ADR 2140).
 pub(crate) fn program(io: &mut dyn World, given: Vec<String>) -> u8 {
+    // Whether the failure path owes a JSON report too (2397-C07): the arguments parsed, asked for
+    // one, and left stdout free for it.
+    let json = Arguments::parse(given.clone()).is_ok_and(|arguments| {
+        arguments.value(&["--report"]) == Some("json")
+            && arguments.value(&["-o", "--output"]) != Some("-")
+    });
     match run(io, given) {
         Ok(exit) => exit.code(),
         Err(failure) => {
+            if json {
+                let report = Report::failure_to_json(failure.exit(), &failure.to_string());
+                out!(io, "{}", report.render());
+            }
             // Usage above the message wherever the status is 1 — the seam's own usage refusals
             // (a pattern that cannot name the outputs) included.
             if failure.exit() == Exit::Usage && !matches!(failure, Failure::Configuration(_)) {
@@ -494,6 +647,15 @@ fn run(io: &mut dyn World, given: Vec<String>) -> Result<Exit, Failure> {
                 .to_owned(),
         ));
     }
+    arguments.refuse_another_verbs_options()?;
+    // A listing is written on stdout and has no bytes to send, so the two cannot share it
+    // (2397-C06).
+    if to_stdout && arguments.switch("--list") {
+        return Err(Failure::Usage(
+            "--list and -o -: a listing is printed on standard output, and has no bytes to send"
+                .to_owned(),
+        ));
+    }
     let mut plan = plan(io, &arguments, output)?;
     let or_else = or_else_target(&arguments, &plan)?;
     let sources = open_inputs(io, &arguments, &plan)?;
@@ -536,13 +698,16 @@ fn run(io: &mut dyn World, given: Vec<String>) -> Result<Exit, Failure> {
     }
     if json {
         out!(io, "{}", report.to_json().render());
-    } else if !to_stdout {
+    } else {
         // The conversion's report is an output rather than a listing (`doc/adr/0927`), and it
-        // goes to stderr with the other diagnostics: stdout carries bytes or the JSON report.
+        // goes to stderr with the other diagnostics whatever `-o` says: stdout carries bytes or
+        // the JSON report, and under `-o -` it is the bytes, so this is the report's one place.
         if let Some(conversion) = &report.archive {
             err!(io, "{}", conversion.render());
         }
-        print_listing(io, &report);
+        if !to_stdout {
+            print_listing(io, &report);
+        }
     }
     Ok(report.exit(
         arguments.switch("--strict"),
@@ -612,7 +777,7 @@ fn convert(io: &mut dyn World, attempt: &Attempt<'_>, plan: &mut Plan) -> Result
         }
         passes = passes.saturating_add(1);
         if passes > MOST_TOOL_PASSES {
-            return Err(Failure::Usage(format!(
+            return Err(Failure::CouldNotRun(format!(
                 "this configuration still asks for a tool after {MOST_TOOL_PASSES} passes, which \
                  means a request is being asked for and never answered. That is a defect rather \
                  than a configuration mistake; the bound is here so it stops rather than runs \
@@ -762,7 +927,9 @@ fn carry_out_the_requests(
             request.subject,
             pdf_transform::archive::UNTRUSTED_INPUT_WARNING
         );
-        let result = io.execute(request).map_err(Failure::Usage)?;
+        // An invocation that cannot be attempted — no directory to run it in, or a request the
+        // broker will not carry — is the machine's or this program's, never the arguments'.
+        let result = io.execute(request).map_err(Failure::CouldNotRun)?;
         archive.tool_outputs.insert(result);
         new = true;
     }
@@ -2949,6 +3116,9 @@ options for every verb:
                         split, merge, pages, optimize and redact only
   --in-process          parse the document in this process, unconfined, rather than in the
                         confined worker quorra-transform-worker (the default; ADR 2140)
+  --replace-input       let -o name an input (the same file by any path or link), which is
+                        otherwise a usage error; a name -o gives that is not an input is
+                        replaced without asking
   --restrictions=off|on|ask|warn
                         whether what the document asserts over its reader — Table 22's /P bits,
                         §12.8.2.2's certification — is honoured (default off: the program is
@@ -2961,5 +3131,8 @@ page selection (RFC 0002 section 4.2): 5  3-7  7-3  1-end  r1  r3-r1  a,b,c  x3-
 output names: %d ordinal (zero-padded to the count; %03d for a width), %p first source page,
   %l its label, %t a title (an embedded file's name); more than one output needs %d. A label
   or title in a name has /, \\, control bytes and <>:\"|?* replaced by _, and the report says so.
-exit: 0 clean, 2 error, 3 written with warnings, 4 refused by name, 1 usage
+  A name a label or a title fills never replaces a file: one that is taken is refused by name.
+exit: 0 clean, 1 usage, 2 the file defeated this program, 3 written with warnings, 4 refused by
+  name with nothing written, 5 refused in part with files written, 6 this program could not run
+  (no confined worker, a broker that stopped, no thread): the installation, not the document
 ";

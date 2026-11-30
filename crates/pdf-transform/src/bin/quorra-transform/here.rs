@@ -12,11 +12,14 @@ use pdf_transform::confined::{Reading, World};
 use pdf_transform::tool::{ToolRequest, ToolResult};
 
 use super::StdoutSinks;
-use super::files::FileSinks;
+use super::files::{FileSinks, Guard};
 
-/// This machine.
+/// This machine, and what the run's outputs may replace on it.
 #[derive(Debug, Default)]
-pub(super) struct Here;
+pub(super) struct Here {
+    /// The rule every pass's file outputs are held to (A1413).
+    pub(super) guard: Guard,
+}
 
 #[expect(
     clippy::print_stdout,
@@ -66,7 +69,7 @@ impl World for Here {
         if to_stdout {
             Box::new(StdoutSinks::default())
         } else {
-            Box::new(FileSinks::default())
+            Box::new(FileSinks::new(self.guard.clone()))
         }
     }
 

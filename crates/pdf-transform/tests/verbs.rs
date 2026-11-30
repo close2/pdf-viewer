@@ -407,7 +407,14 @@ fn exit_statuses() {
     // 0 with a usage-free `--help`, on stdout.
     let (code, stdout, _stderr) = run(&dir, &["--help"]);
     assert_eq!(code, 0);
-    assert!(String::from_utf8_lossy(&stdout).starts_with("usage:"));
+    let usage = String::from_utf8_lossy(&stdout);
+    assert!(usage.starts_with("usage:"));
+    // A1412: the two statuses a script needs beyond qpdf's, in the table it reads.
+    assert!(
+        usage.contains("5 refused in part with files written")
+            && usage.contains("6 this program could not run"),
+        "{usage}"
+    );
 }
 
 /// Under `--restrictions=on` a document whose Table 22 bit 5 is clear refuses extraction with
@@ -448,7 +455,7 @@ fn restrictions_have_levels() {
             "--restrictions=warn",
             "--save-all",
             "-o",
-            "files/",
+            "warned/",
         ],
     );
     assert_eq!(code, 3, "{stderr}");
@@ -1396,9 +1403,15 @@ fn a_redaction_with_a_refused_page() -> Vec<u8> {
         "<< /Length 8 >>\nstream\n/Fm1 Do\nendstream".to_owned(),
         "<< /Type /Annot /Subtype /Redact /Rect [10 40 130 66] >>".to_owned(),
     ];
+    written(&objects)
+}
+
+/// A file of `objects`, numbered from 1 with the first the catalog, under a cross-reference table
+/// whose offsets are counted as they are written (ISO 32000-2 §7.5.4).
+fn written(objects: &[String]) -> Vec<u8> {
     let mut out = String::from("%PDF-1.7\n");
     let mut offsets = Vec::new();
-    for (number, object) in (1..).zip(&objects) {
+    for (number, object) in (1..).zip(objects) {
         offsets.push(out.len());
         let _ = writeln!(out, "{number} 0 obj {object} endobj");
     }
@@ -1416,7 +1429,7 @@ fn a_redaction_with_a_refused_page() -> Vec<u8> {
 }
 
 /// A1188 at the command line: `redact` with a refused page writes no file and exits 4, and
-/// `--partial-output` writes one whose name says it is not a redacted copy (ADR 3961).
+/// `--partial-output` writes one whose name says it is not a redacted copy (ADR 3961) and exits 5.
 #[test]
 fn a_redaction_with_a_refused_page_writes_a_file_only_when_asked() {
     let dir = scratch();
@@ -1433,7 +1446,11 @@ fn a_redaction_with_a_refused_page_writes_a_file_only_when_asked() {
         &dir,
         &["redact", "in.pdf", "--partial-output", "-o", "out.pdf"],
     );
-    assert_eq!(status, 4, "a page is still refused: {stderr}");
+    // A1412: a page refused and a file written is 5, where 4 says nothing was written.
+    assert_eq!(
+        status, 5,
+        "a page is still refused, and a file written: {stderr}"
+    );
     assert!(!dir.join("out.pdf").exists(), "never under the plain name");
     let partial = std::fs::read(dir.join("out.NOT-FULLY-REDACTED.pdf")).expect("the partial file");
     assert!(
@@ -1449,5 +1466,358 @@ fn a_redaction_with_a_refused_page_writes_a_file_only_when_asked() {
         stderr.contains("standard output carries no name"),
         "{stderr}"
     );
+    std::fs::remove_dir_all(&dir).expect("removable");
+}
+
+/// Every file in `dir`, by name, hidden ones included.
+fn names_in(dir: &Path) -> BTreeSet<String> {
+    std::fs::read_dir(dir)
+        .expect("the directory reads")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
+}
+
+/// A one-page document embedding three files (ISO 32000-2 §7.11.4): two whose `/UF` is `a.txt`
+/// and whose contents differ, and one whose `/UF` is `in.pdf` — the name the test gives the
+/// document itself. The name tree's keys are in lexical order, as §7.9.6 requires.
+fn three_attachments() -> Vec<u8> {
+    let filespec = |name: &str, stream: u32| {
+        format!("<< /Type /Filespec /F ({name}) /UF ({name}) /EF << /F {stream} 0 R >> >>")
+    };
+    let stream = |text: &str| {
+        format!(
+            "<< /Type /EmbeddedFile /Length {} >>\nstream\n{text}\nendstream",
+            text.len()
+        )
+    };
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(one) 4 0 R \
+         (three) 8 0 R (two) 6 0 R] >> >> >>"
+            .to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".to_owned(),
+        filespec("a.txt", 5),
+        stream("first"),
+        filespec("a.txt", 7),
+        stream("other"),
+        filespec("in.pdf", 9),
+        stream("not the document"),
+    ];
+    written(&objects)
+}
+
+/// 2397-C01 and A1413: a name the document chose never replaces a file. `attachments --save-all
+/// -o ./` names each file by its `/UF`, so a document that names one of its files like the input
+/// would otherwise replace the input, and two files of one name would leave one. Each collision
+/// is refused by name, what does not collide is written, and the status is 5: refused in part,
+/// with files written (A1412).
+#[test]
+fn a_name_the_document_chose_never_replaces_a_file() {
+    let dir = scratch();
+    let original = three_attachments();
+    std::fs::write(dir.join("in.pdf"), &original).expect("writable");
+    let (status, _, stderr) = run(&dir, &["attachments", "in.pdf", "--save-all", "-o", "./"]);
+    assert_eq!(
+        std::fs::read(dir.join("in.pdf")).expect("the input is still there"),
+        original,
+        "an attachment replaced the input: {stderr}"
+    );
+    let saved = std::fs::read(dir.join("a.txt")).expect("one a.txt is written");
+    assert!(
+        saved == b"first" || saved == b"other",
+        "a.txt holds one embedded file whole"
+    );
+    assert!(
+        stderr.contains("refused: ./in.pdf:") && stderr.contains("refused: ./a.txt:"),
+        "each collision is named: {stderr}"
+    );
+    assert_eq!(status, 5, "refused in part, a file written: {stderr}");
+    assert_eq!(
+        names_in(&dir),
+        BTreeSet::from(["a.txt".to_owned(), "in.pdf".to_owned()]),
+        "nothing staged is left behind"
+    );
+    // Run again, every name the document chooses is taken, and nothing is written: 4.
+    let (status, _, stderr) = run(&dir, &["attachments", "in.pdf", "--save-all", "-o", "./"]);
+    assert_eq!(status, 4, "every file refused: {stderr}");
+    assert_eq!(
+        std::fs::read(dir.join("a.txt")).expect("still there"),
+        saved,
+        "a second run replaced a file a first one wrote"
+    );
+    std::fs::remove_dir_all(&dir).expect("removable");
+}
+
+/// 2397-C02 and A1413: an output that is an input — by device and inode, so a hard link or a
+/// symbolic link to it counts — is a usage error unless `--replace-input` says so, and an output
+/// the operator named that is not an input is replaced as it always was, without `--force`.
+#[test]
+fn an_output_that_is_an_input_is_refused_unless_replace_input_is_given() {
+    let dir = scratch();
+    let original = std::fs::read(committed("PDF20_AN001-BPC.pdf")).expect("a committed document");
+    for name in ["in.pdf", "a.pdf", "b.pdf"] {
+        std::fs::write(dir.join(name), &original).expect("writable");
+    }
+    std::fs::hard_link(dir.join("in.pdf"), dir.join("linked.pdf")).expect("a hard link");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("in.pdf", dir.join("pointing.pdf")).expect("a symbolic link");
+    let mut refused: Vec<Vec<&str>> = vec![
+        vec!["optimize", "in.pdf", "-o", "in.pdf"],
+        vec!["merge", "a.pdf", "b.pdf", "-o", "a.pdf"],
+        vec!["optimize", "in.pdf", "-o", "linked.pdf"],
+        vec!["pages", "in.pdf", "--rotate", "+90:1", "-o", "./in.pdf"],
+    ];
+    if cfg!(unix) {
+        refused.push(vec!["optimize", "pointing.pdf", "-o", "in.pdf"]);
+    }
+    for arguments in &refused {
+        let (status, _, stderr) = run(&dir, arguments);
+        assert_eq!(status, 1, "{arguments:?}: {stderr}");
+        assert!(
+            stderr.contains("is an input") && stderr.contains("--replace-input"),
+            "{arguments:?}: {stderr}"
+        );
+        for name in ["in.pdf", "a.pdf", "b.pdf"] {
+            assert_eq!(
+                std::fs::read(dir.join(name)).expect("still there"),
+                original,
+                "{arguments:?} replaced {name}"
+            );
+        }
+    }
+    // A file that is not an input is the operator's to replace by naming it.
+    std::fs::write(dir.join("other.pdf"), b"an older file").expect("writable");
+    let (status, _, stderr) = run(&dir, &["optimize", "in.pdf", "-o", "other.pdf"]);
+    assert_eq!(status, 0, "{stderr}");
+    assert!(
+        std::fs::read(dir.join("other.pdf"))
+            .expect("written")
+            .starts_with(b"%PDF-"),
+        "the named file is replaced"
+    );
+    // And the input is replaced where the operator says so.
+    let (status, _, stderr) = run(
+        &dir,
+        &["optimize", "in.pdf", "--replace-input", "-o", "in.pdf"],
+    );
+    assert_eq!(status, 0, "{stderr}");
+    assert!(
+        std::fs::read(dir.join("in.pdf"))
+            .expect("written")
+            .starts_with(b"%PDF-")
+    );
+    std::fs::remove_dir_all(&dir).expect("removable");
+}
+
+/// Two empty pages, 100 and 300 points square: at 72 dots per inch, 10 000 and 90 000 pixels.
+fn two_page_sizes() -> Vec<u8> {
+    written(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>".to_owned(),
+    ])
+}
+
+/// 2397-C08 and A1412: a run that refused part of what it was asked and wrote the rest exits 5,
+/// and one that refused and wrote nothing exits 4, so a caller can tell the two apart.
+#[test]
+fn a_run_refused_in_part_with_files_written_exits_five() {
+    let dir = scratch();
+    std::fs::write(dir.join("in.pdf"), two_page_sizes()).expect("writable");
+    let render = |pages: &str, pattern: &str| {
+        run(
+            &dir,
+            &[
+                "render",
+                "in.pdf",
+                "--dpi",
+                "72",
+                "--max-pixels",
+                "40000",
+                "--pages",
+                pages,
+                "-o",
+                pattern,
+            ],
+        )
+    };
+    let (status, _, stderr) = render("1-2", "p-%d.png");
+    assert_eq!(status, 5, "{stderr}");
+    assert!(dir.join("p-1.png").exists(), "the page within budget");
+    assert!(!dir.join("p-2.png").exists(), "the page refused");
+    let (status, _, stderr) = render("2", "q-%d.png");
+    assert_eq!(status, 4, "{stderr}");
+    assert!(!dir.join("q-1.png").exists());
+    std::fs::remove_dir_all(&dir).expect("removable");
+}
+
+/// 2397-C14 and A1412: a confined worker that does not start is this program failing to run, not
+/// the document defeating it, and the status says so: 6, never the document's 2.
+#[test]
+fn a_worker_that_cannot_start_is_status_six() {
+    let dir = scratch();
+    let path = committed("PDF20_AN001-BPC.pdf");
+    let output = Command::new(env!("CARGO_BIN_EXE_quorra-transform"))
+        .args(["render", path.to_str().expect("utf-8"), "-o", "page-%d.png"])
+        .env(
+            pdf_transform::confined::WORKER_PATH_VARIABLE,
+            dir.join("no-such-worker"),
+        )
+        .current_dir(&dir)
+        .output()
+        .expect("the program runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(6), "{stderr}");
+    assert!(!dir.join("page-1.png").exists());
+    std::fs::remove_dir_all(&dir).expect("removable");
+}
+
+/// 2397-C04: an argument that is not Unicode is a usage error that names it, never a panic. The
+/// program's grammar and its output names are text, so such a name is refused rather than read.
+#[cfg(unix)]
+#[test]
+fn an_argument_that_is_not_unicode_is_a_usage_error() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir = scratch();
+    let output = Command::new(env!("CARGO_BIN_EXE_quorra-transform"))
+        .arg("render")
+        .arg(std::ffi::OsStr::from_bytes(b"caf\xe9.pdf"))
+        .args(["-o", "page-%d.png"])
+        .current_dir(&dir)
+        .output()
+        .expect("the program runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert!(
+        stderr.contains("caf\u{fffd}.pdf"),
+        "the argument is named: {stderr}"
+    );
+    std::fs::remove_dir_all(&dir).expect("removable");
+}
+
+/// 2397-C06: under `-o -` the archive conversion's report still reaches standard error — ADR
+/// 0927 makes it the record of every change and permitted loss — and a listing, which has no bytes
+/// to send, is refused with `-o -` rather than printed nowhere.
+#[test]
+fn standard_output_keeps_the_conversion_report_and_refuses_a_listing() {
+    let dir = scratch();
+    let path = committed("PDF20_AN001-BPC.pdf");
+    let path = path.to_str().expect("utf-8");
+    // §6.3.2's flags are the one change this document needs that loses something, so it is
+    // authorised and the conversion writes.
+    let (status, stdout, stderr) = run(
+        &dir,
+        &[
+            "archive",
+            path,
+            "--to",
+            "2b",
+            "--authorise",
+            "annotation-printing",
+            "-o",
+            "-",
+        ],
+    );
+    assert!(
+        status == 0 || status == 3,
+        "the conversion writes: {status} {stderr}"
+    );
+    assert!(
+        stdout.starts_with(b"%PDF-"),
+        "the bytes are on standard output"
+    );
+    assert!(
+        stderr.contains("of the requirements this file was held to were already met"),
+        "the conversion report is on standard error: {stderr}"
+    );
+    let (status, stdout, stderr) = run(&dir, &["images", path, "--list", "-o", "-"]);
+    assert_eq!(status, 1, "{stderr}");
+    assert!(stdout.is_empty(), "nothing on standard output");
+    assert!(stderr.contains("--list"), "{stderr}");
+    std::fs::remove_dir_all(&dir).expect("removable");
+}
+
+/// 2397-C07: `--report=json` answers on the failure path too — the report's fields, empty, and an
+/// `error` naming the status and the reason — so a script that asked for JSON gets JSON whatever
+/// the status, and never has to read standard error to learn why there is none.
+#[test]
+fn a_failed_run_still_answers_report_json() {
+    let dir = scratch();
+    let path = committed("PDF20_AN001-BPC.pdf");
+    let path = path.to_str().expect("utf-8");
+    let (status, stdout, stderr) = run(
+        &dir,
+        &[
+            "render",
+            path,
+            "--pages",
+            "999",
+            "--report=json",
+            "-o",
+            "x.png",
+        ],
+    );
+    assert_eq!(status, 2, "{stderr}");
+    let report = String::from_utf8(stdout).expect("json");
+    assert!(report.starts_with('{'), "a JSON object: {report}");
+    assert!(report.contains("\"outputs\": []"), "{report}");
+    assert!(report.contains("\"error\": {"), "{report}");
+    assert!(report.contains("\"status\": 2"), "{report}");
+    assert!(report.contains("past the end"), "{report}");
+    std::fs::remove_dir_all(&dir).expect("removable");
+}
+
+/// 2397-C05: a flag that belongs to another verb is a usage error naming the flag and the verb,
+/// not an option read by nobody and passed over at exit 0.
+#[test]
+fn a_flag_of_another_verb_is_a_usage_error() {
+    let dir = scratch();
+    let path = committed("PDF20_AN001-BPC.pdf");
+    let path = path.to_str().expect("utf-8");
+    for (arguments, flag, verb) in [
+        (
+            vec!["optimize", path, "--pages", "1", "-o", "out.pdf"],
+            "--pages",
+            "optimize",
+        ),
+        (
+            vec![
+                "pages", path, "--pages", "1", "--rotate", "90:1", "-o", "out.pdf",
+            ],
+            "--pages",
+            "pages",
+        ),
+        (
+            vec!["split", path, "--info", "Title=x", "-o", "piece-%d.pdf"],
+            "--info",
+            "split",
+        ),
+        (
+            vec!["render", path, "--collate", "-o", "page-%d.png"],
+            "--collate",
+            "render",
+        ),
+    ] {
+        let (status, _, stderr) = run(&dir, &arguments);
+        assert_eq!(status, 1, "{arguments:?}: {stderr}");
+        assert!(
+            stderr.contains(&format!("{flag} is not an option of {verb}")),
+            "{arguments:?}: {stderr}"
+        );
+    }
+    assert!(!dir.join("out.pdf").exists(), "nothing written");
+    // And a verb's own options are its: `--info` is merge's, as its usage says.
+    // Written, with the warnings this source's merge always carries (exit 3).
+    let (status, _, stderr) = run(&dir, &["merge", path, "--info", "Title=x", "-o", "out.pdf"]);
+    assert!(matches!(status, 0 | 3), "{status}: {stderr}");
+    assert!(dir.join("out.pdf").exists(), "{stderr}");
     std::fs::remove_dir_all(&dir).expect("removable");
 }

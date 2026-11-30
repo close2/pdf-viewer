@@ -7,31 +7,35 @@
 //! here without a word, because what it prints is decided by the arguments alone.
 
 #[cfg(unix)]
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::path::PathBuf;
 
 #[cfg(unix)]
 use pdf_transform::confined::Fences;
 use pdf_transform::confined::World;
-#[cfg(unix)]
 use pdf_transform::pattern::Pattern;
 #[cfg(unix)]
 use pdf_transform::profiles::Contribution;
 
+use super::files::Guard;
 use super::here::Here;
-use super::{Arguments, program};
+use super::{Arguments, input_spec, program};
 #[cfg(unix)]
-use super::{Exit, configuration_text, input_spec};
+use super::{Exit, configuration_text};
 
 /// Runs the program in the process its arguments call for, and answers with its exit status.
 pub(super) fn route(given: Vec<String>) -> u8 {
     let given = super::with_the_pack_beside(given);
-    let mut here = Here;
+    let mut here = Here::default();
     let Ok(arguments) = Arguments::parse(given.clone()) else {
         return program(&mut here, given);
     };
     if reads_no_document(&arguments) {
         return program(&mut here, given);
     }
+    // Here and not in the program: the worker can name no file, so the broker holds the rule
+    // for both routes, and both write through these sinks.
+    here.guard = guard(&arguments);
     if arguments.switch("--in-process") {
         here.say(
             "note: --in-process: this run parses the document in this process, unconfined — \
@@ -41,6 +45,28 @@ pub(super) fn route(given: Vec<String>) -> u8 {
         return program(&mut here, given);
     }
     confined(&mut here, &arguments, &given)
+}
+
+/// What this run's outputs may replace (A1413): its inputs only under `--replace-input`, and
+/// nothing at all where the document chooses the names — `%t` and `%l`, and the `%t` that
+/// `-o <directory>/` stands for.
+fn guard(arguments: &Arguments) -> Guard {
+    let inputs: Vec<PathBuf> = arguments
+        .positional
+        .iter()
+        .map(|spec| input_spec(spec).0)
+        .collect();
+    let document_chooses = arguments.value(&["-o", "--output"]).is_some_and(|output| {
+        output.ends_with('/')
+            || output
+                .parse::<Pattern>()
+                .is_ok_and(|pattern| pattern.document_chooses())
+    });
+    Guard::new(
+        inputs.iter().map(PathBuf::as_path),
+        arguments.switch("--replace-input"),
+        document_chooses,
+    )
 }
 
 /// Whether the run is decided by its arguments alone.
@@ -65,7 +91,7 @@ fn confined(here: &mut Here, arguments: &Arguments, given: &[String]) -> u8 {
                  build -p pdf-transform --bins`, name it with ${WORKER_PATH_VARIABLE}, or run \
                  with --in-process, which parses the document in this process, unconfined\n"
             ));
-                return Exit::Error.code();
+                return Exit::CouldNotRun.code();
             }
         };
     let fences = fences(here, arguments);
@@ -77,7 +103,7 @@ fn confined(here: &mut Here, arguments: &Arguments, given: &[String]) -> u8 {
         Ok(host) => host,
         Err(error) => {
             here.say(&format!("error: {error}\n"));
-            return Exit::Error.code();
+            return Exit::CouldNotRun.code();
         }
     };
     // The faces a document names and does not embed come from this machine through the
@@ -98,7 +124,7 @@ fn confined(here: &mut Here, arguments: &Arguments, given: &[String]) -> u8 {
         Ok(code) => code,
         Err(stopped) => {
             here.say(&format!("error: {stopped}\n"));
-            Exit::Error.code()
+            Exit::CouldNotRun.code()
         }
     }
 }

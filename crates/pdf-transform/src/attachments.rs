@@ -781,8 +781,9 @@ fn every_home(document: &Document) -> Vec<(Attachment, Option<usize>)> {
 
 /// Decodes and writes one embedded file, accounting for it in the report.
 ///
-/// A stream this reader refuses is a per-file refusal (exit 4) and the next file is still
-/// written; a sink that fails is the machine's and ends the run (exit 2).
+/// A stream this reader refuses, or a name the sinks decline to replace, is a per-file refusal
+/// (exit 4, or 5 beside files written) and the next file is still written; a sink that fails
+/// otherwise is the machine's and ends the run (exit 2).
 #[expect(
     clippy::too_many_arguments,
     reason = "the two callers differ only in the ordinal and the count, and a struct for nine \
@@ -843,9 +844,24 @@ fn save(
             ),
         });
     }
-    sinks
-        .open(&expanded.name)
-        .and_then(|mut sink| sink.write_all(&decoded.data).and_then(|()| sink.flush()))
+    let mut sink = match sinks.open(&expanded.name) {
+        Ok(sink) => sink,
+        // A name the sinks will not replace — the document chose it and a file holds it, or an
+        // earlier file of this pass took it (A1413) — is this one file declined, and the next is
+        // still written, as a stream this reader refuses is.
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            report.refused.push(declined(error.to_string()));
+            return Ok(());
+        }
+        Err(error) => {
+            return Err(Refusal::Sink {
+                name: expanded.name.clone(),
+                error,
+            });
+        }
+    };
+    sink.write_all(&decoded.data)
+        .and_then(|()| sink.flush())
         .map_err(|error| Refusal::Sink {
             name: expanded.name.clone(),
             error,

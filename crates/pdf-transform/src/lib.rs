@@ -210,7 +210,11 @@ pub trait Sinks: Sync {
     /// # Errors
     ///
     /// Whatever opening it costs — a directory that does not exist, a second request for a sink
-    /// that can only be opened once.
+    /// that can only be opened once. Two kinds say whose the refusal is, and
+    /// [`Refusal::exit`] reads them (A1413, ADR 4047): [`std::io::ErrorKind::AlreadyExists`]
+    /// where the sinks decline to replace a file a name already holds, and
+    /// [`std::io::ErrorKind::InvalidInput`] where the name is one the command line should not
+    /// have given, an input among them.
     fn open(&self, name: &str) -> std::io::Result<Box<dyn Write + Send + '_>>;
 
     /// Puts every output this pass opened in place, called once the verb that wrote them has
@@ -854,7 +858,7 @@ pub enum Refusal {
         error: pdf_syntax::write::UpdateError,
     },
 
-    /// A sink could not be opened or written.
+    /// A sink could not be opened or written, or declined the name (see [`Sinks::open`]).
     #[error("{name}: {error}")]
     Sink {
         /// The output being written.
@@ -900,9 +904,18 @@ impl Refusal {
             | Self::NoSuchAttachment { .. }
             | Self::AttachmentExists { .. }
             | Self::Assembly(_)
-            | Self::PageTwice { .. }
-            | Self::Sink { .. }
-            | Self::Threads(_) => Exit::Error,
+            | Self::PageTwice { .. } => Exit::Error,
+            // The sinks' two refusals are told by their kind (`Sinks::open`, ADR 4047): a name
+            // that already holds a file this run may not replace is declined by name, and a name
+            // that is an input is the command line's mistake. Any other failure to write is the
+            // machine's, which RFC 0002 section 4.4 counts with the file's.
+            Self::Sink { error, .. } => match error.kind() {
+                std::io::ErrorKind::AlreadyExists => Exit::Refused,
+                std::io::ErrorKind::InvalidInput => Exit::Usage,
+                _ => Exit::Error,
+            },
+            // Not a thread to draw on is this program unable to run, whatever the document.
+            Self::Threads(_) => Exit::CouldNotRun,
         }
     }
 }
@@ -914,6 +927,12 @@ impl Refusal {
 /// program declines it, either by policy or because an unsupported construct was hit on the
 /// path (trap 5: unsupported input stays loud). 2 means the *file* defeated us, 4 means *we*
 /// declined, and a caller can tell them apart without parsing stderr.
+///
+/// 5 and 6 are the owner's (`doc/questions/A1412`, ADR 4048). 5 is 4 with files on disk, because
+/// a caller that cleans up after a refusal must know whether there is anything to clean up; 6 is
+/// this program unable to run at all — no confined worker, a broker that stopped, no thread — so
+/// a batch halts on a broken installation instead of setting aside, as defeated by 2, the
+/// healthy documents it was given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
     /// Success, no warnings.
@@ -924,8 +943,12 @@ pub enum Exit {
     Error,
     /// Output written, recoverable malformations reported.
     Warnings,
-    /// Refused by name.
+    /// Refused by name, and nothing written.
     Refused,
+    /// Refused by name in part, and some outputs written.
+    Partial,
+    /// This program could not run: the installation or the machine failed, not the document.
+    CouldNotRun,
 }
 
 impl Exit {
@@ -938,6 +961,8 @@ impl Exit {
             Self::Error => 2,
             Self::Warnings => 3,
             Self::Refused => 4,
+            Self::Partial => 5,
+            Self::CouldNotRun => 6,
         }
     }
 }
@@ -951,7 +976,8 @@ pub struct Report {
     pub listed: Vec<Listed>,
     /// Recoverable trouble: output written, but this was met on the way.
     pub warnings: Vec<Warning>,
-    /// Items this program declined, by name. Non-empty means [`Exit::Refused`].
+    /// Items this program declined, by name. Non-empty means [`Exit::Refused`], or
+    /// [`Exit::Partial`] where [`Self::outputs`] is not empty.
     pub refused: Vec<Declined>,
     /// What a conversion to ISO 19005 did, where the plan was one.
     ///
@@ -1192,12 +1218,17 @@ pub struct Declined {
 }
 
 impl Report {
-    /// RFC 0002 section 4.4's exit status: 4 if anything was refused, else 3 if anything was warned
-    /// about — which `strict` turns into 2 and `quiet_warnings` into 0 — else 0.
+    /// RFC 0002 section 4.4's exit status: 5 if anything was refused and something written, 4 if
+    /// anything was refused and nothing written, else 3 if anything was warned about — which
+    /// `strict` turns into 2 and `quiet_warnings` into 0 — else 0.
     #[must_use]
     pub fn exit(&self, strict: bool, quiet_warnings: bool) -> Exit {
         if !self.refused.is_empty() {
-            Exit::Refused
+            if self.outputs.is_empty() {
+                Exit::Refused
+            } else {
+                Exit::Partial
+            }
         } else if self.warnings.is_empty() || quiet_warnings {
             Exit::Success
         } else if strict {
@@ -1210,7 +1241,28 @@ impl Report {
     /// The report as RFC 0002 section 4.5's JSON.
     #[must_use]
     pub fn to_json(&self) -> Value {
-        Value::Object(vec![
+        Value::Object(self.json_fields())
+    }
+
+    /// RFC 0002 section 4.5's JSON for a run that ended in a failure instead of a report: every
+    /// field of an empty report, so a reader of one reads the other, and `error` with the status
+    /// and the sentence standard error carries (2397-C07).
+    #[must_use]
+    pub fn failure_to_json(exit: Exit, detail: &str) -> Value {
+        let mut fields = Self::default().json_fields();
+        fields.push((
+            "error".to_owned(),
+            Value::Object(vec![
+                ("status".to_owned(), Value::count(usize::from(exit.code()))),
+                ("detail".to_owned(), Value::text(detail)),
+            ]),
+        ));
+        Value::Object(fields)
+    }
+
+    /// The report's fields, in RFC 0002 section 4.5's order.
+    fn json_fields(&self) -> Vec<(String, Value)> {
+        vec![
             (
                 "outputs".to_owned(),
                 Value::Array(self.outputs.iter().map(Output::to_json).collect()),
@@ -1271,7 +1323,7 @@ impl Report {
                         .collect(),
                 ),
             ),
-        ])
+        ]
     }
 }
 
