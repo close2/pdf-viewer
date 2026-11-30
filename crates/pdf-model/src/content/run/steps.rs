@@ -15,7 +15,15 @@ use crate::content::MAX_OPERANDS;
 /// the stream be read through a moving window: see [`ContentReader::with_operand`]. An *operand*
 /// is dealt with in there and never named again — the closure holds `pending` and the array
 /// depth, so the object goes straight into the list the operator will read it from.
-pub(super) fn next_step(
+///
+/// `SCAN` names the caller — `false` for the interpreter's loop, `true` for the markless scan
+/// (`super::super::markless`) — and changes nothing the function does. It is there so that each
+/// caller gets a copy of its own, the reader's `with_operand` included, and the loop's copy keeps
+/// the one caller it was compiled for: shared, the compiler stopped inlining it into the loop, and
+/// a call and a returned [`Step`] per token cost 63.6 thousand more instructions interpreting page
+/// one of `PDF20_AN001-BPC.pdf` and put the launch gate's first frame past its band on two
+/// documents (ADR 4078; ADR 1861 is the same lesson in the lexer).
+pub(in crate::content) fn next_step<const SCAN: bool>(
     reader: &mut ContentReader<'_>,
     strings: Strings,
     pending: &mut Vec<Object>,
@@ -100,7 +108,7 @@ pub(super) fn next_step(
 /// Table 50 does not list as a copy of its bytes (see [`Word`]), rather than borrowed, because
 /// the dispatch calls the reader again for §8.9.7's inline images.
 #[derive(Debug)]
-pub(super) enum Step {
+pub(in crate::content) enum Step {
     /// A bare keyword where an operator belongs, one Table 50 lists: the dispatch table's business.
     Operator(Operator),
     /// A bare keyword where an operator belongs that Table 50 does not list, which the report

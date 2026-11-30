@@ -35,12 +35,13 @@ mod xobject_ops;
 
 pub(super) use machine::{Composed, Leftover};
 pub(super) use operands::{FlatArray, name_at, narrow, number_at};
+pub(super) use steps::{Step, next_step};
 
 use std::sync::Arc;
 
 use machine::Machine;
 use operands::operands_before;
-use steps::{Keyword, Step, next_step};
+use steps::Keyword;
 
 use pdf_render::FillRule;
 use pdf_syntax::{Dictionary, Object};
@@ -87,20 +88,6 @@ impl Interpreter<'_> {
             });
             return;
         }
-        // A stream already found to keep nothing, once readings that keep nothing have spent their
-        // bound, is skipped rather than read again — the one thing that ends a fan-out of them,
-        // which neither the depth above nor the list's bytes can see (ADR 3929).
-        let barren_key = content
-            .identity()
-            .map(|identity| (identity, self.hidden > 0, initial.text.render_mode));
-        if self.barren.skips(barren_key) {
-            self.note(Unsupported::LimitReached {
-                limit: "MAX_BARREN_OPERATIONS",
-            });
-            return;
-        }
-        let kept = self.kept_so_far();
-        let barren_before = self.barren.charged();
         self.nesting = self.nesting.saturating_add(1);
         self.chain.push(content.identity());
         let mut reader = content.reader();
@@ -127,13 +114,6 @@ impl Interpreter<'_> {
         self.pattern_initial = outer;
         self.nesting = self.nesting.saturating_sub(1);
         self.chain.pop();
-        if self.kept_so_far() == kept {
-            self.barren.kept_nothing(
-                barren_before,
-                self.operations.saturating_sub(operations),
-                barren_key,
-            );
-        }
         let mut reached = None;
         for issue in reader.take_issues() {
             if let crate::page::ContentIssue::TooLarge { limit, .. } = issue {
@@ -215,7 +195,7 @@ impl Interpreter<'_> {
             } else {
                 Strings::Read
             };
-            let step = next_step(
+            let step = next_step::<false>(
                 reader,
                 strings,
                 &mut pending,
@@ -243,7 +223,9 @@ impl Interpreter<'_> {
             // `Limits::max_stream_len` bounds the concatenation — and what ends a run that
             // *re-reads* streams, a form or a glyph or a cell invoked again and again, is the
             // memory its marks take (`MAX_LIST_BYTES`) or the person's stop, which in the
-            // confined worker is a kill (ADR 0241).
+            // confined worker is a kill (ADR 0241). A form that could leave nothing, or nothing
+            // but marks its box keeps out of the clip, is not read again at all (ADR 4075, ADR
+            // 4076), and no count stands in for that (ADR 4077).
             self.operations = self.operations.saturating_add(1);
             // The list's budget is asked every few dozen operators, in this one branch (ADR
             // 1507), and a charge past it stops the run: no operator after it is dispatched, here

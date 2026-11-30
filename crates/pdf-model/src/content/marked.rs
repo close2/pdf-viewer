@@ -399,7 +399,7 @@ impl Interpreter<'_> {
     /// was a third of what [`Interpreter::draw`] costs on a tagged page.
     ///
     /// Indexed rather than keyed, because [`pdf_render::ClipId`] *is* an index into that table.
-    fn clip_extent(&mut self, id: pdf_render::ClipId) -> Option<Rect> {
+    pub(super) fn clip_extent(&mut self, id: pdf_render::ClipId) -> Option<Rect> {
         let index = id.index();
         if self.clip_extents.len() <= index {
             self.clip_extents

@@ -823,14 +823,6 @@ pub struct Interpretation {
     /// — and what a census of what pages cost counts; a function of the document like every other
     /// field.
     pub operators: usize,
-    /// How many of [`Self::operators`] were spent reading nested streams that kept nothing — a
-    /// form, glyph description, tiling cell, soft-mask group or appearance stream whose reading
-    /// added nothing to the list or the readback — each counted once however deep it was read.
-    ///
-    /// The quantity `MAX_BARREN_OPERATIONS` bounds (ADR 3929): what a reading keeps is charged to
-    /// [`Self::list_bytes`], and what it does not keep is charged here. A function of the document
-    /// like every other field.
-    pub barren_operators: usize,
     /// Codes this page showed that reached no glyph at all, over every font it used.
     ///
     /// The complement of [`Self::glyphs`] for a `Font::Program`: a code whose font resolved it

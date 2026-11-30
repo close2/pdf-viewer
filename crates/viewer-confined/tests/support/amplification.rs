@@ -53,6 +53,16 @@ pub(crate) fn fills(levels: usize) -> u64 {
 /// Object 1 is the catalog, 2 the page tree, 3 the page, 4 its contents, and 5 onwards the forms
 /// from the bottom level upwards.
 pub(crate) fn document(levels: usize, branch: usize) -> Vec<u8> {
+    document_with_leaf(levels, branch, "0.5 0.2 0.1 rg 0 0 612 792 re f")
+}
+
+/// The same fan-out with `leaf` as the bottom form's content.
+///
+/// A leaf of `f` alone is a fill with no path, which §8.5.3.1 calls an error and which marks
+/// nothing: every reading of every level keeps nothing, so no memory bound ends the page, and
+/// the `f` is a painting operator, so no form of the fan-out is one `pdf_model` may leave unread
+/// (ADR 4075). What is left is time, and time is the person's to stop (ADR 1809, ADR 4077).
+pub(crate) fn document_with_leaf(levels: usize, branch: usize, leaf: &str) -> Vec<u8> {
     /// Object number of the form for level `k`.
     fn form(k: usize) -> usize {
         5usize.saturating_add(k)
@@ -83,7 +93,7 @@ pub(crate) fn document(levels: usize, branch: usize) -> Vec<u8> {
     for level in 0..=levels {
         if level == 0 {
             stream(
-                "0.5 0.2 0.1 rg 0 0 612 792 re f",
+                leaf,
                 "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << >>",
             );
         } else {

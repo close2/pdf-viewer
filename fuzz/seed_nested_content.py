@@ -136,8 +136,8 @@ def appearance(mebibytes, damage=0):
 
 def fan_out(levels):
     """Form k draws form k+1 twice and the last draws nothing: 2^levels - 1 readings that keep
-    nothing, which `MAX_BARREN_OPERATIONS` ends (review 2307, S04; ADR 3929). A square drawn by a
-    second form after the fan-out is what the bound must leave on the page."""
+    nothing, which `pdf_model` decides once per form and does not read (review 2307, S04; ADR
+    4075). A square drawn by a second form after the fan-out is what must still reach the page."""
     objects = [CATALOG, PAGES]
     objects.append(
         b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
