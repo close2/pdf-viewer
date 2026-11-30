@@ -6804,6 +6804,60 @@ fn a_placement_copy_is_named_to_the_structure_tree_by_its_own_number() {
     );
 }
 
+/// A tagged form two pages inherit (§7.7.3.4) and only the redacted page draws, its one sequence
+/// partly under the region: the page's copy takes the original's place (ADR 3861), so the sequence
+/// the region left is in the original's own stream, where the producer's marked-content reference
+/// already names it, and the element is given no second reference to the same stream and
+/// identifier (§14.7.5.2's one reference per content item; 2391-Y14).
+#[test]
+fn an_adopted_tagged_form_is_named_once_by_its_own_reference() {
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 9 0 R /MarkInfo << /Marked true >> >>"
+            .to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 /Resources << /XObject << /Fm1 6 0 R >> \
+          >> >>"
+            .to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R] >>"
+            .to_vec(),
+        stream_object("", b"q 1 0 0 1 20 120 cm /Fm1 Do Q"),
+        b"<< /Type /Annot /Subtype /Redact /Rect [15 125 60 150] >>".to_vec(),
+        stream_object(
+            "/Type /XObject /Subtype /Form /BBox [0 0 150 30] /StructParents 1 /Resources << \
+             /Font << /F1 8 0 R >> >>",
+            b"/Span <</MCID 0>> BDC BT /F1 12 Tf 0 10 Td (AAAA) Tj 60 0 Td (BBBB) Tj ET EMC",
+        ),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 10 0 R >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /StructTreeRoot /K [11 0 R] /ParentTree 12 0 R /ParentTreeNextKey 2 >>".to_vec(),
+        stream_object("", b"0 0 1 rg 20 20 50 50 re f"),
+        b"<< /Type /StructElem /S /Span /P 9 0 R /Pg 3 0 R /K << /Type /MCR /Stm 6 0 R /MCID 0 \
+          >> >>"
+            .to_vec(),
+        b"<< /Nums [1 [11 0 R]] >>".to_vec(),
+    ];
+    let bytes = assemble_bytes(&objects);
+    let (report, out) = redact(&bytes);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert!(
+        !any_stream_holds(&out, b"AAAA"),
+        "the form took the edit in its place"
+    );
+    let document = Document::open_with_limits(out, Limits::DEFAULT).expect("it opens");
+    let catalog = document.catalog().expect("a catalog");
+    let root = document.get_key(&catalog, "StructTreeRoot");
+    let Object::Array(top) = document.get_key(root.as_dict().expect("a root"), "K") else {
+        panic!("the root's /K is an array");
+    };
+    let element = document.resolve(&top[0]);
+    let element = element.as_dict().expect("the element");
+    let named = streams_named(&document, element);
+    assert_eq!(
+        named.len(),
+        1,
+        "one reference to the one sequence: {element:?}"
+    );
+}
+
 /// A page drawing a tagged form of two sequences twice, the second placement's first sequence
 /// under a redaction; the form states `/StructParents 1`, the page 0, and the parent tree's root
 /// holds `/Nums` with `/ParentTreeNextKey 2`.
@@ -8462,6 +8516,22 @@ fn inherited_fixture_with(
     shared_by: &str,
     (second_extra, extra): (&str, &[&str]),
 ) -> Vec<u8> {
+    inherited_fixture_written(
+        first_content,
+        ("", second_content.as_bytes()),
+        shared_by,
+        (second_extra, extra),
+    )
+}
+
+/// [`inherited_fixture_with`] with page two's content stream written as `second_bytes` under
+/// the stream dictionary entries `second_filter`.
+fn inherited_fixture_written(
+    first_content: &str,
+    (second_filter, second_bytes): (&str, &[u8]),
+    shared_by: &str,
+    (second_extra, extra): (&str, &[&str]),
+) -> Vec<u8> {
     let form = "BT /F1 12 Tf 20 150 Td (KEEP) Tj ET\nBT /F1 12 Tf 20 50 Td (SECRET) Tj ET";
     let resources = "<< /XObject << /Fm1 5 0 R /Im1 9 0 R >> /Font << /F1 7 0 R >> >>";
     let (tree_resources, page_resources) = match shared_by {
@@ -8469,6 +8539,13 @@ fn inherited_fixture_with(
         _ => (String::new(), " /Resources 10 0 R".to_owned()),
     };
     let samples = distinct_samples();
+    let mut second = format!(
+        "<< /Length {}{second_filter} >>\nstream\n",
+        second_bytes.len() + 1
+    )
+    .into_bytes();
+    second.extend_from_slice(second_bytes);
+    second.extend_from_slice(b"\nendstream");
     let objects: Vec<Vec<u8>> = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         format!("<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2{tree_resources} >>").into_bytes(),
@@ -8506,11 +8583,7 @@ fn inherited_fixture_with(
             image
         },
         resources.as_bytes().to_vec(),
-        format!(
-            "<< /Length {} >>\nstream\n{second_content}\nendstream",
-            second_content.len() + 1
-        )
-        .into_bytes(),
+        second,
     ];
     let mut objects = objects;
     objects.extend(extra.iter().map(|object| object.as_bytes().to_vec()));
@@ -8592,6 +8665,37 @@ fn an_inherited_form_the_other_page_draws_is_kept_for_it() {
             .contains("SECRET")
     );
     second_page_unchanged(&bytes, &out);
+}
+
+/// A page whose content does not decode whole cannot be read as never drawing the form it
+/// inherits (2391-Y13): page two's `/Contents` is a Flate stream cut short after a fill and before
+/// its `/Fm1 Do`, or a stream under a filter no part of ISO 32000-2 §7.4 defines. A reader that
+/// recovers more of it may draw the form, so the original stays whole for that page and the
+/// redacted page draws its own copy (ADR 3861's search errs toward drawn).
+#[test]
+fn a_page_whose_content_does_not_decode_keeps_the_form_it_inherits() {
+    let drawn = b"0 0 1 rg 20 20 50 50 re f\n/Fm1 Do\n";
+    let encoded = flate_encode(drawn, 6).expect("the fixture's content compresses");
+    let cut = &encoded[..encoded.len().saturating_sub(8)];
+    let refused: &[u8] = b"/Fm1 Do";
+    for (filter, bytes) in [
+        (" /Filter /FlateDecode", cut),
+        (" /Filter /NoSuchDecode", refused),
+    ] {
+        let bytes = inherited_fixture_written("/Fm1 Do", (filter, bytes), "inherited", ("", &[]));
+        // Not [`redact`], whose check reads page two as this reader draws it and so finds
+        // `SECRET` drawn by no page: keeping it for the page this reader cannot read whole is
+        // the behaviour under test.
+        let (report, mut outputs) = redact_asking(&bytes, None, OnRefusal::WriteNothing);
+        assert!(report.refused.is_empty(), "{filter}: {:?}", report.refused);
+        assert_eq!(outputs.len(), 1, "{filter}: one input, one output");
+        let out = outputs.remove(0).1;
+        assert_eq!(page_text(&out).trim(), "KEEP", "{filter}");
+        assert!(
+            any_stream_holds(&out, b"SECRET"),
+            "{filter}: the original is kept whole for the page that may draw it"
+        );
+    }
 }
 
 /// An image both pages inherit that only the redacted page draws: its samples under the region
