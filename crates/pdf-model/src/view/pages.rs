@@ -109,18 +109,14 @@ impl ViewState {
                 let (matched, unmatched) =
                     crate::forms_data::match_fields(&template.fields, widgets);
                 let mut awaiting = Vec::new();
-                for (widget, import) in &matched {
-                    let mut import = import.clone();
-                    import.value = super::fields::held_to_max_len(
-                        document,
-                        *widget,
-                        self.script_char_limit(*widget),
-                        import.value.take(),
-                    );
-                    appearances.resolve(document, *widget, &mut import, outcome, &mut awaiting);
-                    self.reset.remove(widget);
-                    self.imported.insert(*widget, import);
-                }
+                self.import_matched(
+                    document,
+                    widgets,
+                    &matched,
+                    &mut appearances,
+                    outcome,
+                    &mut awaiting,
+                );
                 self.awaiting.append(&mut awaiting);
                 outcome.widgets = outcome.widgets.saturating_add(matched.len());
                 outcome.unmatched.extend(unmatched);
@@ -322,18 +318,14 @@ impl ViewState {
         }
         let (matched, unmatched) = crate::forms_data::match_fields(fields, widgets);
         let mut awaiting = Vec::new();
-        for (widget, import) in &matched {
-            let mut import = import.clone();
-            import.value = super::fields::held_to_max_len(
-                document,
-                *widget,
-                self.script_char_limit(*widget),
-                import.value.take(),
-            );
-            appearances.resolve(document, *widget, &mut import, outcome, &mut awaiting);
-            self.reset.remove(widget);
-            self.imported.insert(*widget, import);
-        }
+        self.import_matched(
+            document,
+            widgets,
+            &matched,
+            appearances,
+            outcome,
+            &mut awaiting,
+        );
         self.awaiting.append(&mut awaiting);
         outcome.widgets = outcome.widgets.saturating_add(matched.len());
         outcome.unmatched.extend(unmatched);

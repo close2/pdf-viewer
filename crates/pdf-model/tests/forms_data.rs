@@ -1986,7 +1986,11 @@ fn an_fdf_popup_and_reply_are_linked_by_reference_when_placed() {
 /// A page holding a list box whose `/Opt` pairs an export value with each option, and a radio
 /// set whose `/Opt` names each button's export value while `/AP` names its states `/0` and `/1`.
 fn form_with_export_values() -> Document {
-    let body = "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R /AcroForm \
+    Document::open(rebuilt(EXPORT_VALUES_FORM)).expect("the fixture is a valid PDF")
+}
+
+/// [`form_with_export_values`]'s objects, for the fixtures that add to them.
+const EXPORT_VALUES_FORM: &str = "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R /AcroForm \
          << /Fields [5 0 R 6 0 R] /DR << /Font << /Helv 7 0 R >> >> >> >>\nendobj\n\
          2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
          3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] \
@@ -2004,8 +2008,6 @@ fn form_with_export_values() -> Document {
          /AS /Off /AP << /N << /1 10 0 R /Off 10 0 R >> >> >>\nendobj\n\
          10 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 0 >>\nstream\n\
          \nendstream\nendobj\n";
-    Document::open(rebuilt(body)).expect("the fixture is a valid PDF")
-}
 
 /// This program's own FDF export of the whole form, read back as §12.7.8 reads any FDF file.
 fn exported(document: &Document, view: &ViewState) -> FormsData {
@@ -2095,5 +2097,98 @@ fn a_radio_group_with_opt_survives_export_and_import() {
     assert_eq!(
         value.as_name().map(|name| name.as_bytes().to_vec()),
         Some(b"0".to_vec())
+    );
+}
+
+/// Table 252's `/Fields` is "\[a]n array of references to FDF field dictionaries", which it
+/// cites Table 249 for, "describing the root fields that shall be imported", so a template's
+/// field is imported on §12.7.8.3.2's one rule — "importing a field causes the values of the
+/// entries in the FDF field dictionary to replace those of the corresponding entries in the field"
+/// — exactly as a `/Fields` entry of the FDF catalog is (ADR 3965). A field that states only
+/// Table 249's `/Ff` replaces the flags and not the value, and after §12.7.6.3's reset the value
+/// is the field's `/DV`.
+#[test]
+fn a_flags_only_template_field_keeps_a_reset() {
+    let document = Document::open(form_with_a_template()).expect("the fixture is a valid PDF");
+    let mut view = ViewState::of(&document);
+    // Table 241 with no `/Fields`: "all fields in the document's interactive form are reset".
+    let reset = pdf_model::action::Action::ResetForm(pdf_model::action::ResetForm {
+        fields: None,
+        exclude: false,
+    });
+    view.perform(&document, &reset);
+    let data = FormsData::read(&fdf(
+        "<< /Pages [ << /Templates [ << /TRef << /Name (blank) >> /Rename false \
+         /Fields [ << /T (name) /Ff 1 >> ] >> ] >> ] >>",
+    ))
+    .expect("an FDF catalog");
+    assert_eq!(view.import(&document, &data).widgets, 1);
+
+    let (after, _) = drawn(&document, &view);
+    assert!(after.contains("factory"), "the /DV: {after:?}");
+    assert!(!after.contains("stored"), "{after:?}");
+    assert_eq!(saved_value(&document, &view).as_deref(), Some("factory"));
+}
+
+/// The same rule over two imports: a template field that states no `/V` replaces no value, so
+/// the value an earlier import stated stands (§12.7.8.3.2, Table 252, ADR 3965).
+#[test]
+fn a_valueless_template_field_keeps_an_earlier_import() {
+    let document = Document::open(form_with_a_template()).expect("the fixture is a valid PDF");
+    let mut view = ViewState::of(&document);
+    let first = FormsData::read(&fdf("<< /Fields [ << /T (name) /V (imported) >> ] >>"))
+        .expect("an FDF catalog");
+    view.import(&document, &first);
+    let template = FormsData::read(&fdf(
+        "<< /Pages [ << /Templates [ << /TRef << /Name (blank) >> /Rename false \
+         /Fields [ << /T (name) /SetFf 1 >> ] >> ] >> ] >>",
+    ))
+    .expect("an FDF catalog");
+    assert_eq!(view.import(&document, &template).widgets, 1);
+
+    let (after, _) = drawn(&document, &view);
+    assert!(after.contains("imported"), "{after:?}");
+    assert!(!after.contains("stored"), "{after:?}");
+    assert_eq!(saved_value(&document, &view).as_deref(), Some("imported"));
+}
+
+/// §12.7.5.4's `/Opt` pair: the first element is "the export value that shall be used when
+/// exporting interactive form field data from the document", and `/V` names the second. A
+/// template's field is a Table 249 field (Table 252), so its `/V (e2)` reads back as the option
+/// `Two` just as a catalog `/Fields` entry's does (ADR 3968).
+#[test]
+fn a_template_fields_export_value_selects_its_option() {
+    let body = EXPORT_VALUES_FORM.replace("/V (Two)", "/V (One)").replace(
+        "/DR << /Font << /Helv 7 0 R >> >> >> >>",
+        "/DR << /Font << /Helv 7 0 R >> >> >> \
+             /Names << /Templates << /Names [(blank) 11 0 R] >> >> >>",
+    ) + "11 0 obj\n<< /Type /Template /MediaBox [0 0 300 150] /Resources << >> \
+           /Contents 12 0 R >>\nendobj\n\
+           12 0 obj\n<< /Length 0 >>\nstream\n\nendstream\nendobj\n";
+    let document = Document::open(rebuilt(&body)).expect("the fixture is a valid PDF");
+    let mut view = ViewState::of(&document);
+    let data = FormsData::read(&fdf(
+        "<< /Pages [ << /Templates [ << /TRef << /Name (blank) >> /Rename false \
+         /Fields [ << /T (list) /V (e2) >> ] >> ] >> ] >>",
+    ))
+    .expect("an FDF catalog");
+    assert_eq!(view.import(&document, &data).widgets, 1);
+
+    let pages = pdf_model::Pages::new(&document);
+    let page = pages.get(0).expect("page one");
+    let fields = pdf_model::form::fields(&document, &page, &view);
+    let choice = match &field(&fields, "list").control {
+        pdf_model::form::Control::Choice(choice) => Some(choice),
+        _ => None,
+    }
+    .expect("a list box");
+    assert_eq!(choice.selected, [1], "the option (Two) is selected");
+
+    let saved = Document::open(view.save(&document).expect("saves").bytes).expect("opens");
+    let list = saved.get(pdf_syntax::ObjectId::new(5, 0));
+    let value = saved.get_key(list.as_dict().expect("the field"), "V");
+    assert_eq!(
+        value.as_string().map(pdf_syntax::text_string).as_deref(),
+        Some("Two")
     );
 }
