@@ -109,8 +109,18 @@ Both are thin faces over one shared core; neither contains PDF logic of its own.
 ## 4. The virtual layout — one tree, both faces
 
 The same tree whether reached as `pdf:/home/u/doc.pdf/…` (KIO) or as a mount
-(`pdffs doc.pdf mnt/ && ls mnt/…`). All names are ASCII, generated, and stable within a
-generation of the document (§5.4).
+(`pdffs doc.pdf mnt/ && ls mnt/…`). Every name this program generates is ASCII, and every
+name is unique within its directory and stable within a generation of the document (§5.4).
+
+**A name the document chose is printable UTF-8.** An embedded file's name is its §7.11.3
+`/UF`, a Unicode text string, and is listed as the document spells it (A1404): a path may carry
+any character but a separator, NUL, a control or a bidirectional control, and is never `.` or
+`..`. Where the document's name holds a character a directory cannot, that character is listed
+as `_`; where two files would be listed under one name — a tree key and an annotation's `/UF`,
+or two annotations attaching a `photo.jpg` — the later is listed with a generated suffix,
+`photo.jpg~2`, and `~N` is always this program's and never the document's. A read or a
+deletion addresses the file the listed name was made from, never the first file the name
+spells (review 2395's F01, ADR 4051).
 
     doc.pdf/
     ├── pages/                    one extractable single-page PDF per page
@@ -172,14 +182,22 @@ directories and reads nothing but the page count).
 | verb | meaning | mechanism |
 |---|---|---|
 | copy a PDF **into `pages/`** | **insert its pages** at the position the target name states: `cp new.pdf pages/0004.pdf` inserts before the current fourth page (the incumbent 0004 and everything after shift up on the next listing) | transform layer: page insertion, saved as §7.5.6 append — and the layer had to *grow* that shape, because `pages` and `merge` write a new file (ADR 0854) |
-| **delete `pages/NNNN.pdf`** | delete that page | transform layer: page deletion, the same in-place update |
+| **delete `pages/NNNN.pdf`** | delete the page the last listing showed under that name | transform layer: page deletion, the same in-place update |
 | copy a file **into `attachments/`** | embed it (§7.11.4 name tree gains an entry) | incremental update — the operation the viewer's sidebar already performs in reverse |
-| **delete `attachments/X`** | remove the embedded file from the name tree | incremental update |
+| **delete `attachments/X`** | remove the embedded file from the name tree; a file whose only home is an annotation or an `/AF` array is refused by name | incremental update |
 | **overwrite `meta/info.json`** | set the Info entries it states | incremental update (open question 4, answered *yes* in round 906) |
 
-Ordinal names are **positions, not identities** — the rule that makes insertion and
-deletion coherent: after any write, the next listing renumbers. A file manager showing a
-stale listing sees it refreshed by the change notification (§5.4).
+An ordinal **names a position at the moment `pages/` is listed, and the page that held it
+until the next listing** (A1404, ADR 4052). A file manager deletes a selection one name at a
+time from one listing, and `rm pages/0002.pdf pages/0005.pdf` deletes the second and the fifth
+page it showed, not the second and the sixth. Between listings, per mount: a name this mount
+deleted is a tombstone that answers `ENOENT` to every verb, so a second deletion of it cannot
+shift onto the next page; the pages after it keep their names; and an **insertion is
+positional** — `cp new.pdf pages/0004.pdf` inserts before the page at position four now — after
+which the incumbent keeps its name too. The next listing renumbers, and a file manager showing a
+stale listing sees it refreshed by the change notification (§5.4). An edit by anybody else is a
+document no listing of this mount showed, so it ends the binding and the names are its positions
+again.
 
 ### 5.3 Writes — refused, each with its reason, all four loud
 

@@ -83,10 +83,15 @@ pub enum Query {
     },
     /// §7.11.4's embedded files, listed.
     AttachmentInventory,
-    /// One embedded file's bytes, by the name the document files it under.
+    /// One embedded file's bytes, by its place in [`Query::AttachmentInventory`]'s answer.
+    ///
+    /// A place and not a name, because a document may give two files one name — a tree key and
+    /// an annotation's `/UF`, or two annotations' — and a name asked for answers the first of them
+    /// (review 2395's F01). The place is stable for one generation's bytes, which is the only
+    /// lifetime a query has.
     ExtractAttachment {
-        /// The document's own name for it.
-        name: String,
+        /// The place in the inventory, counted from 1.
+        ordinal: usize,
     },
     /// §14.3.3's document information dictionary.
     Information,
@@ -114,10 +119,11 @@ pub enum Query {
         /// Its bytes.
         bytes: Vec<u8>,
     },
-    /// An embedded file taken out of §7.7.4's tree.
+    /// An embedded file taken out of §7.7.4's tree, by its place in
+    /// [`Query::AttachmentInventory`]'s answer, for the reason [`Query::ExtractAttachment`] gives.
     Detach {
-        /// The name the tree files it under.
-        name: String,
+        /// The place in the inventory, counted from 1.
+        ordinal: usize,
     },
     /// §14.3.3's entries set to what this JSON states — `meta/info.json`'s own form, which is
     /// what [`Query::Information`] answers with.
@@ -222,7 +228,7 @@ impl Query {
             Self::ExtractImages { page } => Some(format!("images/{page}")),
             Self::PageText { page } => Some(format!("text/{page}")),
             Self::AttachmentInventory => Some("attachments".to_owned()),
-            Self::ExtractAttachment { name } => Some(format!("attachment/{name}")),
+            Self::ExtractAttachment { ordinal } => Some(format!("attachment/{ordinal}")),
             Self::Information => Some("information".to_owned()),
             Self::MetadataStream => Some("metadata".to_owned()),
             Self::Outline => Some("outline".to_owned()),
@@ -737,11 +743,11 @@ impl InProcess {
                         .collect(),
                 ))
             }
-            Query::ExtractAttachment { name } => self.only(
+            Query::ExtractAttachment { ordinal } => self.only(
                 &Plan::Attachments(AttachmentsPlan {
                     source: 0,
-                    action: Action::Save {
-                        name: name.clone(),
+                    action: Action::SaveAt {
+                        ordinal: *ordinal,
                         names: page_pattern()?,
                     },
                 }),
@@ -875,12 +881,12 @@ impl InProcess {
                 )?;
                 written(report, files)
             }
-            Query::Detach { name } => {
+            Query::Detach { ordinal } => {
                 let (report, files) = self.run(
                     &Plan::Attachments(AttachmentsPlan {
                         source: 0,
-                        action: Action::Remove {
-                            name: name.clone(),
+                        action: Action::RemoveAt {
+                            ordinal: *ordinal,
                             names: page_pattern()?,
                         },
                     }),

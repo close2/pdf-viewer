@@ -39,7 +39,7 @@ impl Vfs {
     /// [`VfsError::NoSuchPath`] for a path the layout does not name, and the worker's own where
     /// the document cannot be opened at all.
     pub fn consult(&self, path: &str, verb: Verb) -> Result<Consulted, VfsError> {
-        let current = self.current()?;
+        let (current, listed) = self.listed_now(path)?;
         // A write is asked about *before* the file exists — `cp new.pdf pages/0004.pdf` names a
         // position rather than an entry — so the write side is located the way `Vfs::create`
         // locates it and the other two the way a read does. Getting this wrong would make every
@@ -47,7 +47,7 @@ impl Vfs {
         let (route, _) = match verb {
             Verb::Write => Self::locate_for_write(&current, &canonical_path(path)?)?,
             Verb::Read | Verb::Delete => {
-                locate_in(&current, path, &self.config.resolutions, &self.cache)?
+                locate_in(&current, &listed, &self.config.resolutions, &self.cache)?
             }
         };
         // The layout table is what says which operation a path's verb performs, because it is
@@ -107,11 +107,25 @@ impl Vfs {
     /// the content cannot be produced — a codec the confined worker does not have, a page the
     /// rasteriser declined. Loud in every case (trap 5).
     pub fn open(&self, path: &str) -> Result<Handle, VfsError> {
-        let current = self.current()?;
-        if let Some(staged) = self.staged_at(path) {
-            return Ok(staged);
+        // **The document's file first, and a write in flight only where the document has none.**
+        // An insertion is staged at an existing page's name, and a reader of that name is asking
+        // for the page, not for somebody's half-copied file (review 2395's F10); a new embedded
+        // file's name, or the position one past the end, names nothing yet, and there the write
+        // in flight is what `cp` stats and a listing shows.
+        let found = self
+            .listed_now(path)
+            .and_then(|(current, listed)| self.materialise(&current, &listed));
+        match found {
+            Err(VfsError::NoSuchPath(missing)) => {
+                self.staged_at(path).ok_or(VfsError::NoSuchPath(missing))
+            }
+            other => other,
         }
-        let (route, captures) = locate_in(&current, path, &self.config.resolutions, &self.cache)?;
+    }
+
+    /// [`Vfs::open`] of a path already read through the `pages/` binding.
+    pub(crate) fn materialise(&self, current: &Current, path: &str) -> Result<Handle, VfsError> {
+        let (route, captures) = locate_in(current, path, &self.config.resolutions, &self.cache)?;
         if route.kind == Kind::Directory {
             return Err(VfsError::IsADirectory(path.to_owned()));
         }
@@ -125,7 +139,7 @@ impl Vfs {
         }
         self.generated
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let bytes = self.generate(&current, route, &captures, &canonical)?;
+        let bytes = self.generate(current, route, &captures, &canonical)?;
         Ok(Handle {
             path: canonical.clone(),
             generation: current.generation,
@@ -163,14 +177,12 @@ impl Vfs {
             Generator::DocumentText => return self.document_text(current),
             Generator::ExtractedAttachment => {
                 let name = captures.name.clone().ok_or_else(missing)?;
-                let document_name = attachments(current)?
+                let ordinal = attachments(current)?
                     .iter()
                     .find(|embedded| embedded.file_name == name)
-                    .map(|embedded| embedded.document_name.clone())
+                    .map(|embedded| embedded.ordinal)
                     .ok_or_else(missing)?;
-                current.worker.ask(&Query::ExtractAttachment {
-                    name: document_name,
-                })?
+                current.worker.ask(&Query::ExtractAttachment { ordinal })?
             }
             Generator::Information => current.worker.ask(&Query::Information)?,
             Generator::MetadataStream => {

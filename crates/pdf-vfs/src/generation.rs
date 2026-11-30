@@ -108,6 +108,54 @@ pub trait Backing: Send + Sync + std::fmt::Debug {
     ///
     /// The file system's.
     fn commit(&self, bytes: &[u8]) -> io::Result<()>;
+
+    /// [`Backing::commit`], **only if the document is still generation `from`**, and only once
+    /// `check` has accepted the document's bytes as they are at that moment.
+    ///
+    /// This is the commit's transaction: `from` is the generation the update was computed from,
+    /// and between that reading and the replacement another mount, or another program, may have
+    /// committed an update of its own — replacing the file then would discard it, and so would a
+    /// replacement over a file somebody truncated back to an earlier revision, which still begins
+    /// with the bytes it began with (review 2395's F02). So the key is read again, the bytes are
+    /// checked, and the file is replaced, with nothing that honours the same exclusion able to
+    /// fall between the three.
+    ///
+    /// The default is the three steps in order, which is a transaction against every other
+    /// operation of *this* mount — [`crate::Vfs`] calls it under the mount's own lock — and
+    /// nothing more. A backing another mount or another process can reach overrides it, as
+    /// [`FileBacking`] does with an exclusive lock on the file.
+    ///
+    /// # Errors
+    ///
+    /// [`CommitError::Moved`] where the key is no longer `from`, [`CommitError::Refused`] with
+    /// `check`'s sentence, and [`CommitError::Io`] with the file system's.
+    fn commit_over(
+        &self,
+        from: &Generation,
+        bytes: &[u8],
+        check: &dyn Fn(&FileBytes) -> Result<(), String>,
+    ) -> Result<(), CommitError> {
+        if self.generation()? != *from {
+            return Err(CommitError::Moved);
+        }
+        check(&self.bytes()?).map_err(CommitError::Refused)?;
+        Ok(self.commit(bytes)?)
+    }
+}
+
+/// Why [`Backing::commit_over`] did not replace the document.
+#[derive(Debug, thiserror::Error)]
+pub enum CommitError {
+    /// The document is no longer the generation the update was computed from: somebody else's
+    /// edit arrived first, and this one would discard it.
+    #[error("the document changed after this update was computed from it")]
+    Moved,
+    /// The check refused the document's bytes, in its own words.
+    #[error("{0}")]
+    Refused(String),
+    /// The file system's.
+    #[error(transparent)]
+    Io(#[from] io::Error),
 }
 
 /// A backing that is a file on this file system.
@@ -168,56 +216,121 @@ impl Backing for FileBacking {
         self.path.display().to_string()
     }
 
-    /// A temporary file beside the document, synced, and then `rename(2)` over it.
-    ///
-    /// Beside it, because `rename` is atomic only within one file system; synced before the
-    /// rename, because a rename that published a file whose bytes were not yet on the disk would
-    /// have moved the window it exists to close rather than closed it; and the directory synced
-    /// after, because on Linux the rename itself is metadata and a crash can otherwise lose the
-    /// name while keeping both files.
-    ///
-    /// **The mode is carried over and the inode is not.** A replacement gives the document a new
-    /// inode, so a hard link to it keeps the old content and a reader holding the file open keeps
-    /// reading the old document — which is the same guarantee RFC 0003 section 5.4 already makes
-    /// inside this crate ("an open virtual file keeps the generation it was opened under"), here
-    /// enforced by the kernel instead of by a type. Ownership is not carried, because a process
-    /// that is not privileged cannot carry it and one that is should not be running a mount.
+    /// `replace` of the file the path resolves to.
     fn commit(&self, bytes: &[u8]) -> io::Result<()> {
-        use std::io::Write as _;
-
-        let directory = self.path.parent().unwrap_or_else(|| Path::new("."));
-        let name = self.path.file_name().map_or_else(
-            || String::from("document"),
-            |name| name.to_string_lossy().into_owned(),
-        );
-        // Hidden, named after this process and this write, and in the document's own directory:
-        // two mounts of one file, or one mount committing twice, must not race for one name.
-        let ticket = NEXT_TEMPORARY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let temporary = directory.join(format!(".{name}.pdfvfs-{}-{ticket}", std::process::id()));
-
-        let written = (|| -> io::Result<()> {
-            let mut file = std::fs::File::create(&temporary)?;
-            if let Ok(metadata) = std::fs::metadata(&self.path) {
-                // Best effort, and deliberately not fatal: a file system with no permission bits
-                // is not a reason to refuse a write the caller has already been told will happen.
-                let _ = file.set_permissions(metadata.permissions());
-            }
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            std::fs::rename(&temporary, &self.path)?;
-            // The rename is a directory entry, and `fsync` on the directory is what makes it
-            // survive a crash. A file system that will not open a directory for reading is not a
-            // reason to fail a write that has already happened.
-            if let Ok(handle) = std::fs::File::open(directory) {
-                let _ = handle.sync_all();
-            }
-            Ok(())
-        })();
-        if written.is_err() {
-            let _ = std::fs::remove_file(&temporary);
-        }
-        written
+        replace(&std::fs::canonicalize(&self.path)?, bytes)
     }
+
+    /// The transaction, held by an exclusive `flock(2)` on the document from the key's second
+    /// reading to the rename.
+    ///
+    /// Every mount of this document takes the same lock before it reads the key, so two mounts —
+    /// two KIO workers side by side, or this tree and a FUSE daemon — commit one after the other,
+    /// and the second finds the key the first left and is [`CommitError::Moved`]. **The lock is on
+    /// the file the path named when it was opened**, and the first commit's rename gives the path
+    /// a new file: so a mount that waited on the old one, once it has the lock, compares the file
+    /// it locked with the one the path names now and is `Moved` if they differ, before any key is
+    /// read. A program that takes no lock is not held off, and what holds it is the key read
+    /// again: a foreign revert to an earlier revision changes the length, and so the key.
+    fn commit_over(
+        &self,
+        from: &Generation,
+        bytes: &[u8],
+        check: &dyn Fn(&FileBytes) -> Result<(), String>,
+    ) -> Result<(), CommitError> {
+        // Through a symbolic link to the file it names, so that the update reaches the document
+        // and the link stays a link (review 2395's F07).
+        let target = std::fs::canonicalize(&self.path)?;
+        let held = std::fs::File::open(&target)?;
+        held.lock()?;
+        if !still_named(&held, &target)? || self.generation()? != *from {
+            return Err(CommitError::Moved);
+        }
+        check(&FileBytes::on_disk(&target)?).map_err(CommitError::Refused)?;
+        replace(&target, bytes)?;
+        // The lock goes with the descriptor, after the rename: the next mount's wait ends on a
+        // file that is no longer the document, which `still_named` is what tells it.
+        drop(held);
+        Ok(())
+    }
+}
+
+/// Whether `path` still names the file `held` has open.
+#[cfg(unix)]
+fn still_named(held: &std::fs::File, path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt as _;
+    let locked = held.metadata()?;
+    let named = std::fs::metadata(path)?;
+    Ok(locked.dev() == named.dev() && locked.ino() == named.ino())
+}
+
+/// Whether `path` still names the file `held` has open — which a system without inode numbers
+/// cannot say, so the generation key, read next, is the whole of the answer there.
+#[cfg(not(unix))]
+fn still_named(_held: &std::fs::File, _path: &Path) -> io::Result<bool> {
+    Ok(true)
+}
+
+/// A temporary file beside the document, synced, and then `rename(2)` over it.
+///
+/// Beside it, because `rename` is atomic only within one file system; synced before the
+/// rename, because a rename that published a file whose bytes were not yet on the disk would
+/// have moved the window it exists to close rather than closed it; and the directory synced
+/// after, because on Linux the rename itself is metadata and a crash can otherwise lose the
+/// name while keeping both files.
+///
+/// **The temporary file is created new, with the document's own mode** (review 2395's F06): a
+/// name somebody planted — a symbolic link to a file of theirs — is refused rather than
+/// followed, and the bytes are never readable by anybody the document is not readable by, not
+/// even until a later `chmod`.
+///
+/// **The mode is carried over and the inode is not.** A replacement gives the document a new
+/// inode, so a hard link to it keeps the old content and a reader holding the file open keeps
+/// reading the old document — which is the same guarantee RFC 0003 section 5.4 already makes
+/// inside this crate ("an open virtual file keeps the generation it was opened under"), here
+/// enforced by the kernel instead of by a type. Ownership is not carried, because a process
+/// that is not privileged cannot carry it and one that is should not be running a mount.
+fn replace(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write as _;
+
+    let directory = target.parent().unwrap_or_else(|| Path::new("."));
+    let name = target.file_name().map_or_else(
+        || String::from("document"),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    // Hidden, named after this process and this write, and in the document's own directory:
+    // two mounts of one file, or one mount committing twice, must not race for one name.
+    let ticket = NEXT_TEMPORARY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temporary = directory.join(format!(".{name}.pdfvfs-{}-{ticket}", std::process::id()));
+    let permissions = std::fs::metadata(target)?.permissions();
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        options.mode(permissions.mode() & 0o7777);
+    }
+    let mut file = options.open(&temporary)?;
+    let written = (|| -> io::Result<()> {
+        // Again after the open, because the open's mode passed through the umask: what is
+        // carried is the document's mode, not the process's idea of a default.
+        file.set_permissions(permissions)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, target)?;
+        // The rename is a directory entry, and `fsync` on the directory is what makes it
+        // survive a crash. A file system that will not open a directory for reading is not a
+        // reason to fail a write that has already happened.
+        if let Ok(handle) = std::fs::File::open(directory) {
+            let _ = handle.sync_all();
+        }
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
 }
 
 /// Distinguishes one commit's temporary file from another's within this process.
@@ -266,6 +379,18 @@ impl MemoryBacking {
         }
     }
 
+    /// The key of the bytes and the time held.
+    fn key(state: &(Vec<u8>, i128)) -> Generation {
+        let size = u64::try_from(state.0.len()).unwrap_or(u64::MAX);
+        let from = usize::try_from(size.saturating_sub(TAIL)).unwrap_or(0);
+        let tail = state.0.get(from..).unwrap_or(&[]);
+        Generation {
+            modified_nanos: Some(state.1),
+            size,
+            startxref: startxref_in(tail),
+        }
+    }
+
     /// Replaces the document, as another program's rewrite would.
     ///
     /// The modification time is advanced as well as the bytes, because a file system would
@@ -287,14 +412,7 @@ impl Backing for MemoryBacking {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let size = u64::try_from(state.0.len()).unwrap_or(u64::MAX);
-        let from = usize::try_from(size.saturating_sub(TAIL)).unwrap_or(0);
-        let tail = state.0.get(from..).unwrap_or(&[]);
-        Ok(Generation {
-            modified_nanos: Some(state.1),
-            size,
-            startxref: startxref_in(tail),
-        })
+        Ok(Self::key(&state))
     }
 
     fn bytes(&self) -> io::Result<FileBytes> {
@@ -312,6 +430,27 @@ impl Backing for MemoryBacking {
     /// The same replacement, which for bytes held under a lock is atomic by holding it.
     fn commit(&self, bytes: &[u8]) -> io::Result<()> {
         self.replace(bytes.to_vec());
+        Ok(())
+    }
+
+    /// The three steps under the one lock the bytes are held by, so that two mounts over one
+    /// backing commit one after the other here as they do over a file.
+    fn commit_over(
+        &self,
+        from: &Generation,
+        bytes: &[u8],
+        check: &dyn Fn(&FileBytes) -> Result<(), String>,
+    ) -> Result<(), CommitError> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if Self::key(&state) != *from {
+            return Err(CommitError::Moved);
+        }
+        check(&FileBytes::from(state.0.clone())).map_err(CommitError::Refused)?;
+        state.0 = bytes.to_vec();
+        state.1 = state.1.saturating_add(1);
         Ok(())
     }
 }

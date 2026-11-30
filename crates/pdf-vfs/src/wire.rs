@@ -344,8 +344,8 @@ pub(crate) fn encode_query(query: &Query) -> Vec<u8> {
         Query::AttachmentInventory => {
             writer.u8(k::ATTACHMENT_INVENTORY);
         }
-        Query::ExtractAttachment { name } => {
-            writer.u8(k::EXTRACT_ATTACHMENT).text(name);
+        Query::ExtractAttachment { ordinal } => {
+            writer.u8(k::EXTRACT_ATTACHMENT).count(*ordinal);
         }
         Query::Information => {
             writer.u8(k::INFORMATION);
@@ -365,8 +365,8 @@ pub(crate) fn encode_query(query: &Query) -> Vec<u8> {
         Query::Attach { name, bytes } => {
             writer.u8(k::ATTACH).text(name).bytes(bytes);
         }
-        Query::Detach { name } => {
-            writer.u8(k::DETACH).text(name);
+        Query::Detach { ordinal } => {
+            writer.u8(k::DETACH).count(*ordinal);
         }
         Query::SetInformation { json } => {
             writer.u8(k::SET_INFORMATION).bytes(json);
@@ -423,7 +423,7 @@ pub(crate) fn decode_query(bytes: &[u8]) -> Result<Query, WireError> {
         },
         k::ATTACHMENT_INVENTORY => Query::AttachmentInventory,
         k::EXTRACT_ATTACHMENT => Query::ExtractAttachment {
-            name: reader.text("an attachment's name")?,
+            ordinal: reader.count("an attachment's place")?,
         },
         k::INFORMATION => Query::Information,
         k::METADATA_STREAM => Query::MetadataStream,
@@ -440,7 +440,7 @@ pub(crate) fn decode_query(bytes: &[u8]) -> Result<Query, WireError> {
             bytes: reader.bytes("an attachment's bytes")?.to_vec(),
         },
         k::DETACH => Query::Detach {
-            name: reader.text("an attachment's name")?,
+            ordinal: reader.count("an attachment's place")?,
         },
         k::SET_INFORMATION => Query::SetInformation {
             json: reader.bytes("the information file")?.to_vec(),
@@ -991,9 +991,8 @@ mod tests {
             Query::ExtractImages { page: 35 },
             Query::PageText { page: 1 },
             Query::AttachmentInventory,
-            Query::ExtractAttachment {
-                name: "ISO_32000-2:2020".to_owned(),
-            },
+            Query::ExtractAttachment { ordinal: 2 },
+            Query::Detach { ordinal: 3 },
             Query::Information,
             Query::MetadataStream,
             Query::Outline,
@@ -1085,9 +1084,7 @@ mod tests {
         let mut files = BTreeMap::new();
         files.insert("01.png".to_owned(), vec![9; 40]);
         let messages: Vec<Vec<u8>> = vec![
-            encode_query(&Query::ExtractAttachment {
-                name: "a:b".to_owned(),
-            }),
+            encode_query(&Query::ExtractAttachment { ordinal: 1 }),
             encode_answer(&Answer::Files(files)),
             encode_answer(&Answer::Attachments(vec![AttachmentEntry {
                 source: 0,

@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::commit::{Abandoned, Committed, Pending, Staged, StagedId};
 use crate::error::{Refused, VfsError};
+use crate::generation::CommitError;
 use crate::inventory::{attachments, locate_in, safe_name, spells};
 use crate::layout::{Reason, Route, Write};
 use crate::path;
@@ -199,10 +200,10 @@ impl Vfs {
             // the same one — two writes in flight at once in a single mount, the first
             // committing, the second `ESTALE` (ADR 0864). What decides there is whether the
             // *name* still means what it meant. An embedded file's name and the information
-            // dictionary are identities, so they still do. A page's ordinal is a **position** —
-            // RFC 0003 section 5.2: "[o]rdinal names are positions, not identities … after any
-            // write, the next listing renumbers" — so an insertion staged before a commit that
-            // renumbered would land somewhere nobody asked for, and it stays `ESTALE`.
+            // dictionary are identities, so they still do. An insertion's ordinal is a
+            // **position** — RFC 0003 section 5.2 keeps insertion positional (A1404) — so an
+            // insertion staged before a commit that moved pages would land somewhere nobody asked
+            // for, and it stays `ESTALE`.
             let rebasable = foreign_edits == held.foreign_edits
                 && matches!(
                     route.write.on_write,
@@ -316,7 +317,9 @@ impl Vfs {
     pub fn remove(&self, path: &str) -> Result<Committed, VfsError> {
         let mut held = self.held();
         let current = self.current_in(&mut held)?;
-        let canonical = canonical_path(path)?;
+        // A name under `pages/` is the page the last listing showed under it (A1404), so a
+        // selection deleted one name at a time deletes the pages that were selected.
+        let canonical = Self::as_listed(&held, &current, &canonical_path(path)?)?;
         let (route, captures) =
             locate_in(&current, &canonical, &self.config.resolutions, &self.cache)?;
         let query = match route.write.on_delete {
@@ -325,19 +328,19 @@ impl Vfs {
                     .page
                     .ok_or_else(|| VfsError::NoSuchPath(canonical.clone()))?,
             },
-            // The *document's* own name for it, which is what the worker files it under; the
-            // tree lists it under a name a directory can hold, and `attachments` is the map
-            // between the two.
+            // The file's place in the worker's inventory, which is the identity the listed name
+            // was made from: the document's own name may be shared by two files, and a removal
+            // asked by it would take out whichever the tree files first (review 2395's F01).
             Write::RemoveAttachment => {
                 let listed = captures
                     .name
                     .clone()
                     .ok_or_else(|| VfsError::NoSuchPath(canonical.clone()))?;
                 Query::Detach {
-                    name: attachments(&current)?
+                    ordinal: attachments(&current)?
                         .iter()
                         .find(|embedded| embedded.file_name == listed)
-                        .map(|embedded| embedded.document_name.clone())
+                        .map(|embedded| embedded.ordinal)
                         .ok_or_else(|| VfsError::NoSuchPath(canonical.clone()))?,
                 }
             }
@@ -367,20 +370,41 @@ impl Vfs {
                 "an updated document",
             )));
         };
-        self.check_appended(&bytes)?;
+        // The generation the worker computed from is the one the file must still be, checked
+        // under whatever exclusion the backing holds across the replacement (review 2395's F02).
         self.backing
-            .commit(&bytes)
-            .map_err(|error| VfsError::Backing {
-                document: self.backing.describe(),
-                error,
+            .commit_over(&current.generation, &bytes, &|original| {
+                check_appended(original, &bytes)
+            })
+            .map_err(|error| match error {
+                CommitError::Moved => VfsError::Changed {
+                    path: path.to_owned(),
+                },
+                CommitError::Refused(sentence) => VfsError::Worker(WorkerError::Refused(sentence)),
+                CommitError::Io(error) => VfsError::Backing {
+                    document: self.backing.describe(),
+                    error,
+                },
             })?;
         let from = current.generation;
+        let foreign_before = held.foreign_edits;
         // The old generation goes now and the new one is built before the lock is let go, so no
         // operation can see a tree that belongs to neither — and `ours` is what makes the next
         // one `Provenance::Ours` rather than looking like somebody else's edit.
         held.current = None;
         held.ours = self.backing.generation().ok();
         let next = self.current_in(held)?;
+        // The names under `pages/` follow the pages this edit moved, until the next listing
+        // (A1404). A generation that arrived as somebody else's has ended the binding already.
+        if held.foreign_edits == foreign_before {
+            match query {
+                Query::DeletePage { page } => held.page_deleted(current, *page),
+                Query::InsertPages { at, .. } => {
+                    held.pages_inserted(current, *at, next.pages.saturating_sub(current.pages));
+                }
+                _ => {}
+            }
+        }
         Ok(Committed {
             path: path.to_owned(),
             meaning: Write::Refused(Reason::LayoutIsNotWritable),
@@ -389,29 +413,6 @@ impl Vfs {
             pages: next.pages,
             warnings,
         })
-    }
-
-    /// ISO 32000-2 §7.5.6, checked against the file rather than trusted:
-    ///
-    /// > When updating a PDF file incrementally, changes shall be appended to the end of the
-    /// > file, leaving its original contents intact.
-    ///
-    /// So the document the worker computed begins with the document on disk, byte for byte, and
-    /// the broker can say so **without reading either as a PDF** — which is what keeps this on
-    /// its side of RFC 0003 section 6's line. A worker that answered with anything else has
-    /// either been compromised or has a defect, and either way its answer is not written.
-    fn check_appended(&self, bytes: &[u8]) -> Result<(), VfsError> {
-        let original = self.backing.bytes().map_err(|error| VfsError::Backing {
-            document: self.backing.describe(),
-            error,
-        })?;
-        // The one check every host makes of a worker's update (ADR 4039).
-        confined_transport::untrusted::appended(original.len(), |range| original.read(range), bytes)
-            .map_err(|refusal| {
-                VfsError::Worker(WorkerError::Refused(format!(
-                    "{refusal}; nothing was written"
-                )))
-            })
     }
 
     /// The row a path names, for a **write** — which admits two paths a read does not.
@@ -502,4 +503,21 @@ impl Vfs {
         }
         .into())
     }
+}
+
+/// ISO 32000-2 §7.5.6, checked against the file rather than trusted:
+///
+/// > When updating a PDF file incrementally, changes shall be appended to the end of the
+/// > file, leaving its original contents intact.
+///
+/// So the document the worker computed begins with the document on disk, byte for byte, and
+/// the broker can say so **without reading either as a PDF** — which is what keeps this on
+/// its side of RFC 0003 section 6's line. A worker that answered with anything else has
+/// either been compromised or has a defect, and either way its answer is not written. The
+/// backing calls it with the document as it is under the commit's exclusion, which is the
+/// moment the answer is true at.
+fn check_appended(original: &pdf_syntax::FileBytes, bytes: &[u8]) -> Result<(), String> {
+    // The one check every host makes of a worker's update (ADR 4039).
+    confined_transport::untrusted::appended(original.len(), |range| original.read(range), bytes)
+        .map_err(|refusal| format!("{refusal}; nothing was written"))
 }

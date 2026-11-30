@@ -27,6 +27,20 @@ impl Vfs {
             return Err(VfsError::NotADirectory(path.to_owned()));
         }
         let mut entries = self.entries_of(&current, path, route, &captures)?;
+        // A listing of `pages/` is the moment its names are renumbered (A1404): from here they
+        // are this generation's positions again, whatever this mount deleted before.
+        // Only where the generation listed is still the one served: a commit that landed in
+        // between moved the names itself, and this listing did not show its result.
+        if route.generator == Generator::PageOrdinals {
+            let mut held = self.held();
+            if held
+                .current
+                .as_ref()
+                .is_some_and(|served| served.generation == current.generation)
+            {
+                held.renumbered();
+            }
+        }
         // A write in flight is *in* the tree: `cp` stats what it has just written, a file
         // manager shows the copy arriving, and a directory that named nothing there would fail
         // the copy it had accepted. `crate::commit` has the argument.
@@ -163,14 +177,24 @@ impl Vfs {
     ///
     /// As [`Vfs::open`], plus [`VfsError::NoSuchPath`].
     pub fn stat(&self, path: &str) -> Result<Attributes, VfsError> {
-        let current = self.current()?;
-        if let Some(staged) = self.staged_at(path) {
-            return Ok(Attributes {
-                kind: Kind::File,
-                size: Some(staged.len()),
-                generation: staged.generation,
-            });
+        // The document's file first, for the reason [`Vfs::open`] gives.
+        match self.stat_in_document(path) {
+            Err(VfsError::NoSuchPath(missing)) => self
+                .staged_at(path)
+                .map(|staged| Attributes {
+                    kind: Kind::File,
+                    size: Some(staged.len()),
+                    generation: staged.generation,
+                })
+                .ok_or(VfsError::NoSuchPath(missing)),
+            other => other,
         }
+    }
+
+    /// [`Vfs::stat`] of what the document itself has at `path`.
+    fn stat_in_document(&self, path: &str) -> Result<Attributes, VfsError> {
+        let (current, path) = self.listed_now(path)?;
+        let path = path.as_str();
         let (route, _) = locate_in(&current, path, &self.config.resolutions, &self.cache)?;
         if route.kind == Kind::Directory {
             return Ok(Attributes {
@@ -192,7 +216,7 @@ impl Vfs {
                 generation: current.generation,
             });
         }
-        let handle = self.open(path)?;
+        let handle = self.materialise(&current, path)?;
         Ok(Attributes {
             kind: Kind::File,
             size: Some(handle.len()),

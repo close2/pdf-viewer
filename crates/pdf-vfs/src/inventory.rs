@@ -5,6 +5,7 @@
 //! need the worker are remembered on [`crate::Current`] or in the cache, so that a name's
 //! validation does not ask the same question again (trap 33).
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::cache::Cache;
@@ -40,9 +41,9 @@ pub(crate) fn locate_in(
         return Err(missing());
     }
     match route.generator {
-        // A page ordinal has exactly one spelling, and `path::resolve` already held it to the
-        // minimum width; this is where the *document's* width decides, so a 12 000-page
-        // document's pages are `00001.pdf` and nothing answers to `0001.pdf`.
+        // `path::resolve` reads any zero-padded spelling at least the minimum width; this is
+        // where the *document's* width decides, so a 12 000-page document's first page is
+        // `00001.pdf` and nothing answers to `0001.pdf`.
         Generator::ExtractedPage | Generator::RenderedPage | Generator::PageText => {
             let page = captures.page.ok_or_else(missing)?;
             if !spells(current, path, page) {
@@ -91,9 +92,9 @@ pub(crate) fn locate_in(
 
 /// Whether the path spells its page ordinal at this document's own width.
 ///
-/// [`path::resolve`] has already held the ordinal to one spelling at the *minimum* width, so
-/// what is left is the document's own: a twelve-thousand-page document's pages are `00001.pdf`
-/// and nothing answers to `0001.pdf`. It is asked of every component rather than of the one the
+/// [`path::resolve`] has read the ordinal from any spelling at least the *minimum* width, so
+/// what is left is the document's own: a twelve-thousand-page document's first page is
+/// `00001.pdf` and nothing answers to `0001.pdf`. It is asked of every component rather than of the one the
 /// route puts the ordinal in, which is loose in principle and exact for this table — the only
 /// component that can equal a page's stem is the one the ordinal came from, and every row whose
 /// path holds a second variable component (an image's name, an attachment's) checks that
@@ -141,9 +142,10 @@ pub(crate) fn page_names(current: &Current, extension: &str) -> Vec<DirEntry> {
 /// than this program's: the file specification says what the file is called. What this does
 /// to them is the minimum a directory requires — `pdf_transform::pattern::sanitise`'s
 /// replacement of the bytes a file name may not hold, then `.` and `..` and the empty name,
-/// then a deterministic suffix where two of the document's names collide after that. Every
-/// step is recorded in the map, so a read is looked up by the *document's* name and never by
-/// the sanitised one.
+/// then a deterministic suffix where two of the document's names collide after that. What
+/// a read or a removal is asked by is the file's place in the worker's inventory, never a name:
+/// a document may give two files one name, and the listed name is unique where that is not
+/// (review 2395's F01).
 pub(crate) fn attachments(current: &Current) -> Result<Arc<Vec<Embedded>>, VfsError> {
     let mut held = current
         .attachments
@@ -155,26 +157,40 @@ pub(crate) fn attachments(current: &Current) -> Result<Arc<Vec<Embedded>>, VfsEr
     let Answer::Attachments(entries) = current.worker.ask(&Query::AttachmentInventory)? else {
         return Err(VfsError::Worker(mismatch(&Answer::Absent, "attachments")));
     };
-    let mut taken: Vec<String> = Vec::new();
+    // A set, and a next suffix per name: the uniqueness is a lookup rather than a scan, so a
+    // document that names four thousand annotations' files `x` costs four thousand lookups
+    // and not the cube of it (review 2395's F11).
+    let mut taken: HashSet<String> = HashSet::with_capacity(entries.len());
+    let mut next_suffix: HashMap<String, u32> = HashMap::new();
     let mut embedded = Vec::with_capacity(entries.len());
-    for entry in entries {
+    for (index, entry) in entries.into_iter().enumerate() {
         let safe = safe_name(&entry.name);
         let mut file_name = safe.clone();
-        let mut suffix = 1_u32;
-        while taken.contains(&file_name) {
-            suffix = suffix.saturating_add(1);
-            file_name = format!("{safe}~{suffix}");
+        if taken.contains(&file_name) {
+            let suffix = next_suffix.entry(safe.clone()).or_insert(1);
+            loop {
+                *suffix = suffix.saturating_add(1);
+                file_name = format!("{safe}{COLLISION_MARK}{suffix}");
+                if !taken.contains(&file_name) {
+                    break;
+                }
+            }
         }
-        taken.push(file_name.clone());
+        taken.insert(file_name.clone());
         embedded.push(Embedded {
             file_name,
-            document_name: entry.name,
+            ordinal: index.saturating_add(1),
         });
     }
     let shared = Arc::new(embedded);
     *held = Some(Arc::clone(&shared));
     Ok(shared)
 }
+
+/// What separates a document's name from the number a later file of the same name is given:
+/// `photo.jpg`, then `photo.jpg~2`. RFC 0003 section 4 states it, so a person reading a listing
+/// can tell the generated part from the document's.
+pub(crate) const COLLISION_MARK: char = '~';
 
 /// §14.3.2's document-level metadata stream, asked of the worker once a generation.
 ///
@@ -320,12 +336,25 @@ fn an_image_name(name: &str) -> bool {
 /// A name a directory can hold, from a name a document wrote.
 ///
 /// Three steps, and the order is the point: `pdf_transform::pattern::sanitise` first, because it
-/// is the tree's one statement of which bytes a file name may not hold; then the two names that
+/// is the tree's one statement of which bytes a file name may not hold, with the bidirectional
+/// controls `confined_transport::untrusted::escaped` names beside it; then the two names that
 /// are not names, `.` and `..`, and the empty one, each replaced rather than rejected — a
 /// document may file an attachment under any string, and refusing to show it would be a silent
 /// loss.
 pub(crate) fn safe_name(name: &str) -> String {
-    let clean = pdf_transform::pattern::sanitise(name);
+    // `sanitise` replaces controls and separators; a bidirectional control is a format
+    // character rather than a control, and it reorders what a listing shows around it — a
+    // `txt.exe` that reads as `exe.txt` — so it is replaced as well (review 2395's F05).
+    let clean: String = pdf_transform::pattern::sanitise(name)
+        .chars()
+        .map(|character| {
+            if confined_transport::untrusted::escaped(character) {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect();
     match clean.as_str() {
         "" | "." => String::from("_"),
         ".." => String::from("__"),

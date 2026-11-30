@@ -6,9 +6,12 @@
 //!
 //! # What is refused before anything is read
 //!
-//! A component that is `.`, `..` or empty, and any byte that is not ASCII. Both faces address
-//! the same generated names, every one of which this crate wrote, so a path carrying a traversal
-//! is either a face's bug or an attempt — and neither is a thing to resolve leniently. There is
+//! A component that is `.`, `..` or empty, and any character that is a control, a bidirectional
+//! control or a separator. Every name this crate *generates* is ASCII; a name the *document*
+//! chose — an embedded file's `/UF`, which §7.11.3 makes a Unicode text string — is listed in
+//! printable UTF-8, so a path may carry it back (the owner's answer A1404, RFC 0003 section 4).
+//! A path carrying a traversal is either a face's bug or an attempt — and neither is a thing to
+//! resolve leniently. There is
 //! no path here that reaches the file system, so this is not the *defence*; it is the
 //! precondition that keeps the layout table the only description of the tree.
 
@@ -27,8 +30,10 @@ pub struct Captures {
 
 /// The components of a path, with the two shapes that are not names refused.
 ///
-/// Returns `None` for a component that is empty, `.` or `..`, or that holds a byte outside
-/// printable ASCII.
+/// Returns `None` for a component that is empty, `.` or `..`, or that holds a separator or a
+/// character `confined_transport::untrusted::escaped` names: every control, NUL among them, and
+/// every bidirectional control. Any other character is printable, and a document may have chosen
+/// it.
 #[must_use]
 pub fn components(path: &str) -> Option<Vec<&str>> {
     let trimmed = path.strip_prefix('/').unwrap_or(path);
@@ -40,9 +45,9 @@ pub fn components(path: &str) -> Option<Vec<&str>> {
         if part.is_empty() || part == "." || part == ".." {
             return None;
         }
-        if !part
-            .bytes()
-            .all(|byte| (0x20..0x7f).contains(&byte) && byte != b'/')
+        if part
+            .chars()
+            .any(|character| character == '/' || confined_transport::untrusted::escaped(character))
         {
             return None;
         }
@@ -124,21 +129,24 @@ fn row(generator: Generator) -> Option<&'static Route> {
     LAYOUT.iter().find(|route| route.generator == generator)
 }
 
-/// A zero-padded ordinal, counted from 1, with no sign, no space and no leading `+`.
+/// A zero-padded ordinal, counted from 1, with no sign, no space and no leading `+`, at least
+/// as wide as [`MIN_ORDINAL_WIDTH`] and its own digits.
 ///
-/// Strict on purpose: `0007.pdf` and `7.pdf` must not both resolve, or one page would have two
-/// names and a listing would disagree with a `stat`.
+/// Structural only, on purpose: the *width* is the document's to decide, so `00001` resolves
+/// here and [`crate::inventory::spells`] holds it to the document's own width — `00001.pdf` in a
+/// twelve-thousand-page document, `0001.pdf` in a five-page one, and never both (review 2395's
+/// F04). `1` is below every width and is refused here.
 fn ordinal(text: &str) -> Option<usize> {
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     let value: usize = text.parse().ok()?;
-    (value > 0 && text.len() == width_of(value)).then_some(value)
+    (value > 0 && text.len() >= width_of(value)).then_some(value)
 }
 
-/// How a listing spells `value` in this crate's ordinal directories: zero-padded to at least
-/// four digits, and wider where the count needs it. [`crate::Vfs`] pads to the document's own
-/// width; this is the *minimum*, and `ordinal` compares against the width the text itself has.
+/// The fewest digits `value` is spelled with in this crate's ordinal directories: zero-padded to
+/// at least four, and wider where the value needs it. [`crate::Vfs`] pads to the document's own
+/// width, which is this or more.
 fn width_of(value: usize) -> usize {
     let digits = value.to_string().len();
     digits.max(MIN_ORDINAL_WIDTH)
@@ -192,6 +200,23 @@ mod tests {
     }
 
     #[test]
+    fn a_document_chosen_name_may_be_printable_utf8_and_never_a_control() {
+        assert_eq!(
+            components("/attachments/Größe.txt"),
+            Some(vec!["attachments", "Größe.txt"])
+        );
+        assert!(components("/attachments/日本語.pdf").is_some());
+        for refused in [
+            "/attachments/a\u{0}b",
+            "/attachments/a\u{7}b",
+            "/attachments/a\u{9b}b",
+            "/attachments/txt.\u{202e}exe",
+        ] {
+            assert!(components(refused).is_none(), "{refused:?} resolved");
+        }
+    }
+
+    #[test]
     fn a_traversal_resolves_to_nothing() {
         for path in ["/pages/../etc", "/..", "/./pages", "/pages//0001.pdf"] {
             assert!(components(path).is_none(), "{path} resolved");
@@ -199,10 +224,11 @@ mod tests {
     }
 
     #[test]
-    fn an_ordinal_has_exactly_one_spelling() {
+    fn an_ordinal_is_digits_at_least_the_minimum_width() {
         assert_eq!(ordinal("0001"), Some(1));
         assert_eq!(ordinal("1"), None);
-        assert_eq!(ordinal("00001"), None);
+        // Structurally a page; whether *this* document spells page 1 so is `spells`'s answer.
+        assert_eq!(ordinal("00001"), Some(1));
         assert_eq!(ordinal("0000"), None);
         assert_eq!(ordinal("12345"), Some(12345));
         assert_eq!(ordinal("+001"), None);

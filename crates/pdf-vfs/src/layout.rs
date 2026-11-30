@@ -35,7 +35,9 @@
 //!
 //! # Names
 //!
-//! All ASCII, generated, and stable within a generation of the document (RFC 0003 section 4).
+//! Every name this crate generates is ASCII; an embedded file's name is the document's own, in
+//! printable UTF-8 (A1404). All are unique in their directory and stable within a generation of
+//! the document (RFC 0003 section 4).
 //! Ordinals rather than ISO 32000-2 §12.4.2's page labels, and the reason is a *silence* in that
 //! clause rather than a sentence in it: §12.4.2 states how a label is built out of a numbering
 //! style, a prefix and a start value, and it states no uniqueness rule anywhere, so two pages of

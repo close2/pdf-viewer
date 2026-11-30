@@ -533,12 +533,12 @@ impl Plan {
             Self::Images(_) => Some(Operation::Extract),
             Self::Attachments(plan) => match plan.action {
                 attachments::Action::List => None,
-                attachments::Action::SaveAll { .. } | attachments::Action::Save { .. } => {
-                    Some(Operation::Extract)
-                }
-                attachments::Action::Attach { .. } | attachments::Action::Remove { .. } => {
-                    Some(Operation::Modify)
-                }
+                attachments::Action::SaveAll { .. }
+                | attachments::Action::Save { .. }
+                | attachments::Action::SaveAt { .. } => Some(Operation::Extract),
+                attachments::Action::Attach { .. }
+                | attachments::Action::Remove { .. }
+                | attachments::Action::RemoveAt { .. } => Some(Operation::Modify),
             },
             // Table 22's bit 11 names this operation in as many words — "[a]ssemble the
             // document (insert, rotate, or delete pages …)" — and a split is a file made of
@@ -849,6 +849,20 @@ pub enum Refusal {
         /// The name.
         name: String,
     },
+    /// The embedded file asked to be removed is not filed by §7.7.4's tree, whose entries are
+    /// what a removal takes out, and the tree's entry that shares its name is a different file.
+    #[error(
+        "source {at}: {name:?} is carried by {home} and not by the EmbeddedFiles tree, and only \
+         a tree entry is removed"
+    )]
+    NotInTheTree {
+        /// Which source.
+        at: usize,
+        /// The file's name.
+        name: String,
+        /// Where the document does carry it.
+        home: String,
+    },
     /// §7.5.6's update cannot be appended to this document, for a reason the writer names.
     #[error("source {at}: {error}")]
     Update {
@@ -903,6 +917,7 @@ impl Refusal {
             | Self::NoSuchPage { .. }
             | Self::NoSuchAttachment { .. }
             | Self::AttachmentExists { .. }
+            | Self::NotInTheTree { .. }
             | Self::Assembly(_)
             | Self::PageTwice { .. } => Exit::Error,
             // The sinks' two refusals are told by their kind (`Sinks::open`, ADR 4047): a name

@@ -111,6 +111,19 @@ pub enum Action {
         /// How the output is named; `%t` is the file's own name.
         names: Pattern,
     },
+    /// One embedded file, by its place in [`Action::List`]'s inventory, counted from 1.
+    ///
+    /// **The place is the one identity two homes cannot share.** A name tree's key and an
+    /// annotation's `/UF` may be one string, and two §12.5.6.15 annotations may each attach a
+    /// file called `photo.jpg`, so [`Action::Save`]'s name finds the first of them and never the
+    /// second (review 2395's F01). A caller that listed these same bytes and keeps the ordinal
+    /// addresses exactly the file it listed.
+    SaveAt {
+        /// The place in the inventory, counted from 1.
+        ordinal: usize,
+        /// How the output is named; `%t` is the file's own name.
+        names: Pattern,
+    },
     /// A file written into the document as a new §7.11.4 embedded file, filed in §7.7.4's
     /// `/EmbeddedFiles` tree, by §7.5.6's incremental update. The one output is the whole
     /// updated document.
@@ -138,6 +151,20 @@ pub enum Action {
     Remove {
         /// The name the tree files it under.
         name: String,
+        /// How the output is named; `%t` is the removed file's name.
+        names: Pattern,
+    },
+    /// [`Action::Remove`] of the file at a place in [`Action::List`]'s inventory, counted from 1,
+    /// for the reason [`Action::SaveAt`] gives.
+    ///
+    /// Only a file §7.7.4's tree files can be taken out of it, so the tree entry removed is the
+    /// one whose key is the file's name **and** whose specification reaches the same embedded
+    /// file stream — never another entry that happens to share the key's spelling. A file whose
+    /// only home is an annotation or an `/AF` array is refused by name rather than answered with
+    /// the removal of something else.
+    RemoveAt {
+        /// The place in the inventory, counted from 1.
+        ordinal: usize,
         /// How the output is named; `%t` is the removed file's name.
         names: Pattern,
     },
@@ -311,6 +338,12 @@ pub(crate) fn run(
                 plan, document, sinks, names, 1, 1, attachment, *page, report,
             )
         }
+        Action::SaveAt { ordinal, names } => {
+            let (attachment, page) = at_ordinal(plan.source, &all, *ordinal)?;
+            save(
+                plan, document, sinks, names, 1, 1, attachment, *page, report,
+            )
+        }
         Action::Attach {
             payload,
             name,
@@ -332,8 +365,95 @@ pub(crate) fn run(
             },
             report,
         ),
-        Action::Remove { name, names } => remove(plan, document, sinks, name, names, report),
+        Action::Remove { name, names } => {
+            // The key as text rather than as bytes: §7.9.2.2 lets one string be written in
+            // PDFDocEncoding or UTF-16BE, and a key spelled the other way is the same key.
+            let by_key = |entries: &TreeEntries| {
+                entries
+                    .iter()
+                    .position(|(existing, _)| pdf_syntax::text_string(existing) == *name)
+                    .ok_or_else(|| Refusal::NoSuchAttachment {
+                        at: plan.source,
+                        name: name.clone(),
+                    })
+            };
+            remove(plan, document, sinks, &by_key, name, names, report)
+        }
+        Action::RemoveAt { ordinal, names } => {
+            remove_at(plan, document, sinks, &all, *ordinal, names, report)
+        }
     }
+}
+
+/// [`Action::RemoveAt`]: the tree entry that files the inventory's file at `ordinal`, or a
+/// refusal that names where the document carries it instead.
+fn remove_at(
+    plan: &AttachmentsPlan,
+    document: &Document,
+    sinks: &dyn Sinks,
+    all: &[(Attachment, Option<usize>)],
+    ordinal: usize,
+    names: &Pattern,
+    report: &mut Report,
+) -> Result<(), Refusal> {
+    let (attachment, page) = at_ordinal(plan.source, all, ordinal)?;
+    if let Some(page) = page {
+        return Err(Refusal::NotInTheTree {
+            at: plan.source,
+            name: attachment.name.clone(),
+            home: format!("a file attachment annotation on page {page}"),
+        });
+    }
+    // The key alone is a spelling, and an `/AF` file's `/UF` can spell a key the tree
+    // gives to a different file; the stream is the identity, shared by `Arc` because the
+    // document caches resolved objects (the argument `every_home` already rests on).
+    let this_file = |entries: &TreeEntries| {
+        entries
+            .iter()
+            .position(|(existing, value)| {
+                pdf_syntax::text_string(existing) == attachment.name
+                    && document
+                        .resolve(value)
+                        .as_dict()
+                        .is_some_and(|specification| {
+                            pdf_model::attachment::read(
+                                document,
+                                specification,
+                                attachment.name.clone(),
+                            )
+                            .is_some_and(|filed| Arc::ptr_eq(&filed.stream, &attachment.stream))
+                        })
+            })
+            .ok_or_else(|| Refusal::NotInTheTree {
+                at: plan.source,
+                name: attachment.name.clone(),
+                home: String::from("an associated-files (/AF) array"),
+            })
+    };
+    remove(
+        plan,
+        document,
+        sinks,
+        &this_file,
+        &attachment.name,
+        names,
+        report,
+    )
+}
+
+/// The inventory's entry at `ordinal`, counted from 1.
+fn at_ordinal(
+    at: usize,
+    all: &[(Attachment, Option<usize>)],
+    ordinal: usize,
+) -> Result<&(Attachment, Option<usize>), Refusal> {
+    ordinal
+        .checked_sub(1)
+        .and_then(|index| all.get(index))
+        .ok_or_else(|| Refusal::NoSuchAttachment {
+            at,
+            name: format!("number {ordinal} of {}", all.len()),
+        })
 }
 
 /// What one attach plan states, borrowed.
@@ -468,6 +588,9 @@ fn attach(
     Ok(())
 }
 
+/// The entries of §7.7.4's tree, key and value, as `Tree::read` answers them.
+type TreeEntries = [(Vec<u8>, Object)];
+
 /// Appends §7.5.6's update that takes one entry out of the `/EmbeddedFiles` tree, and writes
 /// the whole file.
 ///
@@ -485,6 +608,7 @@ fn remove(
     plan: &AttachmentsPlan,
     document: &Document,
     sinks: &dyn Sinks,
+    find: &dyn Fn(&TreeEntries) -> Result<usize, Refusal>,
     name: &str,
     names: &Pattern,
     report: &mut Report,
@@ -505,13 +629,7 @@ fn remove(
         tree_entry,
         entries,
     } = Tree::read(document, &catalog, &|id| document.get(id));
-    let key = pdf_syntax::text_string::encode_text_string(name);
-    let Some(position) = entries.iter().position(|(existing, _)| *existing == key) else {
-        return Err(Refusal::NoSuchAttachment {
-            at,
-            name: name.to_owned(),
-        });
-    };
+    let position = find(&entries)?;
     let mut entries = entries;
     let (_, value) = entries.remove(position);
 
