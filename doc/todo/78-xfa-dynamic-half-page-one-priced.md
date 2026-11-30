@@ -269,19 +269,34 @@ The clock column is the loaded machine's (loads of 20 to 60) and moves by more t
 instruction column is the one to read. What is left is `xmlparser`'s tokenizer, 43 % of dhl's read, and the
 Flate decode, 24 %.
 
+**After the cuts, on the gate's own children** (ADR 4119): the gate's `PDFVIEWER_LAUNCH_XFA_READ`, which reads,
+opens and merges on a thread beside the open, holding the file as the gate's open does. Two sittings of nine on
+2026-11-30, both arms interleaved, at loads of 23 to 44, under which the bring-up read 60 to 250 ms. Each read
+is set against its own child's device:
+
+| document | `peak_anon_mib` without / with, MiB | read span, fastest / median ms | device up, fastest / median ms | read ends after page one's join |
+|---|---|---|---|---|
+| `xfa_dhl_shipment` | 1.89 .. 3.15 / 15.68 .. 19.57 | 63.3 / 95.3 | 68.7 / 98.5 | 10 of 18 |
+| `xfa_filled_imm1344e` | 1.51 .. 2.80 / 7.64 .. 10.45 | 42.4 / 64.3 | 72.3 / 100.1 | 0 of 18 |
+| `xfa_issue13679` | 1.49 .. 3.00 / 10.47 .. 14.09 | 40.2 / 52.4 | 63.3 / 85.3 | 0 of 18 |
+| `xfa_bug1718740` | 1.33 .. 2.88 / 6.45 .. 9.36 | 27.9 / 36.7 | 64.5 / 87.4 | 0 of 18 |
+
 **Verdict.** The merge itself fits page one. Its median is 0.1 ms, a tenth of interpreting the producer's page
 it would replace, and its worst is 6 ms. Reading the resource does not fit. Page one cannot avoid it, because
 section 2's processing model needs the whole template and the whole data before the first content area. It
 multiplied page one's allocation by six to eleven, 12 to 27 MiB of anonymous memory against page one's 2 to 3,
-and after ADR 4107's cuts by four to six, 10 to 18 MiB. On `xfa_dhl_shipment` it outlasted the device's bring-up in nearly every cold child before the cuts, so a
-generated page one there waited for the read before the layout started; whether it still does is the wiring
-round's to read on the gate's own children. The layout and the scripts, which section 2 says page one
+and on the gate's own children after ADR 4107's cuts by four to nine, 6 to 16 MiB. On `xfa_dhl_shipment` it is
+as long as the device's bring-up and ends after page one's join in about half the cold children, by 27 ms at
+their median, so a generated page one there waits for the read before the layout starts. On the other three
+forms it ends 33 to 52 ms before the device. The layout and the scripts, which section 2 says page one
 also needs, are not priced. Cold is not the cause: that
 file's read from disk is 2.6 to 6.0 ms cold against 0.9 to 2.5 warm, and the rest is decoding and parsing the
 packets and reading the template. The plan ADR 3918 drew is therefore not one to wire as it stands.
-`xfa_filled_imm1344e` is already a launch row, banded 1.0 .. 3.0 because nothing reads its XFA. The round that
-wires the read restates that band by the file's rule from its own children, prints the read on ADR 1544's
-timeline, and says what page one waits for where the read outlasts the device. No row was added for the
+`xfa_filled_imm1344e` is a launch row, its memory band restated from the gate's own figure without the read
+(ADR 4121), because nothing reads its XFA. The gate prints the read's span on ADR 1544's timeline whenever
+`PDFVIEWER_LAUNCH_XFA_READ` forces it, and judges nothing then. The read stays off the launch path until a page
+one reads what it returns (ADR 4120). The round that builds the layout wires it beside the bring-up, sharing the
+open's document, and re-takes the band with it (6.5 .. 12.0 by today's figures). No row was added for the
 other three: they are Bugzilla attachments pdf.js only links, with no licence stated, and are never
 committed. The launch path defers everything else the resource holds: `config`, `localeSet`, the pictures,
 the validations and calculations, and the `datasets` writer. It also defers every page past the first

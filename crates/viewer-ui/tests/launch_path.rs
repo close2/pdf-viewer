@@ -143,6 +143,10 @@
 //! clock's or the program's, printed at the top of the run, and not the method the cold bands were
 //! taken by (see [`WARM_CORES`]).
 //!
+//! `PDFVIEWER_LAUNCH_XFA_READ` forces XFA's read on a thread beside every first-page child's open
+//! and prints its span among the timeline's milestones; nothing reads a form's XFA on the launch
+//! path, so such a run judges no figure, and says so (see [`XFA_READ`], ADR 4119).
+//!
 //! `PDFVIEWER_LAUNCH_SAMPLES` overrides the sample count and **turns judging off**, saying so:
 //! the minimum of three is not the minimum of nine, so a band taken at one is not a band at the
 //! other. Three of the documents are `doc/`'s own, which the specification zip provides (`NOTICE`
@@ -248,6 +252,19 @@ const CLOCK_FIGURES: &str = "PDFVIEWER_LAUNCH_CLOCKS";
 /// 1577), and this variable is what asks the same of the cold arm, an instrument for whether a cold
 /// figure that reads high is the idle clock or the program. The run says so at the top.
 const WARM_CORES: &str = "PDFVIEWER_LAUNCH_WARM_CORES";
+
+/// Forces XFA's read in every first-page child: a thread of its own, started beside the document
+/// thread, that opens the file a second time and calls `pdf_model::xfa::merged`, its start and
+/// end two milestones of the timeline (ADR 4119).
+///
+/// **An instrument, and the gate judges nothing while it is set.** Nothing on the launch path
+/// reads a form's XFA (ADR 4120), so no band in `doc/checks/launch-path.toml` was taken with the
+/// read in it; a run that forces it prints every figure and the read's place among the
+/// milestones, which is the question it exists to answer: on a form whose read is heavy, does
+/// it end before the device is up. The thread's second open holds the file as the gate's own open
+/// does, read where its offsets point rather than whole, so what it adds to a figure is the
+/// read's and not a second copy of the file's bytes.
+const XFA_READ: &str = "PDFVIEWER_LAUNCH_XFA_READ";
 
 /// How long a warmed child keeps its cores busy: `frame_cost::WARM_SPIN`'s thirty milliseconds,
 /// which is what ADRs 1519 and 1556 measured with.
@@ -1235,6 +1252,10 @@ fn phase_first_page(device_first: bool) {
         let peak = peak_resident_kib();
         (backend, mapped, peak)
     });
+    let xfa_read = std::env::var_os(XFA_READ).map(|_| {
+        let path = path.clone();
+        std::thread::spawn(move || read_xfa_beside_the_open(&path))
+    });
     let workers = Arc::new(KeptWorkers::default());
     let supplied = Arc::clone(&workers);
     let opening = std::thread::spawn(move || {
@@ -1295,6 +1316,17 @@ fn phase_first_page(device_first: bool) {
     };
     let since = |instant: Instant| instant.duration_since(began).as_secs_f64() * 1e3;
     let requested = since(asked);
+    // Joined after the clock, as the preparation is: where it ended against the device is the
+    // figure, and the join's wait is in none.
+    let xfa_fields: Vec<(&str, String)> =
+        xfa_read.map_or_else(Vec::new, |thread| match thread.join() {
+            Ok(read) => vec![
+                ("xfa_began_ms", format!("{:.3}", since(read.began))),
+                ("xfa_ended_ms", format!("{:.3}", since(read.ended))),
+                ("xfa_outcome", read.outcome),
+            ],
+            Err(_) => vec![("xfa_outcome", "the-thread-panicked".to_owned())],
+        });
     // Joined after the clock has stopped, so that it is a line on the timeline and never part of
     // the figure; the answer is handed over as the window hands it over.
     let prepared = preparing
@@ -1344,6 +1376,7 @@ fn phase_first_page(device_first: bool) {
         ("mapped_kib", or_absent(mapped_resident_kib())),
         ("peak_kib", or_absent(peak_resident_kib())),
     ];
+    fields.extend(xfa_fields);
     if let Some((mapped, peak)) = device_alone {
         fields.push(("device_mapped_kib", or_absent(mapped)));
         fields.push(("device_peak_kib", or_absent(peak)));
@@ -1357,6 +1390,38 @@ fn phase_first_page(device_first: bool) {
     fields.extend(cost.into_iter().chain(device_steps(&backend)));
     fields.extend(CarveOut::fields(carve_out));
     measured_beside_the_machine(&fields);
+}
+
+/// What [`XFA_READ`]'s thread did: when it began and ended, and what the read answered, in one
+/// word because a child's line is words.
+struct XfaRead {
+    began: Instant,
+    ended: Instant,
+    outcome: String,
+}
+
+/// **XFA's read, forced, on a thread beside the document thread** (ADR 4119): the file opened a
+/// second time and its resource read, parsed and merged (`pdf_model::xfa::merged`, XFA 3.3
+/// chapter 4; ISO 32000-2 §12.7.9 and Annex K). The outcome says `nodes-<n>` for a Form DOM of `n`
+/// nodes, `no-resource` for a document that states none, and why the read stopped otherwise.
+fn read_xfa_beside_the_open(path: &Path) -> XfaRead {
+    let began = Instant::now();
+    let outcome = match FileBytes::on_disk(path) {
+        Err(_) => "the-file-did-not-open".to_owned(),
+        Ok(bytes) => match pdf_syntax::Document::open(bytes) {
+            Err(_) => "the-document-did-not-open".to_owned(),
+            Ok(document) => match pdf_model::xfa::merged(&document) {
+                None => "no-resource".to_owned(),
+                Some(Ok(form)) => format!("nodes-{}", form.len()),
+                Some(Err(_)) => "the-merge-refused".to_owned(),
+            },
+        },
+    };
+    XfaRead {
+        began,
+        ended: Instant::now(),
+        outcome,
+    }
 }
 
 /// **The script stage, once every figure of the first-page phase has been read** (ADR 1620).
@@ -2146,6 +2211,14 @@ fn print_timeline(fields: &Fields) {
         ),
         ("opened_ms", "document opened (document thread)"),
         ("anticipated_ms", "page one interpreted (document thread)"),
+        (
+            "xfa_began_ms",
+            "XFA's read begins (a thread of its own, forced by PDFVIEWER_LAUNCH_XFA_READ)",
+        ),
+        (
+            "xfa_ended_ms",
+            "XFA's read, open and merge done (the same thread; ADR 4119)",
+        ),
         (
             "device_wake_at",
             "render nodes opened and closed (device thread)",
@@ -3491,6 +3564,10 @@ fn band_it(
     sample: Sample<'_>,
 ) {
     let Sample { fields, waited } = sample;
+    // No band was taken with XFA's read forced, so no figure of such a run is a claim (ADR 4119).
+    if std::env::var_os(XFA_READ).is_some() {
+        return;
+    }
     // A figure with a clock in it is a claim about a machine, and this run was not asked for one.
     if !steady && !clocks_are_wanted() {
         return;
@@ -3675,6 +3752,13 @@ fn the_launch_path_stays_inside_its_bands() {
 
     let judging =
         clocks && machine_is_the_machine && sampling_is_the_file_s && profile == check.profile;
+    if std::env::var_os(XFA_READ).is_some() {
+        println!(
+            "launch-path: NOT JUDGED, any figure — {XFA_READ} is set, so every first-page child \
+             reads its document's XFA beside the open, and no band was taken with that read in it \
+             (ADR 4119); the timeline says where the read ended against the device"
+        );
+    }
     if clocks && !judging {
         println!(
             "launch-path: NOT JUDGED — {}",
