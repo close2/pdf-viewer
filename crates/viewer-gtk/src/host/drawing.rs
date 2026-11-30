@@ -32,7 +32,7 @@ thread_local! {
 #[must_use]
 pub fn device_lane() -> ReadBack {
     let mut lane = ReadBack::new(Some(viewer_device::Wake::new(|| {
-        glib::MainContext::default().invoke(landed);
+        super::on_gtk_s_thread(landed);
     })));
     lane.bring_up();
     lane

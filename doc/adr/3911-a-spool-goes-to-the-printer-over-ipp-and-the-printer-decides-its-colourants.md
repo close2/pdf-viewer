@@ -1,6 +1,7 @@
 # 3911 — A spool goes to the printer over IPP, and the printer decides its colourants
 
-Session 2302. Status: **accepted** and built in `crates/viewer-host/src/print_submission.rs`.
+Session 2302. Status: **accepted** and built in `crates/viewer-host/src/print_submission.rs`;
+its sentence "Every other printer gets the screen's RGB" is **superseded by ADR 4095**.
 Context: RFC 0009 sections 2.7 and 2.11, `doc/questions/A254` question 1, principle 3's
 restriction levels, ADRs 1180, 1327, 3910.
 

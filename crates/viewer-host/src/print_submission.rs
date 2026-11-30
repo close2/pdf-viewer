@@ -15,7 +15,9 @@
 //!   person's choice in its dialogue, or this machine's print system — and never from anything a
 //!   document states.
 //! - **Which colourants the spool carries is the printer's**: [`Printer::accepts`] asks it what
-//!   it takes, and [`Accepts::press_cmyk`] is the one reading of the answer (ADR 3911).
+//!   it takes, and [`Accepts::press_cmyk`] is the one reading of the answer (ADR 3911). The same
+//!   answer goes to [`Printer::submit`], which sends a printer that takes no PDF nothing and says
+//!   so (ADR 4095).
 //!
 //! # What is not built here
 //!
@@ -79,6 +81,13 @@ pub enum SubmissionError {
     /// The printer answered, and refused.
     #[error("the printer refused the job: {0}")]
     Refused(String),
+    /// The printer's `document-format-supported` lacks `application/pdf`, so it is not sent the
+    /// spool, which is a PDF whatever its colourants; the formats it named are kept (ADR 4095).
+    #[error(
+        "the printer takes no application/pdf, which is the only format this program sends; it \
+         takes {0:?}"
+    )]
+    NoPdf(Vec<String>),
 }
 
 /// What a printer says it takes.
@@ -97,14 +106,17 @@ impl Accepts {
     /// PDF processor, and §8.6.5.5's `ICCBased` space is the one PDF names for "these four numbers
     /// are this press's" — so the spool's CMYK is a statement it reads rather than a format it
     /// has to declare. IPP has no attribute that says more about a consumer's colour management
-    /// than that, and none is invented here (ADR 3911). A printer that takes no PDF, or one that
-    /// says it prints no colour, is sent the page as the screen draws it.
+    /// than that, and none is invented here (ADR 3911). A printer that takes PDF and says it
+    /// prints no colour is sent the page as the screen draws it, in RGB and still as a PDF; a
+    /// printer that takes no PDF is sent nothing, because [`Printer::submit`] refuses it by name
+    /// (ADR 4095).
     #[must_use]
     pub fn press_cmyk(&self) -> bool {
         self.colour != Some(false) && self.formats.iter().any(|format| format == PDF)
     }
 
-    /// Whether the printer takes the spool container at all.
+    /// Whether the printer takes the spool container at all: the condition [`Printer::submit`]
+    /// sends under.
     #[must_use]
     pub fn pdf(&self) -> bool {
         self.formats.iter().any(|format| format == PDF)
@@ -176,20 +188,30 @@ impl Printer {
         Ok(accepts)
     }
 
-    /// RFC 8011 section 4.2.1's Print-Job: the spool, as `application/pdf`, under `title`.
+    /// RFC 8011 section 4.2.1's Print-Job: the spool, as `application/pdf`, under `title`, to a
+    /// printer whose answer `accepts` — [`Self::accepts`]'s — names `application/pdf` among its
+    /// `document-format-supported`.
+    ///
+    /// The spool is RFC 0009 section 2.8's container, a PDF whatever its colourants, so a printer
+    /// that takes no PDF is not sent it in RGB instead: it is sent nothing (ADR 4095).
     ///
     /// Returns the job's `job-id` where the printer states one.
     ///
     /// # Errors
     ///
-    /// [`SubmissionError::Exchange`] where the printer cannot be reached, and
+    /// [`SubmissionError::NoPdf`] where `accepts` names no `application/pdf`, before anything is
+    /// sent; [`SubmissionError::Exchange`] where the printer cannot be reached, and
     /// [`SubmissionError::Refused`] where it answers with an error status.
     pub fn submit(
         &self,
         _grant: PrintGrant,
+        accepts: &Accepts,
         spool: Vec<u8>,
         title: &str,
     ) -> Result<Option<i32>, SubmissionError> {
+        if !accepts.pdf() {
+            return Err(SubmissionError::NoPdf(accepts.formats.clone()));
+        }
         let payload = IppPayload::new(std::io::Cursor::new(spool));
         let operation = IppOperationBuilder::print_job(self.uri.clone(), payload)
             .job_title(title)

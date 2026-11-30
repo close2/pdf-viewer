@@ -177,6 +177,14 @@ fn grant() -> PrintGrant {
     .expect("the grant of a print")
 }
 
+/// What a printer that takes PDF in colour answers.
+fn pdf_in_colour() -> Accepts {
+    Accepts {
+        formats: vec!["application/pdf".to_owned()],
+        colour: Some(true),
+    }
+}
+
 /// Get-Printer-Attributes is asked for the two attributes the choice reads, and a printer that
 /// takes PDF in colour is sent the press's CMYK.
 #[test]
@@ -220,9 +228,11 @@ fn a_printer_that_takes_pdf_in_colour_is_sent_the_presss_colourants() {
     assert!(asked.contains(&&b"color-supported"[..]), "{received:?}");
 }
 
-/// A printer that takes no PDF, or prints no colour, keeps the screen's RGB.
+/// Neither a printer that takes no PDF nor one that prints no colour is sent the press's CMYK: the
+/// second takes the screen's RGB as a PDF, and the first takes no PDF at all, which
+/// [`Printer::submit`] refuses (ADR 4095).
 #[test]
-fn a_printer_that_takes_no_pdf_or_no_colour_keeps_the_screens_rgb() {
+fn a_printer_that_takes_no_pdf_or_no_colour_is_not_sent_the_press_s_colourants() {
     let raster = Accepts {
         formats: vec!["image/urf".to_owned()],
         colour: Some(true),
@@ -249,7 +259,7 @@ fn print_job_carries_the_spool_and_returns_the_job_id() {
     });
     let id = Printer::at(&address)
         .expect("an ipp address")
-        .submit(grant(), spool.clone(), "a spooled page")
+        .submit(grant(), &pdf_in_colour(), spool.clone(), "a spooled page")
         .expect("the job is taken");
     assert_eq!(id, Some(17));
     let received = served.join().expect("the endpoint");
@@ -267,12 +277,54 @@ fn print_job_carries_the_spool_and_returns_the_job_id() {
     assert_eq!(named("printer-uri"), Some(address.into_bytes()));
 }
 
+/// A printer whose `document-format-supported` (RFC 8011 section 5.4.22) lacks `application/pdf`
+/// is not sent the spool, which is a PDF whatever its colourants: the submission is refused by
+/// name, saying what the printer takes, and the printer sees no Print-Job (ADR 4095).
+#[test]
+fn a_printer_that_takes_no_pdf_is_refused_by_name_and_sent_nothing() {
+    let (address, served) = endpoint(1, |request| {
+        let mut printer = vec![0x04];
+        attribute(
+            &mut printer,
+            0x49,
+            "document-format-supported",
+            b"image/urf",
+        );
+        attribute(&mut printer, 0x22, "color-supported", &[1]);
+        response(request, 0x0000, &printer)
+    });
+    let printer = Printer::at(&address).expect("an ipp address");
+    let accepts = printer.accepts(grant()).expect("the printer answers");
+    let refused = printer.submit(
+        grant(),
+        &accepts,
+        b"%PDF-1.7\n".to_vec(),
+        "a raster printer",
+    );
+    assert!(
+        matches!(&refused, Err(SubmissionError::NoPdf(formats)) if formats == &["image/urf"]),
+        "{refused:?}"
+    );
+    assert!(
+        refused.is_err_and(|error| error.to_string().contains("application/pdf")),
+        "the refusal names the format the printer lacks"
+    );
+    let received = served.join().expect("the endpoint");
+    assert!(
+        received
+            .iter()
+            .all(|request| request.operation != PRINT_JOB),
+        "{received:?}"
+    );
+}
+
 /// A printer that answers with an error status has refused the job, and says which status.
 #[test]
 fn a_refusal_is_reported_with_the_printers_status() {
     let (address, served) = endpoint(1, |request| response(request, 0x040A, &[]));
     let refused = Printer::at(&address).expect("an ipp address").submit(
         grant(),
+        &pdf_in_colour(),
         b"%PDF-1.7\n".to_vec(),
         "refused",
     );
