@@ -326,8 +326,8 @@ impl Resource {
 /// an empty merge where the resource holds none (XFA 3.3 chapter 4 page 172; ADR 3917). `None`
 /// where the document states no resource in either of §K.2's forms.
 ///
-/// Nothing on the launch path calls this: page one's cost of it is `doc/todo/78` section 5's
-/// measurement, and the layout that would read it is not built.
+/// Nothing on the launch path calls this: page one's cost of it is `doc/todo/78` section 6's
+/// measurement and ADR 4099's, and the layout that would read it is not built.
 ///
 /// # Errors
 ///

@@ -1,7 +1,7 @@
 # 78 — XFA's dynamic half: page one of the `/NeedsRendering` documents, priced
 
 Status: **in progress** — the merge's first slice is built (ADR 3917) and page one's cost is measured
-(section 6, ADR 3918). The owner's answer `doc/questions/A840` (2026-11-13) lifts XFA's dynamic half from
+(section 6, ADRs 3918 and 4099). The owner's answer `doc/questions/A840` (2026-11-13) lifts XFA's dynamic half from
 `CLAUDE.md`'s exclusions as the near-side construction *a page laid out by a producer's own XFA template* (ADR
 2876, `doc/scope-ratifications.md`), and `A1122` (2026-11-28) starts it while §12.10.4 waits on Q1114 alone.
 It is built in section 4's order, under section 5's first requirement.
@@ -223,8 +223,9 @@ with no `/XFA`. The machine was shared with three other lanes, and each row is t
 *Today's page one* is the document opened and page one interpreted into a display list. This is the
 producer's own page, and rasterising it is left out of both columns. *The merge* is
 `xfa::merged`: the packets decoded and parsed, the template read, and the data merged. *Alone* is
-`FormDom::merge` over what `Resource::read` read. Memory is the peak resident set above the open's,
-each stage in a process of its own.
+`FormDom::merge` over what `Resource::read` read. Memory is the peak resident set (`VmHWM`, whole RSS) above
+the open's, each stage in a process of its own. These timings are **warm**: the file was read before any clock
+started. The launch gate's own units, cold and beside the bring-up, are the second table below (ADR 4099).
 
 | document | open + page one today, ms | merge, ms | of it the merge alone, ms | Form DOM nodes (bound) | page one MiB | merge MiB |
 |---|---|---|---|---|---|---|
@@ -239,17 +240,32 @@ each stage in a process of its own.
 | `issue14130` (no `datasets`) | 1.12 | 0.09 | — | 4 (0) | 2.96 | 0.29 |
 | **all 62: median / max** | **1.17 / 2.62** | **6.97 / 53.07** | **0.10 / 6.17** | | **2.90 / 3.39** | **4.16 / 26.29** |
 
-**Verdict.** The merge itself fits page one. Its median is 0.1 ms, a tenth of interpreting the producer's page
-it would replace, and its worst is 6 ms. Reading the resource does not fit as easily.
-It costs up to 53 ms and 26 MiB on the government and shipping forms, 20 to 50 times today's page
-one. Nearly all of that is decoding and parsing packets of a megabyte and more and reading the template. Page one cannot avoid it,
-because section 2's processing model needs the whole template and the whole data before the first
-content area. This is about the size of the device bring-up that `CLAUDE.md` already puts on
-time-to-first-page. So the read and the merge belong on a thread of their own, started at the open
-of a `/NeedsRendering` document and running beside the bring-up. The launch path would defer
-everything else the resource holds: `config`, `localeSet`, the pictures, the validations and
-calculations, and the `datasets` writer. It would also defer every page past the first content
-area. A document without the flag reads no packet, as today. The layout and the scripts are not
-priced here. Section 2 says page one needs both, and each will be measured the same way when it is
-built. Nothing is wired onto the launch path in this round.
+**In the launch gate's units, cold, beside the bring-up** (ADR 4099). The gate's own children, with a probe thread
+that reads, opens and merges beside the document thread, interleaved with children without it, two sittings of
+nine on 2026-11-30. Memory is `peak_anon_mib`, the anonymous high-water less the device's own, 18 children an
+arm. Time is a cold child's timeline, with `dd oflag=nocache` before each; the read's end is less the device's.
+The machine's `bring_up_ms` band is 43.9 .. 65.3 ms.
 
+| document | `peak_anon_mib` without / with, MiB | band with it, by the file's rule | cold read, fastest ms | ends after the device |
+|---|---|---|---|---|
+| `xfa_dhl_shipment` | 1.96 .. 3.05 / 28.75 .. 30.40 | 25.5 .. 33.5 | 68.9 | 16 of 18, median +11 to +14 ms |
+| `xfa_filled_imm1344e` | 1.74 .. 2.98 / 18.30 .. 23.33 | 16.0 .. 26.0 | 49.2 | 3 of 18 |
+| `xfa_issue13679` | 1.50 .. 3.25 / 17.42 .. 19.39 | 15.5 .. 21.5 | 47.7 | 2 of 18 |
+| `xfa_bug1718740` | 1.71 .. 3.15 / 12.93 .. 16.43 | 11.5 .. 18.5 | 37.6 | 0 of 18 |
+
+**Verdict.** The merge itself fits page one. Its median is 0.1 ms, a tenth of interpreting the producer's page
+it would replace, and its worst is 6 ms. Reading the resource does not fit. Page one cannot avoid it, because
+section 2's processing model needs the whole template and the whole data before the first content area. It
+multiplies page one's allocation by six to eleven: 12 to 27 MiB of anonymous memory against page one's 2 to 3.
+On `xfa_dhl_shipment` it outlasts the device's bring-up in nearly every cold child, so a generated page one
+there waits for the read before the layout starts. The layout and the scripts, which section 2 says page one
+also needs, are not priced. Cold is not the cause: that
+file's read from disk is 2.6 to 6.0 ms cold against 0.9 to 2.5 warm, and the rest is decoding and parsing the
+packets and reading the template. The plan ADR 3918 drew is therefore not one to wire as it stands.
+`xfa_filled_imm1344e` is already a launch row, banded 1.0 .. 3.0 because nothing reads its XFA. The round that
+wires the read restates that band by the file's rule from its own children, prints the read on ADR 1544's
+timeline, and says what page one waits for where the read outlasts the device. No row was added for the
+other three: they are Bugzilla attachments pdf.js only links, with no licence stated, and are never
+committed. The launch path defers everything else the resource holds: `config`, `localeSet`, the pictures,
+the validations and calculations, and the `datasets` writer. It also defers every page past the first
+content area. A document without the flag reads no packet, as today. Nothing is wired onto the launch path.

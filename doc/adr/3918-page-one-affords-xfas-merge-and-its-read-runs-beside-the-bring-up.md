@@ -2,6 +2,10 @@
 
 Session 2304. Status: **accepted** as the launch path's plan for a generated page one. Nothing is
 wired in this round.
+
+**Superseded in its two launch claims by ADR 4099**, which measured the read in the launch gate's units, cold and
+beside the bring-up in one run.
+
 Context: `doc/todo/78` sections 2, 5 and 6, ADR 3917 (the merge), ADR 2837 (the census's method),
 `CLAUDE.md` principle 2 (*nothing eager*; device bring-up is on time-to-first-page by choice).
 
