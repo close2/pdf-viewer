@@ -27,7 +27,7 @@
 //! | **the script stage** | after page one's frame, `Command::Presented` to a viewer that was handed a runner before it opened the document (`Command::Scripts`, a window at `on`): RFC 0008 section 6.5's open sequence, which starts `pdf-script-worker` at its first trigger — `OpenCost::line()`'s `script_open spawn_ms=<f> first_run_ms=<f>`, the worker's start through its greeting and the first run's exchange with the realm constructed inside it (ADR 1620) | time to first page, which every row's child measures with the same runner supplied and whose clock has stopped before the stage begins; a worker started before the frame is a failure of its own |
 //! | **page turn** | `Command::GoTo(Next)`, the interpretation it causes, and the frame drawn on the device | — |
 //! | **memory high-water** | `VmHWM` of a process that drew page one with its transparent huge pages off, less the resident pages of the files it has mapped — what the program touched of what the allocator asked the kernel for ([`SMALL_PAGES`], ADR 1902) — less what the same process had allocated once its device was up, which is the driver's, as the median of nine such processes ([`Row::peak_anon_mib`], ADRs 2667, 3957) | every shared object the Vulkan loader brought in, which is nine tenths of the process's own `VmHWM` and is the kernel's decision rather than this program's (ADR 0910); the device's own allocation at bring-up, printed and unbanded (ADR 2667) |
-//! | **what an open allocates** | `VmHWM` of a process that only opened the document, with its transparent huge pages off, less the resident pages of the files it has mapped ([`Row::open_anon_mib`], ADR 2244) | the test binary's and the C library's resident text, seven parts in eight of that process's `VmHWM`, whose size is the page cache's decision |
+//! | **what an open allocates** | `VmHWM` of a process that only opened the document, with its transparent huge pages off, less the resident pages of the files it has mapped, less its anonymous pages just before the open ([`Row::open_anon_mib`], ADRs 2244, 4055) | the test binary's and the C library's resident text, seven parts in eight of that process's `VmHWM`, whose size is the page cache's decision; the pages the dynamic loader wrote relocating the binary, whose number moves with code anywhere in the workspace |
 //! | **bytes read** | `rchar` from `/proc/self/io` across the open, which is what principle 2's "reads the trailer and the objects page one needs — not the whole file" is a claim about | the binary's own loading, which is `mmap` rather than `read` |
 //! | **instructions an open executes** | every thread of a process that opens the document and stops, counted under callgrind in this program's own object — what principle 2's "cold open" asks about, with no clock in it (see [`open_kinstructions`]) | the disk, and how fast this machine happens to be executing today; the dynamic loader's relocation of the binary, which the link editor decides, and the C library's instructions, which the system's C library decides — both printed beside it (ADR 2666) |
 //! | **instructions a first frame executes** | every thread of a process that runs the program's sequence to page one's render request — the open, page one interpreted (`Viewer::anticipate`), and the first `Resize` at `quorra`'s default window, which arranges, raises Table 197's `/PV` and asks for the render — counted the same way (see [`phase_count_first_frame`], ADR 2944) | the device's encoding and draw of the request, and the window's own handling of the open's events; what the open alone executes is the row above |
@@ -195,9 +195,10 @@ const SCRIPT_STAGE: &str = "count-script-stage";
 
 /// The program [`SCRIPT_STAGE`] runs under callgrind, from the Cargo profile's `examples/`.
 ///
-/// **Not this binary**, because the first run needs the script engine, and linking the engine into
-/// this binary doubled its relocated read-only data, which the loader writes at every start, and
-/// moved every row's [`Row::open_anon_mib`] by about four tenths of a mebibyte.
+/// **Not this binary**, because the first run needs the script engine and this binary stands for
+/// a viewer host, which starts the worker and does not link the engine. Linked here, the engine
+/// doubled the relocated read-only data the loader writes at every start: no banded figure counts
+/// those pages since ADR 4055, and every whole-process figure printed beside them would.
 const FIRST_RUN_PROGRAM: &str = "script_first_run";
 
 /// The one function callgrind collects inside for [`SCRIPT_STAGE`], the example's first run: its
@@ -459,16 +460,31 @@ fn peak_resident_kib() -> Option<u64> {
 /// high-water is one this process had already reached.
 fn mapped_resident_kib() -> Option<u64> {
     let rollup = std::fs::read_to_string("/proc/self/smaps_rollup").ok()?;
-    let field = |key: &str| -> Option<u64> {
-        rollup
-            .lines()
-            .find_map(|line| line.strip_prefix(key))?
-            .trim()
-            .trim_end_matches(" kB")
-            .parse::<u64>()
-            .ok()
-    };
-    Some(field("Rss:")?.saturating_sub(field("Anonymous:")?))
+    Some(rollup_kib(&rollup, "Rss:")?.saturating_sub(rollup_kib(&rollup, "Anonymous:")?))
+}
+
+/// How many kibibytes of this process's resident set are anonymous *now*, off
+/// `/proc/self/smaps_rollup`: what an open child holds just before its open (ADR 4055).
+///
+/// **The rollup's count, and not `VmHWM` less [`mapped_resident_kib`]**, because the kernel
+/// keeps a process's resident total in per-processor counters and `VmHWM` reads them as they
+/// stand, while the rollup walks the page tables. Read that way, the figure before the open
+/// moved by 64 KiB between three children of one binary whose high-water read the same to the
+/// kibibyte; the rollup's moved by a page only where the high-water moved by the same page.
+fn anonymous_resident_kib() -> Option<u64> {
+    let rollup = std::fs::read_to_string("/proc/self/smaps_rollup").ok()?;
+    rollup_kib(&rollup, "Anonymous:")
+}
+
+/// One `key: N kB` line of a `smaps_rollup`, in kibibytes.
+fn rollup_kib(rollup: &str, key: &str) -> Option<u64> {
+    rollup
+        .lines()
+        .find_map(|line| line.strip_prefix(key))?
+        .trim()
+        .trim_end_matches(" kB")
+        .parse::<u64>()
+        .ok()
 }
 
 /// Turns this process's transparent huge pages off for every fault after this one, which is the
@@ -1057,6 +1073,9 @@ fn phase_open(warm: bool) {
         warm_the_cores();
     }
     let path = document_of_the_child();
+    // What the process had allocated before the open, read before the read counters are, since
+    // reading `/proc` is itself a read: the loader's private pages are in it (ADR 4055).
+    let allocated_before = anonymous_resident_kib();
     let before = read_chars();
     let before_calls = read_calls();
     let scheduled = scheduling();
@@ -1083,6 +1102,7 @@ fn phase_open(warm: bool) {
         ("read_bytes", or_absent(read)),
         ("mapped_kib", or_absent(mapped_resident_kib())),
         ("peak_kib", or_absent(peak_resident_kib())),
+        ("before_anonymous_kib", or_absent(allocated_before)),
     ]);
 }
 
@@ -1792,6 +1812,10 @@ struct Row {
     /// to the next while what the open allocated stayed the same to the kibibyte. The whole
     /// figure is printed beside this one, unbanded; [`SMALL_PAGES`] is why the child is one of
     /// its own.
+    ///
+    /// **And less what the child held before the open** (ADR 4055): the pages the dynamic loader
+    /// wrote relocating the binary are anonymous, and their number moved with code anywhere in the
+    /// workspace while the open stayed the same. See [`open_allocation_mib`].
     open_anon_mib: Pin,
     /// The band on how many bytes of the file an open reads, in kibibytes.
     read_kib: Pin,
@@ -2478,6 +2502,23 @@ fn anonymous_high_water_mib(fields: &Fields) -> f64 {
     let peak = field(fields, "peak_kib").unwrap_or(0.0);
     let mapped = field(fields, "mapped_kib").unwrap_or(0.0);
     (peak - mapped).max(0.0) / 1024.0
+}
+
+/// What an open child allocated *in its open*, and what it had allocated before it, in
+/// mebibytes: its anonymous high-water ([`anonymous_high_water_mib`]) less its anonymous pages
+/// just before the open ([`anonymous_resident_kib`]). `None` where the child did not read the
+/// second.
+///
+/// **The figure before the open is the loader's and the harness's, and the layout's.** A
+/// position-independent executable's writable segment is relocated at load, and every page the
+/// relocations write becomes a private, anonymous page of the binary's own mapping: how many
+/// pages that is follows the segment's size and where it falls against a page boundary, which
+/// code anywhere in the workspace moves. That term is in the high-water and in the figure before
+/// the open alike, so it leaves by the subtraction, as the device's own allocation leaves
+/// [`Row::peak_anon_mib`] (ADRs 2667, 4055).
+fn open_allocation_mib(fields: &Fields) -> Option<(f64, f64)> {
+    let before = field(fields, "before_anonymous_kib")? / 1024.0;
+    Some(((anonymous_high_water_mib(fields) - before).max(0.0), before))
 }
 
 /// The CPUs this machine runs fastest on, as `taskset -c` spells them.
@@ -4226,23 +4267,32 @@ fn the_launch_path_stays_inside_its_bands() {
         }
         match open_allocation {
             Ok(fields) if field(&fields, "small_pages") == Some(1.0) => {
-                let touched = anonymous_high_water_mib(&fields);
-                println!(
-                    "launch-path:   {touched:.2} MiB allocated by the same open in a child with \
-                     transparent huge pages off, the figure banded (ADR 2244)"
-                );
-                band_it(
-                    &mut judged,
-                    format!("{}: what an open allocates", row.path),
-                    "open_anon_mib",
-                    touched,
-                    row.open_anon_mib,
-                    true,
-                    Sample {
-                        fields: &fields,
-                        waited: None,
-                    },
-                );
+                match open_allocation_mib(&fields) {
+                    Some((touched, before)) => {
+                        println!(
+                            "launch-path:   {touched:.2} MiB allocated by the same open in a \
+                             child with transparent huge pages off, beyond the {before:.2} MiB \
+                             the child had before it, the figure banded (ADRs 2244, 4055)"
+                        );
+                        band_it(
+                            &mut judged,
+                            format!("{}: what an open allocates", row.path),
+                            "open_anon_mib",
+                            touched,
+                            row.open_anon_mib,
+                            true,
+                            Sample {
+                                fields: &fields,
+                                waited: None,
+                            },
+                        );
+                    }
+                    None => complaints.push(format!(
+                        "{}: the open's allocation child did not read what it had allocated \
+                         before the open",
+                        row.path
+                    )),
+                }
             }
             Ok(fields) => complaints.push(format!(
                 "{}: the open's allocation child says its huge pages were {}, not off, so its \
