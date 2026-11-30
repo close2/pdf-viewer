@@ -27,6 +27,7 @@
 #include <QEnterEvent>
 #include <QElapsedTimer>
 #include <QGuiApplication>
+#include <QAccessible>
 #include <QFileDialog>
 #include <QFontDatabase>
 #include <QFontMetricsF>
@@ -148,6 +149,32 @@ const ZoomDrive* zoomDrive()
 QString text(const rust::String& from)
 {
     return QString::fromUtf8(from.data(), static_cast<qsizetype>(from.size()));
+}
+
+/// A label that shows `said` as the characters it is, never as markup.
+///
+/// A `QLabel` left at its default, `Qt::AutoText`, is read as HTML whenever `Qt::mightBeRichText`
+/// guesses it is, and the guess looks only at the text. Much of what this window says quotes the
+/// document — a field's `/T` or `/TU`, a script's `app.alert`, a name in a refusal — so a document
+/// would decide how a sentence about it is drawn: a `<!--` hides the rest of a refusal, an `<img>`
+/// has the unconfined process read a local file. Every label this window fills is made here; the
+/// one rich label, a popup's reply thread escaped by `viewer_host::popup::thread_html`, says so
+/// where it is made (review 2392-Q02, ADR 4044).
+QLabel* plainLabel(const QString& said, QWidget* parent)
+{
+    auto* label = new QLabel(parent);
+    label->setTextFormat(Qt::PlainText);
+    label->setText(said);
+    return label;
+}
+
+/// `said` as a tooltip, which shows it as the characters it is.
+///
+/// A tooltip has no format setting and is always read as `Qt::AutoText`, so plain text reaches it
+/// as the rich text that draws exactly those characters (ADR 4044).
+QString plainTip(const QString& said)
+{
+    return said.isEmpty() ? said : Qt::convertFromPlainText(said, Qt::WhiteSpaceNormal);
 }
 
 /// How many rows §12.3.3's `/Count` will open before the tree stops obeying it.
@@ -504,7 +531,7 @@ QVariant PanelModel::data(const QModelIndex& index, int role) const
         return QBrush(QColor::fromRgb(static_cast<QRgb>(row.ink)));
     }
     if (role == Qt::ToolTipRole && !row.detail.empty()) {
-        return text(row.detail);
+        return plainTip(text(row.detail));
     }
     return {};
 }
@@ -817,11 +844,10 @@ PopupWindow::PopupWindow(const QtPopup& window, QWidget* parent, std::function<v
     row->setContentsMargins(kPopupPadding, kPopupPadding / 2, kPopupPadding, kPopupPadding / 2);
     // §12.5.6.2's `/T`: "[t]he text label that shall be displayed in the title bar of the
     // annotation's popup window when open and active."
-    auto* title = new QLabel(text(window.title), bar);
+    auto* title = plainLabel(text(window.title), bar);
     QFont heading = title->font();
     heading.setBold(true);
     title->setFont(heading);
-    title->setTextFormat(Qt::PlainText);
     // Ignored rather than Preferred: a long author name may not decide how wide the window is,
     // because the window is the rectangle the *document* stated.
     title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -829,8 +855,7 @@ PopupWindow::PopupWindow(const QtPopup& window, QWidget* parent, std::function<v
     // Table 166's `/M`, in the one format `viewer_host::stamp` gives every date this program
     // shows — so a popup and §14.3.3's panel do not spell one clause's answer two ways.
     if (!window.modified.empty()) {
-        auto* stamp = new QLabel(text(window.modified), bar);
-        stamp->setTextFormat(Qt::PlainText);
+        auto* stamp = plainLabel(text(window.modified), bar);
         stamp->setEnabled(false);
         row->addWidget(stamp, 0);
     }
@@ -857,8 +882,7 @@ PopupWindow::PopupWindow(const QtPopup& window, QWidget* parent, std::function<v
     column->addWidget(note_, 1);
     // What the window did not draw of the rich note, said rather than dropped (ADR 1642).
     if (!window.not_drawn.empty()) {
-        auto* said = new QLabel(text(window.not_drawn), this);
-        said->setTextFormat(Qt::PlainText);
+        auto* said = plainLabel(text(window.not_drawn), this);
         said->setWordWrap(true);
         said->setEnabled(false);
         said->setContentsMargins(kPopupPadding, 0, kPopupPadding, 0);
@@ -872,6 +896,8 @@ PopupWindow::PopupWindow(const QtPopup& window, QWidget* parent, std::function<v
     // share, and it is empty for a window nobody replied to.
     if (!window.thread.empty()) {
         const bool richThread = !window.rich_thread.empty();
+        // The one label in this window that is not `plainLabel`'s: where the thread is rich its
+        // text is `thread_html`'s, every character of the document's escaped (ADR 4044).
         auto* thread = new QLabel(text(richThread ? window.rich_thread : window.thread), this);
         thread->setTextFormat(richThread ? Qt::RichText : Qt::PlainText);
         thread->setOpenExternalLinks(false);
@@ -1513,6 +1539,13 @@ void PageArea::report(const QPointF& at, unsigned char action, quint64 sequence)
 
 void PageArea::mousePressEvent(QMouseEvent* event)
 {
+    // The primary button only, as `pointerThroughControl` and `viewer-gtk`'s page already ask:
+    // a press here follows a §12.5.6.5 link and pushes a §12.6.3 button, which a right or middle
+    // click a person meant for nothing, or for a menu, must not do (review 2392-Q05, ADR 4046).
+    if (event->button() != Qt::LeftButton) {
+        event->ignore();
+        return;
+    }
     pressed_ = true;
     report(event->position(), 1);
 }
@@ -1530,6 +1563,10 @@ void PageArea::mouseMoveEvent(QMouseEvent* event)
 
 void PageArea::mouseReleaseEvent(QMouseEvent* event)
 {
+    if (event->button() != Qt::LeftButton) {
+        event->ignore();
+        return;
+    }
     pressed_ = false;
     report(event->position(), 3);
 }
@@ -1539,7 +1576,7 @@ void PageArea::mouseReleaseEvent(QMouseEvent* event)
 // ---------------------------------------------------------------------------------------------
 
 MainWindow::MainWindow(rust::Box<Host> host)
-    : host_(std::move(host)), tabs_(new QTabWidget), page_(new PageArea), status_(new QLabel)
+    : host_(std::move(host)), tabs_(new QTabWidget), page_(new PageArea), status_(plainLabel({}, nullptr))
 {
     const rust::Vec<std::int32_t> size = host_->window_size();
     resize(size.size() >= 2 ? size[0] : 1000, size.size() >= 2 ? size[1] : 1100);
@@ -1727,13 +1764,24 @@ MainWindow::MainWindow(rust::Box<Host> host)
     auto* bar = addToolBar(QStringLiteral("Navigate"));
     bar->setMovable(false);
     navigate_ = bar;
+    // Each glyph is a picture of its command, and an assistive technology reads a picture's
+    // characters: AT-SPI would announce "single left-pointing angle quotation mark" for the
+    // previous page. So each button also carries the words, as its tooltip and as its accessible
+    // name (review 2392-Q11, ADR 4046).
     static const struct
     {
         const char* label;
+        const char* name;
         unsigned char command;
-    } kButtons[] = {{"‹", 0}, {"›", 1}, {"−", 2}, {"+", 3}, {"Fit", 4}};
+    } kButtons[] = {{"‹", "Previous page", 0}, {"›", "Next page", 1}, {"−", "Zoom out", 2},
+                    {"+", "Zoom in", 3}, {"Fit", "Fit the page", 4}};
     for (const auto& button : kButtons) {
         QAction* action = bar->addAction(QString::fromUtf8(button.label));
+        const QString name = QString::fromUtf8(button.name);
+        action->setToolTip(plainTip(name));
+        if (QWidget* shown = bar->widgetForAction(action)) {
+            shown->setAccessibleName(name);
+        }
         const unsigned char what = button.command;
         connect(action, &QAction::triggered, this, [this, what] {
             if (busy_) {
@@ -2268,10 +2316,14 @@ void MainWindow::showNotices()
 
 void MainWindow::say(const QString& what)
 {
+    // Through the host, so that the terminal has the sentence too — a print job's refusals reached
+    // only this label once, and a run under Xvfb reads the terminal (review 2392-Q03, ADR 4045).
+    const QByteArray utf8 = what.toUtf8();
+    host_->say_for_the_window(rust::Str(utf8.constData(), static_cast<std::size_t>(utf8.size())));
     status_->setText(what);
     // A QLabel in a status bar is clipped rather than elided, so the tail of a long sentence is
     // off the end of it — and a refusal's tail is the half that names the way out.
-    status_->setToolTip(what);
+    status_->setToolTip(plainTip(what));
 }
 
 // RFC 0004 §5's Qt print path — the one place in this tree that names a `QPrinter`.
@@ -2464,10 +2516,9 @@ void MainWindow::runThePrintDialogue()
             printer.newPage();
         }
         begun = true;
+        // The page's reports are said by `print_page` itself, and each that did not print is kept
+        // for the job's last word (ADR 4045).
         const rust::Vec<std::uint32_t> size = host_->print_page(static_cast<std::size_t>(page - 1));
-        for (const rust::String& note : host_->print_reports()) {
-            say(text(note));
-        }
         const std::uint32_t width = size.size() > 0 ? size[0] : 0;
         const std::uint32_t height = size.size() > 1 ? size[1] : 0;
         if (width != 0 && height != 0) {
@@ -2490,8 +2541,8 @@ void MainWindow::runThePrintDialogue()
         onSheet = (onSheet + 1) % cells.size();
     }
     painter.end();
+    // The job's last word is the host's: that it was sent, and which pages did not print.
     host_->print_finish();
-    say(QStringLiteral("the print job was sent"));
     applyUpdates();
 #else
     // §8.11.4.5's operation still runs — the pages on the screen are what would print — and the
@@ -2791,7 +2842,7 @@ void MainWindow::applyUpdates()
         // long sentence is off the end of it — and the longest sentence this window says is the
         // refusal whose tail names the way out. The same tooltip `viewer-gtk` sets, for the same
         // reason and found on the same screenshot.
-        status_->setToolTip(text(host_->status()));
+        status_->setToolTip(plainTip(text(host_->status())));
     }
     // Asked on every update rather than flagged, because it is one integer and the bar has to go
     // the moment the document is taken in, whatever update that happened inside.
@@ -3213,6 +3264,28 @@ void MainWindow::commitsWhenFinished(QLineEdit* entry, std::size_t index)
     });
 }
 
+bool MainWindow::chooseFileInto(QPointer<QLineEdit> entry)
+{
+    // `getOpenFileName` runs a loop of its own, and the window's timers run inside it: a /Dur
+    // page turn or a script's timer there can change the placed fields, and `rebuildControls`
+    // then deletes every control with `deleteLater` — which this loop, not the window's, carries
+    // out. So the field may be gone when the chooser returns, and a raw pointer would be written
+    // through after its widget was freed. The `QPointer` is cleared when the widget is destroyed;
+    // a field that survived was not rebuilt, so its index still names the same control
+    // (review 2392-Q01, ADR 4043).
+    const QString chosen = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Choose the file this field submits"));
+    // A person who dismissed the chooser has said nothing, so the field keeps
+    // whatever it held; a field rebuilt meanwhile is not there to keep anything.
+    if (chosen.isEmpty() || entry.isNull()) {
+        return false;
+    }
+    entry->setText(chosen);
+    Q_EMIT entry->textEdited(chosen);
+    Q_EMIT entry->editingFinished();
+    return true;
+}
+
 void MainWindow::rebuildControls()
 {
     for (QWidget* control : controls_) {
@@ -3256,19 +3329,8 @@ void MainWindow::rebuildControls()
                 QAction* choose = entry->addAction(
                     QIcon::fromTheme(QStringLiteral("document-open")),
                     QLineEdit::TrailingPosition);
-                choose->setToolTip(QStringLiteral("Choose the file this field submits"));
-                connect(choose, &QAction::triggered, this, [this, entry] {
-                    const QString chosen = QFileDialog::getOpenFileName(
-                        this, QStringLiteral("Choose the file this field submits"));
-                    // A person who dismissed the chooser has said nothing, so the field keeps
-                    // whatever it held.
-                    if (chosen.isEmpty()) {
-                        return;
-                    }
-                    entry->setText(chosen);
-                    Q_EMIT entry->textEdited(chosen);
-                    Q_EMIT entry->editingFinished();
-                });
+                choose->setToolTip(plainTip(QStringLiteral("Choose the file this field submits")));
+                connect(choose, &QAction::triggered, this, [this, entry] { chooseFileInto(entry); });
             }
             widget = entry;
             break;
@@ -3471,7 +3533,7 @@ void MainWindow::rebuildControls()
         // of saying so, rather than a refusal after the fact.
         widget->setEnabled(!control.read_only);
         if (!control.tooltip.empty()) {
-            widget->setToolTip(text(control.tooltip));
+            widget->setToolTip(plainTip(text(control.tooltip)));
             // §14.9.3's name is how the field is identified "in a user-interface", and an
             // assistive technology is one: Qt gives a tooltip to the description and nothing to
             // the name, where GTK takes the tooltip for both.
@@ -3554,8 +3616,7 @@ void MainWindow::editNote(const QtPopup& window, int position)
     column->setSpacing(0);
     auto* editor = new QPlainTextEdit(frame);
     column->addWidget(editor, 1);
-    auto* said = new QLabel(frame);
-    said->setTextFormat(Qt::PlainText);
+    auto* said = plainLabel({}, frame);
     said->setWordWrap(true);
     said->setEnabled(false);
     said->setContentsMargins(kPopupPadding, 0, kPopupPadding, 0);
@@ -3787,7 +3848,7 @@ void MainWindow::askAQuestion()
     dialog.setModal(true);
     auto* column = new QVBoxLayout(&dialog);
     const rust::String prompt = host_->question_prompt();
-    auto* said = new QLabel(text(prompt), &dialog);
+    auto* said = plainLabel(text(prompt), &dialog);
     said->setWordWrap(true);
     column->addWidget(said);
     // The words on the buttons are `viewer_host::restriction`'s, not Qt's standard Ok and Cancel:
@@ -3818,7 +3879,7 @@ void MainWindow::chooseAnArchive()
     dialog.setWindowTitle(text(host_->archive_title()));
     dialog.setModal(true);
     auto* column = new QVBoxLayout(&dialog);
-    auto* about = new QLabel(text(host_->archive_about()), &dialog);
+    auto* about = plainLabel(text(host_->archive_about()), &dialog);
     about->setWordWrap(true);
     column->addWidget(about);
     auto* form = new QFormLayout;
@@ -3890,12 +3951,12 @@ void MainWindow::askForAScript()
     dialog.setWindowTitle(text(host_->script_question_title()));
     dialog.setModal(true);
     auto* column = new QVBoxLayout(&dialog);
-    auto* said = new QLabel(text(host_->script_question_text()), &dialog);
+    auto* said = plainLabel(text(host_->script_question_text()), &dialog);
     said->setWordWrap(true);
     column->addWidget(said);
     const QString detail = text(host_->script_question_detail());
     if (!detail.isEmpty()) {
-        column->addWidget(new QLabel(detail, &dialog));
+        column->addWidget(plainLabel(detail, &dialog));
     }
     const QtScriptEntry asked = host_->script_question_entry();
     QLineEdit* entry = nullptr;
@@ -4023,7 +4084,7 @@ void MainWindow::askForAPassword()
     // The words are Rust's, for the reason `notices` is: `viewer_host::password` states one
     // question for three hosts, and a sentence written here would be this host's alone.
     const rust::String prompt = host_->password_prompt();
-    column->addWidget(new QLabel(QString::fromUtf8(prompt.data(), static_cast<int>(prompt.size())), &dialog));
+    column->addWidget(plainLabel(text(prompt), &dialog));
     auto* entry = new QLineEdit(&dialog);
     entry->setEchoMode(QLineEdit::Password);
     column->addWidget(entry);
@@ -4074,6 +4135,132 @@ std::int32_t run_qt_host(rust::Box<Host> host, std::int32_t quit_after)
         QTimer::singleShot(quit_after, &app, &QCoreApplication::quit);
     }
     return QApplication::exec();
+}
+
+rust::Vec<rust::String> window_checks(rust::Box<Host> host, rust::Str chosen)
+{
+    // Offscreen, and with no platform theme, so that a file dialogue is Qt's own widget and its
+    // nested loop is the one these checks run inside — a portal's dialogue is another process.
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    qunsetenv("QT_QPA_PLATFORMTHEME");
+    static char program[] = "pdf-viewer-qt-checks";
+    static char* argv[] = {program, nullptr};
+    static int argc = 1;
+    QApplication app(argc, argv);
+
+    rust::Vec<rust::String> failed;
+    const auto fail = [&failed](const QString& sentence) {
+        const QByteArray utf8 = sentence.toUtf8();
+        failed.push_back(rust::String(utf8.constData(), static_cast<std::size_t>(utf8.size())));
+    };
+    // What a person reads where `shown` is displayed: rich text drawn as text, plain as written.
+    const auto read = [](const QString& shown, bool plain) {
+        if (plain || !Qt::mightBeRichText(shown)) {
+            return shown;
+        }
+        QTextDocument document;
+        document.setHtml(shown);
+        return document.toPlainText();
+    };
+
+    MainWindow window(std::move(host));
+    window.show();
+
+    // 2392-Q02: a sentence that quotes a document is shown as the characters it is.
+    const QString hostile = QStringLiteral("the field <b>x</b><!-- hidden --> has no control");
+    window.say(hostile);
+    const bool statusPlain = window.status_->textFormat() == Qt::PlainText;
+    if (read(window.status_->text(), statusPlain) != hostile) {
+        fail(QStringLiteral("the status line reads %1 as markup").arg(hostile));
+    }
+    if (read(window.status_->toolTip(), false) != hostile) {
+        fail(QStringLiteral("the status line's tooltip reads %1 as markup").arg(hostile));
+    }
+
+    // 2392-Q05: only the primary button presses the page.
+    int pressed = 0;
+    QObject::connect(window.page_, &PageArea::pointerAt, &window,
+                     [&pressed](float, float, unsigned char action, quint64) {
+                         if (action == 1 || action == 3) {
+                             ++pressed;
+                         }
+                     });
+    const QPointF at(4.0, 4.0);
+    for (const Qt::MouseButton button : {Qt::RightButton, Qt::MiddleButton}) {
+        QMouseEvent press(QEvent::MouseButtonPress, at, window.page_->mapToGlobal(at), button, button,
+                          Qt::NoModifier);
+        QCoreApplication::sendEvent(window.page_, &press);
+        QMouseEvent release(QEvent::MouseButtonRelease, at, window.page_->mapToGlobal(at), button,
+                            Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(window.page_, &release);
+    }
+    if (pressed != 0) {
+        fail(QStringLiteral("a right or middle button sent %1 presses and releases to the page").arg(pressed));
+    }
+
+    // 2392-Q11: each toolbar button is named for what it does.
+    const QStringList names = {QStringLiteral("Previous page"), QStringLiteral("Next page"),
+                               QStringLiteral("Zoom out"), QStringLiteral("Zoom in"),
+                               QStringLiteral("Fit the page")};
+    const QList<QAction*> actions = window.navigate_->actions();
+    for (qsizetype at = 0; at < names.size(); ++at) {
+        if (at >= actions.size()) {
+            fail(QStringLiteral("the toolbar has no button for %1").arg(names[at]));
+            continue;
+        }
+        QWidget* button = window.navigate_->widgetForAction(actions[at]);
+        QAccessibleInterface* access = button ? QAccessible::queryAccessibleInterface(button) : nullptr;
+        const QString name = access ? access->text(QAccessible::Name) : QString();
+        if (name != names[at]) {
+            fail(QStringLiteral("the toolbar button for %1 is named \"%2\"").arg(names[at], name));
+        }
+        if (read(actions[at]->toolTip(), false) != names[at]) {
+            fail(QStringLiteral("the toolbar button for %1 has the tooltip \"%2\"")
+                     .arg(names[at], actions[at]->toolTip()));
+        }
+    }
+
+    // 2392-Q01: a field rebuilt while its chooser is open is not written to. The rebuild is
+    // `rebuildControls`' `deleteLater`, run inside the dialogue's own loop as a /Dur page turn
+    // runs it; then the dialogue is answered with a file, as a person answers it.
+    auto* entry = new QLineEdit(window.page_);
+    const QPointer<QLineEdit> watched(entry);
+    const QString path = QString::fromUtf8(chosen.data(), static_cast<qsizetype>(chosen.size()));
+    QTimer::singleShot(0, &app, [entry] { entry->deleteLater(); });
+    bool answered = false;
+    QTimer answer;
+    answer.setInterval(50);
+    // A bound, so that a field never destroyed, or a chooser that will not take the answer, ends
+    // the dialogue rather than the test's patience.
+    int ticks = 0;
+    QObject::connect(&answer, &QTimer::timeout, &app, [&answered, &watched, &ticks, path] {
+        auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (modal == nullptr) {
+            return;
+        }
+        auto* dialogue = qobject_cast<QFileDialog*>(modal);
+        if (dialogue != nullptr && watched.isNull() && !answered) {
+            answered = true;
+            // Typed, as a person types a path: `selectFile` waits for the dialogue's file model,
+            // which loads on a thread of its own.
+            if (auto* typed = dialogue->findChild<QLineEdit*>(QStringLiteral("fileNameEdit"))) {
+                typed->setText(path);
+            }
+            // QDialog's, which is public, reaching QFileDialog's override, which is not.
+            modal->accept();
+        } else if (++ticks > 100) {
+            modal->reject();
+        }
+    });
+    answer.start();
+    const bool wrote = window.chooseFileInto(entry);
+    answer.stop();
+    if (!answered) {
+        fail(QStringLiteral("the chooser was not answered after its field was destroyed"));
+    } else if (wrote) {
+        fail(QStringLiteral("the chooser wrote into a field destroyed while it was open"));
+    }
+    return failed;
 }
 
 } // namespace quorra_qt

@@ -85,19 +85,25 @@ impl Host {
     }
 
     /// What the title bar should say.
+    ///
+    /// Through `viewer_host::untrusted`, because a file's name and its `dc:title` are the
+    /// document's words and a title is read by a window manager and a task bar, not by this
+    /// window's plain labels (ADRs 4040, 4044).
     pub(crate) fn title(&self) -> String {
         let mark = if self.state.showing.dirty { "• " } else { "" };
         // ADR 1831's sentence, where a page was drawn on the processor rather than the device, and
         // the pages whose marks a draw left to the library's converter (ADR 2290).
         let lane = self.state.title_notes();
-        if self.state.showing.caption.is_empty() {
-            return format!("{mark}{}{lane}", self.named());
-        }
-        format!(
-            "{mark}{} — {}{lane}",
-            self.named(),
-            self.state.showing.caption
-        )
+        let title = if self.state.showing.caption.is_empty() {
+            format!("{mark}{}{lane}", self.named())
+        } else {
+            format!(
+                "{mark}{} — {}{lane}",
+                self.named(),
+                self.state.showing.caption
+            )
+        };
+        viewer_host::untrusted::said(&title, viewer_host::untrusted::SENTENCE_BYTES)
     }
 
     /// Where the window goes and how large it is, for Table 147's `/FitWindow` and
@@ -177,15 +183,27 @@ impl Host {
         self.state.trace.say(Topic::Panel, format_args!("{what}"));
     }
 
+    /// One sentence the window says to a person, said as the host's own are.
+    pub(crate) fn say_for_the_window(&mut self, what: &str) {
+        self.say(what);
+    }
+
     /// One sentence for a person, in the status bar and on standard output.
     ///
     /// Both, because the status bar is what a person sees and the terminal is what a test reads —
     /// and the `Xvfb` runs this project checks a window with read the terminal.
+    ///
+    /// The terminal's copy goes through `viewer_host::untrusted`, because a sentence may quote the
+    /// document and a terminal reads control sequences (ADR 4040); the status line is a widget,
+    /// and `window.cpp`'s labels read it as plain text (ADR 4044).
     pub(super) fn say(&mut self, what: &str) {
         if what.is_empty() {
             return;
         }
-        println!("note: {what}");
+        println!(
+            "note: {}",
+            viewer_host::untrusted::said(what, viewer_host::untrusted::SENTENCE_BYTES)
+        );
         what.clone_into(&mut self.message);
         self.update.status = true;
     }

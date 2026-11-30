@@ -32,4 +32,11 @@ void append_frame(QtFrameSink& sink, QtFrame frame, rust::Slice<const std::uint8
 /// makes a run under `Xvfb` terminate; zero means never. Returns what `exec` returned.
 std::int32_t run_qt_host(rust::Box<Host> host, std::int32_t quit_after);
 
+/// Builds the window around `host` on Qt's offscreen platform and makes the checks only a running
+/// `QApplication` can make: one sentence for each that failed, so an empty answer is a pass.
+///
+/// `chosen` is a file that exists, for the chooser to be answered with. Called by the crate's
+/// tests and nothing else; it is compiled into the library because `build.rs` builds one C++ unit.
+rust::Vec<rust::String> window_checks(rust::Box<Host> host, rust::Str chosen);
+
 } // namespace quorra_qt
