@@ -10,7 +10,7 @@ use pdf_sandbox::lockdown::{self, Profile};
 
 use crate::wire::{
     FRAME_BOX, FRAME_BOXED, FRAME_DECODE, FRAME_LAYOUT, FRAME_MOVIE, FRAME_PCM, FRAME_REFUSED,
-    FRAME_SAMPLES, FRAME_TRACK, FRAME_UNITS, MAGIC, MAX_LAYOUT_REQUEST_BYTES,
+    FRAME_SAMPLES, FRAME_TRACK, FRAME_UNITS, IDENTITY, MAX_LAYOUT_REQUEST_BYTES,
     MAX_MOVIE_REQUEST_BYTES, MAX_REQUEST_BYTES, MAX_SAMPLES_PER_REQUEST, MAX_UNIT_BYTES, Track,
     decode_box_request, decode_layout_request, decode_movie_request, decode_request, decode_units,
     encode_boxed, encode_found, encode_pcm, encode_samples, encode_track,
@@ -53,7 +53,7 @@ pub fn serve() -> Result<(), std::io::Error> {
         arrived: Vec::new(),
     };
     let mut output = std::io::stdout().lock();
-    output.write_all(&greeting::encode(MAGIC, confinement))?;
+    output.write_all(&greeting::encode(&IDENTITY, confinement))?;
     output.flush()?;
     let mut worker = Worker::default();
     while let Some((kind, payload)) = read_frame(&mut input)? {

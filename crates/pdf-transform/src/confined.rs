@@ -55,6 +55,11 @@ pub const WORKER_PATH_VARIABLE: &str = "QUORRA_TRANSFORM_WORKER";
 /// The greeting's eight bytes, which say the program on the other end is this one.
 pub const MAGIC: &[u8; 8] = b"QTRANSF1";
 
+/// This protocol as its greeting names it: [`MAGIC`], and the build stamp of the sources on both
+/// ends, which refuses a worker built from another tree (ADR 4123).
+pub const IDENTITY: confined_transport::greeting::Identity =
+    confined_transport::greeting::Identity::new(MAGIC, env!("CONFINED_BUILD"));
+
 /// How a file the command line names is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reading {
@@ -265,6 +270,79 @@ impl<'a> Decoder<'a> {
 
     fn finished(&self) -> bool {
         self.0.is_empty()
+    }
+}
+
+/// Reads a whole payload with `read`, and refuses one with bytes left after it: no encoder of
+/// this build writes a tail, so a request that carries one is not a request this build sent
+/// (review 2385's W08).
+fn whole<'a, T>(payload: &'a [u8], read: impl FnOnce(&mut Decoder<'a>) -> Option<T>) -> Option<T> {
+    let mut decoder = Decoder(payload);
+    let value = read(&mut decoder)?;
+    decoder.finished().then_some(value)
+}
+
+/// The broker's reading of each request the worker writes with [`Encoder`] outside
+/// [`encode_request`]: what [`Forwarded`] and [`ForwardedWriter`] put in, and nothing after it.
+mod request {
+    use super::{Decoder, Reading, ask, whole};
+    use std::path::PathBuf;
+
+    /// A request that carries nothing: `TERMINAL`, `ANSWER`, `SINKS_COMMIT`, `PASS_END`.
+    pub(super) fn empty(payload: &[u8]) -> Option<()> {
+        payload.is_empty().then_some(())
+    }
+
+    /// `READ`: how, and which file.
+    pub(super) fn read(payload: &[u8]) -> Option<(Reading, PathBuf)> {
+        whole(payload, |decoder| {
+            let how = match decoder.byte()? {
+                0 => Reading::Bytes,
+                1 => Reading::Whole,
+                _ => return None,
+            };
+            Some((how, decoder.path()?))
+        })
+    }
+
+    /// `DOCUMENT`: whether the worker has room for a descriptor, and which document.
+    pub(super) fn document(payload: &[u8]) -> Option<(bool, PathBuf)> {
+        whole(payload, |decoder| {
+            let may = match decoder.byte()? {
+                0 => false,
+                1 => true,
+                _ => return None,
+            };
+            Some((may, decoder.path()?))
+        })
+    }
+
+    /// `PASSWORD`: the descriptor a password is read from.
+    pub(super) fn password(payload: &[u8]) -> Option<u32> {
+        whole(payload, |decoder| u32::try_from(decoder.number()?).ok())
+    }
+
+    /// `BESIDE`: the file beside the document.
+    pub(super) fn beside(payload: &[u8]) -> Option<PathBuf> {
+        whole(payload, Decoder::path)
+    }
+
+    /// `SINK_OPEN`: the output's name.
+    pub(super) fn sink_open(payload: &[u8]) -> Option<String> {
+        whole(payload, Decoder::text)
+    }
+
+    /// `SINK_WRITE`, `SINK_FLUSH` and `SINK_CLOSE`: the output, and the bytes a write carries.
+    pub(super) fn sink(kind: u8, payload: &[u8]) -> Option<(usize, Option<&[u8]>)> {
+        whole(payload, |decoder| {
+            let id = usize::try_from(decoder.number()?).ok()?;
+            let data = if kind == ask::SINK_WRITE {
+                Some(decoder.bytes()?)
+            } else {
+                None
+            };
+            Some((id, data))
+        })
     }
 }
 
@@ -874,6 +952,10 @@ pub enum Stopped {
     /// The worker sent a frame this build does not define.
     #[error("the confined worker sent a frame of kind {0:#04x}, which this build does not define")]
     Unrecognised(u8),
+    /// The worker sent a frame of a kind this build defines, holding what no encoder of this
+    /// build writes under it: too little, or bytes after its end (review 2385's W08).
+    #[error("the confined worker sent a frame of kind {0:#04x} that this build did not write")]
+    Malformed(u8),
 }
 
 /// Serves a worker the program `arguments` describes, from `world`, through `fences`, until it
@@ -897,7 +979,15 @@ pub fn serve(
     loop {
         let (kind, payload) = broker.host.receive()?;
         match kind {
-            ask::EXIT => return Ok(payload.first().copied().unwrap_or(2)),
+            ask::EXIT => {
+                return match payload.as_slice() {
+                    [code] => Ok(*code),
+                    _ => Err(Stopped::Malformed(kind)),
+                };
+            }
+            ask::PASS if !matches!(payload.as_slice(), [0 | 1]) => {
+                return Err(Stopped::Malformed(kind));
+            }
             ask::PASS => broker.pass()?,
             other => broker.common(other, &payload)?,
         }
@@ -978,6 +1068,9 @@ impl Broker<'_> {
         loop {
             let (kind, payload) = self.host.receive()?;
             match kind {
+                ask::PASS_END | ask::SINKS_COMMIT if request::empty(&payload).is_none() => {
+                    return Err(Stopped::Malformed(kind));
+                }
                 ask::PASS_END => return Ok(()),
                 ask::SINKS_COMMIT => {
                     // Every writer the worker opened is closed before it commits — its pass
@@ -991,7 +1084,7 @@ impl Broker<'_> {
                     }
                 }
                 ask::SINK_OPEN => {
-                    let answer = match Decoder(&payload).text() {
+                    let answer = match request::sink_open(&payload) {
                         Some(name) if self.fences.admits(&name) => opened
                             .admit(&name)
                             .and_then(|()| sinks.open(&name))
@@ -1021,12 +1114,10 @@ impl Broker<'_> {
                     }
                 }
                 ask::SINK_WRITE | ask::SINK_FLUSH | ask::SINK_CLOSE => {
-                    let mut decoder = Decoder(&payload);
-                    let writer = decoder
-                        .number()
-                        .and_then(|id| usize::try_from(id).ok())
-                        .and_then(|id| writers.get_mut(id));
-                    let Some(writer) = writer else {
+                    let Some((id, data)) = request::sink(kind, &payload) else {
+                        return Err(Stopped::Malformed(kind));
+                    };
+                    let Some(writer) = writers.get_mut(id) else {
                         return Err(Stopped::Unrecognised(kind));
                     };
                     if kind == ask::SINK_CLOSE {
@@ -1037,13 +1128,10 @@ impl Broker<'_> {
                         }
                         continue;
                     }
-                    let done = match (writer.as_mut(), kind) {
+                    let done = match (writer.as_mut(), data) {
                         (None, _) => Err(std::io::Error::other("this output was closed")),
-                        (Some(writer), ask::SINK_WRITE) => match decoder.bytes() {
-                            Some(data) => writer.write_all(data),
-                            None => Err(unexpected()),
-                        },
-                        (Some(writer), _) => writer.flush(),
+                        (Some(writer), Some(data)) => writer.write_all(data),
+                        (Some(writer), None) => writer.flush(),
                     };
                     match done {
                         Ok(()) => self.host.send(answer::OK, &[], None)?,
@@ -1057,7 +1145,6 @@ impl Broker<'_> {
 
     /// Every request that is not about one pass's outputs.
     fn common(&mut self, kind: u8, payload: &[u8]) -> Result<(), Stopped> {
-        let mut decoder = Decoder(payload);
         let refused = |path: &Path, what: &str| {
             std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
@@ -1081,29 +1168,22 @@ impl Broker<'_> {
                     .say(&confined_transport::untrusted::lines(payload));
                 return Ok(());
             }
-            ask::READ => {
-                let how = match decoder.byte() {
-                    Some(0) => Some(Reading::Bytes),
-                    Some(1) => Some(Reading::Whole),
-                    _ => None,
-                };
-                match (how, decoder.path()) {
-                    (Some(how), Some(path)) if self.fences.names(&path) => {
-                        self.world.read(&path, how)
-                    }
-                    (Some(_), Some(path)) => Err(refused(&path, "a file the command line names")),
-                    _ => Err(unexpected()),
-                }
-            }
+            ask::READ => match request::read(payload) {
+                Some((how, path)) if self.fences.names(&path) => self.world.read(&path, how),
+                Some((_, path)) => Err(refused(&path, "a file the command line names")),
+                None => Err(unexpected()),
+            },
             ask::DOCUMENT => {
-                let may = decoder.byte() == Some(1);
-                return match decoder.path() {
-                    Some(path) if self.fences.names(&path) => self.document(&path, may),
-                    Some(path) => self.error(&refused(&path, "a document the command line names")),
+                return match request::document(payload) {
+                    Some((may, path)) if self.fences.names(&path) => self.document(&path, may),
+                    Some((_, path)) => {
+                        self.error(&refused(&path, "a document the command line names"))
+                    }
                     None => self.error(&unexpected()),
                 };
             }
-            ask::PASSWORD => match decoder.number().and_then(|fd| u32::try_from(fd).ok()) {
+            ask::TERMINAL | ask::ANSWER if request::empty(payload).is_none() => Err(unexpected()),
+            ask::PASSWORD => match request::password(payload) {
                 Some(fd) if self.fences.descriptors.contains(&fd) => {
                     self.world.password(fd).map(String::into_bytes)
                 }
@@ -1118,7 +1198,7 @@ impl Broker<'_> {
             },
             ask::TERMINAL => Ok(vec![u8::from(self.world.is_terminal())]),
             ask::ANSWER => self.world.answer().map(String::into_bytes),
-            ask::BESIDE => match decoder.path() {
+            ask::BESIDE => match request::beside(payload) {
                 Some(path) if self.fences.beside(&path) => self.world.read_beside(&path),
                 Some(path) => Err(refused(
                     &path,
@@ -1212,12 +1292,56 @@ pub fn exit(code: u8) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::{Encoder, Reading, ask, request};
     use super::{Fences, OpenedSinks, decode_error, decode_request, decode_result, encode_error};
     use super::{encode_request, encode_result};
     use crate::tool::{Bounds, Delivery, Tool, ToolOutcome, ToolRequest, ToolResult};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::Duration;
+
+    /// Review 2385's W08: every request the worker writes outside [`super::encode_request`] is
+    /// read back as it was written, and refused with one byte more after it.
+    #[test]
+    fn a_request_with_a_byte_past_its_end_is_refused() {
+        let path = Path::new("in.pdf");
+        let tail = |mut bytes: Vec<u8>| {
+            bytes.push(0);
+            bytes
+        };
+        let read = Encoder::default().byte(1).path(path).0;
+        assert_eq!(
+            request::read(&read),
+            Some((Reading::Whole, path.to_path_buf()))
+        );
+        assert_eq!(request::read(&tail(read)), None);
+        let document = Encoder::default().byte(1).path(path).0;
+        assert_eq!(
+            request::document(&document),
+            Some((true, path.to_path_buf()))
+        );
+        assert_eq!(request::document(&tail(document)), None);
+        let password = Encoder::default().number(3).0;
+        assert_eq!(request::password(&password), Some(3));
+        assert_eq!(request::password(&tail(password)), None);
+        let beside = Encoder::default().path(path).0;
+        assert_eq!(request::beside(&beside), Some(path.to_path_buf()));
+        assert_eq!(request::beside(&tail(beside)), None);
+        let open = Encoder::default().text("out.pdf").0;
+        assert_eq!(request::sink_open(&open).as_deref(), Some("out.pdf"));
+        assert_eq!(request::sink_open(&tail(open)), None);
+        let write = Encoder::default().number(2).bytes(b"abc").0;
+        assert_eq!(
+            request::sink(ask::SINK_WRITE, &write),
+            Some((2, Some(&b"abc"[..])))
+        );
+        assert_eq!(request::sink(ask::SINK_WRITE, &tail(write)), None);
+        let flush = Encoder::default().number(2).0;
+        assert_eq!(request::sink(ask::SINK_FLUSH, &flush), Some((2, None)));
+        assert_eq!(request::sink(ask::SINK_FLUSH, &tail(flush)), None);
+        assert_eq!(request::empty(&[]), Some(()));
+        assert_eq!(request::empty(&[0]), None);
+    }
 
     /// Review 2385's W06: a name the worker opened once in a pass is refused the second time,
     /// rather than staged twice and renamed twice.

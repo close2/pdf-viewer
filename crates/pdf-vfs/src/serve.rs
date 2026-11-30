@@ -269,7 +269,7 @@ pub fn serve() -> Result<(), std::io::Error> {
     let mut output = stdout.lock();
 
     output.write_all(&confined_transport::greeting::encode(
-        wire::MAGIC,
+        &wire::IDENTITY,
         limits.confinement,
     ))?;
     output.flush()?;

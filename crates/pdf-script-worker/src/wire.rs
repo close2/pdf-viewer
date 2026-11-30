@@ -25,6 +25,11 @@ use pdf_script::{Outcome, Question, Request};
 /// its first nine bytes.
 pub const MAGIC: &[u8; 8] = b"PDFSCW03";
 
+/// This protocol as its greeting names it: [`MAGIC`], and the build stamp of the sources on both
+/// ends, which refuses a worker built from another tree (ADR 4123).
+pub const IDENTITY: confined_transport::greeting::Identity =
+    confined_transport::greeting::Identity::new(MAGIC, env!("CONFINED_BUILD"));
+
 /// The kind of a run: host to worker.
 pub const FRAME_RUN: u8 = 1;
 /// The kind of an outcome: worker to host, `pdf_script::wire`'s encoding as the payload.

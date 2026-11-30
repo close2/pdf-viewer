@@ -137,6 +137,8 @@ impl Resuming {
     /// - [`ConfinedError::Connection`] is a pipe failure with the worker still alive
     ///   (`confined_transport::Host::explain` returns `WorkerDied` when it is not), so it is this
     ///   side's channel and a second worker would inherit the same one.
+    /// - [`ConfinedError::WrongAnswer`] is a worker that broke the contract and was ended for it;
+    ///   another, built from the same tree, would be asked the same questions by the same host.
     /// - [`ConfinedError::Malformed`], [`ConfinedError::UnrecognisedFrame`],
     ///   [`ConfinedError::Uncarried`], [`ConfinedError::Refused`] and [`ConfinedError::NoRoom`]
     ///   all leave the worker **alive and answering** — each is a message refused, not a process
@@ -165,6 +167,7 @@ impl Resuming {
             | ConfinedError::Connection(_)
             | ConfinedError::Malformed(_)
             | ConfinedError::UnrecognisedFrame
+            | ConfinedError::WrongAnswer { .. }
             | ConfinedError::Uncarried(_)
             | ConfinedError::Refused { .. }
             | ConfinedError::NoRoom { .. }
@@ -286,6 +289,10 @@ mod tests {
             ConfinedError::Spawn(std::io::Error::other("no")),
             ConfinedError::Connection(std::io::Error::other("no")),
             ConfinedError::UnrecognisedFrame,
+            ConfinedError::WrongAnswer {
+                takes: "Reply::Frame",
+                answer: 1,
+            },
             ConfinedError::Refused {
                 detail: "a raster in a second pixel layout".to_owned(),
             },

@@ -17,9 +17,9 @@ use crate::sound::{Decoded, SoundFormat};
 use crate::wave::Found;
 use crate::wire::{
     FRAME_BOX, FRAME_BOXED, FRAME_DECODE, FRAME_LAYOUT, FRAME_MOVIE, FRAME_ONWARD, FRAME_PCM,
-    FRAME_PLACED, FRAME_REFUSED, FRAME_SAMPLES, FRAME_TRACK, FRAME_UNITS, MAGIC, MAX_MOVIE_BYTES,
-    MAX_REQUEST_BYTES, MAX_RUN_BYTES, MAX_SAMPLES_PER_REQUEST, MAX_UNITS_PER_RUN, Track,
-    decode_boxed, decode_onward, decode_pcm, decode_placed, decode_samples, decode_track,
+    FRAME_PLACED, FRAME_REFUSED, FRAME_SAMPLES, FRAME_TRACK, FRAME_UNITS, IDENTITY,
+    MAX_MOVIE_BYTES, MAX_REQUEST_BYTES, MAX_RUN_BYTES, MAX_SAMPLES_PER_REQUEST, MAX_UNITS_PER_RUN,
+    Track, decode_boxed, decode_onward, decode_pcm, decode_placed, decode_samples, decode_track,
     encode_box_request, encode_layout_request, encode_movie_request, encode_request, encode_units,
     sentence,
 };
@@ -677,7 +677,7 @@ impl MediaWorker {
     /// Starts a worker, the one this player's next request goes to.
     fn start(&mut self) -> Result<(), MediaError> {
         let program = self.program()?;
-        let host = Host::start(&program, MAGIC, &Canceller::new())?;
+        let host = Host::start(&program, &IDENTITY, &Canceller::new())?;
         self.starts = self.starts.saturating_add(1);
         self.host = Some(host);
         Ok(())

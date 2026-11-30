@@ -18,13 +18,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use confined_transport::{Canceller, Host, Provided, TransportError, frame};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_stream-witness");
-const MAGIC: &[u8; 8] = b"STRMWIT1";
+/// The witness's protocol: its own magic, and a fixed build stamp, since its two ends are one
+/// program and its tests, built together (ADR 4123).
+const IDENTITY: confined_transport::greeting::Identity =
+    confined_transport::greeting::Identity::new(b"STRMWIT1", "0000000000000001");
 const PING: u8 = 1;
 const CLAIM: u8 = 3;
 const ASK: u8 = 4;
 
 fn start() -> Host {
-    Host::start(Path::new(PROGRAM), MAGIC, &Canceller::new()).expect("the witness starts")
+    Host::start(Path::new(PROGRAM), &IDENTITY, &Canceller::new()).expect("the witness starts")
 }
 
 /// One of this process's `proc(5)` memory figures, in kibibytes.

@@ -87,7 +87,10 @@ impl Host {
                 self.ask_frame();
                 self.redraw();
             }
-            // No document is focused — before the open, or after a failed one.
+            // `Reply::None`: no document is focused — before the open, or after a failed one. No
+            // other reply reaches this arm: `Confined::query` refuses an answer to another
+            // question as `ConfinedError::WrongAnswer` and ends the worker (review 2385's W09),
+            // and the arm below takes that.
             Ok(_) => {}
             Err(problem) => self.died(&problem),
         }

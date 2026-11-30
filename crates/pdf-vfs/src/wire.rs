@@ -40,6 +40,11 @@ use crate::worker::{Answer, Query, WorkerError};
 /// program back refuses at nine bytes rather than at the first answer it misreads.
 pub(crate) const MAGIC: &[u8; 8] = b"PDFVFS01";
 
+/// This protocol as its greeting names it: [`MAGIC`], and the build stamp of the sources on both
+/// ends, which refuses a worker built from another tree (ADR 4123).
+pub(crate) const IDENTITY: confined_transport::greeting::Identity =
+    confined_transport::greeting::Identity::new(MAGIC, env!("CONFINED_BUILD"));
+
 /// Frame kind: the document and the ceilings, from the host. Sent once, at spawn.
 pub(crate) const FRAME_OPEN: u8 = 1;
 /// Frame kind: a question, from the host.
@@ -142,6 +147,14 @@ pub(crate) enum WireError {
     NotText {
         /// Which field.
         what: &'static str,
+    },
+    /// Bytes after a whole message, which no encoder of this build writes.
+    #[error("{what}: {left} bytes after its end")]
+    Trailing {
+        /// Which message.
+        what: &'static str,
+        /// How many bytes follow it.
+        left: usize,
     },
     /// A name that a list holds once was sent twice, so one of the two would be lost.
     #[error("{what}: {name:?} was sent twice")]
@@ -297,6 +310,19 @@ impl<'a> Reader<'a> {
             .ok_or(WireError::Truncated { what })?;
         self.rest = rest;
         Ok(head)
+    }
+
+    /// Refuses bytes after a whole message: no encoder of this build writes a tail, so a message
+    /// that carries one is not a message this build sent (review 2385's W08).
+    pub(crate) fn finish(&self, what: &'static str) -> Result<(), WireError> {
+        if self.rest.is_empty() {
+            Ok(())
+        } else {
+            Err(WireError::Trailing {
+                what,
+                left: self.rest.len(),
+            })
+        }
     }
 
     /// A length-prefixed run of text.
@@ -467,6 +493,7 @@ pub(crate) fn decode_query(bytes: &[u8]) -> Result<Query, WireError> {
             });
         }
     };
+    reader.finish("a query")?;
     Ok(query)
 }
 
@@ -617,6 +644,7 @@ pub(crate) fn decode_answer(bytes: &[u8]) -> Result<Answer, WireError> {
             });
         }
     };
+    reader.finish("an answer")?;
     Ok(answer)
 }
 
@@ -756,6 +784,7 @@ pub(crate) fn decode_refusal(bytes: &[u8]) -> Result<WorkerError, WireError> {
             });
         }
     };
+    reader.finish("a refusal")?;
     Ok(error)
 }
 
@@ -856,6 +885,7 @@ pub(crate) fn decode_open(bytes: &[u8]) -> Result<Opening, WireError> {
             });
         }
     };
+    reader.finish("an open frame")?;
     Ok(Opening {
         policy: pdf_transform::Policy { restrictions },
         budget,
@@ -1074,6 +1104,52 @@ mod tests {
         assert_eq!(back.budget, budget);
         assert_eq!(back.password.as_deref(), Some("open sesame"));
         assert!(matches!(back.document, Held::OnDisk { length: 19_200_000 }));
+    }
+
+    /// **A message is exactly what its encoder wrote** (review 2385's W08): one byte past a
+    /// whole message is refused rather than ignored, for every message either side decodes.
+    #[test]
+    fn a_byte_past_a_whole_message_is_refused() {
+        let with_tail = |mut bytes: Vec<u8>| {
+            bytes.push(0);
+            bytes
+        };
+        for answer in [
+            Answer::Count(72),
+            Answer::Bytes(b"%PDF".to_vec()),
+            Answer::Absent,
+        ] {
+            let error = decode_answer(&with_tail(encode_answer(&answer)))
+                .expect_err("an answer with a byte after it");
+            assert!(
+                matches!(error, super::WireError::Trailing { .. }),
+                "{error}"
+            );
+        }
+        let refusal = encode_refusal(&WorkerError::NotPresent("page 9".to_owned()));
+        let error =
+            decode_refusal(&with_tail(refusal)).expect_err("a refusal with a byte after it");
+        assert!(
+            matches!(error, super::WireError::Trailing { .. }),
+            "{error}"
+        );
+        let query = encode_query(&Query::PageText { page: 1 });
+        let error = decode_query(&with_tail(query)).expect_err("a query with a byte after it");
+        assert!(
+            matches!(error, super::WireError::Trailing { .. }),
+            "{error}"
+        );
+        let open = encode_open(
+            pdf_transform::Policy::default(),
+            &pdf_transform::Budget::default(),
+            None,
+            super::Document::OnDisk { length: 9 },
+        );
+        let error = decode_open(&with_tail(open)).expect_err("an open frame with a byte after it");
+        assert!(
+            matches!(error, super::WireError::Trailing { .. }),
+            "{error}"
+        );
     }
 
     /// **No truncation and no flipped byte is ever a panic.** The confined side is the untrusted

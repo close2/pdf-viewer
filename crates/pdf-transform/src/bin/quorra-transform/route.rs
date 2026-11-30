@@ -80,7 +80,7 @@ fn reads_no_document(arguments: &Arguments) -> bool {
 /// The run in a confined worker, served from this machine through the fences the arguments draw.
 #[cfg(unix)]
 fn confined(here: &mut Here, arguments: &Arguments, given: &[String]) -> u8 {
-    use pdf_transform::confined::{MAGIC, WORKER_PATH_VARIABLE, WORKER_PROGRAM};
+    use pdf_transform::confined::{IDENTITY, WORKER_PATH_VARIABLE, WORKER_PROGRAM};
 
     let worker =
         match confined_transport::program_beside_executable(WORKER_PROGRAM, WORKER_PATH_VARIABLE) {
@@ -97,7 +97,7 @@ fn confined(here: &mut Here, arguments: &Arguments, given: &[String]) -> u8 {
     let fences = fences(here, arguments);
     let mut host = match confined_transport::Host::start(
         &worker,
-        MAGIC,
+        &IDENTITY,
         &confined_transport::Canceller::new(),
     ) {
         Ok(host) => host,

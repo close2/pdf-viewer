@@ -23,7 +23,10 @@ use confined_transport::stream::{Budget, Spent, StreamError};
 use confined_transport::{Canceller, Host, TransportError};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_stream-witness");
-const MAGIC: &[u8; 8] = b"STRMWIT1";
+/// The witness's protocol: its own magic, and a fixed build stamp, since its two ends are one
+/// program and its tests, built together (ADR 4123).
+const IDENTITY: confined_transport::greeting::Identity =
+    confined_transport::greeting::Identity::new(b"STRMWIT1", "0000000000000001");
 const PING: u8 = 1;
 const COUNT: u8 = 2;
 
@@ -39,7 +42,7 @@ const RING_WRONG_SLOT: u8 = 5;
 const INLINE_FILLED: u8 = 6;
 
 fn start() -> Host {
-    Host::start(Path::new(PROGRAM), MAGIC, &Canceller::new()).expect("the witness starts")
+    Host::start(Path::new(PROGRAM), &IDENTITY, &Canceller::new()).expect("the witness starts")
 }
 
 fn request(mode: u8, count: u32, size: u32) -> Vec<u8> {
@@ -269,7 +272,7 @@ fn a_worker_that_closes_its_output_and_keeps_running_is_still_ended() {
     let _ = std::fs::remove_file(&named);
     std::os::unix::fs::symlink(PROGRAM, &named).expect("a link to the witness");
     let canceller = Canceller::new();
-    let started = Host::start(&named, MAGIC, &canceller);
+    let started = Host::start(&named, &IDENTITY, &canceller);
     let _ = std::fs::remove_file(&named);
     let mut host = started.expect("the mute witness greets");
     let (answered, answer) = mpsc::channel();
@@ -513,7 +516,7 @@ fn the_budgets_hold_through_the_ring() {
 #[test]
 fn a_host_that_unmaps_its_ring_mid_stream_ends_the_worker_first() {
     let canceller = Canceller::new();
-    let mut host = Host::start(Path::new(PROGRAM), MAGIC, &canceller).expect("starts");
+    let mut host = Host::start(Path::new(PROGRAM), &IDENTITY, &canceller).expect("starts");
     host.attach_ring(Shape::new(16_384, 3, 1 << 20).unwrap())
         .expect("attaches");
     let mut stream = host
