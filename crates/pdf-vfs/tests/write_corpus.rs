@@ -23,8 +23,8 @@
 //! - **ISO 32000-2 §7.5.6's prefix property**, on every commit: "changes shall be appended to the
 //!   end of the file, leaving its original contents intact", so the file after a write begins
 //!   with the file before it, byte for byte. The core checks this itself before it writes
-//!   (`Vfs::check_appended`); the walk checks it *after*, against the backing, which is a
-//!   different claim — that what reached the file is what the check passed.
+//!   (`check_appended`, inside `Backing::commit_over`); the walk checks it *after*, against the
+//!   backing, which is a different claim — that what reached the file is what the check passed.
 //! - **The document re-opens**, and holds the page count the edit stated.
 //! - **Every surviving page draws bit-identically to the page it was.** RFC 0002 section 9 calls
 //!   this the load-bearing layer, and it is derivable from the specification rather than from any

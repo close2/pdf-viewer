@@ -83,10 +83,8 @@ fn every_question() -> Vec<Query> {
     questions.push(Query::SetInformation {
         json: br#"{"title": "set across the boundary"}"#.to_vec(),
     });
-    // A name the document does not file: the refusal has to cross as the same refusal.
-    questions.push(Query::Detach {
-        name: String::from("nothing is filed under this"),
-    });
+    // A place past the end of the inventory: the refusal has to cross as the same refusal.
+    questions.push(Query::Detach { ordinal: 9999 });
     questions
 }
 
@@ -287,10 +285,8 @@ fn an_attachment_crosses_the_confinement_under_the_name_the_document_files_it_by
         Some(Answer::Attachments(listed.clone())),
         "the inventory changed on the way across"
     );
-    for entry in &listed {
-        let question = Query::ExtractAttachment {
-            name: entry.name.clone(),
-        };
+    for (index, entry) in listed.iter().enumerate() {
+        let question = Query::ExtractAttachment { ordinal: index + 1 };
         assert_eq!(
             here.ask(&question).ok(),
             there.ask(&question).ok(),

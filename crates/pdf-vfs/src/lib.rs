@@ -80,6 +80,7 @@ pub mod generation;
 mod inventory;
 pub mod layout;
 mod mount;
+mod page_names;
 pub mod path;
 mod reading;
 mod serve;
@@ -340,6 +341,9 @@ struct Serving {
     staged: std::collections::BTreeMap<u64, Staged>,
     /// The next token, which is never reused inside one mount.
     next_token: u64,
+    /// What the names under `pages/` mean until the next listing of it, where this mount's own
+    /// edits have moved pages since the last (the owner's answer A1404).
+    page_names: Option<page_names::PageNames>,
     /// How many generation transitions have been [`Provenance::Foreign`] since this tree opened.
     ///
     /// Monotonic, and only ever compared for equality: [`Staged::foreign_edits`] says what it is
@@ -379,8 +383,9 @@ struct Current {
 struct Embedded {
     /// The name `attachments/` lists it under: the document's own, made safe for a directory.
     file_name: String,
-    /// The name the document files it under, which is what the worker is asked for.
-    document_name: String,
+    /// Its place in the worker's inventory, counted from 1, which is what the worker is asked
+    /// for: the document's own name is not unique and the place is (review 2395's F01).
+    ordinal: usize,
 }
 
 impl Vfs {
