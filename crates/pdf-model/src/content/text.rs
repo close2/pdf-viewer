@@ -104,6 +104,15 @@ impl TextObject {
     }
 }
 
+/// How many codes drew `.notdef` for a glyph refused for an evaluator defect, and the first.
+#[derive(Debug, Clone)]
+pub(super) struct StandIn {
+    /// How many of the font's drawn codes it was.
+    pub(super) codes: u32,
+    /// The first such glyph, with the defect, for the page's report.
+    pub(super) first: pdf_font::OutlineRefused,
+}
+
 /// What a page's codes got out of one font, tallied while they are shown.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Coverage {
@@ -132,6 +141,12 @@ pub(super) struct Coverage {
     pub(super) refused: u32,
     /// The first such refusal, with the glyph and the evaluator's reason, for the page's report.
     pub(super) refusal: Option<pdf_font::OutlineRefused>,
+    /// The codes that drew `.notdef` in place of a glyph whose charstring reaches a defect of the
+    /// charstring evaluator, refused before it ran (A1264, ADR 4027). Written only into a font's
+    /// page-wide tally, on the cold path `Interpreter::count_stand_ins` takes once the font has
+    /// drawn one; a show string's own `Coverage` leaves it `None`, so a page that never meets
+    /// such a glyph pays one pointer and no work per string or glyph.
+    pub(super) stand_in: Option<Box<StandIn>>,
     /// A `glyf` composite one of the empty codes reached that includes itself, which describes no
     /// outline at all: the program's fault, named in the report (ADR 1411).
     pub(super) cycle: Option<u16>,

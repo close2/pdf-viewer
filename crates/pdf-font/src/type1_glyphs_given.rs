@@ -530,6 +530,119 @@ impl Scan {
     }
 }
 
+/// Every glyph's charstring as the program stores it, by the glyph index `read-fonts` gives it,
+/// for the walk that finds the interpreter's defects before it runs (`crate::upstream_defect`,
+/// ADR 4027).
+///
+/// `read-fonts` hands a caller the subroutines and a `seac`'s components but not a glyph's own
+/// charstring, so this reads the `eexec` section again the way that reader does — a PFB's binary
+/// segments, or the bytes after `eexec` and its white space, hexadecimal where the first four are
+/// hexadecimal digits — and keeps it only where [`agrees_with_reader`] finds the same glyphs in
+/// the same order. Where anything differs the answer is `None`, and the glyphs are drawn as
+/// before, unwalked.
+#[derive(Debug)]
+pub(super) struct Stored {
+    /// The decrypted section.
+    plain: Vec<u8>,
+    /// The `lenIV` in force for the charstrings.
+    len_iv: i64,
+    /// Each glyph's charstring, by byte range of [`Self::plain`], in `read-fonts`' order.
+    by_glyph: Vec<std::ops::Range<usize>>,
+}
+
+impl Stored {
+    /// Reads `data`, the program `program` was parsed from.
+    pub(super) fn of(data: &[u8], program: &Program) -> Option<Self> {
+        let plain = eexec_plain(data)?;
+        let scan = Scan::of(&plain)?;
+        // not a repair: a section read otherwise than `read-fonts` reads it is not walked, and its
+        // glyphs are drawn as before (ADR 4027).
+        agrees_with_reader(&scan, &plain, program).ok()?;
+        let mut by_glyph: Vec<_> = scan
+            .entries
+            .iter()
+            .map(|entry| entry.data.clone())
+            .collect();
+        if let Some(at) = scan
+            .entries
+            .iter()
+            .position(|entry| entry.name(&plain) == b".notdef")
+        {
+            by_glyph.swap(0, at);
+        }
+        Some(Self {
+            len_iv: scan.len_iv,
+            by_glyph,
+            plain,
+        })
+    }
+
+    /// Glyph `glyph`'s plain charstring, its leading bytes dropped.
+    pub(super) fn charstring(&self, glyph: u16) -> Option<Vec<u8>> {
+        let range = self.by_glyph.get(usize::from(glyph))?.clone();
+        charstring_plain(self.plain.get(range)?, self.len_iv)
+    }
+}
+
+/// The decrypted `eexec` section of `data`, its four leading bytes dropped (Adobe Type 1 Font
+/// Format section 7.2), read as `read-fonts` reads it.
+fn eexec_plain(data: &[u8]) -> Option<Vec<u8>> {
+    let cipher = if data.starts_with(&[0x80, 0x01]) {
+        // A PFB: the text segment, then binary segments, each behind a six-byte tag.
+        let mut at = pfb_segment(data, 0)?.1;
+        let mut cipher = Vec::new();
+        while let Some((tag, end)) = pfb_segment(data, at) {
+            if tag != 2 {
+                break;
+            }
+            cipher.extend_from_slice(data.get(at.checked_add(6)?..end)?);
+            at = end;
+        }
+        cipher
+    } else {
+        let at = super::find(data, b"eexec")?.checked_add(5)?;
+        let section = data.get(at..)?;
+        let start = section
+            .iter()
+            .position(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))?;
+        let section = &section[start..];
+        if section.len() > 3 && section[..4].iter().all(u8::is_ascii_hexdigit) {
+            let digits: Vec<u8> = section
+                .iter()
+                .filter_map(|byte| char::from(*byte).to_digit(16))
+                // not a repair: a hexadecimal digit is below 16, so the conversion always succeeds.
+                .filter_map(|digit| u8::try_from(digit).ok())
+                .collect();
+            digits
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|[high, low]| high.wrapping_shl(4) | low)
+                .collect()
+        } else {
+            section.to_vec()
+        }
+    };
+    decrypt(&cipher, EEXEC_KEY)
+        .get(EEXEC_LEADING..)
+        .map(<[u8]>::to_vec)
+}
+
+/// The PFB segment tagged at `at`: its type byte and where it ends.
+fn pfb_segment(data: &[u8], at: usize) -> Option<(u8, usize)> {
+    let header = data.get(at..at.checked_add(6)?)?;
+    if header[0] != 0x80 {
+        return None;
+    }
+    let length = u32::from_le_bytes([header[2], header[3], header[4], header[5]]);
+    // not a repair: a segment past the address space is no segment; the section is not walked.
+    Some((
+        header[1],
+        at.checked_add(6)?
+            .checked_add(usize::try_from(length).ok()?)?,
+    ))
+}
+
 /// Whether the scan reads the glyphs `read-fonts` read: the same names in the same order, but
 /// for `.notdef`, which `read-fonts` moves to index 0 by swapping it with the glyph there.
 fn agrees_with_reader(scan: &Scan, plain: &[u8], program: &Program) -> Result<(), Type1Error> {

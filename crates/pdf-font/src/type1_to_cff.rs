@@ -96,6 +96,15 @@ pub fn as_cid_keyed_cff(data: &[u8], system: &SystemInfo) -> Result<Vec<u8>, Typ
         )));
     }
     let glyphs = 0..u16::try_from(count).map_err(|_| not_written("too many glyphs"))?;
+    // The path is written as the interpreter draws it, so a glyph it draws wrong would be written
+    // wrong, and the proof below reads it back through the same interpreter and cannot see it
+    // (review 2345, T01). Such a glyph is refused here as the window refuses it (ADR 4027).
+    if let Some((glyph, defect)) = glyphs
+        .clone()
+        .find_map(|glyph| Some((glyph, program.upstream_defect(data, glyph)?)))
+    {
+        return Err(refused(&program, glyph, &defect.to_string()));
+    }
     let charstrings = glyphs
         .clone()
         .map(|glyph| translated(&program, glyph))

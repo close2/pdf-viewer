@@ -38,6 +38,9 @@ use skrifa::raw::ps::cff::CffFontRef;
 use skrifa::raw::ps::cff::charset::CharsetKind;
 use skrifa::raw::ps::cff::dict;
 use skrifa::raw::ps::cs::CommandSink;
+use std::sync::Mutex;
+
+use crate::embed::reach::CleanSubrs;
 use skrifa::raw::ps::transform::Transform;
 use skrifa::raw::tables::cff::Cff;
 use skrifa::raw::types::Fixed;
@@ -223,6 +226,146 @@ pub fn draw(data: &[u8], glyph: u16, pen: &mut impl OutlinePen) -> Result<(), Cf
     font.draw(&subfont, id, &[], None, pen)
         .map_err(|e| malformed(&e))?;
     Ok(())
+}
+
+/// Draws one glyph from a bare CFF font program, unless its charstring reaches a construction the
+/// dependency's interpreter evaluates against Adobe Technical Note #5177 — 2345-T02's arithmetic,
+/// storage and conditional operators, 2345-T04's `endchar` inside a subroutine — which is
+/// returned instead, with nothing drawn, so that the glyph is refused by name rather than drawn
+/// wrong (ADR 4027).
+///
+/// One program opened for the walk and the drawing both: [`draw`] already opens it per glyph, and
+/// a second opening was most of what the walk cost a page's first frame.
+///
+/// # Errors
+///
+/// See [`CffError`].
+///
+/// `walked` is `None` for a face this program supplied in place of the document's: the shipped
+/// faces are proved free of the four defects once, by a test over their bytes
+/// (`upstream_defect::tests`), and are never walked at run time. Otherwise it is the font's table
+/// of subroutines already proven clean, which the walk reads and fills.
+pub(crate) fn draw_unless_defect(
+    data: &[u8],
+    glyph: u16,
+    pen: &mut impl OutlinePen,
+    walked: Option<&Mutex<CleanSubrs>>,
+) -> Result<Option<crate::upstream_defect::Defect>, CffError> {
+    let font = open(data)?;
+    let id = GlyphId::from(glyph);
+    let index = font.subfont_index(id).ok_or_else(|| CffError::Malformed {
+        detail: format!("glyph {glyph} selects no subfont"),
+    })?;
+    let subfont = font.subfont(index, &[]).map_err(|e| malformed(&e))?;
+    if let Some(clean) = walked
+        && let Some(defect) = defect_in(&font, &subfont, data, glyph, Some(clean))
+    {
+        return Ok(Some(defect));
+    }
+    font.draw(&subfont, id, &[], None, pen)
+        .map_err(|e| malformed(&e))?;
+    Ok(None)
+}
+
+/// The construction [`draw_unless_defect`] refuses, in glyph `glyph` of the CFF `data` — an
+/// OpenType program's `CFF ` table, whose glyphs `skrifa` draws through the same interpreter.
+pub(crate) fn upstream_defect(
+    data: &[u8],
+    glyph: u16,
+    clean: Option<&Mutex<CleanSubrs>>,
+) -> Option<crate::upstream_defect::Defect> {
+    // not a repair: a program or glyph that does not read is no walk; the drawing then refuses it
+    // by the reader's own error, and nothing is substituted here.
+    let font = open(data).ok()?;
+    let subfont = font
+        .subfont(font.subfont_index(GlyphId::from(glyph))?, &[])
+        .ok()?;
+    defect_in(&font, &subfont, data, glyph, clean)
+}
+
+/// The walk behind [`draw_unless_defect`] and [`upstream_defect`]: the subsetter's own
+/// (`embed::reach`), over the glyph's charstring and the subroutines it calls.
+///
+/// `None` also where the walk stops before it can tell — a reserved operator, a subroutine number
+/// it cannot know, the operation budget — and the interpreter is then asked as before. The
+/// components of a `seac`-form `endchar` are not walked.
+fn defect_in(
+    font: &CffFontRef<'_>,
+    subfont: &skrifa::raw::ps::cff::Subfont,
+    data: &[u8],
+    glyph: u16,
+    clean: Option<&Mutex<CleanSubrs>>,
+) -> Option<crate::upstream_defect::Defect> {
+    use skrifa::raw::ps::cff::index::Index;
+    let charstring = font.charstrings().get(usize::from(glyph))?;
+    // Answered without a walk where the bytes rule both defects out (ADR 4027). T04 needs a call,
+    // which a program with no subroutine cannot make, and otherwise a byte 10 or 29; T02 needs the
+    // escape byte 12 followed by one of the operators it names. Either pair may also be an
+    // operand's or a mask's bytes, which only sends the glyph to the walk; an unsubroutinised
+    // subset's glyphs almost never hold one, and this is what keeps the walk off a page of them.
+    let calls = font.global_subrs().count() > 0 || subfont.subrs_offset() != 0;
+    // `contains` on bytes is the standard library's word-at-a-time search, which is what makes
+    // the common answer — no such byte at all — cost a few instructions per eight bytes.
+    let may_call = calls && (charstring.contains(&10) || charstring.contains(&29));
+    let may_compute = charstring.contains(&12)
+        && charstring.windows(2).any(|pair| {
+            pair[0] == 12 && crate::upstream_defect::unimplemented_type2(pair[1]).is_some()
+        });
+    if !may_call && !may_compute {
+        return None;
+    }
+    // not a repair: an offset past the address space is no INDEX, and no walk.
+    let local_at = usize::try_from(subfont.subrs_offset()).ok()?;
+    let local = match local_at {
+        0 => Index::Empty,
+        // not a repair: a Local Subr INDEX that does not read is no walk; the drawing reads it
+        // again and refuses it by its own error.
+        at => Index::new(data.get(at..)?, false).ok()?,
+    };
+    let reached = crate::embed::reach::Reached::for_defects(font.global_subrs(), &local);
+    // not a repair: one lock per glyph walked; a poisoned table is a panic elsewhere, and the walk
+    // then goes without it, walking every subroutine, rather than trusting what it holds.
+    let mut table = clean.and_then(|clean| clean.lock().ok());
+    let mut reached = match table.as_deref_mut() {
+        Some(table) => {
+            let (global, local) = table.tables(local_at);
+            reached.with_clean(global, local)
+        }
+        None => reached,
+    };
+    // Whatever the walk ends in, the defect it met on the way is the answer.
+    let _ = reached.walk(charstring);
+    reached.defect
+}
+
+/// Whether [`upstream_defect`]'s walk of glyph `glyph` reaches the charstring's end rather than
+/// stopping where it cannot follow, so that a test's "no defect" covers the whole glyph.
+#[cfg(test)]
+pub(crate) fn walked_whole(data: &[u8], glyph: u16) -> bool {
+    use skrifa::raw::ps::cff::index::Index;
+    let Ok(font) = open(data) else { return false };
+    let Some(subfont) = font
+        .subfont_index(GlyphId::from(glyph))
+        .and_then(|index| font.subfont(index, &[]).ok())
+    else {
+        return false;
+    };
+    let local = match usize::try_from(subfont.subrs_offset()) {
+        Ok(0) => Index::Empty,
+        Ok(at) => match data.get(at..).map(|bytes| Index::new(bytes, false)) {
+            Some(Ok(index)) => index,
+            _ => return false,
+        },
+        Err(_) => return false,
+    };
+    let Some(charstring) = font.charstrings().get(usize::from(glyph)) else {
+        return false;
+    };
+    let mut reached = crate::embed::reach::Reached::for_defects(font.global_subrs(), &local);
+    !matches!(
+        reached.walk(charstring),
+        crate::embed::reach::Walk::Unfollowable
+    )
 }
 
 /// The advance widths a bare CFF states for the given glyphs, in the program's own units.

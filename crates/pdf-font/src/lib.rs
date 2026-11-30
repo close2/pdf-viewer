@@ -60,6 +60,7 @@ mod substituted;
 pub mod tounicode;
 mod truetype;
 pub mod type1;
+mod upstream_defect;
 mod vertical;
 
 pub use crate::cmap::Code;

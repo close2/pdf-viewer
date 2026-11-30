@@ -300,12 +300,7 @@ impl Closure {
                 .charstrings
                 .get(usize::from(*glyph))
                 .ok_or(Refusal::Malformed("CFF "))?;
-            let mut reached = Reached {
-                global: &parts.global_subrs,
-                local: &parts.font_dicts[font_dict].subrs,
-                global_entered: BTreeSet::new(),
-                local_entered: BTreeSet::new(),
-            };
+            let mut reached = Reached::new(&parts.global_subrs, &parts.font_dicts[font_dict].subrs);
             match reached.walk(charstring) {
                 Walk::Followed => {}
                 Walk::Unfollowable => everything = true,

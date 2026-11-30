@@ -210,7 +210,7 @@ impl Interpreter<'_> {
             self.separate_text(&font, text.matrix, size, scale, space, codes.len());
         }
 
-        for code in codes {
+        for &code in &codes {
             let advance_em = font.advance(code);
             // §9.7.4.3's second set of metrics, which decide where the glyph is drawn
             // relative to the current text position and where that position goes next.
@@ -236,7 +236,35 @@ impl Interpreter<'_> {
         if show.coverage.drawn > 0 || show.coverage.empty > 0 {
             self.tally_glyph(&state.text.font_name, show.coverage);
         }
+        // Cold: only a font that has drawn `.notdef` for a refused glyph is asked (ADR 4027).
+        if let Font::Program(program) = &font
+            && program.has_drawn_a_stand_in()
+        {
+            self.count_stand_ins(&state.text.font_name, program, &codes);
+        }
         self.append_reversed(&show.pieces, show.reversed_quads);
+    }
+
+    /// Counts into `name`'s page-wide tally the codes of one show string that drew `.notdef` in
+    /// place of a glyph refused for a defect of the charstring evaluator (A1264, ADR 4027).
+    ///
+    /// Out of the glyph loop and behind [`LoadedFont::has_drawn_a_stand_in`], so that a font that
+    /// never refused such a glyph costs the show string one load and its glyphs nothing.
+    #[cold]
+    fn count_stand_ins(&mut self, name: &str, program: &LoadedFont, codes: &[Code]) {
+        for &code in codes {
+            let Some(refused) = program.notdef_stand_in(code) else {
+                continue;
+            };
+            let entry = self.glyph_coverage.entry(name.to_owned()).or_default();
+            let stand_in = entry.stand_in.get_or_insert_with(|| {
+                Box::new(super::StandIn {
+                    codes: 0,
+                    first: refused,
+                })
+            });
+            stand_in.codes = stand_in.codes.saturating_add(1);
+        }
     }
 
     /// Step one of a code: its §9.10.2 readback, and the count of a code the page showed that
@@ -375,6 +403,8 @@ impl Interpreter<'_> {
                 painting,
             );
             coverage.drawn = coverage.drawn.saturating_add(1);
+            // The mark may be `.notdef` standing in for a glyph the evaluator would draw wrong,
+            // which the page says at its end like any refusal (ADR 4027).
             // A mark was made, and the question this asks is whether it is the
             // *shape* the producer chose. §9.7.5.1's NOTE: "the horizontal and
             // vertical variants of a CMap specify different CIDs for a given

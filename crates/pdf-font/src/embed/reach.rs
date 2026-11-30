@@ -20,6 +20,7 @@
 use std::collections::BTreeSet;
 
 use crate::cff::{CHARSTRING_OPERATIONS, bias, small_operand};
+use crate::upstream_defect::{Defect, unimplemented_type2};
 
 /// How deep subroutine calls nest before the walk stops following: Adobe Technical Note #5177's
 /// Appendix B limit.
@@ -27,7 +28,7 @@ const MAX_DEPTH: usize = 10;
 
 /// What walking one charstring found.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Walk {
+pub(crate) enum Walk {
     /// Every subroutine the charstring reaches was noted.
     Followed,
     /// The charstring does something whose subroutine numbers the walk cannot know, or reads
@@ -40,7 +41,7 @@ pub(super) enum Walk {
 /// The accented-character form of `endchar`, `adx ady bchar achar endchar` (Adobe Technical Note
 /// #5177, Appendix C), with what else the charstring stated.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Accented {
+pub(crate) struct Accented {
     /// The width operand, the difference from the Private DICT's `nominalWidthX`, where the
     /// charstring states one (the note's section 4.1, Note 4).
     pub(super) width: Option<f64>,
@@ -57,16 +58,81 @@ pub(super) struct Accented {
     pub(super) drew: bool,
 }
 
+/// A subroutine INDEX as the walk reads it: how many items it holds, which fixes the bias, and
+/// each item's bytes.
+///
+/// A trait rather than a slice because two callers hold the INDEX two ways: the subsetter has
+/// every item taken apart already, and the drawing path (`cff::upstream_defect`) reads one glyph
+/// and so asks the dependency's own INDEX for the few items a charstring calls.
+pub(crate) trait SubrIndex {
+    /// How many items the INDEX holds.
+    fn count(&self) -> usize;
+    /// The item at `index`, where there is one.
+    fn item(&self, index: usize) -> Option<&[u8]>;
+}
+
+impl SubrIndex for Vec<&[u8]> {
+    fn count(&self) -> usize {
+        self.len()
+    }
+    fn item(&self, index: usize) -> Option<&[u8]> {
+        self.get(index).copied()
+    }
+}
+
+impl SubrIndex for skrifa::raw::ps::cff::index::Index<'_> {
+    fn count(&self) -> usize {
+        // not a repair: a count past the address space names no item either way.
+        usize::try_from(Self::count(self)).unwrap_or(usize::MAX)
+    }
+    fn item(&self, index: usize) -> Option<&[u8]> {
+        self.get(index)
+    }
+}
+
+/// The subroutines of one program already proven to need no walk for the drawing path, kept per
+/// font so that a subroutine many glyphs share is walked once rather than once per glyph (ADR
+/// 4027).
+///
+/// A subroutine is kept here only when it is *clean*: it calls nothing, declares no stem, holds no hint mask, no `endchar` and none of section 4.4 to 4.6's operators, ends at `return`
+/// or its last byte, and leaves the operand stack empty after a stack-clearing operator of its
+/// own. Such a subroutine finds no defect from any entry state, and its whole effect on the walk is
+/// an emptied stack — stems and the bytes a later mask holds are untouched — so a call to it is
+/// answered by emptying the stack.
+#[derive(Debug, Default)]
+pub(crate) struct CleanSubrs {
+    /// The Global Subr INDEX's clean leaves, by index.
+    global: Vec<bool>,
+    /// Each Local Subr INDEX's clean leaves, by the INDEX's offset in the program and index.
+    local: std::collections::BTreeMap<usize, Vec<bool>>,
+}
+
+impl CleanSubrs {
+    /// The two tables a walk over the global INDEX and the local one at `local_at` reads.
+    pub(crate) fn tables(&mut self, local_at: usize) -> (&mut Vec<bool>, &mut Vec<bool>) {
+        (&mut self.global, self.local.entry(local_at).or_default())
+    }
+}
+
 /// The subroutines one Font DICT's charstrings may call, and those reached so far.
-pub(super) struct Reached<'a> {
+pub(crate) struct Reached<'a> {
     /// The Global Subr INDEX.
-    pub(super) global: &'a [&'a [u8]],
+    pub(crate) global: &'a dyn SubrIndex,
     /// The Local Subr INDEX of the Font DICT the charstring is read against.
-    pub(super) local: &'a [&'a [u8]],
+    pub(crate) local: &'a dyn SubrIndex,
     /// The global subroutines entered, by index.
-    pub(super) global_entered: BTreeSet<usize>,
+    pub(crate) global_entered: BTreeSet<usize>,
     /// The local subroutines entered, by index.
-    pub(super) local_entered: BTreeSet<usize>,
+    pub(crate) local_entered: BTreeSet<usize>,
+    /// The first construction the walk met that the dependency's interpreter evaluates wrong
+    /// (`crate::upstream_defect`, ADR 4027). The subsetter does not read it: a subset keeps the
+    /// charstring as it stands, and the reader that draws the subset refuses the same glyph.
+    pub(crate) defect: Option<Defect>,
+    /// Whether the subroutines entered are noted: the subsetter's question, and not the drawing
+    /// path's, whose walk runs once per glyph drawn and would pay a set insertion per call.
+    notes: bool,
+    /// The program's clean leaves, global then local, where the drawing path keeps them.
+    clean: Option<(&'a mut Vec<bool>, &'a mut Vec<bool>)>,
 }
 
 /// Why a subroutine's run ended.
@@ -141,89 +207,135 @@ impl Machine {
     }
 }
 
-impl Reached<'_> {
+impl<'a> Reached<'a> {
+    /// A walk over the two INDEXes, nothing reached yet.
+    pub(crate) fn new(global: &'a dyn SubrIndex, local: &'a dyn SubrIndex) -> Self {
+        Self {
+            global,
+            local,
+            global_entered: BTreeSet::new(),
+            local_entered: BTreeSet::new(),
+            defect: None,
+            notes: true,
+            clean: None,
+        }
+    }
+
+    /// This walk, reading and filling the font's table of clean leaves.
+    pub(crate) fn with_clean(
+        mut self,
+        global: &'a mut Vec<bool>,
+        local: &'a mut Vec<bool>,
+    ) -> Self {
+        self.clean = Some((global, local));
+        self
+    }
+
+    /// Whether subroutine `index` of the global or the local INDEX is a known clean subroutine.
+    fn is_clean(&self, global: bool, index: usize) -> bool {
+        self.clean.as_ref().is_some_and(|(g, l)| {
+            let table: &Vec<bool> = if global { g } else { l };
+            table.get(index).copied().unwrap_or(false)
+        })
+    }
+
+    /// Notes subroutine `index` as a clean subroutine.
+    fn mark_clean(&mut self, global: bool, index: usize) {
+        if let Some((g, l)) = self.clean.as_mut() {
+            let table: &mut Vec<bool> = if global { g } else { l };
+            if table.len() <= index {
+                table.resize(index.saturating_add(1), false);
+            }
+            table[index] = true;
+        }
+    }
+
+    /// A walk that asks only for [`Self::defect`], noting no subroutine entered.
+    pub(crate) fn for_defects(global: &'a dyn SubrIndex, local: &'a dyn SubrIndex) -> Self {
+        Self {
+            notes: false,
+            ..Self::new(global, local)
+        }
+    }
+
     /// Walks one charstring, noting what it reaches.
-    pub(super) fn walk(&mut self, charstring: &[u8]) -> Walk {
+    pub(crate) fn walk(&mut self, charstring: &[u8]) -> Walk {
         let mut machine = Machine {
-            stack: Vec::new(),
+            // Appendix B's 48 operands, and the one allocation the walk makes.
+            stack: Vec::with_capacity(48),
             stems: 0,
             cleared: false,
             width: None,
             drew: false,
             operations: CHARSTRING_OPERATIONS,
         };
-        match self.run(&mut machine, charstring, 0) {
+        match self.run(&mut machine, charstring, 0, None) {
             Ok(_) => Walk::Followed,
             Err(stop) => stop,
         }
     }
 
     /// Runs `code` from its first byte, following calls.
-    fn run(&mut self, machine: &mut Machine, code: &[u8], depth: usize) -> Result<Flow, Walk> {
+    ///
+    /// `this` is the subroutine `code` is, by INDEX and position, where it is one: a run that
+    /// proves it a clean subroutine notes it so ([`CleanSubrs`]).
+    fn run(
+        &mut self,
+        machine: &mut Machine,
+        code: &[u8],
+        depth: usize,
+        this: Option<(bool, usize)>,
+    ) -> Result<Flow, Walk> {
         let mut at = 0usize;
+        // Whether this run is still a clean subroutine, and whether an operator of its own emptied the
+        // stack.
+        let mut leaf = this.is_some() && self.clean.is_some();
+        let mut cleared_here = false;
         while let Some(&b0) = code.get(at) {
             machine.operations = machine
                 .operations
                 .checked_sub(1)
                 .ok_or(Walk::Unfollowable)?;
             at = at.saturating_add(1);
+            if let Some((value, next)) = operand(code, at, b0)? {
+                machine.stack.push(value);
+                at = next;
+                continue;
+            }
             match b0 {
-                // Operands (Adobe Technical Note #5177, section 3.2).
-                32..=254 => {
-                    let b1 = code.get(at).copied().unwrap_or(0);
-                    let (value, width) = small_operand(b0, b1);
-                    #[expect(
-                        clippy::cast_precision_loss,
-                        reason = "a two-byte operand is at most 1131 in magnitude"
-                    )]
-                    machine.stack.push(value as f64);
-                    at = at.saturating_add(width.saturating_sub(1));
-                }
-                28 => {
-                    let bytes = code
-                        .get(at..at.saturating_add(2))
-                        .ok_or(Walk::Unfollowable)?;
-                    machine
-                        .stack
-                        .push(f64::from(i16::from_be_bytes([bytes[0], bytes[1]])));
-                    at = at.saturating_add(2);
-                }
-                255 => {
-                    let bytes = code
-                        .get(at..at.saturating_add(4))
-                        .ok_or(Walk::Unfollowable)?;
-                    let fixed = i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-                    machine.stack.push(f64::from(fixed) / 65536.0);
-                    at = at.saturating_add(4);
-                }
                 // callsubr, callgsubr.
                 10 | 29 => {
-                    let global = b0 == 29;
-                    let operand = machine.stack.pop().ok_or(Walk::Unfollowable)?;
-                    let index = self.index(operand, global).ok_or(Walk::Unfollowable)?;
-                    if depth >= MAX_DEPTH {
-                        return Err(Walk::Unfollowable);
-                    }
-                    let subr = if global {
-                        self.global_entered.insert(index);
-                        self.global.get(index)
-                    } else {
-                        self.local_entered.insert(index);
-                        self.local.get(index)
-                    }
-                    .copied()
-                    .ok_or(Walk::Unfollowable)?;
-                    if let Flow::Ended = self.run(machine, subr, depth.saturating_add(1))? {
+                    leaf = false;
+                    let (flow, _) = self.call(machine, b0 == 29, depth)?;
+                    if let Flow::Ended = flow {
+                        // Section 4.7 ends the glyph here; the dependency's interpreter returns to
+                        // this caller and runs what follows the call, so bytes there are drawn by
+                        // it and by no reading of the note. A lone `return` is the one tail that
+                        // changes nothing (2345-T04).
+                        let rest = code.get(at..).unwrap_or_default();
+                        if !rest.is_empty() && rest != [11] {
+                            self.defect.get_or_insert(Defect::EndcharInsideCall);
+                        }
                         return Ok(Flow::Ended);
                     }
                 }
                 // return.
-                11 => return Ok(Flow::Returned),
+                11 => {
+                    if leaf
+                        && cleared_here
+                        && machine.stack.is_empty()
+                        && let Some((global, index)) = this
+                    {
+                        self.mark_clean(global, index);
+                    }
+                    return Ok(Flow::Returned);
+                }
                 // endchar, in either of its forms.
                 14 => return machine.ended(),
                 // hstem, vstem, hstemhm, vstemhm: pairs of operands, each a stem; an odd one out
                 // is the width.
                 1 | 3 | 18 | 23 => {
+                    leaf = false;
                     machine.clearing(None);
                     machine.stems = machine.stems.saturating_add(machine.stack.len() / 2);
                     machine.stack.clear();
@@ -231,6 +343,7 @@ impl Reached<'_> {
                 // hintmask, cntrmask: operands still on the stack are an implied vstem, and a
                 // bit per stem follows the operator, rounded up to whole bytes.
                 19 | 20 => {
+                    leaf = false;
                     machine.clearing(None);
                     machine.stems = machine.stems.saturating_add(machine.stack.len() / 2);
                     machine.stack.clear();
@@ -244,17 +357,75 @@ impl Reached<'_> {
                     if matches!(b1, 0 | 34..=37) {
                         machine.drew |= b1 != 0;
                         machine.stack.clear();
+                        cleared_here = true;
                     } else {
+                        // Sections 4.4 to 4.6's operators the dependency's interpreter answers by
+                        // clearing the stack (2345-T02), named for the drawing path.
+                        if let Some(name) = unimplemented_type2(b1) {
+                            self.defect.get_or_insert(Defect::Type2Operator(name));
+                        }
                         return Err(Walk::Unfollowable);
                     }
                 }
                 // The path construction operators, each of which clears the stack.
-                4..=8 | 21 | 22 | 24..=27 | 30 | 31 => machine.path(b0),
+                4..=8 | 21 | 22 | 24..=27 | 30 | 31 => {
+                    machine.path(b0);
+                    cleared_here = true;
+                }
                 // Reserved: 0, 2, 9, 13, 15, 16, 17.
                 _ => return Err(Walk::Unfollowable),
             }
         }
+        if leaf
+            && cleared_here
+            && machine.stack.is_empty()
+            && let Some((global, index)) = this
+        {
+            self.mark_clean(global, index);
+        }
         Ok(Flow::Returned)
+    }
+
+    /// `callsubr` or `callgsubr`: the subroutine the operand on the stack names, run, or
+    /// answered from [`CleanSubrs`] by emptying the stack where it is a known clean subroutine.
+    ///
+    /// Returns how the subroutine's run ended and which subroutine it was.
+    fn call(
+        &mut self,
+        machine: &mut Machine,
+        global: bool,
+        depth: usize,
+    ) -> Result<(Flow, Option<(bool, usize)>), Walk> {
+        let operand = machine.stack.pop().ok_or(Walk::Unfollowable)?;
+        let index = self.index(operand, global).ok_or(Walk::Unfollowable)?;
+        if self.is_clean(global, index) {
+            machine.stack.clear();
+            machine.cleared = true;
+            machine.drew = true;
+            return Ok((Flow::Returned, Some((global, index))));
+        }
+        if depth >= MAX_DEPTH {
+            return Err(Walk::Unfollowable);
+        }
+        let subr = if global {
+            if self.notes {
+                self.global_entered.insert(index);
+            }
+            self.global.item(index)
+        } else {
+            if self.notes {
+                self.local_entered.insert(index);
+            }
+            self.local.item(index)
+        }
+        .ok_or(Walk::Unfollowable)?;
+        self.run(
+            machine,
+            subr,
+            depth.saturating_add(1),
+            Some((global, index)),
+        )
+        .map(|flow| (flow, Some((global, index))))
     }
 
     /// The INDEX position a call's operand names, the bias added back.
@@ -263,9 +434,9 @@ impl Reached<'_> {
             return None;
         }
         let count = if global {
-            self.global.len()
+            self.global.count()
         } else {
-            self.local.len()
+            self.local.count()
         };
         #[expect(
             clippy::cast_possible_truncation,
@@ -276,10 +447,43 @@ impl Reached<'_> {
     }
 }
 
+/// The operand whose first byte `b0` is, read from `code` where its further bytes begin at `at`
+/// (Adobe Technical Note #5177, section 3.2), with where the next token begins; `None` where `b0`
+/// is an operator.
+fn operand(code: &[u8], at: usize, b0: u8) -> Result<Option<(f64, usize)>, Walk> {
+    Ok(Some(match b0 {
+        32..=254 => {
+            let b1 = code.get(at).copied().unwrap_or(0);
+            let (value, width) = small_operand(b0, b1);
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a two-byte operand is at most 1131 in magnitude"
+            )]
+            (value as f64, at.saturating_add(width.saturating_sub(1)))
+        }
+        28 => {
+            let bytes = code
+                .get(at..at.saturating_add(2))
+                .ok_or(Walk::Unfollowable)?;
+            (
+                f64::from(i16::from_be_bytes([bytes[0], bytes[1]])),
+                at.saturating_add(2),
+            )
+        }
+        255 => {
+            let bytes = code
+                .get(at..at.saturating_add(4))
+                .ok_or(Walk::Unfollowable)?;
+            let fixed = i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            (f64::from(fixed) / 65536.0, at.saturating_add(4))
+        }
+        _ => return Ok(None),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CHARSTRING_OPERATIONS, Reached, Walk};
-    use std::collections::BTreeSet;
 
     /// Ten global subroutines, each calling the next `k` times by its biased number.
     fn fan_out(k: usize) -> Vec<Vec<u8>> {
@@ -300,13 +504,8 @@ mod tests {
 
     fn walk(global: &[Vec<u8>]) -> Walk {
         let global: Vec<&[u8]> = global.iter().map(Vec::as_slice).collect();
-        Reached {
-            global: &global,
-            local: &[],
-            global_entered: BTreeSet::new(),
-            local_entered: BTreeSet::new(),
-        }
-        .walk(&[32, 29, 14])
+        let local: Vec<&[u8]> = Vec::new();
+        Reached::new(&global, &local).walk(&[32, 29, 14])
     }
 
     #[test]

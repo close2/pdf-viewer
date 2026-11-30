@@ -41,7 +41,7 @@ use crate::sfnt::{be16, be32, checksummed, horizontal_metric, sfnt_tables};
 
 pub(crate) mod accented;
 pub(crate) mod cff;
-mod reach;
+pub(crate) mod reach;
 mod type1c;
 
 pub use type1c::{CompactSubset, compact_subset};
