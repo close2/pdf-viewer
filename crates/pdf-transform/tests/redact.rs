@@ -8698,6 +8698,47 @@ fn a_page_whose_content_does_not_decode_keeps_the_form_it_inherits() {
     }
 }
 
+/// The same for a form whose content does not decode whole (ADR 4112): page two draws a
+/// form `/Fw` that states no `/Resources`, so it is read against page two's (Table 93), and whose
+/// Flate stream is cut short after a fill and before its `/Fm1 Do`. The decode keeps the prefix
+/// it had (ADR 0343), which names no form; a reader recovering more of the stream may draw
+/// `/Fm1`, so the original stays whole for page two and the redacted page draws its own copy.
+/// `ASCIIHexDecode` carries the cut Flate bytes in a fixture written as text (§7.4.2, §7.4.4).
+#[test]
+fn a_form_whose_content_does_not_decode_whole_keeps_the_form_it_may_draw() {
+    let drawn = b"0 0 1 rg 20 20 50 50 re f\n/Fm1 Do\n";
+    let encoded = flate_encode(drawn, 6).expect("the fixture's content compresses");
+    let cut = &encoded[..encoded.len().saturating_sub(8)];
+    let mut hex = String::new();
+    for byte in cut {
+        write!(hex, "{byte:02x}").expect("a string takes the write");
+    }
+    hex.push('>');
+    let wrapper = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Filter [/ASCIIHexDecode \
+         /FlateDecode] /Length {} >>\nstream\n{hex}\nendstream",
+        hex.len() + 1
+    );
+    let bytes = inherited_fixture_with(
+        "/Fm1 Do",
+        "/Fw Do",
+        "inherited",
+        (
+            " /Resources << /XObject << /Fm1 5 0 R /Fw 12 0 R >> /Font << /F1 7 0 R >> >>",
+            &[&wrapper],
+        ),
+    );
+    let (report, mut outputs) = redact_asking(&bytes, None, OnRefusal::WriteNothing);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(outputs.len(), 1, "one input, one output");
+    let out = outputs.remove(0).1;
+    assert_eq!(page_text(&out).trim(), "KEEP");
+    assert!(
+        any_stream_holds(&out, b"SECRET"),
+        "the original is kept whole for the page whose form may draw it"
+    );
+}
+
 /// An image both pages inherit that only the redacted page draws: its samples under the region
 /// are destroyed in the image's own place, so no copy of the producer's samples is left in the
 /// file for a page that never draws them (§12.5.6.23's "that portion of the image data shall be

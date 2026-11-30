@@ -571,12 +571,20 @@ impl Search<'_> {
         {
             return;
         }
-        match self.document.decoded_stream_data(stream) {
-            Some(content) => self.stream(&content, &resources, (root, copies), depth),
-            None => {
-                for dict in &resources {
-                    self.reach_entries(dict, copies, 0, &mut HashSet::new());
-                }
+        // A form whose content does not decode whole draws everything its resources name, as a
+        // page's does (ADR 4083, ADR 4112): a decode that stops at damage keeps the prefix it
+        // had (ADR 0343), and a reader recovering more of the stream may draw what the cut left
+        // unread.
+        let whole = match self.document.decoded_stream_data_reported(stream) {
+            Ok(content) => {
+                self.stream(&content.data, &resources, (root, copies), depth);
+                content.damage.is_none()
+            }
+            Err(_) => false,
+        };
+        if !whole {
+            for dict in &resources {
+                self.reach_entries(dict, copies, 0, &mut HashSet::new());
             }
         }
     }

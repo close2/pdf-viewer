@@ -832,6 +832,163 @@ fn a_page_painting_a_three_operand_form_twice() -> Vec<u8> {
     .build()
 }
 
+/// The same form painted in two spaces where the survey follows only one: the page paints it in
+/// §8.4.1's initial `DeviceGray`, and again under `Lab` at the end of a chain of eight forms, past
+/// the depth the survey follows, so the survey stops short there and never sees the second state.
+/// §8.10.1 draws the form under `Lab` all the same, so its one stream is judged in neither space,
+/// and `as-shown` refuses it by the class's own sentence (ADR 3802).
+#[test]
+fn a_form_painted_past_the_surveys_depth_is_judged_in_no_space() {
+    let form = b"1 0 0 scn 0 0 10 10 re f";
+    let mut objects = vec![stream(
+        &format!(
+            "/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length {}",
+            form.len()
+        ),
+        form,
+    )];
+    let mut names = vec!["/Fm0 6 0 R".to_owned()];
+    for link in 1..=8 {
+        let next = if link == 8 {
+            "/Fm0 Do".to_owned()
+        } else {
+            format!("/W{} Do", link + 1)
+        };
+        objects.push(stream(
+            &format!(
+                "/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length {}",
+                next.len()
+            ),
+            next.as_bytes(),
+        ));
+        names.push(format!("/W{link} {} 0 R", 6 + link));
+    }
+    let source = Conforming {
+        resources: format!(
+            "/ColorSpace << /CS0 [/Lab << /WhitePoint [0.9505 1 1.089] >>] >> /XObject << \
+             {} >>",
+            names.join(" ")
+        ),
+        contents: Some((String::new(), b"q /Fm0 Do Q /CS0 cs /W1 Do".to_vec())),
+        binary_objects: objects,
+        ..Conforming::part_two()
+    }
+    .build();
+    let (report, output) = convert_with_plan(&source, &under("as-shown", Target::Two(Level::B)));
+    assert!(output.is_none(), "as-shown writes no file");
+    let refused = refusals(&report);
+    assert!(
+        refused.iter().any(|sentence| {
+            sentence.contains("model/colour-operands-do-not-fit-the-space")
+                && sentence.contains("ADR 3802")
+        }),
+        "{refused:?}"
+    );
+}
+
+/// The same form painted in two spaces along the routes the survey keeps apart or meets twice:
+/// as a soft mask's group (§11.6.5.1, evaluated from §8.4.1's initial state, its own record), as
+/// an annotation's appearance (§12.5.5, from the initial state, on the page's own record), and as
+/// the cell of a tiling pattern the page fills with directly and from inside a form begun under
+/// `Lab` (§8.7.3.1's step b). Each route also paints the form under `Lab`, so its one stream is
+/// judged in neither space, and `as-shown` refuses it by the class's own sentence (ADR 3802).
+#[test]
+fn a_form_reached_along_another_route_in_another_space_is_judged_in_no_space() {
+    let form = |entries: &str| {
+        let data = b"1 0 0 scn 0 0 10 10 re f";
+        stream(
+            &format!(
+                "/Type /XObject /Subtype /Form /BBox [0 0 20 20]{entries} /Length {}",
+                data.len()
+            ),
+            data,
+        )
+    };
+    let lab = "/ColorSpace << /CS0 [/Lab << /WhitePoint [0.9505 1 1.089] >>] >>";
+    let filler = b"/P0 scn 0 0 20 20 re f";
+    let routes: [(&str, Conforming); 3] = [
+        (
+            "a soft mask's group",
+            Conforming {
+                resources: format!(
+                    "{lab} /XObject << /Fm0 6 0 R >> /ExtGState << /GS0 << /SMask << /S \
+                     /Luminosity /G 6 0 R >> >> >>"
+                ),
+                contents: Some((
+                    String::new(),
+                    b"q /GS0 gs 0 0 1 1 re f Q /CS0 cs /Fm0 Do".to_vec(),
+                )),
+                binary_objects: vec![form(" /Group << /S /Transparency /CS /DeviceGray >>")],
+                ..Conforming::part_two()
+            },
+        ),
+        (
+            "an annotation's appearance",
+            Conforming {
+                resources: format!("{lab} /XObject << /Fm0 7 0 R >>"),
+                page: " /Annots [6 0 R]".to_owned(),
+                objects: vec![
+                    "<< /Type /Annot /Subtype /Square /Rect [0 0 20 20] /F 4 /AP << /N 7 0 R \
+                     >> >>"
+                        .to_owned(),
+                ],
+                contents: Some((String::new(), b"/CS0 cs /Fm0 Do".to_vec())),
+                binary_objects: vec![form("")],
+                ..Conforming::part_two()
+            },
+        ),
+        (
+            "a tiling pattern's cell",
+            Conforming {
+                resources: format!("{lab} /XObject << /Fw 7 0 R >> /Pattern << /P0 6 0 R >>"),
+                contents: Some((
+                    String::new(),
+                    [&b"q /Pattern cs "[..], filler, b" Q /CS0 cs /Fw Do"].concat(),
+                )),
+                binary_objects: vec![
+                    {
+                        let data = b"1 0 0 scn 0 0 10 10 re f";
+                        stream(
+                            &format!(
+                                "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 \
+                                 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >> \
+                                 /Length {}",
+                                data.len()
+                            ),
+                            data,
+                        )
+                    },
+                    {
+                        let data = [&b"/Pattern cs "[..], filler].concat();
+                        stream(
+                            &format!(
+                                "/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length {}",
+                                data.len()
+                            ),
+                            &data,
+                        )
+                    },
+                ],
+                ..Conforming::part_two()
+            },
+        ),
+    ];
+    for (route, fixture) in routes {
+        let source = fixture.build();
+        let (report, output) =
+            convert_with_plan(&source, &under("as-shown", Target::Two(Level::B)));
+        assert!(output.is_none(), "{route}: as-shown writes no file");
+        let refused = refusals(&report);
+        assert!(
+            refused.iter().any(|sentence| {
+                sentence.contains("model/colour-operands-do-not-fit-the-space")
+                    && sentence.contains("ADR 3802")
+            }),
+            "{route}: {refused:?}"
+        );
+    }
+}
+
 /// The text of `source`'s output under `as-shown`, for both parts, each asserted to lose only
 /// `content-as-drawn`.
 fn written_as_shown(source: &[u8]) -> Vec<String> {
