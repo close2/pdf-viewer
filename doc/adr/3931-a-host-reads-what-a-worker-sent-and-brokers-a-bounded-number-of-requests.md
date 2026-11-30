@@ -5,6 +5,8 @@ Session 2310. Status: **accepted and built**. Code: `confined-transport`'s `host
 (`MAX_RESOURCE_REQUESTS`); `tools/stream-witness`'s `CLAIM` and `ASK` requests. Tests:
 `tools/stream-witness/tests/host_frames.rs`. Review 2307's findings S02 and S03.
 
+**Amended by ADR 4088 (session 2413): decision 2's count is kept over the worker's whole life, not per frame waited for.**
+
 ## Context
 
 Across a confined worker's pipe the adversary is the worker: a document may have subverted it, so a

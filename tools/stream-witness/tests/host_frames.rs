@@ -94,3 +94,42 @@ fn resource_requests_past_the_bound_reach_no_broker() {
         "every request the broker answered was offered something, and none past it"
     );
 }
+
+/// Two exchanges on one host, each preceded by `MAX_RESOURCE_REQUESTS` requests: the count is the
+/// worker's whole life's and not one wait's, so the broker is called for the bound's worth of
+/// requests in all, and the second exchange's requests are each answered with nothing offered
+/// (review 2391, Y11; ADR 4088).
+#[test]
+fn resource_requests_are_counted_over_the_worker_s_life() {
+    let asked = u32::try_from(frame::MAX_RESOURCE_REQUESTS).expect("a small count");
+    let mut host = start();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    host.offer(Box::new(move |_request: &[u8]| {
+        counted.fetch_add(1, Ordering::Relaxed);
+        Some(Provided {
+            identity: b"face".to_vec(),
+            content: b"program".to_vec(),
+        })
+    }));
+    let mut offered = Vec::new();
+    for _ in 0..2 {
+        let (kind, payload) = host
+            .exchange(ASK, &asked.to_be_bytes(), None)
+            .expect("the answer arrives after the requests");
+        assert_eq!(kind, PING);
+        offered.push(u32::from_be_bytes(
+            payload.try_into().expect("a four-byte count"),
+        ));
+    }
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        frame::MAX_RESOURCE_REQUESTS,
+        "the broker is called for the bound's worth of requests over the worker's life"
+    );
+    assert_eq!(
+        offered,
+        vec![asked, 0],
+        "the second wait is offered nothing"
+    );
+}
