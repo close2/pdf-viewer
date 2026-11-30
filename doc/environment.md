@@ -268,14 +268,12 @@ both are read off the machine with the commands below rather than remembered: `c
     program draws for itself can still be photographed, its window's extent cannot;
   - **`quorra-qt` ignores key presses** until run with `QT_XCB_NO_XI2=1` and clicked once, and wants
     `xdotool windowfocus --sync <id>` before every `key` (ADR 1357).
-- **There is no owner's loop on this machine.** On the notebook the project was developed on until
-  2026-11-03, the owner ran a loop in their graphical session that claimed a queued script, for GPU
-  and display questions only ("DO NOT USE THE LOOP FOR ANYTHING ELSE! (only to measure
-  performance!)", 2026-10-10, widened on 2026-10-23 to "GPU related questions (also to get UI
-  related Information)"), and never as a way past the agent user's permissions. This VM has no
-  owner's session for such a loop to run in, and the card is the agent's to use directly; a
-  question that only a real display or the owner's session can answer is a question file, and the
-  fence the owner put on the loop stays the rule for anything that would stand in for it.
+- **There is no owner's loop on this machine.** The card is the agent's to use directly, under the
+  lock. A question that only a real display or the owner's session can answer is a question file
+  (`doc/questions/`). Nothing may stand in for an owner's session as a way past the agent user's
+  permissions — the owner's fence of 2026-10-10, "DO NOT USE THE LOOP FOR ANYTHING ELSE! (only to
+  measure performance!)", widened on 2026-10-23 to "GPU related questions (also to get UI related
+  Information)", binds anything of that kind.
 
 - **Machine-local places come from one file**, `tools/places.sh` (ADR 2656): two roots,
   `PDF_VIEWER_SCRATCH` (default `$HOME/scratch`, the large disk) and `PDF_VIEWER_AGENT` (default

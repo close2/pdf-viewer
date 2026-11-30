@@ -19,10 +19,10 @@ a number appears below it is the standard's, not ours.
 
 ## The machine: the server VM (`quorra@agents`)
 
-Development moved from the owner's notebook to this VM on 2026-11-03. `doc/environment.md` still
-describes the notebook (user `AI`, owner `cl`, Radeon 890M, the owner's GPU loop); where it and this
-section disagree about the machine, **this section is the machine**. The rules about walks, locks,
-`sccache` and measuring in that file are unchanged.
+Development moved from the owner's notebook to this VM on 2026-11-03, and `doc/environment.md`
+describes this VM: the agent user, the display, the walks, the locks, `sccache` and measuring. This
+section is the short form of its machine facts; where the two disagree about the machine, **this
+section is the machine**, and the disagreement is a defect in that file.
 
 - **Repository**: `github.com/close2/pdf-viewer`, checked out at `~/pdf-viewer`, user `quorra`. Push
   is over the SSH deploy key `~/.ssh/id_ed25519`; GitHub rejects force-pushes on protected history.
