@@ -846,6 +846,27 @@ pub(crate) fn parse_response_header(header: [u8; RESPONSE_HEADER_LEN]) -> Option
     })
 }
 
+/// A raster's colour, from the tag and the profile [`encode_response`] writes: a profile under
+/// tag 3 alone, and no tag past 4, since anything else is a reply this build did not send (review
+/// 2385's W08).
+fn colour_of(tag: u8, profile: &[u8]) -> Result<Colour, SandboxError> {
+    Ok(match (tag, profile.is_empty()) {
+        (0, true) => Colour::Gray,
+        (1, true) => Colour::Rgb,
+        (2, true) => Colour::Cmyk,
+        (3, _) => Colour::Icc(profile.to_vec()),
+        (4, true) => Colour::Unknown,
+        (tag, _) => {
+            return Err(SandboxError::Malformed {
+                detail: format!(
+                    "a colour tag of {tag} with a profile of {} bytes",
+                    profile.len()
+                ),
+            });
+        }
+    })
+}
+
 /// Reads a response payload, on the parent's side.
 ///
 /// Every derived length is checked against the payload it describes. A worker claiming a
@@ -879,7 +900,12 @@ pub(crate) fn parse_response(
             let components = *rest
                 .first()
                 .ok_or_else(|| malformed("no component count".to_owned()))?;
-            let has_opacity = rest.get(1).is_some_and(|flag| *flag != 0);
+            // Read as only what `encode_response` writes there (review 2385's W08).
+            let has_opacity = match rest.get(1) {
+                Some(0) => false,
+                Some(1) => true,
+                other => return Err(malformed(format!("an opacity flag of {other:?}"))),
+            };
             let precision = *rest
                 .get(2)
                 .ok_or_else(|| malformed("no precision".to_owned()))?;
@@ -903,13 +929,7 @@ pub(crate) fn parse_response(
             let profile = rest
                 .get(8..after_profile)
                 .ok_or_else(|| malformed("truncated profile".to_owned()))?;
-            let colour = match tag {
-                0 => Colour::Gray,
-                1 => Colour::Rgb,
-                2 => Colour::Cmyk,
-                3 => Colour::Icc(profile.to_vec()),
-                _ => Colour::Unknown,
-            };
+            let colour = colour_of(tag, profile)?;
             let channels = usize::from(components).saturating_add(usize::from(has_opacity));
             let (depths, after_depths) = channel_depths(rest, after_profile, channels, precision)?;
             let samples = rest
@@ -1332,6 +1352,53 @@ mod tests {
             parse_response(shape, &payload),
             Err(SandboxError::Malformed { .. })
         ));
+    }
+
+    /// Review 2385's W08: a raster's colour tag and opacity flag are refused unless they are what
+    /// [`encode_response`] writes: a tag from 0 to 4, a profile under tag 3 alone, a flag of 0 or 1.
+    #[test]
+    fn a_raster_reply_holds_only_what_its_encoder_writes() {
+        // Offsets in the payload: four dimensions of four bytes, then the component count, the
+        // opacity flag, the precision and the colour tag.
+        const OPACITY: usize = 17;
+        const TAG: usize = 19;
+
+        let raster = |colour| {
+            Decoded::Raster(Raster {
+                width: 1,
+                height: 1,
+                stated_width: 1,
+                stated_height: 1,
+                components: 3,
+                has_opacity: false,
+                colour,
+                precision: 8,
+                depths: Vec::new(),
+                data: vec![10, 20, 30],
+            })
+        };
+        let altered = |colour, at: usize, value: u8| {
+            let encoded = encode_response(&raster(colour));
+            let (header, payload) = encoded.split_at(RESPONSE_HEADER_LEN);
+            let shape = parse_response_header(header.try_into().unwrap()).unwrap();
+            assert!(parse_response(shape, payload).is_ok(), "as written");
+            let mut payload = payload.to_vec();
+            payload[at] = value;
+            parse_response(shape, &payload)
+        };
+        for (colour, at, value) in [
+            (Colour::Rgb, TAG, 9),
+            (Colour::Rgb, TAG, 5),
+            (Colour::Rgb, OPACITY, 2),
+            (Colour::Icc(vec![1, 2, 3]), TAG, 1),
+            (Colour::Icc(vec![1, 2, 3]), TAG, 4),
+        ] {
+            let answer = altered(colour.clone(), at, value);
+            assert!(
+                matches!(answer, Err(SandboxError::Malformed { .. })),
+                "{colour:?} with byte {at} set to {value}: {answer:?}"
+            );
+        }
     }
 
     /// A decode only ever reduces a grid, so a statement smaller than the raster is a lie.

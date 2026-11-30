@@ -84,12 +84,15 @@ fn main() -> std::process::ExitCode {
 fn worker() -> Result<(), std::io::Error> {
     use std::io::Write as _;
 
-    use pdf_transform::confined::{Forwarded, MAGIC, WORKER_PROGRAM};
+    use pdf_transform::confined::{Forwarded, IDENTITY, WORKER_PROGRAM};
 
     let (confinement, most) = confine()?;
     let stdout = std::io::stdout();
     let mut greeting = stdout.lock();
-    greeting.write_all(&confined_transport::greeting::encode(MAGIC, confinement))?;
+    greeting.write_all(&confined_transport::greeting::encode(
+        &IDENTITY,
+        confinement,
+    ))?;
     greeting.flush()?;
     drop(greeting);
 

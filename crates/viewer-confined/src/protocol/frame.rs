@@ -6,7 +6,7 @@ use pdf_sandbox::lockdown::Confinement;
 
 use super::{
     FRAME_ANSWER, FRAME_COMMAND, FRAME_EVENTS, FRAME_HEADER_LEN, FRAME_QUERY, FRAME_REFUSAL,
-    FRAME_ROUTE, HANDSHAKE_LEN, MAGIC,
+    FRAME_ROUTE, HANDSHAKE_LEN, IDENTITY,
 };
 
 /// A payload's kind and length, to be written in front of it.
@@ -63,7 +63,7 @@ pub(crate) fn parse_frame_header(header: [u8; FRAME_HEADER_LEN]) -> Option<(u8, 
 
 /// Encodes the worker's greeting.
 pub(crate) fn encode_handshake(confinement: Confinement) -> [u8; HANDSHAKE_LEN] {
-    confined_transport::greeting::encode(MAGIC, confinement)
+    confined_transport::greeting::encode(&IDENTITY, confinement)
 }
 
 /// Reads the worker's greeting, or `None` if it is not one.
@@ -72,5 +72,5 @@ pub(crate) fn encode_handshake(confinement: Confinement) -> [u8; HANDSHAKE_LEN] 
 /// the assertion that *its* magic is what a greeting has to carry.
 #[cfg(test)]
 pub(crate) fn parse_handshake(greeting: &[u8; HANDSHAKE_LEN]) -> Option<Confinement> {
-    confined_transport::greeting::parse(MAGIC, greeting)
+    confined_transport::greeting::parse(&IDENTITY, greeting).ok()
 }

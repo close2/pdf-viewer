@@ -60,7 +60,7 @@ use crate::form_wire::{
     MAX_VALUE_BYTES, decode_question, encode_answer as encode_form_answer, encode_form_run,
 };
 use crate::wire::{
-    FRAME_ANSWER, FRAME_RUN, MAGIC, MAX_RUN_BYTES, MAX_SCRIPT_BYTES, Reply, Run, decode_reply,
+    FRAME_ANSWER, FRAME_RUN, IDENTITY, MAX_RUN_BYTES, MAX_SCRIPT_BYTES, Reply, Run, decode_reply,
     encode_run,
 };
 
@@ -484,7 +484,7 @@ impl ScriptWorker {
             vec![stopped]
         })?;
         let started = Instant::now();
-        match Host::start(&program, MAGIC, &Canceller::new()) {
+        match Host::start(&program, &IDENTITY, &Canceller::new()) {
             Ok(host) => {
                 if let Some(shortfall) = host.confinement().shortfall() {
                     report.push(format!("the script worker started: {shortfall}"));
@@ -595,8 +595,22 @@ impl ScriptWorker {
                     // The deadline came as the end did: the worker is killed either way.
                     state.host = None;
                 }
+                let steps = match charged(done.steps, steps_left) {
+                    Ok(steps) => steps,
+                    Err(sentence) => {
+                        if let Some(host) = state.host.take() {
+                            host.canceller().cancel();
+                        }
+                        lost(&mut state, Cause::Garbled(sentence), &mut report);
+                        // Past what it was handed, so the activation ends here too.
+                        return Ran {
+                            steps: steps_left.saturating_add(1),
+                            outcome: Err(report.join("; ")),
+                        };
+                    }
+                };
                 Ran {
-                    steps: done.steps,
+                    steps,
                     outcome: done.outcome.map_err(|sentence| {
                         if report.is_empty() {
                             sentence
@@ -1222,6 +1236,30 @@ impl Default for HeldClock {
     }
 }
 
+/// The steps the host charges a run whose worker reports `reported` of the `handed` it was given
+/// (review 2385's W10): the count is the worker's claim, and the step budget is the host's.
+///
+/// - **More than one past `handed`** is no count an engine makes: `pdf_formcalc`'s evaluator
+///   stops at the first step past its budget, and the budget is at most `handed`. The worker is
+///   refused as one that garbled its reply.
+/// - **At least one**, whatever the worker says: a run is a round trip the host paid for, so a
+///   cascade of calculations (XFA 3.3 page 379) runs at most `handed` scripts whatever counts come
+///   back, and page 380's means of ending a seemingly infinite loop does not rest on the worker's
+///   word. The one honest count this raises is a script with no expression in it, which costs one
+///   step on this route rather than none.
+///
+/// # Errors
+///
+/// The sentence that names the count, where it is past what an engine can report.
+fn charged(reported: u64, handed: u64) -> Result<u64, String> {
+    if reported > handed.saturating_add(1) {
+        return Err(format!(
+            "it reported {reported} steps of a run handed {handed}, more than an engine stops at"
+        ));
+    }
+    Ok(reported.max(1))
+}
+
 /// Records a lost worker, and stops starting new ones once a document has lost enough.
 fn lose(
     state: &mut State,
@@ -1360,4 +1398,28 @@ fn within<T>(
         Ok(out)
     })
     .map(|out| (out, fired.load(Ordering::SeqCst)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::charged;
+
+    /// Review 2385's W10: a run is charged at least one step, so a worker that reports none still
+    /// spends the budget, and a count past the first step beyond it is refused.
+    #[test]
+    fn a_run_is_charged_what_the_host_can_believe() {
+        assert_eq!(charged(0, 10), Ok(1));
+        assert_eq!(charged(4, 10), Ok(4));
+        assert_eq!(charged(11, 10), Ok(11));
+        assert!(charged(12, 10).is_err());
+        assert!(charged(u64::MAX, u64::MAX).is_ok());
+        // Ten runs that each report nothing spend a budget of ten.
+        let mut left: u64 = 10;
+        let mut runs = 0;
+        while left > 0 {
+            left = left.saturating_sub(charged(0, left).unwrap_or(u64::MAX));
+            runs += 1;
+        }
+        assert_eq!(runs, 10);
+    }
 }

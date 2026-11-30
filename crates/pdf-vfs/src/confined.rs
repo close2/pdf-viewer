@@ -90,7 +90,7 @@ impl ConfinedWorkers {
                  -p pdf-vfs --bins`, or name it with ${WORKER_PATH_VARIABLE}"
             ))
         })?;
-        let mut host = Host::start(&program, wire::MAGIC, &Canceller::new())?;
+        let mut host = Host::start(&program, &wire::IDENTITY, &Canceller::new())?;
         // The resource port, before the first frame, because the worker may ask during any of
         // them. A host that says nothing here answers *nothing offered* and its worker draws the
         // page from the compiled-in faces — see [`MachineFaces`].
@@ -303,7 +303,7 @@ mod tests {
             address_space_limit: 0,
             system_calls: SystemCalls::Unfiltered,
         };
-        std::fs::write(&said, greeting::encode(wire::MAGIC, unconfined)).expect("the greeting");
+        std::fs::write(&said, greeting::encode(&wire::IDENTITY, unconfined)).expect("the greeting");
         let script = directory.join("worker");
         std::fs::write(
             &script,
@@ -320,7 +320,7 @@ mod tests {
     #[test]
     fn the_canceller_is_reached_while_a_question_is_in_flight() {
         let script = a_worker_that_never_answers();
-        let host = Host::start(&script, wire::MAGIC, &Canceller::new()).expect("it greets");
+        let host = Host::start(&script, &wire::IDENTITY, &Canceller::new()).expect("it greets");
         let confined = Arc::new(Confined {
             canceller: host.canceller(),
             confinement: host.confinement(),

@@ -27,7 +27,8 @@ use pdf_script::{Answer, Asker, Budget, Question, Realm};
 
 use crate::form_wire::FRAME_FORM_RUN;
 use crate::wire::{
-    FRAME_ANSWER, FRAME_QUESTION, FRAME_RUN, MAGIC, MAX_RUN_BYTES, Reply, decode_run, encode_reply,
+    FRAME_ANSWER, FRAME_QUESTION, FRAME_RUN, IDENTITY, MAX_RUN_BYTES, Reply, decode_run,
+    encode_reply,
 };
 
 mod form;
@@ -65,7 +66,7 @@ pub fn serve() -> Result<(), std::io::Error> {
         let mut pipes = pipes.borrow_mut();
         pipes
             .output
-            .write_all(&greeting::encode(MAGIC, confinement))?;
+            .write_all(&greeting::encode(&IDENTITY, confinement))?;
         pipes.output.flush()?;
     }
 

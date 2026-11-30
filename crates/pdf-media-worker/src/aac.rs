@@ -24,6 +24,13 @@ use crate::mp4::OBJECT_TYPE_MPEG4_AUDIO;
 /// The most samples a channel one access unit decodes to: 1 024, doubled by SBR.
 pub const MAX_FRAMES_PER_UNIT: usize = 2048;
 
+/// The highest output rate a decoder can put out, in samples a second a channel: an
+/// `AudioSpecificConfig` states its sampling frequency as an index into a table that ends at
+/// 96 000, or as an explicit frequency of 24 bits, which is what `rusty_aac` reads, and spectral
+/// band replication doubles it. The bound is the host's check on what a worker answers (review
+/// 2385's W10), not a choice of which streams play.
+pub const MAX_RATE: u32 = 2 * 0x00FF_FFFF;
+
 /// The most channels a decoded clip may have.
 ///
 /// A program configuration element names at most fifteen front, fifteen side and fifteen back

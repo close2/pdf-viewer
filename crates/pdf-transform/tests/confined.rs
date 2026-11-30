@@ -105,7 +105,7 @@ fn the_worker_greets_its_broker_confined() {
     .expect("cargo builds the worker beside the program for an integration test");
     let host = confined_transport::Host::start(
         &worker,
-        pdf_transform::confined::MAGIC,
+        &pdf_transform::confined::IDENTITY,
         &confined_transport::Canceller::new(),
     )
     .expect("the worker starts and greets");

@@ -122,8 +122,15 @@ impl Host {
     /// are not typed into here, and a note says which.
     fn focused_text_field(&mut self) -> Option<String> {
         let confined = self.confined.as_mut()?;
-        let Ok(Reply::Focus { object, .. }) = confined.query(Query::Focus) else {
-            return None;
+        let object = match confined.query(Query::Focus) {
+            Ok(Reply::Focus { object, .. }) => object,
+            // `Reply::None`: nothing is focused. `Confined::query` refuses any other answer to
+            // this question, by name (review 2385's W09).
+            Ok(_) => return None,
+            Err(problem) => {
+                self.died(&problem);
+                return None;
+            }
         };
         let field = self.fields()?.into_iter().find(|field| {
             field

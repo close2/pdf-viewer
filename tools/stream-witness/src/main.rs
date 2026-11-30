@@ -33,7 +33,9 @@ use confined_transport::{frame, greeting};
 use pdf_sandbox::lockdown::{self, Profile};
 
 /// The greeting's magic.
-const MAGIC: &[u8; 8] = b"STRMWIT1";
+/// The witness's protocol: its own magic, and a fixed build stamp, since its two ends are one
+/// program and its tests, built together (ADR 4123).
+const IDENTITY: greeting::Identity = greeting::Identity::new(b"STRMWIT1", "0000000000000001");
 /// A request answered by one reply.
 const PING: u8 = 1;
 /// A stream's request.
@@ -115,7 +117,7 @@ fn serve() -> Result<(), std::io::Error> {
         arrived: Vec::new(),
     };
     let mut output = std::io::stdout().lock();
-    output.write_all(&greeting::encode(MAGIC, confinement))?;
+    output.write_all(&greeting::encode(&IDENTITY, confinement))?;
     output.flush()?;
     let mut held: Option<RingWriter> = None;
     while let Some((kind, payload)) = read_request(&mut input)? {
@@ -189,7 +191,7 @@ fn mute() -> Result<(), std::io::Error> {
         system_calls: lockdown::SystemCalls::Unfiltered,
     };
     let mut output = std::io::stdout().lock();
-    output.write_all(&greeting::encode(MAGIC, unconfined))?;
+    output.write_all(&greeting::encode(&IDENTITY, unconfined))?;
     output.flush()?;
     drop(output);
     rustix::stdio::dup2_stdout(std::io::stderr())?;

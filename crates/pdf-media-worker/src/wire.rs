@@ -21,6 +21,11 @@ use crate::wave::{Described, Found, Layout};
 /// its first nine bytes.
 pub const MAGIC: &[u8; 8] = b"PDFMDW01";
 
+/// This protocol as its greeting names it: [`MAGIC`], and the build stamp of the sources on both
+/// ends, which refuses a worker built from another tree (ADR 4123).
+pub const IDENTITY: confined_transport::greeting::Identity =
+    confined_transport::greeting::Identity::new(MAGIC, env!("CONFINED_BUILD"));
+
 /// The kind of a request: host to worker, a format and a run of whole frames.
 pub const FRAME_DECODE: u8 = 1;
 /// The kind of a reply: worker to host, the run's samples.
@@ -437,8 +442,13 @@ pub fn decode_pcm(payload: &[u8], units: usize) -> Result<crate::aac::Pcm, Strin
     let whole = frames.is_some_and(|frames| {
         frames.saturating_mul(usize::from(channels)) == words.len() && frames <= most
     });
-    let formatted =
-        channels <= crate::aac::MAX_CHANNELS && (words.is_empty() || (channels != 0 && rate != 0));
+    // A rate no decoder puts out, and a speaker mask that does not name one speaker a channel,
+    // are the worker's claims, not the stream's (review 2385's W10): `crate::aac::speakers` writes
+    // a mask of exactly `channels` speakers, or none.
+    let formatted = channels <= crate::aac::MAX_CHANNELS
+        && rate <= crate::aac::MAX_RATE
+        && (speakers == 0 || speakers.count_ones() == u32::from(channels))
+        && (words.is_empty() || (channels != 0 && rate != 0));
     let counted = usize::try_from(concealed).is_ok_and(|concealed| concealed <= units);
     if !remainder.is_empty() || !(whole || words.is_empty()) || !formatted || !counted {
         return Err(format!(
@@ -1480,5 +1490,35 @@ mod tests {
             ..pcm
         };
         assert!(decode_pcm(&encode_pcm(&concealed), 1).is_err());
+    }
+
+    /// Review 2385's W10: a rate past what a decoder puts out, and a speaker mask that names other
+    /// than one speaker a channel, are refused rather than presented.
+    #[test]
+    fn a_run_reply_states_a_rate_and_speakers_a_decoder_can() {
+        let pcm = crate::aac::Pcm {
+            rate: 48_000,
+            channels: 2,
+            concealed: 0,
+            speakers: 0x3,
+            samples: vec![0; 4],
+        };
+        let fast = crate::aac::Pcm {
+            rate: 4_000_000_000,
+            ..pcm.clone()
+        };
+        assert!(decode_pcm(&encode_pcm(&fast), 1).is_err());
+        let highest = crate::aac::Pcm {
+            rate: crate::aac::MAX_RATE,
+            ..pcm.clone()
+        };
+        assert!(decode_pcm(&encode_pcm(&highest), 1).is_ok());
+        let three = crate::aac::Pcm {
+            speakers: 0x7,
+            ..pcm.clone()
+        };
+        assert!(decode_pcm(&encode_pcm(&three), 1).is_err());
+        let unstated = crate::aac::Pcm { speakers: 0, ..pcm };
+        assert!(decode_pcm(&encode_pcm(&unstated), 1).is_ok());
     }
 }

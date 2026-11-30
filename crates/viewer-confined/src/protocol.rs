@@ -86,9 +86,15 @@ pub(crate) use wire::{Reader, Writer};
 /// is the cheap place to find it out instead.
 pub(crate) const MAGIC: &[u8; 8] = b"PDFVCF18";
 
-/// Length of the worker's greeting: the magic, the Landlock level, the address-space limit, and
-/// whether system calls are filtered — the same three facts `pdf_sandbox`'s own worker reports,
-/// because they are the same [`Confinement`](pdf_sandbox::lockdown::Confinement).
+/// This protocol as its greeting names it: [`MAGIC`], and the build stamp of the sources on both
+/// ends, which refuses a worker built from another tree (ADR 4123).
+pub(crate) const IDENTITY: confined_transport::greeting::Identity =
+    confined_transport::greeting::Identity::new(MAGIC, env!("CONFINED_BUILD"));
+
+/// Length of the worker's greeting: the magic, the build stamp, the Landlock level, the
+/// address-space limit, and whether system calls are filtered — the same three facts of
+/// confinement `pdf_sandbox`'s own worker reports, because they are the same
+/// [`Confinement`](pdf_sandbox::lockdown::Confinement).
 ///
 /// The bytes are `confined_transport`'s, because a greeting is transport rather than vocabulary:
 /// `pdf-vfs`'s worker says the same three things under its own [`MAGIC`] (ADR 0846).

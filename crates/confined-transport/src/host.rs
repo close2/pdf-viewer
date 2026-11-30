@@ -52,6 +52,18 @@ pub enum TransportError {
     /// The worker sent a frame whose header this build cannot read.
     #[error("the confined worker sent a frame whose header this build cannot read")]
     UnrecognisedFrame,
+    /// The worker speaks this protocol from other sources: a stale binary beside a newer host,
+    /// or the reverse (ADR 4123). It was ended before anything was asked of it.
+    #[error(
+        "the confined worker was built from other sources (build {theirs:016x}, where this host \
+         is {ours:016x}); build the worker and its host together"
+    )]
+    OtherBuild {
+        /// This host's build stamp.
+        ours: u64,
+        /// The worker's.
+        theirs: u64,
+    },
     /// The worker sent a message this process could not find room for.
     ///
     /// **The mirror of the worker's own refusal, and it is here because the worker is the
@@ -145,7 +157,7 @@ impl std::fmt::Debug for Host {
 }
 
 impl Host {
-    /// Starts `program` as a confined worker and reads its greeting under `magic`.
+    /// Starts `program` as a confined worker and reads its greeting as `identity`.
     ///
     /// The greeting is what the worker reached, not what it asked for: a kernel can refuse what a
     /// build offers, so [`Self::confinement`] is a report rather than a promise.
@@ -161,7 +173,7 @@ impl Host {
     /// unconfined.
     pub fn start(
         program: &Path,
-        magic: &[u8; 8],
+        identity: &greeting::Identity,
         canceller: &Canceller,
     ) -> Result<Self, TransportError> {
         if canceller.is_cancelled() {
@@ -226,16 +238,29 @@ impl Host {
         let mut said = [0u8; greeting::LEN];
         let mut from_worker = from_worker;
         let confinement = match from_worker.read_exact(&mut said) {
-            Ok(()) => greeting::parse(magic, &said),
-            Err(_) => None,
+            Ok(()) => greeting::parse(identity, &said),
+            Err(_) => Err(greeting::Unlike::NotAGreeting),
         };
-        let Some(confinement) = confinement else {
-            let detail = canceller.reap();
-            return Err(if canceller.is_cancelled() {
-                TransportError::Cancelled
-            } else {
-                TransportError::WorkerDied { detail }
-            });
+        let confinement = match confinement {
+            Ok(confinement) => confinement,
+            // A worker of this protocol from another tree is alive and would answer; it is ended
+            // and named rather than asked anything (review 2385's W05, ADR 4123).
+            Err(greeting::Unlike::OtherBuild { theirs }) => {
+                canceller.kill();
+                let _ = canceller.reap();
+                return Err(TransportError::OtherBuild {
+                    ours: identity.build,
+                    theirs,
+                });
+            }
+            Err(greeting::Unlike::NotAGreeting) => {
+                let detail = canceller.reap();
+                return Err(if canceller.is_cancelled() {
+                    TransportError::Cancelled
+                } else {
+                    TransportError::WorkerDied { detail }
+                });
+            }
         };
 
         Ok(Self {
@@ -365,10 +390,6 @@ impl Host {
             .map_err(|error| self.explain(error))
     }
 
-    /// Reads one whole frame.
-    ///
-    /// **The buffer is asked for rather than demanded**, because its size is a number the *worker*
-    /// wrote into the header and the worker is the untrusted side here.
     /// Opens a stream: `request` under the asking protocol's own `kind`, answered by items the
     /// worker sends `window` at a time, within `budget` (ADR 3501; see [`crate::stream`]).
     ///
@@ -434,7 +455,11 @@ impl Host {
         self.ring.as_ref()?.copy_slot(slot, length)
     }
 
-    /// Fails with [`TransportError::Cancelled`] once a canceller has ended the worker.
+    /// Refuses a call on a worker the host has already ended: fails with
+    /// [`TransportError::Cancelled`] once a canceller has ended it.
+    ///
+    /// Checked before anything is written, so that a cancel arriving between two exchanges is the
+    /// same answer as one arriving during the work rather than a pipe error about a dead process.
     pub(crate) fn still_running(&self) -> Result<(), TransportError> {
         if self.canceller.is_cancelled() {
             return Err(TransportError::Cancelled);
@@ -459,6 +484,10 @@ impl Host {
             .map(|(kind, payload)| Framed::Frame(kind, payload))
     }
 
+    /// Reads one whole frame.
+    ///
+    /// **The buffer is asked for rather than demanded**, because its size is a number the *worker*
+    /// wrote into the header and the worker is the untrusted side here.
     fn read_frame(&mut self) -> Result<(u8, Vec<u8>), TransportError> {
         let (kind, length) = self.next_header()?;
         self.read_payload(kind, length)
@@ -617,10 +646,6 @@ impl Host {
         }
     }
 
-    /// Refuses a call on a worker the host has already ended.
-    ///
-    /// Checked before anything is written, so that a cancel arriving between two exchanges is the
-    /// same answer as one arriving during the work rather than a pipe error about a dead process.
     /// Waits for a worker whose output has closed, and says how it ended.
     ///
     /// Blocking, for the reason `pdf_sandbox`'s own version gives: a status sampled the instant a

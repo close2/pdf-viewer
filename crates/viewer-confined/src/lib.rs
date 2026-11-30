@@ -106,6 +106,7 @@
 // Nothing here needs it. The confinement is `pdf-sandbox`'s, which reaches seccomp-BPF and
 // Landlock through safe wrappers, and everything else in this crate is bytes and pipes.
 
+mod answering;
 mod notice;
 mod protocol;
 mod resume;
@@ -317,6 +318,17 @@ pub enum ConfinedError {
     /// The worker sent a frame this build does not define, or one too large to be honest.
     #[error("the confined viewer sent an unrecognised frame")]
     UnrecognisedFrame,
+    /// The worker answered a question with the reply to another, and was ended for it.
+    #[error(
+        "the confined viewer answered a question that takes {takes} with an answer of kind \
+         {answer:#04x}, and was ended"
+    )]
+    WrongAnswer {
+        /// The reply the question takes.
+        takes: &'static str,
+        /// The kind byte of the answer it sent.
+        answer: u8,
+    },
     /// The message does not cross this boundary.
     #[error(transparent)]
     Uncarried(#[from] Uncarried),
@@ -366,6 +378,12 @@ impl From<TransportError> for ConfinedError {
             TransportError::UnrecognisedFrame => Self::UnrecognisedFrame,
             TransportError::NoRoom { bytes } => Self::NoRoom { bytes },
             TransportError::Cancelled => Self::Cancelled,
+            // A worker from other sources fails the start, and starting another from the same
+            // place would fail it again, so it is a start that failed rather than a death that a
+            // restart answers (ADR 4123).
+            error @ TransportError::OtherBuild { .. } => {
+                Self::Spawn(std::io::Error::other(error.to_string()))
+            }
             // `TransportError` is `#[non_exhaustive]` for the reason this enum is: a kernel can
             // fail in ways this tree learns about after a host has shipped. A refusal nobody has
             // named yet is still a refusal, and it arrives with its own sentence.
@@ -846,7 +864,7 @@ impl Confined {
     pub fn start_with(canceller: &Canceller) -> Result<Self, ConfinedError> {
         let program = worker_program()?;
         Ok(Self {
-            host: Host::start(&program, protocol::MAGIC, canceller)?,
+            host: Host::start(&program, &protocol::IDENTITY, canceller)?,
             held: protocol::HeldLists::default(),
         })
     }
@@ -969,7 +987,17 @@ impl Confined {
         let (kind, payload) = self.host.exchange(protocol::FRAME_QUERY, &payload, None)?;
         match kind {
             protocol::FRAME_ANSWER => {
-                protocol::decode_answer_reusing(&payload, &mut self.held).map_err(Into::into)
+                let reply = protocol::decode_answer_reusing(&payload, &mut self.held)?;
+                // An answer to another question is a broken contract, not a reply: the worker
+                // is ended, as one that sends an undefined frame is (review 2385's W09).
+                answering::check(query, &reply).map_err(|takes| {
+                    self.host.canceller().cancel();
+                    ConfinedError::WrongAnswer {
+                        takes,
+                        answer: payload.first().copied().unwrap_or_default(),
+                    }
+                })?;
+                Ok(reply)
             }
             protocol::FRAME_REFUSAL => Err(refusal(&payload)),
             _ => Err(ConfinedError::UnrecognisedFrame),
