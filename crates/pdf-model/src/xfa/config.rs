@@ -128,7 +128,7 @@ impl Config {
                 // Sequences 1, 2, 3, 12 and 13 of page 509's table: the start node, the excluded
                 // namespaces, attributes as data values, the record elements and the record range.
                 "startNode" | "excludeNS" | "attributes" | "record" | "range" => {
-                    self.unfollowed.push(rule.local.clone());
+                    self.unfollowed.push(rule.local.to_string());
                 }
                 // Page 545's XSLT pre- and postprocessing; page 898 makes an empty `uri` mean
                 // the processing is not done.
@@ -138,7 +138,7 @@ impl Config {
                         .and_then(|uri| tree.get(uri))
                         .is_some_and(|uri| !uri.text.trim().is_empty());
                     if stated {
-                        self.unfollowed.push(rule.local.clone());
+                        self.unfollowed.push(rule.local.to_string());
                     }
                 }
                 "transform" => {

@@ -7,8 +7,10 @@
 //! `xmlparser`'s, the tokenizer XMP and XFDF already use, under the depth and element budgets
 //! below, because a packet is a stream's decoded bytes and as hostile as any (principle 3).
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::ops::Range;
+use std::sync::Arc;
 
 /// The deepest element nesting this module follows.
 ///
@@ -41,16 +43,80 @@ pub enum XmlError {
     TooMany,
 }
 
+/// An element's or an attribute's name, one allocation shared by every place in a packet that
+/// spells it the same way.
+///
+/// A packet spells few names many times: `xfa_dhl_shipment`'s 4.3 MB template has 26 615 elements
+/// and 32 647 attributes. An owned string for each local name, qualified name and attribute name
+/// was 86 000 of the 150 000 allocations its parse made; one per distinct spelling, handed out by
+/// [`parse`]'s table, took 3.4 MiB off that read's anonymous high-water and 5 % of its
+/// instructions (ADR 4107).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Name(Arc<str>);
+
+impl Name {
+    /// The name as the packet spells it.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for Name {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq<str> for Name {
+    fn eq(&self, other: &str) -> bool {
+        *self.0 == *other
+    }
+}
+
+impl PartialEq<&str> for Name {
+    fn eq(&self, other: &&str) -> bool {
+        *self.0 == **other
+    }
+}
+
+impl PartialEq<String> for Name {
+    fn eq(&self, other: &String) -> bool {
+        *self.0 == **other
+    }
+}
+
+impl std::fmt::Display for Name {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+/// The names one [`parse`] has handed out, by spelling; dropped with the parse.
+#[derive(Default)]
+struct Names<'text>(HashMap<&'text str, Name>);
+
+impl<'text> Names<'text> {
+    /// The one [`Name`] spelled `spelling`.
+    fn get(&mut self, spelling: &'text str) -> Name {
+        self.0
+            .entry(spelling)
+            .or_insert_with(|| Name(Arc::from(spelling)))
+            .clone()
+    }
+}
+
 /// One element of a packet.
 #[derive(Debug, Clone)]
 pub(crate) struct Element {
     /// The local name, the prefix dropped: XFA 3.3 names a template's containers and a data
     /// node by it, and a packet may bind its namespace to any prefix.
-    pub(crate) local: String,
+    pub(crate) local: Name,
     /// The name as the start tag spells it, for an end tag this module writes.
-    pub(crate) qualified: String,
+    pub(crate) qualified: Name,
     /// Every attribute, by local name, its value with XML's references expanded.
-    pub(crate) attributes: Vec<(String, String)>,
+    pub(crate) attributes: Vec<(Name, String)>,
     /// The element's own child elements, in document order.
     pub(crate) children: Vec<usize>,
     /// The element's direct character data, references expanded and CDATA taken as written.
@@ -76,10 +142,24 @@ pub(crate) struct Element {
 impl Element {
     /// An element whose start tag begins with `span` (`<` and the name), before its attributes,
     /// children and end are read.
-    fn opened(local: &str, span: xmlparser::StrSpan<'_>) -> Self {
+    fn opened<'text>(
+        local: &'text str,
+        span: xmlparser::StrSpan<'text>,
+        names: &mut Names<'text>,
+    ) -> Self {
+        let local = names.get(local);
+        let spelled = span.as_str().trim_start_matches('<');
+        // The local name is the end of the qualified one, so a name of the same length is the
+        // same name: an unprefixed element, every element of a template, is one lookup and not
+        // two, 3 to 5 % of a template read's instructions (ADR 4107).
+        let qualified = if spelled.len() == local.len() {
+            local.clone()
+        } else {
+            names.get(spelled)
+        };
         Self {
-            local: local.to_owned(),
-            qualified: span.as_str().trim_start_matches('<').to_owned(),
+            local,
+            qualified,
             attributes: Vec::new(),
             children: Vec::new(),
             text: String::new(),
@@ -190,6 +270,12 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, XmlError> {
     let mut content_from: Vec<usize> = Vec::new();
     let unbalanced = || XmlError::Malformed("an element is closed without being opened".to_owned());
     let mut kept_reference = false;
+    let mut names = Names::default();
+    // The open start tag's attributes, moved into its element at the tag's end in one allocation
+    // of their number: pushed onto the element one by one, each list took four slots or more
+    // where the template's average is under two: 3.0 MiB of `xfa_dhl_shipment`'s template read
+    // where 1.2 are used (ADR 4107).
+    let mut attributes: Vec<(Name, String)> = Vec::new();
     for token in xmlparser::Tokenizer::from(text) {
         let token = token.map_err(|error| XmlError::Malformed(error.to_string()))?;
         match token {
@@ -204,7 +290,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, XmlError> {
                 if let Some(parent) = open.last().and_then(|&parent| elements.get_mut(parent)) {
                     parent.children.push(index);
                 }
-                elements.push(Element::opened(local.as_str(), span));
+                elements.push(Element::opened(local.as_str(), span, &mut names));
                 open.push(index);
                 content_from.push(span.end());
             }
@@ -223,9 +309,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, XmlError> {
                 if let Some(declared) = declared(prefix.as_str(), local.as_str()) {
                     element.declarations.push((declared, expanded.clone()));
                 }
-                element
-                    .attributes
-                    .push((local.as_str().to_owned(), expanded));
+                attributes.push((names.get(local.as_str()), expanded));
             }
             xmlparser::Token::ElementEnd { end, span } => match end {
                 xmlparser::ElementEnd::Open => {
@@ -234,6 +318,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, XmlError> {
                         .and_then(|&index| elements.get_mut(index))
                         .ok_or_else(unbalanced)?;
                     element.start_end = span.range();
+                    element.attributes = moved(&mut attributes);
                     if let Some(from) = content_from.last_mut() {
                         *from = span.end();
                     }
@@ -243,6 +328,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, XmlError> {
                     content_from.pop();
                     let element = elements.get_mut(index).ok_or_else(unbalanced)?;
                     element.start_end = span.range();
+                    element.attributes = moved(&mut attributes);
                     element.end = span.end();
                 }
                 xmlparser::ElementEnd::Close(prefix, local) => {
@@ -252,17 +338,21 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, XmlError> {
                     // The tokenizer does not pair end tags with start tags; a mismatch is a packet
                     // whose structure is not the one its text claims, and a splice into it would
                     // land somewhere nobody meant.
-                    let closing = if prefix.is_empty() {
-                        local.as_str().to_owned()
-                    } else {
-                        format!("{}:{}", prefix.as_str(), local.as_str())
-                    };
-                    if closing != element.qualified {
+                    if !closes(&element.qualified, prefix.as_str(), local.as_str()) {
+                        let closing = if prefix.is_empty() {
+                            local.as_str().to_owned()
+                        } else {
+                            format!("{}:{}", prefix.as_str(), local.as_str())
+                        };
                         return Err(XmlError::Malformed(format!(
                             "<{}> is closed by </{closing}>",
                             element.qualified
                         )));
                     }
+                    // Nothing is added to an element's text once it is closed, and its text
+                    // grew by doubling as its pieces were met: a script's or an image's text
+                    // held up to twice its length (ADR 4107).
+                    element.text.shrink_to_fit();
                     element.content = Some(from..span.start());
                     element.end = span.end();
                 }
@@ -284,6 +374,28 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, XmlError> {
         elements,
         kept_reference,
     })
+}
+
+/// Whether an end tag of `prefix` and `local` closes the element whose start tag spelled
+/// `qualified`. Compared in place rather than spelled out first: an allocation for every end tag
+/// is 26 615 of them in `xfa_dhl_shipment`'s template.
+fn closes(qualified: &str, prefix: &str, local: &str) -> bool {
+    if prefix.is_empty() {
+        qualified == local
+    } else {
+        qualified
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_prefix(':'))
+            .is_some_and(|rest| rest == local)
+    }
+}
+
+/// Everything in `scratch`, moved into a list of its own allocated at their number; `scratch`
+/// keeps its capacity for the next start tag (ADR 4107).
+fn moved(scratch: &mut Vec<(Name, String)>) -> Vec<(Name, String)> {
+    let mut kept = Vec::with_capacity(scratch.len());
+    kept.append(scratch);
+    kept
 }
 
 /// The prefix an attribute declares a namespace for — empty for `xmlns` itself, the default — or
@@ -357,6 +469,7 @@ pub(crate) fn is_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{XmlError, escape, parse};
+    use std::sync::Arc;
 
     /// A start tag's end and an element's content are the ranges a splice needs, and an
     /// empty-element tag has no content range.
@@ -399,6 +512,60 @@ mod tests {
             Err(XmlError::Malformed(_))
         ));
         assert!(matches!(parse(b"<a><b>"), Err(XmlError::Malformed(_))));
+    }
+
+    /// One allocation stands for every spelling of a name (ADR 4107): an element's local name,
+    /// an unprefixed element's qualified name and an attribute's name are each shared, a
+    /// prefixed element keeps its prefix, and an end tag must still spell its start tag's name.
+    #[test]
+    fn a_name_is_held_once_however_often_it_is_spelled() {
+        let tree = parse(b"<x:a xmlns:x=\"u\"><b n=\"1\"/><b n=\"2\"><x:b/></b></x:a>")
+            .expect("well formed");
+        let element = |index: usize| tree.get(index).expect("an element");
+        assert_eq!(element(0).local, "a");
+        assert_eq!(element(0).qualified, "x:a");
+        assert_eq!(element(3).qualified, "x:b");
+        assert!(Arc::ptr_eq(&element(1).local.0, &element(2).local.0));
+        assert!(Arc::ptr_eq(&element(2).local.0, &element(3).local.0));
+        assert!(Arc::ptr_eq(&element(1).local.0, &element(1).qualified.0));
+        let name = |index: usize| {
+            element(index)
+                .attributes
+                .first()
+                .map(|(name, _)| name.clone())
+        };
+        let (first, second) = (name(1).expect("n"), name(2).expect("n"));
+        assert!(Arc::ptr_eq(&first.0, &second.0));
+        assert_eq!(element(2).attribute("n"), Some("2"));
+        for mismatched in [
+            &b"<x:a></y:a>"[..],
+            b"<x:a></a>",
+            b"<a></x:a>",
+            b"<x:ab></x:a>",
+        ] {
+            assert!(matches!(parse(mismatched), Err(XmlError::Malformed(_))));
+        }
+        assert!(parse(b"<x:a></x:a>").is_ok());
+    }
+
+    /// An element holds its attributes, in their order, in a list of their number, and its text,
+    /// once it is closed, in a string of its length (ADR 4107).
+    #[test]
+    fn an_element_holds_no_spare_capacity() {
+        let tree = parse(b"<a p=\"1\" q=\"2\" r=\"3\"><b s=\"4\"/>one &amp; two<c/>three</a>")
+            .expect("well formed");
+        let a = tree.get(0).expect("a");
+        let spelled: Vec<(&str, &str)> = a
+            .attributes
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        assert_eq!(spelled, [("p", "1"), ("q", "2"), ("r", "3")]);
+        assert_eq!(a.attributes.capacity(), 3);
+        assert_eq!(tree.get(1).map(|b| b.attributes.capacity()), Some(1));
+        assert_eq!(tree.get(2).map(|c| c.attributes.capacity()), Some(0));
+        assert_eq!(a.text, "one & twothree");
+        assert_eq!(a.text.capacity(), a.text.len());
     }
 
     /// A carriage return survives a write and a read: XML would normalise a literal one away.

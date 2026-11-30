@@ -253,12 +253,29 @@ The machine's `bring_up_ms` band is 43.9 .. 65.3 ms.
 | `xfa_issue13679` | 1.50 .. 3.25 / 17.42 .. 19.39 | 15.5 .. 21.5 | 47.7 | 2 of 18 |
 | `xfa_bug1718740` | 1.71 .. 3.15 / 12.93 .. 16.43 | 11.5 .. 18.5 | 37.6 | 0 of 18 |
 
+**After the read's cuts** (ADR 4107): the template's tree dropped before the `datasets` packet is parsed, no
+text copied for a packet nobody splices, each name held once, no spare capacity in an element. The example's
+unit, `--only merge`, nine processes each, interleaved with `9a6edb2bb`'s build; the read, open and merge with
+the file's pages dropped first, on the example's clock and not the gate child's timeline:
+
+| document | read's anonymous high-water, median MiB, before / after | instructions, millions | read + open + merge cold, median ms, before / after |
+|---|---|---|---|
+| `xfa_dhl_shipment` | 27.08 / 18.12 | 314.0 / 262.4 | 74.4 / 57.3 |
+| `xfa_filled_imm1344e` | 20.36 / 11.72 | 179.6 / 146.7 | 68.2 / 57.8 |
+| `xfa_issue13679` | 16.66 / 13.14 | 171.5 / 140.7 | 85.7 / 90.4 |
+| `xfa_bug1718740` | 13.39 / 10.00 | 107.8 / 88.0 | 70.0 / 48.8 |
+
+The clock column is the loaded machine's (loads of 20 to 60) and moves by more than the cuts on issue13679; the
+instruction column is the one to read. What is left is `xmlparser`'s tokenizer, 43 % of dhl's read, and the
+Flate decode, 24 %.
+
 **Verdict.** The merge itself fits page one. Its median is 0.1 ms, a tenth of interpreting the producer's page
 it would replace, and its worst is 6 ms. Reading the resource does not fit. Page one cannot avoid it, because
 section 2's processing model needs the whole template and the whole data before the first content area. It
-multiplies page one's allocation by six to eleven: 12 to 27 MiB of anonymous memory against page one's 2 to 3.
-On `xfa_dhl_shipment` it outlasts the device's bring-up in nearly every cold child, so a generated page one
-there waits for the read before the layout starts. The layout and the scripts, which section 2 says page one
+multiplied page one's allocation by six to eleven, 12 to 27 MiB of anonymous memory against page one's 2 to 3,
+and after ADR 4107's cuts by four to six, 10 to 18 MiB. On `xfa_dhl_shipment` it outlasted the device's bring-up in nearly every cold child before the cuts, so a
+generated page one there waited for the read before the layout started; whether it still does is the wiring
+round's to read on the gate's own children. The layout and the scripts, which section 2 says page one
 also needs, are not priced. Cold is not the cause: that
 file's read from disk is 2.6 to 6.0 ms cold against 0.9 to 2.5 warm, and the rest is decoding and parsing the
 packets and reading the template. The plan ADR 3918 drew is therefore not one to wire as it stands.

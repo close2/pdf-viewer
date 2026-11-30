@@ -312,7 +312,10 @@ impl Datasets {
     /// The data subtree under `element` as writer nodes, numbered in document order.
     fn overlay(&self, element: usize, nodes: &mut Vec<Node>) -> usize {
         let at = nodes.len();
-        let name = self.tree.get(element).map_or_default(|e| e.local.clone());
+        let name = self
+            .tree
+            .get(element)
+            .map_or_default(|e| e.local.to_string());
         nodes.push(Node {
             name,
             origin: Some(element),
