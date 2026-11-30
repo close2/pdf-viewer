@@ -2394,6 +2394,9 @@ fn modifications(compared: &Compared<'_>, notes: &mut Vec<String>) {
         ));
     }
     if let Some(level) = compared.level {
+        if let Some(restated) = compared.restated {
+            notes.push(restated_sentence(restated, level));
+        }
         ranked_by_level(comparison, level, notes);
     }
     if let Some(rights) = compared.rights {
@@ -2454,8 +2457,11 @@ fn ranked_by_field_mdp(
 /// The comparison of the current file with the revision one signature signed, and the transforms
 /// it is ranked against.
 struct Compared<'p> {
-    /// §12.8.2.2's level, where this signature is the `/DocMDP` one.
+    /// §12.8.2.2's level this signature certified: the one the revision it signed states, and a
+    /// later revision's only where the signed one states none (ADR 4058).
     level: Option<pdf_signature::signature::Modification>,
+    /// What a later revision changed about that certification, where it changed anything.
+    restated: Option<Restated>,
     /// §12.8.2.3's rights, where this signature is the `/UR3` one.
     rights: Option<&'p pdf_signature::signature::UsageRights>,
     /// §12.8.2.4's transforms this signature states (review 2319 G02).
@@ -2473,11 +2479,7 @@ impl<'p> Compared<'p> {
         document: &Document,
         permissions: &'p pdf_signature::signature::Permissions,
     ) -> Self {
-        let level = if permissions.doc_mdp_signature.as_ref() == Some(signature) {
-            permissions.doc_mdp
-        } else {
-            None
-        };
+        let current_level = pdf_signature::signature::certification(document, signature);
         let rights = if permissions.usage_rights_signature.as_ref() == Some(signature) {
             permissions.usage_rights.as_ref()
         } else {
@@ -2490,10 +2492,35 @@ impl<'p> Compared<'p> {
         // appended after it and no second state to be put beside the first.
         let covers_everything = signature.coverage(document.bytes().len() as u64)
             == pdf_signature::signature::Coverage::WholeFile;
-        let asks = !covers_everything || level.is_some() || rights.is_some();
+        let asks = !covers_everything || current_level.is_some() || rights.is_some();
         let comparison = asks.then(|| pdf_signature::revision::Comparison::of(signature, document));
+        // §12.8.2.2.2: the signed range "is known to correspond to the state of the document at
+        // the time of signing", so that state is where the author's level is read; the current
+        // catalog is a later revision's word and may have dropped `/Perms` or loosened `/P`
+        // (review 2387 Y02). Where the two states cannot be put side by side, the current file's
+        // reading of the signature's own transform is all there is.
+        let (level, restated) = match comparison.as_ref() {
+            Some(Ok(comparison)) => {
+                let signed = comparison.signed_revision();
+                let signed_level = pdf_signature::signature::certification(signed, signature);
+                let named_then = pdf_signature::signature::permissions(signed)
+                    .doc_mdp_signature
+                    .as_ref()
+                    == Some(signature);
+                let named_now = permissions.doc_mdp_signature.as_ref() == Some(signature);
+                let restated = match (signed_level, current_level) {
+                    (None, Some(_)) => Some(Restated::StatedOnlyLater),
+                    (Some(_), now) if now != signed_level => Some(Restated::Level(now)),
+                    (Some(_), _) if named_then && !named_now => Some(Restated::NoLongerNamed),
+                    _ => None,
+                };
+                (signed_level.or(current_level), restated)
+            }
+            _ => (current_level, None),
+        };
         Self {
             level,
+            restated,
             rights,
             field_mdps,
             comparison,
@@ -2582,6 +2609,49 @@ impl<'p> Compared<'p> {
                     transform: Transform::FieldMdp,
                 }),
             })
+    }
+}
+
+/// What a revision after a certification signature changed about the certification itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Restated {
+    /// The signed revision's permissions dictionary named the signature in `/DocMDP`, and the
+    /// current one does not.
+    NoLongerNamed,
+    /// The current file states another level, or `None` where it states no `DocMDP` transform.
+    Level(Option<pdf_signature::signature::Modification>),
+    /// The signed revision states no `DocMDP` transform and a later one does.
+    StatedOnlyLater,
+}
+
+/// The sentence for [`Restated`]: the certification is what the signed revision states
+/// (§12.8.2.2.2, ADR 4058), and what a later revision wrote about it is said beside it.
+fn restated_sentence(restated: Restated, level: pdf_signature::signature::Modification) -> String {
+    match restated {
+        Restated::NoLongerNamed => format!(
+            "the revision that signature signed names it in its permissions dictionary's DocMDP \
+             entry at §12.8.2.2's {}, and a later revision no longer names it in the permissions \
+             dictionary; the changes are ranked against what the signed revision states",
+            stated_level(level)
+        ),
+        Restated::Level(Some(now)) => format!(
+            "the revision that signature signed states §12.8.2.2's {}, and a later revision \
+             restates it at {}; the changes are ranked against what the signed revision states",
+            stated_level(level),
+            stated_level(now)
+        ),
+        Restated::Level(None) => format!(
+            "the revision that signature signed states §12.8.2.2's {}, and a later revision no \
+             longer states a DocMDP transform for it; the changes are ranked against what the \
+             signed revision states",
+            stated_level(level)
+        ),
+        Restated::StatedOnlyLater => format!(
+            "the revision that signature signed states no DocMDP transform for it, and a later \
+             revision states §12.8.2.2's {}; that restriction is not the signer's, and the \
+             changes are ranked against it all the same",
+            stated_level(level)
+        ),
     }
 }
 
@@ -2932,13 +3002,15 @@ fn listed_or_local(
             .filter_map(|der| pdf_signature::x509::parse(der).ok())
             .collect();
         let anchors = pdf_signature::trust::TrustAnchors::of(&parsed);
-        // REQ-4.2-03 d): a listed identity that is the signing certificate itself is an anchor
-        // its signature rests on with no constraint applied (ADR 4005).
+        // A listed identity that is the signing certificate itself closes the path, as
+        // REQ-4.2-03 d) lets it for the EU validation `level::determine` runs; the reader's own
+        // verdict is §12.8.3.4.5 (b)'s RFC 5280 validation, so the signer's validity is still
+        // asked and its revocation is still owed to a host that requires it (ADR 4059).
         let trust = trust_as_of(
             signature,
             &anchors,
             asked,
-            pdf_signature::trust::EndEntityAnchors::Unconstrained,
+            pdf_signature::trust::EndEntityAnchors::Current,
         );
         let verdict = match Anchored::listed(&trust, listing) {
             Some(anchored) => Verdict::reached(

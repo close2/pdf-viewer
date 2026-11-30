@@ -321,9 +321,11 @@ const PERMITTED: &[i64] = &[
 /// — and every call it issued after process start is either here or above. The first four
 /// entries are one fact: **`render-cpu` draws a page on every core**.
 ///
-/// - `clone3` — the thread. `clone` is beside it because `glibc` falls back to it on a kernel
-///   that answers `ENOSYS`, and a worker that died on such a kernel would look like a defect in
-///   this program rather than in the list.
+/// - `clone3` — the thread, and not on this list but answered `ENOSYS` by a second filter
+///   ([`INTERPRETER_CLONE3`]): its flags are in a structure in memory, which a filter cannot read,
+///   so it cannot be told apart from a `fork`. `glibc` falls back to `clone` on that answer, and
+///   `clone`'s flags are its first argument, so [`INTERPRETER_CLONE`] admits it only with
+///   `CLONE_THREAD` set — a thread, and never a process (review 2387 Y06, ADR 4060).
 /// - `rseq`, `set_robust_list` — per-thread registrations `glibc` performs inside a new thread
 ///   before it runs anything of ours.
 /// - `sched_getaffinity` — `std::thread::available_parallelism`, which is how the pool learns
@@ -351,19 +353,39 @@ const PERMITTED: &[i64] = &[
 ///   `File::read`. `a_confined_interpreter_cannot_stat_a_descriptor_it_holds` pins that shape.
 ///
 /// **What is deliberately still absent is what makes this a thread and not a program**:
-/// `execve`, `execveat`, `fork` and `vfork` are on no list here, so nothing confined can start
-/// anything. That is also why the interpreter decodes its own images rather than spawning
+/// `execve`, `execveat`, `fork` and `vfork` are on no list here, and `clone` passes only with
+/// `CLONE_THREAD` ([`INTERPRETER_CLONE`]), so nothing confined can start anything. That is also why the interpreter decodes its own images rather than spawning
 /// `pdf-sandbox-worker` for them (ADR 0218) — it could not, and a filter that let it would have
 /// given the confined process the one capability the confinement is for.
 const PERMITTED_INTERPRETER_EXTRA: &[i64] = &[
-    libc::SYS_clone3,
-    libc::SYS_clone,
     libc::SYS_rseq,
     libc::SYS_set_robust_list,
     libc::SYS_sched_getaffinity,
     libc::SYS_recvmsg,
     libc::SYS_pread64,
 ];
+
+/// The interpreter's `clone`, admitted only where its flags hold `CLONE_THREAD`.
+///
+/// `SYSCALL_DEFINE5(clone, unsigned long, clone_flags, ...)` on x86-64 and aarch64: the flags are
+/// the first argument, all 64 bits of it, so the comparison is `Qword`. `CLONE_THREAD` puts the
+/// new task in the caller's thread group — a thread — and the kernel requires `CLONE_SIGHAND`
+/// and with it `CLONE_VM` beside it, so a task this admits shares the worker's memory, its
+/// descriptors' fate and its exit. `clone(SIGCHLD)`, which is `fork`, and `CLONE_VFORK`, which
+/// is `posix_spawn`, both lack it and both reach the mismatch action.
+const INTERPRETER_CLONE: i64 = libc::SYS_clone;
+
+/// `CLONE_THREAD`, as the mask and the value [`INTERPRETER_CLONE`]'s condition compares.
+const CLONE_THREAD_FLAG: u64 = 0x0001_0000;
+
+/// The call a second filter answers with `ENOSYS` for the interpreter.
+///
+/// `clone3` takes its flags in `struct clone_args` behind a pointer, which seccomp cannot
+/// dereference, so no condition can tell a thread from a process; refusing it outright with the
+/// mismatch action would kill every thread `glibc` makes, because it asks `clone3` first. The
+/// kernel's documented answer for a call it lacks is `ENOSYS`, `glibc`'s `__clone_internal` takes
+/// that answer as "use `clone`", and [`INTERPRETER_CLONE`] is where the flags are then read.
+const INTERPRETER_CLONE3: i64 = libc::SYS_clone3;
 
 /// The one system call an interpreter may make **for a single value of a single argument**, and
 /// the only entry in this file that is narrower than a number.
@@ -587,6 +609,19 @@ fn restrict_system_calls(profile: Profile) -> Result<(), LockdownError> {
         );
     }
     if profile == Profile::Interpreter {
+        rules.insert(
+            INTERPRETER_CLONE,
+            vec![SeccompRule::new(vec![SeccompCondition::new(
+                0,
+                SeccompCmpArgLen::Qword,
+                SeccompCmpOp::MaskedEq(CLONE_THREAD_FLAG),
+                CLONE_THREAD_FLAG,
+            )?])?],
+        );
+        // Admitted here only so that this filter's mismatch action does not decide it: the
+        // kernel takes the most restrictive answer of every installed filter, so the second
+        // filter's `ENOSYS` below is what `clone3` gets.
+        rules.insert(INTERPRETER_CLONE3, Vec::new());
         // The one exception, and [`PERMITTED_INTERPRETER_NARROWED`] is why. A non-empty rule
         // vector matches only where its conditions hold, so `fcntl` reaches the match action —
         // `Allow` — for `F_GETFD` and falls to the mismatch action — `KillProcess` — for every
@@ -621,6 +656,20 @@ fn restrict_system_calls(profile: Profile) -> Result<(), LockdownError> {
     // thread that asked. The worker has none; a future caller that confines itself later
     // would, and the surprising version of this function is the one that quietly protects a
     // single thread.
+    if profile == Profile::Interpreter {
+        // [`INTERPRETER_CLONE3`]'s answer, as a filter of its own because `seccompiler` gives a
+        // filter one match action: every other call is allowed by this one and decided by the
+        // allow-list. **It is installed first** because installing a filter is itself the
+        // `seccomp` call, which the allow-list does not admit.
+        let errno = SeccompFilter::new(
+            std::iter::once((INTERPRETER_CLONE3, Vec::new())).collect(),
+            SeccompAction::Allow,
+            SeccompAction::Errno(libc::ENOSYS.unsigned_abs()),
+            architecture,
+        )?;
+        let errno: seccompiler::BpfProgram = errno.try_into()?;
+        seccompiler::apply_filter_all_threads(&errno)?;
+    }
     seccompiler::apply_filter_all_threads(&program)?;
     Ok(())
 }

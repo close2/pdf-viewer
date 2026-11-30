@@ -365,7 +365,8 @@ pub enum Undetermined {
 pub enum Revocation {
     /// Nothing was asked, because the caller supplied no material or the path holds no
     /// certificate to ask about — a target accepted as the anchor it represents
-    /// ([`crate::trust::EndEntityAnchors::Unconstrained`]).
+    /// ([`crate::trust::EndEntityAnchors::Unconstrained`] or
+    /// [`crate::trust::EndEntityAnchors::Current`]).
     ///
     /// Distinct from [`Self::Unknown`] with [`Undetermined::NoMaterial`], and the difference is
     /// which of two programs is being described: this variant says *this call did not ask*, and
