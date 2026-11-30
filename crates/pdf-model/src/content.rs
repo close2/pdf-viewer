@@ -2499,6 +2499,19 @@ fn report_glyph_coverage(interpreter: &mut Interpreter<'_>) {
                 ),
             });
         }
+        // A glyph refused before the evaluator ran, because its charstring reaches a construction
+        // the evaluator draws wrong, and drawn as `.notdef`: said with the defect and its draft
+        // (A1264, ADR 4027).
+        if let Some(stand_in) = &coverage.stand_in {
+            let refused = &stand_in.first;
+            interpreter.note(Unsupported::Font {
+                detail: format!(
+                    "font /{name}: glyph {} is refused: {}; {} of the code(s) the page shows \
+                     through it draw .notdef in place of such a glyph",
+                    refused.glyph, refused.reason, stand_in.codes
+                ),
+            });
+        }
         // A substituted font's codes that what the file states takes to no glyph, said whatever
         // else the font drew: the font's own report says it is drawn from a substitute, and for
         // these codes nothing is drawn, on this machine or any other (ADR 2880).

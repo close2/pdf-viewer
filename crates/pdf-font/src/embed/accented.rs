@@ -67,12 +67,7 @@ pub(super) fn composed(cff: &[u8], parts: &Parts<'_>, accented: &Accented) -> Op
     for (component, offset) in [(accent, (dx, dy)), (base, (0, 0))] {
         let charstring = parts.charstrings.get(component.to_u32() as usize)?;
         let local = &parts.font_dicts.first()?.subrs;
-        let mut reached = Reached {
-            global: &parts.global_subrs,
-            local,
-            global_entered: std::collections::BTreeSet::new(),
-            local_entered: std::collections::BTreeSet::new(),
-        };
+        let mut reached = Reached::new(&parts.global_subrs, local);
         if let Walk::Seac(_) = reached.walk(charstring) {
             return None;
         }

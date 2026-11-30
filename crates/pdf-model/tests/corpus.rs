@@ -879,6 +879,14 @@ fn a_font_refusal(detail: &str) -> Option<(Whose, &'static str)> {
         // named with the evaluator's reason. Whether the file is malformed or the operation budget
         // of ADR 2572 was reached is the reason's to say, and both are a bound or a reading rather
         // than a clause this tree leaves undone.
+        // ADR 4027: a glyph whose charstring reaches one of the four interpreter defects of
+        // review 2345, refused before the interpreter runs and drawn as `.notdef` by the owner's
+        // A1264. The charstring is drawable by the Type 1 Font Format or Technical Note #5177; the
+        // reader that would draw it is this tree's, until upstream's release carries the fix.
+        _ if has("is refused: the charstring interpreter") => (
+            Whose::ThisReader,
+            "a glyph whose charstring reaches a known defect of the charstring interpreter, drawn as .notdef (ADR 4027)",
+        ),
         _ if has("the evaluator refuses the outline of glyph") => (
             Whose::NeitherOne,
             "a glyph whose program the charstring evaluator refuses, malformed or past its operation budget (ADR 2586)",

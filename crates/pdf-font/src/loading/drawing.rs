@@ -7,6 +7,7 @@ use crate::cff;
 use crate::cmap::Code;
 use crate::program::Program;
 use crate::substituted::wound_counter_clockwise;
+use crate::upstream_defect::Defect;
 use pdf_render::Path;
 use skrifa::outline::{
     DrawSettings, Engine, HintingInstance, HintingOptions, OutlineGlyphCollection, Target,
@@ -15,6 +16,7 @@ use skrifa::prelude::{LocationRef, Size};
 use skrifa::raw::TableProvider;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 /// A glyph whose outline the evaluator refused, and its reason in the evaluator's own words.
 ///
@@ -25,8 +27,14 @@ use std::sync::Arc;
 pub struct OutlineRefused {
     /// The glyph index in the face that was asked.
     pub glyph: u16,
-    /// The evaluator's error, as its `Display` states it.
+    /// The evaluator's error, as its `Display` states it, or the defect of the evaluator the
+    /// glyph's charstring reaches (ADR 4027).
     pub reason: String,
+    /// Whether `.notdef` is drawn in the glyph's place: true for a glyph refused before the
+    /// evaluator ran, because its charstring reaches a construction the evaluator is known to
+    /// draw wrong (`crate::upstream_defect`, A1264), where the program has a `.notdef` of its own
+    /// to draw. A glyph the evaluator itself refused is drawn as nothing.
+    pub drawn_as_notdef: bool,
 }
 
 /// A glyph whose own instructions failed in the interpreter of a hint-reliant program, and which
@@ -95,12 +103,63 @@ impl LoadedFont {
     /// nothing, and the whitespace check tells a blank glyph from an absent one. Substituting in
     /// the table would tell all three that every unresolved code had been drawn — a `shall`
     /// obeyed by blinding the gates that watch it.
+    ///
+    /// # A glyph the evaluator would draw wrong
+    ///
+    /// A glyph whose charstring reaches one of the evaluator's known defects is refused before it
+    /// runs and `.notdef` is drawn in its place, by the owner's A1264 (ADR 4027);
+    /// [`Self::notdef_stand_in`] says which glyph that was and why.
     #[must_use]
     pub fn outline(&self, code: Code) -> Option<Arc<Path>> {
         // A refusal is kept in the cache rather than dropped here, and `outline_refusal` reads it.
         // not a repair: a refusal is kept in the cache and read through `outline_refusal`; nothing
-        // is substituted.
-        self.drawing(self.drawn_glyph(code)?).unwrap_or(None)
+        // is substituted but the `.notdef` A1264 orders drawn, which `notdef_stand_in` reports.
+        match self.drawing(self.drawn_glyph(code)?) {
+            Ok(path) => path,
+            // not a repair: the stand-in A1264 orders is `.notdef`, which `notdef_stand_in` reports;
+            // a `.notdef` that itself does not draw is drawn as nothing.
+            Err(refused) if refused.drawn_as_notdef => self
+                .drawing(Placed {
+                    face: Face::Own,
+                    glyph: self.stand_in_glyph()?,
+                })
+                // not a repair: a `.notdef` the evaluator refuses is drawn as nothing.
+                .unwrap_or(None),
+            Err(_) => None,
+        }
+    }
+
+    /// The glyph `code` draws where `.notdef` was drawn in its place, and why: a charstring that
+    /// reaches one of the evaluator's known defects (ADR 4027). `None` for every other code, and
+    /// answered without a lookup until the font has refused such a glyph.
+    #[must_use]
+    pub fn notdef_stand_in(&self, code: Code) -> Option<OutlineRefused> {
+        if !self.stood_in.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.outline_refusal(code)
+            .filter(|refused| refused.drawn_as_notdef)
+    }
+
+    /// Whether this font has drawn `.notdef` in place of any glyph refused for a defect of the
+    /// charstring evaluator, on any page: the one question a caller asks of every show string,
+    /// so that only a font that has asks [`Self::notdef_stand_in`] of each code (ADR 4027).
+    #[must_use]
+    #[inline]
+    pub fn has_drawn_a_stand_in(&self) -> bool {
+        self.stood_in.load(Ordering::Relaxed)
+    }
+
+    /// The program's own `.notdef`, which a glyph refused for an evaluator defect is drawn as.
+    ///
+    /// A Type 1 program names it, and this crate keeps the name's glyph; a CFF or `sfnt` program
+    /// holds it at glyph 0 (Adobe Technical Note #5176's charset, which begins with `.notdef`).
+    fn stand_in_glyph(&self) -> Option<u16> {
+        match self.program {
+            Program::Type1 => self.notdef,
+            // not a repair: Technical Note #5176's charset begins with `.notdef`, so glyph 0 is it.
+            Program::BareCff | Program::Sfnt => Some(self.notdef.unwrap_or(crate::NOTDEF_GLYPH)),
+        }
     }
 
     /// Why the evaluator refused the outline of the glyph `code` draws, where it did.
@@ -165,6 +224,59 @@ impl LoadedFont {
         built
     }
 
+    /// The refusal of glyph `glyph`, whose charstring reaches `defect`, with `.notdef` to be drawn
+    /// in its place; noted in [`LoadedFont::stood_in`] so that callers start asking.
+    fn stood_in_for(&self, defect: Defect, glyph: u16) -> OutlineRefused {
+        self.stood_in.store(true, Ordering::Relaxed);
+        OutlineRefused {
+            glyph,
+            reason: format!("{defect}; .notdef is drawn in its place"),
+            drawn_as_notdef: self.stand_in_glyph().is_some_and(|notdef| notdef != glyph),
+        }
+    }
+
+    /// The defect of the charstring interpreter glyph `glyph` of the document's own program
+    /// reaches, where it reaches one: a Type 1 program's, a bare CFF's, or an OpenType program's
+    /// `CFF ` table's (`crate::upstream_defect`).
+    ///
+    /// Asked of the document's own program and not of a face this machine substituted for one: the
+    /// refusal is about what the producer's program draws, a substituted face draws a stand-in
+    /// already and says so, and walking it cost a page of the fourteen standard fonts a first
+    /// frame's instructions in the launch gate (ADR 4027).
+    fn upstream_defect(&self, program: Program, glyph: u16) -> Option<Defect> {
+        match program {
+            Program::BareCff => cff::upstream_defect(&self.data, glyph, Some(&self.clean_subrs)),
+            Program::Type1 => self.type1.as_ref()?.upstream_defect(&self.data, glyph),
+            Program::Sfnt => {
+                // not a repair: an `sfnt` that does not read is refused by the drawing below, by
+                // the reader's own error; without a `CFF ` table there is nothing to walk.
+                let font = FontRef::new(&self.data).ok()?;
+                let table = font.table_data(skrifa::Tag::new(b"CFF "))?;
+                cff::upstream_defect(table.as_bytes(), glyph, Some(&self.clean_subrs))
+            }
+        }
+    }
+
+    /// Draws glyph `glyph` of a bare CFF into `pen`, walked for the interpreter's defects first
+    /// unless the face is one this program substituted (ADR 4027).
+    fn draw_bare_cff(
+        &self,
+        data: &[u8],
+        glyph: u16,
+        pen: &mut PathPen,
+    ) -> Result<(), OutlineRefused> {
+        let walked = (!self.substituted).then_some(&self.clean_subrs);
+        match cff::draw_unless_defect(data, glyph, pen, walked) {
+            Ok(None) => Ok(()),
+            Ok(Some(defect)) => Err(self.stood_in_for(defect, glyph)),
+            Err(error) => Err(OutlineRefused {
+                glyph,
+                reason: error.to_string(),
+                drawn_as_notdef: false,
+            }),
+        }
+    }
+
     /// Extracts and normalises one glyph outline.
     ///
     /// `Ok(None)` is a glyph that is not there to draw — a class face or a glyph the program
@@ -207,11 +319,23 @@ impl LoadedFont {
             last: None,
         };
 
-        let refused = |reason: String| OutlineRefused { glyph, reason };
+        let refused = |reason: String| OutlineRefused {
+            glyph,
+            reason,
+            drawn_as_notdef: false,
+        };
+        // The evaluator's known defects, found before it runs, for the document's own program
+        // (A1264, ADR 4027).
+        // A bare CFF is walked inside its drawing, which opens the program once for both.
+        if class.is_none()
+            && !self.substituted
+            && program != Program::BareCff
+            && let Some(defect) = self.upstream_defect(program, glyph)
+        {
+            return Err(self.stood_in_for(defect, glyph));
+        }
         match program {
-            Program::BareCff => {
-                cff::draw(data, glyph, &mut pen).map_err(|error| refused(error.to_string()))?;
-            }
+            Program::BareCff => self.draw_bare_cff(data, glyph, &mut pen)?,
             Program::Type1 => {
                 // `parsed_type1` parses every `Program::Type1` or refuses the font, so the field
                 // is never empty here; an empty one would answer as a glyph not there.

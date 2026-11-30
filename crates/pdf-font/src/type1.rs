@@ -23,6 +23,7 @@
 //! `Type1` or `MMType1` font's program is embedded.
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use skrifa::GlyphId;
 use skrifa::outline::OutlinePen;
@@ -112,6 +113,10 @@ pub struct Program {
     /// > If an encoding maps to a character name that does not exist in the Type 1 font program,
     /// > the .notdef glyph shall be substituted.
     assigned: Box<[bool; 256]>,
+    /// Every glyph's charstring as the program stores it, read on the first glyph drawn, for the
+    /// walk that finds the interpreter's defects first (ADR 4027); `None` inside where the section
+    /// does not read as `read-fonts` reads it.
+    stored: OnceLock<Option<glyphs_given::Stored>>,
 }
 
 impl std::fmt::Debug for Program {
@@ -122,6 +127,10 @@ impl std::fmt::Debug for Program {
             .field(
                 "codes the built-in encoding assigns",
                 &self.assigned.iter().filter(|slot| **slot).count(),
+            )
+            .field(
+                "charstrings read for the defect walk",
+                &self.stored.get().is_some_and(Option::is_some),
             )
             .finish()
     }
@@ -137,6 +146,7 @@ impl Program {
         Ok(Self {
             font: Type1Font::new(data).map_err(|e| malformed(&e))?,
             assigned: assigned_codes(data),
+            stored: OnceLock::new(),
         })
     }
 
@@ -241,6 +251,24 @@ impl Program {
             .draw(GlyphId::from(glyph), None, pen)
             .map_err(|e| malformed(&e))?;
         Ok(())
+    }
+
+    /// The construction in glyph `glyph`'s charstring that the dependency's interpreter evaluates
+    /// against the Adobe Type 1 Font Format, where it reaches one (`crate::upstream_defect`,
+    /// ADR 4027). `data` is the program this was parsed from.
+    ///
+    /// `None` also where the glyph cannot be walked: a section that does not read as `read-fonts`
+    /// reads it, or a walk that stops before it can tell. Such a glyph is drawn as before.
+    pub(crate) fn upstream_defect(
+        &self,
+        data: &[u8],
+        glyph: u16,
+    ) -> Option<crate::upstream_defect::Defect> {
+        let stored = self
+            .stored
+            .get_or_init(|| glyphs_given::Stored::of(data, self))
+            .as_ref()?;
+        crate::upstream_defect::type1::defect(&stored.charstring(glyph)?, &self.font)
     }
 
     /// The advance width one glyph's charstring states, in the program's own units.

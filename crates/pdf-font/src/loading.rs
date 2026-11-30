@@ -28,6 +28,7 @@ use pdf_render::{Path, PathCommand, Point};
 use pdf_syntax::{Dictionary, Document, Object};
 use skrifa::outline::OutlinePen;
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 
 mod advances;
@@ -944,6 +945,13 @@ pub struct LoadedFont {
     /// Cached outlines: a page reuses the same few dozen glyphs constantly, and
     /// re-extracting each one would dominate the render.
     outlines: Mutex<OutlineCache>,
+    /// Whether any glyph has been refused for a defect of the charstring interpreter and drawn as
+    /// `.notdef` (ADR 4027), so that a caller asks [`Self::notdef_stand_in`] for a drawn glyph
+    /// only once one has been: the question is a cache lookup per glyph shown otherwise.
+    stood_in: AtomicBool,
+    /// The program's CFF subroutines already proven to need no walk, so that one many glyphs
+    /// share is walked once per font (`embed::reach::CleanSubrs`, ADR 4027).
+    clean_subrs: Mutex<crate::embed::reach::CleanSubrs>,
     /// The inverse of the code-to-character mapping, built on first use by [`Self::code_for`].
     ///
     /// Lazy rather than built at load time because nothing on a page needs it: only a
@@ -1202,6 +1210,8 @@ impl LoadedFont {
             reader_chosen: CodeSet::default(),
             notdef_advanced: CodeSet::default(),
             outlines: Mutex::new(BTreeMap::new()),
+            stood_in: AtomicBool::new(false),
+            clean_subrs: Mutex::default(),
             codes_by_character: OnceLock::new(),
             agl_by_code: OnceLock::new(),
             hinting: OnceLock::new(),

@@ -6,6 +6,11 @@
 //! next `k` times: Adobe Technical Note #5177's ten levels of nesting, entered about `k`⁹ times.
 //! At `k` = 3 that is well inside `pdf_font::cff::CHARSTRING_OPERATIONS` and the glyph is drawn;
 //! at `k` = 5 it is past it, and the evaluator stops (ADR 2572).
+//!
+//! A glyph whose charstring reaches a construction the evaluator is known to draw wrong is refused
+//! before it runs, and `.notdef` is drawn in its place and named in the report with the defect
+//! (A1264, ADR 4027); the same program shape carries that case, with `exclam` using Technical Note
+//! #5177's `add`.
 
 #![expect(
     clippy::expect_used,
@@ -45,13 +50,17 @@ fn index(items: &[Vec<u8>]) -> Vec<u8> {
 /// A bare CFF of three glyphs under the predefined `ISOAdobe` charset — `.notdef`, `space` and
 /// `exclam` — whose `exclam` draws a triangle and calls a fan-out of `k` calls at ten levels.
 fn hostile_cff(k: usize) -> Vec<u8> {
+    cff_of(&fan_out(k), fan_out_exclam(), Vec::new())
+}
+
+/// Global subroutines 0 to 9, each calling the next `k` times.
+fn fan_out(k: usize) -> Vec<Vec<u8>> {
     const CALLGSUBR: u8 = 29;
     const RETURN: u8 = 11;
-    const ENDCHAR: u8 = 14;
     const LEVELS: u8 = 10;
     // Fewer than 1240 subroutines: the bias is 107, and a one-byte operand `v` is written as
     // `v + 139`, so subroutine `i` is named by the byte `i + 32`.
-    let subrs = (0..LEVELS)
+    (0..LEVELS)
         .map(|level| {
             let mut subr = Vec::new();
             if level + 1 < LEVELS {
@@ -62,16 +71,28 @@ fn hostile_cff(k: usize) -> Vec<u8> {
             subr.push(RETURN);
             subr
         })
-        .collect::<Vec<_>>();
-    // `0 0 rmoveto 100 0 rlineto 0 100 rlineto`, then subroutine 0, then `endchar`.
-    let exclam = vec![
-        139, 139, 21, 239, 139, 5, 139, 239, 5, 32, CALLGSUBR, ENDCHAR,
-    ];
-    let glyphs = index(&[vec![ENDCHAR], vec![ENDCHAR], exclam]);
+        .collect::<Vec<_>>()
+}
+
+/// `0 0 rmoveto 100 0 rlineto 0 100 rlineto`, then global subroutine 0, then `endchar`.
+fn fan_out_exclam() -> Vec<u8> {
+    vec![139, 139, 21, 239, 139, 5, 139, 239, 5, 32, 29, 14]
+}
+
+/// A bare CFF of `.notdef`, `space` and `exclam` under the predefined `ISOAdobe` charset, with
+/// the global subroutines, `exclam` and `.notdef` given.
+fn cff_of(subrs: &[Vec<u8>], exclam: Vec<u8>, notdef: Vec<u8>) -> Vec<u8> {
+    const ENDCHAR: u8 = 14;
+    let notdef = if notdef.is_empty() {
+        vec![ENDCHAR]
+    } else {
+        notdef
+    };
+    let glyphs = index(&[notdef, vec![ENDCHAR], exclam]);
 
     let name = index(&[b"Hostile".to_vec()]);
     let strings = index(&[]);
-    let global = index(&subrs);
+    let global = index(subrs);
     // The Top DICT is one item of `29 <offset> 17`: a count, an offset size, two offsets and six
     // bytes, after the four-byte header and the Name INDEX.
     let charstrings_at = 4 + name.len() + 2 + 1 + 2 * 4 + 6 + strings.len() + global.len();
@@ -98,7 +119,11 @@ fn hostile_cff(k: usize) -> Vec<u8> {
 
 /// One page showing `!` through `/F1`, a simple Type 1 font embedding [`hostile_cff`]`(k)`.
 fn page(k: usize) -> Document {
-    let program = hostile_cff(k);
+    page_of(hostile_cff(k))
+}
+
+/// One page showing `!` through `/F1`, a simple Type 1 font embedding `program`.
+fn page_of(program: Vec<u8>) -> Document {
     let content = "BT /F1 48 Tf 100 100 Td (!) Tj ET";
     let objects: Vec<Vec<u8>> = vec![
         b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
@@ -201,4 +226,37 @@ fn the_same_glyph_inside_the_budget_is_drawn_and_reports_nothing() {
         "the refused glyph puts no mark on the page ({refused_commands} commands against \
          {drawn_commands}): {refused}"
     );
+}
+
+#[test]
+fn a_glyph_the_evaluator_would_draw_wrong_is_drawn_as_notdef_and_named_with_its_defect() {
+    // `exclam` is `0 0 rmoveto 10 20 add 0 rlineto endchar`, Technical Note #5177 section 4.4's
+    // `add`, which the evaluator does not implement (review 2345, T02); `.notdef` is `0 0 rmoveto
+    // 0 100 rlineto 100 0 rlineto endchar`.
+    let notdef = vec![139, 139, 21, 139, 239, 5, 239, 139, 5, 14];
+    let exclam = vec![139, 139, 21, 149, 159, 12, 10, 139, 5, 14];
+    let (reported, commands) = interpreted(&page_of(cff_of(&[], exclam, notdef.clone())));
+    assert!(
+        reported.contains(
+            "font /F1: glyph 2 is refused: the charstring interpreter does not implement the Type \
+             2 operator add"
+        ) && reported.contains("doc/upstream/read-fonts-type2-arithmetic-operators.md"),
+        "the refusal names the font, the glyph, the defect and its draft: {reported}"
+    );
+    assert!(
+        reported.contains("1 of the code(s) the page shows through it draw .notdef"),
+        "and counts the codes it cost: {reported}"
+    );
+    assert!(
+        !reported.contains("evaluator refuses"),
+        "the evaluator was never asked, so it refused nothing: {reported}"
+    );
+    // `.notdef` is drawn: the same page whose `exclam` *is* that `.notdef`'s charstring draws as
+    // many commands.
+    let (_, as_notdef) = interpreted(&page_of(cff_of(&[], notdef.clone(), notdef)));
+    assert_eq!(
+        commands, as_notdef,
+        "the stand-in is the program's .notdef: {reported}"
+    );
+    assert!(commands > 0);
 }
