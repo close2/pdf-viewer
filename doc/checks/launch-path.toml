@@ -229,8 +229,8 @@
 # worker cannot be counted where it runs — its confinement does not hold under valgrind — so the
 # run is made by `pdf-script-worker`'s example `script_first_run` on the `Request` the worker's
 # host builds from the same event; the process, its confinement and the frames are the clocks'
-# alone. Not in this gate's own binary: linking the engine there moved every row's
-# `open_anon_mib`. Banded where the clock is.
+# alone. Not in this gate's own binary, which stands for a host, and a host does not link the
+# engine (the example's module comment). Banded where the clock is.
 #
 # **And the warm open is taken from warm cores** (ADR 1621): its child keeps every core it may run
 # on busy for 30 ms first, as every round of the turn gate does (ADR 1577), because a figure of a
@@ -453,14 +453,17 @@ clock_bands = machine
 # pixels, and a fitted stroke queues no parallel sheet on the device. 4.879 to 5.785 MiB over the
 # five runs since, rounds 2259 (two), 2262, 2264 and 2266, this file's allocation rule.
 peak_anon_mib = 4.0 .. 6.5
-# **What an open allocates, and no longer the open's whole `VmHWM`** (ADR 2244). That figure was
-# seven parts in eight the test binary's and the C library's resident text, so it moved with the
-# page cache: one binary at one path read 8.51 and then 9.89 MiB here in one hold on 2026-10-22,
-# and this row's band was 5 .. 9, while what the open allocated stayed at 0.8 MiB. The figure is
-# now the anonymous high-water of a child of its own with its huge pages off (ADR 1902's child),
-# the whole one printed beside it. This file's allocation rule over twelve children of HEAD on
-# 2026-10-23, 0.801 to 0.805 MiB; the base of batches 104 to 108, `5ded4916`, read the same.
-open_anon_mib = 0.5 .. 1.0
+# **What an open allocates, and neither the open's whole `VmHWM` nor what its process held before
+# the open.** The whole `VmHWM` is seven parts in eight the test binary's and the C library's
+# resident text, so it moves with the page cache (ADR 2244). The anonymous high-water alone still
+# carries the pages the dynamic loader wrote relocating the binary's writable segment, which grow
+# with code anywhere in the workspace: a 64 KiB relocated `static` moved every row's by 0.059 to
+# 0.066 MiB with the open unchanged (ADR 4055). So the figure is the anonymous high-water of a
+# child of its own with its huge pages off (ADR 1902's child) less its anonymous pages just before
+# the open; that child's figure is the same to the kibibyte from child to child and between those
+# two layouts, so the band is this file's allocation rule with the rounding to a tenth of a
+# mebibyte rather than half (ADR 4055). Twelve children of `9d2280faa` on 2026-11-30, 0.324 MiB.
+open_anon_mib = 0.2 .. 0.4
 read_kib = 86 .. 92
 read_calls = 23 .. 27
 # What this program's own object executes (ADR 2666): 2201.3 thousand in four children of HEAD on
@@ -493,8 +496,8 @@ clock_bands = machine
 # 2730): 11.68 to 12.68 MiB over five runs on 2026-11-06, this file's allocation rule.
 # Moved for ADR 3765, as the first row: 8.590 to 9.238 MiB over the same five runs.
 peak_anon_mib = 7.5 .. 10.5
-# ADR 2244 (see the first row): 1.273 MiB in all twelve children.
-open_anon_mib = 1.0 .. 1.5
+# ADR 4055 (see the first row): 0.813 MiB in all twelve children.
+open_anon_mib = 0.7 .. 0.9
 read_kib = 115 .. 121
 read_calls = 28 .. 32
 # What this program's own object executes (ADR 2666): 10098.1 thousand in four children of HEAD built
@@ -525,9 +528,8 @@ clock_bands = machine
 # Beyond the device's own allocation (ADR 2667), the device's taken unpinned as the gate runs (ADR
 # 2730): 17.44 to 18.32 MiB over five runs on 2026-11-06, this file's allocation rule.
 peak_anon_mib = 15.5 .. 20.5
-# ADR 2244 (see the first row): 3.637 to 4.047 MiB over twelve children, varying from child to
-# child as `5ded4916`'s did, 3.637 to 4.051.
-open_anon_mib = 3.0 .. 4.5
+# ADR 4055 (see the first row): 2.969 MiB in all twelve children.
+open_anon_mib = 2.6 .. 3.3
 read_kib = 99 .. 105
 read_calls = 25 .. 29
 # What this program's own object executes (ADR 2666): 54067.8 thousand in two children of this tree
@@ -568,8 +570,8 @@ clock_bands = machine
 # Beyond the device's own allocation (ADR 2667): the band 38.5 .. 58.5 less the notebook's bring-up,
 # 5.309 MiB (mesa 26.2.4, the same week), rounded outwards to half a mebibyte.
 peak_anon_mib = 33.0 .. 53.5
-# ADR 2244 (see the first row): 0.730 MiB in all twelve children.
-open_anon_mib = 0.5 .. 1.0
+# ADR 4055 (see the first row): 0.266 MiB in all twelve children.
+open_anon_mib = 0.2 .. 0.3
 read_kib = 83 .. 87
 read_calls = 23 .. 27
 # What this program's own object executes (ADR 2666): 1744.4 thousand in four children of HEAD on
@@ -617,8 +619,8 @@ clock_bands = machine
 # Beyond the device's own allocation (ADR 2667), the device's taken unpinned as the gate runs (ADR
 # 2730): 1.45 to 2.50 MiB over five runs on 2026-11-06, this file's allocation rule.
 peak_anon_mib = 1.0 .. 3.0
-# ADR 2244 (see the first row): 0.590 to 0.594 MiB over twelve children.
-open_anon_mib = 0.5 .. 1.0
+# ADR 4055 (see the first row): 0.117 MiB in all twelve children.
+open_anon_mib = 0.1 .. 0.2
 # Moved for ADR 1543 (see the first row): 99 → 87 KiB in 26 → 24 calls, and 1821.4 → 1160.3
 # thousand instructions.
 read_kib = 85 .. 90
@@ -661,8 +663,8 @@ clock_bands = machine
 # Beyond the device's own allocation (ADR 2667), the device's taken unpinned as the gate runs (ADR
 # 2730): 3.89 to 5.29 MiB over five runs on 2026-11-06, this file's allocation rule.
 peak_anon_mib = 3.5 .. 6.0
-# ADR 2244 (see the first row): 0.582 MiB in all twelve children.
-open_anon_mib = 0.5 .. 1.0
+# ADR 4055 (see the first row): 0.113 MiB in all twelve children.
+open_anon_mib = 0.1 .. 0.2
 read_kib = 40 .. 44
 read_calls = 29 .. 33
 # What this program's own object executes (ADR 2666): 396.5 thousand in four children of HEAD on

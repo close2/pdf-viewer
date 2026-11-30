@@ -19,11 +19,13 @@
 //! function, [`the_script_stage_s_first_run`], which callgrind collects inside alone. The process,
 //! its confinement and the frames both ways are the clocks' and are not here.
 //!
-//! **A program of its own, not a phase of the launch gate's test binary**, because linking the
-//! engine into that binary doubled its relocated read-only data (410 to 824 KB of
-//! `.data.rel.ro`), which the dynamic loader writes at every start, and so moved every row's
-//! `open_anon_mib` by about four tenths of a mebibyte: the figure beside it would have moved the
-//! figures it stands beside.
+//! **A program of its own, not a phase of the launch gate's test binary**, because that binary
+//! stands for a viewer host, and a host does not link the engine: it starts the worker, which
+//! does. Linking the engine there doubled the binary's relocated read-only data (410 to 824 KB of
+//! `.data.rel.ro`), which the dynamic loader writes at every start. The gate's banded figures no
+//! longer count those pages, since `open_anon_mib` is taken beyond what its child held before the
+//! open (ADR 4055), but the whole-process figures printed beside them do, and they would then
+//! describe a program no reader runs.
 //!
 //! Prints one line, `measured pages=<n> runs=<n> finished=<0|1>`: the gate checks that the open
 //! sequence ran a script and that the first run finished, because a stage that ran nothing would
