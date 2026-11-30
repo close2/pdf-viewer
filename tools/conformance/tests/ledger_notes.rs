@@ -323,3 +323,49 @@ fn every_out_of_scope_row_names_its_exclusion_and_quotes_its_clause() {
         rows.saturating_sub(headings)
     );
 }
+
+/// What the rich media rows said of the tree before its players took the assets, each a sentence
+/// that contradicts the code the rows name (review 2391 finding Y06).
+const RICH_MEDIA_STALE: [&str; 4] = [
+    "never handed to a player",
+    "are not built",
+    "is planned in",
+    "are planned in",
+];
+
+/// §13.7's rows state what the code does: a settled or partial row says none of the sentences
+/// that described the tree before `pdf_model::media::rich_media` played a configuration's assets,
+/// and a row whose note says its assets or configurations are played names that module among its
+/// code (ADR 4074).
+#[test]
+fn the_rich_media_rows_state_what_the_players_do() {
+    let root = conformance::workspace_root();
+    let ledger = Ledger::read(&root.join(conformance::LEDGER)).expect("the ledger");
+    let mut wrong = Vec::new();
+    for row in &ledger.rows {
+        let clause = row.clause.to_string();
+        if !(clause == "13.7" || clause.starts_with("13.7."))
+            || !matches!(row.status, Status::Implemented | Status::Partial)
+        {
+            continue;
+        }
+        let Some(note) = &row.note else { continue };
+        for stale in RICH_MEDIA_STALE {
+            if note.contains(stale) {
+                wrong.push(format!("{clause}: says {stale:?}"));
+            }
+        }
+        let plays = note.contains("is played where") || note.contains("activation's configuration");
+        if plays
+            && !row
+                .code
+                .iter()
+                .any(|path| path == "crates/pdf-model/src/media/rich_media.rs")
+        {
+            wrong.push(format!(
+                "{clause}: says the players take its content and names no `media/rich_media.rs`"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

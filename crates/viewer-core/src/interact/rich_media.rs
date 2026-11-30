@@ -30,7 +30,8 @@
 //! configuration the players do not take — keeps ADR 3819's answer on a press: said by name, the
 //! annotation in §13.7.2.1's inactive state, and the assets handed over as files to save (ADR
 //! 2399), with the view it would have invoked said as `pdf_model` reads it (ADR 3881). A page's
-//! condition activates nothing such, and says nothing either: no person asked.
+//! condition activates nothing such and hands nothing over, since no person asked, but says the
+//! refusal with the condition named, as a press does (ADR 4073).
 
 use pdf_model::action::Trigger;
 use pdf_model::media::rich_media::{self, Activation, Deactivation};
@@ -141,25 +142,41 @@ pub(super) fn raised(
             crate::MediaOperation::Stop,
         ));
     }
-    if activates
-        && let Ok(activated) = rich_media::activated(
-            &open.document,
-            dict,
-            super::deprecated_media::processor(open),
-        )
-    {
-        let condition = if event == Trigger::PageOpen {
-            "its page became the current page (Table 335's /Condition PO)"
-        } else {
-            "its page became visible (Table 335's /Condition PV)"
-        };
-        played(
+    if !activates {
+        return;
+    }
+    let condition = if event == Trigger::PageOpen {
+        "its page became the current page (Table 335's /Condition PO)"
+    } else {
+        "its page became visible (Table 335's /Condition PV)"
+    };
+    // The settings' notes and a refusal are said whoever asked (principle 1), as a press's are;
+    // nothing is handed over as a file, since no person asked for one (ADR 4073).
+    let subject = format!("this rich media annotation, activated because {condition},");
+    outcome.notes.extend(
+        settings
+            .notes
+            .iter()
+            .map(|note| format!("{subject} — {note}")),
+    );
+    match rich_media::activated(
+        &open.document,
+        dict,
+        super::deprecated_media::processor(open),
+    ) {
+        Ok(taken) => played(
             open,
-            activated,
+            taken,
             (annotation, dict),
             &format!("this rich media annotation is activated because {condition}"),
             outcome,
-        );
+        ),
+        Err(why) => {
+            outcome.notes.push(format!(
+                "{subject} shows no content — {why} (ISO 32000-2 §13.7), so it keeps its normal \
+                 appearance, §13.7.2.1's inactive state"
+            ));
+        }
     }
 }
 

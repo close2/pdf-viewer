@@ -220,6 +220,34 @@ fn page_open_and_page_visible_activate_the_annotation_on_its_page() {
     }
 }
 
+/// A configuration the players refuse, activated by its page rather than by a press, is said with
+/// the condition that activated it, as a press's refusal is (ISO 32000-2 §13.7, Table 335's `PO`
+/// and `PV`; principle 1): a `3D` configuration by its exclusion, and a `Video` instance whose
+/// asset is a sound by Table 343's sentence. The wrong answer this excludes is the refusal dropped
+/// because no person pressed.
+#[test]
+fn a_refused_configuration_activated_by_its_page_is_said() {
+    for condition in ["PO", "PV"] {
+        let settings = format!("<< /Activation << /Condition /{condition} >> >>");
+        for (kind, media_type, reason) in [
+            ("3D", "model#2Fu3d", "U3D and PRC"),
+            ("Video", "audio#2Fwav", "Table 343"),
+        ] {
+            let (_, _, presented) = opened(document(0, &settings, kind, media_type));
+            assert!(
+                played(&presented).is_empty(),
+                "{condition} {kind}: {presented:?}"
+            );
+            let said = said(&presented);
+            assert!(
+                said.iter().any(|sentence| sentence.contains(reason)
+                    && sentence.contains(&format!("/Condition {condition}"))),
+                "{condition} {kind}: {said:?}"
+            );
+        }
+    }
+}
+
 /// `PC` and `PI` deactivate the annotation when its page stops being current or visible — a stop
 /// asked of whatever plays associated with it — and the default `XD` leaves that to the reader.
 #[test]

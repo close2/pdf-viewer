@@ -243,16 +243,22 @@ pub fn activated(
         background: None,
         window: None,
     };
+    // ISO 32000-2 §13.7.2.2.5:
+    //
+    // > The visibility of the Toolbar is specified, and it will only take effect if the
+    // > RichMediaConfiguration subtype is 3D.
+    //
+    // A `Sound` or `Video` configuration's `/Toolbar` therefore decides nothing, and one stated is
+    // said as set aside (ADR 4072).
+    if let Some(stated) = shown.toolbar {
+        notes.push(format!(
+            "Table 338's /Toolbar {stated} is set aside for a {kind_said} configuration: \
+             §13.7.2.2.5 gives it effect only where the configuration's subtype is 3D"
+        ));
+    }
     if !video {
         // A sound shows nothing in a rectangle or a window, so the annotation keeps its
-        // appearance whichever style is stated, and a toolbar would have no pictures to stand by.
-        if shown.toolbar {
-            notes.push(
-                "Table 338's /Toolbar true is set aside for a Sound configuration, whose player \
-                 shows nothing to stand a toolbar beside"
-                    .to_owned(),
-            );
-        }
+        // appearance whichever style is stated.
         return Ok(Activated { clip, notes });
     }
     present(document, &mut clip, &shown, processor, &mut notes);
@@ -268,9 +274,10 @@ fn present(
     processor: Processor<'_>,
     notes: &mut Vec<String>,
 ) {
-    // Table 338's /Toolbar, "a toolbar should be displayed when the annotation is activated",
-    // is the player's controller bar, drawn over the pictures (ADR 3866).
-    clip.playing.controls = shown.toolbar;
+    // The controller bar over the pictures is shown whatever the document states: §13.7.2.2.5
+    // gives Table 338's /Toolbar no effect for a video, so the bar is this program's choice, made
+    // so that the reader can always stop or seek what a document starts (ADR 4072, A1388).
+    clip.playing.controls = true;
     match shown.style {
         Style::Windowed(window) if processor.screens.windows && processor.screens.placed => {
             let right_to_left = crate::structure::document_language(document)
@@ -335,9 +342,11 @@ pub struct Presentation {
     /// `/Transparent`: "whether the page content shall be displayed through the transparent areas
     /// of the rich media content"; `false`, the default.
     pub transparent: bool,
-    /// `/Toolbar`: "If true, a toolbar should be displayed when the annotation is activated and
-    /// given focus"; "false otherwise" than for `3D` content, the default here.
-    pub toolbar: bool,
+    /// `/Toolbar` as the dictionary states it, and `None` where it states none: "If true, a
+    /// toolbar should be displayed when the annotation is activated and given focus". §13.7.2.2.5
+    /// gives it effect only for a `3D` configuration, so for the `Sound` and `Video` ones read here
+    /// it is kept only to be said as set aside (ADR 4072).
+    pub toolbar: Option<bool>,
     /// `/PassContextClick`: "whether a contextual click on the rich media annotation is passed to
     /// the media player run time or shall be handled natively"; `false`, the default.
     pub pass_context_click: bool,
@@ -463,7 +472,7 @@ impl RichMediaWindow {
 }
 
 /// Table 338's presentation the activation states, with Tables 339 and 340's defaults where it
-/// states none: `Embedded`, opaque, no toolbar, the context click this program's.
+/// states none: `Embedded`, opaque, no `/Toolbar` stated, the context click this program's.
 ///
 /// A value of a type or name the tables do not list is said and read as the default; a `/Min`
 /// past `/Max` is read swapped and a `/Default` outside them held to the nearer, each said, so
@@ -478,7 +487,7 @@ pub fn presentation(document: &Document, activation: Option<&Dictionary>) -> Pre
     let mut out = Presentation {
         style: Style::Embedded,
         transparent: false,
-        toolbar: false,
+        toolbar: None,
         pass_context_click: false,
         notes: Vec::new(),
     };
@@ -497,7 +506,11 @@ pub fn presentation(document: &Document, activation: Option<&Dictionary>) -> Pre
         }
     };
     let transparent = flag("Transparent", false);
-    let toolbar = flag("Toolbar", false);
+    // Stated or not is what is kept, so the default stands for a value of another type.
+    let toolbar = match document.get_key(dict, "Toolbar") {
+        Object::Null => None,
+        _ => Some(flag("Toolbar", false)),
+    };
     let pass_context_click = flag("PassContextClick", false);
     let navigation_pane = flag("NavigationPane", false);
     out.transparent = transparent;
@@ -1099,15 +1112,17 @@ mod tests {
     }
 
     /// Table 338's default `Embedded` plays a video in the annotation's rectangle over an opaque
-    /// background; `/Transparent` true paints that background at no opacity; `/Toolbar` true is the
-    /// controller bar; `/PassContextClick` true is said, the context click staying this program's.
+    /// background; `/Transparent` true paints that background at no opacity; `/PassContextClick`
+    /// true is said, the context click staying this program's. The controller bar is shown
+    /// whatever `/Toolbar` states, which §13.7.2.2.5 gives effect only for `3D` (ADR 4072): the
+    /// wrong answer this excludes is `/Toolbar` deciding a video's bar.
     #[test]
-    fn embedded_is_the_rectangle_opaque_unless_transparent_and_the_toolbar_is_the_bar() {
+    fn embedded_is_the_rectangle_opaque_unless_transparent_and_a_video_always_has_its_bar() {
         let doc = rich_media("<< >>", "Video", "video#2Fmp4");
         let played = activated(&doc, &annotation(&doc), windowing()).expect("a video");
         let background = played.clip.background.expect("Embedded, the default");
         assert!((background.opacity - 1.0).abs() < f32::EPSILON);
-        assert!(played.clip.window.is_none() && !played.clip.playing.controls);
+        assert!(played.clip.window.is_none() && played.clip.playing.controls);
         assert!(played.notes.is_empty(), "{:?}", played.notes);
         let doc = rich_media(
             "<< /Activation << /Presentation << /Style /Embedded /Transparent true /Toolbar true \
@@ -1121,7 +1136,15 @@ mod tests {
             background.opacity.abs() < f32::EPSILON,
             "the page shows through"
         );
-        assert!(played.clip.playing.controls, "Table 338's /Toolbar");
+        assert!(played.clip.playing.controls, "the bar, as with no /Toolbar");
+        assert!(
+            played
+                .notes
+                .iter()
+                .any(|note| note.contains("/Toolbar true is set aside")),
+            "{:?}",
+            played.notes
+        );
         assert!(
             played
                 .notes
@@ -1134,6 +1157,24 @@ mod tests {
             played.clip.unhonoured.is_empty(),
             "{:?}",
             played.clip.unhonoured
+        );
+        let doc = rich_media(
+            "<< /Activation << /Presentation << /Toolbar false >> >> >>",
+            "Video",
+            "video#2Fmp4",
+        );
+        let played = activated(&doc, &annotation(&doc), windowing()).expect("a video");
+        assert!(
+            played.clip.playing.controls,
+            "/Toolbar false decides nothing"
+        );
+        assert!(
+            played
+                .notes
+                .iter()
+                .any(|note| note.contains("/Toolbar false is set aside")),
+            "{:?}",
+            played.notes
         );
     }
 

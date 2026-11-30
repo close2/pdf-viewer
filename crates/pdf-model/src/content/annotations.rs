@@ -143,7 +143,7 @@ impl Interpreter<'_> {
         // table's `/B` over it, after whatever the annotation draws (ADR 3407).
         // On the screen alone and only where the annotation is shown: a printed sheet plays
         // nothing, and §12.5.3's Hidden and `NoView` leave no rectangle on the screen to play in.
-        let playing = id
+        let mut playing = id
             .and_then(|id| {
                 self.view
                     .playing_in()
@@ -154,6 +154,16 @@ impl Interpreter<'_> {
                 self.view.purpose() == crate::optional_content::Purpose::View
                     && crate::annotation::displayed(self.document, dict, view)
             });
+        // ISO 32000-2 §13.7.2.3.5, of a rich media view's snapshot:
+        //
+        // > If the Snapshot entry exists, the image it describes shall be displayed in place of the
+        // > current artwork.
+        //
+        // and Table 338's `/Transparent` false draws "the rich media artwork ... over an opaque
+        // background prior to composition over the page content". The snapshot stands where the
+        // artwork would, so the background a clip plays over goes under it, never over it (ADR 4071).
+        let snapshot = view.snapshot;
+        let page_base = base;
         match crate::annotation::decide(
             self.document,
             dict,
@@ -213,6 +223,9 @@ impl Interpreter<'_> {
                 } else {
                     false
                 };
+                if snapshot && let Some(background) = playing.take() {
+                    self.draw_playing(dict, background, page_base);
+                }
                 if !skipped {
                     // Before the drawing, as a `Do` notes its form before running it: a form the
                     // appearance draws is inside it, and is met first in the reverse search (ADR 3030).

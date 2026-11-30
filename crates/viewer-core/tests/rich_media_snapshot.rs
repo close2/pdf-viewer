@@ -229,6 +229,61 @@ fn the_snapshot_stands_in_for_the_appearance_while_the_player_holds_the_clip() {
     );
 }
 
+/// The default configuration — `Video`, `Embedded`, `/Transparent` false — plays in the
+/// annotation's rectangle over Table 338's opaque background, which the window says with
+/// `PlayingIn` as the player takes the clip. Table 338: "If false, the rich media artwork shall be
+/// drawn over an opaque background prior to composition over the page content", and the snapshot
+/// is "displayed in place of the current artwork" (§13.7.2.3.5), so it stands above that
+/// background, never under it (ADR 4071). The wrong answer this excludes is the background painted
+/// over the snapshot for the whole hold.
+#[test]
+fn the_snapshot_stands_above_the_opaque_background_the_clip_plays_over() {
+    let (mut viewer, _) = opened(document("Video", "video#2Fmp4"));
+    let events = pressed(&mut viewer);
+    let screen = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Media {
+                sound: Some(sound), ..
+            } => sound.screen,
+            _ => None,
+        })
+        .expect("an embedded video plays in the annotation's rectangle");
+    assert!(
+        (screen.background.opacity - 1.0).abs() < f32::EPSILON,
+        "Table 338's /Transparent false: {screen:?}"
+    );
+    let playing = |viewer: &mut Viewer, screen| -> Vec<Event> {
+        viewer
+            .handle(Command::PlayingIn {
+                document: DOCUMENT,
+                screen,
+            })
+            .collect()
+    };
+
+    let events = playing(&mut viewer, Some(screen));
+    assert_eq!(
+        drawn(&mut viewer, &events),
+        Some([0, 0, 0]),
+        "before a player holds the clip, the rectangle is the background it plays over"
+    );
+    let events = in_hand(&mut viewer, true);
+    assert_eq!(
+        drawn(&mut viewer, &events),
+        Some(RED),
+        "while held, the snapshot stands above the background"
+    );
+
+    in_hand(&mut viewer, false);
+    let events = playing(&mut viewer, None);
+    assert_eq!(
+        drawn(&mut viewer, &events),
+        Some(GREEN),
+        "the appearance once the clip has left the players and the rectangle"
+    );
+}
+
 /// A clip with sound and pictures is held by two players, which each say so: the snapshot stands
 /// until both have let it go, and a player saying again what it said changes nothing.
 #[test]
