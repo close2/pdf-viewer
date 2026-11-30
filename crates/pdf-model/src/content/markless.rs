@@ -19,7 +19,9 @@
 //!
 //! - **Does it mark at all?** ([`Question::Markless`], ADR 4075.) A form whose operators only set
 //!   state, build a path and end it unpainted, and invoke forms of which the same is true, leaves
-//!   nothing — no mark, no text, no report entry — wherever it is invoked, and is not read.
+//!   nothing — no mark, no text, no report entry — wherever it is invoked, and is not read. One
+//!   whose reading leaves besides a report the file earns the same way at every invocation is
+//!   read once a page to say it and not again ([`Reading::ReadOnce`], ADR 4103).
 //! - **Does it leave anything but marks?** ([`Question::MarksOnly`], ADR 4076.) Step c) of the same
 //!   list clips the form to its `/BBox`, and §8.5.4 makes a clip an
 //!   intersection, so where the box, where the CTM puts it, and the clip in force do not meet,
@@ -39,13 +41,36 @@
 //! are that `Do`'s — and only its content is what is not read. A stream ended short, damaged, lexed
 //! with a repair, or holding a cycle answers no to both questions, and is read.
 //!
+//! # Which reports a form decided once may leave
+//!
+//! A report is a statement about the file, and the page's report and repair log are sets, so a
+//! report said at one invocation is said for every invocation that would say it again. What makes
+//! a report safe to say once is that it would be said again: that it depends on the form's bytes
+//! and on what names it, and on nothing the invocation brings. Three kinds are, and are admitted
+//! (ADR 4103):
+//!
+//! - a `Do` whose name the resources do not define, or define as something other than a stream
+//!   (Table 86's operand, which `draw_xobject` reports whatever the state, since a form decided
+//!   here opens no marked content and states no `/OC` that could hide it);
+//! - a reached form whose `/Matrix` or `/BBox` is not the numbers Table 93 asks for, or whose
+//!   `/Resources` is not a dictionary — a repair logged at the content that invoked it;
+//! - a keyword Table 50 does not list, which §7.8.2 makes an error outside a compatibility section,
+//!   and a compatibility section is the stream's own (`BX` and `EX` are not admitted here).
+//!
+//! The reports that do depend on the invocation are left to the reading: the nesting past
+//! [`MAX_FORM_DEPTH`], which depends on where the form is invoked and is answered by
+//! [`Answer::Yes`]'s depth; `Text`'s count of operations shown with no font, which counts
+//! invocations (and text is read anyway); and a marked-content sequence's record that a refusal
+//! happened inside it, which belongs to the sequence that invokes the form — so a form not read
+//! raises in the sequence what its one reading raised.
+//!
 //! What either answer misses is a form that is read: the price of a missed answer is time, and the
 //! time a hostile file can spend that way is the reader's to stop (ADR 1809, ADR 4077).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use pdf_syntax::{Dictionary, Name, Object, Stream};
+use pdf_syntax::{Dictionary, Name, Object, ObjectId, Stream};
 
 use super::reader::{NestedContent, Operator, Strings, inline_dictionary};
 use super::run::{Step, next_step};
@@ -66,7 +91,10 @@ enum Answer {
     /// Yes, and the longest chain of forms below it that a reading would have entered: a form
     /// reaching none is `0`. [`Interpreter::run`] reports a nesting past [`MAX_FORM_DEPTH`], so a
     /// reading at a depth that would have reached it is a reading that leaves a report.
-    Yes { below: usize },
+    ///
+    /// `reports` is whether a reading leaves a report the file earns the same way at every
+    /// invocation (ADR 4103) — the module's three kinds, here or in a form below.
+    Yes { below: usize, reports: bool },
     /// No — or not decidable from the bytes, which is the same answer.
     No,
     /// Being decided further up this scan's own stack: a form reached again is a cycle, and a
@@ -86,6 +114,23 @@ struct Known {
     answer: Answer,
 }
 
+/// The form a `Do` names, as the page's reports of its one reading know it: the stream's address and
+/// the page resources' address, as [`FormVerdicts`] keys them, and the object the `Do` reached it
+/// through, which is the content site the reading's own `Do`s log at.
+type SaidKey = (usize, usize, Option<ObjectId>);
+
+/// What a `Do` does with a form's content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reading {
+    /// Read it, as every form not decided here is read.
+    Read,
+    /// Leave it unread: it leaves nothing, or nothing this page does not hold already.
+    Unread,
+    /// Read it this once: it leaves reports the file earns at every invocation and nothing else,
+    /// and this page holds none of them yet. [`Interpreter::said`] records the reading.
+    ReadOnce(SaidKey),
+}
+
 /// One interpretation's answers, one table per question.
 ///
 /// A key is the stream's address and the page resources' address. The second is there because
@@ -98,6 +143,10 @@ pub(super) struct FormVerdicts {
     markless: HashMap<(usize, usize), Known>,
     /// Answers to [`Question::MarksOnly`].
     marks_only: HashMap<(usize, usize), Known>,
+    /// The forms read once for their reports (ADR 4103), each with how many notes its reading
+    /// raised. No stream is held here: a key is in this table only once [`Self::markless`] holds
+    /// its stream and its resources under the same two addresses.
+    said: HashMap<SaidKey, usize>,
 }
 
 impl FormVerdicts {
@@ -131,24 +180,58 @@ struct Scan {
     clip_pending: bool,
     /// The longest chain of forms below this one.
     below: usize,
+    /// Whether a reading leaves a report the file earns at every invocation (ADR 4103).
+    reports: bool,
 }
 
 impl Interpreter<'_> {
-    /// Whether the content of `stream`, a form whose `Do` has read its dictionary, need not be read
-    /// at the current depth (ADR 4075): it leaves nothing in any state it is invoked in.
+    /// Whether the content of `stream`, a form whose `Do` has read its dictionary and which the
+    /// `Do` reached through `named`, is read at the current depth.
     ///
-    /// `false` wherever a ledger is kept: a ledger asks for every lookup every route makes, and a
-    /// form not read makes none (ADR 1055).
-    pub(super) fn reads_nothing(&mut self, stream: &Arc<Stream>) -> bool {
+    /// Unread where it leaves nothing in any state it is invoked in (ADR 4075), or where it leaves
+    /// besides only reports the file earns at every invocation and this page has read it once
+    /// already, in which case the notes its reading raised are raised again for the sequence that
+    /// encloses this `Do` (ADR 4103).
+    ///
+    /// Always read wherever a ledger is kept: a ledger asks for every lookup every route makes,
+    /// and a form not read makes none (ADR 1055).
+    pub(super) fn form_reading(
+        &mut self,
+        stream: &Arc<Stream>,
+        named: Option<ObjectId>,
+    ) -> Reading {
         if self.ledger.is_some() {
-            return false;
+            return Reading::Read;
         }
         match self.decide(Question::Markless, stream, 0) {
             // The form's own content is read at `self.nesting`, and the deepest form below it one
             // level per form further down; `run` reports a reading at `MAX_FORM_DEPTH`.
-            Answer::Yes { below } => self.nesting.saturating_add(below) < MAX_FORM_DEPTH,
-            Answer::No | Answer::Deciding => false,
+            Answer::Yes { below, .. } if self.nesting.saturating_add(below) >= MAX_FORM_DEPTH => {
+                Reading::Read
+            }
+            Answer::Yes { reports: false, .. } => Reading::Unread,
+            Answer::Yes { reports: true, .. } => {
+                let key = (
+                    Arc::as_ptr(stream) as usize,
+                    Arc::as_ptr(&self.page_resources) as usize,
+                    named,
+                );
+                match self.forms.said.get(&key) {
+                    Some(&raised) => {
+                        self.notes_raised = self.notes_raised.saturating_add(raised);
+                        Reading::Unread
+                    }
+                    None => Reading::ReadOnce(key),
+                }
+            }
+            Answer::No | Answer::Deciding => Reading::Read,
         }
+    }
+
+    /// Records that the form [`Reading::ReadOnce`] named was read, raising `raised` notes: every
+    /// later invocation on this page is left unread.
+    pub(super) fn said(&mut self, key: SaidKey, raised: usize) {
+        self.forms.said.insert(key, raised);
     }
 
     /// Whether the content of `stream` leaves nothing but marks its `/BBox` confines (ADR 4076).
@@ -233,8 +316,15 @@ impl Interpreter<'_> {
                     }
                     pending.push(Object::Dictionary(inline_dictionary(&mut reader)));
                 }
-                // A keyword Table 50 does not list, one inside an array, or one operand too many:
-                // each is a report where the stream is read.
+                // A keyword Table 50 does not list is §7.8.2's error, reported where no `BX` of
+                // the stream's own is open — and none is, since `BX` is not admitted — and the
+                // interpreter drops it with its operands: a report the file earns at every reading.
+                Step::Unknown(_) if question == Question::Markless => {
+                    scan.reports = true;
+                    pending.clear();
+                }
+                // One unknown where only marks are asked about, one inside an array, or one operand
+                // too many: each is a report where the stream is read.
                 Step::Unknown(_) | Step::InsideAnArray(_) | Step::TooManyOperands => break false,
                 Step::Operator(operator) => {
                     let admitted = match question {
@@ -262,7 +352,10 @@ impl Interpreter<'_> {
             Question::MarksOnly => true,
         };
         if decided && clean && whole {
-            Answer::Yes { below: scan.below }
+            Answer::Yes {
+                below: scan.below,
+                reports: scan.reports,
+            }
         } else {
             Answer::No
         }
@@ -403,12 +496,17 @@ impl Interpreter<'_> {
         let [Object::Name(name)] = operands else {
             return false;
         };
+        // A name the resources do not define, or define as no stream, is Table 86's operand
+        // missing, which `draw_xobject` reports in every state a form decided here is read in.
+        let markless = question == Question::Markless;
         let Some(entry) = self.resource_entry_quietly(resources, name) else {
-            return false;
+            scan.reports |= markless;
+            return markless;
         };
         let object = self.document.resolve(&entry);
         let Some(stream) = object.as_stream().cloned() else {
-            return false;
+            scan.reports |= markless;
+            return markless;
         };
         let dict = &stream.dict;
         let subtype = self.document.get_key(dict, "Subtype");
@@ -420,19 +518,19 @@ impl Interpreter<'_> {
         match (question, subtype) {
             (Question::MarksOnly, Some(b"Image")) => unclaimed,
             (_, Some(b"Form")) => {
-                let quiet = unclaimed
-                    && dict.get("StructParents").is_none()
-                    && dict.get("Ref").is_none()
-                    && match question {
-                        Question::Markless => self.reads_quietly(dict),
-                        Question::MarksOnly => true,
-                    };
-                if !quiet {
+                let read =
+                    unclaimed && dict.get("StructParents").is_none() && dict.get("Ref").is_none();
+                let repaired = match question {
+                    Question::Markless => self.dictionary_repairs(dict),
+                    Question::MarksOnly => Some(false),
+                };
+                let Some(repaired) = repaired.filter(|_| read) else {
                     return false;
-                }
+                };
                 match self.decide(question, &stream, depth.saturating_add(1)) {
-                    Answer::Yes { below } => {
+                    Answer::Yes { below, reports } => {
                         scan.below = scan.below.max(below.saturating_add(1));
+                        scan.reports |= reports || repaired;
                         true
                     }
                     Answer::No | Answer::Deciding => false,
@@ -442,10 +540,15 @@ impl Interpreter<'_> {
         }
     }
 
-    /// Whether a form's `Do` reads its dictionary without a report, a repair or a mark of its own:
-    /// the entries `draw_xobject` and `draw_shown_xobject` read before the content, each as they
-    /// read it.
-    fn reads_quietly(&self, dict: &Dictionary) -> bool {
+    /// Whether a form's `Do` reads its dictionary with a repair, where it reads it with nothing else
+    /// of its own: the entries `draw_xobject` and `draw_shown_xobject` read before the content,
+    /// each as they read it. `None` where the dictionary states an entry whose effect is not
+    /// decided here.
+    ///
+    /// A `/Matrix` or a `/BBox` that is not Table 93's numbers, and a `/Resources` that is not a
+    /// dictionary, are each read as far as they go and logged at the content that invoked the form
+    /// (ADR 4103): the same content, and so the same log entry, at every invocation.
+    fn dictionary_repairs(&self, dict: &Dictionary) -> Option<bool> {
         let numbers_of = |key: &str, count: usize| match self.document.get_key(dict, key) {
             Object::Array(items) => {
                 items.len() == count
@@ -463,10 +566,7 @@ impl Interpreter<'_> {
         );
         // §8.11.3.3's `/OC` is asked at the `Do`, and §11.6.6's `/Group` is a group to composite:
         // neither is decided here, so a form stating either is read.
-        matrix
-            && numbers_of("BBox", 4)
-            && resources
-            && dict.get("OC").is_none()
-            && dict.get("Group").is_none()
+        (dict.get("OC").is_none() && dict.get("Group").is_none())
+            .then(|| !(matrix && numbers_of("BBox", 4) && resources))
     }
 }

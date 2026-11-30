@@ -875,6 +875,18 @@ enum Leaf {
 /// the page's resources name `/G`, a form that fills a square, so that a page whose fan-out was
 /// cut short can be told from one that went on to draw what follows it.
 fn fan_out_of_forms(levels: usize, node: &str, leaf: &Leaf, page_content: &str) -> Document {
+    edited_fan_out_of_forms(levels, node, leaf, page_content, &|_, object| object)
+}
+
+/// [`fan_out_of_forms`] with each form's object written as `edit` makes it from its level and its
+/// text as the fan-out would write it: the damage a fixture states, at the level it states it.
+fn edited_fan_out_of_forms(
+    levels: usize,
+    node: &str,
+    leaf: &Leaf,
+    page_content: &str,
+    edit: &dyn Fn(usize, String) -> String,
+) -> Document {
     let mut objects = String::new();
     for level in 0..levels {
         let number = level + 6;
@@ -901,12 +913,12 @@ fn fan_out_of_forms(levels: usize, node: &str, leaf: &Leaf, page_content: &str) 
                 node.to_owned(),
             )
         };
-        let _ = write!(
-            objects,
+        let object = format!(
             "{number} 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 612 792]{resources}{filter} \
              /Length {} >>\nstream\n{content}\nendstream\nendobj\n",
             content.len()
         );
+        objects.push_str(&edit(level, object));
     }
     let square = "0 0 0 rg 10 10 100 100 re f";
     let _ = write!(
@@ -1117,6 +1129,166 @@ fn a_form_that_shows_text_behind_a_disjoint_clip_is_still_read() {
         interpretation.text.contains("Hidden"),
         "the form's text is read: {:?}",
         interpretation.text
+    );
+}
+
+/// A fan-out of forty levels whose form at `level` is written as `edit` makes it, invoked by the
+/// page before the square `/G` fills.
+fn fan_out_damaged_at(level: usize, edit: &dyn Fn(String) -> String) -> Document {
+    edited_fan_out_of_forms(
+        40,
+        "/F Do /F Do",
+        &Leaf::Plain(String::new()),
+        "/F Do /G Do",
+        &|at, object| if at == level { edit(object) } else { object },
+    )
+}
+
+/// Asserts that `document`'s fan-out ended, drew the square after it, and reported `expected`.
+fn assert_decided_once(document: &Document, expected: &str) -> pdf_model::Interpretation {
+    let (interpretation, elapsed) = timed(document);
+    let reported = format!("{:?}", interpretation.unsupported);
+    assert!(
+        reported.contains(expected),
+        "{expected} is reported: {reported}"
+    );
+    assert!(
+        interpretation.display_list.command_count() > 0,
+        "the square the form after the fan-out fills is drawn"
+    );
+    assert!(elapsed < LINEAR, "the fan-out ends: {elapsed:?}");
+    interpretation
+}
+
+/// A fan-out whose bottom form's object header is damaged is read in time linear in its forms, and
+/// the `Do` that finds no stream there says so (the `page` fuzz target's 60 s timeout
+/// `e71b2eb1`, ADR 4103).
+///
+/// The form above the damage invokes an object that does not parse, which §7.3.10 reads as null:
+/// Table 86's operand is then no stream, and `draw_xobject` reports it at every reading. A report
+/// is a statement about the file, the same at every invocation, so the form that leaves it is
+/// decided once from its bytes, read once to say it, and not read again.
+#[test]
+fn a_fan_out_whose_bottom_form_does_not_parse_is_decided_once_per_form() {
+    let document = fan_out_damaged_at(39, &|object| object.replacen("45 0 obj", "~~~~0 obj", 1));
+    assert_decided_once(&document, "/F is not a stream");
+}
+
+/// …and one whose middle form's dictionary is damaged so that the object does not parse (the
+/// fuzz target's timeout `c7d59ffc`).
+#[test]
+fn a_fan_out_whose_middle_form_does_not_parse_is_decided_once_per_form() {
+    let document = fan_out_damaged_at(30, &|object| {
+        object.replacen("/BBox [0 0 612 792]", "oxB/ B[0 0 612 792]", 1)
+    });
+    assert_decided_once(&document, "/F is not a stream");
+}
+
+/// …and one whose middle form names, as its `/F`, a value that is not a reference to a stream
+/// (the fuzz target's slow unit `bca1dd30`).
+#[test]
+fn a_fan_out_whose_middle_form_names_no_stream_is_decided_once_per_form() {
+    let document = fan_out_damaged_at(30, &|object| object.replacen("37 0 R", "37 0 Q", 1));
+    assert_decided_once(&document, "/F is not a stream");
+}
+
+/// …and one whose forms reached have a `/BBox` of three numbers, a `/Matrix` of five and a
+/// `/Resources` that is a number: each is a repair the invoking `Do` logs at the content that invoked it, which is the same content at
+/// every invocation, and the log holds it once.
+#[test]
+fn a_fan_out_whose_middle_forms_state_unusable_boxes_is_decided_once_per_form() {
+    let document = edited_fan_out_of_forms(
+        40,
+        "/F Do /F Do",
+        &Leaf::Plain(String::new()),
+        "/F Do /G Do",
+        &|at, object| match at {
+            30 => object.replacen("[0 0 612 792]", "[0 0 612]", 1),
+            34 => object.replacen("/BBox", "/Matrix [1 0 0 1 0] /BBox", 1),
+            39 => object.replacen("/BBox", "/Resources 7 /BBox", 1),
+            _ => object,
+        },
+    );
+    let interpretation = assert_decided_once(&document, "");
+    assert!(
+        interpretation.unsupported.is_empty(),
+        "a repair is logged, not refused: {:?}",
+        interpretation.unsupported
+    );
+    let logged: Vec<String> = document
+        .repairs()
+        .iter()
+        .map(|repair| format!("{} at {:?}", repair.class.name, repair.at))
+        .collect();
+    for (class, invoker) in [
+        ("model/form-bbox-unusable", 35),
+        ("model/form-matrix-malformed", 39),
+        ("model/form-resources-not-a-dictionary", 44),
+    ] {
+        let at =
+            format!("{class} at Content(Some(ObjectId {{ number: {invoker}, generation: 0 }}))");
+        assert_eq!(
+            logged.iter().filter(|line| **line == at).count(),
+            1,
+            "{at} is logged once: {logged:?}"
+        );
+    }
+}
+
+/// …and one whose middle form states a keyword Table 50 does not list, which §7.8.2 makes an
+/// error outside a compatibility section — and a compatibility section is the stream's own, so the
+/// form's reading reports it whatever invoked it.
+#[test]
+fn a_fan_out_whose_middle_form_states_an_unknown_keyword_is_decided_once_per_form() {
+    let document = fan_out_damaged_at(30, &|object| {
+        object.replacen("/F Do /F Do", "/F Do zz /F Do", 1)
+    });
+    assert_decided_once(&document, "\"zz\"");
+}
+
+/// A fan-out whose leaf shows text in no font is read at every invocation, because what it reports
+/// counts them: `Text`'s operations are every text-showing operation the page met with no font
+/// selected, so a second reading says something the first did not (the fuzz target's slow unit
+/// `4ebcaa2b`, whose fan-out shows such text; ADR 4103). Ten levels are 512 readings of the leaf.
+#[test]
+fn a_fan_out_whose_leaf_shows_text_in_no_font_counts_every_reading() {
+    let document = fan_out_of_forms(
+        10,
+        "/F Do /F Do",
+        &Leaf::Plain("BT (A) Tj ET".to_owned()),
+        "/F Do /G Do",
+    );
+    assert_decided_once(&document, "Text { operations: 512 }");
+}
+
+/// A form decided once and read once still says, at every invocation inside a marked-content
+/// sequence, that a refusal happened inside it: `MarkedSpan::enclosed_a_refusal` is
+/// the sequence's and not the form's, so the second `Do`, which is not read, raises what the
+/// reading raised (ADR 0573, ADR 4103).
+#[test]
+fn a_form_decided_once_still_encloses_its_refusal_in_a_sequence() {
+    let document = edited_fan_out_of_forms(
+        3,
+        "/F Do /F Do",
+        &Leaf::Plain(String::new()),
+        "/F Do /P <</MCID 0>> BDC /F Do EMC /G Do",
+        &|at, object| {
+            if at == 2 {
+                object.replacen("8 0 obj", "~~~~0 obj", 1)
+            } else {
+                object
+            }
+        },
+    );
+    let interpretation = assert_decided_once(&document, "/F is not a stream");
+    let sequence = interpretation
+        .marked
+        .iter()
+        .find(|span| span.mcid == 0)
+        .expect("the page's sequence is recorded");
+    assert!(
+        sequence.enclosed_a_refusal,
+        "the second Do's refusal is enclosed: {sequence:?}"
     );
 }
 
