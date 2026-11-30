@@ -274,20 +274,26 @@ impl Resource {
         };
         let template_id = named("template").ok_or(ResourceError::Missing("template"))?;
         let datasets_id = named("datasets").ok_or(ResourceError::Missing("datasets"))?;
-        let (_, template_tree) = packet(document, template_id, "template")?;
+        // The template's tree is dropped once its containers are read, before the `datasets`
+        // packet is parsed (ADR 4107). Its repairs are recorded, and a template element it lacks
+        // refused, only after the datasets packet has parsed, the order in which they were when
+        // both trees were held together.
+        let read = {
+            let tree = packet_tree(document, template_id, "template")?;
+            tree.first("template")
+                .map(|root| Template::read_noting(&tree, root))
+        };
         let (text, tree) = packet(document, datasets_id, "datasets")?;
-        let template = template_tree
-            .first("template")
-            .ok_or(ResourceError::Missing("template"))?;
+        let (template, noted) = read.ok_or(ResourceError::Missing("template"))?;
         let datasets = tree
             .first("datasets")
             .ok_or(ResourceError::Missing("datasets"))?;
-        let template = read_template(document, template_id, &template_tree, template);
+        record_template_repairs(document, template_id, noted);
         // A `config` packet that is stated and does not read leaves the form without its
         // configured locale and with page 509's and page 1340's defaults, rather than refusing
         // the fields that need neither.
-        let config = match named("config").map(|id| packet(document, id, "config")) {
-            Some(Ok((_, tree))) => Some(tree),
+        let config = match named("config").map(|id| packet_tree(document, id, "config")) {
+            Some(Ok(tree)) => Some(tree),
             _ => None,
         };
         Ok(Self {
@@ -310,8 +316,8 @@ impl Resource {
         let Some(id) = locale_set else {
             return LocaleSet::read(None, config);
         };
-        match packet(document, id, "localeSet") {
-            Ok((_, tree)) => match tree.first("localeSet") {
+        match packet_tree(document, id, "localeSet") {
+            Ok(tree) => match tree.first("localeSet") {
                 Some(at) => noted(document, id, LocaleSet::read(Some((&tree, at)), config)),
                 None => LocaleSet::unreadable(
                     "its localeSet packet holds no localeSet element".to_owned(),
@@ -377,11 +383,15 @@ fn merged_packets(document: &Document, packets: &[Object]) -> Result<FormDom, Me
             })
     };
     let template_id = named("template").ok_or(ResourceError::Missing("template"))?;
-    let (_, tree) = packet(document, template_id, "template")?;
-    let root = tree
-        .first("template")
-        .ok_or(ResourceError::Missing("template"))?;
-    let template = read_template(document, template_id, &tree, root);
+    // The template's tree is dropped once its containers are read, before the `datasets` packet
+    // is parsed, so that the two trees are never held together (ADR 4107).
+    let template = {
+        let tree = packet_tree(document, template_id, "template")?;
+        let root = tree
+            .first("template")
+            .ok_or(ResourceError::Missing("template"))?;
+        read_template(document, template_id, &tree, root)
+    };
     let datasets = match named("datasets") {
         Some(id) => {
             let (text, tree) = packet(document, id, "datasets")?;
@@ -491,18 +501,54 @@ fn packet_streams(packets: &[Object]) -> Vec<ObjectId> {
 /// that stream (ADR 3621).
 fn read_template(document: &Document, id: ObjectId, tree: &xml::Tree, root: usize) -> Template {
     let (template, noted) = Template::read_noting(tree, root);
-    for class in noted {
-        document.record_repair(class, pdf_syntax::Site::Object(id));
-    }
+    record_template_repairs(document, id, noted);
     template
 }
 
-/// One packet's stream, decoded under [`MAX_PACKET_BYTES`] and parsed.
+/// Records at the packet stream `id` every repair reading its template made.
+fn record_template_repairs(
+    document: &Document,
+    id: ObjectId,
+    noted: Vec<&'static pdf_syntax::RepairClass>,
+) {
+    for class in noted {
+        document.record_repair(class, pdf_syntax::Site::Object(id));
+    }
+}
+
+/// One packet's stream, decoded under [`MAX_PACKET_BYTES`] and parsed, with its text: what a
+/// reader that splices into the packet ([`Datasets`], the redaction's writer) holds.
 fn packet(
     document: &Document,
     id: ObjectId,
     name: &'static str,
 ) -> Result<(String, xml::Tree), ResourceError> {
+    let (bytes, tree) = decoded_packet(document, id, name)?;
+    // `parse` has already refused bytes that are not UTF-8.
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    Ok((text, tree))
+}
+
+/// One packet's stream, decoded under [`MAX_PACKET_BYTES`] and parsed, its text not kept.
+///
+/// A packet read only for what its elements say — the template, `config`, `localeSet` — needs no
+/// copy of its text: the template's containers keep what they read. Not copying it is a template's
+/// whole size less at the read's high-water, 4.0 MiB of `xfa_dhl_shipment`'s 4.3 MB template
+/// (ADR 4107).
+fn packet_tree(
+    document: &Document,
+    id: ObjectId,
+    name: &'static str,
+) -> Result<xml::Tree, ResourceError> {
+    decoded_packet(document, id, name).map(|(_, tree)| tree)
+}
+
+/// One packet's decoded bytes, held to [`MAX_PACKET_BYTES`], and the tree parsed from them.
+fn decoded_packet(
+    document: &Document,
+    id: ObjectId,
+    name: &'static str,
+) -> Result<(std::sync::Arc<[u8]>, xml::Tree), ResourceError> {
     let object = document.get(id);
     let stream = object.as_stream().ok_or(ResourceError::Undecodable(name))?;
     let bytes = document
@@ -524,9 +570,7 @@ fn packet(
             pdf_syntax::Site::Object(id),
         );
     }
-    // `parse` has already refused bytes that are not UTF-8.
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    Ok((text, tree))
+    Ok((bytes, tree))
 }
 
 #[cfg(test)]
@@ -584,6 +628,50 @@ mod tests {
         });
         assert_eq!(stated(&as_stream), hybrid);
         assert_eq!(stated(&as_packets), hybrid);
+    }
+
+    fn stream(text: &str) -> String {
+        format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len())
+    }
+
+    const XDP_OPEN: &str = "<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\">";
+    const TEMPLATE: &str = "<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\">\
+         <subform name=\"form1\"><field name=\"A\"/>\
+         <subform name=\"S\"><field name=\"B\"/></subform></subform></template>";
+    const DATASETS: &str = "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data>\
+         <form1><A>one</A><S><B>two</B></S></form1></xfa:data></xfa:datasets>";
+
+    /// The array form's merge, which drops the template's tree before it parses the `datasets`
+    /// packet (ADR 4107), builds the Form DOM the stream form of the same resource builds, and
+    /// the one a merge over what `Resource::read` read builds.
+    #[test]
+    fn the_array_form_merges_as_the_stream_form_does() {
+        use super::{FormDom, Resource, merged};
+        let as_packets = document(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 3 0 R >>",
+            PAGES,
+            "<< /Fields [] /XFA [(xdp:xdp) 4 0 R (template) 5 0 R (datasets) 6 0 R \
+             (</xdp:xdp>) 7 0 R] >>",
+            &stream(XDP_OPEN),
+            &stream(TEMPLATE),
+            &stream(DATASETS),
+            &stream("</xdp:xdp>"),
+        ]);
+        let as_stream = document(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /XFA 3 0 R >> >>",
+            PAGES,
+            &stream(&format!("{XDP_OPEN}{TEMPLATE}{DATASETS}</xdp:xdp>")),
+        ]);
+        let resource = Resource::read(&as_packets)
+            .expect("a resource")
+            .expect("it reads");
+        let outline = |form: FormDom| form.outline(&resource.template);
+        let alone = FormDom::merge(&resource.template, Some(&resource.datasets)).expect("merges");
+        let from_packets = merged(&as_packets).expect("a resource").expect("merges");
+        let from_stream = merged(&as_stream).expect("a resource").expect("merges");
+        assert_eq!(from_packets.bound(), 4);
+        assert_eq!(outline(from_packets.clone()), outline(alone));
+        assert_eq!(outline(from_packets), outline(from_stream));
     }
 
     /// Table 29's flag is read where the catalog states it `true`, with or without a resource

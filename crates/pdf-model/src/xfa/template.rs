@@ -993,7 +993,7 @@ fn read_ui(container: &mut Container, tree: &Tree, ui: &Element) {
         return;
     };
     container.ui = Some((
-        kind.local.clone(),
+        kind.local.to_string(),
         kind.attribute("open").map(str::to_owned),
     ));
     let rich = kind.local == "textEdit"
@@ -1054,7 +1054,7 @@ fn read_properties(
             "value" => {
                 container.rich |= tree.child(child, "exData").is_some();
                 let kind = property.children.first().and_then(|&kind| tree.get(kind));
-                container.value_type = kind.map(|kind| kind.local.clone());
+                container.value_type = kind.map(|kind| kind.local.to_string());
                 container.digits = kind.map_or_default(|kind| Digits::of(kind, noted));
             }
             "validate" => {

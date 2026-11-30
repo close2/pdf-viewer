@@ -9,6 +9,9 @@ findings Y09 and Y20. Context: `CLAUDE.md` principle 2; ADRs 0910, 1544, 1902, 2
 `doc/checks/launch-path.toml` and its machine file's `bring_up_ms`; `doc/todo/78` section 6.
 Cites no clause.
 
+**The read's own cost is cut by ADR 4107**, which restates sections 2 and 3's figures for the read in the
+example's unit: about a third less anonymous memory on `xfa_dhl_shipment` and a sixth fewer instructions.
+
 ## 1. The instrument
 
 The launch gate's own children (`crates/viewer-ui/tests/launch_path.rs`), run by hand with a probe
