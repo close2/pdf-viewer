@@ -854,20 +854,56 @@ fn the_sixty_fourth_nested_form_draws_and_the_sixty_fifth_is_refused_by_name() {
 /// so the page's one `/F Do` asks for 2^`levels` readings of streams that keep nothing — the shape
 /// review 2307's S04 names, which no memory bound sees because nothing is kept.
 fn fan_out_of_forms_that_mark_nothing(levels: usize, page_content: &str) -> Document {
+    fan_out_of_forms(
+        levels,
+        "/F Do /F Do",
+        &Leaf::Plain(String::new()),
+        page_content,
+    )
+}
+
+/// What the last form of [`fan_out_of_forms`] states.
+enum Leaf {
+    /// Content written as it stands.
+    Plain(String),
+    /// Content deflated and carried as hexadecimal, so that a long leaf is a short file.
+    Deflated(Vec<u8>),
+}
+
+/// A fan-out of forms `levels` deep: every form but the last states `node`, whose `/F` is the
+/// form one level down, and the last states `leaf`. Every form's `/BBox` is the page. Beside them
+/// the page's resources name `/G`, a form that fills a square, so that a page whose fan-out was
+/// cut short can be told from one that went on to draw what follows it.
+fn fan_out_of_forms(levels: usize, node: &str, leaf: &Leaf, page_content: &str) -> Document {
     let mut objects = String::new();
     for level in 0..levels {
         let number = level + 6;
-        let (resources, content) = if level + 1 == levels {
-            (String::new(), String::new())
+        let (resources, filter, content) = if level + 1 == levels {
+            match leaf {
+                Leaf::Plain(content) => (String::new(), "", content.clone()),
+                Leaf::Deflated(deflated) => {
+                    let mut hex = String::with_capacity(deflated.len() * 2 + 1);
+                    for byte in deflated {
+                        let _ = write!(hex, "{byte:02x}");
+                    }
+                    hex.push('>');
+                    (
+                        String::new(),
+                        " /Filter [/ASCIIHexDecode /FlateDecode]",
+                        hex,
+                    )
+                }
+            }
         } else {
             (
                 format!(" /Resources << /XObject << /F {} 0 R >> >>", number + 1),
-                "/F Do /F Do".to_owned(),
+                "",
+                node.to_owned(),
             )
         };
         let _ = write!(
             objects,
-            "{number} 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 612 792]{resources} \
+            "{number} 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 612 792]{resources}{filter} \
              /Length {} >>\nstream\n{content}\nendstream\nendobj\n",
             content.len()
         );
@@ -886,44 +922,52 @@ fn fan_out_of_forms_that_mark_nothing(levels: usize, page_content: &str) -> Docu
     )
 }
 
-/// A fan-out of forms that mark nothing is ended by name, and what the page draws after it is
-/// drawn (review 2307, S04; ADR 3929).
-///
-/// Forty levels of `/F Do /F Do` are 2^40 - 1 readings, which no depth bound sees and no memory bound
-/// sees either, because a form that keeps nothing charges nothing to `MAX_LIST_BYTES`. What ends it
-/// is the operators such readings spent, against `MAX_BARREN_OPERATIONS`: past it, a stream already
-/// found to keep nothing is not read again, so the fan-out unwinds in a few readings per level and
-/// the form `/G` after it — which marks — is still read and drawn. It ends in about five seconds
-/// under the `dev` profile on the gate machine under load (ADR 3929); thirty is what tells an end
-/// from 2^40 readings, which never end.
-#[test]
-fn a_fan_out_of_forms_that_mark_nothing_is_ended_by_name() {
-    let document = fan_out_of_forms_that_mark_nothing(40, "/F Do /G Do");
-    let page = pdf_model::Pages::new(&document)
+/// Page one of `document` interpreted, and how long the interpretation took.
+fn timed(document: &Document) -> (pdf_model::Interpretation, std::time::Duration) {
+    let page = pdf_model::Pages::new(document)
         .get(0)
         .expect("the fixture has a page");
     let started = std::time::Instant::now();
-    let interpretation = pdf_model::interpret(&document, &page);
-    let elapsed = started.elapsed();
-    let reported = format!("{:?}", interpretation.unsupported);
+    let interpretation = pdf_model::interpret(document, &page);
+    (interpretation, started.elapsed())
+}
+
+/// How long a fan-out a linear reading ends is given.
+///
+/// A reading that decides each of the forty forms once ends in milliseconds; 2^40 readings never
+/// end. The figure is what tells the two apart on a gate machine under four lanes' load, and is not
+/// a measurement of either.
+const LINEAR: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A fan-out of forms that mark nothing is read in time linear in its forms, nothing is
+/// reported, and what the page draws after it is drawn (review 2307, S04; `doc/questions/A1135`).
+///
+/// Forty levels of `/F Do /F Do` are 2^40 - 1 readings, which no depth bound sees and no memory
+/// bound sees either, because a form that keeps nothing charges nothing to `MAX_LIST_BYTES`. ISO
+/// 32000-2 §8.10.1 makes a `Do` save the graphics state and restore it afterwards, so a form whose
+/// stream — and every form it reaches — states no operator that marks can change nothing in any
+/// state it is invoked in: decided once per form, bottom-up, it is never read (ADR 4075). No
+/// numeric cutoff is reached, because there is none.
+#[test]
+fn a_fan_out_of_forms_that_mark_nothing_is_decided_once_per_form() {
+    let document = fan_out_of_forms_that_mark_nothing(40, "/F Do /G Do");
+    let (interpretation, elapsed) = timed(&document);
     assert!(
-        reported.contains("MAX_BARREN_OPERATIONS"),
-        "the fan-out is ended by its bound, by name: {reported}"
+        interpretation.unsupported.is_empty(),
+        "nothing is refused or cut: {:?}",
+        interpretation.unsupported
     );
     assert!(
         interpretation.display_list.command_count() > 0,
         "the square the form after the fan-out fills is drawn"
     );
-    assert!(
-        elapsed < std::time::Duration::from_secs(30),
-        "the fan-out ends: {elapsed:?}"
-    );
+    assert!(elapsed < LINEAR, "the fan-out ends: {elapsed:?}");
 }
 
-/// …and a fan-out of forms that mark nothing inside the bound reports nothing.
+/// …and a fan-out of forms that mark nothing inside any count reports nothing.
 ///
-/// The control: twelve levels are 4 095 readings and 4 094 operators, far inside the bound, so a
-/// change that refused every form that keeps nothing would fail here.
+/// The control from the other side: twelve levels are 4 095 readings, so a construction that
+/// refused every form that keeps nothing, rather than not reading it, would fail here.
 #[test]
 fn a_fan_out_of_forms_that_mark_nothing_inside_the_bound_reports_nothing() {
     let document = fan_out_of_forms_that_mark_nothing(12, "/F Do /G Do");
@@ -939,6 +983,140 @@ fn a_fan_out_of_forms_that_mark_nothing_inside_the_bound_reports_nothing() {
     assert!(
         interpretation.display_list.command_count() > 0,
         "and the square is drawn"
+    );
+}
+
+/// A fan-out whose last form is eight mebibytes of white space is read in time linear in its
+/// forms, whatever the leaf costs to lex (review 2391, Y01).
+///
+/// The work of a reading is the bytes it decodes and lexes, and white space dispatches no
+/// operator: a bound that charged operators charged this leaf nothing, and 2^39 readings of it are
+/// four tebibytes of lexing. A form that marks nothing is decided once, by reading its bytes once,
+/// so the leaf is lexed once whatever the fan-out above it asks (ADR 4075).
+#[test]
+fn a_fan_out_whose_leaf_is_long_and_marks_nothing_lexes_its_leaf_once() {
+    use std::io::Write as _;
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    let spaces = vec![b' '; 1 << 20];
+    for _ in 0..8 {
+        encoder
+            .write_all(&spaces)
+            .expect("writing to a vector cannot fail");
+    }
+    let leaf = encoder
+        .finish()
+        .expect("finishing into a vector cannot fail");
+    let document = fan_out_of_forms(40, "/F Do /F Do", &Leaf::Deflated(leaf), "/F Do /G Do");
+    let (interpretation, elapsed) = timed(&document);
+    assert!(
+        interpretation.unsupported.is_empty(),
+        "nothing is refused or cut: {:?}",
+        interpretation.unsupported
+    );
+    assert!(
+        interpretation.display_list.command_count() > 0,
+        "the square the form after the fan-out fills is drawn"
+    );
+    assert!(elapsed < LINEAR, "the fan-out ends: {elapsed:?}");
+}
+
+/// A fan-out of forms that set state, build paths and clip, and paint nothing, is decided once per
+/// form too.
+///
+/// §8.10.1's save and restore is what makes every one of these operators end with the form: `q`,
+/// `Q` and `cm` (§8.4.4), `w` (Table 56), the path construction of Table 58 ended by `n`, and the
+/// `W` that §8.5.4 makes clip only what is painted after it — of which there is nothing.
+#[test]
+fn a_fan_out_of_forms_that_only_set_state_is_decided_once_per_form() {
+    let document = fan_out_of_forms(
+        40,
+        "q 2 0 0 2 0 0 cm /F Do Q 1 w /F Do",
+        &Leaf::Plain("q 0 0 m 10 10 l h 5 5 10 10 re W n Q".to_owned()),
+        "/F Do /G Do",
+    );
+    let (interpretation, elapsed) = timed(&document);
+    assert!(
+        interpretation.unsupported.is_empty(),
+        "nothing is refused or cut: {:?}",
+        interpretation.unsupported
+    );
+    assert!(
+        interpretation.display_list.command_count() > 0,
+        "the square the form after the fan-out fills is drawn"
+    );
+    assert!(elapsed < LINEAR, "the fan-out ends: {elapsed:?}");
+}
+
+/// A fan-out of forms that paint, invoked where the clip admits none of the form's `/BBox`, is not
+/// entered (`doc/questions/A1135`, ADR 4076).
+///
+/// §8.10.1's `Do` clips the form to its `/BBox`, so nothing the form
+/// paints can land outside its box, and §8.5.4 makes the clip an intersection, so nothing it paints
+/// lands outside the clip either. Where the box, where the CTM puts it, and the clip's bounds do not
+/// meet, the form paints nowhere, and entering it is 2^40 strokes kept for nothing.
+#[test]
+fn a_fan_out_that_paints_behind_a_disjoint_clip_is_not_entered() {
+    let document = fan_out_of_forms(
+        40,
+        "/F Do /F Do",
+        &Leaf::Plain("0 0 m 100 100 l S".to_owned()),
+        "q 1000 1000 10 10 re W n /F Do Q /G Do",
+    );
+    let (interpretation, elapsed) = timed(&document);
+    assert!(
+        interpretation.unsupported.is_empty(),
+        "nothing is refused or cut: {:?}",
+        interpretation.unsupported
+    );
+    assert_eq!(
+        interpretation.display_list.command_count(),
+        1,
+        "the square is drawn, and no stroke of the fan-out is kept"
+    );
+    assert!(elapsed < LINEAR, "the fan-out ends: {elapsed:?}");
+}
+
+/// …and a form whose box only touches the clip is entered: the boxes meet on an edge, which is
+/// not disjoint, so the culling decides nothing there and the stroke is kept as it always was.
+#[test]
+fn a_form_whose_box_touches_the_clip_is_entered() {
+    let document = fan_out_of_forms(
+        1,
+        "",
+        &Leaf::Plain("0 0 m 100 100 l S".to_owned()),
+        "q 612 0 10 10 re W n /F Do Q",
+    );
+    let (interpretation, _) = timed(&document);
+    assert_eq!(
+        interpretation.display_list.command_count(),
+        1,
+        "the stroke is kept: {:?}",
+        interpretation.unsupported
+    );
+}
+
+/// A form that shows text behind a disjoint clip is still read: its text is the page's text, which
+/// a reader selects and searches, and the culling is only for a form that has nothing but marks
+/// to lose (ADR 4076).
+#[test]
+fn a_form_that_shows_text_behind_a_disjoint_clip_is_still_read() {
+    let text = "BT /T 12 Tf 10 10 Td (Hidden) Tj ET";
+    let objects = format!(
+        "5 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] \
+         /Resources << /Font << /T 6 0 R >> >> /Length {} >>\nstream\n{text}\nendstream\nendobj\n\
+         6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+        text.len()
+    );
+    let document = page(
+        "q 1000 1000 10 10 re W n /F Do Q",
+        "<< /XObject << /F 5 0 R >> >>",
+        &objects,
+    );
+    let (interpretation, _) = timed(&document);
+    assert!(
+        interpretation.text.contains("Hidden"),
+        "the form's text is read: {:?}",
+        interpretation.text
     );
 }
 

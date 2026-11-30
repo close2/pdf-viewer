@@ -139,7 +139,6 @@ fn differences(replaced: &Interpretation, whole: &Interpretation) -> Vec<&'stati
         text,
         list_bytes,
         operators,
-        barren_operators,
         glyphs,
         codes_without_a_glyph,
         codes_reaching_a_blank_glyph,
@@ -172,10 +171,6 @@ fn differences(replaced: &Interpretation, whole: &Interpretation) -> Vec<&'stati
     differs(glyphs == &whole.glyphs, "glyphs");
     differs(list_bytes == &whole.list_bytes, "the list's bytes");
     differs(operators == &whole.operators, "the operators run");
-    differs(
-        barren_operators == &whole.barren_operators,
-        "the operators spent on readings that kept nothing",
-    );
     differs(
         codes_without_a_glyph == &whole.codes_without_a_glyph,
         "codes with no glyph",

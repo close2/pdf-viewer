@@ -45,7 +45,6 @@ use transparency::{PagePress, Readings, page_blending_space, page_cmyk_group, pa
 pub(crate) use ext_gstate::resources_blend;
 
 mod annotations;
-mod barren;
 mod colour;
 pub mod divide;
 pub(crate) mod document_memo;
@@ -57,6 +56,7 @@ mod image;
 pub mod ledger;
 mod list_budget;
 mod marked;
+mod markless;
 mod overprint;
 mod path;
 mod pattern;
@@ -1671,7 +1671,7 @@ impl<'a> Interpreter<'a> {
             operations: 0,
             reach_scanned: 0,
             list_budget: list_budget::ListBudget::default(),
-            barren: barren::BarrenWork::default(),
+            forms: markless::FormVerdicts::default(),
             fonts: BTreeMap::new(),
             layout_fonts: crate::variable_text::LayoutFonts::sharing(document, across),
             across: Some(across),
@@ -1822,6 +1822,8 @@ impl<'a> Interpreter<'a> {
             solid_colours: _,
             stream_structures: _,
             clip_extents: _,
+            // A cache of answers that depend on the document alone (ADR 4075).
+            forms: _,
             into_parent: _,
             // Refused only inside a pair's second attempt, which no seam falls in; the count is
             // compared only within one group's runs.
@@ -1844,7 +1846,6 @@ impl<'a> Interpreter<'a> {
             operations,
             reach_scanned,
             list_budget,
-            barren,
             text,
             described,
             replaced_elements,
@@ -1906,7 +1907,6 @@ impl<'a> Interpreter<'a> {
             operations: *operations,
             reach_scanned: *reach_scanned,
             list_budget: *list_budget,
-            barren: barren.clone(),
             text: text.clone(),
             described: described.clone(),
             replaced_elements: replaced_elements.clone(),
@@ -1962,7 +1962,6 @@ impl<'a> Interpreter<'a> {
             operations,
             reach_scanned,
             list_budget,
-            barren,
             text,
             described,
             replaced_elements,
@@ -2010,7 +2009,6 @@ impl<'a> Interpreter<'a> {
         self.operations = operations;
         self.reach_scanned = reach_scanned;
         self.list_budget = list_budget;
-        self.barren = barren;
         self.text = text;
         self.described = described;
         self.replaced_elements = replaced_elements;
@@ -2096,8 +2094,6 @@ struct Checkpoint {
     reach_scanned: usize,
     /// See [`Interpreter::list_budget`].
     list_budget: list_budget::ListBudget,
-    /// See [`Interpreter::barren`].
-    barren: barren::BarrenWork,
     /// The readback so far, which every span below is an offset into.
     text: String,
     /// See [`Interpretation::described`].
@@ -2707,7 +2703,6 @@ fn finished(document: &Document, mut interpreter: Interpreter<'_>) -> Interpreta
         text: interpreter.text,
         list_bytes: interpreter.list_budget.charged(),
         operators: interpreter.operations,
-        barren_operators: interpreter.barren.charged(),
         glyphs: interpreter.glyphs,
         codes_without_a_glyph: interpreter.codes_without_a_glyph,
         codes_reaching_a_blank_glyph: interpreter.codes_reaching_a_blank_glyph,
@@ -3029,10 +3024,10 @@ struct Interpreter<'a> {
     reach_scanned: usize,
     /// Bytes charged to [`Self::list`], against `list_budget::MAX_LIST_BYTES` (ADR 1507).
     list_budget: list_budget::ListBudget,
-    /// Operators spent on nested readings that kept nothing, against
-    /// `barren::MAX_BARREN_OPERATIONS` — the one route [`Self::list_budget`] cannot see, because
-    /// nothing is kept on it (ADR 3929).
-    barren: barren::BarrenWork,
+    /// Which forms a `Do` need not read, decided once each for this interpretation (ADR 4075,
+    /// ADR 4076). A cache of answers that depend on the document alone, so it is not part of a
+    /// checkpoint: a piece that starts without it decides the same forms the same way.
+    forms: markless::FormVerdicts,
     /// Fonts already loaded during *this* interpretation, by the object each dictionary is.
     ///
     /// A page names the same font on every `Tf`, and parsing a font program is expensive,

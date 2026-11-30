@@ -1291,6 +1291,12 @@ fn a_document_that_will_not_finish_is_cancelled_and_the_host_gets_its_thread_bac
         "the hostile page has to be one the worker draws, or there is nothing to cancel"
     );
 
+    cancels(bytes);
+}
+
+/// Opens `bytes` in a confined viewer on a thread of its own, checks that the open has not
+/// finished after [`UNFINISHED`], cancels it, and asserts that the host gets its thread back.
+fn cancels(bytes: Vec<u8>) {
     let canceller = Canceller::new();
     let mut confined = Confined::start_with(&canceller).expect("a confined viewer starts");
     confined
@@ -1353,6 +1359,27 @@ fn a_document_that_will_not_finish_is_cancelled_and_the_host_gets_its_thread_bac
         took < AFTER_CANCEL,
         "the cancel took {took:?}, which is not taking control back"
     );
+}
+
+/// **A page whose forms keep nothing and never finish is the person's to stop, and the cancel
+/// reaches it** (`doc/questions/A1135`, ADR 4077).
+///
+/// The fan-out of review 2307's S04 with a leaf that paints: forty levels of `/F Do /F Do` whose
+/// last form is `f` with no path. Not one form of it may go unread — the leaf states a painting
+/// operator, so `pdf_model` cannot decide from its bytes that it leaves nothing (ADR 4075) — and
+/// nothing is kept, so no memory bound ends it either, and no count of operators bounds a page
+/// (ADR 4077). It is 2^40 readings: a time problem and nothing else, which the owner's rule gives
+/// to the person (ADR 1809). What this asserts is that the person's stop is not one the page
+/// can decline — the interpretation, not a rasterisation, is what is cancelled.
+#[test]
+fn a_page_whose_forms_keep_nothing_and_never_finish_is_cancelled() {
+    let bytes = amplification::document_with_leaf(40, 2, "f");
+    assert!(
+        bytes.len() < 8192,
+        "the point is the fan-out: {} bytes",
+        bytes.len()
+    );
+    cancels(bytes);
 }
 
 /// Which arm of ADR 0607's payload choice a document's first page takes at a given viewport.

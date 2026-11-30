@@ -203,21 +203,6 @@ struct Readback {
     associated: usize,
 }
 
-/// How much an interpretation has kept so far: its list's commands and clips, and each part of
-/// its readback — every route [`MAX_LIST_BYTES`] charges, read where it stands rather than where it
-/// was last charged.
-///
-/// Taken before a nested stream is read and again after it, so that a reading which kept nothing
-/// is told from one that kept something by the same quantities the memory bound is asked about:
-/// what one kept is charged here, and what one did not is charged to
-/// [`super::barren::MAX_BARREN_OPERATIONS`] (ADR 3929).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Kept {
-    commands: usize,
-    clips: usize,
-    readback: Readback,
-}
-
 /// An `Arc`'s two reference counts, which sit in front of what it shares.
 const ARC_COUNTS: usize = elements(2, size_of::<usize>());
 
@@ -392,15 +377,6 @@ impl Interpreter<'_> {
             artifacts: self.artifacts.len(),
             marked: self.marked.len(),
             associated: self.associated.len(),
-        }
-    }
-
-    /// How much this interpretation has kept so far; see [`Kept`].
-    pub(super) fn kept_so_far(&self) -> Kept {
-        Kept {
-            commands: self.list.command_count(),
-            clips: self.list.clip_count(),
-            readback: self.readback(),
         }
     }
 

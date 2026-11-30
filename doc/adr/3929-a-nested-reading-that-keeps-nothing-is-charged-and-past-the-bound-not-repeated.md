@@ -1,5 +1,7 @@
 # 3929 — A nested reading that keeps nothing is charged, and past the bound is not repeated
 
+> **Superseded by ADR 4077 (session 2410)**: the owner's amended `doc/questions/A1135` replaced the bound with forms decided once from their bytes (ADRs 4075, 4076).
+
 Session 2310. Status: **accepted and built**. Code: `pdf-model`'s `content/barren.rs`
 (`MAX_BARREN_OPERATIONS`, `BarrenWork`, `Reading`), `content/run.rs` (`Interpreter::run`),
 `content/list_budget.rs` (`Kept`, `Interpreter::kept_so_far`), `content/report.rs`

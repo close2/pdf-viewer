@@ -261,6 +261,23 @@ impl Interpreter<'_> {
         // is logged where `/Resources` is: at the content that invoked the form.
         let group = self.transparency_group(&stream.dict);
 
+        // Two forms are not read, and each is decided once from the form's bytes so that the answer
+        // holds in whatever state the form is invoked (`super::markless`). §8.10.1's step c) clips
+        // the form to its box and §8.5.4 makes every clip an intersection, so where the clip just
+        // made admits nothing, a form that leaves nothing but marks leaves nothing (ADR 4076). And
+        // steps a) and e) save and restore the graphics state around the content, so a form whose
+        // content only sets state leaves nothing anywhere (ADR 4075) — a group is read even so,
+        // because §11.6.6 composites it whatever it holds. This is what reads a fan-out of `Do`s
+        // in time linear in its forms rather than in its paths through them (review 2307, S04).
+        let culled = inner
+            .clip
+            .is_some_and(|clip| self.clip_extent(clip).is_none());
+        if (culled && self.leaves_only_marks(stream))
+            || (group.is_none() && self.reads_nothing(stream))
+        {
+            return;
+        }
+
         // §8.7.2: a pattern's matrix maps pattern space to "the default coordinate system of
         // the pattern's parent content stream", and the clause says what that means here:
         //

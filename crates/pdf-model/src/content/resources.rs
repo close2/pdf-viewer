@@ -129,6 +129,22 @@ impl Interpreter<'_> {
         entry
     }
 
+    /// An `/XObject` entry looked up as [`Interpreter::resource_entry`] looks it up, for a scan
+    /// that decides whether a `Do` need be read (`super::markless`): the same table, the same
+    /// entry, and the same stream role told to the document, with nothing recorded in a ledger —
+    /// no scan runs where one is kept.
+    pub(super) fn resource_entry_quietly(
+        &self,
+        resources: &Dictionary,
+        name: &Name,
+    ) -> Option<Object> {
+        let entry = self.resource_entry_unrecorded(resources, "XObject", name);
+        if let Some(entry) = &entry {
+            self.document.reached_as(entry, StreamRole::Resource);
+        }
+        entry
+    }
+
     /// [`Interpreter::resource_entry`] before the ledger hears of it.
     fn resource_entry_unrecorded(
         &self,
