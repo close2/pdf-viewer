@@ -1053,6 +1053,7 @@ fn image_interpolation_is_a_loss_and_needs_authorising() {
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
         cmyk_by_formula: false,
+        grey_as_the_press_black: false,
     };
     let (report, output) = convert(&source, Target::Four(Flavour::Plain), authorised);
     assert_eq!(
@@ -1231,6 +1232,7 @@ fn an_annotation_stating_no_flags_is_made_printable_only_with_authorisation() {
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
         cmyk_by_formula: false,
+        grey_as_the_press_black: false,
     };
     let (report, output) = convert(&source, target, authorised);
     assert_eq!(
@@ -1340,6 +1342,7 @@ fn a_property_its_own_schema_does_not_define_is_removed_only_with_authorisation(
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
         cmyk_by_formula: false,
+        grey_as_the_press_black: false,
     };
     let (report, output) = convert(&source, target, authorised);
     assert_eq!(
@@ -5165,6 +5168,7 @@ fn a_signature_widgets_missing_flags_are_answered_by_the_annotation_rule_that_st
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
         cmyk_by_formula: false,
+        grey_as_the_press_black: false,
     };
     let (report, output) = convert(&source, Target::Four(Flavour::Plain), authorised);
     assert_eq!(
@@ -6355,6 +6359,7 @@ fn a_colour_specification_the_part_ignores_is_removed_only_with_authorisation() 
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
         cmyk_by_formula: false,
+        grey_as_the_press_black: false,
     };
     let (report, output) = convert(&source, target, authorised);
     assert_eq!(
@@ -6433,6 +6438,7 @@ fn a_file_marking_no_specification_best_keeps_the_one_a_jp2_reader_uses() {
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
         cmyk_by_formula: false,
+        grey_as_the_press_black: false,
     };
     let (report, output) = convert(&source, target, authorised);
     assert_eq!(
@@ -6455,12 +6461,16 @@ fn a_file_marking_no_specification_best_keeps_the_one_a_jp2_reader_uses() {
 }
 
 #[test]
-fn two_specifications_marked_best_stay_refused() {
+fn two_specifications_marked_best_that_this_viewer_draws_neither_of_stay_refused() {
     // The half of doc/pdf-a-mitigations.md section 4.5 that is unchanged: where the file ranks
-    // its own specifications ambiguously, choosing between them ranks two of the producer's
-    // statements on evidence the file does not carry. Neither ISO 19005's APPROX sentence nor
-    // ISO/IEC 15444-1:2000 I.5.3.3's first-box rule selects one here, so the refusal stands.
-    let source = a_jpx_image_with(&[jp2_enumerated(1, 16), jp2_enumerated(1, 17)]);
+    // its own specifications ambiguously and this viewer drew none of them, choosing between them
+    // ranks two of the producer's statements on evidence the file does not carry. Neither ISO
+    // 19005's APPROX sentence nor ISO/IEC 15444-1:2000 I.5.3.3's first-box rule selects one here,
+    // so the refusal stands. (Where this viewer draws one, it is kept: `jpx_drawn_box`.)
+    let source = a_jpx_image_with(&[
+        jp2_colour(4, 1, b"a vendor colour method"),
+        jp2_colour(4, 1, b"another vendor colour method"),
+    ]);
     let authorised = Authorisations {
         image_smoothing: false,
         metadata_property: false,
@@ -6509,6 +6519,7 @@ fn two_specifications_marked_best_stay_refused() {
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
         cmyk_by_formula: false,
+        grey_as_the_press_black: false,
     };
     let (report, output) = convert(&source, Target::Four(Flavour::Plain), authorised);
     assert!(
@@ -6578,6 +6589,7 @@ fn one_specification_with_a_method_the_part_forbids_stays_refused() {
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
         cmyk_by_formula: false,
+        grey_as_the_press_black: false,
     };
     let (report, output) = convert(&source, Target::Four(Flavour::Plain), authorised);
     assert!(
@@ -10333,6 +10345,7 @@ fn an_annotation_of_a_forbidden_subtype_goes_only_with_authorisation() {
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
         cmyk_by_formula: false,
+        grey_as_the_press_black: false,
     };
     let (report, output) = convert(&source, target, authorised);
     assert_eq!(
@@ -10719,6 +10732,7 @@ fn an_annotation_that_drew_nothing_refuses_a_preserve_by_name() {
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
         cmyk_by_formula: false,
+        grey_as_the_press_black: false,
     };
     let (report, output) = convert(&source, target, authorised);
     let output = output.expect("the authorised loss converts");
@@ -10781,6 +10795,7 @@ fn every_loss() -> Authorisations {
         damaged_data_as_decoded: false,
         font_maps_as_read: false,
         cmyk_by_formula: false,
+        grey_as_the_press_black: false,
     }
 }
 
@@ -17374,6 +17389,8 @@ mod unreferenced_resources;
 mod content_stream_photographs;
 #[path = "archive/every_loss_stated.rs"]
 mod every_loss_stated;
+#[path = "archive/jpx_drawn_box.rs"]
+mod jpx_drawn_box;
 #[path = "archive/packet_pages.rs"]
 mod packet_pages;
 #[path = "archive/packet_removed.rs"]
@@ -17388,6 +17405,8 @@ mod recovered;
 mod rekeyed;
 #[path = "archive/replaced_schemas.rs"]
 mod replaced_schemas;
+#[path = "archive/shown_alternate.rs"]
+mod shown_alternate;
 #[path = "archive/statement.rs"]
 mod statement;
 

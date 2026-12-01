@@ -18,8 +18,13 @@
 //! conforming processor shall use only the selected colour space and shall ignore all the others.
 //!
 //! So the specifications this rewrite removes are the ones the target's own subclause requires a
-//! processor to ignore. Which box is *selected* is not this converter's judgement either — two
-//! sentences decide it and neither is ours:
+//! processor to ignore. Which box is *selected* is not this converter's judgement either. **The
+//! box kept is the one this viewer drew**: where the image's dictionary states no `/ColorSpace`,
+//! `pdf_model::image::jpx_drawn_specification` answers it by §7.4.9's ranking — precedence, then
+//! approximation, then the first this viewer draws — which is the function the window draws the
+//! source with, so the output draws as the source drew (`doc/adr/4144`). Where the dictionary
+//! states a space, every box is set aside and none was drawn, and where this viewer draws none,
+//! §7.4.9's device-space fallback was drawn; there two sentences decide it and neither is ours:
 //!
 //! - Where exactly one specification carries an `APPROX` of `0x01`, that is the one. Both parts'
 //!   NOTE 2 says the value marks the colour space with the best colour fidelity available, and
@@ -34,9 +39,11 @@
 //!   ignores every colour specification box after the first. The first box is then the used one
 //!   by the core part's own rule.
 //!
-//! Any other shape — two boxes marked best, or a mixture of marked and unmarked ones — is
-//! refused, because ranking the producer's specifications against each other is the choice
-//! section 4.5 refused and it stays refused.
+//! Any other shape — two boxes marked best, or a mixture of marked and unmarked ones — where this
+//! viewer drew no box is refused, because ranking the producer's specifications against each
+//! other is the choice section 4.5 refused. Where this viewer drew one, that ranking was made
+//! already, by §7.4.9's order and the tie broken in file order (`doc/adr/1383`), and keeping the
+//! drawn box writes it down rather than making it again.
 //!
 //! # What it costs, and why it is authorised rather than mechanical
 //!
@@ -224,7 +231,8 @@ pub(super) fn reduce_specifications(
                 continue;
             }
             let (stream, data) = jpx_data(document, id)?;
-            let removed = reduce(&data)?;
+            let declared = stream.dict.get("ColorSpace").is_some();
+            let removed = reduce(&data, declared)?;
             out.removed = out.removed.saturating_add(removed.removed);
             out.at.insert(id, replacement(&stream.dict, &removed.data)?);
         }
@@ -287,9 +295,13 @@ struct Reduced {
 }
 
 /// Removes the colour specification boxes ISO 19005 requires a processor to ignore.
-fn reduce(data: &[u8]) -> Result<Reduced, Because> {
+fn reduce(data: &[u8], declared: bool) -> Result<Reduced, Because> {
     let before = Headers::parse(data).map_err(|_| Because::NotBuiltYet(DATA_NOT_READ))?;
-    let keep = selected(&before)?;
+    // §7.4.9: a dictionary's `/ColorSpace` sets every box aside, so none is the drawn one there.
+    let drawn = (!declared)
+        .then(|| pdf_model::image::jpx_drawn_specification(data))
+        .flatten();
+    let keep = selected(&before, drawn)?;
     if !ADMITTED_METHODS.contains(&before.colour[keep].method) {
         return Err(Because::NotBuiltYet(if before.colour.len() == 1 {
             ONE_SPECIFICATION_ONLY
@@ -333,14 +345,18 @@ fn reduce(data: &[u8]) -> Result<Reduced, Because> {
     Ok(Reduced { data: out, removed })
 }
 
-/// Which colour specification the standards' own sentences make the used one.
+/// Which colour specification the standards' own sentences make the used one: `drawn`, the box
+/// this viewer drew, where there is one, and otherwise the two rules.
 ///
-/// The module comment has both rules and the clause each comes from. A file the two do not
+/// The module comment has the rules and the clause each comes from. A file the two do not
 /// settle is [`NO_SELECTED_SPECIFICATION`], which is the refusal this rewrite inherits rather
 /// than overturns.
-fn selected(headers: &Headers<'_>) -> Result<usize, Because> {
+fn selected(headers: &Headers<'_>, drawn: Option<usize>) -> Result<usize, Because> {
     if headers.colour.is_empty() {
         return Err(Because::NotBuiltYet(DATA_NOT_READ));
+    }
+    if let Some(drawn) = drawn.filter(|drawn| *drawn < headers.colour.len()) {
+        return Ok(drawn);
     }
     let best: Vec<usize> = headers
         .colour
@@ -477,13 +493,41 @@ fn prove(before: &Headers<'_>, data: &[u8], keep: usize) -> Result<(), Because> 
         && after.channels == before.channels
         && after.component_mapping == before.component_mapping
         && after.codestream == before.codestream;
-    if !same || after.colour.len() != 1 || after.colour[0] != before.colour[keep] {
+    if !same
+        || after.colour.len() != 1
+        || !same_specification(&after.colour[0], &before.colour[keep])
+    {
         return Err(Because::NotBuiltYet(REWRITE_NOT_PROVED));
     }
     if !ADMITTED_METHODS.contains(&after.colour[0].method) {
         return Err(Because::NotBuiltYet(REWRITE_NOT_PROVED));
     }
     Ok(())
+}
+
+/// Whether two colour specifications state the same fields, wherever in the data each box is: a
+/// box kept from behind a removed one moves, and its position is not what it states.
+fn same_specification(
+    one: &pdf_model::jpeg2000::ColourSpecification<'_>,
+    other: &pdf_model::jpeg2000::ColourSpecification<'_>,
+) -> bool {
+    (
+        one.method,
+        one.precedence,
+        one.approximation,
+        one.enumerated,
+        one.parameters,
+        one.profile,
+        one.reserved,
+    ) == (
+        other.method,
+        other.precedence,
+        other.approximation,
+        other.enumerated,
+        other.parameters,
+        other.profile,
+        other.reserved,
+    )
 }
 
 /// The image stream with its new bytes and the `/Length` they need.

@@ -255,6 +255,15 @@ try = ["append-statement", "discard"]
 [site."graphics/device-cmyk-needs-a-default-or-a-cmyk-output-intent"]
 try = ["append-statement", "discard"]
 
+# A grey beside an added CMYK intent whose DefaultGray is withheld (grey composited in four
+# components): the intent alone draws it as the press's black ink, the loss
+# `grey-as-the-press-black`, stated on the appended page (ADR 4146).
+[site."graphics/device-gray-needs-a-default-or-an-output-intent"]
+try = ["append-statement", "discard"]
+
+[site."graphics/device-gray-needs-a-default-or-a-current-output-intent"]
+try = ["append-statement", "discard"]
+
 [site."graphics/no-halftone-name"]
 try = ["append-statement", "discard"]
 

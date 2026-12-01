@@ -78,6 +78,19 @@ const COMPOSITED_IN_FOUR: &str = "a DeviceGray colour here is composited in a bl
 const NO_SPARE_OBJECT: &str = "no unused object number was found for the DefaultGray's profile \
      stream and colour space array";
 
+/// Whether a `/DefaultGray` that was not prepared leaves a grey this document draws to move: every
+/// reason but "nothing selects `DeviceGray`" and "the intent is not one this applies beside" does
+/// (`doc/adr/4146`).
+pub(super) fn moves_grey(prepared: &Result<DefaultGray, Because>) -> bool {
+    match prepared {
+        Ok(_) => false,
+        Err(Because::NotBuiltYet(reason)) => {
+            *reason != NOTHING_IN_GREY && *reason != NOT_BESIDE_AN_ADDED_CMYK_INTENT
+        }
+        Err(_) => true,
+    }
+}
+
 /// Whether `intent` is one beside which a `/DefaultGray` is prepared: a CMYK profile this
 /// conversion adds, which the source's `DeviceGray` was not drawn through.
 pub(super) fn beside(intent: &Intent) -> bool {

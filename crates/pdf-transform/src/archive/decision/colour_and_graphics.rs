@@ -110,21 +110,6 @@ const OUTPUT_INTENT_STATES_THE_ASSUMED_INKS: &str = "a PDF/A output intent is wh
      renderer and not a physical press, so for content separated for a particular press, \
      supply that press's profile with --output-intent-profile instead";
 
-/// The sentence a `DeviceGray` row carries where a CMYK intent this conversion adds answers it
-/// and no `/DefaultGray` could be written beside it (`doc/adr/4066`): ISO 19005-2 and ISO 19005-4
-/// section 6.2.4.3 have a conforming reader draw the grey as the press's black ink alone, and so
-/// does this renderer (ADR 2712), which moves every grey drawn outside a blending space of four
-/// components.
-pub(super) const GREY_AS_THE_PRESS_BLACK: &str = "a PDF/A output intent is what a conforming \
-     reader colour-manages device colours through, and under this CMYK one it draws every \
-     DeviceGray colour in this file as the press's black ink alone, and so does this renderer: \
-     grey and black content outside a soft mask now draws in that ink rather than in the neutral \
-     grey this renderer showed in the source (pure black, for instance, draws as the ink's dark \
-     grey), while a soft mask built of grey masks as it did. No DefaultGray stating the neutral \
-     grey was written beside it: one is withheld from a file that composites grey in four \
-     components, where the black ink is what the source drew, and from one whose content this \
-     conversion could not walk to the end";
-
 /// [`OUTPUT_INTENT_REINTERPRETS`] where the destination profile is an RGB one the operator
 /// supplied with `--output-intent-profile` (`doc/adr/4067`).
 ///
@@ -663,6 +648,17 @@ pub(super) const CONDITIONAL: &[(&str, Conditional)] = &[
     (
         "graphics/device-cmyk-needs-a-default-or-a-cmyk-output-intent",
         Conditional::PerDocument(Losses::one(Loss::CmykByFormula)),
+    ),
+    // ISO 19005 section 6.2.4.3's `DeviceGray` rows: the `/DefaultGray` of the window's grey is a
+    // statement, and the intent alone, where that default is withheld beside a CMYK intent this
+    // conversion adds, is `grey-as-the-press-black` (`doc/adr/4146`).
+    (
+        "graphics/device-gray-needs-a-default-or-an-output-intent",
+        Conditional::PerDocument(Losses::one(Loss::GreyAsThePressBlack)),
+    ),
+    (
+        "graphics/device-gray-needs-a-default-or-a-current-output-intent",
+        Conditional::PerDocument(Losses::one(Loss::GreyAsThePressBlack)),
     ),
 ];
 

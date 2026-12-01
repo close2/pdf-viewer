@@ -652,11 +652,21 @@ pub enum Loss {
     /// levels of 255 away from the assumed inks (`pdf_colour::colour::device_cmyk`); the colours
     /// the window showed are gone from the page, while the content stream keeps every value.
     CmykByFormula,
+    /// ISO 19005 section 6.2.4.3's `DeviceGray` sentence is answered by the CMYK output intent
+    /// this conversion adds alone, where the `/DefaultGray` of the grey the window drew is withheld
+    /// (`doc/adr/4146`): a grey composited in four components, or content the survey could not
+    /// walk to its end.
+    ///
+    /// Under that intent a conforming reader, and this one (ADR 2712), draws every `DeviceGray`
+    /// colour as the press's black ink alone, so a grey or black the window showed outside a
+    /// four-component group draws as that ink instead (`0 g` as the ink's dark grey); the content
+    /// stream keeps every value.
+    GreyAsThePressBlack,
 }
 
 impl Loss {
     /// Every loss this converter knows how to ask about.
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 45] = [
         Self::ImageSmoothing,
         Self::MetadataProperty,
         Self::MetadataPacket,
@@ -701,6 +711,7 @@ impl Loss {
         Self::DamagedDataAsDecoded,
         Self::FontMapsAsRead,
         Self::CmykByFormula,
+        Self::GreyAsThePressBlack,
     ];
 
     /// The word a caller authorises it by.
@@ -751,6 +762,7 @@ impl Loss {
             Self::DamagedDataAsDecoded => "damaged-data-as-decoded",
             Self::FontMapsAsRead => "font-maps-as-read",
             Self::CmykByFormula => "cmyk-by-formula",
+            Self::GreyAsThePressBlack => "grey-as-the-press-black",
         }
     }
 
@@ -1088,6 +1100,14 @@ impl Loss {
                  stream keeps every value, and the page draws those colours as that formula's \
                  crude approximation, up to 115 levels of 255 from what the window showed"
             }
+            Self::GreyAsThePressBlack => {
+                "every DeviceGray colour is drawn through the CMYK output intent this conversion \
+                 added as the press's black ink alone, because the DefaultGray of the neutral \
+                 grey this viewer drew was withheld where grey composites in four components; \
+                 the content stream keeps every value, and grey and black drawn outside such a \
+                 group, wherever there are any, draw as that ink rather than as the grey the \
+                 window showed"
+            }
         }
     }
 
@@ -1277,6 +1297,8 @@ pub struct Authorisations {
     pub font_maps_as_read: bool,
     /// Whether [`Loss::CmykByFormula`] was authorised.
     pub cmyk_by_formula: bool,
+    /// Whether [`Loss::GreyAsThePressBlack`] was authorised.
+    pub grey_as_the_press_black: bool,
 }
 
 impl Authorisations {
@@ -1328,6 +1350,7 @@ impl Authorisations {
             Loss::DamagedDataAsDecoded => self.damaged_data_as_decoded,
             Loss::FontMapsAsRead => self.font_maps_as_read,
             Loss::CmykByFormula => self.cmyk_by_formula,
+            Loss::GreyAsThePressBlack => self.grey_as_the_press_black,
         }
     }
 
@@ -1386,6 +1409,7 @@ impl Authorisations {
             Loss::DamagedDataAsDecoded => self.damaged_data_as_decoded = true,
             Loss::FontMapsAsRead => self.font_maps_as_read = true,
             Loss::CmykByFormula => self.cmyk_by_formula = true,
+            Loss::GreyAsThePressBlack => self.grey_as_the_press_black = true,
         }
     }
 }
@@ -2708,6 +2732,20 @@ fn answer_of(answer: Answer, authorised: Authorisations, prepared: &Prepared) ->
         // states nowhere costs the container and the properties it described, which the
         // preparation found per packet — so the row is the loss's where it did, as `CONDITIONAL`
         // says (`super::extension_container`).
+        // ISO 19005-2 section 6.2.8.1, ISO 19005-4 section 6.2.7.1: removing `/Alternates` loses
+        // nothing drawn where the base image is what this viewer drew, and where it drew an
+        // alternate on screen and on paper alike that alternate takes the base's place, which the
+        // decision says; where screen and paper differ it is refused (`doc/adr/4143`).
+        Answer::Mechanical(Rewrite::ImageAlternatesAndOpi) => match &prepared.shown_alternates {
+            Err(because) => Decision::Refused(*because),
+            Ok(shown) if shown.at.is_empty() => {
+                Decision::Mechanical(Rewrite::ImageAlternatesAndOpi)
+            }
+            Ok(_) => Decision::Stated {
+                rewrite: Rewrite::ImageAlternatesAndOpi,
+                reinterprets: super::shown_alternates::ALTERNATE_IN_ITS_PLACE,
+            },
+        },
         Answer::Mechanical(Rewrite::ExtensionSchemaPrefixes) if discards_a_container(prepared) => {
             answer_of(CONTAINER_DISCARDED, authorised, prepared)
         }
@@ -2749,18 +2787,30 @@ fn answer_of(answer: Answer, authorised: Authorisations, prepared: &Prepared) ->
                     reinterprets: super::default_gray::REINTERPRETS,
                 };
             }
-            // Where none was built beside an intent that moves the grey, the sentence says so.
-            let sentence = match &prepared.intent {
-                Ok(intent) if super::default_gray::beside(intent) => {
-                    colour_and_graphics::GREY_AS_THE_PRESS_BLACK
+            // Where none was built beside an intent that moves a grey this document draws, the
+            // grey the window showed is gone from the page, which is the loss
+            // `grey-as-the-press-black` (`doc/adr/4146`).
+            match &prepared.intent {
+                Ok(intent)
+                    if super::default_gray::beside(intent)
+                        && super::default_gray::moves_grey(&prepared.default_gray) =>
+                {
+                    losing(
+                        Losses::one(Loss::GreyAsThePressBlack),
+                        Rewrite::OutputIntent,
+                        authorised,
+                    )
                 }
-                _ => colour_and_graphics::OUTPUT_INTENT_REINTERPRETS,
-            };
-            answer_of(
-                Answer::Stated(None, Rewrite::OutputIntent, sentence),
-                authorised,
-                prepared,
-            )
+                _ => answer_of(
+                    Answer::Stated(
+                        None,
+                        Rewrite::OutputIntent,
+                        colour_and_graphics::OUTPUT_INTENT_REINTERPRETS,
+                    ),
+                    authorised,
+                    prepared,
+                ),
+            }
         }
         Answer::Stated(family, Rewrite::OutputIntent, reinterprets) => match &prepared.intent {
             Err(because) => Decision::Refused(*because),

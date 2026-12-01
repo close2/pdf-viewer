@@ -71,7 +71,7 @@ pub use dct::{BandedDecodes, banded_decodes};
 pub use device_scale::SoftMaskAtDeviceScale;
 use dispatch::decode_parts_in;
 pub use dispatch::{FilterSamples, filter_samples};
-pub use jpx::{JpxSamples, JpxSpace, ORDINARY_JPX_SAMPLES, jpx_samples};
+pub use jpx::{JpxSamples, JpxSpace, ORDINARY_JPX_SAMPLES, jpx_drawn_specification, jpx_samples};
 pub use mask::DRAWN_SHORT_OF_ITS_GRID;
 pub use mask::{
     ccitt_bound_below_its_height, overrides_graphics_state_mask, short_of_its_grid, unapplied_mask,
