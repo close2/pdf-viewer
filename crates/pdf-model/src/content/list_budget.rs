@@ -293,6 +293,18 @@ impl Interpreter<'_> {
         self.list_past(0)
     }
 
+    /// Whether the read ahead this run is ([`crate::progress::Speculation`]) has been cancelled,
+    /// asked on the loop's slow path beside the list's budget. A cancelled run stops as a spent
+    /// one does — every operator after this one, here and in every enclosing stream, stops at once
+    /// — and reports nothing: its caller cancelled it and drops what it made (ADR 4227).
+    pub(super) fn abandoned(&mut self) -> bool {
+        if !crate::progress::abandoned() {
+            return false;
+        }
+        self.list_budget.next_check = 0;
+        true
+    }
+
     /// Charges what the list gained after the run's last check, so that
     /// [`crate::Interpretation::list_bytes`] is the whole list's charge. The run is over and cut
     /// nothing, so there is no refusal to report here.

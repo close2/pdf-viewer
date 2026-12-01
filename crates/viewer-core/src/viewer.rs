@@ -44,6 +44,7 @@ mod opening;
 mod outcomes;
 mod pointer;
 mod printing;
+mod read_ahead;
 mod scripts;
 mod search;
 mod signed_revision;
@@ -53,6 +54,7 @@ use self::editing::{form_selection, opened_list};
 use self::layout::damage;
 pub(crate) use self::layout::px;
 pub(crate) use self::media::FormClock;
+pub use self::read_ahead::{AheadRead, ReadAhead};
 use self::scripts::open_sequence;
 
 /// Pixel budget for one rendered page.
@@ -177,6 +179,9 @@ pub struct Viewer {
     out: Option<anticipation::Out>,
     /// The next [`Self::out`]'s serial, which only ever increases.
     next_out: u64,
+    /// The page a host is reading ahead of the reader ([`Self::read_ahead`], ADR 4227), which
+    /// the next command cancels.
+    ahead: Option<read_ahead::AheadOut>,
     /// Whether the host says §12.4.4's presentation is running.
     ///
     /// Held here rather than per document for [`Self::delegated`]'s reason: it is a fact about the
@@ -366,6 +371,7 @@ impl Viewer {
             unread: false,
             out: None,
             next_out: 0,
+            ahead: None,
             presenting: crate::PresentationMode::default(),
             holds_rasters: true,
             oversize: crate::Oversize::Refused,
@@ -399,6 +405,10 @@ impl Viewer {
     /// nothing — an empty iterator is a normal answer and not a failure.
     pub fn handle(&mut self, command: Command) -> impl Iterator<Item = Event> + use<> {
         let mut events = Vec::new();
+        // A read ahead runs only while nothing is asked: any command ends it (ADR 4227).
+        if let Some(ahead) = self.ahead.take() {
+            ahead.cancel();
+        }
         self.act(command, &mut events);
         self.apply_resumed_scripts();
         self.carry_out_page_requests(&mut events);
@@ -625,8 +635,9 @@ impl Viewer {
             // page draws is the same under any budget, so nothing is superseded (ADR 4171).
             Command::MemoBudget(bytes) => {
                 self.memo_budget = bytes;
-                for open in self.documents.values() {
+                for open in self.documents.values_mut() {
                     open.fonts.set_memo_budget(bytes);
+                    open.kept.fit(bytes);
                 }
             }
             Command::Separations(simulate) => {

@@ -26,6 +26,7 @@ mod destinations;
 mod edits;
 mod fragments;
 mod interpretation;
+pub(crate) mod kept;
 mod magnification;
 mod pages;
 
@@ -481,6 +482,8 @@ pub(crate) struct Open {
     /// Whether the reader asked for [`Self::revocation_fetched`] to be written into §12.8.4.3's
     /// store, which every save from then on does ([`crate::Command::SaveRevocation`], ADR 4215).
     pub(crate) revocation_stored: bool,
+    /// The pages kept off the screen: the one just left and the one read ahead (ADRs 4227, 4228).
+    pub(crate) kept: kept::Kept,
 }
 
 /// One end of a selection: a page, and a byte offset into that page's readback.
@@ -1001,6 +1004,13 @@ pub(crate) struct Interpreted {
     /// interpretation's own reports were written, and §7.10.5.3 makes what it meets there an
     /// error to say (ADRs 2848, 2946).
     pub(crate) after_drawing: pdf_model::content::AfterDrawing,
+    /// How many of [`Self::reports`] are the page's own, before the document's sentences said
+    /// once (`crate::notes::losses`, `crate::notes::repairs`): what a page kept off the screen says
+    /// again when it comes back, as a page read again would (ADR 4228).
+    pub(crate) own_reports: usize,
+    /// What the interpretation charged its list and readback (`Interpretation::list_bytes`): what
+    /// keeping the page off the screen costs against [`kept::Kept`]'s budget.
+    pub(crate) bytes: usize,
 }
 
 /// What one page reads back: its text and everything that is an offset into it, which a
@@ -1054,6 +1064,7 @@ impl Interpreted {
     /// A page's reading, kept: `readback` is final unless `deferred` says the reading left the
     /// structure unread.
     pub(crate) fn new(reports: Vec<String>, mut interpretation: Interpretation) -> Self {
+        let reports_len = reports.len();
         let shortfall = interpretation.shortfall();
         let after_drawing = interpretation.after_drawing();
         let deferred = interpretation.structure_deferred;
@@ -1068,6 +1079,8 @@ impl Interpreted {
             settled: OnceLock::new(),
             view_dependent: interpretation.view_dependent,
             declined: Vec::new(),
+            own_reports: reports_len,
+            bytes: interpretation.list_bytes,
             list: Arc::new(interpretation.display_list),
         }
     }
@@ -1271,6 +1284,7 @@ impl Open {
             policy_copies: Vec::new(),
             revocation_fetched: Vec::new(),
             revocation_stored: false,
+            kept: kept::Kept::default(),
         }
     }
 }

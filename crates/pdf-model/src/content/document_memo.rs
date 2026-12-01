@@ -227,7 +227,7 @@ impl DocumentMemo {
     ) -> Option<Parts> {
         let mut held = self.held();
         held.bind(document);
-        let clock = held.tick();
+        let clock = held.touch();
         let found = held.rasters.iter_mut().find(|entry| {
             Arc::ptr_eq(&entry.stream, stream)
                 && entry.fill == fill
@@ -235,7 +235,9 @@ impl DocumentMemo {
                 && entry.colour_spaces == *colour_spaces
         });
         let parts = found.map(|entry| {
-            entry.used = clock;
+            if let Some(clock) = clock {
+                entry.used = clock;
+            }
             entry.parts.clone()
         });
         held.count(parts.is_some());
@@ -276,17 +278,23 @@ impl DocumentMemo {
         if !admits(bytes, budget) {
             return;
         }
-        let clock = held.tick();
-        if let Some(at) = held.rasters.iter().position(|entry| {
+        let at = held.rasters.iter().position(|entry| {
             Arc::ptr_eq(&entry.stream, stream)
                 && entry.fill == fill
                 && entry.into == *into
                 && entry.colour_spaces == *colour_spaces
-        }) {
+        });
+        // A read ahead replaces nothing the reader's own pages kept.
+        if at.is_some() && crate::progress::speculating() {
+            return;
+        }
+        if let Some(at) = at {
             let previous = held.rasters.remove(at);
             held.bytes = held.bytes.saturating_sub(previous.bytes);
         }
-        held.make_room(bytes, budget);
+        let Some(clock) = held.admit(bytes, budget) else {
+            return;
+        };
         held.bytes = held.bytes.saturating_add(bytes);
         held.rasters.push(Raster {
             stream: Arc::clone(stream),
@@ -308,7 +316,7 @@ impl DocumentMemo {
     ) -> Option<ImageReports> {
         let mut held = self.held();
         held.bind(document);
-        let clock = held.tick();
+        let clock = held.touch();
         let reports = held
             .reported
             .iter_mut()
@@ -316,7 +324,9 @@ impl DocumentMemo {
                 Arc::ptr_eq(&entry.stream, stream) && entry.colour_spaces == *colour_spaces
             })
             .map(|entry| {
-                entry.used = clock;
+                if let Some(clock) = clock {
+                    entry.used = clock;
+                }
                 entry.reports.clone()
             });
         held.count(reports.is_some());
@@ -342,8 +352,9 @@ impl DocumentMemo {
         if !admits(bytes, budget) {
             return;
         }
-        let clock = held.tick();
-        held.make_room(bytes, budget);
+        let Some(clock) = held.admit(bytes, budget) else {
+            return;
+        };
         held.bytes = held.bytes.saturating_add(bytes);
         held.reported.push(Reported {
             stream: Arc::clone(stream),
@@ -358,13 +369,15 @@ impl DocumentMemo {
     pub(crate) fn profile(&self, document: &Document, key: ProfileKey) -> Option<ColourSpace> {
         let mut held = self.held();
         held.bind(document);
-        let clock = held.tick();
+        let clock = held.touch();
         let space = held
             .profiles
             .iter_mut()
             .find(|entry| entry.key == key)
             .map(|entry| {
-                entry.used = clock;
+                if let Some(clock) = clock {
+                    entry.used = clock;
+                }
                 entry.space.clone()
             });
         held.count(space.is_some());
@@ -385,8 +398,9 @@ impl DocumentMemo {
         if !admits(bytes, budget) || held.profiles.iter().any(|entry| entry.key == key) {
             return;
         }
-        let clock = held.tick();
-        held.make_room(bytes, budget);
+        let Some(clock) = held.admit(bytes, budget) else {
+            return;
+        };
         held.bytes = held.bytes.saturating_add(bytes);
         held.profiles.push(Profiled {
             key,
@@ -414,6 +428,28 @@ impl Held {
     fn tick(&mut self) -> u64 {
         self.clock = self.clock.saturating_add(1);
         self.clock
+    }
+
+    /// The clock a lookup marks the entry it finds with, and `None` under a read ahead
+    /// ([`crate::progress::Speculation`]), which marks nothing: the order eviction reads is the
+    /// order the reader's own pages used the entries in (ADR 4228).
+    fn touch(&mut self) -> Option<u64> {
+        (!crate::progress::speculating()).then(|| self.tick())
+    }
+
+    /// Makes room for `bytes` more under `budget` and says what to mark the new entry with.
+    ///
+    /// **A read ahead evicts nothing** (ADR 4228, ADR 3999's first consequence): it keeps an
+    /// entry only into room the budget already has, marked oldest so that it is the first to go,
+    /// and is answered `None` where there is no such room. So what a turn back to the page before
+    /// would find is never given up for a page the reader may never turn to.
+    fn admit(&mut self, bytes: usize, budget: usize) -> Option<u64> {
+        if crate::progress::speculating() {
+            return (self.bytes.saturating_add(bytes) <= budget).then_some(0);
+        }
+        let clock = self.tick();
+        self.make_room(bytes, budget);
+        Some(clock)
     }
 
     fn count(&mut self, hit: bool) {

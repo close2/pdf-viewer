@@ -241,13 +241,26 @@ impl Viewer {
             return;
         };
         let placements = crate::layout::place(open, viewport, scale, magnification);
-        // What has scrolled off the screen is forgotten, which is the eviction rule
-        // `Open::on_screen` did not have to invent: the view says what is kept.
-        open.on_screen.retain(|on_screen| {
+        // What has scrolled off the screen leaves the arrangement, which is the eviction rule
+        // `Open::on_screen` did not have to invent: the view says what is shown. The page left is
+        // kept aside once the arrivals have been looked for among the kept pages, so that a turn
+        // back finds it read (ADR 4228).
+        // Taken apart only where a page does leave, because this runs after every command and a
+        // pointer's moves leave the arrangement as it was.
+        let placed = |on_screen: &crate::open::OnScreen| {
             placements
                 .iter()
                 .any(|placed| placed.page == on_screen.page)
-        });
+        };
+        let left = if open.on_screen.iter().all(placed) {
+            Vec::new()
+        } else {
+            let (shown, left): (Vec<_>, Vec<_>) = std::mem::take(&mut open.on_screen)
+                .into_iter()
+                .partition(placed);
+            open.on_screen = shown;
+            left
+        };
         for placed in &placements {
             if let Some(on_screen) = open.on_mut(placed.page) {
                 on_screen.origin = placed.origin;
@@ -274,6 +287,8 @@ impl Viewer {
             });
         }
         open.on_screen.sort_by_key(|on_screen| on_screen.page);
+        Self::bring_back_kept(open, id, events);
+        Self::keep_what_left(open, left);
         // A selection is a range of each of its pages' readbacks, so it lives exactly as long as
         // **every** page it covers is on the screen — which under `SinglePage` is the page turn
         // that used to end it. Not "as long as one of them is": a selection whose middle this

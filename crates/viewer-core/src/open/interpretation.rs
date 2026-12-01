@@ -36,6 +36,7 @@ impl Open {
             on_screen.replaceable = None;
         }
         self.readbacks.clear();
+        self.kept.clear();
     }
 
     /// The display lists go and the ink stays: a re-interpretation the *view* asked for.

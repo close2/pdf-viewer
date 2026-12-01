@@ -763,6 +763,15 @@ pub(crate) struct App {
     /// loop takes it in (ADRs 2344, 2360): [`App::turn`] hands it out and `App::take_the_turn`
     /// takes it in.
     pub(crate) turning: Option<viewer_host::loading::Turning>,
+    /// The page after this one, read on a thread of its own while the window rests, until the
+    /// loop takes it in (`doc/questions/A1203`, ADR 4227): `App::read_ahead_while_idle`.
+    pub(crate) reading_ahead: Option<std::thread::JoinHandle<viewer_core::AheadRead>>,
+    /// How many frames the window had put up when it last handed a read ahead out, so that one is
+    /// started once per frame presented and a read a command cancelled is not started again until
+    /// the next frame goes up.
+    pub(crate) read_ahead_at: Option<u64>,
+    /// How many frames the window has put up.
+    pub(crate) presents: u64,
     /// The commands that came behind a turn whose read is out — a second turn, and every command
     /// after it — handed on in order once the read is in (ADR 2344).
     pub(crate) behind_the_turn: std::collections::VecDeque<Command>,
@@ -1032,6 +1041,9 @@ impl App {
             opening,
             ahead,
             turning: None,
+            reading_ahead: None,
+            read_ahead_at: None,
+            presents: 0,
             behind_the_turn: std::collections::VecDeque::new(),
             read_shown: false,
             loading: None,
