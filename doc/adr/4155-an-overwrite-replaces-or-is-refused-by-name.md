@@ -1,6 +1,6 @@
 # 4155 — An overwrite replaces, or is refused by name
 
-Session 2430. Status: **accepted**. Context: review 2395 finding F15; RFC 0003 sections 5.2 and 5.3.
+Session 2430. Status: **accepted**; its refusal of an overwrite onto a page is superseded by ADR 4233. Context: review 2395 finding F15; RFC 0003 sections 5.2 and 5.3.
 
 KIO's `put` carries an `Overwrite` flag, and its contract is that without it an existing name is
 `ERR_FILE_ALREADY_EXIST`; a file manager turns that into its "replace?" question and repeats the

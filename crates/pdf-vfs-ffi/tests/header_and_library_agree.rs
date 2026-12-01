@@ -30,8 +30,8 @@ use pdf_vfs_ffi::refusal::KIND_COUNT;
 use pdf_vfs_ffi::tree::{
     KIND_DIRECTORY, KIND_FILE, LEVEL_ASK, LEVEL_OFF, LEVEL_ON, LEVEL_WARN, MEANS_DELETE_PAGE,
     MEANS_EMBED_FILE, MEANS_INSERT_PAGES, MEANS_NOTHING, MEANS_REMOVE_ATTACHMENT,
-    MEANS_SET_INFORMATION, VERB_DELETE, VERB_READ, VERB_WRITE, VERDICT_ASK, VERDICT_PROCEED,
-    VERDICT_REFUSE, VERDICT_WARN,
+    MEANS_REPLACE_PAGE, MEANS_SET_INFORMATION, VERB_DELETE, VERB_READ, VERB_WRITE, VERDICT_ASK,
+    VERDICT_PROCEED, VERDICT_REFUSE, VERDICT_WARN,
 };
 
 /// The header, with every comment removed.
@@ -200,7 +200,7 @@ fn every_constant_in_the_header_is_the_number_the_library_gives_it() {
         ("QUORRA_VFS_VERDICT_WARN", VERDICT_WARN),
         ("QUORRA_VFS_VERDICT_ASK", VERDICT_ASK),
         ("QUORRA_VFS_VERDICT_REFUSE", VERDICT_REFUSE),
-        // RFC 0003 section 5.2's five verbs, and the zero a refused row is.
+        // RFC 0003 section 5.2's six verbs, and the zero a refused row is.
         ("QUORRA_VFS_MEANS_NOTHING", MEANS_NOTHING),
         ("QUORRA_VFS_MEANS_INSERT_PAGES", MEANS_INSERT_PAGES),
         ("QUORRA_VFS_MEANS_DELETE_PAGE", MEANS_DELETE_PAGE),
@@ -210,6 +210,7 @@ fn every_constant_in_the_header_is_the_number_the_library_gives_it() {
             MEANS_REMOVE_ATTACHMENT,
         ),
         ("QUORRA_VFS_MEANS_SET_INFORMATION", MEANS_SET_INFORMATION),
+        ("QUORRA_VFS_MEANS_REPLACE_PAGE", MEANS_REPLACE_PAGE),
     ] {
         expected.insert(name.to_owned(), i64::from(value));
     }

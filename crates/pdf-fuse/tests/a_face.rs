@@ -24,6 +24,10 @@
     clippy::expect_used,
     reason = "test code: a fixture that cannot exercise the rule must fail loudly"
 )]
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "a fixture's object numbers are sums of a handful of small counts"
+)]
 
 use std::sync::{Arc, Mutex};
 
@@ -418,7 +422,8 @@ fn the_notifier_is_told_exactly_when_the_document_changed() {
     assert!(face.changed_since(Some(second)).is_none());
 }
 
-/// `cp` onto a name that already exists, which is RFC 0003 section 5.2's flagship write verb.
+/// `cp` onto a name that already exists, which RFC 0003 section 5.2 (as A1532 amended it) makes a
+/// replacement of that page.
 ///
 /// **Every one of these assertions is a defect a real kernel found and no test here had**, and
 /// the reason is one sentence: `cp(1)` does not issue `create` for a name that exists. It issues
@@ -455,8 +460,9 @@ fn a_write_open_on_a_name_that_exists_is_the_verb_cp_actually_uses() {
     assert_eq!(&after[..before.len()], &before[..], "§7.5.6's prefix");
     assert_eq!(
         names(&face, walk(&face, "/pages").expect("pages/").ino).len(),
-        5 + 14,
-        "the incoming document's pages are in, and the listing renumbered"
+        5 - 1 + 14,
+        "the second page is replaced by the incoming document's pages (A1532), and the listing \
+         renumbered"
     );
 
     // A read-only file refuses at the open rather than at the first byte, and says why.
@@ -477,6 +483,128 @@ fn a_write_open_on_a_name_that_exists_is_the_verb_cp_actually_uses() {
         face.truncate_at(text.ino, 0),
         Err(Errno::OperationNotPermitted)
     );
+}
+
+/// A document of one page per word, each page showing its word in Helvetica.
+fn pages_showing(words: &[&str]) -> Vec<u8> {
+    use std::fmt::Write as _;
+    let page_of = |index: usize| 4 + 2 * index;
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            (0..words.len())
+                .map(|index| format!("{} 0 R", page_of(index)))
+                .collect::<Vec<_>>()
+                .join(" "),
+            words.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    for (index, word) in words.iter().enumerate() {
+        let content = format!("BT /F1 12 Tf 20 100 Td ({word}) Tj ET");
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 3 \
+             0 R >> >> /Contents {} 0 R >>",
+            page_of(index) + 1
+        ));
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len().saturating_add(1)
+        ));
+    }
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::with_capacity(objects.len());
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(
+            format!("{} 0 obj\n{object}\nendobj\n", index.saturating_add(1)).as_bytes(),
+        );
+    }
+    let xref_at = out.len();
+    let size = objects.len().saturating_add(1);
+    let mut table = format!("xref\n0 {size}\n0000000000 65535 f \n");
+    for offset in &offsets {
+        let _ = writeln!(table, "{offset:010} 00000 n ");
+    }
+    let _ = write!(
+        table,
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n"
+    );
+    out.extend_from_slice(table.as_bytes());
+    out
+}
+
+/// Every page's text through the mount, in order: open, read, release, as `cat` does.
+fn texts(face: &Face) -> Vec<String> {
+    let count = names(face, walk(face, "/pages").expect("pages/").ino).len();
+    (1..=count)
+        .map(|page| {
+            let node = walk(face, &format!("/text/{page:04}.txt")).expect("a page's text");
+            let handle = face.open(node.ino, false).expect("opens");
+            let bytes = face.read(handle, 0, 1 << 16).expect("reads");
+            face.release(handle);
+            String::from_utf8_lossy(&bytes).trim().to_owned()
+        })
+        .collect()
+}
+
+/// `cp new.pdf pages/0002.pdf` onto a page that exists replaces it, and `cp` to a new name one
+/// past the end appends: RFC 0003 section 5.2 as A1532 amended it (ADR 4232), over documents this
+/// test builds.
+#[test]
+fn a_copy_onto_a_page_replaces_it_and_a_copy_to_a_new_name_appends() {
+    let backing = Arc::new(MemoryBacking::new(
+        "pages.pdf",
+        pages_showing(&["ONE", "TWO", "THREE"]),
+    ));
+    let log: Journal = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&log);
+    let face = Face::new(
+        Vfs::new(
+            Box::new(SharedBacking(Arc::clone(&backing))),
+            Box::new(InProcessWorkers),
+            Config::default(),
+        ),
+        Box::new(move |sentence: &str| {
+            sink.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(sentence.to_owned());
+        }),
+    );
+    let before = on_disk(&backing);
+    let page = walk(&face, "/pages/0002.pdf").expect("the second page");
+
+    // What `cp` does onto a name that exists: open for writing, the kernel's O_TRUNC, the bytes,
+    // the close.
+    let handle = face.open(page.ino, true).expect("opens for writing");
+    face.truncate_at(page.ino, 0).expect("the kernel's O_TRUNC");
+    face.write(handle, 0, &pages_showing(&["NEWA", "NEWB"]))
+        .expect("written");
+    let committed = face
+        .flush(handle)
+        .expect("committed")
+        .expect("a write was committed");
+    face.release(handle);
+    assert_eq!(committed.meaning, pdf_vfs::layout::Write::ReplacePage);
+    let after = on_disk(&backing);
+    assert_eq!(&after[..before.len()], &before[..], "§7.5.6's prefix");
+    assert_eq!(texts(&face), ["ONE", "NEWA", "NEWB", "THREE"]);
+    // The replaced page's bytes stay in the file, and the mount's log says so.
+    let said = log
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .join("\n");
+    assert!(said.contains("§7.5.6"), "{said}");
+
+    // A new name is `create`, and in `pages/` that is an insertion — here an append.
+    let directory = walk(&face, "/pages").expect("pages/").ino;
+    let (_node, handle) = face.create(directory, "0005.pdf").expect("created");
+    face.write(handle, 0, &pages_showing(&["LAST"]))
+        .expect("written");
+    face.flush(handle).expect("committed");
+    face.release(handle);
+    assert_eq!(texts(&face), ["ONE", "NEWA", "NEWB", "THREE", "LAST"]);
 }
 
 /// A `close(2)` of a file nothing was ever written to is not a write.

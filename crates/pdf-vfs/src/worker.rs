@@ -112,6 +112,14 @@ pub enum Query {
         /// Which page, counted from 1.
         page: usize,
     },
+    /// One page replaced by every page of another document, as one §7.5.6 update. RFC 0003
+    /// section 5.2's overwrite of an existing page (A1532).
+    ReplacePage {
+        /// Which page, counted from 1.
+        page: usize,
+        /// The document whose pages take its place, whole.
+        document: Vec<u8>,
+    },
     /// A file written into the document as a §7.11.4 embedded file.
     Attach {
         /// The name §7.7.4's tree files it under.
@@ -185,9 +193,10 @@ impl Query {
             // (insert, rotate, or delete pages …)", and a page taken *out* of the mount is
             // `pdf_transform split`'s own output, which is a file made of pages the source
             // stated.
-            Self::ExtractPage { .. } | Self::InsertPages { .. } | Self::DeletePage { .. } => {
-                Some(Operation::Assemble)
-            }
+            Self::ExtractPage { .. }
+            | Self::InsertPages { .. }
+            | Self::DeletePage { .. }
+            | Self::ReplacePage { .. } => Some(Operation::Assemble),
             Self::RenderPage { .. } => Some(Operation::Print),
             Self::ExtractImages { .. } | Self::ExtractAttachment { .. } => Some(Operation::Extract),
             Self::Attach { .. } | Self::Detach { .. } | Self::SetInformation { .. } => {
@@ -210,7 +219,7 @@ impl Query {
     ///
     /// **`None` means asking twice is not a repeat**, and there are two such families:
     ///
-    /// - the five write verbs, because each one *is* an edit — two [`Query::Attach`]es are two
+    /// - the six write verbs, because each one *is* an edit — two [`Query::Attach`]es are two
     ///   files in the document, not one question asked twice; and
     /// - [`Query::Consult`] and [`Query::Consented`], because `CLAUDE.md` principle 3's *ask*
     ///   level is two round trips per operation by design (ADR 0874), so a consultation before
@@ -234,6 +243,7 @@ impl Query {
             Self::Outline => Some("outline".to_owned()),
             Self::InsertPages { .. }
             | Self::DeletePage { .. }
+            | Self::ReplacePage { .. }
             | Self::Attach { .. }
             | Self::Detach { .. }
             | Self::SetInformation { .. }
@@ -760,6 +770,7 @@ impl InProcess {
             }
             write @ (Query::InsertPages { .. }
             | Query::DeletePage { .. }
+            | Query::ReplacePage { .. }
             | Query::Attach { .. }
             | Query::Detach { .. }
             | Query::SetInformation { .. }) => self.write_answer(write, level),
@@ -794,6 +805,7 @@ impl InProcess {
             | Query::Outline
             | Query::InsertPages { .. }
             | Query::DeletePage { .. }
+            | Query::ReplacePage { .. }
             | Query::Attach { .. }
             | Query::Detach { .. }
             | Query::SetInformation { .. } => Err(WorkerError::Mismatched {
@@ -832,6 +844,7 @@ impl InProcess {
             | Query::ExtractAttachment { .. }
             | Query::InsertPages { .. }
             | Query::DeletePage { .. }
+            | Query::ReplacePage { .. }
             | Query::Attach { .. }
             | Query::Detach { .. }
             | Query::SetInformation { .. }
@@ -843,7 +856,7 @@ impl InProcess {
         }
     }
 
-    /// The five write queries, split off so that `Worker::ask` stays under this tree's own
+    /// The six write queries, split off so that `Worker::ask` stays under this tree's own
     /// line-count lint — and split at the line the round drew anyway: everything above answers a
     /// question about the document, everything here changes it.
     fn write_answer(&self, query: &Query, level: Level) -> Result<Answer, WorkerError> {
@@ -860,6 +873,18 @@ impl InProcess {
             }
             Query::DeletePage { page } => {
                 self.amend(update::Edit::DeletePage { page: *page }, None, level)
+            }
+            Query::ReplacePage { page, document } => {
+                // Opened for this one operation, as an insertion's incoming document is.
+                let beside = Source::new(document.clone());
+                self.amend(
+                    update::Edit::ReplacePage {
+                        from: 1,
+                        page: *page,
+                    },
+                    Some(&beside),
+                    level,
+                )
             }
             Query::Attach { name, bytes } => {
                 let (report, files) = self.run(

@@ -619,7 +619,8 @@ KIO::WorkerResult PdfWorker::put(const QUrl &url, int permissions, KIO::JobFlags
      *
      * KIO's Overwrite flag is the core's `replace` (ADR 4155): without it an existing name is
      * ERR_FILE_ALREADY_EXIST, which is what makes a file manager ask; with it, the core replaces
-     * where a write is a replacement and refuses by name where it would be something else.
+     * — a page by the copied document's pages (ADR 4233) — and refuses by name where the tree has
+     * no verb that replaces the name.
      */
     quorra_vfs_refusal *refusal = nullptr;
     uint64_t token = 0;

@@ -9,7 +9,8 @@ with the document crossing as a descriptor — over a wire now shared with `view
 from round 906 (ADRs 0854, 0855), which landed **§5.2's five write verbs and §5.4's transaction**,
 on a fourth `pdf-transform` writer that edits the document in place by §7.5.6's update, because
 `pages` and `merge` rewrite and `CLAUDE.md` permits only an append to a document somebody has
-open.
+open; and from round 2449 (ADRs 4231 to 4233), which landed the **sixth write verb, page
+replacement**, by the owner's A1532 of 2026-12-01.
 **One departure from §4 below has been taken and is recorded rather than absorbed**: `images/` is
 a directory per page (`images/0035/01.png`) instead of one flat directory, because a flat one
 cannot be listed without extracting every image in the document — ADR 0841 §3 has the argument and
@@ -183,27 +184,35 @@ directories and reads nothing but the page count).
 
 | verb | meaning | mechanism |
 |---|---|---|
-| copy a PDF **into `pages/`** | **insert its pages** at the position the target name states: `cp new.pdf pages/0004.pdf` inserts before the current fourth page (the incumbent 0004 and everything after shift up on the next listing) | transform layer: page insertion, saved as §7.5.6 append — and the layer had to *grow* that shape, because `pages` and `merge` write a new file (ADR 0854) |
+| copy a PDF **into `pages/`** under a new name | **insert its pages** at the position the target name states: through the core's `create`, `pages/0004.pdf` inserts before the current fourth page (the incumbent 0004 and everything after shift up on the next listing); through either face a new name is one past the last page, so this appends | transform layer: page insertion, saved as §7.5.6 append — and the layer had to *grow* that shape, because `pages` and `merge` write a new file (ADR 0854) |
+| copy a PDF **onto an existing `pages/NNNN.pdf`, replacing it** | **replace that page with the copied document's pages**: the page the last listing showed under the name goes, and every page of the copied document takes its place, the first of them under its name (amended 2026-12-01 by the owner's A1532) | transform layer: page replacement, **one** §7.5.6 update — one leaf out of the tree and the carried block spliced into its place (ADR 4231) |
 | **delete `pages/NNNN.pdf`** | delete the page the last listing showed under that name | transform layer: page deletion, the same in-place update |
 | copy a file **into `attachments/`** | embed it (§7.11.4 name tree gains an entry) | incremental update — the operation the viewer's sidebar already performs in reverse |
 | **delete `attachments/X`** | remove the embedded file from the name tree; a file whose only home is an annotation or an `/AF` array is refused by name | incremental update |
 | **overwrite `meta/info.json`** | set the Info entries it states | incremental update (open question 4, answered *yes* in round 906) |
 
-**A copy onto a name the tree holds is a replacement, and KIO asks first.** KIO's `put` refuses
-an existing name unless its `Overwrite` flag says to replace it, and a file manager asks the person
-before setting it; so through the KIO face an existing name is "already exists", and with the
-flag it is replaced only where a write is a replacement (`meta/info.json`) and is otherwise
-refused by name — onto a page, a write would insert rather than replace (ADR 4155, open question
-Q1532). An insertion through KIO is therefore a copy to the name one past the last page.
+**A copy onto a name the tree holds is a replacement, and KIO asks first** (amended 2026-12-01,
+A1532). KIO's `put` refuses an existing name unless its `Overwrite` flag says to replace it, and a
+file manager asks the person before setting it; so through the KIO face an existing name is
+"already exists", and with the flag it is replaced — a page by the copied document's pages,
+`meta/info.json` by its entries — or refused by name where the tree has no verb that replaces it,
+an embedded file's name (ADRs 4155 and 4233). Through the FUSE face an open for writing of a name
+that exists — `cp`'s `O_TRUNC` onto it — is the same replacement (ADR 4232). **A copy to a new
+position stays an insertion**: `cp new.pdf pages/NNNN.pdf` for the name one past the last page
+appends, and a name the tree does not hold is a `create` on both faces. A middle insertion through
+the folder view, if one is ever wanted, takes a name that does not collide with a page rather than
+overloading the overwrite.
 
 An ordinal **names a position at the moment `pages/` is listed, and the page that held it
 until the next listing** (A1404, ADR 4052). A file manager deletes a selection one name at a
 time from one listing, and `rm pages/0002.pdf pages/0005.pdf` deletes the second and the fifth
 page it showed, not the second and the sixth. Between listings, per mount: a name this mount
 deleted is a tombstone that answers `ENOENT` to every verb, so a second deletion of it cannot
-shift onto the next page; the pages after it keep their names; and an **insertion is
-positional** — `cp new.pdf pages/0004.pdf` inserts before the page at position four now — after
-which the incumbent keeps its name too. The next listing renumbers, and a file manager showing a
+shift onto the next page; the pages after it keep their names; an **insertion is
+positional** — the core's `create` of `pages/0004.pdf` inserts before the page at position four
+now — after which the incumbent keeps its name too; and a **replacement is bound** like a
+deletion — an overwrite of `pages/0004.pdf` replaces the page the listing showed under that name,
+whose name the first copied page then answers to, and the names after it follow their pages. The next listing renumbers, and a file manager showing a
 stale listing sees it refreshed by the change notification (§5.4). An edit by anybody else is a
 document no listing of this mount showed, so it ends the binding and the names are its positions
 again.

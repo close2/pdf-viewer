@@ -370,7 +370,6 @@ static int writing(const char *source, const char *scratch)
         quorra_vfs_mount_free(mount);
         return 1;
     }
-    free(page);
     if (quorra_vfs_commit_pages(commit, &pages) == QUORRA_VFS_OK) {
         printf("inserted a page at 0001: %" PRIu64 " page(s) now\n", pages);
     }
@@ -378,13 +377,15 @@ static int writing(const char *source, const char *scratch)
 
     /* And the tree renumbers, which is what makes an ordinal a position rather than an identity. */
     if (listing(mount, "/pages") != 0) {
+        free(page);
         quorra_vfs_mount_free(mount);
         return 1;
     }
 
     /* The same transaction with the bytes arriving a block at a time (ADR 4156), and a name the
-     * tree holds refused unless replacing it was asked for — and refused by name when it was,
-     * since a write onto a page inserts rather than replaces (ADR 4155). */
+     * tree holds refused unless replacing it was asked for (ADR 4155) — and replaced when it was:
+     * a page by the copied document's pages (ADR 4233), so one page in place of one keeps the
+     * count. */
     {
         uint64_t token = 0;
         uint32_t writable = 0;
@@ -396,9 +397,29 @@ static int writing(const char *source, const char *scratch)
             describe("create onto a page", why);
         }
         why = NULL;
-        if (quorra_vfs_create(mount, "/pages/0001.pdf", 1, &token, &why) == QUORRA_VFS_REFUSED) {
+        if (quorra_vfs_create(mount, "/pages/0001.pdf", 1, &token, &why) != QUORRA_VFS_OK) {
             describe("replace a page", why);
+            free(page);
+            quorra_vfs_mount_free(mount);
+            return 1;
         }
+        why = NULL;
+        commit = NULL;
+        if (quorra_vfs_write_at(mount, token, 0, page, (size_t) length, &why) != QUORRA_VFS_OK
+            || quorra_vfs_flush(mount, token, &commit, &why) != QUORRA_VFS_OK) {
+            describe("replace a page", why);
+            quorra_vfs_release(mount, token);
+            free(page);
+            quorra_vfs_mount_free(mount);
+            return 1;
+        }
+        free(page);
+        page = NULL;
+        if (quorra_vfs_commit_pages(commit, &pages) == QUORRA_VFS_OK) {
+            printf("replaced a page at 0001: %" PRIu64 " page(s) now\n", pages);
+        }
+        quorra_vfs_commit_free(commit);
+        quorra_vfs_release(mount, token);
         why = NULL;
         if (quorra_vfs_create(mount, "/attachments/streamed.txt", 0, &token, &why) != QUORRA_VFS_OK) {
             describe("create", why);

@@ -510,7 +510,7 @@ impl Plan {
             // reader, and taking pages out of the second is as much an assembly as putting them
             // into the first.
             Self::Update(plan) => match plan.edit {
-                update::Edit::InsertPages { from, .. } => {
+                update::Edit::InsertPages { from, .. } | update::Edit::ReplacePage { from, .. } => {
                     let mut sources = vec![plan.source, from];
                     sources.sort_unstable();
                     sources.dedup();
@@ -588,9 +588,9 @@ impl Plan {
             // and 11" — the same bit an embedded file falls under, for the same sentence
             // (ADR 0802).
             Self::Update(plan) => Some(match plan.edit {
-                update::Edit::InsertPages { .. } | update::Edit::DeletePage { .. } => {
-                    Operation::Assemble
-                }
+                update::Edit::InsertPages { .. }
+                | update::Edit::DeletePage { .. }
+                | update::Edit::ReplacePage { .. } => Operation::Assemble,
                 update::Edit::SetInformation { .. } => Operation::Modify,
             }),
         }

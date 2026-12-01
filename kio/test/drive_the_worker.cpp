@@ -303,8 +303,9 @@ int main(int argc, char **argv)
 
     /*
      * Review 2395's F15: a put onto a page that exists. Without KIO's Overwrite flag it is
-     * ERR_FILE_ALREADY_EXIST, which is what makes a file manager ask; with it, replacing a page is
-     * not a verb this tree has, and the refusal says so rather than inserting a page.
+     * ERR_FILE_ALREADY_EXIST, which is what makes a file manager ask; with it, the page is
+     * replaced by the copied document's pages (A1532, ADR 4233) — one page here, so the count
+     * stays where an insertion would have raised it.
      */
     KIO::StoredTransferJob *onto =
         KIO::storedPut(page, at(scratch, QStringLiteral("/pages/0002.pdf")), -1, KIO::HideProgressInfo);
@@ -315,7 +316,8 @@ int main(int argc, char **argv)
         KIO::storedPut(page, at(scratch, QStringLiteral("/pages/0002.pdf")), -1,
                        KIO::Overwrite | KIO::HideProgressInfo);
     over->exec();
-    out() << "put onto 0002 with overwrite: " << over->errorString() << "\n";
+    out() << "put onto 0002 with overwrite: "
+          << (over->error() == 0 ? QStringLiteral("replaced") : over->errorString()) << "\n";
     out() << "after the overwrites: " << pageCount(scratch) << " page(s)\n";
 
     /* An insertion is a copy to the name one past the last page, which is a new name. */
