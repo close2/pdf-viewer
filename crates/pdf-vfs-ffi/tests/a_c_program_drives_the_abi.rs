@@ -156,7 +156,7 @@ fn what_it_asked(said: &str, restricted: &str) {
 /// application note is five pages; RFC 0003 section 4's tree has six directories at its root.
 fn what_it_printed(said: &str) {
     for expected in [
-        "abi 2 (header 2), 13 errno kind(s) (header 13)",
+        "abi 2 (header 2), 14 errno kind(s) (header 14)",
         // The split is the face's own question and the only one that asks the file system.
         "and the rest is '/pages/0001.pdf'",
         "a path with no file in it: no part of this path is a file, so there is no document here",
@@ -179,6 +179,16 @@ fn what_it_printed(said: &str) {
         // Section 5.2's verbs, over a scratch copy, from C.
         "deleted a page: 4 page(s) now,",
         "inserted a page at 0001: 5 page(s) now",
+        // ADR 4155: a name the tree holds is EEXIST unless replacing it was asked for, and a
+        // replacement of a page is refused by name, since a write there inserts.
+        "create onto a page: EEXIST — /pages/0001.pdf: the tree holds this name already",
+        "replace a page: EPERM — /pages/0001.pdf: a copy onto a page inserts",
+        // ADR 4156: the transaction a block at a time, committed whole.
+        "/attachments: 1 entries: streamed.txt",
+        // ADR 4157: a directory is writable where a name in it is.
+        "writable: /pages 1, /text 0",
+        // ADR 4158: every directory a commit can change, three levels deep.
+        "directories: / /pages /renders /renders/150dpi /renders/300dpi /images /images/0001",
         "ok",
     ] {
         assert!(

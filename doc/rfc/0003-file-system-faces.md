@@ -189,6 +189,13 @@ directories and reads nothing but the page count).
 | **delete `attachments/X`** | remove the embedded file from the name tree; a file whose only home is an annotation or an `/AF` array is refused by name | incremental update |
 | **overwrite `meta/info.json`** | set the Info entries it states | incremental update (open question 4, answered *yes* in round 906) |
 
+**A copy onto a name the tree holds is a replacement, and KIO asks first.** KIO's `put` refuses
+an existing name unless its `Overwrite` flag says to replace it, and a file manager asks the person
+before setting it; so through the KIO face an existing name is "already exists", and with the
+flag it is replaced only where a write is a replacement (`meta/info.json`) and is otherwise
+refused by name — onto a page, a write would insert rather than replace (ADR 4155, open question
+Q1532). An insertion through KIO is therefore a copy to the name one past the last page.
+
 An ordinal **names a position at the moment `pages/` is listed, and the page that held it
 until the next listing** (A1404, ADR 4052). A file manager deletes a selection one name at a
 time from one listing, and `rm pages/0002.pdf pages/0005.pdf` deletes the second and the fifth
@@ -248,7 +255,8 @@ committed write, another program's incremental update, or a full rewrite.
   `notify_inval_entry`/`notify_inval_inode` from a separate task — separate because
   issuing them synchronously from a request handler can deadlock against the kernel
   (documented libfuse hazard). The KIO face is per-request and needs only the key check
-  plus a `KDirNotify` emission so file managers refresh.
+  plus a `KDirNotify` emission so file managers refresh: after each commit it announces every
+  directory whose listing the commit can change, and removes those that went (ADR 4158).
 - **Mid-read change**: an open virtual file keeps the generation it was opened under
   (its bytes are already materialised in the cache); the *next* open sees the new
   generation. No reader ever receives a splice of two generations.

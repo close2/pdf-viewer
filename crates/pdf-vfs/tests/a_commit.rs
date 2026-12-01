@@ -393,7 +393,7 @@ fn the_writes_in_flight_are_bounded_together() {
     vfs.write_at(ids[1], 0, &block).expect("the second is held");
     match vfs.write_at(ids[2], 0, &block) {
         Err(error @ VfsError::InFlightFull { .. }) => {
-            assert_eq!(error.errno(), Errno::TooBig, "{error}");
+            assert_eq!(error.errno(), Errno::NoSpace, "{error}");
         }
         other => panic!("the third: {other:?}"),
     }

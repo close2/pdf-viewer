@@ -29,7 +29,7 @@ use pdf_vfs::{Errno, VfsError};
 /// way to iterate a Rust enumeration — and `tag` below is what makes the array complete rather
 /// than merely long: a kind added to the core fails `tag`'s exhaustive `match` at compile time,
 /// and then fails the test that every tag from zero to [`KIND_COUNT`] appears here.
-pub const KINDS: [Errno; 13] = [
+pub const KINDS: [Errno; 14] = [
     Errno::OperationNotPermitted,
     Errno::NoSuchFile,
     Errno::InputOutput,
@@ -43,6 +43,7 @@ pub const KINDS: [Errno; 13] = [
     Errno::NotImplemented,
     Errno::Overflow,
     Errno::Stale,
+    Errno::NoSpace,
 ];
 
 /// How many kinds there are, which `quorra_vfs_abi_check` compares against the header's.
@@ -51,12 +52,12 @@ pub const KINDS: [Errno; 13] = [
 /// consumer.** A C program switching on `errno` numbers cannot be made to fail its build, so it
 /// fails its *startup* instead, once, naming the number that moved — `viewer-ffi`'s
 /// `QUORRA_EVENT_KIND_COUNT` and its argument, one boundary over.
-pub const KIND_COUNT: u32 = 13;
+pub const KIND_COUNT: u32 = 14;
 
 /// Each kind's position in [`KINDS`], by an exhaustive `match`.
 ///
 /// The only reason this function exists is that its `match` cannot be written incompletely: a
-/// thirteenth kind added to `pdf_vfs::Errno` stops this crate compiling, which is the guarantee
+/// kind added to `pdf_vfs::Errno` stops this crate compiling, which is the guarantee
 /// the C side has to buy back at runtime.
 const fn tag(errno: Errno) -> usize {
     match errno {
@@ -73,6 +74,7 @@ const fn tag(errno: Errno) -> usize {
         Errno::NotImplemented => 10,
         Errno::Overflow => 11,
         Errno::Stale => 12,
+        Errno::NoSpace => 13,
     }
 }
 
@@ -82,7 +84,7 @@ const fn tag(errno: Errno) -> usize {
 /// which is why they are literals rather than built: a name that allocated would be a name that
 /// can fail. `pdf_vfs::Errno::as_str` states the same words, and the test below holds the two
 /// together rather than trusting that they were copied correctly.
-const NAMES: [&str; 13] = [
+const NAMES: [&str; 14] = [
     "EPERM\0",
     "ENOENT\0",
     "EIO\0",
@@ -96,6 +98,7 @@ const NAMES: [&str; 13] = [
     "ENOSYS\0",
     "EOVERFLOW\0",
     "ESTALE\0",
+    "ENOSPC\0",
 ];
 
 /// The name of the `errno` a number is, **for every number including ones this build does not
@@ -141,8 +144,9 @@ impl Refusal {
 
     /// One this crate states itself, for a condition that never reached the core.
     ///
-    /// There is exactly one — a document that cannot be opened at all — and it is here rather
-    /// than in the core because a face opens the file and the core is handed what it opened.
+    /// A document that cannot be opened at all, because a face opens the file and the core is
+    /// handed what it opened; and a write asked to replace a name, because replacing is KIO's
+    /// flag and not one of the core's verbs (ADR 4155).
     #[must_use]
     pub fn stated(errno: Errno, sentence: String) -> Self {
         Self { errno, sentence }

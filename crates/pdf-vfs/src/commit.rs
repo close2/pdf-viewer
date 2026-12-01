@@ -244,9 +244,11 @@ pub enum Errno {
     /// `EINVAL` — a name this directory cannot hold, or a file whose content this write cannot
     /// make sense of.
     Invalid,
-    /// `EFBIG` — more bytes than a staged write may hold, or than every write in flight in the
-    /// mount may hold together.
+    /// `EFBIG` — more bytes than one staged write may hold.
     TooBig,
+    /// `ENOSPC` — more bytes than every write in flight in the mount may hold together: this
+    /// write would fit alone, and finishing or abandoning another makes room for it.
+    NoSpace,
     /// `EROFS` — a derived file: written by asking what it was derived from.
     ReadOnly,
     /// `ENOSYS` — the layout declares what a write here means and it is not built.
@@ -271,6 +273,7 @@ impl Errno {
             Self::IsADirectory => 21,
             Self::Invalid => 22,
             Self::TooBig => 27,
+            Self::NoSpace => 28,
             Self::ReadOnly => 30,
             Self::NotImplemented => 38,
             Self::Overflow => 75,
@@ -291,6 +294,7 @@ impl Errno {
             Self::IsADirectory => "EISDIR",
             Self::Invalid => "EINVAL",
             Self::TooBig => "EFBIG",
+            Self::NoSpace => "ENOSPC",
             Self::ReadOnly => "EROFS",
             Self::NotImplemented => "ENOSYS",
             Self::Overflow => "EOVERFLOW",

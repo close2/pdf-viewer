@@ -124,8 +124,21 @@ fn kio_loads_the_plugin_browses_the_tree_and_writes_two_verbs_through_it() {
     let scratch = build.join("scratch.pdf");
     std::fs::copy(&document, &scratch).expect("a scratch copy the write verbs may change");
 
+    // KIO's change notification travels on the session bus, which a test machine need not have
+    // running; `dbus-run-session` gives the harness and every worker KIO starts for it a private
+    // one, and its absence is said rather than passed over (review 2395's F08).
+    let bus = present("dbus-run-session");
+    if !bus {
+        println!("no dbus-run-session on this machine: KDirNotify's announcements go unheard");
+    }
     let drive = |level: &str, scratch: &Path| {
-        let mut command = Command::new(build.join("drive_the_worker"));
+        let mut command = if bus {
+            let mut wrapped = Command::new("dbus-run-session");
+            wrapped.arg("--").arg(build.join("drive_the_worker"));
+            wrapped
+        } else {
+            Command::new(build.join("drive_the_worker"))
+        };
         command
             .arg(document.canonicalize().expect("the note is on disk"))
             .arg(scratch)
@@ -152,7 +165,53 @@ fn kio_loads_the_plugin_browses_the_tree_and_writes_two_verbs_through_it() {
     );
 
     what_came_back(&said);
+    if bus {
+        what_was_announced(&said);
+    }
     the_level_it_opens_at(&drive, &document, &build);
+}
+
+/// Review 2395's F08: what the worker told every file manager after its two commits.
+///
+/// A name here is a position, so a deletion renumbers every per-page directory at once, and RFC
+/// 0003 section 5.4 makes a `KDirNotify` emission what keeps positional names safe. Each directory
+/// held after a commit is announced, and each held before and not after is announced removed.
+fn what_was_announced(said: &str) {
+    let line = |prefix: &str| -> Option<String> {
+        said.lines()
+            .find_map(|line| line.strip_prefix(prefix))
+            .map(str::to_owned)
+    };
+    let words = |text: &str| -> Vec<String> {
+        text.split([' ', ';'])
+            .filter(|word| !word.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let deleted = line("notified after the delete: added ")
+        .expect("the harness heard the worker announce the deletion");
+    let (added, removed) = deleted
+        .split_once("; removed")
+        .expect("the line names both halves");
+    let (added, removed) = (words(added), words(removed));
+    for directory in ["/", "/pages", "/images", "/text", "/images/0004"] {
+        assert!(
+            added.iter().any(|one| one == directory),
+            "{directory} renumbered and was not announced: {deleted}"
+        );
+    }
+    for gone in ["/pages/0005.pdf", "/images/0005"] {
+        assert!(
+            removed.iter().any(|one| one == gone),
+            "{gone} went and was not announced: {deleted}"
+        );
+    }
+    let inserted = line("notified after the insert: added ")
+        .expect("the harness heard the worker announce the insertion");
+    assert!(
+        words(&inserted).iter().any(|one| one == "/images/0005"),
+        "the inserted page's directory was not announced: {inserted}"
+    );
 }
 
 /// `CLAUDE.md` principle 3's level, chosen by the one channel a KIO worker has (ADR 0874's
@@ -224,7 +283,18 @@ fn what_came_back(said: &str) {
         // Section 5.2's verbs, through KIO's own `del` and `put`, over a scratch copy — and the
         // listing renumbers, which is what makes an ordinal a position.
         "after the delete: 4 page(s)",
+        // Review 2395's F14: a listing and a stat describe `pages/` one way, with the document's
+        // time — the listing used to say read-only where the stat said writable.
+        "pages access: listed 755 statted 755, timed 1 1",
+        // Review 2395's F15: a put onto a page that exists is KIO's "already exists" without the
+        // Overwrite flag, and with it a refusal saying a copy there inserts rather than replaces —
+        // never a page inserted under a person who answered "replace".
+        "put onto 0002 without overwrite: already exists 1",
+        "put onto 0002 with overwrite: /pages/0002.pdf: a copy onto a page inserts",
+        "after the overwrites: 4 page(s)",
         "after the insert: 5 page(s)",
+        // Review 2395's F09: an upload past what one write may hold, refused by name.
+        "too large: supplied ",
         "ok",
     ] {
         assert!(
@@ -237,8 +307,24 @@ fn what_came_back(said: &str) {
     // three refusals sharing one substring is trap 27's shape.
     assert_eq!(
         said.matches("(EPERM)").count(),
-        3,
-        "each of section 5.3's three refusals carries the core's own errno"
+        4,
+        "each of section 5.3's three refusals, and the refused overwrite, carries its errno"
+    );
+    // The upload is refused at the block that passes `pdf_vfs::Config::max_staged_bytes` (512
+    // MiB), so the worker asked for no more than that and a block or two in flight — where it
+    // used to read all 600 first.
+    let large = said
+        .lines()
+        .find_map(|line| line.strip_prefix("too large: supplied "))
+        .expect("the harness reports the large upload");
+    let supplied: u64 = large
+        .split(' ')
+        .next()
+        .and_then(|count| count.parse().ok())
+        .expect("a count of mebibytes");
+    assert!(
+        supplied <= 514 && large.contains("(EFBIG)"),
+        "the worker read {large} before refusing"
     );
     // The two byte counts, read off the lines rather than written down. They have to be equal —
     // that is RFC 0003 section 5.5 — and the page has to be a page rather than an empty answer
