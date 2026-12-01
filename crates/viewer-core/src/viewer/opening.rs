@@ -197,6 +197,8 @@ impl Viewer {
         // Table 166's `/M`, on the same rule: a host with a clock has one for every document it
         // will show. No entry where nothing was said, which is every host by default.
         open.view.set_modification_time(self.clock);
+        // Table 172's `/T`, on the same rule (ADR 4175).
+        open.view.set_annotation_author(self.author.clone());
         // §10.8.3's simulation, on the same rule: a reader who asked for it asked about every
         // document this window will show. Off where nothing was said, which is every host by
         // default.

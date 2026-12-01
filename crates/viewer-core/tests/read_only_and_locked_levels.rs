@@ -415,3 +415,141 @@ fn a_locked_layer_is_switched_at_the_readers_level() {
     answer(&mut declined, false);
     assert!(layer(&declined).1);
 }
+
+/// Two pages, the first carrying one link whose `/F` sets Table 167 bit 7 (with `Print`) and whose
+/// `/Dest` is the second page.
+fn read_only_link() -> Vec<u8> {
+    assemble(
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+         2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n\
+         3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] \
+         /Resources << >> /Contents 5 0 R /Annots [6 0 R] >>\nendobj\n\
+         4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] \
+         /Resources << >> /Contents 5 0 R >>\nendobj\n\
+         5 0 obj\n<< /Length 0 >>\nstream\n\nendstream\nendobj\n\
+         6 0 obj\n<< /Type /Annot /Subtype /Link /Rect [10 10 290 290] /F 68 \
+         /Border [0 0 0] /Dest [4 0 R /Fit] >>\nendobj\n",
+    )
+}
+
+/// A press and a release on the read-only link, with every event they returned, and whether the
+/// page turned.
+fn press_link(viewer: &mut Viewer) -> (Vec<Event>, bool) {
+    let Answer::Geometry(geometry) = viewer.query(Query::PageGeometry(0)) else {
+        panic!("the page has a geometry");
+    };
+    let at = (
+        geometry.origin.0 + 150.0 * geometry.scale,
+        geometry.origin.1 + 150.0 * geometry.scale,
+    );
+    let mut events = Vec::new();
+    for action in [
+        viewer_core::PointerAction::Pressed,
+        viewer_core::PointerAction::Released,
+    ] {
+        events.extend(viewer.handle(Command::Pointer { at, action }));
+    }
+    let turned = turned(&events);
+    (events, turned)
+}
+
+fn turned(events: &[Event]) -> bool {
+    events
+        .iter()
+        .any(|event| matches!(event, Event::PageChanged { index: 1, .. }))
+}
+
+/// A1376 option 2, ADR 4177: a press on a read-only annotation no fill follows — a link — is
+/// the restriction lifted, so `ask` asks before the link is followed and `warn` follows it and
+/// says so. `on` withholds it (ADR 3413) and `off` follows it without a word.
+#[test]
+fn a_press_on_a_read_only_link_is_asked_and_warned() {
+    let link = read_only_link;
+    let mut on = opened(link(), Operation::ChangeReadOnly, None);
+    let (events, moved) = press_link(&mut on);
+    assert!(!moved, "the default `on` withholds the link: {events:?}");
+
+    let mut off = opened(
+        link(),
+        Operation::ChangeReadOnly,
+        Some(RestrictionLevel::Off),
+    );
+    let (events, moved) = press_link(&mut off);
+    assert!(moved, "{events:?}");
+    assert_eq!(verdict(&events, Operation::ChangeReadOnly), None);
+
+    let mut warn = opened(
+        link(),
+        Operation::ChangeReadOnly,
+        Some(RestrictionLevel::Warn),
+    );
+    let (events, moved) = press_link(&mut warn);
+    assert!(moved, "{events:?}");
+    assert_eq!(verdict(&events, Operation::ChangeReadOnly), Some("warned"));
+    assert!(
+        notes(&events)
+            .iter()
+            .any(|note| note.contains("Table 167 bit 7")),
+        "{events:?}"
+    );
+
+    let mut ask = opened(
+        link(),
+        Operation::ChangeReadOnly,
+        Some(RestrictionLevel::Ask),
+    );
+    let (events, moved) = press_link(&mut ask);
+    assert!(!moved, "nothing is followed before the answer: {events:?}");
+    assert_eq!(verdict(&events, Operation::ChangeReadOnly), Some("asking"));
+    let answered: Vec<Event> = ask
+        .handle(Command::Answer {
+            document: DOCUMENT,
+            proceed: true,
+        })
+        .collect();
+    assert!(turned(&answered), "a yes follows the link: {answered:?}");
+
+    let mut declined = opened(
+        link(),
+        Operation::ChangeReadOnly,
+        Some(RestrictionLevel::Ask),
+    );
+    press_link(&mut declined);
+    let answered: Vec<Event> = declined
+        .handle(Command::Answer {
+            document: DOCUMENT,
+            proceed: false,
+        })
+        .collect();
+    assert!(!turned(&answered), "a no follows nothing: {answered:?}");
+}
+
+/// A widget keeps ADR 4007's single question, on the fill: a press on a read-only field at `ask`
+/// asks nothing.
+#[test]
+fn a_press_on_a_read_only_widget_asks_nothing() {
+    let mut ask = opened(
+        read_only_field(),
+        Operation::ChangeReadOnly,
+        Some(RestrictionLevel::Ask),
+    );
+    let Answer::Geometry(geometry) = ask.query(Query::PageGeometry(0)) else {
+        panic!("the page has a geometry");
+    };
+    let at = (
+        geometry.origin.0 + 100.0 * geometry.scale,
+        geometry.origin.1 + (geometry.page.height - 25.0) * geometry.scale,
+    );
+    let mut events = Vec::new();
+    for action in [
+        viewer_core::PointerAction::Pressed,
+        viewer_core::PointerAction::Released,
+    ] {
+        events.extend(ask.handle(Command::Pointer { at, action }));
+    }
+    assert_eq!(
+        verdict(&events, Operation::ChangeReadOnly),
+        None,
+        "{events:?}"
+    );
+}

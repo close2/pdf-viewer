@@ -819,6 +819,38 @@ pub unsafe extern "C" fn quorra_separations(
     Status::Ok.code()
 }
 
+/// Table 172's `/T`: the name the reader asked to be known by on the annotations they add.
+///
+/// ISO 32000-2 §12.5.6.2: the entry is "\[t]he text label that shall be displayed in the title bar of the annotation's
+/// popup window when open and active. This entry shall identify the user who added the
+/// annotation." A person's name is nothing a document or this library can know, so it is the
+/// caller's preference, stated here — **empty by default** (`doc/questions/A1346`), and never
+/// seeded from the operating system's account, because a name a save writes stays in every later
+/// revision §7.5.6 appends. `name` null or empty states none, which is what a caller that never
+/// calls this gets: no annotation a save writes carries the entry. The name is written on the
+/// annotations the reader added and never over one an import carried. ADR 4175.
+///
+/// **This takes no struct by value**, so [`crate::abi::layouts::QUORRA_ABI_VERSION`] does not move.
+///
+/// # Safety
+///
+/// See the module documentation. `name` is null or NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_annotation_author(
+    viewer: *mut Session,
+    name: *const c_char,
+    events: *mut *mut Events,
+) -> c_int {
+    let (Some(viewer), Some(events)) = (viewer.as_mut(), events.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    let Ok(name) = owned_text(name) else {
+        return Status::NotUtf8.code();
+    };
+    *events = Box::into_raw(Box::new(viewer.annotation_author(name)));
+    Status::Ok.code()
+}
+
 /// The name a document opened **beside** the one showing would be called by.
 ///
 /// ISO 32000-2 Table 203's `/NewWindow` (§12.6.4.3's remote go-to) and Table 204's (§12.6.4.4's

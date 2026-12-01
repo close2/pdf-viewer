@@ -5,8 +5,8 @@
 //! [`READER_NAME`], [`READER_TITLE`], [`READER_ORGANISATION`] and [`INTERFACE_LANGUAGE`] for
 //! §8.11.4.4's two categories about the reader, [`SCRIPTS`] for RFC 0008 section 6.3's level, and
 //! [`RECIPIENT_CERTIFICATE`] and [`RECIPIENT_KEY`] for §7.6.5.1's match — and what each value
-//! becomes. This is the other half: which words a command line holds, refused
-//! where one is mistyped, and the five commands they become, in the order a window sends them
+//! becomes; [`ANNOTATION_AUTHOR`], Table 172's `/T`, is stated here. This is the other half: which words a command line holds, refused
+//! where one is mistyped, and the six commands they become, in the order a window sends them
 //! before its first document.
 //!
 //! **One reading rather than one per window**, because the levelness rule `doc/todo/30` keeps is
@@ -29,9 +29,9 @@ use crate::policy::{
 
 /// What a person typed of the reader's policy words.
 ///
-/// Every field defaults to the word not having been typed, under which the five commands
+/// Every field defaults to the word not having been typed, under which the six commands
 /// [`ReaderWords::commands`] makes are the ones a host that never sent them would have meant: no
-/// anchor, no target document, nobody reading, no script run, no recipient key.
+/// anchor, no target document, nobody reading, no script run, no recipient key, no author.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReaderWords {
     /// The directory [`TRUST_ANCHORS`] named: RFC 5280 section 6.1.1's input (d).
@@ -65,7 +65,24 @@ pub struct ReaderWords {
     pub recipient_certificate: Option<PathBuf>,
     /// The file [`RECIPIENT_KEY`] named: the private key that belongs to it.
     pub recipient_key: Option<PathBuf>,
+    /// The value of [`ANNOTATION_AUTHOR`], the last one typed where it was typed twice: Table
+    /// 172's `/T` on the annotations this reader adds. `None` where none was, which is the
+    /// default `doc/questions/A1346` chose (ADR 4175).
+    pub annotation_author: Option<String>,
 }
+
+/// The word a person types to be named on the annotations they add — ISO 32000-2 §12.5.6.2,
+/// Table 172's `/T`, "the text label that shall be displayed in the title bar of the annotation's popup
+/// window when open and active".
+///
+/// **Not [`READER_NAME`]**, though both are a person's name: that one answers §8.11.4.4's
+/// question about who is *reading*, which changes which layers are drawn and is never written,
+/// and this one is written into the file by every save. A reader may want the first without the
+/// second, so each is its own preference. Unset by default (`doc/questions/A1346`): nothing is
+/// read from the operating system's account, because a name a save writes stays in every
+/// later revision §7.5.6 appends. Its value reaches the save as
+/// [`viewer_core::Command::Author`]. ADR 4175.
+pub const ANNOTATION_AUTHOR: &str = "--annotation-author";
 
 /// The reader's words that decide whom this reader believes: [`TRUST_ANCHORS`],
 /// [`TRUSTED_LISTS`], [`ACCEPT_UNKNOWN_REVOCATION`], [`ACCEPT_PHASED_OUT_SUITES`] and
@@ -128,12 +145,12 @@ impl Trusting {
     }
 }
 
-/// The five commands the words became, and every file a person named that did not take.
+/// The six commands the words became, and every file a person named that did not take.
 #[derive(Debug)]
 pub struct ReaderSupply {
     /// `Command::Trust`, `Command::References`, `Command::Audience`, `Command::Scripts` and
     /// `Command::Recipient`, in that order, each sent before the window's first `Command::Open`.
-    pub commands: [Command; 5],
+    pub commands: [Command; 6],
     /// One sentence per file in a named directory that is not an anchor or not a target document.
     ///
     /// Said rather than dropped: a person who named six files and got four would otherwise read
@@ -148,9 +165,10 @@ impl ReaderWords {
          [--reader-organisation <organisation>] [--interface-language <tag>] \
          [--scripts off|ask|warn|on] [--archive <target>:<profile>] \
          [--archive-profiles <dir>] [--recipient-certificate <file>] \
-         [--recipient-key <file>] [--accept-phased-out-suites] [--real-time-revocation]";
+         [--recipient-key <file>] [--accept-phased-out-suites] [--real-time-revocation] \
+         [--annotation-author <name>]";
 
-    /// Takes `word` if it is one of the fifteen, reading the value after it from `rest`.
+    /// Takes `word` if it is one of the sixteen, reading the value after it from `rest`.
     ///
     /// `Ok(false)` where `word` is none of them, which leaves it to the window's own parser.
     ///
@@ -225,6 +243,12 @@ impl ReaderWords {
                 .map(|value| value.into().to_string_lossy().into_owned())
                 .ok_or_else(|| format!("{SCRIPTS} wants one of off, ask, warn, on"))?;
             self.scripts = scripts(&level)?;
+        } else if word == ANNOTATION_AUTHOR {
+            self.annotation_author = Some(
+                rest.next()
+                    .map(|value| value.into().to_string_lossy().into_owned())
+                    .ok_or_else(|| format!("{ANNOTATION_AUTHOR} wants a name"))?,
+            );
         } else if word == READER_NAME
             || word == READER_TITLE
             || word == READER_ORGANISATION
@@ -263,7 +287,7 @@ impl ReaderWords {
     }
 
     /// What the words become: reads the two directories and the two recipient files, and builds
-    /// the five commands.
+    /// the six commands.
     ///
     /// Called on a window's document thread rather than before its window, because nothing in it
     /// is needed to show page one (`CLAUDE.md` principle 2), and with no directory named it reads
@@ -297,6 +321,8 @@ impl ReaderWords {
                 )),
                 Command::Scripts(scripting(self.scripts)),
                 Command::Recipient(recipient),
+                // Table 172's `/T`, which a save writes only where a name was typed (ADR 4175).
+                Command::Author(self.annotation_author.clone()),
             ],
             refused,
         }
@@ -410,15 +436,43 @@ mod tests {
                 viewer_core::Command::Audience(audience),
                 viewer_core::Command::Scripts(viewer_core::Scripting::Off),
                 viewer_core::Command::Recipient(None),
+                viewer_core::Command::Author(None),
             ] => {
                 assert!(trust.anchors.is_empty(), "no anchor");
                 assert!(files.files.is_empty(), "no target document");
                 assert!(audience.is_empty(), "nobody reading");
             }
             other => panic!(
-                "Trust, References, Audience, Scripts off, no Recipient in that order: {other:?}"
+                "Trust, References, Audience, Scripts off, no Recipient, no Author in that \
+                 order: {other:?}"
             ),
         }
+    }
+
+    /// The author word names the reader on the annotations they add, and only where it was typed
+    /// (A1346, ADR 4175).
+    #[test]
+    fn the_annotation_author_word_is_the_saves_label() {
+        let (words, left) =
+            read(&["--annotation-author", "Ada Reader", "doc.pdf"]).expect("a name and a document");
+        assert_eq!(left, ["doc.pdf"]);
+        assert_eq!(words.annotation_author.as_deref(), Some("Ada Reader"));
+        assert!(
+            words.commands().commands.iter().any(|command| matches!(
+                command,
+                viewer_core::Command::Author(Some(name)) if name == "Ada Reader"
+            )),
+            "the name reaches the core"
+        );
+        assert_eq!(
+            read(&["doc.pdf"]).expect("a document").0.annotation_author,
+            None
+        );
+        let complaint = read(&["--annotation-author"]).expect_err("a name is wanted");
+        assert!(
+            complaint.contains("--annotation-author wants a name"),
+            "{complaint}"
+        );
     }
 
     /// The archive word chooses a target and a shipped profile, and a profile not shipped is refused

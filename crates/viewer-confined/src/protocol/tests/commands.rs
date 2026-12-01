@@ -538,6 +538,9 @@ fn every_carried_command_round_trips() {
             offset: None,
         })),
         Command::Clock(None),
+        // Table 172's `/T`: a name, and the host that has stated none (ADR 4175).
+        Command::Author(Some("Zoë Reader".to_owned())),
+        Command::Author(None),
         Command::Recipient(None),
     ];
     for command in &commands {

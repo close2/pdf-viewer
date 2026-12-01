@@ -2596,7 +2596,7 @@ impl LevelKind {
 }
 
 /// Which of the reader's words with a value `quorra_settings_reader` states:
-/// `viewer_host::policy::ReaderWord`'s eight (ADR 2156).
+/// `viewer_host::policy::ReaderWord`'s nine (ADR 2156).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u32)]
 pub enum ReaderKind {
@@ -2616,6 +2616,9 @@ pub enum ReaderKind {
     RecipientCertificate = 6,
     /// `--recipient-key`: the private key that belongs to it.
     RecipientKey = 7,
+    /// `--annotation-author`: Table 172's `/T` on the annotations the reader adds, replacing one
+    /// stated before; unset by default (ADR 4175).
+    AnnotationAuthor = 8,
 }
 
 impl ReaderKind {
@@ -2631,6 +2634,7 @@ impl ReaderKind {
             5 => Self::Language,
             6 => Self::RecipientCertificate,
             7 => Self::RecipientKey,
+            8 => Self::AnnotationAuthor,
             _ => return None,
         })
     }
@@ -2648,6 +2652,7 @@ impl ReaderKind {
             Self::Language => ReaderWord::Language,
             Self::RecipientCertificate => ReaderWord::RecipientCertificate,
             Self::RecipientKey => ReaderWord::RecipientKey,
+            Self::AnnotationAuthor => ReaderWord::AnnotationAuthor,
         }
     }
 }

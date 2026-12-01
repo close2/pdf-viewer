@@ -913,6 +913,16 @@ impl ViewState {
             // site: an annotation a person made this viewing session was most recently modified
             // when the host says it was.
             update.stamp(&mut dict);
+            // Table 172's `/T`, where the reader named themselves, on what the reader made
+            // (ADR 4175); [`Self::set_annotation_author`] has the clause.
+            if let Some(author) = self.author.as_deref()
+                && !added.imported
+            {
+                dict.insert(
+                    Name::new(&b"T"[..]),
+                    Object::String(pdf_syntax::text_string::encode_text_string(author).into()),
+                );
+            }
             // A carried annotation may hold a stream elsewhere than its `/AP` — Table 187's `/FS`
             // with its embedded file, Table 188's `/Sound` — and §7.3.8.1 makes every stream an
             // indirect object, so each becomes one before the dictionary is written.

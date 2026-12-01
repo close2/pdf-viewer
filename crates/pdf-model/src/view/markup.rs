@@ -96,6 +96,24 @@ impl ViewState {
                 ));
                 continue;
             };
+            // Table 166's `/NM` is unique "among all the annotations on its page", so a name the
+            // page already holds — in the file, among what was added before, or earlier in this
+            // import — is refused by name rather than placed as a second annotation under it
+            // (`doc/questions/A1347` option 3). Replacing the holder in place, as §7.5.6 would
+            // let an update do, waits for the deletion of an annotation and is ADR 4176's.
+            if let Some(name) = annotation.dictionary.as_ref().and_then(stated_name) {
+                let earlier = annotations[..index].iter().zip(&target).any(|(other, on)| {
+                    *on == Some(page)
+                        && other.dictionary.as_ref().and_then(stated_name).as_ref() == Some(&name)
+                });
+                if earlier || self.page_holds_name(document, page, &name) {
+                    outcome.refused.push(format!(
+                        "an imported annotation is named {name:?} (/NM), which page {ordinal} \
+                         already holds, and Table 166 makes the name unique on its page"
+                    ));
+                    continue;
+                }
+            }
             target[index] = Some(page);
         }
         // A popup exists to show its parent's text (§12.5.6.14), so one whose parent was refused
@@ -135,9 +153,37 @@ impl ViewState {
                 dict.insert(Name::new(&b"Parent"[..]), Object::Reference(parent));
             }
             self.link_reply(document, annotations, &placed, page, &mut dict, outcome);
-            self.added.push(Added { id, page, dict });
+            self.added.push(Added {
+                id,
+                page,
+                dict,
+                imported: true,
+            });
             outcome.annotations = outcome.annotations.saturating_add(1);
         }
+    }
+
+    /// Whether an annotation on `page` — the file's own, or one added this viewing session — is
+    /// named `name` by Table 166's `/NM`.
+    fn page_holds_name(&self, document: &Document, page: ObjectId, name: &str) -> bool {
+        let named = |dict: &Dictionary| stated_name(dict).as_deref() == Some(name);
+        if self
+            .added
+            .iter()
+            .any(|added| added.page == page && named(&added.dict))
+        {
+            return true;
+        }
+        let stated = document.get(page);
+        let Some(page) = stated.as_dict() else {
+            return false;
+        };
+        let annots = crate::annotation::page_annots(document, page);
+        annots.as_array().is_some_and(|annots| {
+            annots
+                .iter()
+                .any(|entry| document.resolve(entry).as_dict().is_some_and(named))
+        })
     }
 
     /// Table 172's `/IRT`, turned from the FDF file's text string into the reference a PDF file
@@ -223,9 +269,10 @@ impl ViewState {
     /// §12.5.2's "the annotation shall be positioned by its `/Rect`" and what every reader clips
     /// the appearance to. `/F 4` is Table 167's `Print` bit and it is **a choice**: the flag's
     /// own default is "never print the annotation", and a person who marks up a document to send
-    /// it on means the mark to survive printing. Table 166's `/M` is *not* written, because
-    /// `CLAUDE.md`'s rule 3 gives this crate no clock; a host with one may add it. Nor is `/T`,
-    /// which is a person's name and something no part of this program knows.
+    /// it on means the mark to survive printing. Table 166's `/M` and Table 172's `/T` are not
+    /// written here: `CLAUDE.md`'s rule 3 gives this crate no clock, and a person's name is not
+    /// something it can know, so [`ViewState::save`] writes each where a host stated one
+    /// ([`ViewState::set_modification_time`], [`ViewState::set_annotation_author`]).
     ///
     /// **Nothing is written to the file**, like every other edit here: the annotation is a log
     /// entry beside an immutable document until [`ViewState::save`] turns it into §7.5.6's
@@ -296,7 +343,12 @@ impl ViewState {
         // Table 167 bit 3.
         dict.insert(Name::new(&b"F"[..]), Object::Integer(4));
         let id = self.allocate(document);
-        self.added.push(Added { id, page, dict });
+        self.added.push(Added {
+            id,
+            page,
+            dict,
+            imported: false,
+        });
         Some(id)
     }
 
@@ -339,8 +391,8 @@ impl ViewState {
     /// - **`/F 4` is Table 167's `Print` bit**, for [`ViewState::add_markup`]'s reason exactly: a
     ///   note a person adds to send a document on means the note to survive printing.
     ///
-    /// `/M` and `/T` are left out for the same two reasons `add_markup` leaves them out — rule 3
-    /// gives this crate no clock, and a person's name is not something this program knows.
+    /// `/M` and `/T` are left to the save for the same two reasons `add_markup` leaves them to
+    /// it: each is written only where a host stated it.
     ///
     /// **Nothing is written to the file** until [`ViewState::save`] turns the log into §7.5.6's
     /// incremental update, which is where §12.7.4.3's `/DR` obligation is met — see
@@ -408,7 +460,12 @@ impl ViewState {
         style.insert(Name::new(&b"W"[..]), Object::Integer(0));
         dict.insert(Name::new(&b"BS"[..]), Object::Dictionary(style));
         let id = self.allocate(document);
-        self.added.push(Added { id, page, dict });
+        self.added.push(Added {
+            id,
+            page,
+            dict,
+            imported: false,
+        });
         self.set_free_text(document, id, text);
         Some(id)
     }
@@ -726,6 +783,13 @@ const EXCLUDED_FDF_SUBTYPES: [&str; 6] = [
     "Screen",
     "TrapNet",
 ];
+
+/// Table 166's `/NM` of an annotation dictionary, as text, where it states one directly.
+fn stated_name(dict: &Dictionary) -> Option<String> {
+    dict.get("NM")
+        .and_then(Object::as_string)
+        .map(pdf_syntax::text_string)
+}
 
 /// Whether this dictionary is §12.5.6.6's annotation, which Table 177 makes `/Subtype /FreeText`.
 pub(super) fn is_free_text(document: &Document, annotation: &Dictionary) -> bool {

@@ -16,6 +16,7 @@
 //! either way), so a module sets no environment variable and changes no working directory.
 
 mod annotation_appearance_audit;
+mod annotation_author;
 mod annotation_border_audit;
 mod annotation_clause12_5_spec_audit;
 mod annotation_dictionary_audit;

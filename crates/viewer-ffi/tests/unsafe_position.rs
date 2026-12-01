@@ -150,11 +150,11 @@ fn every_unsafe_token_in_this_crate_is_in_one_file_and_is_one_of_three_forms() {
     // outline row's language, and 3633 two for the runs of language an outline row's title and a
     // panel row's label are in, and 3901 one for the wheel over a clip's picture, and 3992 two
     // for a document's signatures, named, and 4012 two for the suite constraint and the real-time
-    // rule set a window's settings state.
-    assert_eq!(no_mangle, 399, "one `#[unsafe(no_mangle)]` per entry point");
+    // rule set a window's settings state, and 4175 one for Table 172's annotation author.
+    assert_eq!(no_mangle, 400, "one `#[unsafe(no_mangle)]` per entry point");
     assert_eq!(
-        signatures, 380,
-        "377 `unsafe` entry points and three helpers"
+        signatures, 381,
+        "378 `unsafe` entry points and three helpers"
     );
 }
 

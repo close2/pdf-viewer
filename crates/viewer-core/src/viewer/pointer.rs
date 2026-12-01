@@ -12,7 +12,7 @@ use super::editing::commit_typed;
 use super::editing::field_of_widget;
 use super::layout::damage;
 use super::media::hand_over;
-use super::{DocumentId, Viewer};
+use super::{DocumentId, Standing, Viewer};
 #[cfg(doc)]
 use crate::Query;
 use crate::command::PointerAction;
@@ -78,9 +78,41 @@ impl Viewer {
         // 0424. Asked once here for both arms below, which is also what a drag over a widget
         // costs least.
         let position = on_page.and_then(|(page, point)| self.focused()?.position_at(page, point));
+        let withheld = match action {
+            PointerAction::Pressed => self.read_only_press(id, point),
+            PointerAction::Moved | PointerAction::Dragged | PointerAction::Released => None,
+        };
         let Some(open) = self.focused_mut() else {
             return;
         };
+        // A press on a read-only annotation no fill follows is the restriction lifted, so the
+        // reader's level for it is asked here rather than on an edit that never comes
+        // (`doc/questions/A1376` option 2, ADR 4177). `ask` holds the whole click — nothing is
+        // pressed, raised or followed until the answer — and `warn` says so before it goes ahead.
+        // `on` never reaches this: the interaction gate already withholds the annotation.
+        match withheld {
+            Some((Standing::Ask(notes), annotation)) => {
+                if let Some((page, at)) = point {
+                    open.asking = Some(crate::open::Held::Press {
+                        annotation,
+                        page,
+                        at,
+                    });
+                }
+                events.push(Event::Asking {
+                    document: id,
+                    operation: pdf_model::restriction::Operation::ChangeReadOnly,
+                    notes,
+                });
+                return;
+            }
+            Some((Standing::Warn(notes), _)) => events.push(Event::Warned {
+                document: id,
+                operation: pdf_model::restriction::Operation::ChangeReadOnly,
+                notes,
+            }),
+            Some((Standing::Proceed | Standing::Refuse(_), _)) | None => {}
+        }
         // What a *click* activates is the link one, and only that: §12.5.6.5's activation region
         // is a link's, and `open.pressed` below decides whether a release follows one.
         let under = point.and_then(|(page, (x, y))| interact::link_at(open, page, x, y));
@@ -449,6 +481,75 @@ impl Viewer {
     }
 
     /// §12.3.3: activates an object a host is showing outside the page.
+    /// The reader's standing on a press that lands on a read-only annotation other than a widget,
+    /// with the annotation; `None` for every other press.
+    ///
+    /// A widget is left out because a fill follows a press on one, and ADR 4007 asks the reader
+    /// once, on the fill. Everything else a press reaches — a link, a markup annotation's window —
+    /// has no edit after it to ask on (ADR 4177).
+    fn read_only_press(
+        &self,
+        id: DocumentId,
+        point: Option<(usize, (f32, f32))>,
+    ) -> Option<(Standing, ObjectId)> {
+        let (page, (x, y)) = point?;
+        let open = self.focused()?;
+        let object = open.placed_page(page)?;
+        let annotation = pdf_model::view::annotation_at(&open.document, object, &open.view, x, y)?;
+        if is_widget(&open.document, annotation) {
+            return None;
+        }
+        let (_, standing) = self.read_only_standing(id, None, Some(annotation))?;
+        Some((standing, annotation))
+    }
+
+    /// What a `yes` to [`Self::read_only_press`]'s question releases: the click it held, pressed
+    /// and released on the same annotation at the same point (ADR 4177).
+    ///
+    /// Only on the document in front, which is the one the point was on: a person who turned to
+    /// another document before answering has left the page the click was aimed at.
+    pub(super) fn press_granted(
+        &mut self,
+        document: DocumentId,
+        held: &crate::open::Held,
+        events: &mut Vec<Event>,
+    ) {
+        let &crate::open::Held::Press {
+            annotation,
+            page,
+            at,
+        } = held
+        else {
+            return;
+        };
+        if self.focused != Some(document) {
+            return;
+        }
+        let viewport = self.viewport;
+        let Some(open) = self.focused_mut() else {
+            return;
+        };
+        if exhibit(document, open, annotation, events) {
+            events.push(damage(viewport));
+        }
+        let played = interact::exhibited(open, annotation);
+        self.raise(
+            document,
+            vec![(annotation, Trigger::Down), (annotation, Trigger::Up)],
+            Some(at),
+            Some(CommitKey::Click.into()),
+            events,
+        );
+        if let Some(outcome) = played {
+            self.apply(document, outcome, events);
+        }
+        let Some(open) = self.focused_mut() else {
+            return;
+        };
+        let outcome = interact::activate(open, page, at.0, at.1);
+        self.apply(document, outcome, events);
+    }
+
     pub(super) fn activate(&mut self, object: ObjectId, events: &mut Vec<Event>) {
         let Some(id) = self.focused else { return };
         let Some(open) = self.focused_mut() else {

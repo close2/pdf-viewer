@@ -525,6 +525,8 @@ impl Viewer {
                     Self::begin_printing(document, open, policy, (sheet, fidelity), events);
                 }
             }
+            // The click on a read-only annotation the person was asked about (ADR 4177).
+            held @ crate::open::Held::Press { .. } => self.press_granted(document, &held, events),
         }
     }
 
@@ -684,7 +686,7 @@ impl Viewer {
     /// What the reader's level for [`pdf_model::restriction::Operation::ChangeReadOnly`] says of
     /// an edit to a field or an annotation, where the document marks either read-only; `None`
     /// where it marks neither (ADR 4007).
-    fn read_only_standing(
+    pub(super) fn read_only_standing(
         &self,
         id: DocumentId,
         field: Option<&str>,

@@ -379,6 +379,23 @@ pub enum Command {
     /// again, which is [`Self::Restrict`]'s rule and for [`Self::Restrict`]'s reason: it is a
     /// fact about the *reader's machine* rather than about any one file. ADR 1160.
     Clock(Option<pdf_syntax::Date>),
+    /// The name the reader asked to be known by on the annotations they add — ISO 32000-2
+    /// §12.5.6.2, Table 172's `/T`, "the text label that shall be displayed in the title bar of the annotation's
+    /// popup window when open and active".
+    ///
+    /// **[`Self::Clock`]'s shape, for [`Self::Clock`]'s reason.** A person's name is a fact about
+    /// the *reader* that nothing in this crate can know, so it is a host's statement that a save
+    /// writes and never invents. It comes from a host preference the reader filled in, which is
+    /// **empty by default** (`doc/questions/A1346`): a name, once written, stays in every later
+    /// revision §7.5.6 appends, so a host never seeds it from the operating system's account.
+    ///
+    /// `None`, or an empty name, writes no `/T`, which is what every host that never sends this
+    /// gets. The name is written on the annotations the reader made — never over one an FDF or
+    /// XFDF file carried, whose author the other file states. Nothing drawn depends on it.
+    ///
+    /// Applies to every open document and to every one opened afterwards, until it is sent
+    /// again — [`Self::Restrict`]'s rule. ADR 4175.
+    Author(Option<String>),
     /// Whether ISO 32000-2 §10.8.3's separation simulation is what this reader is asking for.
     ///
     /// **The tenth host-supplied policy value, and the same shape as [`Self::Trust`],

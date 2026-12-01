@@ -250,6 +250,12 @@ pub struct Viewer {
     /// `None` until a host says otherwise, under which no annotation this program writes carries
     /// the entry. ADR 1160.
     clock: Option<pdf_syntax::Date>,
+    /// The name the reader asked to be known by, for Table 172's `/T` on what a save writes.
+    ///
+    /// Held here for `clock`'s reason and pushed into each document's
+    /// [`pdf_model::view::ViewState`] by [`Command::Author`]. `None` until a host says otherwise,
+    /// under which no annotation this program writes carries the entry. ADR 4175.
+    author: Option<String>,
     /// Whether §10.8.3's separation simulation is what this reader has asked for.
     ///
     /// The tenth host-supplied policy value, held here for `clock`'s reason — it is a fact about
@@ -365,6 +371,7 @@ impl Viewer {
             delegated: pdf_model::view::WidgetAppearances::default(),
             audience: pdf_model::optional_content::Audience::NONE,
             clock: None,
+            author: None,
             separations: false,
             guidelines: false,
             null_font_substitute: false,
@@ -593,6 +600,13 @@ impl Viewer {
                 for open in self.documents.values_mut() {
                     open.view.set_modification_time(at);
                 }
+            }
+            // Table 172's `/T`, on `Command::Clock`'s rule and for its reason (ADR 4175).
+            Command::Author(name) => {
+                for open in self.documents.values_mut() {
+                    open.view.set_annotation_author(name.clone());
+                }
+                self.author = name;
             }
             // §10.8.3's simulation, applied to every open document and to every one opened
             // afterwards — `Command::Restrict`'s rule, for its reason. Every page already
@@ -1322,6 +1336,7 @@ mod tests {
         for command in [
             Command::Audience(audience.clone()),
             Command::Clock(clock),
+            Command::Author(Some("Ada Reader".to_owned())),
             Command::Separations(true),
             Command::Guidelines(true),
             Command::NullFontSubstitute(true),
@@ -1349,6 +1364,11 @@ mod tests {
             );
             assert_eq!(open.view.audience(), &audience, "{id:?}: §8.11.4.4");
             assert_eq!(open.view.modification_time(), clock, "{id:?}: Table 166");
+            assert_eq!(
+                open.view.annotation_author(),
+                Some("Ada Reader"),
+                "{id:?}: Table 172"
+            );
             assert!(open.view.separation_simulation(), "{id:?}: §10.8.3");
             assert!(open.view.guidelines(), "{id:?}: §14.11.2.2");
             assert!(open.view.null_font_substitute(), "{id:?}: §9.3.1, A738");
