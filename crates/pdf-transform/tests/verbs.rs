@@ -1821,3 +1821,191 @@ fn a_flag_of_another_verb_is_a_usage_error() {
     assert!(dir.join("out.pdf").exists(), "{stderr}");
     std::fs::remove_dir_all(&dir).expect("removable");
 }
+
+/// The last line of `stderr` that begins `error: `, which is the one sentence a usage error ends
+/// with under the usage text.
+fn error_line(stderr: &str) -> &str {
+    stderr
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("error: "))
+        .unwrap_or_default()
+}
+
+/// 2397-C11: the colon form is `merge`'s (RFC 0002 section 4.3: "`merge` interleaves per-input
+/// ranges with a colon"), so a file named `doc:1` given to any other verb is opened by its whole
+/// name rather than as `doc` with page 1.
+#[test]
+fn a_colon_in_a_name_is_a_range_only_for_merge() {
+    let dir = scratch();
+    std::fs::copy(committed("PDF20_AN001-BPC.pdf"), dir.join("doc:1")).expect("copied");
+    let (status, _, stderr) = run(&dir, &["render", "doc:1", "--pages", "1", "-o", "page.png"]);
+    assert_eq!(
+        status, 0,
+        "the file named doc:1 is the one opened: {stderr}"
+    );
+    assert!(dir.join("page.png").exists(), "{stderr}");
+    std::fs::remove_dir_all(&dir).expect("removable");
+}
+
+/// 2397-C13: standard input is not an input of this program, and `-` given as one is refused by
+/// that name; `--` ends the options, so a file whose name begins with `-` is named as it is; and a
+/// flag's value that is itself one of this program's flags is refused rather than taken as a name.
+#[test]
+fn the_three_edges_of_the_argument_grammar() {
+    let dir = scratch();
+    let fixture = committed("PDF20_AN001-BPC.pdf");
+    let output = Command::new(env!("CARGO_BIN_EXE_quorra-transform"))
+        .args(["render", "-", "-o", "page.png"])
+        .current_dir(&dir)
+        .stdin(std::fs::File::open(&fixture).expect("the fixture opens"))
+        .output()
+        .expect("the program runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        error_line(&stderr).contains("standard input"),
+        "the refusal names standard input: {stderr}"
+    );
+
+    std::fs::copy(&fixture, dir.join("-in.pdf")).expect("copied");
+    let (status, _, stderr) = run(
+        &dir,
+        &["render", "--pages", "1", "-o", "page.png", "--", "-in.pdf"],
+    );
+    assert_eq!(status, 0, "-- ends the options: {stderr}");
+    assert!(dir.join("page.png").exists(), "{stderr}");
+
+    let (status, _, stderr) = run(&dir, &["render", "-o", "--report=json", "--", "-in.pdf"]);
+    assert_eq!(status, 1, "{stderr}");
+    assert!(
+        error_line(&stderr).contains("-o") && error_line(&stderr).contains("--report"),
+        "the flag taken as a value is named: {stderr}"
+    );
+    assert!(!dir.join("--report=json").exists(), "nothing written");
+    std::fs::remove_dir_all(&dir).expect("removable");
+}
+
+/// 2397-C15: a pack directory the person named that is not there is said to be not there, rather
+/// than read as a pack that is not installed.
+#[test]
+fn a_named_pack_directory_that_is_not_there_is_named() {
+    let dir = scratch();
+    let path = committed("PDF20_AN001-BPC.pdf");
+    let path = path.to_str().expect("utf-8");
+    let missing = dir.join("no-such-pack");
+    let missing = missing.to_str().expect("utf-8");
+    for flag in ["--cjk-pack", "--lgc-pack"] {
+        let (status, _, stderr) = run(
+            &dir,
+            &[
+                "archive", path, "--to", "2b", flag, missing, "-o", "out.pdf",
+            ],
+        );
+        assert_eq!(status, 1, "{flag}: {stderr}");
+        assert!(
+            error_line(&stderr).contains(flag) && error_line(&stderr).contains(missing),
+            "{flag}: the directory is named: {stderr}"
+        );
+    }
+    assert!(!dir.join("out.pdf").exists(), "nothing written");
+    std::fs::remove_dir_all(&dir).expect("removable");
+}
+
+/// 2397-C16: a refusal about one input of several names that input's file, not its position
+/// counted from zero.
+#[test]
+fn a_refusal_about_an_input_names_its_file() {
+    let dir = scratch();
+    std::fs::copy(committed("PDF20_AN001-BPC.pdf"), dir.join("first.pdf")).expect("copied");
+    std::fs::write(dir.join("second.pdf"), b"not a PDF at all").expect("writable");
+    let (status, _, stderr) = run(&dir, &["merge", "first.pdf", "second.pdf", "-o", "out.pdf"]);
+    assert_ne!(status, 0, "{stderr}");
+    let said = error_line(&stderr);
+    assert!(said.contains("second.pdf"), "the file is named: {stderr}");
+    assert!(
+        !said.contains("source 1"),
+        "no position from zero: {stderr}"
+    );
+    assert!(!dir.join("out.pdf").exists(), "nothing written");
+    std::fs::remove_dir_all(&dir).expect("removable");
+}
+
+/// 2397-C17: a flag that takes one value, given two, is a usage error naming it — not the last
+/// one quietly kept — while a flag that repeats on purpose still does.
+#[test]
+fn a_single_valued_flag_given_twice_is_a_usage_error() {
+    let dir = scratch();
+    let path = committed("PDF20_AN001-BPC.pdf");
+    let path = path.to_str().expect("utf-8");
+    for (arguments, flag) in [
+        (
+            vec!["archive", path, "--to", "2b", "--to", "4", "-o", "out.pdf"],
+            "--to",
+        ),
+        (
+            vec!["render", path, "-o", "a.png", "--output", "b.png"],
+            "--output",
+        ),
+        (
+            vec!["render", path, "--dpi", "72", "--dpi=300", "-o", "a.png"],
+            "--dpi",
+        ),
+    ] {
+        let (status, _, stderr) = run(&dir, &arguments);
+        assert_eq!(status, 1, "{arguments:?}: {stderr}");
+        assert!(
+            error_line(&stderr).contains(flag),
+            "{arguments:?}: the flag is named: {stderr}"
+        );
+    }
+    assert!(
+        names_in(&dir).is_empty(),
+        "nothing written: {:?}",
+        names_in(&dir)
+    );
+    let (status, _, stderr) = run(
+        &dir,
+        &[
+            "merge", path, "--info", "Title=x", "--info", "Author=y", "-o", "out.pdf",
+        ],
+    );
+    assert!(
+        matches!(status, 0 | 3),
+        "--info repeats: {status}: {stderr}"
+    );
+    std::fs::remove_dir_all(&dir).expect("removable");
+}
+
+/// 2397-C18: an embedded file whose stream does not decode is refused in a sentence that names
+/// the filter and §7.4, and not in a Rust `Debug` rendering.
+#[test]
+fn an_attachment_that_does_not_decode_is_refused_in_a_sentence() {
+    let dir = scratch();
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(one) 4 0 R] >> >> >>"
+            .to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".to_owned(),
+        "<< /Type /Filespec /F (a.bin) /UF (a.bin) /EF << /F 5 0 R >> >>".to_owned(),
+        "<< /Type /EmbeddedFile /Filter /NoSuchDecode /Length 4 >>\nstream\nabcd\nendstream"
+            .to_owned(),
+    ];
+    std::fs::write(dir.join("in.pdf"), written(&objects)).expect("writable");
+    let (status, _, stderr) = run(
+        &dir,
+        &["attachments", "in.pdf", "--save-all", "-o", "saved-%d.bin"],
+    );
+    let refused = stderr
+        .lines()
+        .find(|line| line.starts_with("refused: "))
+        .unwrap_or_default();
+    assert!(refused.contains("§7.4"), "the clause is cited: {stderr}");
+    assert!(
+        refused.contains("NoSuchDecode"),
+        "the filter is named: {stderr}"
+    );
+    assert!(!refused.contains('{'), "no Debug rendering: {stderr}");
+    assert_eq!(status, 4, "{stderr}");
+    std::fs::remove_dir_all(&dir).expect("removable");
+}

@@ -92,6 +92,10 @@ paragraph "And a program can ask it for a *file* derived from a document".
 - **A per-input password for `merge`.** `viewer_core::Secret` is deliberately not `Clone`, so one
   `--password-fd` opens one document and a merge of several encrypted sources is a usage error,
   by name. A per-input spelling or several `--password-fd`s would lift it; nobody has asked.
+- **`merge`'s long form, `--input a.pdf --range 1-5`** (RFC 0002 section 4.3, "for paths
+  containing `:`"). The colon form is read only by `merge` (ADR 4132), so every other verb opens a
+  name such as `scan:5` whole; a `merge` input whose own name ends in a colon and a range is still
+  read as a path and a range, and the long form is what would name it. Not built.
 - **Downsampling, `optimize --images downsample=…`** (RFC §6.5's other knob). The DCT encoder the
   owner chose is built (`mozjpeg-rs` in `pdf-sandbox`'s confined worker, ADR 2138), and over it
   `optimize --images quality=<n>`, `render --format jpeg` and `images --format jpeg`, each only where

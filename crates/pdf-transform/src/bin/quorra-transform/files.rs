@@ -2,15 +2,16 @@
 //! pass succeeded (ADR 3812).
 //!
 //! The serializer writes a document as it walks it (`pdf_syntax::serialize`), so a verb that fails
-//! after its first byte — a stream that does not encode, a budget passed, a full disk — has
-//! already written part of a file. Written straight to its name, that part would be left there: a
-//! truncated PDF under the name the person asked for, over whatever file stood there before. A
-//! redaction is where that costs most, since the file it replaces may be the one the person meant
-//! to keep and the part written is not a redaction of anything. So every output is written to a
-//! hidden file in the same directory, and [`Sinks::commit`] renames each onto its name once the
-//! verb has answered; sinks dropped uncommitted remove what they staged. The same directory
-//! because a rename within one file system is the one step that replaces a file whole (POSIX
-//! `rename(2)`): a reader of the name sees the old file or the new one, never a part.
+//! after its first byte — a stream that does not encode, a budget passed, a full disk — has already
+//! written part of a file. Written straight to its name, that part would be left there: a truncated
+//! PDF under the name the person asked for, over whatever file stood there before. A redaction is
+//! where that costs most, since the file it replaces may be the one the person meant to keep and
+//! the part written is not a redaction of anything. So every output is written to a hidden file in
+//! the same directory, and [`Sinks::commit`] renames each onto its name once the verb has answered
+//! — every one of them, or where one cannot be put in place none, the names given back what they
+//! held (ADR 4131); sinks dropped uncommitted remove what they staged. The same directory because a
+//! rename within one file system is the one step that replaces a file whole (POSIX `rename(2)`): a
+//! reader of the name sees the old file or the new one, never a part.
 //!
 //! **What a name may replace is the owner's rule** (`doc/questions/A1413`, ADR 4047), and
 //! [`Guard`] holds it for the run. An output that is an input — the same file, however it was
@@ -234,32 +235,141 @@ impl Sinks for FileSinks {
         Ok(Box::new(std::io::BufWriter::new(file)))
     }
 
+    /// Puts every staged output in place, or none of them (2397-C09).
+    ///
+    /// Each output is renamed onto its name in turn, and the file a name held is first kept
+    /// under a hidden name beside it, so that an output that cannot be put in place — a
+    /// directory at its name, a guard that now refuses it, a file system that stopped taking
+    /// writes — takes back the ones before it: each name is given back the file it held, and a
+    /// name that held nothing is emptied again. **What this cannot promise is stated rather than
+    /// hidden.** Between the first rename and a failure's take-back, a reader of an earlier name
+    /// sees this run's file; a take-back that itself fails is named in the error with where the
+    /// earlier file is kept; and a run killed between `open` and the end of the commit leaves its
+    /// `.partial` and `.kept` files beside the names, the earlier files among them, for a person
+    /// to see — nothing sweeps them, since a file this process did not write is never its to
+    /// delete (ADR 4131).
     fn commit(&self) -> std::io::Result<()> {
         let mut staged = self
             .staged
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while let Some(output) = staged.first() {
-            // Asked again: the names were checked when opened, and the pass ran in between.
-            self.guard
-                .admits(&output.name)
-                .and_then(|()| {
-                    if self.guard.document_chooses {
-                        place_without_replacing(&output.hidden, &output.name)
+        let mut placed: Vec<Placed> = Vec::with_capacity(staged.len());
+        for (position, output) in staged.iter().enumerate() {
+            match self.place(output, position) {
+                Ok(done) => placed.push(done),
+                Err(error) => {
+                    let unrestored = take_back(placed);
+                    let after = if unrestored.is_empty() {
+                        "no output of this run was put in place, and every name holds what it \
+                         held before"
+                            .to_owned()
                     } else {
-                        std::fs::rename(&output.hidden, &output.name)
-                    }
-                })
-                .map_err(|error| {
-                    std::io::Error::new(
+                        format!(
+                            "the outputs put in place before it were taken back except: {}",
+                            unrestored.join("; ")
+                        )
+                    };
+                    return Err(std::io::Error::new(
                         error.kind(),
-                        format!("{} cannot be put in place ({error})", output.name.display()),
-                    )
-                })?;
-            staged.remove(0);
+                        format!(
+                            "{} cannot be put in place ({error}); {after}",
+                            output.name.display()
+                        ),
+                    ));
+                }
+            }
         }
+        for done in placed {
+            if let Some(kept) = done.kept {
+                // The earlier file was replaced as the operator asked; its kept link is this
+                // run's own, and one that cannot be removed is left beside the name to be seen.
+                let _ = std::fs::remove_file(kept);
+            }
+        }
+        staged.clear();
         Ok(())
     }
+}
+
+/// One output a commit has put in place, and what its name held before.
+#[derive(Debug)]
+struct Placed {
+    /// The name.
+    name: PathBuf,
+    /// Where the file the name held is kept until the commit ends; `None` where it held none.
+    kept: Option<PathBuf>,
+}
+
+impl FileSinks {
+    /// Puts one staged output at its name, keeping what the name held.
+    fn place(&self, output: &Staged, position: usize) -> std::io::Result<Placed> {
+        // Asked again: the names were checked when opened, and the pass ran in between.
+        self.guard.admits(&output.name)?;
+        if self.guard.document_chooses {
+            place_without_replacing(&output.hidden, &output.name)?;
+            return Ok(Placed {
+                name: output.name.clone(),
+                kept: None,
+            });
+        }
+        let kept = keep(&output.name, position)?;
+        if let Err(error) = std::fs::rename(&output.hidden, &output.name) {
+            if let Some(kept) = &kept {
+                let _ = std::fs::remove_file(kept);
+            }
+            return Err(error);
+        }
+        Ok(Placed {
+            name: output.name.clone(),
+            kept,
+        })
+    }
+}
+
+/// Keeps the file at `name` under a hidden name beside it, by a hard link, so the name goes on
+/// holding it until the rename replaces it; `None` where nothing is there to keep, or where a
+/// directory is, which the rename then refuses. A file system without hard links gets a copy.
+fn keep(name: &Path, position: usize) -> std::io::Result<Option<PathBuf>> {
+    match std::fs::symlink_metadata(name) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+        Ok(metadata) if metadata.is_dir() => return Ok(None),
+        Ok(_) => {}
+    }
+    let file = name
+        .file_name()
+        .map_or_else(|| "output".into(), |file| file.to_string_lossy());
+    let kept = name.with_file_name(format!(".{file}.{}-{position}.kept", std::process::id()));
+    if std::fs::hard_link(name, &kept).is_err() {
+        std::fs::copy(name, &kept)?;
+    }
+    Ok(Some(kept))
+}
+
+/// Takes back what a failed commit put in place, last first, and answers with a sentence for
+/// each name it could not give back its earlier state.
+fn take_back(placed: Vec<Placed>) -> Vec<String> {
+    let mut unrestored = Vec::new();
+    for done in placed.into_iter().rev() {
+        let restored = match &done.kept {
+            Some(kept) => std::fs::rename(kept, &done.name),
+            None => std::fs::remove_file(&done.name),
+        };
+        if let Err(error) = restored {
+            unrestored.push(match &done.kept {
+                Some(kept) => format!(
+                    "{} holds this run's file ({error}), and the earlier one is at {}",
+                    done.name.display(),
+                    kept.display()
+                ),
+                None => format!(
+                    "{} holds this run's file and could not be removed ({error})",
+                    done.name.display()
+                ),
+            });
+        }
+    }
+    unrestored
 }
 
 impl Drop for FileSinks {
@@ -377,6 +487,51 @@ mod tests {
         drop(sinks);
         assert_eq!(listed(&at), ["a.pdf", "b.pdf"]);
         assert_eq!(std::fs::read(&names[1]).expect("it reads"), b"other");
+        let _ = std::fs::remove_dir_all(&at);
+    }
+    /// 2397-C09: a commit that cannot put its k-th output in place leaves the k-1 before it as
+    /// they were — the file a name held is back at it, and a name that held nothing holds nothing
+    /// — and the error says that no output was put in place.
+    #[test]
+    fn a_commit_that_fails_part_way_puts_back_what_it_already_replaced() {
+        let at = directory("part-way");
+        let kept = at.join("a.pdf");
+        let new = at.join("b.pdf");
+        let blocked = at.join("c.pdf");
+        std::fs::write(&kept, b"the file the person had").expect("the earlier file");
+        let sinks = FileSinks::default();
+        for name in [&kept, &new, &blocked] {
+            let mut writer = sinks.open(&name.to_string_lossy()).expect("it opens");
+            writer.write_all(b"this run's").expect("written");
+            writer.flush().expect("flushed");
+        }
+        // A directory appears at the third name during the pass, so its rename fails after the
+        // first two have been made.
+        std::fs::create_dir(&blocked).expect("the directory");
+        let refused = sinks
+            .commit()
+            .expect_err("a directory cannot be replaced by a file");
+        drop(sinks);
+        let said = refused.to_string();
+        assert!(said.contains("c.pdf"), "the error names the output: {said}");
+        assert!(
+            said.contains("no output of this run was put in place"),
+            "the error says what the names hold: {said}"
+        );
+        assert_eq!(
+            std::fs::read(&kept).expect("the name still reads"),
+            b"the file the person had",
+            "an output replaced before the failure was left in place"
+        );
+        assert!(
+            !new.exists(),
+            "an output at a name that held nothing was left in place"
+        );
+        assert_eq!(
+            listed(&at),
+            ["a.pdf", "c.pdf"],
+            "a staged or a kept file was left behind"
+        );
         let _ = std::fs::remove_dir_all(&at);
     }
 }

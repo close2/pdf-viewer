@@ -1436,10 +1436,14 @@ fn reserve_pages(
             .and_then(|page| page.id)
             .ok_or_else(|| {
                 Refusal::Assembly(format!(
-                    "page {} of source {} is not an indirect object, and a page tree's /Kids is \
+                    "page {} of input {} is not an indirect object, and a page tree's /Kids is \
                      \"an array of indirect references\" (§7.7.3.2)",
                     place.page.saturating_add(1),
-                    sources.get(place.at).copied().unwrap_or(place.at)
+                    sources
+                        .get(place.at)
+                        .copied()
+                        .unwrap_or(place.at)
+                        .saturating_add(1)
                 ))
             })?;
         // The first occurrence stands in for the source page, so every reference to it from
@@ -2795,10 +2799,10 @@ fn claim_field_names(
                 source,
                 page: None,
                 detail: format!(
-                    "§12.7.4.2: source {} states the same fully qualified field name {} with the \
+                    "§12.7.4.2: input {} states the same fully qualified field name {} with the \
                      same /FT, /V and /DV, which the clause permits — the two are \
                      representations of one field and the merged form holds both",
-                    scope.source(*first_at),
+                    scope.source(*first_at).saturating_add(1),
                     printable(&field.name)
                 ),
             });
@@ -2821,9 +2825,10 @@ fn claim_field_names(
             });
         } else {
             form.collisions.push(format!(
-                "{} (sources {} and {source})",
+                "{} (inputs {} and {})",
                 printable(&field.name),
-                scope.source(*first_at)
+                scope.source(*first_at).saturating_add(1),
+                source.saturating_add(1)
             ));
         }
     }
