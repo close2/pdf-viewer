@@ -603,7 +603,8 @@ impl App {
         // **A field being typed into takes every key, Escape included**, which is what ADR 0201
         // decided and what an earlier version of this handler quietly defeated three times: Escape
         // exited the program, `o` toggled the sidebar and `?` opened the notices card before
-        // `typed` was ever asked. `keys_reach_the_field` presses one of them at a field rather
+        // `typed` was ever asked. `window/headless.rs`'s `a_typed_path_is_read_once_at_enter`
+        // types a path holding `o` and `/` into a field and reads every character back, rather
         // than trusting the order.
         if self.typing.is_some() && self.typed(key) {
             return;

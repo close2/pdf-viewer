@@ -41,7 +41,7 @@ output intent and no XMP packet.
 3 0 obj  << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Annots [7 0 R]
             /Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >> >>
 4 0 obj  stream
-           q 0.8 0 0 0.2 rg 72 640 200 30 re f Q
+           q 0.8 0.2 0.2 rg 72 640 200 30 re f Q
            BT /F1 18 Tf 0 0 1 rg 72 700 Td (Invoice 2026-10) Tj ET
            q 40 0 0 40 300 640 cm /Im1 Do Q
 5 0 obj  << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
@@ -87,6 +87,7 @@ flowchart TD
     CHECK["stage 2: the verdict, then one decision per failure<br/>pdf-archive/src/lib.rs, pdf-transform/src/archive/decision.rs, pdf-transform/src/archive/prepare.rs<br/>ADR 0947"]
     COPY["already conforms: copied byte for byte"]
     REFUSE["a decision that does not proceed: refused by name, nothing written"]
+    NOSOURCE["a source with none of its pages, a declined structure, an unstatable loss:<br/>Err(Refusal::Reconstructed), exit 4, nothing written<br/>ADR 2670, ADR 2502, ADR 2596"]
     APPLY["stage 3: the remedy<br/>pdf-transform/src/archive/rewrite.rs and the remedy modules<br/>ADR 0927, ADR 1014"]
     SETTLE["stage 4: the output held to the target, and settled<br/>pdf-transform/src/archive/settle.rs<br/>ADR 2534"]
     REPORT["stage 5: the report and the file's history<br/>pdf-transform/src/archive/report.rs, pdf-model/src/xmp.rs"]
@@ -95,6 +96,7 @@ flowchart TD
     ASK --> PROFILE
     PROFILE -->|"Contribution::read"| PLAN
     PLAN -->|"apply_protected, archive::run"| CHECK
+    PLAN -->|"before or beside the decisions"| NOSOURCE
     CHECK -->|"Verdict::Conforms"| COPY
     CHECK -->|"conversion.proceeds() is false"| REFUSE
     CHECK -->|"every decision proceeds"| APPLY
@@ -112,7 +114,8 @@ flowchart TD
 `crates/pdf-archive/src/lib.rs`, `crates/pdf-transform/src/archive/decision.rs`,
 `crates/pdf-transform/src/archive/prepare.rs`, `crates/pdf-transform/src/archive/rewrite.rs`,
 `crates/pdf-transform/src/archive/settle.rs`, `crates/pdf-transform/src/archive/report.rs`,
-`crates/pdf-transform/src/bin/quorra-transform.rs` and ADR 0947. Redraw it when a stage is added
+`crates/pdf-transform/src/bin/quorra-transform.rs`, ADR 0947, ADR 2502, ADR 2596 and ADR 2670.
+Redraw it when a stage is added
 or two merge — RFC 0014's ordered answer is the first candidate — when an output is written without
 being validated again, or when `apply` starts a process of its own. The rule it draws — **nothing is
 changed that no failed requirement asked for, and no file is written that does not conform** — is
@@ -222,9 +225,11 @@ about each one?
 
 `crates/pdf-transform/src/lib.rs::apply_protected` sends the plan to
 `crates/pdf-transform/src/archive/mod.rs::run`, which is `run_pass` with settling allowed. Before
-anything is judged, `rebuild_a_declined_structure` asks whether the source states its catalog and
-page tree at all; one that does not is refused unless the profile authorised `recovered-structure`,
-and then the conversion goes on over the structure this reader recovered (ADR 2502).
+anything is judged, `refuse_a_document_holding_none_of_its_pages` refuses a source whose page tree
+counts pages and holds none (ADR 2670), and `rebuild_a_declined_structure` asks whether the
+source states its catalog and page tree at all; one that does not is refused unless the profile
+authorised `recovered-structure`, and then the conversion goes on over the structure this reader
+recovered (ADR 2502).
 
 1. **The validator is the reading.** `crates/pdf-archive/src/lib.rs::check` holds the document to
    the target: one `crates/pdf-archive/src/examination.rs::Examination` walks the content once for
@@ -233,7 +238,7 @@ and then the conversion goes on over the structure this reader recovered (ADR 25
    its places), or one of three ways of *not* being checked — and those are named in the verdict,
    never dropped. **Nothing in the converter re-reads ISO 19005**; a requirement the validator
    cannot see is one the converter cannot answer. The invoice fails eight of the requirements
-   PDF/A-2b binds and meets 125.
+   PDF/A-2b binds and meets 141.
 2. **A source that already conforms is copied, not rewritten.** `copy_the_source` writes its bytes
    unchanged: a rewrite of a file that needs nothing can only lose, and the first thing it would
    lose is the byte range a signature covers.
@@ -279,6 +284,18 @@ the plan carries.
 If any decision does not proceed (`Conversion::proceeds`), every refused requirement goes into the
 report's `refused` list with `describe_decision`'s sentence and nothing is written.
 
+That is the refusal a requirement earns, and not the only one. Three refusals come before or beside
+the decision list, as `Err(Refusal::Reconstructed)` from
+`crates/pdf-transform/src/archive/mod.rs::run_pass`, with a sentence of their own and the same exit
+status 4: a source whose page tree counts pages and holds none of them, under every profile and
+before anything else is asked (`refuse_a_document_holding_none_of_its_pages`, ADR 2670); a source
+whose structure is read only through this reader's recovery, refused unless the loss
+`recovered-structure` is authorised and the rebuild accepts it (`rebuild_a_declined_structure`, ADR
+2502); and a `recovered-structure` or `page-not-held` loss the profile asked to be stated whose
+statement page cannot be composed, refused with the composition's reason rather than taken and
+stated nowhere (ADR 2596). A document that cannot be rewritten at all, or an output that cannot be
+written, is `Refusal::Assembly` or `Refusal::Sink`, the error statuses rather than a refusal by name.
+
 ```mermaid
 flowchart TD
     RUN["pdf-transform/src/archive/mod.rs::run_pass"]
@@ -291,14 +308,18 @@ flowchart TD
     DECIDE["decision.rs::decide<br/>WRITER_EMITS, REMEDIES, REFUSED_BY_NAME, decide_as_underlying"]
     DECISION["Decision: Mechanical, Stated, Authorised, Unauthorised, Configured, Refused(Because)"]
     REFUSED["report.refused, nothing written"]
+    NOPAGE["refuse_a_document_holding_none_of_its_pages<br/>Err(Refusal::Reconstructed), ADR 2670"]
+    UNSTATED["a stated loss whose page cannot be composed<br/>Err(Refusal::Reconstructed), ADR 2596"]
 
-    RUN --> REBUILD --> CHECK
+    RUN --> NOPAGE -->|"holds a page"| REBUILD --> CHECK
+    REBUILD -->|"declined, loss not authorised"| DECLINED["Err(Refusal::Reconstructed)"]
     CHECK --> CONFORMS
     CHECK --> PREPARED --> EACH
     EACH --> CONFIGURED
     CONFIGURED -->|"None"| DECIDE
     CONFIGURED -->|"Some"| DECISION
     DECIDE --> DECISION
+    DECISION -->|"a stated loss"| UNSTATED
     DECISION -->|"any does not proceed"| REFUSED
     DECISION -->|"all proceed"| STAGE3["stage 3"]
 ```
@@ -307,7 +328,8 @@ flowchart TD
 `crates/pdf-transform/src/archive/decision.rs`, `crates/pdf-transform/src/archive/prepare.rs`,
 `crates/pdf-transform/src/archive/remedies.rs`, `crates/pdf-transform/src/archive/recovered.rs`,
 `crates/pdf-archive/src/lib.rs`, `crates/pdf-archive/src/report.rs`,
-`crates/pdf-archive/src/examination.rs`, ADR 0947, ADR 0816 and ADR 2502. Redraw it when the
+`crates/pdf-archive/src/examination.rs`, ADR 0947, ADR 0816, ADR 2502, ADR 2596 and ADR 2670.
+Redraw it when a refusal joins or leaves the routes outside the decision list, when the
 decision table stops being one answer per requirement, when a sixth kind of *no* joins `Because`,
 when the configured answer stops coming before the table's, or when a conforming source is
 rewritten.
@@ -475,13 +497,13 @@ appearance constructed, every face substituted, and the output's own verdict —
 caller through `crate::Report::archive` whether or not a file was written.
 
 - **For a person**, `Conversion::render` on the error stream. The invoice's opens
-  *PDF/A-2b: 125 of the requirements this file was held to were already met*, gives each decided
+  *PDF/A-2b: 141 of the requirements this file was held to were already met*, gives each decided
   requirement two lines — `graphics/image-interpolation-is-off (ISO 19005-2 section 6.2.8.1) — 1
   place(s)` and *changed with your authorisation: an image's /Interpolate is set false …* — says
-  *settled by a second conversion over this one's own output, because the appearances it
-  constructed brought what the source did not have: fonts/font-programs-embedded*, names both
-  substituted fonts, and ends *the output was held to PDF/A-2b again and conforms, over 133
-  requirements* and the seventeen requirements **not checked**, a list that is never omitted so a
+  *settled by a second conversion over this one's own output, because that output held what no
+  pass over the source judged: fonts/font-programs-embedded*, names both
+  substituted fonts, and ends *the output was held to PDF/A-2b again and conforms, over 149
+  requirements* and the sixteen requirements **not checked**, a list that is never omitted so a
   reader can see it is empty rather than absent.
 - **For a program**, `Conversion::to_json` under `--report=json`: the same report as RFC 0002
   section 4.5's JSON, one key per field — `decided` with each row's `decision` word and `rewrite`,
@@ -559,8 +581,8 @@ Written for the round that changes the code, not for the one that reads this.
    redraws the diagram and rewrites the sentence beside it **in the present tense, as what is** (ADR
    1023), not as what changed.
 3. **The running example's strings were read off the tree.** A round that changes stage 2, 3 or 5
-   writes the objects of [The running example](#the-running-example) out as a file, runs the
-   command line above with `--report=json` and without, holds the output to PDF/A-2b with veraPDF,
+   runs the commands of [Run it](#run-it) with `--report=json` and without, holds the output to
+   PDF/A-2b with veraPDF,
    and corrects every string above that moved — the requirement counts, the report's lines, the
    history's three entries. A string reasoned out rather than read off is the kind of sentence this
    section exists to catch.
@@ -570,3 +592,21 @@ Written for the round that changes the code, not for the one that reads this.
    `doc/adr/` and `doc/history/`.
 6. **A bug found while drawing a diagram is reported, not fixed in the same change**: the diagram
    says what the code does, and a bug is a gap between that and what the standard says.
+
+## Run it
+
+The running example is `doc/teaching/fixtures/invoice.pdf`, the objects above with the page tree,
+the image's six bytes and the cross-reference table a file needs. Convert it, and convert it again
+with no profile:
+
+```sh
+cargo run -p pdf-transform --bin quorra-transform -- archive doc/teaching/fixtures/invoice.pdf --to 2b --profile as-if-printed -o invoice-2b.pdf
+cargo run -p pdf-transform --bin quorra-transform -- archive doc/teaching/fixtures/invoice.pdf --to 2b -o invoice-refused.pdf
+```
+
+The first exits 0, writes `invoice-2b.pdf` and prints stage 5's report on the error stream, from
+*PDF/A-2b: 141 of the requirements this file was held to were already met* to *the output was held
+to PDF/A-2b again and conforms, over 149 requirements* and the sixteen not checked; veraPDF's
+`--flavour 2b` finds the output compliant. The second exits 4, writes nothing, and prints the
+`refused: graphics/image-interpolation-is-off` line [The running example](#the-running-example)
+quotes. The binary is `crates/pdf-transform/src/bin/quorra-transform.rs`.
