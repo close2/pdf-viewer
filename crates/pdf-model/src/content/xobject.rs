@@ -272,16 +272,21 @@ impl Interpreter<'_> {
         // One that leaves besides only reports the file earns at every invocation is read once a
         // page, to say them, and is then left unread like the rest (ADR 4103); one whose reading
         // reaches `MAX_FORM_DEPTH`, a cycle of such forms among them, is read once for each depth
-        // and each set of the forms it reaches that are on the chain above it (ADR 4167).
+        // and each set of the forms it reaches that are on the chain above it (ADR 4167). So is a
+        // culled form whose reading reaches the bound, since the refusal there is a report and not
+        // a mark (ADR 4204).
         let culled = inner
             .clip
             .is_some_and(|clip| self.clip_extent(clip).is_none());
-        if culled && self.leaves_only_marks(stream) {
-            return;
-        }
-        let reading = match group {
-            None => self.form_reading(stream, named),
-            Some(_) => super::markless::Reading::Read,
+        let culled_reading = if culled {
+            self.culled_reading(stream, named)
+        } else {
+            None
+        };
+        let reading = match (culled_reading, &group) {
+            (Some(reading), _) => reading,
+            (None, None) => self.form_reading(stream, named),
+            (None, Some(_)) => super::markless::Reading::Read,
         };
         if reading == super::markless::Reading::Unread {
             return;
