@@ -33,7 +33,20 @@ impl Host {
     /// The host's to call, not only this module's: the window's tests press a key as the
     /// controller does (ADR 3098).
     pub(super) fn key(&mut self, key: gtk4::gdk::Key, held: viewer_host::Modifiers) -> bool {
-        let Some(stated) = key_pressed(key) else {
+        self.key_at(key, None, held)
+    }
+
+    /// A key was pressed, as [`Self::key`], with GDK's hardware keycode beside it: what a letter
+    /// of another script means is the Latin letter at that place ([`at_place`], ADR 4139).
+    pub(super) fn key_at(
+        &mut self,
+        key: gtk4::gdk::Key,
+        keycode: Option<u32>,
+        held: viewer_host::Modifiers,
+    ) -> bool {
+        let Some(stated) =
+            key_pressed(key).or_else(|| keycode.and_then(|keycode| at_place(key, keycode)))
+        else {
             return false;
         };
         // When the key reached this window, against the `events` line its command prints once
@@ -87,7 +100,14 @@ impl Host {
         };
         let mode = viewer_host::Mode::of(&self.state.presenting);
         let waiting = self.waiting();
-        match viewer_host::decide(&self.state.viewer, stated, held, mode, waiting, keyboard) {
+        let decided =
+            viewer_host::decide(&self.state.viewer, stated, held, mode, waiting, keyboard);
+        self.act_on(decided)
+    }
+
+    /// What a key or a menu entry decided, done; whether it was taken, as [`Self::key`] answers.
+    fn act_on(&mut self, decided: viewer_host::Decided) -> bool {
+        match decided {
             viewer_host::Decided::Activate { name, annotation } => {
                 self.state.trace.say(
                     Topic::Pointer,
@@ -113,6 +133,33 @@ impl Host {
                 true
             }
             viewer_host::Decided::Nothing => false,
+        }
+    }
+
+    /// A person chose the command menu's entry at `index` in [`viewer_host::menu::ENTRIES`]: what
+    /// its chord means, as a press of it would (ADR 4140), or the toggle it is (ADR 4141).
+    ///
+    /// A page drawing for the printer and a synchronous sound or movie hold the reader against a
+    /// menu as against a key (ADRs 4127, 3343).
+    pub(super) fn choose_command(&mut self, index: usize) {
+        let Some(entry) = viewer_host::menu::ENTRIES.get(index) else {
+            return;
+        };
+        if self.print_sheet.is_some() {
+            self.say("a page is drawing for the printer; Escape stops the job");
+            return;
+        }
+        if let Some(held) = self.state.held() {
+            self.say(held);
+            return;
+        }
+        self.state
+            .trace
+            .say(Topic::Events, format_args!("menu {:?} chosen", entry.label));
+        let chosen = viewer_host::menu::chosen(&mut self.state, entry);
+        self.act_on(chosen.decided);
+        if let Some(said) = chosen.said {
+            self.say(&said);
         }
     }
 
@@ -614,9 +661,11 @@ pub(super) fn listen(
     // Both modifiers the table reads: Shift for §12.5.1's tab key, and Control for the four
     // conventional bindings — a Control this program does not bind means nothing rather than the
     // unmodified row, which is why it has to cross rather than being dropped here (ADR 1192).
-    keys.connect_key_pressed(move |_, key, _, held| {
+    keys.connect_key_pressed(move |_, key, keycode, held| {
         let mut taken = false;
-        with(&listener, |host| taken = host.key(key, modifiers(held)));
+        with(&listener, |host| {
+            taken = host.key_at(key, Some(keycode), modifiers(held));
+        });
         if taken {
             glib::Propagation::Stop
         } else {
@@ -987,6 +1036,70 @@ pub(super) fn key_pressed(key: gtk4::gdk::Key) -> Option<viewer_host::Key> {
         Gdk::Page_Down => Stated::PageDown,
         _ => return None,
     })
+}
+
+/// The key a press means when [`key_pressed`] states nothing: the Latin letter at its place, for a
+/// letter of another script, and nothing otherwise.
+///
+/// GDK reports an unmodified letter on a Russian, Greek, Hebrew or Arabic layout as that layout's
+/// keyval, `Cyrillic_shcha` where a United States board writes `o`, so the table's letter rows
+/// were lost on those keyboards as they were in the Qt window (review 2392-Q10). GDK's hardware
+/// keycode is an XKB keycode under X11 and Wayland and a virtual-key code under Windows, which is
+/// the one thing this host decides here (ADR 4139).
+pub(super) fn at_place(key: gtk4::gdk::Key, keycode: u32) -> Option<viewer_host::Key> {
+    use viewer_host::keys::{Position, beyond_latin, latin_letter};
+    if !key.to_unicode().is_some_and(beyond_latin) {
+        return None;
+    }
+    let position = if cfg!(windows) {
+        Position::WindowsVirtualKey(keycode)
+    } else {
+        Position::Xkb(keycode)
+    };
+    latin_letter(position)
+}
+
+/// The keyval a window shows for a key the table states: [`key_pressed`] read backwards, for a
+/// menu entry's accelerator.
+pub(super) const fn keyval(key: viewer_host::Key) -> gtk4::gdk::Key {
+    use gtk4::gdk::Key as Gdk;
+    use viewer_host::Key as Stated;
+    match key {
+        Stated::A => Gdk::a,
+        Stated::B => Gdk::b,
+        Stated::C => Gdk::c,
+        Stated::F => Gdk::f,
+        Stated::H => Gdk::h,
+        Stated::K => Gdk::k,
+        Stated::L => Gdk::l,
+        Stated::M => Gdk::m,
+        Stated::O => Gdk::o,
+        Stated::P => Gdk::p,
+        Stated::R => Gdk::r,
+        Stated::S => Gdk::s,
+        Stated::T => Gdk::t,
+        Stated::W => Gdk::w,
+        Stated::Y => Gdk::y,
+        Stated::Z => Gdk::z,
+        Stated::Zero => Gdk::_0,
+        Stated::Plus => Gdk::plus,
+        Stated::Minus => Gdk::minus,
+        Stated::Equals => Gdk::equal,
+        Stated::Slash => Gdk::slash,
+        Stated::Question => Gdk::question,
+        Stated::Escape => Gdk::Escape,
+        Stated::Tab => Gdk::Tab,
+        Stated::Space => Gdk::space,
+        Stated::Enter => Gdk::Return,
+        Stated::Home => Gdk::Home,
+        Stated::End => Gdk::End,
+        Stated::Left => Gdk::Left,
+        Stated::Right => Gdk::Right,
+        Stated::Up => Gdk::Up,
+        Stated::Down => Gdk::Down,
+        Stated::PageUp => Gdk::Page_Up,
+        Stated::PageDown => Gdk::Page_Down,
+    }
 }
 
 /// GDK's modifier state as the two modifiers [`viewer_host::keys`] reads.

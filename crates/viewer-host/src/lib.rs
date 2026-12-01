@@ -154,6 +154,7 @@ pub mod keys;
 pub mod loading;
 pub mod machine_faces;
 pub mod measuring;
+pub mod menu;
 pub mod modification;
 pub mod native_window;
 pub mod oversize;

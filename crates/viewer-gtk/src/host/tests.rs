@@ -1,6 +1,6 @@
 //! The host's checks that need no display.
 
-use super::input::{key_pressed, modifiers};
+use super::input::{at_place, key_pressed, keyval, modifiers};
 use gtk4::gdk::Key as Gdk;
 use viewer_host::Tab;
 
@@ -179,4 +179,28 @@ fn a_right_to_left_stop_reaches_pango_from_the_right_edge_by_its_name_there() {
         handed(super::rich_text::pango_tabs(&stops, false)),
         vec![(pango::TabAlign::Right, 100), (pango::TabAlign::Left, 200)]
     );
+}
+
+/// **The Cyrillic `щ` is the panel's key** where a United States board writes `o`: GDK reports
+/// `Cyrillic_shcha` for it on a Russian layout, which [`key_pressed`] states nothing for, and the
+/// key's XKB keycode answers (review 2392-Q10, ADR 4139). A Latin keyval is never moved by its
+/// place.
+#[test]
+fn a_cyrillic_letter_is_the_latin_letter_at_its_place() {
+    assert_eq!(key_pressed(Gdk::Cyrillic_shcha), None);
+    assert_eq!(at_place(Gdk::Cyrillic_shcha, 32), Some(viewer_host::Key::O));
+    assert_eq!(at_place(Gdk::Greek_omicron, 32), Some(viewer_host::Key::O));
+    assert_eq!(
+        at_place(Gdk::p, 32),
+        None,
+        "a Latin p is its layout's own key"
+    );
+}
+
+/// A key the table states reads back as the keyval a menu shows for it.
+#[test]
+fn a_stated_key_reads_back_as_its_keyval() {
+    for key in viewer_host::Key::ALL {
+        assert_eq!(key_pressed(keyval(*key)), Some(*key), "{key:?}");
+    }
 }

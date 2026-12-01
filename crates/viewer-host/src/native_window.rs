@@ -224,9 +224,10 @@ impl Showing {
 #[derive(Debug)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "four independent facts about four subjects — a first size, a first frame, \
-              §10.8.3's simulation and §14.11.2.2's guidelines — none of them a state of another, \
-              so no enumeration folds two of them into one (ADR 2440)"
+    reason = "five independent facts about five subjects — a first size, a first frame, \
+              §10.8.3's simulation, §14.11.2.2's guidelines and A738's substitute under a null \
+              font entry — none of them a state of another, so no enumeration folds two of them \
+              into one (ADRs 2440, 4141)"
 )]
 pub struct WindowState {
     /// The state machine every host on this boundary drives.
@@ -395,6 +396,12 @@ pub struct WindowState {
     ///
     /// Held here for [`Self::separations`]' reason, and off when a window opens (ADR 2440).
     pub guidelines: bool,
+    /// A738's reader setting: whether this window has asked for text under a null `/Font` entry
+    /// to be drawn in the substitute (§9.3.1, [`Command::NullFontSubstitute`]).
+    ///
+    /// Held here for [`Self::separations`]' reason, off when a window opens as A738 requires, and
+    /// moved by [`crate::menu`]'s toggle (ADR 4141).
+    pub null_font_substitute: bool,
     /// §12.6.4.8: what this window does when a link asks for a URI, per `--links=`.
     ///
     /// The other direction from [`Self::restrictions`], and that is why it is a second value
@@ -540,6 +547,7 @@ impl WindowState {
             restrictions: standing(settings),
             separations: settings.separations,
             guidelines: false,
+            null_font_substitute: false,
             links: settings.links,
             remote_documents: settings.remote_documents,
         }
@@ -1962,9 +1970,21 @@ pub trait NativeWindow {
         // Asked before the open's events are answered, so that the panels built from them do not
         // read the outline on this thread first (ADR 1553).
         self.prepare();
+        // The opening thread's viewer never heard a setting the reader chose from the menu while
+        // it read, and the one it replaces did: sent again before the first frame is asked for, so
+        // that frame is drawn under it (A738, ADR 4141).
+        let substitute: Vec<Event> = if self.state().null_font_substitute {
+            let state = self.state_mut();
+            state
+                .viewer
+                .handle(Command::NullFontSubstitute(true))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let resized: Vec<Event> = self.state_mut().viewer.handle(resize).collect();
         let mut queue = VecDeque::new();
-        for event in opened.into_iter().chain(resized) {
+        for event in opened.into_iter().chain(substitute).chain(resized) {
             self.react(event, &mut queue);
         }
         self.drain(queue);

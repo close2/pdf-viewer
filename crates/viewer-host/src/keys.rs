@@ -880,6 +880,93 @@ pub fn print_key(printer: Printer) -> PrintKey {
     }
 }
 
+/// Where on the keyboard a press was, in the number the platform names a key's position by.
+///
+/// The second half of what a host translates, for the one case its toolkit's own name for the key
+/// is no use: a letter of a layout written in another script ([`latin_letter`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Position {
+    /// An XKB keycode — the Linux input layer's code plus eight — which X11 and Wayland both
+    /// report beside the keysym, and which is the key's place on the board whatever layout is on.
+    Xkb(u32),
+    /// A Windows virtual-key code, whose letters `0x41` to `0x5a` name the key a United States
+    /// layout writes that letter on, and keep that name under a Cyrillic or Greek layout.
+    WindowsVirtualKey(u32),
+}
+
+/// The letter the key at `position` writes on a United States layout, among the letters this
+/// table binds, or nothing.
+///
+/// **Why a position and not the letter the toolkit reported.** On a Russian, Greek, Hebrew or
+/// Arabic layout the unmodified `o` key reports `щ`, `ο`, `ם` or `خ`, and a table of Latin letters
+/// states nothing for any of them — so every letter binding below was lost, silently, on those
+/// keyboards (review 2392-Q10). Qt's own XKB translation already answers the same question for a
+/// Control chord and for its shortcuts, by looking the keycode up in a Latin layout and, where the
+/// reader configured none, in the United States one; this is that last step, taken for an
+/// unmodified letter too and taken the same way by every host rather than by one toolkit's rules.
+///
+/// **What it costs, stated as a choice** (ADR 4139): a reader whose configuration holds a second
+/// Latin layout beside the non-Latin one — German beside Russian, say — gets the United States
+/// letter at that place, `y` where the German board writes `z`, rather than the German one. The
+/// toolkits do not hand a host the reader's other layouts in one shape, and a fixed rule the three
+/// windows share is the one a person can learn.
+#[must_use]
+pub const fn latin_letter(position: Position) -> Option<Key> {
+    Some(match position {
+        // The Linux input layer's `KEY_*` codes (`linux/input-event-codes.h`), plus XKB's eight.
+        Position::Xkb(code) => match code {
+            38 => Key::A,
+            56 => Key::B,
+            54 => Key::C,
+            41 => Key::F,
+            43 => Key::H,
+            45 => Key::K,
+            46 => Key::L,
+            58 => Key::M,
+            32 => Key::O,
+            33 => Key::P,
+            27 => Key::R,
+            39 => Key::S,
+            28 => Key::T,
+            25 => Key::W,
+            29 => Key::Y,
+            52 => Key::Z,
+            _ => return None,
+        },
+        // `VK_A` to `VK_Z` are the ASCII capitals (`winuser.h`).
+        Position::WindowsVirtualKey(code) => match code {
+            0x41 => Key::A,
+            0x42 => Key::B,
+            0x43 => Key::C,
+            0x46 => Key::F,
+            0x48 => Key::H,
+            0x4b => Key::K,
+            0x4c => Key::L,
+            0x4d => Key::M,
+            0x4f => Key::O,
+            0x50 => Key::P,
+            0x52 => Key::R,
+            0x53 => Key::S,
+            0x54 => Key::T,
+            0x57 => Key::W,
+            0x59 => Key::Y,
+            0x5a => Key::Z,
+            _ => return None,
+        },
+    })
+}
+
+/// Whether a toolkit's character for a press is a letter of a script other than the Latin one —
+/// the only case [`latin_letter`] is asked about.
+///
+/// A Latin letter with a diacritic is *not* such a letter: `é` on a French board is a key of its
+/// own, and answering it with whatever Latin letter the United States layout puts at that place
+/// would bind a key the reader's layout states something else for.
+#[must_use]
+pub fn beyond_latin(written: char) -> bool {
+    written.is_alphabetic() && !matches!(written, '\0'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}')
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -892,6 +979,48 @@ mod tests {
     /// The table's two markup rows, §12.5.6.10's, which the check in [`decide`] is for.
     const MARKUP_KEYS: [(Key, Markup); 2] =
         [(Key::H, Markup::Highlight), (Key::K, Markup::StrikeOut)];
+
+    /// The key a United States board writes `o` on is the panel's key under every layout: `щ` on
+    /// the Russian one, `ο` on the Greek one (review 2392-Q10).
+    #[test]
+    fn a_letter_of_another_script_is_the_latin_letter_at_its_place() {
+        use super::{Position, beyond_latin, latin_letter};
+        assert!(beyond_latin('щ'));
+        assert!(beyond_latin('ο'));
+        assert!(beyond_latin('ם'));
+        assert!(!beyond_latin('o'));
+        assert!(!beyond_latin('é'), "a Latin letter is its layout's own key");
+        assert!(!beyond_latin('/'));
+        assert_eq!(latin_letter(Position::Xkb(32)), Some(Key::O));
+        assert_eq!(
+            latin_letter(Position::WindowsVirtualKey(0x4f)),
+            Some(Key::O)
+        );
+        // The `g` key, which the table binds nothing to.
+        assert_eq!(latin_letter(Position::Xkb(42)), None);
+        let held = Modifiers::NONE;
+        let panel = meaning(Key::O, held, Mode::Reading, Waiting::Nothing);
+        assert!(matches!(panel, Some(Meaning::Window(WindowAct::Panel))));
+    }
+
+    /// Every letter [`Key::ALL`] holds has a place on both boards, so no binding is left to a
+    /// Latin layout alone.
+    #[test]
+    fn every_letter_the_table_binds_has_a_place() {
+        use super::{Position, latin_letter};
+        let xkb: Vec<Key> = (0..256)
+            .filter_map(|code| latin_letter(Position::Xkb(code)))
+            .collect();
+        let windows: Vec<Key> = (0..256)
+            .filter_map(|code| latin_letter(Position::WindowsVirtualKey(code)))
+            .collect();
+        for key in Key::ALL {
+            let letter = format!("{key:?}").len() == 1;
+            assert_eq!(xkb.contains(key), letter, "{key:?} on an XKB board");
+            assert_eq!(windows.contains(key), letter, "{key:?} on a Windows board");
+        }
+        assert_eq!(xkb.len(), windows.len());
+    }
 
     /// [`Key::ALL`] is the list three hosts are held to, so it has to be the whole enumeration.
     ///

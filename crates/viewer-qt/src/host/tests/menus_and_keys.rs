@@ -1,0 +1,130 @@
+//! The window's commands reached without knowing a key, and with a keyboard that writes another
+//! script (review 2392-Q10 and Q07; ADRs 4139 to 4141). Drives the Qt host's Rust callbacks
+//! without a `QApplication`, as `keyPressEvent` and a menu entry's `triggered` call them.
+
+use super::super::Host;
+use super::{opened, written};
+
+/// `Qt::Key_Cyrillic_SHCHA`, which Qt reports for the key a United States board writes `O` on
+/// when the layout is Russian.
+const SHCHA: u32 = 0x0429;
+/// The XKB keycode of that key: the Linux input layer's `KEY_O`, 24, plus eight.
+const XKB_O: u32 = 32;
+
+/// A page whose text is shown under a `/Font` entry that refers to an object the file never wrote:
+/// §7.3.10 makes it the null object, so the text has no font unless the reader asks for A738's
+/// substitute. (A direct `null` value is §7.3.7's absent entry, a different fault.)
+fn null_font_page() -> Vec<u8> {
+    let content = "BT /F1 48 Tf 20 80 Td (HELLO) Tj ET";
+    let stream = format!(
+        "<< /Length {} >>\nstream\n{content}\nendstream",
+        content.len()
+    );
+    written(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] \
+         /Resources << /Font << /F1 9 0 R >> >> /Contents 4 0 R >>",
+        &stream,
+    ])
+}
+
+/// The page's pixels that are not white, in the frame the host holds now.
+fn marked(host: &mut Host) -> usize {
+    super::drawn(host);
+    let views = host.frame_views();
+    let view = views.first().expect("a page has been rasterised");
+    view.pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[..3].iter().any(|channel| *channel < 200))
+        .count()
+}
+
+/// The index of the menu entry that is A738's toggle.
+fn null_font_entry() -> usize {
+    viewer_host::menu::ENTRIES
+        .iter()
+        .position(|entry| matches!(entry.does, viewer_host::menu::Does::NullFontSubstitute))
+        .expect("the menus carry the toggle")
+}
+
+/// **The Cyrillic `Щ` toggles the pages panel**, as `o` does, where the key's place is given; and
+/// without its place, which is what the window sent before, it did nothing (review 2392-Q10).
+#[test]
+fn a_russian_layouts_o_key_toggles_the_panel() {
+    let mut host = opened(&super::committed());
+    let before = host.panel_shown;
+    host.key(SHCHA, false, false);
+    assert_eq!(
+        host.panel_shown, before,
+        "Qt's own name for the key states nothing"
+    );
+    host.key_at(SHCHA, false, false, 1, XKB_O);
+    assert_eq!(
+        host.panel_shown, !before,
+        "the key at O's place is the panel's key"
+    );
+}
+
+/// Every heading's entries cross with the chord the key table states for them, and the panel's
+/// entry, chosen, does what its key does.
+#[test]
+fn a_menu_entry_does_what_its_chord_does() {
+    let mut host = opened(&super::committed());
+    let view = viewer_host::menu::Heading::ALL
+        .iter()
+        .position(|heading| *heading == viewer_host::menu::Heading::View)
+        .expect("a View heading");
+    let entries = host.command_menu(view);
+    let panel = entries
+        .iter()
+        .find(|entry| entry.label == "Pages panel")
+        .expect("the panel has an entry");
+    assert_eq!((panel.key, panel.shift, panel.ctrl), (0x4f, false, false));
+    let total: usize = (0..viewer_host::menu::Heading::ALL.len())
+        .map(|heading| host.command_menu(heading).len())
+        .sum();
+    assert_eq!(
+        total,
+        viewer_host::menu::ENTRIES.len(),
+        "every entry is under a heading"
+    );
+    let before = host.panel_shown;
+    host.choose_command(panel.index);
+    assert_eq!(host.panel_shown, !before);
+}
+
+/// **A738's setting is reachable, and it draws**: the text under the null entry is not drawn
+/// until the reader chooses the menu entry, is drawn after, and the entry crosses ticked (review
+/// 2392-Q07, ADR 4141).
+#[test]
+fn the_null_font_toggle_draws_the_text_in_the_substitute() {
+    let path = std::env::temp_dir().join(format!(
+        "pdf-viewer-qt-null-font-{}.pdf",
+        std::process::id()
+    ));
+    std::fs::write(&path, null_font_page()).expect("write the document");
+    let mut host = opened(&path);
+    let without = marked(&mut host);
+    let entry = null_font_entry();
+    host.choose_command(entry);
+    assert!(host.state.null_font_substitute);
+    assert!(
+        host.status().contains("substitute"),
+        "the window says what changed: {}",
+        host.status()
+    );
+    let with = marked(&mut host);
+    let ticked = (0..viewer_host::menu::Heading::ALL.len())
+        .flat_map(|heading| host.command_menu(heading))
+        .find(|crossed| crossed.index == entry)
+        .expect("the toggle crosses");
+    assert!(ticked.checkable && ticked.checked);
+    host.choose_command(entry);
+    assert!(!host.state.null_font_substitute);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(without, 0, "§7.3.9: no font, so nothing is shown");
+    assert!(with > 0, "A738: the substitute draws the text");
+}

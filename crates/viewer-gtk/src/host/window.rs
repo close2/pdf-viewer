@@ -11,6 +11,7 @@ use viewer_core::{Answer, Command, PageTarget, Query, Zoom};
 use viewer_host::native_window::NativeWindow;
 use viewer_host::panel::Tab;
 
+use super::commands::{MENU_ACTIONS as COMMAND_ACTIONS, command_menus};
 use super::find::find_bar;
 use super::input::listen;
 use super::panels::notebook_page;
@@ -485,6 +486,12 @@ pub(super) fn build_window(
     split.set_vexpand(true);
     window.set_child(Some(&column));
     let (bar, tool_buttons) = header(me);
+    // The key table's commands, by name, ahead of everything else on the bar: a command reached
+    // only by a key a person must already know is one most never find, and a layout that writes
+    // another script reached none (review 2392-Q10, ADR 4140).
+    let (commands, command_actions) = command_menus(me);
+    window.insert_action_group(COMMAND_ACTIONS, Some(&command_actions));
+    bar.pack_start(&commands);
     let menu = menu_button(me);
     bar.pack_end(&menu);
     window.set_titlebar(Some(&bar));
@@ -657,11 +664,14 @@ fn page_area(
 /// controls" name different things and GTK4 puts both in one widget: the buttons are this host's
 /// tool bar and the bar itself carries the close button, so a document asking for no tool bar
 /// loses the four buttons and keeps its way out of the window.
-fn header(me: &Weak<RefCell<Host>>) -> (gtk4::HeaderBar, Vec<gtk4::Button>) {
+pub(super) fn header(me: &Weak<RefCell<Host>>) -> (gtk4::HeaderBar, Vec<gtk4::Button>) {
     let bar = gtk4::HeaderBar::new();
     let mut buttons = Vec::new();
-    for (label, target) in [("‹", PageTarget::Previous), ("›", PageTarget::Next)] {
-        let button = gtk4::Button::with_label(label);
+    for (label, name, target) in [
+        ("‹", "Previous page", PageTarget::Previous),
+        ("›", "Next page", PageTarget::Next),
+    ] {
+        let button = tool_button(label, name);
         let listener = me.clone();
         button.connect_clicked(move |_| {
             with(&listener, |host| host.dispatch(Command::GoTo(target)));
@@ -669,8 +679,8 @@ fn header(me: &Weak<RefCell<Host>>) -> (gtk4::HeaderBar, Vec<gtk4::Button>) {
         bar.pack_start(&button);
         buttons.push(button);
     }
-    for (label, zoom) in [("−", Zoom::Out), ("+", Zoom::In)] {
-        let button = gtk4::Button::with_label(label);
+    for (label, name, zoom) in [("−", "Zoom out", Zoom::Out), ("+", "Zoom in", Zoom::In)] {
+        let button = tool_button(label, name);
         let listener = me.clone();
         button.connect_clicked(move |_| {
             with(&listener, |host| {
@@ -681,6 +691,22 @@ fn header(me: &Weak<RefCell<Host>>) -> (gtk4::HeaderBar, Vec<gtk4::Button>) {
         buttons.push(button);
     }
     (bar, buttons)
+}
+
+/// A tool button showing `glyph`, named in words.
+///
+/// **A glyph is a picture, and an assistive technology reads a picture's characters**: GTK hands
+/// a button's label to AT-SPI as its name, so the previous page was announced as "single
+/// left-pointing angle quotation mark" (review 2392-Q11). The words go on as the accessible label,
+/// which a screen reader announces, and as the tooltip, which a sighted person reads (ADR 4142).
+///
+/// The words are the Qt window's (ADR 4046), so that a person moving between the two hears one
+/// name for one command.
+fn tool_button(glyph: &str, name: &str) -> gtk4::Button {
+    let button = gtk4::Button::with_label(glyph);
+    button.set_tooltip_text(Some(name));
+    button.update_property(&[gtk4::accessible::Property::Label(name)]);
+    button
 }
 
 /// The interactive chrome, in the platform's own colour.

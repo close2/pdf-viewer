@@ -70,7 +70,10 @@ Adding `egui` buys a widget set for a large dependency and no architectural proo
 times the host-side work per feature and it is chosen deliberately: a feature living in one host is
 a message nobody has tested. Being ahead or behind on a *binding* or a *panel* is not a thing a host
 can be: `viewer_host::keys` and `viewer_host::Tab` are matched exhaustively in all three, so a key
-or a panel added fails to compile in three places (ADRs 0526, 0564).
+or a panel added fails to compile in three places (ADRs 0526, 0564). The Qt and GTK windows
+offer every command the key table states as a menu entry, built from `viewer_host::menu`, and a
+letter of a non-Latin layout is read at its place on the board (ADRs 4139, 4140). `viewer-ui`
+draws no menu bar yet, so its commands are still reached by key only.
 
 **The rule's subjects are the three hosts that hold the viewer in process, and `quorra-confined` is
 not a fourth of them** (ADR 1190). It holds no `Viewer`, no document bytes and no parser, so a

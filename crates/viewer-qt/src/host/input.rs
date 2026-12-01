@@ -20,7 +20,15 @@ impl Host {
     /// [`keys::stated`] turning a number into a [`viewer_host::Key`] and [`Host::window_act`]
     /// doing the half of the answer that is a widget's rather than a message.
     pub(crate) fn key(&mut self, code: u32, shift: bool, ctrl: bool) {
-        let Some(stated) = keys::stated(code) else {
+        self.key_at(code, shift, ctrl, 0, 0);
+    }
+
+    /// A key was pressed, as [`Self::key`], with its place on the keyboard beside it: what a
+    /// letter of another script means is the Latin letter at that place ([`keys::at_place`], ADR
+    /// 4139).
+    pub(crate) fn key_at(&mut self, code: u32, shift: bool, ctrl: bool, place: u8, position: u32) {
+        let Some(stated) = keys::stated(code).or_else(|| keys::at_place(code, place, position))
+        else {
             return;
         };
         // When the key reached this window, against the `events` line its command prints once
@@ -64,7 +72,13 @@ impl Host {
         // no toolkit button stands over one to take them (ADR 1357). A key a placed control had
         // the keyboard for never arrives: `MainWindow::keyPressEvent` keeps Enter from one.
         let page = viewer_host::Keyboard::Page;
-        match viewer_host::decide(&self.state.viewer, stated, held, mode, waiting, page) {
+        let decided = viewer_host::decide(&self.state.viewer, stated, held, mode, waiting, page);
+        self.act_on(decided);
+    }
+
+    /// What a key or a menu entry decided, done.
+    fn act_on(&mut self, decided: viewer_host::Decided) {
+        match decided {
             viewer_host::Decided::Activate { annotation, .. } => {
                 self.dispatch(Command::Activate(annotation));
             }
@@ -72,6 +86,70 @@ impl Host {
             viewer_host::Decided::Send(command) => self.dispatch(command),
             viewer_host::Decided::Window(act) => self.window_act(act),
             viewer_host::Decided::Nothing => {}
+        }
+    }
+
+    /// The command menus' headings ([`viewer_host::menu::Heading::ALL`]).
+    #[expect(
+        clippy::unused_self,
+        reason = "a method because the bridge declares every call into the window's `Host` on \
+                  it, beside `restriction_scopes`, which does read the host"
+    )]
+    pub(crate) fn command_headings(&self) -> Vec<String> {
+        viewer_host::menu::Heading::ALL
+            .iter()
+            .map(|heading| heading.title().to_owned())
+            .collect()
+    }
+
+    /// The entries under the heading at `heading`, in the table's order.
+    pub(crate) fn command_menu(&self, heading: usize) -> Vec<crate::bridge::ffi::QtCommandEntry> {
+        let Some(wanted) = viewer_host::menu::Heading::ALL.get(heading) else {
+            return Vec::new();
+        };
+        viewer_host::menu::ENTRIES
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.heading == *wanted)
+            .map(|(index, entry)| {
+                let (key, held) = entry
+                    .chord()
+                    .map_or((0, viewer_host::Modifiers::NONE), |(key, held)| {
+                        (keys::code(key), held)
+                    });
+                let checked = entry.checked(&self.state);
+                crate::bridge::ffi::QtCommandEntry {
+                    index,
+                    label: entry.label.to_owned(),
+                    key,
+                    shift: held.shift,
+                    ctrl: held.ctrl,
+                    checkable: checked.is_some(),
+                    checked: checked.unwrap_or(false),
+                }
+            })
+            .collect()
+    }
+
+    /// A person chose a command menu's entry: what its chord means, as a press of it would
+    /// (ADR 4140), or the toggle it is (ADR 4141).
+    ///
+    /// A synchronous sound or movie holds the reader against a menu as against a key (ADR 3343).
+    pub(crate) fn choose_command(&mut self, index: usize) {
+        let Some(entry) = viewer_host::menu::ENTRIES.get(index) else {
+            return;
+        };
+        if let Some(held) = self.state.held() {
+            self.say(held);
+            return;
+        }
+        self.state
+            .trace
+            .say(Topic::Events, format_args!("menu {:?} chosen", entry.label));
+        let chosen = viewer_host::menu::chosen(&mut self.state, entry);
+        self.act_on(chosen.decided);
+        if let Some(said) = chosen.said {
+            self.say(&said);
         }
     }
 
