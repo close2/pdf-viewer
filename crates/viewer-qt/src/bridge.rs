@@ -617,7 +617,7 @@ pub mod ffi {
         ///
         /// A flag for `notices`' reason: a `QPrintDialog` is a Qt object and Rust never calls
         /// one. What it holds is `print_job`'s answers, and the job is driven from C++ through
-        /// `print_paper`, `print_page` and `print_finish` (ADR 1203).
+        /// `print_paper`, `print_page_start` and `print_finish` (ADR 1203).
         print_dialogue: bool,
         /// ISO 19005's conversion is to be chosen: the archive key was pressed with nothing
         /// chosen yet. A flag for `print_dialogue`'s reason; what it holds is `archive_targets`,
@@ -948,12 +948,18 @@ pub mod ffi {
             scaling: u8,
             per_sheet: u8,
         ) -> Vec<QtPrintCell>;
-        /// Draws one page of the job on the processor and says how large the raster is.
+        /// Starts drawing one page of the job on the processor, on a thread of its own so that
+        /// the window's loop keeps turning while it draws (review 2392-Q04, ADR 4127).
+        fn print_page_start(self: &mut Host, page: usize);
+        /// Waits at most `millis` for that page, and says how large its raster is once drawn.
         ///
-        /// Width then height in samples, both zero where the page is not this document's to
-        /// print or its marks will not go onto a raster at the job's resolution — which is said,
-        /// and named again in the job's last word, rather than swallowed (trap 5, ADR 4045).
-        fn print_page(self: &mut Host, page: usize) -> Vec<u32>;
+        /// Empty while it is still drawing. Width then height in samples once its draw is over,
+        /// both zero where the page is not this document's to print, its marks will not go onto
+        /// a raster at the job's resolution, or the reader stopped it — which is said, and named
+        /// again in the job's last word, rather than swallowed (trap 5, ADRs 4045, 4127).
+        fn print_page_wait(self: &mut Host, millis: u32) -> Vec<u32>;
+        /// Stops the page drawing now, and ends the job at it: the reader's cancel (ADR 4127).
+        fn print_stop(self: &mut Host);
         /// That page's pixels, row-major RGBA8 with no padding, as `QtFrame`'s are.
         fn print_page_pixels(self: &Host) -> &[u8];
         /// The end of the operation — §8.11.4.5's revert — and, where pages were drawn, the job's

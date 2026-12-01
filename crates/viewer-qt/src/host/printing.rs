@@ -1,8 +1,6 @@
 //! RFC 0004's print path: the grant, the dialogue's job and paper, each page drawn on the
 //! processor and painted by the C++ side (ADR 1180; filed here by ADR 1908).
 
-use pdf_render::Rasterizer;
-use render_cpu::CpuRasterizer;
 use viewer_core::{Answer, Command, Printing, Query};
 
 use crate::bridge::ffi::{QtPagePaper, QtPrintCell, QtPrintJob};
@@ -29,14 +27,24 @@ pub(super) struct PrintJob {
     /// One sentence for each page that did not print, kept for the job's last word: each page's
     /// sentences replace the last page's in the status line (ADR 4045).
     unprinted: Vec<String>,
+    /// The page, zero-based, the reader stopped the job at, where they did (ADR 4127).
+    stopped: Option<usize>,
+}
+
+/// The page of the job drawing on a thread of its own, until [`Host::print_page_wait`] finds its
+/// draw over (review 2392-Q04, ADR 4127).
+#[derive(Debug)]
+pub(super) struct Sheet {
+    /// Which page, zero-based.
+    page: usize,
+    /// The draw, or `None` where the core answered no page to print.
+    drawing: Option<viewer_host::printing::PrintingPage>,
 }
 
 /// One printed page, rasterised and waiting for the C++ side to paint it.
 pub(super) struct PrintedPage {
-    /// Its pixels, or `None` where the page could not be drawn — the sentences say why.
+    /// Its pixels, or `None` where the page could not be drawn — the sentences said why.
     raster: Option<pdf_render::Raster>,
-    /// What could not be drawn on it.
-    reports: Vec<String>,
 }
 
 impl Host {
@@ -79,6 +87,7 @@ impl Host {
             paper_by_page: None,
             drawn_any: false,
             unprinted: Vec::new(),
+            stopped: None,
         });
         self.update.print_dialogue = true;
         self.say(&format!(
@@ -233,18 +242,78 @@ impl Host {
             .collect()
     }
 
-    /// Draws one page of the job on the processor — the backend this project's oracle is.
+    /// Starts drawing one page of the job on the processor — the backend this project's oracle
+    /// is — on a thread of its own, so that the window's loop keeps turning while it draws.
     ///
-    /// `[width, height]` in samples, `[0, 0]` where the page is not this document's to print or
-    /// its marks will not go onto a raster at the job's resolution. Every such refusal is said,
-    /// and kept for [`Self::print_finish`]'s last word, rather than left a blank sheet (trap 5).
-    pub(crate) fn print_page(&mut self, page: usize) -> Vec<u32> {
-        let size = self.draw_print_page(page);
-        let reports = self
-            .printed
+    /// **Not on the toolkit's thread**: a page at a printer's resolution is `(dpi / 72)²` times
+    /// a 72 dpi page's pixels, and a page that draws for seconds would take the window with it,
+    /// with no key read and no thread from which the draw could be stopped (ADR 0668's argument,
+    /// review 2392-Q04, ADR 4127). [`Self::print_page_wait`] is asked until the draw is over, and
+    /// [`Self::print_stop`] stops it.
+    pub(crate) fn print_page_start(&mut self, page: usize) {
+        self.printed = None;
+        let drawing = match self.state.viewer.query(Query::PrintPage(page)) {
+            Answer::PrintPage(printed) => Some(viewer_host::printing::PrintingPage::start(printed)),
+            _ => None,
+        };
+        self.sheet = Some(Sheet { page, drawing });
+    }
+
+    /// Waits at most `millis` for the page [`Self::print_page_start`] started, and says how large
+    /// its raster is once its draw is over.
+    ///
+    /// Empty while it is still drawing; `[width, height]` in samples once drawn; `[0, 0]` where
+    /// the page is not this document's to print, its marks will not go onto a raster at the job's
+    /// resolution, or the reader stopped it. Every refusal is said, and kept for
+    /// [`Self::print_finish`]'s last word, rather than left a blank sheet (trap 5).
+    pub(crate) fn print_page_wait(&mut self, millis: u32) -> Vec<u32> {
+        let Some(sheet) = self.sheet.as_mut() else {
+            return vec![0, 0];
+        };
+        if let Some(drawing) = sheet.drawing.as_mut()
+            && !drawing.wait_within(std::time::Duration::from_millis(u64::from(millis)))
+        {
+            return Vec::new();
+        }
+        let Some(Sheet { page, drawing }) = self.sheet.take() else {
+            return vec![0, 0];
+        };
+        let Some(printed) = drawing.map(viewer_host::printing::PrintingPage::finish) else {
+            return self.sheet_reported(page, None, &[]);
+        };
+        if printed.stopped {
+            // The job's last word names the page it was stopped at (`Self::print_stop`).
+            return vec![0, 0];
+        }
+        self.sheet_reported(page, printed.raster, &printed.reports)
+    }
+
+    /// Stops the page drawing now, and ends the job at it: the reader's cancel (ADR 4127).
+    pub(crate) fn print_stop(&mut self) {
+        let Some(sheet) = self.sheet.as_ref() else {
+            return;
+        };
+        if let Some(drawing) = &sheet.drawing {
+            drawing.stop();
+        }
+        let page = sheet.page;
+        if let Some(job) = self.print.as_mut() {
+            job.stopped.get_or_insert(page);
+        }
+    }
+
+    /// A page whose draw is over: its pixels kept for the C++ side, its sentences said, and a page
+    /// that did not print named for the job's last word.
+    fn sheet_reported(
+        &mut self,
+        page: usize,
+        raster: Option<pdf_render::Raster>,
+        reports: &[String],
+    ) -> Vec<u32> {
+        let size = raster
             .as_ref()
-            .map_or_default(|printed| printed.reports.clone());
-        for report in &reports {
+            .map_or_else(|| vec![0, 0], |raster| vec![raster.width, raster.height]);
+        for report in reports {
             self.say(report);
         }
         if let Some(job) = self.print.as_mut() {
@@ -261,49 +330,8 @@ impl Host {
                 job.unprinted.push(sentence);
             }
         }
+        self.printed = Some(PrintedPage { raster });
         size
-    }
-
-    /// [`Self::print_page`]'s drawing, with its reports left in [`Self::printed`].
-    fn draw_print_page(&mut self, page: usize) -> Vec<u32> {
-        self.printed = None;
-        let Answer::PrintPage(printed) = self.state.viewer.query(Query::PrintPage(page)) else {
-            return vec![0, 0];
-        };
-        let Some(target) = printed.target else {
-            self.printed = Some(PrintedPage {
-                raster: None,
-                reports: printed.reports,
-            });
-            return vec![0, 0];
-        };
-        let drawn = CpuRasterizer::new().rasterize(&printed.list, target);
-        // A type 1 shading's grid is evaluated in that draw, a refused one's in part, after the
-        // reports were worded, so what its programs met is asked of the page now (ADR 3122).
-        let faults = printed.faults_after_drawing();
-        let mut reports = printed.reports;
-        reports.extend(faults);
-        match drawn {
-            Ok(raster) => {
-                let size = vec![raster.width, raster.height];
-                self.printed = Some(PrintedPage {
-                    raster: Some(raster),
-                    reports,
-                });
-                size
-            }
-            Err(refusal) => {
-                reports.push(format!(
-                    "page {} did not print: {refusal}",
-                    page.saturating_add(1)
-                ));
-                self.printed = Some(PrintedPage {
-                    raster: None,
-                    reports,
-                });
-                vec![0, 0]
-            }
-        }
     }
 
     /// That page's pixels, row-major RGBA8 with no padding — the layout every raster here has.
@@ -322,12 +350,24 @@ impl Host {
     /// every page that did not print: a refused page is a blank cell on the sheet, and the window's
     /// last sentence is the one a person reads (review 2392-Q03, ADR 4045).
     pub(crate) fn print_finish(&mut self) {
-        let last = self.print.take().filter(|job| job.drawn_any).map(|job| {
-            if job.unprinted.is_empty() {
-                "the print job was sent".to_owned()
-            } else {
-                format!("the print job was sent, but {}", job.unprinted.join("; "))
+        // A page still drawing is stopped by letting go of it (`viewer_host::printing::SheetDrawing`).
+        self.sheet = None;
+        let last = self.print.take().and_then(|job| {
+            if let Some(page) = job.stopped {
+                let stopped = format!("printing was stopped at page {}", page.saturating_add(1));
+                return Some(if job.unprinted.is_empty() {
+                    stopped
+                } else {
+                    format!("{stopped}, and {}", job.unprinted.join("; "))
+                });
             }
+            job.drawn_any.then(|| {
+                if job.unprinted.is_empty() {
+                    "the print job was sent".to_owned()
+                } else {
+                    format!("the print job was sent, but {}", job.unprinted.join("; "))
+                }
+            })
         });
         self.dispatch(Command::Print(Printing::Finish));
         self.printing = false;

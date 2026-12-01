@@ -46,6 +46,17 @@ impl Host {
         // the one key a person reaches for to silence a window (ADRs 3301, 3329).
         // A clip's pictures stop with it, and a silent clip's pictures take the key alone (ADR
         // 3545).
+        // **A page drawing for the printer takes Escape**, which stops the job, and holds every
+        // other key: the core is under the print operation's intent until the job ends, and a key
+        // that turned a page or closed a tab in the middle of it would act on that (ADR 4127).
+        if self.print_sheet.is_some() {
+            if matches!(stated, viewer_host::Key::Escape) {
+                self.stop_the_printing();
+            } else {
+                self.say("a page is drawing for the printer; Escape stops the job");
+            }
+            return true;
+        }
         if matches!(stated, viewer_host::Key::Escape) {
             let pictures = self.stop_the_pictures();
             if self.state.sounds.stop() || pictures {

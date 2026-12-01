@@ -4,8 +4,6 @@ use std::rc::Rc;
 
 use gtk4::glib;
 use gtk4::prelude::*;
-use pdf_render::Rasterizer;
-use render_cpu::CpuRasterizer;
 use viewer_core::{Answer, Command, Printing, Query};
 
 use super::{Host, with};
@@ -128,9 +126,9 @@ impl Host {
                 });
             });
             let draw = me.clone();
-            operation.connect_draw_page(move |_, context, page| {
+            operation.connect_draw_page(move |operation, context, page| {
                 with(&draw, |host| {
-                    host.paint_a_printed_page(context, page, fidelity);
+                    host.start_a_printed_page(operation, context, page, fidelity);
                 });
             });
             let finish = me.clone();
@@ -193,17 +191,22 @@ impl Host {
         }
     }
 
-    /// Draws one page of the job into the print context.
+    /// Starts drawing one page of the job, on a thread of its own, for the print context.
     ///
     /// The page is asked for under print intent — `Query::PrintPage` answers nothing unless the
-    /// core granted the operation — rasterised on the processor at the job's resolution, and
-    /// painted at 1/scale so that a raster in printer pixels lands on a context measured in
-    /// §8.3.2.3's points.
+    /// core granted the operation — and rasterised on the processor at the job's resolution.
     ///
-    /// Everything the page could not draw is said in the status bar rather than swallowed, which
-    /// is trap 5 applied to a page nobody is looking at while it prints.
-    fn paint_a_printed_page(
+    /// **Not on GTK's thread** (review 2392-Q04, ADR 4127): a page at a printer's resolution is
+    /// `(dpi / 72)²` times a 72 dpi page's pixels, and one that draws for seconds would take the
+    /// window with it, with no key read and no thread from which the draw could be stopped — ADR
+    /// 0668's argument for the screen. So the operation is told its drawing is deferred
+    /// (`gtk_print_operation_set_defer_drawing`), the page draws as
+    /// `viewer_host::printing::PrintingPage`, and [`Self::mind_the_printed_page`] paints it and
+    /// finishes the page once it is drawn; the status line says which page of how many is
+    /// drawing, and Escape stops the job ([`Self::stop_the_printing`]).
+    fn start_a_printed_page(
         &mut self,
+        operation: &gtk4::PrintOperation,
         context: &gtk4::PrintContext,
         page: i32,
         fidelity: viewer_core::Fidelity,
@@ -218,36 +221,81 @@ impl Host {
             ));
             return;
         };
+        let drawing = viewer_host::printing::PrintingPage::start(printed);
+        operation.set_defer_drawing();
+        self.print_sheet = Some(drawing);
+        self.say(&format!(
+            "drawing page {} of {} to print — Escape stops the job",
+            index.saturating_add(1),
+            operation.n_pages_to_print()
+        ));
+        let me = self.me();
+        let operation = operation.clone();
+        let context = context.clone();
+        glib::timeout_add_local(viewer_host::printing::POLL, move || {
+            let mut over = true;
+            with(&me, |host| {
+                over = host.mind_the_printed_page(&operation, &context, fidelity);
+            });
+            if over {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+    }
+
+    /// The page [`Self::start_a_printed_page`] deferred, looked at once: painted into the print
+    /// context at 1/scale — a raster in printer pixels on a context measured in §8.3.2.3's points
+    /// — and the page finished once its draw is over. Answers whether it is.
+    ///
+    /// Everything the page could not draw is said in the status bar rather than swallowed, which
+    /// is trap 5 applied to a page nobody is looking at while it prints.
+    fn mind_the_printed_page(
+        &mut self,
+        operation: &gtk4::PrintOperation,
+        context: &gtk4::PrintContext,
+        fidelity: viewer_core::Fidelity,
+    ) -> bool {
+        let Some(drawing) = self.print_sheet.as_mut() else {
+            // Nothing deferred any longer: the operation ended without this page.
+            return true;
+        };
+        if !drawing.wait_within(std::time::Duration::ZERO) {
+            return false;
+        }
+        let Some(drawing) = self.print_sheet.take() else {
+            return true;
+        };
+        let printed = drawing.finish();
         for note in &printed.reports {
             self.say(note);
         }
-        let Some(target) = printed.target else {
-            return;
-        };
-        let drawn = CpuRasterizer::new().rasterize(&printed.list, target);
-        // A type 1 shading's grid is evaluated in that draw, a refused one's in part, after the
-        // reports were worded, so what its programs met is asked of the page now (ADR 3122).
-        for note in printed.faults_after_drawing() {
-            self.say(&note);
-        }
-        let raster = match drawn {
-            Ok(raster) => raster,
-            Err(refusal) => {
-                self.say(&format!(
-                    "page {} did not print: {refusal}",
-                    index.saturating_add(1)
-                ));
-                return;
+        let number = printed.page.saturating_add(1);
+        if printed.stopped {
+            // GTK reads its cancel once the deferred page is finished, and ends the operation
+            // there, which `run` answers as a cancel.
+            self.say(&format!("printing was stopped at page {number}"));
+            operation.cancel();
+        } else if let Some(raster) = printed.raster {
+            let cairo = context.cairo_context();
+            let scale = f64::from(sheet_of_context(context, fidelity).scale);
+            if let Err(error) = paint_raster(&cairo, &raster, scale) {
+                self.say(&format!("page {number} did not print: {error}"));
             }
-        };
-        let cairo = context.cairo_context();
-        let scale = f64::from(sheet_of_context(context, fidelity).scale);
-        if let Err(error) = paint_raster(&cairo, &raster, scale) {
-            self.say(&format!(
-                "page {} did not print: {error}",
-                index.saturating_add(1)
-            ));
         }
+        operation.draw_page_finish();
+        true
+    }
+
+    /// Escape while a page draws for the printer: the draw stops at its next command, and the job
+    /// ends at that page (ADR 4127). Answers whether a page was drawing.
+    pub(super) fn stop_the_printing(&mut self) -> bool {
+        let Some(drawing) = self.print_sheet.as_ref() else {
+            return false;
+        };
+        drawing.stop();
+        true
     }
 }
 
@@ -516,7 +564,7 @@ fn sheet_of(setup: &gtk4::PageSetup) -> viewer_core::Sheet {
 ///
 /// The context answers in points and in dots per inch, which are §8.3.2.3's unit and the number
 /// `viewer_host::printing::scale` clamps — so this is the one place the toolkit's numbers become
-/// the job's, and [`Host::paint_a_printed_page`] asks the same function of the same context so
+/// the job's, and [`Host::mind_the_printed_page`] asks the same function of the same context so
 /// that the sheet and the raster cannot disagree about the resolution.
 fn sheet_of_context(
     context: &gtk4::PrintContext,

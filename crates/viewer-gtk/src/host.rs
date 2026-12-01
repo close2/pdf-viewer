@@ -146,7 +146,8 @@ impl Opening {
     /// Opens the file and starts the thread that opens the document in it.
     ///
     /// `reader` is the reader's policy words, which become their commands on that thread and
-    /// before the document (ADR 1580); what a named directory refused is said on the terminal.
+    /// before the document (ADR 1580); what a named directory refused is said in the window at the
+    /// join, and on the terminal with it.
     ///
     /// # Errors
     ///
@@ -173,7 +174,7 @@ impl Opening {
                 widget_appearances,
                 settings,
                 reader,
-                Refusals::Terminal,
+                Refusals::Held,
                 // This window plays a sound itself where its helper is there (ADR 3417), shows a
                 // clip's pictures itself too (ADR 3545), and in a window of their own where the
                 // rendition asks for one (ADR 3587).
@@ -355,6 +356,9 @@ pub struct Host {
     /// [`Host::armed`] has one clause over: `pump_drawing` re-arms only while `Drawing::interval`
     /// answers `Some`, and it answers `None` the moment the thread is idle.
     drawing_armed: Option<glib::SourceId>,
+    /// The page of a print job drawing on a thread of its own while GTK's print operation waits
+    /// for it, until it is painted (review 2392-Q04, ADR 4127).
+    print_sheet: Option<viewer_host::printing::PrintingPage>,
     /// The dialogue a script's question stands on, while it is up: which document asked, the
     /// window, and whether it has been answered — what [`viewer_core::Event::ScriptQuestionWithdrawn`] takes
     /// down, marked answered first so that closing it does not answer the script twice (ADR 1643).
@@ -528,6 +532,7 @@ impl Host {
                 playing: None,
                 shown: pictures::HeldUp::default(),
                 drawing_armed: None,
+                print_sheet: None,
                 script_dialogue: None,
                 ui,
                 chrome,

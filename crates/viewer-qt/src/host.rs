@@ -182,6 +182,8 @@ pub struct Host {
     /// One at a time, for `viewer_ffi::Session`'s reason: an A4 page at 300 dots per inch is 35
     /// megabytes, and a print job draws a page, spools it and moves on.
     printed: Option<PrintedPage>,
+    /// The page of the print job drawing on a thread of its own, until it is over (ADR 4127).
+    sheet: Option<printing::Sheet>,
     /// `CLAUDE.md`'s *ask* level: what the standing question is about, and what it says.
     ///
     /// One at a time, which is `viewer_core::Command::Answer`'s own rule — a second question
@@ -405,7 +407,7 @@ impl Host {
             widget_appearances,
             settings,
             reader,
-            Refusals::Terminal,
+            Refusals::Held,
             // This window plays a sound itself where its helper is there (ADR 3417), and shows
             // a clip's pictures itself too (ADR 3562).
             viewer_host::sound::Hearing::of_a_showing_window(),
@@ -430,6 +432,7 @@ impl Host {
             print: None,
             archive_choice: None,
             printed: None,
+            sheet: None,
             question: None,
             script_question: None,
             prompt: String::new(),

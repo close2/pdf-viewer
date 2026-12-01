@@ -4,6 +4,7 @@
 mod choice_commit_audit;
 mod ef_host_route;
 mod file_select_reads;
+mod launch_refusals;
 mod played_here;
 mod print_defaults_spec_audit;
 mod shown_here;
@@ -871,7 +872,7 @@ fn the_print_path_answers_a_dialogue_without_one_being_on_the_screen() {
     );
     host.print_paper(595.0, 842.0, 300.0, 1, 2);
 
-    let size = host.print_page(0);
+    let size = printed_page(&mut host, 0);
     assert_eq!(size.len(), 2);
     assert!(size[0] > 0 && size[1] > 0, "page one came back as pixels");
     let pixels = host.print_page_pixels();
@@ -888,6 +889,54 @@ fn the_print_path_answers_a_dialogue_without_one_being_on_the_screen() {
         0,
         "and no job to open a dialogue on"
     );
+}
+
+/// One page of the job drawn as the window's print loop draws it: started, then waited for on
+/// the window's poll until its draw is over (ADR 4127). Bounded, for `drawn`'s reason.
+fn printed_page(host: &mut Host, page: usize) -> Vec<u32> {
+    let began = std::time::Instant::now();
+    host.print_page_start(page);
+    loop {
+        let size = host.print_page_wait(20);
+        if !size.is_empty() {
+            return size;
+        }
+        assert!(
+            began.elapsed() < std::time::Duration::from_mins(2),
+            "the page's draw never ended"
+        );
+    }
+}
+
+/// 2392-Q04: the reader's cancel stops the page drawing for the printer, and the job's last word
+/// names the page it was stopped at rather than saying the job was sent (ADR 4127).
+#[test]
+fn a_print_job_stopped_by_the_reader_says_where_it_stopped() {
+    let mut host = opened_under(&committed(), viewer_core::RestrictionLevel::Off);
+    host.key(0x50, true, false);
+    assert!(
+        host.take_update().print_dialogue,
+        "the grant asks for a dialogue"
+    );
+    host.print_paper(595.0, 842.0, 300.0, 1, 1);
+    host.print_page_start(0);
+    host.print_stop();
+    let began = std::time::Instant::now();
+    let mut size = host.print_page_wait(20);
+    while size.is_empty() {
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(10),
+            "the stopped page's draw never ended"
+        );
+        size = host.print_page_wait(20);
+    }
+    host.print_finish();
+    let last = host.status();
+    assert!(
+        last.starts_with("printing was stopped at page 1"),
+        "the job's last word names where it stopped: {last:?}"
+    );
+    assert!(!host.printing, "§8.11.4.5's revert");
 }
 
 /// A document's `dc:title` reaches the title bar through `viewer_host::untrusted`: a right-to-left
@@ -960,7 +1009,7 @@ fn a_page_that_did_not_print_is_named_in_the_jobs_last_word() {
     // At actual size, so the page is not shrunk onto the sheet.
     host.print_paper(595.0, 842.0, 600.0, 0, 1);
     assert_eq!(
-        host.print_page(0),
+        printed_page(&mut host, 0),
         vec![0, 0],
         "the page is refused at this size"
     );
