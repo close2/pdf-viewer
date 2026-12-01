@@ -212,6 +212,11 @@ pub(crate) struct Open {
     /// A second clock beside [`Self::shown_for`] because the standard states two maxima: a page's
     /// `/Dur` advances the page and a node's advances the node.
     pub(crate) node_shown_for: f32,
+    /// The clock of each form `XObject` clip playing in a screen annotation's rectangle, by the
+    /// annotation: ISO 32000-2 Table 285's clip, whose player is this processor, so the clock is
+    /// this crate's and counts [`crate::Command::Tick`]s (ADR 4179). What the page draws is the
+    /// view state's [`pdf_model::view::ViewState::form_in`].
+    pub(crate) form_clocks: BTreeMap<ObjectId, crate::viewer::FormClock>,
     /// §8.11's group states as presentation mode found them (§12.4.4.2 NOTE 2).
     ///
     /// `None` while nothing is presenting *and* for a presenting document with no `/OCProperties`,
@@ -1218,6 +1223,7 @@ impl Open {
             shown_for: 0.0,
             node: None,
             node_shown_for: 0.0,
+            form_clocks: BTreeMap::new(),
             saved_groups: None,
             revision: 0,
             ink: 0,

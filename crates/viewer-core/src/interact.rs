@@ -564,8 +564,9 @@ pub(crate) fn page_trigger(
 /// §12.6.4.14's action: the precondition checked, then Table 218's `/OP` performed.
 ///
 /// Playing (`/OP` 0 and 4) judges §13.2.2's viability, says it, and keeps the chosen clip for the
-/// player it was judged for — a window's own, for a sound that window plays (ADR 3350), or this
-/// machine's — with the annotation `/AN` names, which associates the rendition with it there.
+/// player it was judged for — a window's own, for a sound that window plays (ADR 3350), the page
+/// renderer, for a form `XObject` clip (ADR 4179), or this machine's — with the annotation `/AN`
+/// names, which associates the rendition with it there.
 /// Stopping, pausing and resuming (`/OP` 1, 2, 3) act on the rendition associated with that
 /// annotation, which only the window holds, so they become [`crate::Event::OperateMedia`] for the
 /// window to perform and to say (ADR 3433). Every other arm says something, because each is a
@@ -624,19 +625,11 @@ fn rendered(
         note(outcome, &line);
     }
     if let Some((_, clip)) = report.chosen() {
-        if matches!(clip.data, pdf_model::media::Data::Form) {
-            // Table 285: "the associated player is implicitly the interactive PDF processor", and
-            // the playing is the clause 13 entry's exclusion (ADR 1960).
-            note(
-                outcome,
-                "Rendition: the clip is a form XObject, which only this processor could play, and \
-                 playing is excluded by CLAUDE.md principle 5's clause 13 entry",
-            );
-        } else {
-            outcome
-                .media
-                .push(MediaRequest::Play(Box::new(clip.clone()), associated));
-        }
+        // A form `XObject` clip goes the same way: the viewer draws it in the annotation's
+        // rectangle rather than handing it on (ADR 4179).
+        outcome
+            .media
+            .push(MediaRequest::Play(Box::new(clip.clone()), associated));
     }
 }
 

@@ -190,6 +190,12 @@ pub struct ViewState {
     /// when a clip associated with the annotation enters its players' hands and when it leaves
     /// them, because only its players know.
     snapshots: BTreeSet<ObjectId>,
+    /// The screen annotations a form `XObject` clip plays in now, and what each draws: ISO 32000-2
+    /// Table 285's clip, whose player "is implicitly the interactive PDF processor" (ADR 4179).
+    ///
+    /// A property of what is happening on the screen, as [`Self::playing_in`] is; the viewer starts
+    /// and ends each one, because it keeps the clip's clock.
+    forms_in: BTreeMap<ObjectId, crate::media::FormInRect>,
     /// How large the page is being drawn, in logical pixels per default user space unit.
     ///
     /// The one thing in this struct that is a property of the *window* rather than of anything
@@ -1181,6 +1187,7 @@ impl ViewState {
             pointer: None,
             playing_in: None,
             snapshots: BTreeSet::new(),
+            forms_in: BTreeMap::new(),
             magnification: None,
             widget_appearances: WidgetAppearances::default(),
             audience: Audience::NONE,

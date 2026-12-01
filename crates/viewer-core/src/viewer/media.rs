@@ -21,11 +21,13 @@ impl Viewer {
                     self.media(id, *clip, rendition, events);
                 }
                 crate::interact::MediaRequest::Operate(annotation, operation) => {
-                    events.push(Event::OperateMedia {
-                        document: id,
-                        annotation,
-                        operation,
-                    });
+                    if !self.operate_form_clip(id, annotation, operation, events) {
+                        events.push(Event::OperateMedia {
+                            document: id,
+                            annotation,
+                            operation,
+                        });
+                    }
                 }
             }
         }
@@ -46,6 +48,17 @@ impl Viewer {
     ) {
         use crate::notes::{Standing as Worded, restricted};
         use pdf_model::restriction::{Operation, Verdict};
+        if matches!(clip.data, pdf_model::media::Data::Form(_)) {
+            // Nothing is handed over and no file is written, so no level is asked (ADR 4179).
+            return self.play_form_clip(id, &clip, rendition, events);
+        }
+        // Table 218's `/OP` 0 stops the rendition already associated with the annotation, and a
+        // form clip's is this crate's to stop.
+        if let Some(associated) = rendition
+            && !associated.or_resume
+        {
+            self.end_form_clip(id, associated.annotation, events);
+        }
         let operation = Operation::HandOverMedia;
         let level = self.restrictions;
         let Some(open) = self.documents.get_mut(&id) else {
@@ -104,6 +117,179 @@ impl Viewer {
                     notes: restricted(operation, &restrictions, Worded::Asked),
                 });
             }
+        }
+    }
+}
+
+/// The clock of a form `XObject` clip playing in a screen annotation's rectangle (ADR 4179).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FormClock {
+    /// Milliseconds of ticks until §13.2.5's active duration ends, or `None` for a clip that plays
+    /// until it is stopped ([`pdf_model::media::Playing::active_seconds`]).
+    left: Option<f64>,
+    /// Whether the clock runs: Table 291's `/A` false starts it paused — "the media shall be
+    /// initially paused when activated" — and Table 218's `/OP` 2 and 3 pause and resume it.
+    running: bool,
+}
+
+/// Milliseconds of ticks until the soonest running form clip of `open` ends, for
+/// [`crate::Query::TimerDue`].
+pub(super) fn form_clip_due(open: &crate::open::Open) -> Option<u32> {
+    open.form_clocks
+        .values()
+        .filter(|clock| clock.running)
+        .filter_map(|clock| clock.left)
+        .map(|left| {
+            // Rounded up, so that the tick a host sends when this is due ends the clip.
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "held to 0..=u32::MAX before the cast"
+            )]
+            let millis = left.ceil().clamp(0.0, f64::from(u32::MAX)) as u32;
+            millis
+        })
+        .min()
+}
+
+impl Viewer {
+    /// ISO 32000-2 Table 285's form `XObject` clip, played by this processor: the page renderer
+    /// draws it in the rectangle of the annotation the rendition action names, under Table 291's
+    /// `/F`, until §13.2.5's active duration — `/D` repeated `/RC` times — has passed in ticks
+    /// (ADR 4179).
+    ///
+    /// Table 218's `/OP` 4 resumes a form clip already associated with the annotation and does
+    /// nothing else where one is; `/OP` 0 replaces it. A clip Table 294 plays in a hidden window
+    /// draws nothing, and is said.
+    fn play_form_clip(
+        &mut self,
+        id: DocumentId,
+        clip: &pdf_model::media::Clip,
+        rendition: Option<crate::Associated>,
+        events: &mut Vec<Event>,
+    ) {
+        let viewport = self.viewport;
+        let Some(open) = self.documents.get_mut(&id) else {
+            return;
+        };
+        let report = |note: &str, events: &mut Vec<Event>| {
+            events.push(Event::Reported {
+                document: id,
+                page: None,
+                notes: vec![note.to_owned()],
+            });
+        };
+        // `interact::rendered` makes every play request with the annotation `/AN` names.
+        let Some(associated) = rendition else {
+            return;
+        };
+        let annotation = associated.annotation;
+        if associated.or_resume
+            && let Some(clock) = open.form_clocks.get_mut(&annotation)
+        {
+            clock.running = true;
+            return;
+        }
+        let Some(form) = pdf_model::media::FormInRect::of(clip) else {
+            open.form_clocks.remove(&annotation);
+            if open.view.set_form_in(annotation, None) {
+                open.stale();
+                events.push(super::layout::damage(viewport));
+            }
+            return report(
+                "the form XObject clip plays in Table 294's hidden window, so nothing is drawn",
+                events,
+            );
+        };
+        let left = clip
+            .playing
+            .active_seconds()
+            .map(|seconds| seconds * 1000.0);
+        if left.is_some_and(|left| left <= 0.0) {
+            return report(
+                "the form XObject clip's active duration (Table 291's /D times /RC) is zero, so \
+                 nothing is drawn",
+                events,
+            );
+        }
+        open.form_clocks.insert(
+            annotation,
+            FormClock {
+                left,
+                running: clip.playing.auto_play,
+            },
+        );
+        open.view.set_form_in(annotation, Some(form));
+        open.stale();
+        events.push(super::layout::damage(viewport));
+    }
+
+    /// Table 218's `/OP` 1, 2 and 3 for a form `XObject` clip associated with `annotation`:
+    /// answers whether one was, so that every other is the window's to perform (ADR 4179).
+    fn operate_form_clip(
+        &mut self,
+        id: DocumentId,
+        annotation: pdf_syntax::ObjectId,
+        operation: crate::MediaOperation,
+        events: &mut Vec<Event>,
+    ) -> bool {
+        let Some(open) = self.documents.get_mut(&id) else {
+            return false;
+        };
+        let Some(clock) = open.form_clocks.get_mut(&annotation) else {
+            return false;
+        };
+        match operation {
+            crate::MediaOperation::Stop => self.end_form_clip(id, annotation, events),
+            crate::MediaOperation::Pause => clock.running = false,
+            crate::MediaOperation::Resume => clock.running = true,
+        }
+        true
+    }
+
+    /// Takes the form clip associated with `annotation` off the page, where one is.
+    fn end_form_clip(
+        &mut self,
+        id: DocumentId,
+        annotation: pdf_syntax::ObjectId,
+        events: &mut Vec<Event>,
+    ) {
+        let viewport = self.viewport;
+        let Some(open) = self.documents.get_mut(&id) else {
+            return;
+        };
+        open.form_clocks.remove(&annotation);
+        if open.view.set_form_in(annotation, None) {
+            open.stale();
+            events.push(super::layout::damage(viewport));
+        }
+    }
+
+    /// Counts every running form clip's clock down by `millis` of ticks, and takes each whose
+    /// active duration has passed off its page (ADR 4179).
+    pub(super) fn elapse_form_clips(&mut self, millis: u32, events: &mut Vec<Event>) {
+        let viewport = self.viewport;
+        let mut changed = false;
+        for open in self.documents.values_mut() {
+            let mut ended = Vec::new();
+            for (annotation, clock) in &mut open.form_clocks {
+                if let (true, Some(left)) = (clock.running, clock.left.as_mut()) {
+                    *left -= f64::from(millis);
+                    if *left <= 0.0 {
+                        ended.push(*annotation);
+                    }
+                }
+            }
+            for annotation in ended {
+                open.form_clocks.remove(&annotation);
+                if open.view.set_form_in(annotation, None) {
+                    open.stale();
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            events.push(super::layout::damage(viewport));
         }
     }
 }
@@ -205,8 +391,8 @@ fn media_of(
         }
         Data::Url(url) => crate::Media::Url(url.clone()),
         Data::File(name) => crate::Media::File(name.clone()),
-        // `interact::rendered` keeps a form XObject back: its player is this processor.
-        Data::Form => return None,
+        // `Viewer::media` plays a form XObject clip itself before anything is handed over.
+        Data::Form(_) => return None,
     };
     Some((media, None))
 }

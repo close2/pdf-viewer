@@ -3,6 +3,7 @@
 Session 1562, slot 5 of batch eighty-nine. Status: **accepted, built**. Context: RFC 0009 §3.5 and §12
 item 3; `doc/questions/A254`; ADR 1946 §3; ISO 32000-2 §12.6.4.14, §13.2.1, §13.2.2, §13.2.3,
 §13.2.4.2, §13.2.4.3, §13.2.7.2.2, §14.9.2.4, Tables 218 and 277–294; `crates/pdf-model/src/media.rs`.
+**§2's second bullet is superseded by ADR 4179**: a form XObject clip is drawn by the page renderer.
 
 ## 1. Whose viability
 

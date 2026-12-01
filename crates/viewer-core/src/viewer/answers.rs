@@ -46,10 +46,16 @@ impl Viewer {
         // Every document's, before the focused one is looked for: a timer runs in a document
         // behind another, and a window with none in front still owes it its ticks (ADR 1702).
         if matches!(query, Query::TimerDue) {
+            // A form `XObject` clip's end is owed a tick as a script's timer is (ADR 4179).
             return Answer::TimerDue(
                 self.documents
                     .values()
                     .filter_map(|open| open.view.timer_due())
+                    .chain(
+                        self.documents
+                            .values()
+                            .filter_map(super::media::form_clip_due),
+                    )
                     .min(),
             );
         }

@@ -37,6 +37,32 @@ impl ViewState {
         self.playing_in
     }
 
+    /// Plays a form `XObject` clip in a screen annotation's rectangle, or takes it out.
+    ///
+    /// ISO 32000-2 Table 285: "If D references a form `XObject`, the associated player is
+    /// implicitly the interactive PDF processor, and the form `XObject` shall be rendered as if it
+    /// were any other data type." While one plays, the page renderer draws the form in the
+    /// annotation's rectangle over its appearance; the viewer calls this when the clip starts and
+    /// again when its active duration ends or a rendition action stops it (ADR 4179). Answers
+    /// whether anything changed, so that the caller draws the page again only then.
+    pub fn set_form_in(
+        &mut self,
+        annotation: ObjectId,
+        form: Option<crate::media::FormInRect>,
+    ) -> bool {
+        match form {
+            Some(form) => self.forms_in.insert(annotation, form.clone()) != Some(form),
+            None => self.forms_in.remove(&annotation).is_some(),
+        }
+    }
+
+    /// The form `XObject` clip playing in `annotation`'s rectangle now, if one does
+    /// ([`Self::set_form_in`]).
+    #[must_use]
+    pub fn form_in(&self, annotation: ObjectId) -> Option<&crate::media::FormInRect> {
+        self.forms_in.get(&annotation)
+    }
+
     /// Displays a rich media annotation's snapshot in place of its appearance, or takes it away.
     ///
     /// ISO 32000-2 Table 344's `/Snapshot` is an image `XObject` to be displayed when the view is
