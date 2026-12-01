@@ -674,6 +674,9 @@ pub enum Reply {
     /// The focused document's signatures, one sentence each. See
     /// [`viewer_core::Query::Signatures`].
     Signatures(Vec<String>),
+    /// The certificates whose status is wanted and where each names it. See
+    /// [`viewer_core::Query::RevocationLocations`].
+    RevocationLocations(Vec<pdf_signature::revocation::wanted::Wanted>),
     /// §12.3.3's outline, whole.
     Outline(pdf_model::outline::Outline),
     /// §8.11.4.3's layers, in `/Order`.

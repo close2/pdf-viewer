@@ -83,6 +83,68 @@ impl Viewer {
         }
     }
 
+    /// [`crate::Command::RevocationMaterial`]: the answer kept beside the document, the report
+    /// worded again with it, and what is new said (ADR 4201).
+    ///
+    /// **At most one answer for each location the signatures name**, so what a host can make this
+    /// keep is bounded by the document's own certificates, as [`Self::policy_copy`]'s copies are.
+    /// The location is checked against the locations asked before the answer was read, so the
+    /// report is worded first where nothing has asked for it yet.
+    pub(super) fn revocation_material(
+        &mut self,
+        document: DocumentId,
+        url: String,
+        material: Vec<u8>,
+        events: &mut Vec<Event>,
+    ) {
+        let Some(open) = self.documents.get_mut(&document) else {
+            return;
+        };
+        let about = open.about(&self.trust);
+        // A location whose answer made the status good is no longer named, so a second answer
+        // from it is taken under the kind the first was kept as.
+        let kind = crate::notes::RevocationKind::of(&url, &about.revocation).or_else(|| {
+            open.revocation_fetched
+                .iter()
+                .find(|held| held.url == url)
+                .map(|held| held.kind)
+        });
+        let Some(kind) = kind else {
+            events.push(Event::Reported {
+                document,
+                page: None,
+                notes: vec![format!(
+                    "revocation material from {url} was handed in, and no certificate on a \
+                     signer's path in this document names that location, so it was not read"
+                )],
+            });
+            return;
+        };
+        let before = about.notes.clone();
+        open.revocation_fetched.retain(|held| held.url != url);
+        open.revocation_fetched
+            .push(crate::notes::FetchedRevocation {
+                url,
+                kind,
+                octets: material,
+            });
+        open.forget_about();
+        let notes: Vec<String> = open
+            .about(&self.trust)
+            .notes
+            .iter()
+            .filter(|note| !before.contains(note))
+            .cloned()
+            .collect();
+        if !notes.is_empty() {
+            events.push(Event::Reported {
+                document,
+                page: None,
+                notes,
+            });
+        }
+    }
+
     /// [`crate::Command::PolicyCopy`]: the copy kept beside the document, the report worded again
     /// with it, and what is new said (ADR 2624).
     ///

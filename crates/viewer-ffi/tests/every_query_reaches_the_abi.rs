@@ -159,6 +159,11 @@ fn entry_points(query: &Query<'_>) -> &'static [&'static str] {
             "quorra_trusted_list_reference",
         ],
         Query::Signatures => &["quorra_signatures", "quorra_signature"],
+        // Two, `TrustedListReferences`' shape: the answer flattened to the URLs a caller fetches,
+        // and the answers go back through `quorra_revocation_material` (ADR 4201).
+        Query::RevocationLocations => {
+            &["quorra_revocation_locations", "quorra_revocation_location"]
+        }
     }
 }
 
@@ -211,6 +216,7 @@ fn every_query() -> Vec<Query<'static>> {
         Query::Readback,
         Query::Text,
         Query::TrustedListReferences,
+        Query::RevocationLocations,
         Query::Signatures,
         Query::Measure(&[]),
     ]

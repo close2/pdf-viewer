@@ -1357,6 +1357,19 @@ fn every_panel_answer_round_trips() {
     };
     assert_eq!(read, locations, "every location, in order");
 
+    // The certificates whose status is wanted, each with its serial number and both lists intact:
+    // a window puts exactly these URLs to the reader before a fetch (ADR 4201).
+    let wanted = vec![pdf_signature::revocation::wanted::Wanted {
+        position: 1,
+        serial_number: vec![0x10, 0x00],
+        crls: vec!["http://crl.example.test/root.crl".to_owned()],
+        ocsp: vec!["http://ocsp.example.test/r/MEMw%2BA%3D%3D".to_owned()],
+    }];
+    let Reply::RevocationLocations(read) = round_trip(&Answer::RevocationLocations(&wanted)) else {
+        panic!("the locations come back as themselves");
+    };
+    assert_eq!(read, wanted, "every certificate, every location");
+
     // And the sentences, per page, with the pages named: a status bar under a column that
     // took the first entry for all of them would say one page's refusals about four.
     let first: Vec<String> = vec!["a shading this reader could not draw".to_owned()];

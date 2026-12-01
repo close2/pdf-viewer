@@ -179,6 +179,7 @@ pub mod printing;
 pub mod reader;
 pub mod report;
 pub mod restriction;
+pub mod revocation_fetch;
 pub mod said;
 pub mod saving;
 pub mod script_asks;

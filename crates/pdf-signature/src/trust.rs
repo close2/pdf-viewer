@@ -690,6 +690,23 @@ pub struct Validation<'p, 'c> {
     pub path: Vec<&'p Certificate<'c>>,
     /// The policy output of the path that validated; empty unless anchored.
     pub policies: Policies,
+    /// Every certificate on the path that validated whose status the material did not answer as
+    /// good, and where it names more of that status — RFC 5280 sections 4.2.1.13 and 4.2.2.1;
+    /// empty unless anchored, and empty for a target accepted as its own anchor (ADR 4199).
+    pub wanted: Vec<revocation::wanted::Wanted>,
+}
+
+impl Validation<'_, '_> {
+    /// A verdict with no path beside it — none validated, or a target accepted as its own anchor —
+    /// so no policy output and no location either.
+    fn pathless(trust: Trust) -> Self {
+        Self {
+            trust,
+            path: Vec::new(),
+            policies: Policies::default(),
+            wanted: Vec::new(),
+        }
+    }
 }
 
 /// What this program can say about whose certificate signed a document.
@@ -950,11 +967,7 @@ pub fn validate_constrained<'p, 'c: 'p>(
     inputs: &PathInputs,
 ) -> Validation<'p, 'c> {
     if anchors.is_empty() {
-        return Validation {
-            trust: Trust::NoAnchorSupplied,
-            path: Vec::new(),
-            policies: Policies::default(),
-        };
+        return Validation::pathless(Trust::NoAnchorSupplied);
     }
     if inputs.end_entity_anchors != EndEntityAnchors::IssuersOnly
         && represents_an_anchor(target, anchors)
@@ -966,41 +979,29 @@ pub fn validate_constrained<'p, 'c: 'p>(
                 Some(_) => None,
             };
             if let Some(refusal) = refusal {
-                return Validation {
-                    trust: Trust::Refused {
-                        refusal,
-                        examined: 1,
-                    },
-                    path: Vec::new(),
-                    policies: Policies::default(),
-                };
+                return Validation::pathless(Trust::Refused {
+                    refusal,
+                    examined: 1,
+                });
             }
             let asked = anchor_revocation(target, others, material, at, inputs.revocation_issuance);
-            return Validation {
-                trust: Trust::Anchored {
-                    length: 0,
-                    revocation: asked.revocation,
-                    keys: Vec::new(),
-                    responders: asked.responders,
-                    revocation_issued: asked.issued,
-                    revocation_issuer: asked.issuer,
-                },
-                path: Vec::new(),
-                policies: Policies::default(),
-            };
-        }
-        return Validation {
-            trust: Trust::Anchored {
+            return Validation::pathless(Trust::Anchored {
                 length: 0,
-                revocation: Revocation::NotChecked,
+                revocation: asked.revocation,
                 keys: Vec::new(),
-                responders: Vec::new(),
-                revocation_issued: None,
-                revocation_issuer: None,
-            },
-            path: Vec::new(),
-            policies: Policies::default(),
-        };
+                responders: asked.responders,
+                revocation_issued: asked.issued,
+                revocation_issuer: asked.issuer,
+            });
+        }
+        return Validation::pathless(Trust::Anchored {
+            length: 0,
+            revocation: Revocation::NotChecked,
+            keys: Vec::new(),
+            responders: Vec::new(),
+            revocation_issued: None,
+            revocation_issuer: None,
+        });
     }
     let candidates = others
         .get(..others.len().min(MAX_CANDIDATES))
@@ -1019,6 +1020,7 @@ pub fn validate_constrained<'p, 'c: 'p>(
         revocation_issued: None,
         responders: Vec::new(),
         policies: Policies::default(),
+        wanted: Vec::new(),
     };
     // The path is held target-first while it is built and reversed before validation, because
     // section 6.1 numbers certificates from the anchor down and every step reads in that order.
@@ -1035,6 +1037,7 @@ pub fn validate_constrained<'p, 'c: 'p>(
             },
             path: validated,
             policies: search.policies,
+            wanted: search.wanted,
         };
     }
     let trust = match search.first_refusal {
@@ -1050,6 +1053,7 @@ pub fn validate_constrained<'p, 'c: 'p>(
         trust,
         path: Vec::new(),
         policies: Policies::default(),
+        wanted: Vec::new(),
     }
 }
 
@@ -1093,6 +1097,9 @@ struct Search<'p, 'c: 'p> {
     /// Section 6.1.6's policy output over the path that validated, written as [`Self::revocation`]
     /// is.
     policies: Policies,
+    /// Where the certificates on the path that validated whose status is not good name more of
+    /// it, written as [`Self::revocation`] is.
+    wanted: Vec<revocation::wanted::Wanted>,
 }
 
 impl<'p, 'c: 'p> Search<'p, 'c> {
@@ -1181,6 +1188,7 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
             }
         };
         let mut responders = Vec::new();
+        let mut wanted = Vec::new();
         let mut target_issued = None;
         for (index, certificate) in path.iter().rev().enumerate() {
             // One certificate looked at, whether it passes or not: `examined` is the cost this
@@ -1203,16 +1211,20 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
             // which is what the step's position inside section 6.1.3's per-certificate loop makes
             // it: an intermediate whose own certificate was revoked invalidates everything under
             // it.
-            if !self.material.is_empty() {
-                let subject = Subject {
-                    issuer: certificate.issuer,
-                    serial_number: certificate.serial_number,
-                    issuer_name: working_issuer_encoding,
-                    issuer_key_bits: working_issuer_key_bits,
-                    issuer_key: working_public_key,
-                    issuer_key_usage: working_issuer_key_usage,
-                    position: last.saturating_sub(index),
-                };
+            let subject = Subject {
+                issuer: certificate.issuer,
+                serial_number: certificate.serial_number,
+                issuer_name: working_issuer_encoding,
+                issuer_key_bits: working_issuer_key_bits,
+                issuer_key: working_public_key,
+                issuer_key_usage: working_issuer_key_usage,
+                position: last.saturating_sub(index),
+            };
+            if self.material.is_empty() {
+                // Nothing answered, so this certificate's status is wanted wherever it names one
+                // (ADR 4197).
+                wanted.extend(named(&subject, certificate));
+            } else {
                 let (answer, issued) = revocation::status_within_issued(
                     &subject,
                     self.material,
@@ -1221,6 +1233,9 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
                 );
                 if subject.position == 0 {
                     target_issued = issued;
+                }
+                if !matches!(answer, Revocation::Good { .. }) {
+                    wanted.extend(named(&subject, certificate));
                 }
                 revocation = revocation::worst(revocation, answer);
                 // ETSI TS 119 312 clause 9.5's responder keys. The authorisation is checked a
@@ -1263,8 +1278,17 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
         self.revocation = revocation;
         self.revocation_issued = target_issued;
         self.responders = responders;
+        self.wanted = wanted;
         Ok(())
     }
+}
+
+/// Where a certificate whose status is not good names more of it, where it names anywhere.
+fn named(
+    subject: &Subject<'_>,
+    certificate: &Certificate<'_>,
+) -> Option<revocation::wanted::Wanted> {
+    Some(revocation::wanted::of(subject, certificate)).filter(|wanted| !wanted.is_empty())
 }
 
 /// RFC 5280 section 6.1.3 (a) for one certificate, plus section 4.2's rule about critical

@@ -97,6 +97,22 @@ internal static unsafe partial class Native
         nuint cap,
         nuint* needed);
 
+    // Every location the focused document's certificates name for a status the material does not
+    // answer as good, each OCSP URL carrying RFC 6960 Appendix A.1's GET request: put to the reader
+    // at their network level, fetched, and handed back with quorra_revocation_material (ADR 4201).
+    [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    internal static partial int quorra_revocation_locations(nint viewer, nuint* count);
+
+    [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    internal static partial int quorra_revocation_location(
+        nint viewer,
+        nuint index,
+        byte* @out,
+        nuint cap,
+        nuint* needed);
+
     // The focused document's signatures, each named in one sentence, in the order
     // QUORRA_ACT_SIGNED_REVISION opens their signed revisions (ADR 3992).
     [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]

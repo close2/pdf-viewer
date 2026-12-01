@@ -16,9 +16,12 @@
 //!
 //! Table 261's `/CRLs` and `/OCSPs` are those components, each "an array of indirect references to
 //! streams" holding a DER encoding, and [`crate::signature::security_store`] is what reads them
-//! out. **Nothing in this module opens a socket**, and nothing in it will: material that is not in
-//! the document is material this program does not have, which is what [`Revocation::Unknown`]
-//! says.
+//! out. **Nothing in this module opens a socket**, and nothing in it will: material that is neither
+//! in the document nor handed in by a host is material this program does not have, which is what
+//! [`Revocation::Unknown`] says. [`wanted`] names where more can be had — RFC 5280's distribution
+//! points and OCSP responders — for a host that may fetch it at the reader's level, and what the
+//! host hands back is read by [`Material::read`] and verified exactly as stored material is (ADR
+//! 4197).
 //!
 //! # What the answer may be, and which way it is wrong
 //!
@@ -72,6 +75,8 @@ use crate::cms::{ADBE_REVOCATION_INFO_ARCHIVAL, Digest, SignedData};
 use crate::der::{self, DerError, INTEGER, NotCanonical, OCTET_STRING, Reader, SEQUENCE, Value};
 use crate::x509::{self, Certificate, Instant, KeyUsage, PublicKey};
 use crate::{dsa, ecdsa, eddsa, pkcs1, pss};
+
+pub mod wanted;
 
 /// X.690's `BIT STRING`, primitive and universal.
 const BIT_STRING: u8 = 0x03;

@@ -577,6 +577,22 @@ pub enum Query<'a> {
     /// [`Answer::None`] where nothing is focused, and an empty list where the document carries no
     /// signature.
     Signatures,
+    /// Where the focused document's certificates name more of a status the material does not
+    /// answer as good: each certificate on a signer's validated path that RFC 5280 section 6.1.3
+    /// (a)(3) left not good, with the `http` and `https` locations of its section 4.2.1.13
+    /// distribution points and its section 4.2.2.1 OCSP responders, each responder's URL carrying
+    /// RFC 6960 Appendix A.1's GET request ([`pdf_signature::revocation::wanted`]).
+    ///
+    /// **A question no host can answer for itself**, as [`Self::TrustedListReferences`] is: the
+    /// path is this crate's to build. **Asked when a host would fetch**, never raised as an event,
+    /// because a document never starts a fetch (ADR 4197): a host asks when the reader acts, puts
+    /// the URLs to the reader at the reader's level, and hands each answer back as
+    /// [`crate::Command::RevocationMaterial`].
+    ///
+    /// [`Answer::None`] where nothing is focused; an empty list where no anchor was named (no path
+    /// was validated, so no verdict rests on a status), where every status is good, or where the
+    /// certificates name nowhere this program can fetch from.
+    RevocationLocations,
 }
 
 /// The answer to a [`Query`].
@@ -849,6 +865,9 @@ pub enum Answer<'a> {
     TrustedListReferences(&'a [String]),
     /// The focused document's signatures, one sentence each. See [`Query::Signatures`].
     Signatures(Vec<String>),
+    /// The certificates whose status is wanted and where each names it. See
+    /// [`Query::RevocationLocations`].
+    RevocationLocations(&'a [pdf_signature::revocation::wanted::Wanted]),
 }
 
 /// One page's worth of [`Answer::Reports`].

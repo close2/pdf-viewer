@@ -474,6 +474,10 @@ pub(crate) struct Open {
     /// The copies of its signatures' policy documents a host fetched and handed back, at most one
     /// for each copy [`crate::notes::About::published`] lists (ADR 2624).
     pub(crate) policy_copies: Vec<crate::notes::FetchedCopy>,
+    /// The CRLs and OCSP responses a host fetched from the locations
+    /// [`crate::notes::About::revocation`] names and handed back, at most one for each location
+    /// (ADR 4201).
+    pub(crate) revocation_fetched: Vec<crate::notes::FetchedRevocation>,
 }
 
 /// One end of a selection: a page, and a byte offset into that page's readback.
@@ -1258,6 +1262,7 @@ impl Open {
             repairs_said: std::collections::BTreeSet::new(),
             about: OnceLock::new(),
             policy_copies: Vec::new(),
+            revocation_fetched: Vec::new(),
         }
     }
 }

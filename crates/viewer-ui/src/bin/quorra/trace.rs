@@ -453,6 +453,9 @@ pub(crate) fn describe_command(command: &Command) -> String {
         Command::PolicyCopy { policy, copy, .. } => {
             format!("policy copy from {}, {}", policy.url, copy.len())
         }
+        Command::RevocationMaterial { url, material, .. } => {
+            format!("revocation material from {url}, {}", material.len())
+        }
         Command::Supply { purpose, bytes } => format!(
             "supply {purpose:?}, {}",
             bytes

@@ -83,6 +83,20 @@ impl Session {
         })
     }
 
+    /// A CRL or an OCSP response this caller fetched from a location
+    /// [`Self::revocation_locations`] named, handed to `document`'s validation:
+    /// `viewer_core::Command::RevocationMaterial`, kept beside the document and verified under its
+    /// issuer's key as stored material is (ADR 4201). Whether to fetch was the caller's, at its
+    /// reader's network level (ADR 4197).
+    #[must_use]
+    pub fn revocation_material(&mut self, document: u64, url: String, material: Vec<u8>) -> Events {
+        self.handle(Command::RevocationMaterial {
+            document: DocumentId(document),
+            url,
+            material,
+        })
+    }
+
     /// §12.8.1's third question: which certification authorities this reader believes.
     ///
     /// RFC 5280 section 6.1.1's inputs (d) and (b), which ADR 1039 made a host's to supply and

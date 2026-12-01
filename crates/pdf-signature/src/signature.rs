@@ -1596,8 +1596,51 @@ impl Signature {
         purpose: trust::Purpose,
         inputs: &trust::PathInputs,
     ) -> Trust {
+        self.validated_beside(stored, anchors, material, at, purpose, inputs)
+            .0
+    }
+
+    /// Where each certificate on the signer's path whose status the material does not answer as
+    /// good names more of it: RFC 5280 section 4.2.1.13's distribution points and section
+    /// 4.2.2.1's OCSP responders, each responder with RFC 6960 Appendix A.1's GET composed
+    /// ([`crate::revocation::wanted`], ADR 4199).
+    ///
+    /// [`Self::trust_beside`]'s path at `at`, under no further input: a location is a place a
+    /// host may fetch from, and what it answers is verified when it is handed back as material,
+    /// so nothing here depends on which clause's window a verdict will later apply. Empty where no
+    /// path reached an anchor — a status nobody's verdict rests on is not worth a request.
+    #[must_use]
+    pub fn revocation_wanted(
+        &self,
+        stored: &[&[u8]],
+        anchors: &TrustAnchors<'_>,
+        material: &crate::revocation::Material<'_>,
+        at: Instant,
+    ) -> Vec<crate::revocation::wanted::Wanted> {
+        self.validated_beside(
+            stored,
+            anchors,
+            material,
+            at,
+            trust::Purpose::Unstated,
+            &trust::PathInputs::default(),
+        )
+        .1
+    }
+
+    /// [`Self::trust_beside`]'s verdict, and [`Self::revocation_wanted`]'s locations from the same
+    /// path.
+    fn validated_beside(
+        &self,
+        stored: &[&[u8]],
+        anchors: &TrustAnchors<'_>,
+        material: &crate::revocation::Material<'_>,
+        at: Instant,
+        purpose: trust::Purpose,
+        inputs: &trust::PathInputs,
+    ) -> (Trust, Vec<crate::revocation::wanted::Wanted>) {
         if anchors.is_empty() {
-            return Trust::NoAnchorSupplied;
+            return (Trust::NoAnchorSupplied, Vec::new());
         }
         // **§12.8.3.2's value is not a CMS object and its chain is in the dictionary.** That clause
         // puts it there in as many words — "[t]he certificate chain of the signer shall be stored
@@ -1609,7 +1652,7 @@ impl Signature {
             return self.chain_trust(stored, anchors, material, at, purpose, inputs);
         }
         let Ok(cms) = self.signed_data() else {
-            return Trust::NoPathToAnyAnchor { examined: 0 };
+            return (Trust::NoPathToAnyAnchor { examined: 0 }, Vec::new());
         };
         cms_trust_beside(&cms, stored, anchors, material, at, purpose, inputs)
     }
@@ -1658,12 +1701,12 @@ impl Signature {
         at: Instant,
         purpose: trust::Purpose,
         inputs: &trust::PathInputs,
-    ) -> Trust {
+    ) -> (Trust, Vec<crate::revocation::wanted::Wanted>) {
         let Some(first) = self.chain.first() else {
-            return Trust::NoPathToAnyAnchor { examined: 0 };
+            return (Trust::NoPathToAnyAnchor { examined: 0 }, Vec::new());
         };
         let Ok(target) = x509::parse(first) else {
-            return Trust::NoPathToAnyAnchor { examined: 0 };
+            return (Trust::NoPathToAnyAnchor { examined: 0 }, Vec::new());
         };
         let carried = self
             .chain
@@ -1671,7 +1714,9 @@ impl Signature {
             .skip(1)
             .filter_map(|entry| x509::parse(entry).ok());
         let others = with_stored(carried, stored, &target);
-        trust::validate_constrained(&target, &others, anchors, material, at, purpose, inputs).trust
+        let validation =
+            trust::validate_constrained(&target, &others, anchors, material, at, purpose, inputs);
+        (validation.trust, validation.wanted)
     }
 
     /// **Has this document changed since it was signed?**, over the bytes of `file`.
@@ -2403,7 +2448,7 @@ pub(crate) fn cms_trust(
     purpose: trust::Purpose,
     inputs: &trust::PathInputs,
 ) -> Trust {
-    cms_trust_beside(cms, &[], anchors, material, at, purpose, inputs)
+    cms_trust_beside(cms, &[], anchors, material, at, purpose, inputs).0
 }
 
 /// The candidates a path from `target` is built from: the certificates the signature carried, then
@@ -2432,7 +2477,7 @@ fn cms_trust_beside(
     at: Instant,
     purpose: trust::Purpose,
     inputs: &trust::PathInputs,
-) -> Trust {
+) -> (Trust, Vec<crate::revocation::wanted::Wanted>) {
     // §12.8.4's store and §12.8.3.3.2's signed attribute are one supply, and §12.8.4.2 is
     // what puts the material in two places rather than one: "Some of this information, i.e.
     // certificates, CRLs and OCSP responses, when not already present in the signature, shall
@@ -2441,10 +2486,10 @@ fn cms_trust_beside(
     let mut material = material.clone();
     material.absorb(crate::revocation::archived(cms));
     let Some(signer) = signer_certificate(cms) else {
-        return Trust::NoPathToAnyAnchor { examined: 0 };
+        return (Trust::NoPathToAnyAnchor { examined: 0 }, Vec::new());
     };
     let Ok(target) = x509::read(signer) else {
-        return Trust::NoPathToAnyAnchor { examined: 0 };
+        return (Trust::NoPathToAnyAnchor { examined: 0 }, Vec::new());
     };
     // Every certificate the object carries but the signer's own. A path may not hold one
     // certificate twice (RFC 5280 section 6.1) and the target is already in it, so offering it
@@ -2454,7 +2499,9 @@ fn cms_trust_beside(
         .iter()
         .filter_map(|entry| x509::read(*entry).ok());
     let others = with_stored(carried, stored, &target);
-    trust::validate_constrained(&target, &others, anchors, &material, at, purpose, inputs).trust
+    let validation =
+        trust::validate_constrained(&target, &others, anchors, &material, at, purpose, inputs);
+    (validation.trust, validation.wanted)
 }
 
 /// Where the bytes a `SignerInfo` signed come from, when the CMS object does not carry them.

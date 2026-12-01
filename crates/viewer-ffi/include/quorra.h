@@ -1351,6 +1351,13 @@ int32_t quorra_unanswered(quorra_viewer *viewer, uint64_t document, quorra_event
 int32_t quorra_policy_copy(quorra_viewer *viewer, const quorra_events *published, size_t index,
                            size_t policy, const uint8_t *bytes, size_t len,
                            quorra_events **events);
+/* A CRL or an OCSP response the caller fetched from `url`, one of the locations
+ * quorra_revocation_location named, handed to `document`'s validation: kept beside the document,
+ * never written into it, and verified under its issuer's key as stored material is (ADR 4201).
+ * `events` says what is new; a `url` no certificate names is said and not read. A NULL `bytes`
+ * with a zero `len` is an empty answer. */
+int32_t quorra_revocation_material(quorra_viewer *viewer, uint64_t document, const char *url,
+                                   const uint8_t *bytes, size_t len, quorra_events **events);
 /* What this caller does with a page past MAX_PIXELS: QUORRA_OVERSIZE_*. Under LISTED a
  * request quorra_render_request_oversized names is answered with quorra_render_ready_listed and
  * drawn a window at a time with quorra_render_request_rasterise_window. */
@@ -1626,6 +1633,15 @@ int32_t quorra_report(const quorra_viewer *viewer, size_t entry, size_t index, c
 int32_t quorra_trusted_list_references(const quorra_viewer *viewer, size_t *count);
 int32_t quorra_trusted_list_reference(const quorra_viewer *viewer, size_t index, char *out, size_t cap,
                                       size_t *needed);
+/* Every location the focused document's certificates name for a status the material does not
+ * answer as good (RFC 5280 sections 4.2.1.13 and 4.2.2.1), each OCSP responder's URL carrying RFC
+ * 6960 Appendix A.1's GET request, certificate by certificate, the CRLs first. A caller puts them to
+ * the reader at their network level, fetches each, and hands the answer back with
+ * quorra_revocation_material; a document never starts it (ADR 4197). NO_ANSWER where nothing is
+ * focused. */
+int32_t quorra_revocation_locations(const quorra_viewer *viewer, size_t *count);
+int32_t quorra_revocation_location(const quorra_viewer *viewer, size_t index, char *out, size_t cap,
+                                   size_t *needed);
 /* The focused document's signatures, each named in one sentence (its place, Table 255's /Name and
  * /M), in the order QUORRA_ACT_SIGNED_REVISION opens their signed revisions (ISO 32000-2 §12.8.1
  * NOTE 1, ADR 3992). NO_ANSWER where nothing is focused. */

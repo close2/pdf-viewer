@@ -79,6 +79,9 @@ pub(super) mod answer_kind {
     pub(in crate::protocol) const TRUSTED_LIST_REFERENCES: u8 = 41;
     pub(in crate::protocol) const SCREEN: u8 = 42;
     pub(in crate::protocol) const SIGNATURES: u8 = 43;
+    // `query_kind::REVOCATION_LOCATIONS`'s answer: each certificate's position, serial number and
+    // two lists of locations (ADR 4201).
+    pub(in crate::protocol) const REVOCATION_LOCATIONS: u8 = 44;
 }
 
 /// Encodes one answer.
@@ -354,6 +357,16 @@ pub(crate) fn encode_answer(answer: &Answer<'_>, marks: &Marks) -> Result<Vec<u8
         }
         Answer::TrustedListReferences(locations) => {
             writer.u8(k::TRUSTED_LIST_REFERENCES).strings(locations);
+        }
+        Answer::RevocationLocations(wanted) => {
+            writer.u8(k::REVOCATION_LOCATIONS).usize(wanted.len());
+            for certificate in *wanted {
+                writer
+                    .usize(certificate.position)
+                    .bytes(&certificate.serial_number)
+                    .strings(&certificate.crls)
+                    .strings(&certificate.ocsp);
+            }
         }
         Answer::Text(pages) => {
             writer.u8(k::TEXT).usize(pages.len());
@@ -632,6 +645,19 @@ pub(crate) fn decode_answer_reusing(
         k::TRUSTED_LIST_REFERENCES => {
             Reply::TrustedListReferences(reader.strings("a trusted list's location")?)
         }
+        k::REVOCATION_LOCATIONS => Reply::RevocationLocations(reader.list(
+            "a certificate whose status is wanted",
+            |reader| {
+                Ok(pdf_signature::revocation::wanted::Wanted {
+                    position: reader.usize("a wanted certificate's position")?,
+                    serial_number: reader
+                        .bytes("a wanted certificate's serial number")?
+                        .to_vec(),
+                    crls: reader.strings("a distribution point")?,
+                    ocsp: reader.strings("an OCSP request's location")?,
+                })
+            },
+        )?),
         k::OUTLINE => Reply::Outline(panels::decode_outline(&mut reader)?),
         k::LAYERS => Reply::Layers(panels::decode_layers(&mut reader)?),
         k::ATTACHMENTS => Reply::Attachments(panels::decode_attachments(&mut reader)?),

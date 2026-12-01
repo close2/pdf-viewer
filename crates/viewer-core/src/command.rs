@@ -1015,6 +1015,29 @@ pub enum Command {
         /// What the server answered with.
         copy: Vec<u8>,
     },
+    /// A CRL or an OCSP response a host fetched from a location [`crate::Query::RevocationLocations`]
+    /// named, handed back so that the next verdict asks a certificate's status of it as well as of
+    /// the material the file carries (RFC 5280 section 6.1.3 (a)(3), ISO 32000-2 §12.8.4.3).
+    ///
+    /// Named by document for [`Self::PolicyCopy`]'s reason: it arrives when the server answers.
+    /// Whether to fetch is the host's under the reader's level (ADR 4197); whether what came back
+    /// says anything is this crate's: a CRL is verified under its issuer's key and a response under
+    /// its responder's, exactly as stored material is, so a server's answer can change a status
+    /// only where its issuer signed it.
+    ///
+    /// **Kept beside the document and never written into it** — the document is immutable, and
+    /// saving fetched material into §12.8.4.3's DSS is a separate act. At most one answer for each
+    /// location the document's signatures name: a second replaces the first, and a `url` none of
+    /// them names is said and not kept. Answered by [`crate::Event::Reported`] with the sentences
+    /// the report has that it did not before (ADR 4201).
+    RevocationMaterial {
+        /// The document whose signatures named the location.
+        document: DocumentId,
+        /// The location, as the query answered it.
+        url: String,
+        /// What the server answered with.
+        material: Vec<u8>,
+    },
     /// A worker finished — or failed — the request it was handed.
     ///
     /// A token that does not match the request outstanding is **dropped**, which is the whole
