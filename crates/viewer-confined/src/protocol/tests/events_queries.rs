@@ -182,6 +182,14 @@ fn every_carried_event_round_trips() {
             document,
             bytes: b"%PDF-2.0 ...".to_vec(),
         },
+        Event::FreshCopyOffered {
+            document,
+            refusal: "no update keys this file the same way".to_owned(),
+        },
+        Event::FreshCopy {
+            document,
+            bytes: b"%PDF-1.4 ...".to_vec(),
+        },
         // §13.2.4.2's three places a clip's data can be, each on the wire.
         Event::Media {
             document,

@@ -330,6 +330,44 @@ pub(crate) struct Encryption {
     /// Whether the dictionary's `/V` and `/R` are a pair Tables 20 and 21 do not give, read by
     /// the rule [`version_and_revision`] names for it (ADR 3985).
     pairing_repaired: bool,
+    /// Algorithm 2's inputs other than the identifier, where the key is a hash of them: a
+    /// standard handler at revision 2, 3 or 4, opened with a password. `None` at revisions 5 and
+    /// 6 and under the public-key handler, whose keys read no identifier.
+    legacy: Option<Legacy>,
+}
+
+/// What §7.6.4.3.2's Algorithm 2 hashed besides step (e)'s identifier, kept so that the same key
+/// can be derived again from a different identifier ([`Encryption::for_identifier`], ADR 4219).
+///
+/// The padded user password is the one input no dictionary entry states. Where the owner
+/// password opened the file it is the password Algorithm 7 unwrapped from `/O`, which is what the
+/// key was derived from in either case. It is no more than the key it derives is: both open
+/// every object of the file.
+#[derive(Clone)]
+struct Legacy {
+    /// Algorithm 2 step (a)'s padded user password.
+    padded_user: [u8; 32],
+    /// Table 21's `/R`.
+    revision: i64,
+    /// Algorithm 2's `n`, in bytes.
+    length: usize,
+    /// Table 21's `/O`, step (c), which no identifier enters (Algorithm 3).
+    owner_entry: Vec<u8>,
+    /// Table 21's `/P`, step (d).
+    flags: i64,
+    /// Table 21's `/EncryptMetadata`, step (f).
+    encrypt_metadata: bool,
+}
+
+impl std::fmt::Debug for Legacy {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The password is left out of every debug print, as the key's holder would want it.
+        formatter
+            .debug_struct("Legacy")
+            .field("revision", &self.revision)
+            .field("length", &self.length)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Why a revision 6 document's permissions are not bound to its file encryption key.
@@ -442,16 +480,10 @@ impl Encryption {
             ..
         } = crypt_filters(&get, version, Handler::Standard { revision }, resolve)?;
 
+        let mut legacy = None;
         let authenticated = match revision {
             2..=4 => {
-                // §7.6.4.3.2 Algorithm 2 step (i): "n shall always be 5 for security handlers of
-                // revision 2", and §7.6.4.4.2 Algorithm 3 step (d) the same of the owner key, so
-                // at revision 2 no `/Length` is read at all.
-                let length = if revision == 2 {
-                    5
-                } else {
-                    key_length(&get, version, resolve)?
-                };
+                let length = legacy_key_length(revision, &get, version, resolve)?;
                 authenticate_legacy(&AuthenticateLegacy {
                     password,
                     revision,
@@ -461,6 +493,10 @@ impl Encryption {
                     flags,
                     id_first,
                     encrypt_metadata,
+                })
+                .map(|(key, owner, kept)| {
+                    legacy = Some(kept);
+                    (key, owner)
                 })
             }
             // Revisions 5 and 6 share Algorithm 2.A and differ only in the hash it calls,
@@ -533,6 +569,7 @@ impl Encryption {
             encrypt_metadata,
             unbound,
             pairing_repaired: pairing == Pairing::Repaired,
+            legacy,
             // The match above admits 2 to 6 and refuses everything else, so this conversion
             // cannot fail; `unwrap_or` names an impossible revision rather than panicking on
             // it, and 0 is a revision Table 22 gives no meaningful bit at all.
@@ -783,7 +820,52 @@ impl Encryption {
             permissions: Permissions::from_flags(i64::from(flags), true, 6),
             unbound: None,
             pairing_repaired: false,
+            legacy: None,
         }
+    }
+
+    /// This handler for a file whose first identifier is `id_first`, and the `/U` that file
+    /// states where the identifier changed it.
+    ///
+    /// §7.6.4.3.2's Algorithm 2 step (e) passes "the first element of the file's file identifier
+    /// array" to the hash, so at revisions 2, 3 and 4 a new identifier is a new file encryption
+    /// key, and Algorithm 4 (revision 2) or Algorithm 5 (revisions 3 and 4) a new `/U`: step (b)
+    /// of Algorithm 5 hashes the identifier too. Algorithm 3's `/O` reads no identifier, so it is
+    /// kept. Revisions 5 and 6 and the public-key handler derive their keys from nothing the
+    /// identifier touches, so the handler is answered as it is with no `/U`. ADR 4219.
+    ///
+    /// `None` where the document was opened without a key (§7.6.6's `EFOpen`), or where a
+    /// public-key crypt filter holds a key of its own (Table 27), which the whole-file writer
+    /// does not apply.
+    pub(crate) fn for_identifier(&self, id_first: &[u8]) -> Option<(Self, Option<Vec<u8>>)> {
+        if !self.authenticated || self.string_key.is_some() || !self.own_keys.is_empty() {
+            return None;
+        }
+        let Some(legacy) = self.legacy.as_ref() else {
+            return Some((self.clone(), None));
+        };
+        let input = AuthenticateLegacy {
+            password: "",
+            revision: legacy.revision,
+            length: legacy.length,
+            owner_entry: &legacy.owner_entry,
+            user_entry: &[],
+            flags: legacy.flags,
+            id_first,
+            encrypt_metadata: legacy.encrypt_metadata,
+        };
+        let key = file_key_legacy(&legacy.padded_user, &input);
+        let mut user_entry = user_entry_of(&key, legacy.revision, id_first)?;
+        if legacy.revision >= 3 {
+            // Algorithm 5 step (f): "Append 16 bytes of arbitrary padding to the output from the
+            // final invocation of the RC4 function and store the 32-byte result as the value of
+            // the U entry". Zeros are this writer's choice of arbitrary, and Algorithm 6 step (b)
+            // compares the first sixteen bytes only.
+            user_entry.extend_from_slice(&[0; 16]);
+        }
+        let mut rekeyed = self.clone();
+        rekeyed.key = key;
+        Some((rekeyed, Some(user_entry)))
     }
 
     /// [`object_key`] under the document's own file encryption key.
@@ -897,12 +979,23 @@ struct AuthenticateLegacy<'a> {
 /// input as an owner password. Trying the user password first also matters for a document
 /// whose two passwords are the same, where both would succeed and only the user password's
 /// permissions are the ones Table 22 describes.
-fn authenticate_legacy(input: &AuthenticateLegacy<'_>) -> SyntaxResult<(Vec<u8>, bool)> {
+///
+/// The third value is what Algorithm 2 hashed besides the identifier ([`Legacy`]), the padded user
+/// password the key was derived from among it.
+fn authenticate_legacy(input: &AuthenticateLegacy<'_>) -> SyntaxResult<(Vec<u8>, bool, Legacy)> {
     let padded = pad_password(input.password)?;
+    let kept = |padded_user: [u8; 32]| Legacy {
+        padded_user,
+        revision: input.revision,
+        length: input.length,
+        owner_entry: input.owner_entry.to_vec(),
+        flags: input.flags,
+        encrypt_metadata: input.encrypt_metadata,
+    };
 
     let as_user = file_key_legacy(&padded, input);
     if user_key_matches(&as_user, input) {
-        return Ok((as_user, false));
+        return Ok((as_user, false, kept(padded)));
     }
 
     // Algorithm 7: the supplied password is treated as the owner password, which unwraps
@@ -911,11 +1004,29 @@ fn authenticate_legacy(input: &AuthenticateLegacy<'_>) -> SyntaxResult<(Vec<u8>,
     if let Some(purported) = unwrap_owner_entry(&padded, input) {
         let as_owner = file_key_legacy(&purported, input);
         if user_key_matches(&as_owner, input) {
-            return Ok((as_owner, true));
+            return Ok((as_owner, true, kept(purported)));
         }
     }
 
     Err(SyntaxError::PasswordRequired)
+}
+
+/// Algorithm 2's `n` at revisions 2, 3 and 4, in bytes.
+///
+/// §7.6.4.3.2 Algorithm 2 step (i): "n shall always be 5 for security handlers of revision 2", and
+/// §7.6.4.4.2 Algorithm 3 step (d) the same of the owner key, so at revision 2 no `/Length` is read
+/// at all.
+fn legacy_key_length(
+    revision: i64,
+    get: &dyn Fn(&str) -> Object,
+    version: i64,
+    resolve: &dyn Fn(&Object) -> Object,
+) -> SyntaxResult<usize> {
+    if revision == 2 {
+        Ok(5)
+    } else {
+        key_length(get, version, resolve)
+    }
 }
 
 /// §7.6.4.3.2, Algorithm 2: computes the file encryption key from a padded password.
@@ -961,33 +1072,38 @@ fn file_key_legacy(padded: &[u8; 32], input: &AuthenticateLegacy<'_>) -> Vec<u8>
 /// security handlers of revision 3 or greater" — because Algorithm 5 step (f) appends
 /// sixteen bytes of arbitrary padding, which carry no information.
 fn user_key_matches(key: &[u8], input: &AuthenticateLegacy<'_>) -> bool {
-    let mut computed = if input.revision == 2 {
+    let Some(computed) = user_entry_of(key, input.revision, input.id_first) else {
+        return false;
+    };
+    let compared = if input.revision == 2 { 32 } else { 16 };
+    let expected = input.user_entry.get(..compared);
+    expected.is_some_and(|expected| computed.get(..compared) == Some(expected))
+}
+
+/// Algorithm 4 (revision 2) or Algorithm 5 (revisions 3 and 4) through its RC4 passes: the 32
+/// bytes of a revision 2 `/U`, or the first 16 of a later one, under the file encryption key
+/// `key`. `None` where RC4 refuses the key.
+fn user_entry_of(key: &[u8], revision: i64, id_first: &[u8]) -> Option<Vec<u8>> {
+    let mut computed = if revision == 2 {
         // Algorithm 4 step (b): RC4 the padding string itself.
         PAD.to_vec()
     } else {
         // Algorithm 5 steps (b) and (c): MD5 of the padding string and the file identifier.
         let mut hash = md5::Md5::new();
         hash.update(PAD);
-        hash.update(input.id_first);
+        hash.update(id_first);
         hash.finalize().to_vec()
     };
 
-    if rc4_apply(key, &mut computed).is_none() {
-        return false;
-    }
-    if input.revision >= 3 {
+    rc4_apply(key, &mut computed)?;
+    if revision >= 3 {
         // Algorithm 5 step (e): nineteen further passes under a key XORed with the counter.
         for counter in 1..=19u8 {
             let stepped = xor_each(key, counter);
-            if rc4_apply(&stepped, &mut computed).is_none() {
-                return false;
-            }
+            rc4_apply(&stepped, &mut computed)?;
         }
     }
-
-    let compared = if input.revision == 2 { 32 } else { 16 };
-    let expected = input.user_entry.get(..compared);
-    expected.is_some_and(|expected| computed.get(..compared) == Some(expected))
+    Some(computed)
 }
 
 /// §7.6.4.4.6, Algorithm 7 steps (a) and (b): unwraps `/O` into the user password.
@@ -2373,6 +2489,7 @@ mod tests {
             permissions: Permissions::from_flags(-1, false, 4),
             unbound: None,
             pairing_repaired: false,
+            legacy: None,
         };
         let id = ObjectId::new(258, 7);
 
@@ -2403,6 +2520,7 @@ mod tests {
             permissions: Permissions::from_flags(-1, false, 4),
             unbound: None,
             pairing_repaired: false,
+            legacy: None,
         };
         let id = ObjectId::new(1, 0);
         assert_ne!(

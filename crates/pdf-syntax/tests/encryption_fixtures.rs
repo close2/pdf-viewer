@@ -1234,3 +1234,124 @@ fn an_update_into_a_file_keyed_on_no_identifier_is_refused_by_name() {
         assert_eq!(title(&reopened), TITLE, "revision {}", older.revision);
     }
 }
+
+/// A counter, so that a fresh copy's identifier and vectors are a function of the test.
+struct Counting(u8);
+
+impl pdf_syntax::Entropy for Counting {
+    fn fill(&mut self, out: &mut [u8]) -> bool {
+        for byte in out {
+            self.0 = self.0.wrapping_add(1);
+            *byte = self.0;
+        }
+        true
+    }
+}
+
+/// ADR 4172's other half (ADR 4219). The update §7.5.6 cannot write into a file keyed on no `/ID`
+/// is written as a whole copy instead: a new `/ID` whose first string is Table 15's sixteen bytes,
+/// the same handler at the same revision, and the file key Algorithm 2 derives anew from that
+/// identifier. The copy opens with the user password and with the owner password, states the
+/// edit — a replaced object and one the edit log added — and carries the producer's page content
+/// as the producer wrote it.
+#[test]
+fn a_file_keyed_on_no_identifier_is_saved_as_a_copy_encrypted_afresh() {
+    let aes = aesv2_filters("StdCF", "StdCF");
+    let shapes = [
+        (REVISION_2, 1, "", (Method::Rc4, Method::Rc4)),
+        (REVISION_3, 2, "", (Method::Rc4, Method::Rc4)),
+        (
+            REVISION_4,
+            4,
+            aes.as_str(),
+            (Method::Aes128, Method::Aes128),
+        ),
+    ];
+    let info = pdf_syntax::ObjectId {
+        number: 6,
+        generation: 0,
+    };
+    let added = pdf_syntax::ObjectId {
+        number: 40,
+        generation: 0,
+    };
+    for (older, version, filters, methods) in shapes {
+        let bytes = unidentified_document(older, version, filters, methods);
+        let document = open(&bytes, USER).expect("the producer's key opens the file");
+        let mut edited = document
+            .resolve(&Object::Reference(info))
+            .as_dict()
+            .cloned()
+            .expect("an information dictionary");
+        edited.insert(
+            pdf_syntax::Name::new(&b"Title"[..]),
+            Object::String(b"Retitled by a reader".to_vec().into()),
+        );
+        edited.insert(
+            pdf_syntax::Name::new(&b"Subject"[..]),
+            Object::Reference(added),
+        );
+        let replacements = std::collections::BTreeMap::from([
+            (info, Object::Dictionary(edited)),
+            (
+                added,
+                Object::String(b"An object the edit added".to_vec().into()),
+            ),
+        ]);
+        let copy = pdf_syntax::write::fresh_copy(
+            &document,
+            &replacements,
+            &[],
+            &pdf_syntax::Dictionary::new(),
+            &mut Counting(0),
+        )
+        .expect("a whole copy is written");
+        assert_eq!(document.bytes().whole().expect("held"), &bytes[..]);
+        for password in [USER, OWNER] {
+            let reopened = open(&copy.bytes, password).unwrap_or_else(|error| {
+                panic!(
+                    "revision {}: the copy opens with {password}: {error}",
+                    older.revision
+                )
+            });
+            let identifier = reopened.get_key(reopened.trailer(), "ID");
+            let first = identifier
+                .as_array()
+                .and_then(<[Object]>::first)
+                .and_then(Object::as_string)
+                .expect("the copy states an /ID");
+            assert!(first.len() >= 16, "revision {}", older.revision);
+            assert_eq!(
+                page_content(&reopened),
+                CONTENT,
+                "revision {}",
+                older.revision
+            );
+            assert_eq!(
+                title(&reopened),
+                b"Retitled by a reader",
+                "revision {}",
+                older.revision
+            );
+            let info = reopened.get_key(reopened.trailer(), "Info");
+            assert_eq!(
+                reopened
+                    .get_key(
+                        info.as_dict().expect("an information dictionary"),
+                        "Subject"
+                    )
+                    .as_string(),
+                Some(&b"An object the edit added"[..]),
+                "revision {}",
+                older.revision
+            );
+            let handler = reopened.get_key(reopened.trailer(), "Encrypt");
+            let handler = handler.as_dict().expect("the copy is encrypted");
+            assert_eq!(
+                reopened.get_key(handler, "R").as_integer(),
+                Some(i64::from(older.revision)),
+                "the same revision"
+            );
+        }
+    }
+}

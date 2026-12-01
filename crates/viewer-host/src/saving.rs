@@ -316,6 +316,52 @@ pub fn saved(document: &Path, bytes: &[u8]) -> Result<String, String> {
     Ok(format!("saved {} bytes to {}", bytes.len(), path.display()))
 }
 
+/// The question a window asks where §7.5.6's update was refused and a whole copy can be written
+/// instead (ADRs 4172 and 4219): the refusal, what the copy is, and where it will go.
+#[must_use]
+pub fn fresh_copy_question(refusal: &str) -> String {
+    format!(
+        "{refusal}.\n\nA copy of the document with your changes can be written whole instead, \
+         encrypted afresh under the same passwords and with a new file identifier, beside the \
+         document as <name>.fresh-copy.pdf. The original file is left as it is."
+    )
+}
+
+/// Writes the whole copy a refused update offered beside `document` as
+/// `<stem>.fresh-copy.pdf`, or the next free name after it, and answers the sentence to say
+/// (ADR 4219).
+///
+/// Never over the document and never over an earlier file, as [`saved`]. A copy is a new file
+/// rather than the document's bytes with something appended, so there is nothing of the
+/// document's for a confined worker's answer to be checked against; it is written only where it
+/// begins as §7.5.2 begins a PDF file, and under a name that runs nothing.
+///
+/// # Errors
+///
+/// The sentence to say, where nothing was written.
+pub fn fresh_copy(document: &Path, bytes: &[u8]) -> Result<String, String> {
+    if !bytes.starts_with(b"%PDF-") {
+        return Err(
+            "the copy does not begin with a PDF header (ISO 32000-2 §7.5.2), so nothing was written"
+                .to_owned(),
+        );
+    }
+    let target = document.with_extension("fresh-copy.pdf");
+    let Some(name) = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+    else {
+        return Err(format!("cannot name a copy of {}", document.display()));
+    };
+    let directory = document.parent().unwrap_or_else(|| Path::new("."));
+    let path = write_new(directory, &name, bytes, Some(document))?;
+    Ok(format!(
+        "wrote a copy encrypted afresh, {} bytes, to {}",
+        bytes.len(),
+        path.display()
+    ))
+}
+
 /// [`saved`], for an update a **confined worker** computed: written only where its bytes begin
 /// with the document's own as it is on disk now, which §7.5.6 makes every update do, and which
 /// the host checks without reading either as a PDF (review 2385's W01, ADR 4039). A worker that
@@ -368,7 +414,7 @@ mod tests {
 
     use viewer_core::Extraction;
 
-    use super::{extracted, extraction_target, file_name, saved, saved_update};
+    use super::{extracted, extraction_target, file_name, fresh_copy, saved, saved_update};
 
     /// A directory of its own under the system's temporary one, empty.
     fn scratch(test: &str) -> PathBuf {
@@ -425,6 +471,30 @@ mod tests {
         assert_eq!(read(&directory.join("factur-x.xml")), b"one");
         assert_eq!(read(&directory.join("factur-x (2).xml")), b"second");
         assert!(said.contains("factur-x (2).xml"), "{said}");
+    }
+
+    /// ADR 4219: the copy a refused update offered goes beside the document under a name of its
+    /// own, never over the document or an earlier copy, and bytes that do not begin as a PDF file
+    /// are not written at all.
+    #[test]
+    fn a_fresh_copy_is_written_beside_the_document_and_never_over_it() {
+        let directory = scratch("fresh-copy");
+        let document = directory.join("form.pdf");
+        std::fs::write(&document, b"%PDF-1.4 the original").expect("the document");
+        let said = fresh_copy(&document, b"%PDF-1.4 the copy").expect("written");
+        assert_eq!(read(&document), b"%PDF-1.4 the original");
+        assert_eq!(
+            read(&directory.join("form.fresh-copy.pdf")),
+            b"%PDF-1.4 the copy"
+        );
+        assert!(said.contains("form.fresh-copy.pdf"), "{said}");
+        fresh_copy(&document, b"%PDF-1.4 again").expect("written");
+        assert_eq!(
+            read(&directory.join("form.fresh-copy (2).pdf")),
+            b"%PDF-1.4 again"
+        );
+        let refused = fresh_copy(&document, b"MZ not a PDF").expect_err("refused");
+        assert!(refused.contains("§7.5.2"), "{refused}");
     }
 
     /// A symbolic link at the name is not followed: the file it points at keeps its bytes.

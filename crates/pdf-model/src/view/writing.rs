@@ -11,7 +11,10 @@ use pdf_syntax::{Dictionary, Document, Name, Object, ObjectId};
 
 use super::fields::{field_name_of, named_field, state_name, toggles};
 use super::markup::{FREE_TEXT_BASE_FONT, FREE_TEXT_FONT, is_free_text, is_text_note};
-use super::{AnnotationView, Displayed, FieldValue, FilingHome, Property, ViewState, Written};
+use super::{
+    AnnotationView, Displayed, FieldValue, FilingHome, Property, SaveError, Saving, ViewState,
+    Written,
+};
 use crate::inheritance::Ancestors;
 
 impl ViewState {
@@ -99,6 +102,55 @@ impl ViewState {
     /// document is no longer among them: §7.6.2's ciphers run on the way out, so the `/V` this
     /// writes reaches the file in the form the document's own key expects.
     pub fn save(&self, document: &Document) -> Result<Written, pdf_syntax::write::UpdateError> {
+        self.write_edits(document, |replacements, freed| {
+            pdf_syntax::write::incremental_update_freeing(document, replacements, freed)
+                .map(|bytes| (bytes, false))
+        })
+    }
+
+    /// [`Self::save`], or the same edits written as a whole copy of the document encrypted
+    /// afresh under its own security handler ([`pdf_syntax::write::fresh_copy`], ADR 4219).
+    ///
+    /// The copy is what ADR 4172's refusal offers: a file keyed on no `/ID` takes no §7.5.6
+    /// update ([`SaveError::offers_fresh_copy`]), and a whole copy states a new identifier and
+    /// derives the key anew from it. The producer's bytes are not under the copy's objects, as
+    /// they are under an update's, so this is asked for by the person saving and never chosen
+    /// here. Everything [`Written`] reports of an update it reports of the copy, and
+    /// [`Written::signed_copy`] besides.
+    ///
+    /// # Errors
+    ///
+    /// [`SaveError`]: the update's refusals, or the copy's.
+    pub fn save_with(&self, document: &Document, saving: Saving<'_>) -> Result<Written, SaveError> {
+        match saving {
+            Saving::Incremental => self.save(document).map_err(SaveError::Update),
+            Saving::FreshCopy(entropy) => self
+                .write_edits(document, |replacements, freed| {
+                    pdf_syntax::write::fresh_copy(
+                        document,
+                        replacements,
+                        freed,
+                        &Dictionary::new(),
+                        entropy,
+                    )
+                    .map(|copy| (copy.bytes, copy.signed))
+                    .map_err(SaveError::FreshCopy)
+                })
+                .map(|written| Written {
+                    unchanged: false,
+                    ..written
+                }),
+        }
+    }
+
+    /// Everything a person changed, gathered into one set of replacements and freed objects and
+    /// handed to `write`, which answers the file and whether it carries signatures that cover
+    /// none of its bytes.
+    fn write_edits<E>(
+        &self,
+        document: &Document,
+        write: impl FnOnce(&BTreeMap<ObjectId, Object>, &[ObjectId]) -> Result<(Vec<u8>, bool), E>,
+    ) -> Result<Written, E> {
         let mut update = Update::beside(document, self.modified);
         let mut withheld = Vec::new();
         let (freed, still_reached) = self.write_filings(document, &mut update);
@@ -217,8 +269,7 @@ impl ViewState {
             .map(|widget| field_name_of(document, *widget))
             .collect();
         let unchanged = update.replacements.is_empty() && freed.is_empty();
-        let bytes =
-            pdf_syntax::write::incremental_update_freeing(document, &update.replacements, &freed)?;
+        let (bytes, signed_copy) = write(&update.replacements, &freed)?;
         withheld.sort_unstable();
         withheld.dedup();
         unconstructed.sort_unstable();
@@ -233,6 +284,7 @@ impl ViewState {
             xfa_unkept,
             xfa_invalid,
             unchanged,
+            signed_copy,
         })
     }
 

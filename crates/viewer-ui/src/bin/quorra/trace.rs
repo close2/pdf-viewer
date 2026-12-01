@@ -445,6 +445,7 @@ pub(crate) fn describe_command(command: &Command) -> String {
         Command::Redo => "redo".to_owned(),
         Command::Save => "save".to_owned(),
         Command::SaveRevocation => "save with the fetched revocation material".to_owned(),
+        Command::SaveFreshCopy => "save a fresh copy".to_owned(),
         Command::OpenSignedRevision { id, of, signature } => {
             format!("open {id:?} as signature {signature} of {of:?} signed it")
         }
@@ -545,6 +546,8 @@ pub(crate) fn describe_event(event: &Event) -> String {
         Event::Transition { .. } => "a transition".to_owned(),
         Event::Dirty { dirty, .. } => format!("dirty {dirty}"),
         Event::Saved { bytes, .. } => format!("saved, {} bytes", bytes.len()),
+        Event::FreshCopyOffered { .. } => "update refused, fresh copy offered".to_owned(),
+        Event::FreshCopy { bytes, .. } => format!("fresh copy, {} bytes", bytes.len()),
         Event::Extracted { name, bytes, .. } => {
             format!("extracted {name:?}, {} bytes", bytes.len())
         }

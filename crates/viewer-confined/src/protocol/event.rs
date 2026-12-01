@@ -75,6 +75,10 @@ mod event_kind {
     // §13.4's poster retrieved from the movie file, which crosses for `MEDIA`'s reason: the window
     // holds the media worker that decodes its picture (ADR 3609).
     pub(in crate::protocol) const POSTER: u8 = 32;
+    // ADR 4172's refusal with the copy it offers, and the copy, which cross for `SAVED`'s reason:
+    // the window holds the file system (ADR 4219).
+    pub(in crate::protocol) const FRESH_COPY_OFFERED: u8 = 33;
+    pub(in crate::protocol) const FRESH_COPY: u8 = 34;
 }
 
 /// Encodes one event.
@@ -215,6 +219,15 @@ pub(super) fn encode_event(event: &Event) -> Result<Vec<u8>, Uncarried> {
         }
         Event::Saved { document, bytes } => {
             writer.u8(k::SAVED).document(*document).bytes(bytes);
+        }
+        Event::FreshCopyOffered { document, refusal } => {
+            writer
+                .u8(k::FRESH_COPY_OFFERED)
+                .document(*document)
+                .str(refusal);
+        }
+        Event::FreshCopy { document, bytes } => {
+            writer.u8(k::FRESH_COPY).document(*document).bytes(bytes);
         }
         Event::Extracted {
             document,
@@ -575,6 +588,14 @@ pub(super) fn decode_event(bytes: &[u8]) -> Result<Event, ProtocolError> {
         k::SAVED => Event::Saved {
             document: reader.document(what)?,
             bytes: reader.owned_bytes("a saved file")?,
+        },
+        k::FRESH_COPY_OFFERED => Event::FreshCopyOffered {
+            document: reader.document(what)?,
+            refusal: reader.string("an update's refusal")?,
+        },
+        k::FRESH_COPY => Event::FreshCopy {
+            document: reader.document(what)?,
+            bytes: reader.owned_bytes("a fresh copy")?,
         },
         k::EXTRACTED => Event::Extracted {
             document: reader.document(what)?,

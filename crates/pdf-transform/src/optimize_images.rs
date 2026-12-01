@@ -99,6 +99,18 @@ pub(crate) struct ImageRecompressor {
     refusals: Vec<String>,
 }
 
+/// The closure walk asks the pass before it copies each object (ADR 4219).
+impl pdf_syntax::serialize::Substitute for ImageRecompressor {
+    fn take(
+        &mut self,
+        assembly: &mut Assembly<'_>,
+        document: &Document,
+        id: ObjectId,
+    ) -> Result<Option<ObjectId>, AssemblyError> {
+        Self::take(self, assembly, document, id)
+    }
+}
+
 impl ImageRecompressor {
     /// A pass at the caller's quality.
     pub(crate) fn new(recompression: ImageRecompression, streams: Streams) -> Self {

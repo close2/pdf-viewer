@@ -138,6 +138,14 @@ pub enum EventKind {
     /// (`quorra_window_pictures`), and a caller of the bare viewer may do the same with a decoder
     /// of its own (ADR 3609).
     Poster = 33,
+    /// [`viewer_core::Event::FreshCopyOffered`] — §7.5.6's update refused for a file encrypted on
+    /// an identifier it does not state, with a whole copy encrypted afresh offered in its place.
+    /// `quorra_events_describe` gives the refusal; `quorra_save_fresh_copy` writes the copy
+    /// (ADRs 4172 and 4219).
+    FreshCopyOffered = 34,
+    /// [`viewer_core::Event::FreshCopy`] — the whole copy, which `quorra_events_bytes` hands
+    /// over for the caller to write to the file the person chose (ADR 4219).
+    FreshCopy = 35,
 }
 
 impl EventKind {
@@ -146,7 +154,7 @@ impl EventKind {
     /// **The number a C caller checks its header against**, which is the whole of what this ABI
     /// can offer in place of a build failure. It is written out rather than counted by a macro so
     /// that adding a variant is a line a person writes beside the variant, in the same commit.
-    pub const COUNT: u32 = 34;
+    pub const COUNT: u32 = 36;
 
     /// Which kind an event is.
     ///
@@ -187,6 +195,8 @@ impl EventKind {
             Event::Media { .. } => Self::Media,
             Event::OperateMedia { .. } => Self::OperateMedia,
             Event::Poster { .. } => Self::Poster,
+            Event::FreshCopyOffered { .. } => Self::FreshCopyOffered,
+            Event::FreshCopy { .. } => Self::FreshCopy,
             Event::Archiving { .. } => Self::Archiving,
             Event::ListOpens { .. } => Self::ListOpens,
             Event::RecipientRequired { .. } => Self::RecipientRequired,
@@ -235,6 +245,8 @@ impl EventKind {
             Self::RecipientRequired => "RecipientRequired\0",
             Self::OperateMedia => "OperateMedia\0",
             Self::Poster => "Poster\0",
+            Self::FreshCopyOffered => "FreshCopyOffered\0",
+            Self::FreshCopy => "FreshCopy\0",
         }
     }
 
@@ -280,6 +292,8 @@ impl EventKind {
             31 => Self::RecipientRequired,
             32 => Self::OperateMedia,
             33 => Self::Poster,
+            34 => Self::FreshCopyOffered,
+            35 => Self::FreshCopy,
             _ => return None,
         })
     }

@@ -389,6 +389,51 @@ impl Document {
         self.key_hashed_no_identifier
     }
 
+    /// This document's security handler for a whole copy whose first file identifier is
+    /// `id_first`, and the encryption dictionary that copy states (ADR 4219).
+    ///
+    /// The dictionary is the document's own, every value direct, with `/U` restated where
+    /// Algorithm 2 step (e) made the key depend on the identifier
+    /// ([`Encryption::for_identifier`]). Table 20's values "shall not be encrypted", so it is
+    /// carried as the reader holds it. `None` for a document with no encryption dictionary, and
+    /// for one whose handler cannot be carried: opened without a key, or a public-key crypt filter
+    /// with a key of its own.
+    pub(crate) fn fresh_handler(&self, id_first: &[u8]) -> Option<(Encryption, Dictionary)> {
+        let encryption = self.encryption.as_ref()?;
+        let (rekeyed, user_entry) = encryption.for_identifier(id_first)?;
+        let stated = self.resolve(self.trailer().get("Encrypt")?);
+        let Object::Dictionary(mut dictionary) = self.direct(&stated, 0) else {
+            return None;
+        };
+        if let Some(user_entry) = user_entry {
+            dictionary.insert(Name::new(&b"U"[..]), Object::String(user_entry.into()));
+        }
+        Some((rekeyed, dictionary))
+    }
+
+    /// `value` with every reference inside it replaced by what it names, as deep as the parser
+    /// admits an object to be.
+    fn direct(&self, value: &Object, depth: usize) -> Object {
+        if depth >= crate::document::MAX_REFERENCE_DEPTH {
+            return Object::Null;
+        }
+        let deeper = depth.saturating_add(1);
+        match value {
+            Object::Reference(_) => self.direct(&self.resolve(value), deeper),
+            Object::Array(items) => {
+                Object::Array(items.iter().map(|item| self.direct(item, deeper)).collect())
+            }
+            Object::Dictionary(dict) => {
+                let mut out = Dictionary::new();
+                for (key, item) in dict.iter() {
+                    out.insert(key.clone(), self.direct(item, deeper));
+                }
+                Object::Dictionary(out)
+            }
+            other => other.clone(),
+        }
+    }
+
     /// Applies §7.6.2 to one indirect object on the way *out*, for §7.5.6's writer.
     ///
     /// The mirror of [`Self::decrypt_object`], and deliberately the same three decisions:

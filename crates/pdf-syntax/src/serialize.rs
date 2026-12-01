@@ -61,6 +61,13 @@
 //! ([`Protection`] says this at length, ADR 1161). [`Assembly::has_encrypted_source`] is how a
 //! caller finds out that the question arises.
 
+mod closure;
+
+pub use closure::{
+    Edits, MAX_CLOSURE_DEPTH, Substitute, copy_closure, copy_closure_with, copy_references_of,
+    in_output_numbering, place_edits,
+};
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write;
@@ -1096,6 +1103,8 @@ pub(crate) struct Protected<'e> {
     pub(crate) dictionary: Dictionary,
     /// §7.6.3.3's "16-byte random number" for every string and stream, from outside.
     entropy: &'e mut dyn Entropy,
+    /// The version the header is raised to, for the encryption dictionary this file states.
+    pub(crate) floor: Version,
 }
 
 impl<'e> Protected<'e> {
@@ -1186,7 +1195,26 @@ impl<'e> Protected<'e> {
             encryption: Encryption::for_output(computed.key, flags, protection.encrypt_metadata),
             dictionary,
             entropy,
+            // Table 20 introduces `/V` 5 and Table 21 `/R` 6 at PDF 2.0.
+            floor: Version { major: 2, minor: 0 },
         })
+    }
+
+    /// A source document's own handler carried into a whole copy of it, under the key its
+    /// algorithm derives for the copy's first identifier (`crate::write::fresh_copy`, ADR 4219).
+    ///
+    /// The header is not raised: the source's version already admitted its handler.
+    pub(crate) fn carried(
+        encryption: Encryption,
+        dictionary: Dictionary,
+        entropy: &'e mut dyn Entropy,
+    ) -> Self {
+        Self {
+            encryption,
+            dictionary,
+            entropy,
+            floor: Version { major: 1, minor: 0 },
+        }
     }
 
     /// §7.6.3.3's initialisation vector for one string or stream.
@@ -1555,7 +1583,7 @@ pub fn serialize_encrypted<W: Write>(
 }
 
 /// The body of [`serialize`] and [`serialize_encrypted`], which differ in one argument.
-fn write_file<W: Write>(
+pub(crate) fn write_file<W: Write>(
     assembly: &Assembly<'_>,
     version: Version,
     options: Options,
@@ -1572,7 +1600,10 @@ fn write_file<W: Write>(
     } else {
         options.form
     };
-    let version = header_version(version, form, protected.is_some());
+    let version = match protected.as_deref() {
+        Some(handler) => header_version(version, form, false).max(handler.floor),
+        None => header_version(version, form, false),
+    };
     let mut sink = Counted {
         out,
         at: 0,

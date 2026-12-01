@@ -1174,6 +1174,15 @@ impl NativeWindow for Window {
         self.owing.owe(Owed::Preferences(words));
     }
 
+    /// The caller's save chooser, as a record of what it says, answered by
+    /// `quorra_window_fresh_copy` (ADR 4219).
+    fn offer_fresh_copy(&mut self, refusal: &str) {
+        self.owing
+            .owe(Owed::FreshCopy(viewer_host::saving::fresh_copy_question(
+                refusal,
+            )));
+    }
+
     fn offer_to_archive(&mut self, choosing: viewer_host::archiving::Choosing) {
         use viewer_host::archiving::{CHOOSING, CHOOSING_TITLE};
         self.say(&format!("{CHOOSING_TITLE}: {CHOOSING}"));

@@ -334,6 +334,29 @@ pub unsafe extern "C" fn quorra_save(viewer: *mut Session, events: *mut *mut Eve
     Status::Ok.code()
 }
 
+/// Writes everything the log holds as a whole copy of the document encrypted afresh under its own
+/// security handler, with a new file identifier — the save a `QUORRA_EVENT_FRESH_COPY_OFFERED`
+/// offers where §7.5.6's update was refused (ADRs 4172 and 4219).
+///
+/// The bytes arrive on a `QUORRA_EVENT_FRESH_COPY` and are read with
+/// [`quorra_event_bytes`](super::quorra_event_bytes); the caller writes them to the file the
+/// person chose. The copy opens with the passwords the document opened with.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_save_fresh_copy(
+    viewer: *mut Session,
+    events: *mut *mut Events,
+) -> c_int {
+    let (Some(viewer), Some(events)) = (viewer.as_mut(), events.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    *events = Box::into_raw(Box::new(viewer.save_fresh_copy()));
+    Status::Ok.code()
+}
+
 /// Asks the focused document what it says about *itself*, and is told in words.
 ///
 /// The sentences arrive on a `QUORRA_EVENT_REPORTED` with no page on it — §12.11's requirements,

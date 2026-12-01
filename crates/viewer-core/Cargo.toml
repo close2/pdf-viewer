@@ -25,6 +25,8 @@ pdf-syntax.workspace = true
 pdf-archive.workspace = true
 
 [dev-dependencies]
+# `tests/fresh_copy.rs` keys its own revision 2 fixture with §7.6.4.3.2's Algorithm 2, an MD5.
+md-5.workspace = true
 # The census floors and ceilings, each printed beside the population it bounds (ADR 1075).
 gate-ratchet.workspace = true
 render-cpu.workspace = true

@@ -152,11 +152,12 @@ fn every_unsafe_token_in_this_crate_is_in_one_file_and_is_one_of_three_forms() {
     // for a document's signatures, named, and 4012 two for the suite constraint and the real-time
     // rule set a window's settings state, and 4175 one for Table 172's annotation author, and
     // 4171 one for the document memo's budget, and 4191 one for a window's preferences dialogue,
-    // and 4201 three for a signer's revocation locations and the material fetched from them.
-    assert_eq!(no_mangle, 405, "one `#[unsafe(no_mangle)]` per entry point");
+    // and 4201 three for a signer's revocation locations and the material fetched from them, and
+    // 4220 two for the whole copy a refused save offers.
+    assert_eq!(no_mangle, 407, "one `#[unsafe(no_mangle)]` per entry point");
     assert_eq!(
-        signatures, 386,
-        "383 `unsafe` entry points and three helpers"
+        signatures, 388,
+        "385 `unsafe` entry points and three helpers"
     );
 }
 

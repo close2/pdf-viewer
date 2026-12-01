@@ -186,6 +186,29 @@ pub enum Event {
         /// The file.
         bytes: Vec<u8>,
     },
+    /// §7.5.6's update was refused because no update keys this file the way it was keyed, and a
+    /// whole copy encrypted afresh can be written instead (ADRs 4172 and 4219).
+    ///
+    /// The answer to [`crate::Command::Save`] for a file encrypted at revision 2, 3 or 4 whose
+    /// trailer states no `/ID`. Nothing was written and the document's dirty mark stands; a host
+    /// offers the copy, and [`crate::Command::SaveFreshCopy`] writes it.
+    FreshCopyOffered {
+        /// Which document.
+        document: DocumentId,
+        /// Why the update was refused, in a sentence naming the clause.
+        refusal: String,
+    },
+    /// The document and everything the log holds, written whole and encrypted afresh under its
+    /// own handler with a new file identifier (ADR 4219). Write it to the file the person chose.
+    ///
+    /// The answer to [`crate::Command::SaveFreshCopy`]. It opens with the passwords the document
+    /// opened with.
+    FreshCopy {
+        /// Which document.
+        document: DocumentId,
+        /// The file.
+        bytes: Vec<u8>,
+    },
     /// §7.11.4's embedded file, decoded. Write it somewhere — or do not; see [`Extraction`].
     ///
     /// The answer to [`crate::Command::Extract`], and the bytes are the file itself rather than

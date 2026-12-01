@@ -621,6 +621,10 @@ pub mod ffi {
         /// are what its two entries hold, and the accepted entries go to `preferences_set`. A flag
         /// for `choose_document`'s reason (ADR 4191).
         preferences: bool,
+        /// The save chooser a refused update offers should be put up: `fresh_copy_question` is
+        /// what it says, and "Save a copy" goes to `fresh_copy_accepted`. A flag for
+        /// `choose_document`'s reason (ADR 4219).
+        fresh_copy: bool,
         /// The find bar should be shown and given the keyboard.
         ///
         /// `f` and `/` mean this in all three hosts since ADR 0526, and it is a flag for
@@ -1179,6 +1183,11 @@ pub mod ffi {
         fn preference_memo(self: &Host) -> String;
         /// The preferences dialogue was accepted with `author` and `memo` in its two entries.
         fn preferences_set(self: &mut Host, author: &str, memo: &str);
+        /// What the save chooser `QtUpdate::fresh_copy` asked for says: the refusal, what the
+        /// copy is and where it goes.
+        fn fresh_copy_question(self: &Host) -> String;
+        /// The save chooser was answered with "Save a copy".
+        fn fresh_copy_accepted(self: &mut Host);
         /// One URI or path of a drop on the window, as `QUrl::FullyEncoded` spells it: a file on
         /// this machine opens beside the document in front, and anything else is refused by name
         /// (ADR 4149).

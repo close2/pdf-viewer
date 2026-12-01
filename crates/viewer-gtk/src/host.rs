@@ -63,6 +63,7 @@ mod observation;
 pub use drawing::device_lane;
 mod find;
 mod forms;
+mod fresh_copy;
 mod input;
 mod media_window;
 mod notes;
@@ -624,6 +625,10 @@ impl NativeWindow for Host {
 
     fn offer_preferences(&mut self) {
         self.put_up_the_preferences();
+    }
+
+    fn offer_fresh_copy(&mut self, refusal: &str) {
+        self.put_up_the_fresh_copy_chooser(refusal);
     }
 
     fn opened(&mut self, document: DocumentId, pages: usize, queue: &mut VecDeque<Command>) {

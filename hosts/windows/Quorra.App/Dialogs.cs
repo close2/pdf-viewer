@@ -215,6 +215,17 @@ internal sealed class WindowDialogs
                     if (result == ContentDialogResult.Primary) open.Preferences(authorBox.Text, memoBox.Text);
                 };
                 break;
+            case Native.QUORRA_OWED_FRESH_COPY:
+                // ADR 4219: the refused save's offer; Cancel leaves the document unsaved.
+                card.Title = "This file cannot take an update";
+                card.Content = Text(record.Text);
+                card.PrimaryButtonText = "Save a copy";
+                card.CloseButtonText = "Cancel";
+                answer = (open, result) =>
+                {
+                    if (result == ContentDialogResult.Primary) open.FreshCopy();
+                };
+                break;
             default:
                 throw new QuorraException($"no dialogue for {Library.OwedName(record.Kind)}");
         }

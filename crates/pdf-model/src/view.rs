@@ -1267,6 +1267,49 @@ impl Entry {
     }
 }
 
+/// How [`ViewState::save_with`] writes a person's edits.
+pub enum Saving<'e> {
+    /// §7.5.6's incremental update, appended to the document's own bytes.
+    Incremental,
+    /// A whole copy encrypted afresh under the document's own handler (ADR 4219), its new file
+    /// identifier and §7.6.3's initialisation vectors drawn from this source.
+    FreshCopy(&'e mut dyn pdf_syntax::Entropy),
+}
+
+impl std::fmt::Debug for Saving<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Incremental => "Incremental",
+            Self::FreshCopy(_) => "FreshCopy",
+        })
+    }
+}
+
+/// Why [`ViewState::save_with`] wrote nothing.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum SaveError {
+    /// §7.5.6's update was refused.
+    #[error(transparent)]
+    Update(pdf_syntax::write::UpdateError),
+    /// The whole copy was refused.
+    #[error(transparent)]
+    FreshCopy(pdf_syntax::write::FreshCopyError),
+}
+
+impl SaveError {
+    /// Whether this is ADR 4172's refusal, whose way out is [`Saving::FreshCopy`]: a file keyed on
+    /// an identifier it does not state, which no update can key the same way and a whole copy
+    /// with an identifier of its own can.
+    #[must_use]
+    pub const fn offers_fresh_copy(&self) -> bool {
+        matches!(
+            self,
+            Self::Update(pdf_syntax::write::UpdateError::UnstatedIdentifier)
+        )
+    }
+}
+
 /// A saved document, and what this program declined to put in it.
 ///
 /// More than bytes alone because the rest is not an error and must not be silent: a save that
@@ -1345,8 +1388,13 @@ pub struct Written {
     ///
     /// §7.5.4 follows a section's `xref` line with "one or more cross-reference subsections", so
     /// an update with no object in it is no section at all and nothing is appended; a host says
-    /// so rather than reporting a save that wrote nothing (ADR 4021).
+    /// so rather than reporting a save that wrote nothing (ADR 4021). Never set for a whole copy
+    /// ([`Saving::FreshCopy`]), which is a new file whatever it holds.
     pub unchanged: bool,
+    /// Whether a whole copy carries signatures, all computed over the source's bytes and none
+    /// covering the copy's (§12.8.1's byte range). Never set for §7.5.6's update, which keeps the
+    /// bytes a signature covers.
+    pub signed_copy: bool,
 }
 
 /// What a field says now, and whether saying it was Table 231 bit 14's substitution.

@@ -233,6 +233,20 @@ impl Host {
                 eprintln!("note: {why}");
             }
             Event::Saved { bytes, .. } => eprintln!("{}", self.write_saved(&bytes)),
+            // ADR 4219's offer answers the save this window asked for, and is said: this window
+            // has no dialogue to put the save chooser in.
+            Event::FreshCopyOffered { refusal, .. } => {
+                self.saves_owed = self.saves_owed.saturating_sub(1);
+                eprintln!(
+                    "note: {refusal}; this window offers no copy, and the GTK, Qt and Windows \
+                     windows write one encrypted afresh"
+                );
+            }
+            Event::FreshCopy { bytes, .. } => eprintln!(
+                "note: the confined viewer sent a copy of {} bytes that this window never asked \
+                 for, and nothing was written",
+                bytes.len()
+            ),
             Event::Extracted { .. } => {
                 eprintln!("note: the confined viewer sent bytes this window never asked for");
             }

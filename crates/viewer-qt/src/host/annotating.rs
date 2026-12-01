@@ -171,4 +171,15 @@ impl Host {
         use viewer_host::native_window::NativeWindow;
         self.preferences_chosen(author, memo);
     }
+
+    /// What the save chooser says (ADR 4219).
+    pub(crate) fn fresh_copy_question(&self) -> String {
+        self.fresh_copy_question.clone()
+    }
+
+    /// The save chooser's "Save a copy", answered as every window answers it.
+    pub(crate) fn fresh_copy_accepted(&mut self) {
+        use viewer_host::native_window::NativeWindow;
+        self.fresh_copy_chosen();
+    }
 }
