@@ -730,6 +730,30 @@ pub mod ffi {
         chosen: bool,
     }
 
+    /// One entry of a command menu: `viewer_host::menu::Entry`, with its chord as `Qt::Key` so
+    /// that the window can show it in the platform's own words (`QKeySequence::NativeText`).
+    ///
+    /// The chord is shown and never installed as a `QAction` shortcut: the key already reaches
+    /// the table through `keyPressEvent`, and a shortcut would take it before a placed field that
+    /// has the keyboard could (ADR 4140).
+    #[derive(Debug, Clone)]
+    struct QtCommandEntry {
+        /// The entry's index in `viewer_host::menu::ENTRIES`.
+        index: usize,
+        /// What it says.
+        label: String,
+        /// The chord's key as `Qt::Key`, or 0 for an entry no key states.
+        key: u32,
+        /// Whether Shift is part of the chord.
+        shift: bool,
+        /// Whether Control is part of the chord.
+        ctrl: bool,
+        /// Whether the entry is a toggle, shown with a check mark.
+        checkable: bool,
+        /// Whether a toggle is on.
+        checked: bool,
+    }
+
     /// Which pieces of this window's chrome may be shown — `viewer_host::Chrome`, and the window
     /// itself.
     ///
@@ -764,6 +788,12 @@ pub mod ffi {
         /// because a Control this program does not bind has to mean *nothing* rather than the
         /// unmodified row, which a window discarding it before asking cannot do (ADR 1192).
         fn key(self: &mut Host, code: u32, shift: bool, ctrl: bool);
+        /// A key was pressed, as [`Host::key`], with where on the keyboard it was: `place` 1 an XKB
+        /// keycode (`QKeyEvent::nativeScanCode` under X11 and Wayland), 2 a Windows virtual-key
+        /// code (`QKeyEvent::nativeVirtualKey`), 0 neither. The place is read only where Qt
+        /// reported a letter of another script, which the table's Latin letters state nothing
+        /// for (review 2392-Q10, ADR 4139).
+        fn key_at(self: &mut Host, code: u32, shift: bool, ctrl: bool, place: u8, position: u32);
         /// The pointer moved or a button changed: 0 moved, 1 pressed, 2 dragged, 3 released.
         fn pointer(self: &mut Host, x: f32, y: f32, action: u8);
         /// What the keyboard holds, read by the window before each pointer message it sends: a
@@ -908,6 +938,17 @@ pub mod ffi {
         fn restriction_menu(self: &Host) -> Vec<QtMenuEntry>;
         /// A person picked one of `restriction_menu`'s entries, by its index in that list.
         fn chose_restriction(self: &mut Host, entry: usize);
+        /// The headings of the window's command menus, `viewer_host::menu::Heading::ALL`'s titles.
+        ///
+        /// Titles only, for the restrictions menu's reason: a menu needs its title to be on the
+        /// bar, and its entries are built when it opens, so that a toggle shows the state it is in
+        /// then (ADR 4140).
+        fn command_headings(self: &Host) -> Vec<String>;
+        /// The entries under the heading at `heading`, each with its index in
+        /// `viewer_host::menu::ENTRIES`, which is what `choose_command` takes.
+        fn command_menu(self: &Host, heading: usize) -> Vec<QtCommandEntry>;
+        /// A person chose the entry at `entry` in `viewer_host::menu::ENTRIES`.
+        fn choose_command(self: &mut Host, entry: usize);
         /// A toolbar button: 0 previous page, 1 next page, 2 zoom out, 3 zoom in, 4 fit page.
         fn command(self: &mut Host, what: u8);
         /// Every control the window has just placed, with the minimum its style gives it.

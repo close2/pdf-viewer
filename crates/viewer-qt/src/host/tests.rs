@@ -5,6 +5,7 @@ mod choice_commit_audit;
 mod ef_host_route;
 mod file_select_reads;
 mod launch_refusals;
+mod menus_and_keys;
 mod played_here;
 mod print_defaults_spec_audit;
 mod shown_here;

@@ -54,6 +54,9 @@ use viewer_host::panel::{self, Miniatures};
 use viewer_host::trace::{Topic, Trace};
 
 mod archiving;
+#[cfg(test)]
+mod chrome_tests;
+mod commands;
 mod drawing;
 mod observation;
 pub use drawing::device_lane;

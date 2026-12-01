@@ -1,0 +1,427 @@
+//! The window's commands as menu entries, stated once from the key table.
+//!
+//! # Why a menu at all
+//!
+//! [`crate::keys`] binds some forty commands, and a window that offers them by key alone has two
+//! gaps a reader falls into (review 2392-Q10). A person who does not know the key cannot find the
+//! command, since nothing on the screen names it; and a keyboard whose layout writes another
+//! script reports another letter, so the binding is not there at all. A menu entry names the
+//! command and works without a keyboard.
+//!
+//! # Why the entries are chords and not commands
+//!
+//! **An entry is the key table's own row, named by its chord**, and choosing it asks
+//! [`crate::meaning`] what that chord means, exactly as a press does. So a menu and the keys
+//! cannot disagree. A row moved to another key moves its entry's shortcut with it, and a command
+//! the table gains without an entry here fails
+//! `tests::every_command_the_key_table_states_has_an_entry`, which walks every key under every
+//! modifier and asks that each meaning has an entry (ADR 4140).
+//!
+//! Two things are not a chord, and both are stated as such:
+//!
+//! - [`Does::NullFontSubstitute`], A738's reader setting, which no key states. The table's free
+//!   letters would need a fourth host's translation (`viewer-ui`'s) to bind one, and a setting a
+//!   reader turns on once does not need a key (ADR 4141).
+//! - The condition a chord is read under. Escape means "stop the draw" only while the window has
+//!   warned about one ([`Waiting::Warned`]), so that entry names the condition it is read under,
+//!   rather than meaning whatever Escape means at the moment it is chosen.
+//!
+//! # What is not here
+//!
+//! **A presentation's rows.** Table 29's `FullScreen` shows "no menu bar, window controls, or any
+//! other window visible", so no menu is on the screen while one runs. The arrows' presentation
+//! meaning and Escape's leaving full screen stay with the keys.
+//! **The restriction levels**, which are menus of their own ([`crate::Restrictions`]) and are
+//! built from a policy rather than from this table.
+
+use viewer_core::{Command, Edit, Viewer};
+
+use crate::keys::{Decided, Key, Meaning, Mode, Modifiers, SELECT_FIRST, Waiting, meaning};
+use crate::native_window::WindowState;
+
+/// A heading of the window's menu bar, in the order the bar shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heading {
+    /// Opening, closing, saving, printing and archiving a document, and what it is signed with.
+    Document,
+    /// Changing what the reader has done to the document, and the text it shows.
+    Edit,
+    /// How the page is shown.
+    View,
+    /// Moving between pages, places and fields.
+    Go,
+}
+
+impl Heading {
+    /// Every heading, in the bar's order.
+    pub const ALL: [Self; 4] = [Self::Document, Self::Edit, Self::View, Self::Go];
+
+    /// What the bar says.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Document => "Document",
+            Self::Edit => "Edit",
+            Self::View => "View",
+            Self::Go => "Go",
+        }
+    }
+}
+
+/// What choosing an entry does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Does {
+    /// What the key table says this chord means while the window is in `waiting`.
+    Key {
+        /// The key.
+        key: Key,
+        /// What is held with it.
+        held: Modifiers,
+        /// The condition the chord is read under: [`Waiting::Nothing`] except for the one row
+        /// whose meaning depends on it.
+        waiting: Waiting,
+    },
+    /// A738's reader setting: text under a null `/Font` entry drawn in the substitute, or not.
+    /// A toggle, so a host shows it with a check mark ([`Entry::checked`]).
+    NullFontSubstitute,
+}
+
+/// One entry of the window's menus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Entry {
+    /// The heading it is under.
+    pub heading: Heading,
+    /// What it says.
+    pub label: &'static str,
+    /// What choosing it does.
+    pub does: Does,
+}
+
+impl Entry {
+    /// The chord a host shows beside the label, or nothing for an entry no key states.
+    #[must_use]
+    pub const fn chord(&self) -> Option<(Key, Modifiers)> {
+        match self.does {
+            Does::Key { key, held, .. } => Some((key, held)),
+            Does::NullFontSubstitute => None,
+        }
+    }
+
+    /// Whether a host shows the entry ticked: `Some` for a toggle, with its state in `window`.
+    #[must_use]
+    pub const fn checked(&self, window: &WindowState) -> Option<bool> {
+        match self.does {
+            Does::Key { .. } => None,
+            Does::NullFontSubstitute => Some(window.null_font_substitute),
+        }
+    }
+}
+
+/// An entry for the chord `key` with nothing held.
+const fn key(heading: Heading, label: &'static str, key: Key) -> Entry {
+    held(heading, label, key, Modifiers::NONE)
+}
+
+/// An entry for the chord `key` with `held` held.
+const fn held(heading: Heading, label: &'static str, key: Key, held: Modifiers) -> Entry {
+    Entry {
+        heading,
+        label,
+        does: Does::Key {
+            key,
+            held,
+            waiting: Waiting::Nothing,
+        },
+    }
+}
+
+/// Control and Shift together, which one row of [`crate::ctrl_meaning`] reads.
+const CTRL_SHIFT: Modifiers = Modifiers {
+    shift: true,
+    ctrl: true,
+};
+
+/// Every entry of the window's menus, heading by heading.
+///
+/// Where the table gives a command two chords, the entry shows the conventional one: Control with
+/// a letter for copying, saving, printing and finding, which a person already knows from other
+/// programs.
+pub const ENTRIES: &[Entry] = &[
+    held(Heading::Document, "Open…", Key::O, Modifiers::CTRL),
+    held(
+        Heading::Document,
+        "Next document",
+        Key::Tab,
+        Modifiers::CTRL,
+    ),
+    held(Heading::Document, "Close document", Key::W, Modifiers::CTRL),
+    held(Heading::Document, "Save", Key::S, Modifiers::CTRL),
+    held(Heading::Document, "Print…", Key::P, Modifiers::CTRL),
+    held(Heading::Document, "Archive…", Key::A, Modifiers::SHIFT),
+    held(
+        Heading::Document,
+        "Choose the archive conversion…",
+        Key::A,
+        CTRL_SHIFT,
+    ),
+    held(
+        Heading::Document,
+        "Signed revision",
+        Key::O,
+        Modifiers::SHIFT,
+    ),
+    held(
+        Heading::Document,
+        "Fetch the trusted lists",
+        Key::T,
+        Modifiers::SHIFT,
+    ),
+    key(Heading::Document, "Restriction levels", Key::R),
+    key(Heading::Document, "Notices", Key::Question),
+    key(Heading::Edit, "Undo", Key::Z),
+    key(Heading::Edit, "Redo", Key::Y),
+    held(Heading::Edit, "Copy", Key::C, Modifiers::CTRL),
+    key(Heading::Edit, "Select all", Key::A),
+    key(Heading::Edit, "Clear the selection", Key::Escape),
+    held(Heading::Edit, "Find", Key::F, Modifiers::CTRL),
+    key(Heading::Edit, "Highlight the selection", Key::H),
+    key(Heading::Edit, "Strike out the selection", Key::K),
+    key(Heading::Edit, "Free text annotation", Key::T),
+    key(Heading::View, "Zoom in", Key::Plus),
+    key(Heading::View, "Zoom out", Key::Minus),
+    key(Heading::View, "Fit the page", Key::Zero),
+    key(Heading::View, "Fit the form's fields", Key::W),
+    key(Heading::View, "Next page layout", Key::L),
+    key(Heading::View, "Pages panel", Key::O),
+    key(Heading::View, "Present", Key::P),
+    key(Heading::View, "Scroll up", Key::Up),
+    key(Heading::View, "Scroll down", Key::Down),
+    key(Heading::View, "Measure", Key::M),
+    held(
+        Heading::View,
+        "Simulate the separations",
+        Key::S,
+        Modifiers::SHIFT,
+    ),
+    key(Heading::View, "Page boundary guidelines", Key::B),
+    Entry {
+        heading: Heading::View,
+        label: "Draw text with no font in a substitute",
+        does: Does::NullFontSubstitute,
+    },
+    Entry {
+        heading: Heading::View,
+        label: "Stop the draw",
+        does: Does::Key {
+            key: Key::Escape,
+            held: Modifiers::NONE,
+            waiting: Waiting::Warned,
+        },
+    },
+    key(Heading::Go, "Next page", Key::Right),
+    key(Heading::Go, "Previous page", Key::Left),
+    key(Heading::Go, "First page", Key::Home),
+    key(Heading::Go, "Last page", Key::End),
+    held(Heading::Go, "Back", Key::Left, Modifiers::SHIFT),
+    held(Heading::Go, "Forward", Key::Right, Modifiers::SHIFT),
+    key(Heading::Go, "Next field", Key::Tab),
+    held(Heading::Go, "Previous field", Key::Tab, Modifiers::SHIFT),
+];
+
+/// What choosing an entry decided, and the sentence a toggle says about itself.
+#[derive(Debug)]
+pub struct Chosen {
+    /// What the window does: the same answer a key press gets from [`crate::decide`].
+    pub decided: Decided,
+    /// The sentence the window says, for an entry whose state changed and no message reports.
+    pub said: Option<String>,
+}
+
+/// The window chose `entry` from its menus.
+///
+/// A chord's entry is the chord's meaning in this window's mode, with the one check
+/// [`crate::decide`] makes before sending a markup: §12.5.6.10's markups mark up a selection,
+/// and with none the window says so. A §12.5.1 push-button with the keyboard does not take it,
+/// as it takes Space and Enter from a press: a menu entry is addressed to the window, not to the
+/// focused field. The toggle is moved here, in `window`, which is the record of what was last sent
+/// (ADR 4141).
+pub fn chosen(window: &mut WindowState, entry: &Entry) -> Chosen {
+    match entry.does {
+        Does::Key { key, held, waiting } => {
+            let mode = Mode::of(&window.presenting);
+            let decided = match meaning(key, held, mode, waiting) {
+                None => Decided::Nothing,
+                Some(Meaning::Window(act)) => Decided::Window(act),
+                Some(Meaning::Send(Command::Edit(Edit::Markup { .. })))
+                    if !selected(&window.viewer) =>
+                {
+                    Decided::Say(SELECT_FIRST.to_owned())
+                }
+                Some(Meaning::Send(command)) => Decided::Send(command),
+            };
+            Chosen {
+                decided,
+                said: None,
+            }
+        }
+        Does::NullFontSubstitute => {
+            window.null_font_substitute = !window.null_font_substitute;
+            Chosen {
+                decided: Decided::Send(Command::NullFontSubstitute(window.null_font_substitute)),
+                said: Some(null_font_note(window.null_font_substitute)),
+            }
+        }
+    }
+}
+
+/// What the window says when the reader turns A738's setting on or off.
+#[must_use]
+pub fn null_font_note(substitute: bool) -> String {
+    if substitute {
+        "text under a null /Font entry is drawn in the substitute (§9.3.1, A738)".to_owned()
+    } else {
+        "text under a null /Font entry is not drawn (§7.3.9, A738)".to_owned()
+    }
+}
+
+/// Whether the viewer has a selection a markup could mark up.
+fn selected(viewer: &Viewer) -> bool {
+    matches!(viewer.query(viewer_core::Query::Selection),
+        viewer_core::Answer::Selected(selection) if !selection.quads.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Does, ENTRIES, Heading};
+    use crate::keys::{Key, Mode, Modifiers, Waiting, meaning};
+
+    /// Every chord's meaning, as text: the key table's whole answer in the mode a menu is shown.
+    fn stated() -> Vec<String> {
+        let mut found = Vec::new();
+        for key in Key::ALL {
+            for shift in [false, true] {
+                for ctrl in [false, true] {
+                    for waiting in [Waiting::Nothing, Waiting::Warned] {
+                        let held = Modifiers { shift, ctrl };
+                        if let Some(meant) = meaning(*key, held, Mode::Reading, waiting) {
+                            let text = format!("{meant:?}");
+                            if !found.contains(&text) {
+                                found.push(text);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// What each entry's chord means, as text.
+    fn offered() -> Vec<(&'static str, String)> {
+        ENTRIES
+            .iter()
+            .filter_map(|entry| match entry.does {
+                Does::Key { key, held, waiting } => meaning(key, held, Mode::Reading, waiting)
+                    .map(|meant| (entry.label, format!("{meant:?}"))),
+                Does::NullFontSubstitute => None,
+            })
+            .collect()
+    }
+
+    /// **The instrument that keeps the menu and the keys from drifting** (ADR 4140): every
+    /// meaning the table states outside a presentation is some entry's, so a row added to
+    /// [`crate::keys`] without an entry fails here.
+    #[test]
+    fn every_command_the_key_table_states_has_an_entry() {
+        let offered = offered();
+        for meant in stated() {
+            assert!(
+                offered.iter().any(|(_, text)| *text == meant),
+                "the key table states {meant} and no menu entry offers it"
+            );
+        }
+    }
+
+    /// Every entry's chord means something, and no two entries mean the same thing.
+    #[test]
+    fn every_entry_is_one_meaning_of_its_own() {
+        let chords = ENTRIES
+            .iter()
+            .filter(|entry| matches!(entry.does, Does::Key { .. }))
+            .count();
+        let offered = offered();
+        assert_eq!(offered.len(), chords, "an entry's chord means nothing");
+        for (index, (label, text)) in offered.iter().enumerate() {
+            assert!(
+                offered[index + 1..].iter().all(|(_, other)| other != text),
+                "{label} offers {text}, which another entry already offers"
+            );
+        }
+    }
+
+    /// **The label is pinned to the meaning**: a row moved to another command fails here rather
+    /// than leaving a menu entry that says one thing and does another.
+    #[test]
+    fn each_label_names_what_its_chord_means() {
+        let expected = [
+            ("Open…", "Window(OpenDocument)"),
+            ("Next document", "Window(NextDocument)"),
+            ("Close document", "Window(CloseDocument)"),
+            ("Save", "Send(Save)"),
+            ("Print…", "Window(Print)"),
+            ("Archive…", "Window(Archive)"),
+            ("Choose the archive conversion…", "Window(ChooseArchive)"),
+            ("Signed revision", "Window(SignedRevision)"),
+            ("Fetch the trusted lists", "Window(TrustedLists)"),
+            ("Restriction levels", "Window(Restrictions)"),
+            ("Notices", "Window(Notices)"),
+            ("Undo", "Send(Undo)"),
+            ("Redo", "Send(Redo)"),
+            ("Copy", "Window(Copy)"),
+            ("Select all", "Send(Select(All))"),
+            ("Clear the selection", "Send(Select(None))"),
+            ("Find", "Window(Find)"),
+            ("Highlight the selection", "Highlight"),
+            ("Strike out the selection", "StrikeOut"),
+            ("Free text annotation", "Window(FreeText)"),
+            ("Zoom in", "zoom: In"),
+            ("Zoom out", "zoom: Out"),
+            ("Fit the page", "zoom: FitPage"),
+            ("Fit the form's fields", "Window(FitControls)"),
+            ("Next page layout", "Window(NextLayout)"),
+            ("Pages panel", "Window(Panel)"),
+            ("Present", "Window(Present)"),
+            ("Scroll up", "Window(ScrollBy(-"),
+            ("Scroll down", "Window(ScrollBy(6"),
+            ("Measure", "Window(Measure)"),
+            ("Simulate the separations", "Window(Separations)"),
+            ("Page boundary guidelines", "Window(Guidelines)"),
+            ("Stop the draw", "Window(AbortDrawing)"),
+            ("Next page", "Send(GoTo(Next))"),
+            ("Previous page", "Send(GoTo(Previous))"),
+            ("First page", "Send(GoTo(First))"),
+            ("Last page", "Send(GoTo(Last))"),
+            ("Back", "Send(History(Back))"),
+            ("Forward", "Send(History(Forward))"),
+            ("Next field", "Send(Focused(Next))"),
+            ("Previous field", "Send(Focused(Previous))"),
+        ];
+        let offered = offered();
+        assert_eq!(offered.len(), expected.len());
+        for ((label, text), (wanted, fragment)) in offered.iter().zip(expected) {
+            assert_eq!(*label, wanted);
+            assert!(text.contains(fragment), "{label} means {text}");
+        }
+    }
+
+    /// Every heading holds an entry, and every entry's heading is on the bar.
+    #[test]
+    fn every_heading_is_on_the_bar_and_used() {
+        for heading in Heading::ALL {
+            assert!(ENTRIES.iter().any(|entry| entry.heading == heading));
+        }
+        for entry in ENTRIES {
+            assert!(Heading::ALL.contains(&entry.heading));
+        }
+    }
+}

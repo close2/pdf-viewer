@@ -139,6 +139,70 @@ pub(crate) fn stated(code: u32) -> Option<Stated> {
     })
 }
 
+/// The key a press means when Qt's own name for it states nothing: the Latin letter at its place,
+/// for a letter of another script, and nothing otherwise.
+///
+/// Qt reports an unmodified letter on a Russian, Greek, Hebrew or Arabic layout as that layout's
+/// letter, `Щ` (`0x0429`) where a United States board writes `O`; its XKB translation looks the
+/// Latin letter up only for a Control chord. So [`stated`] answers nothing for every letter row of
+/// the table on those keyboards, and this is the second question asked (review 2392-Q10, ADR
+/// 4139). `place` is the bridge's: 1 an XKB keycode, 2 a Windows virtual-key code.
+#[must_use]
+pub(crate) fn at_place(code: u32, place: u8, position: u32) -> Option<Stated> {
+    use viewer_host::keys::{Position, beyond_latin, latin_letter};
+    let written = char::from_u32(code)?;
+    if !beyond_latin(written) {
+        return None;
+    }
+    latin_letter(match place {
+        1 => Position::Xkb(position),
+        2 => Position::WindowsVirtualKey(position),
+        _ => return None,
+    })
+}
+
+/// The `Qt::Key` a window shows for a key the table states: [`stated`] read backwards, for a
+/// menu entry's chord.
+#[must_use]
+pub(crate) const fn code(key: Stated) -> u32 {
+    match key {
+        Stated::A => A,
+        Stated::B => B,
+        Stated::C => C,
+        Stated::F => F,
+        Stated::H => H,
+        Stated::K => K,
+        Stated::L => L,
+        Stated::M => M,
+        Stated::O => O,
+        Stated::P => P,
+        Stated::R => R,
+        Stated::S => S,
+        Stated::T => T,
+        Stated::W => W,
+        Stated::Y => Y,
+        Stated::Z => Z,
+        Stated::Zero => ZERO,
+        Stated::Plus => PLUS,
+        Stated::Minus => MINUS,
+        Stated::Equals => EQUAL,
+        Stated::Slash => SLASH,
+        Stated::Question => QUESTION,
+        Stated::Escape => ESCAPE,
+        Stated::Tab => TAB,
+        Stated::Space => SPACE,
+        Stated::Enter => RETURN,
+        Stated::Home => HOME,
+        Stated::End => END,
+        Stated::Left => LEFT,
+        Stated::Right => RIGHT,
+        Stated::Up => UP,
+        Stated::Down => DOWN,
+        Stated::PageUp => PAGE_UP,
+        Stated::PageDown => PAGE_DOWN,
+    }
+}
+
 /// Whether Qt's own name for the key already says Shift was held.
 ///
 /// `Qt::Key_Backtab` is what a Qt window reports for Shift and Tab together, so the direction
@@ -151,7 +215,7 @@ pub(crate) const fn shifted_by_name(code: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{shifted_by_name, stated};
+    use super::{at_place, code, shifted_by_name, stated};
 
     /// Every key the shared table states has a `Qt::Key` in this host.
     ///
@@ -209,6 +273,33 @@ mod tests {
                 "{key:?} is stated by the table and this host does not produce it"
             );
         }
+    }
+
+    /// A key the table states reads back as the number it was translated from.
+    #[test]
+    fn a_stated_key_reads_back_as_its_qt_number() {
+        for key in viewer_host::Key::ALL {
+            assert_eq!(stated(code(*key)), Some(*key), "{key:?}");
+        }
+    }
+
+    /// **The Cyrillic `Щ` is the panel's key** where a United States board writes `O`: Qt reports
+    /// `Qt::Key_Cyrillic_SHCHA` (`0x0429`) for it on a Russian layout, which [`stated`] states
+    /// nothing for, and the key's place answers (review 2392-Q10). A Latin letter Qt reported is
+    /// never moved by its place, and a place Qt gave no number for answers nothing.
+    #[test]
+    fn a_cyrillic_letter_is_the_latin_letter_at_its_place() {
+        assert_eq!(stated(0x0429), None);
+        assert_eq!(at_place(0x0429, 1, 32), Some(viewer_host::Key::O));
+        assert_eq!(at_place(0x0429, 2, 0x4f), Some(viewer_host::Key::O));
+        // Greek `Ο`, at the same place.
+        assert_eq!(at_place(0x039f, 1, 32), Some(viewer_host::Key::O));
+        assert_eq!(
+            at_place(0x4f, 1, 33),
+            None,
+            "a Latin O is its layout's own key"
+        );
+        assert_eq!(at_place(0x0429, 0, 32), None);
     }
 
     /// Qt reports Shift and Tab as a key of its own, and §12.5.1's direction has to survive it.

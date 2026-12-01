@@ -37,6 +37,7 @@
 #include <QHeaderView>
 #include <QIcon>
 #include <QKeyEvent>
+#include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
@@ -1803,6 +1804,18 @@ MainWindow::MainWindow(rust::Box<Host> host)
     // so `buildRestrictionsMenu` fills them in when one is opened (CLAUDE.md section 2's rule, and
     // ADR 1145's).
     menus_ = menuBar();
+    // The key table's commands, ahead of the levels: a command a person can only reach by a key
+    // they must already know is a command most people never find, and a keyboard whose layout
+    // writes another script reaches none (review 2392-Q10, ADR 4140). Titles only here, for the
+    // reason the levels below give.
+    {
+        const rust::Vec<rust::String> headings = host_->command_headings();
+        for (std::size_t index = 0; index < headings.size(); ++index) {
+            QMenu* menu = menus_->addMenu(text(headings[index]));
+            connect(menu, &QMenu::aboutToShow, this, [this, index] { buildCommandMenu(index); });
+            commands_.push_back(menu);
+        }
+    }
     for (const rust::String& heading : host_->restriction_scopes()) {
         QMenu* menu = menus_->addMenu(text(heading));
         connect(menu, &QMenu::aboutToShow, this, [this] { buildRestrictionsMenu(); });
@@ -2676,9 +2689,22 @@ void MainWindow::keyPressEvent(QKeyEvent* event)
     // ISO 32000-2 §12.5.1's tab key needs a direction, which Shift supplies; Control selects the
     // table of conventional bindings, and a Control the table does not bind means nothing rather
     // than the unmodified row — so both cross and neither is decided here (ADR 1192).
-    host_->key(static_cast<unsigned int>(event->key()),
-               (event->modifiers() & Qt::ShiftModifier) != 0,
-               (event->modifiers() & Qt::ControlModifier) != 0);
+    // Where the key is on the board, in the number this platform names it by, for a letter of
+    // another script: Qt reports the layout's own letter, and the table's Latin rows are read at
+    // the key's place (review 2392-Q10, ADR 4139).
+    const QString platform = QGuiApplication::platformName();
+    unsigned char place = 0;
+    quint32 position = 0;
+    if (platform == QLatin1String("xcb") || platform.startsWith(QLatin1String("wayland"))) {
+        place = 1;
+        position = event->nativeScanCode();
+    } else if (platform == QLatin1String("windows")) {
+        place = 2;
+        position = event->nativeVirtualKey();
+    }
+    host_->key_at(static_cast<unsigned int>(event->key()),
+                  (event->modifiers() & Qt::ShiftModifier) != 0,
+                  (event->modifiers() & Qt::ControlModifier) != 0, place, position);
     applyUpdates();
     // §12.5.1's walk decides where the keyboard goes next: into the control placed over the
     // widget it landed on, or to the page, where Space and Enter press a push-button it draws.
@@ -3029,7 +3055,9 @@ void MainWindow::applyUpdates()
         // is still being handled.
         QTimer::singleShot(0, this, [this] {
             if (!scopes_.empty() && menus_ != nullptr && menus_->isVisible()) {
-                scopes_.front()->popup(menus_->mapToGlobal(QPoint(0, menus_->height())));
+                // Under its own heading, which the command menus have moved along the bar.
+                const QRect heading = menus_->actionGeometry(scopes_.front()->menuAction());
+                scopes_.front()->popup(menus_->mapToGlobal(heading.bottomLeft()));
             }
         });
     }
@@ -4111,6 +4139,47 @@ void MainWindow::askForAScript()
     applyUpdates();
 }
 
+void MainWindow::buildCommandMenu(std::size_t heading)
+{
+    if (busy_ || heading >= commands_.size()) {
+        return;
+    }
+    QMenu* menu = commands_[heading];
+    menu->clear();
+    for (const QtCommandEntry& entry : host_->command_menu(heading)) {
+        // The chord is shown after a tab, which `QMenu` lays out as the shortcut column, and is
+        // never installed with `setShortcut`: the key already reaches the table through
+        // `keyPressEvent`, and a shortcut would take it from a placed field that has the keyboard
+        // (ADR 4140).
+        QString label = text(entry.label);
+        if (entry.key != 0) {
+            Qt::KeyboardModifiers held;
+            if (entry.shift) {
+                held |= Qt::ShiftModifier;
+            }
+            if (entry.ctrl) {
+                held |= Qt::ControlModifier;
+            }
+            const QKeySequence chord(QKeyCombination(held, static_cast<Qt::Key>(entry.key)));
+            label += QLatin1Char('\t') + chord.toString(QKeySequence::NativeText);
+        }
+        QAction* action = menu->addAction(label);
+        if (entry.checkable) {
+            action->setCheckable(true);
+            action->setChecked(entry.checked);
+        }
+        const std::size_t index = entry.index;
+        connect(action, &QAction::triggered, this, [this, index] {
+            if (busy_) {
+                return;
+            }
+            Busy guard(busy_);
+            host_->choose_command(index);
+            applyUpdates();
+        });
+    }
+}
+
 void MainWindow::buildRestrictionsMenu()
 {
     if (busy_ || scopes_.empty()) {
@@ -4318,6 +4387,44 @@ rust::Vec<rust::String> window_checks(rust::Box<Host> host, rust::Str chosen)
         if (read(actions[at]->toolTip(), false) != names[at]) {
             fail(QStringLiteral("the toolbar button for %1 has the tooltip \"%2\"")
                      .arg(names[at], actions[at]->toolTip()));
+        }
+    }
+
+    // 2392-Q10: the key table's commands are on the menu bar, ahead of the levels, each with its
+    // chord shown in the shortcut column and none installed as a shortcut; and the panel's entry,
+    // chosen, does what its key does (ADR 4140).
+    {
+        const QStringList headings = {QStringLiteral("Document"), QStringLiteral("Edit"),
+                                      QStringLiteral("View"), QStringLiteral("Go")};
+        const QList<QAction*> bar = window.menus_->actions();
+        for (qsizetype at = 0; at < headings.size(); ++at) {
+            const QString title = at < bar.size() ? bar[at]->text() : QString();
+            if (title != headings[at]) {
+                fail(QStringLiteral("the menu bar's heading %1 is \"%2\"").arg(headings[at], title));
+            }
+        }
+        QAction* panel = nullptr;
+        qsizetype shortcuts = 0;
+        for (std::size_t heading = 0; heading < window.commands_.size(); ++heading) {
+            window.buildCommandMenu(heading);
+            for (QAction* entry : window.commands_[heading]->actions()) {
+                shortcuts += entry->shortcut().isEmpty() ? 0 : 1;
+                if (entry->text() == QStringLiteral("Pages panel\tO")) {
+                    panel = entry;
+                }
+            }
+        }
+        if (shortcuts != 0) {
+            fail(QStringLiteral("%1 command entries install a shortcut").arg(shortcuts));
+        }
+        if (panel == nullptr) {
+            fail(QStringLiteral("the View menu has no \"Pages panel\" entry showing the O key"));
+        } else {
+            const bool before = window.host_->chrome().other_windows;
+            panel->trigger();
+            if (window.host_->chrome().other_windows == before) {
+                fail(QStringLiteral("the \"Pages panel\" entry did not move the panel"));
+            }
         }
     }
 

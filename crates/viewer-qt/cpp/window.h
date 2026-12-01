@@ -622,6 +622,11 @@ private:
     /// only way the ticks can be right: the levels change while the window is up, and a menu built
     /// once would show the levels the program launched with.
     void buildRestrictionsMenu();
+    /// Fills the command menu under `heading` in, immediately before it is shown: the key table's
+    /// commands, from `viewer_host::menu::ENTRIES`, each with its chord shown beside it (review
+    /// 2392-Q10, ADR 4140). Built when opened for `buildRestrictionsMenu`'s reason: a toggle's
+    /// tick is the state it is in then.
+    void buildCommandMenu(std::size_t heading);
     /// The third-party notices this binary is obliged to carry, in a window of their own.
     ///
     /// A licence obligation with a surface: `pdf-font` compiles the standard 14 font programs
@@ -789,6 +794,8 @@ private:
     QMenuBar* menus_ = nullptr;
     /// The two menus in it, in `viewer_host::Scope::ALL`'s order, refilled when one is opened.
     std::vector<QMenu*> scopes_;
+    /// The command menus, in `viewer_host::menu::Heading::ALL`'s order, ahead of the scopes.
+    std::vector<QMenu*> commands_;
     /// The string in it.
     QLineEdit* needle_;
     std::vector<QWidget*> controls_;
