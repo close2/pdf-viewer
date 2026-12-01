@@ -1246,10 +1246,11 @@ fn a_fan_out_whose_middle_form_states_an_unknown_keyword_is_decided_once_per_for
     assert_decided_once(&document, "\"zz\"");
 }
 
-/// A fan-out whose leaf shows text in no font is read at every invocation, because what it reports
-/// counts them: `Text`'s operations are every text-showing operation the page met with no font
-/// selected, so a second reading says something the first did not (the fuzz target's slow unit
-/// `4ebcaa2b`, whose fan-out shows such text; ADR 4103). Ten levels are 512 readings of the leaf.
+/// A fan-out whose leaf shows text with no `Tf` of its own is read at every invocation, because the
+/// font in force there is the invoker's, which the leaf's bytes do not decide; and every show is
+/// counted: `Text`'s operations are every text-showing operation the page met with no font
+/// selected (the fuzz target's slow unit `4ebcaa2b`, whose fan-out shows such text; ADR 4103, ADR
+/// 4183). Ten levels are 512 readings of the leaf.
 #[test]
 fn a_fan_out_whose_leaf_shows_text_in_no_font_counts_every_reading() {
     let document = fan_out_of_forms(
@@ -1432,6 +1433,121 @@ fn a_form_at_one_depth_under_two_chains_says_what_each_chain_says() {
         reported.contains("NestingCycle") && reported.contains("MAX_FORM_DEPTH"),
         "under /A the bound is a cycle and under /B a depth: {reported}"
     );
+}
+
+/// A fan-out whose middle form shows text under a font name its resources do not define is read in
+/// time linear in its forms, and every show its paths make is counted (the `page` fuzz target's slow
+/// unit `a6689d88`, ADR 4183).
+///
+/// ISO 32000-2 §9.3.1's Table 103 has a show draw with the font `Tf` set, and `/T3` names nothing
+/// here: no `/Font` entry and none of §9.6.2.2's fourteen. So the show draws nothing in any state the
+/// form is invoked in, and its report — the name that reaches no font, and the count of shows that
+/// drew nothing — is the same at every invocation but for the count. §8.10.1 runs the form at every
+/// `Do`, and the level-thirty form is invoked 2^30 times, so 2^30 shows are what the page states.
+#[test]
+fn a_fan_out_whose_middle_form_shows_text_under_no_font_is_decided_once_per_form() {
+    let document = fan_out_damaged_at(30, &|object| {
+        object.replacen(
+            "/F Do /F Do",
+            "/F Do BT /T3 24 Tf 10 10 Td (AAAA) Tj ET /F Do",
+            1,
+        )
+    });
+    let interpretation = assert_decided_once(&document, "T3");
+    assert!(
+        interpretation
+            .unsupported
+            .contains(&pdf_model::Unsupported::Text {
+                operations: 1 << 30
+            }),
+        "every one of the 2^30 shows is counted: {:?}",
+        interpretation.unsupported
+    );
+}
+
+/// …and the fuzz unit's own shape: a form that invokes the next once, after which another file's
+/// header and objects run on as keywords Table 50 does not list, and then the text object. The
+/// dictionary among them states a reference, which §7.8.2 does not admit in a content stream: the
+/// repair lexing it needed is logged at the form's own site, once.
+#[test]
+fn a_fan_out_whose_middle_form_runs_on_into_a_fontless_text_object_is_decided_once_per_form() {
+    let document = fan_out_damaged_at(28, &|object| {
+        object.replacen(
+            "/F Do /F Do",
+            "/F Do%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+             BT /T3 24 Tf (AAAA) Tj ET",
+            1,
+        )
+    });
+    let interpretation = assert_decided_once(&document, "\"obj\"");
+    assert!(
+        interpretation
+            .unsupported
+            .contains(&pdf_model::Unsupported::Text {
+                operations: 1 << 28
+            }),
+        "every one of the 2^28 shows is counted: {:?}",
+        interpretation.unsupported
+    );
+    let at =
+        "model/inline-object-malformed at Content(Some(ObjectId { number: 34, generation: 0 }))";
+    let logged: Vec<String> = document
+        .repairs()
+        .iter()
+        .map(|repair| format!("{} at {:?}", repair.class.name, repair.at))
+        .collect();
+    assert_eq!(
+        logged.iter().filter(|line| **line == at).count(),
+        1,
+        "{at} is logged once: {logged:?}"
+    );
+}
+
+/// The controls: a form whose text draws is read at every invocation, and so is one that shows
+/// under a font it did not set itself — the font in force at a `Do` is the invoker's (§8.10.1's
+/// step a) saves the state, it does not reset it), so the scan cannot know it draws nothing.
+///
+/// Each fan-out is four levels deep and states the text at level two, which is invoked four times,
+/// and the marks it draws are four times those of the same text stated at level zero, invoked once.
+#[test]
+fn a_form_whose_text_may_draw_is_read_at_every_invocation() {
+    let drawn = |level: usize, page_content: &str, form_text: &str| {
+        let form_text = form_text.to_owned();
+        let document = edited_fan_out_of_forms(
+            4,
+            "/F Do /F Do",
+            &Leaf::Plain(String::new()),
+            page_content,
+            &|at, object| {
+                if at == level {
+                    object.replacen("/F Do /F Do", &format!("/F Do {form_text} /F Do"), 1)
+                } else {
+                    object
+                }
+            },
+        );
+        let (interpretation, _) = timed(&document);
+        interpretation.display_list.command_count()
+    };
+    for (page_content, form_text) in [
+        // §9.6.2.2's fourteen are fonts whether or not the resources name them.
+        ("/F Do", "BT /Helvetica 12 Tf (x) Tj ET"),
+        // The page's font, in force at the `Do`.
+        ("BT /Helvetica 12 Tf ET /F Do", "BT (x) Tj ET"),
+        // A font that draws nothing, set inside a save and gone at its restore.
+        (
+            "BT /Helvetica 12 Tf ET /F Do",
+            "q BT /T3 12 Tf (y) Tj ET Q BT (x) Tj ET",
+        ),
+    ] {
+        let once = drawn(0, page_content, form_text);
+        assert!(once > 0, "{form_text} draws under {page_content}");
+        assert_eq!(
+            drawn(2, page_content, form_text),
+            4 * once,
+            "{form_text} draws at each of four invocations under {page_content}"
+        );
+    }
 }
 
 /// A form drawn a second time inside itself is not a cycle when what it invokes changes, and it
