@@ -397,7 +397,8 @@ impl ApplicationHandler for App {
             // Hidden from view entirely, or back: §12.4.4.1's clock parks (ADR 2300).
             WindowEvent::Occluded(occluded) => self.occlusion(occluded),
 
-            _ => {}
+            // A file dropped on the window, and the events this window does not answer.
+            other => self.dropped(other),
         }
         // Closing the last document is closing the window, and this is where that happens: the
         // key table hands out a `WindowAct` and has no event loop to reach (ADR 1264).

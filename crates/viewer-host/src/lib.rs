@@ -124,6 +124,12 @@
 //!   both toolkit hosts answer alike over it, provided by one trait whose required methods are what
 //!   a toolkit does differently inside them: the sentence said, the command dispatched, the next
 //!   open deferred (ADR 1920).
+//! - [`annotating`] — the press that draws §12.5.6.6's free text rectangle or places §12.5.6.15's
+//!   file, and the press that goes back into a free text annotation to retype it (ADR 4148).
+//! - [`attaching`] — §7.11.4's files put into a document and taken out of it from a window's menu:
+//!   the chosen file read and named, and the names a removal is chosen from (ADR 4147).
+//! - [`dropping`] — a dropped file turned into the path [`open_chosen`] opens, and a dropped
+//!   address refused by name rather than fetched (ADR 4149).
 //! - [`trace`] — `--trace=<topics>`, in the line format `viewer-ui` prints, so that two hosts'
 //!   launch timelines can be read side by side. `CLAUDE.md` makes the launch path a measured
 //!   thing and a host is a program a person runs.
@@ -138,13 +144,16 @@
 
 #![forbid(unsafe_code)]
 
+pub mod annotating;
 pub mod archiving;
 pub mod arrangement;
+pub mod attaching;
 pub mod clock;
 pub mod copying;
 pub mod cursor;
 pub mod documents;
 pub mod drawing;
+pub mod dropping;
 pub mod fit;
 pub mod form;
 pub mod geometry;
@@ -183,7 +192,9 @@ pub mod trusted_list_fetch;
 pub mod video;
 pub mod wheel;
 
+pub use annotating::{Annotating, Placed};
 pub use arrangement::next_layout;
+pub use attaching::Files;
 pub use clock::{Clock, face, face_target};
 /// The host-side escape and the update check every host applies to a confined worker's words
 /// and bytes (review 2385, ADRs 4039 and 4040).
@@ -192,6 +203,7 @@ pub use copying::{ContentOrder, Copied, copied};
 pub use cursor::Under;
 pub use documents::{Arrivals, Arriving, Close, Documents, Named};
 pub use drawing::{DrawRequest, Drawing, Finished, Partial};
+pub use dropping::{dropped, dropped_path};
 pub use fit::ControlFit;
 pub use form::{
     Clicked, Commit, ControlKind, Pressed, TypedPaths, clicked, commit_of, control_kind, pressed,

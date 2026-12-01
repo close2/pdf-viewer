@@ -156,6 +156,9 @@ pub struct Showing {
     /// and what the answer says — and what is a toolkit's is the press and the status line
     /// (ADR 1191).
     pub measuring: crate::Measuring,
+    /// §12.5.6.6's rectangle or §12.5.6.15's file being put on the page: whether a press is the
+    /// gesture's rather than the selection's ([`crate::Annotating`], ADR 4148).
+    pub annotating: crate::Annotating,
     /// Table 29's arrangement, as this window last asked for it.
     ///
     /// Kept because `l` *cycles*: the value in force is the viewer's, and a host that wanted to
@@ -205,6 +208,7 @@ impl Showing {
             caption: String::new(),
             titled: None,
             measuring: crate::Measuring::default(),
+            annotating: crate::Annotating::default(),
             layout: pdf_model::viewer_preferences::PageLayout::SinglePage,
             departures: viewer_core::RestrictionOverride::NONE,
             catalog_due: false,

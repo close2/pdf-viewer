@@ -37,6 +37,7 @@
 //! path. What a document asks of this machine is carried out by `viewer_host::native_window` for
 //! every window, and this one holds the dialogue (ADR 2105).
 
+mod annotating;
 mod archiving;
 mod drawing;
 pub use drawing::device_lane;
@@ -283,6 +284,9 @@ pub struct Host {
     /// Ctrl + V pastes into a field — and this host pastes with `QLineEdit`'s own binding, so
     /// there is nothing here to keep.
     clipboard: String,
+    /// §12.5.6.6's annotation the free text editor is up on, and what it said when the editor
+    /// opened, which the editor starts from (ADR 4148).
+    free_text: Option<(pdf_syntax::ObjectId, String)>,
 }
 
 impl std::fmt::Debug for Host {
@@ -333,6 +337,8 @@ fn nothing_changed() -> QtUpdate {
         archive_dialogue: false,
         documents: false,
         choose_document: false,
+        files: 0,
+        free_text: false,
         placement: false,
         beep: false,
         list_opens: -1,
@@ -461,6 +467,7 @@ impl Host {
             // Table 147's and Table 29's own defaults, replaced by what the catalog states the
             // moment the document opens.
             clipboard: String::new(),
+            free_text: None,
         })
     }
 }
