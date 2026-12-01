@@ -181,6 +181,17 @@ public sealed partial class MainWindow : Window
         Settle();
     }
 
+    private void NavigationInvoked(Microsoft.UI.Xaml.Controls.NavigationView sender,
+        Microsoft.UI.Xaml.Controls.NavigationViewItemInvokedEventArgs args)
+    {
+        // The settings item is the preferences chord pressed, so the window owes the dialogue
+        // holding what it holds now, as the menu and the key put it up in GTK and Qt (ADR 4191).
+        if (args.IsSettingsInvoked && window is QuorraWindow open)
+        {
+            Guard("the preferences opened", () => Press(open, Native.QUORRA_KEY_P, true, true));
+        }
+    }
+
     private void OnPageSizeChanged(object sender, SizeChangedEventArgs e) => Guard("a resize", Resize);
 
     private void Resize()
@@ -406,6 +417,7 @@ public sealed partial class MainWindow : Window
             case Native.QUORRA_OWED_ARCHIVE:
             case Native.QUORRA_OWED_SCRIPT:
             case Native.QUORRA_OWED_PRINT:
+            case Native.QUORRA_OWED_PREFERENCES:
                 dialogs.Enqueue(owed);
                 break;
             case Native.QUORRA_OWED_SCRIPT_WITHDRAWN:
@@ -590,6 +602,9 @@ public sealed partial class MainWindow : Window
                     Close();
                     return;
                 }
+                break;
+            case Native.QUORRA_ACT_PREFERENCES:
+                // The window owes a PREFERENCES record, which Settle routes to the dialogues.
                 break;
             default:
                 Say($"{Library.ActName(act)}: not in this window yet (RFC 0010 step N3a)");

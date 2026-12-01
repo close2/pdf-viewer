@@ -617,6 +617,10 @@ pub mod ffi {
         /// `free_text` is what it says now, and the accepted text goes to `set_free_text`
         /// (ADR 4148).
         free_text: bool,
+        /// The preferences dialogue should be put up: `preference_author` and `preference_memo`
+        /// are what its two entries hold, and the accepted entries go to `preferences_set`. A flag
+        /// for `choose_document`'s reason (ADR 4191).
+        preferences: bool,
         /// The find bar should be shown and given the keyboard.
         ///
         /// `f` and `/` mean this in all three hosts since ADR 0526, and it is a flag for
@@ -1169,6 +1173,12 @@ pub mod ffi {
         fn free_text(self: &Host) -> String;
         /// The free text editor was accepted with `text`.
         fn set_free_text(self: &mut Host, text: &str);
+        /// The annotation author the preferences dialogue starts on, empty for none.
+        fn preference_author(self: &Host) -> String;
+        /// The memo budget the preferences dialogue starts on, in whole mebibytes.
+        fn preference_memo(self: &Host) -> String;
+        /// The preferences dialogue was accepted with `author` and `memo` in its two entries.
+        fn preferences_set(self: &mut Host, author: &str, memo: &str);
         /// One URI or path of a drop on the window, as `QUrl::FullyEncoded` spells it: a file on
         /// this machine opens beside the document in front, and anything else is refused by name
         /// (ADR 4149).

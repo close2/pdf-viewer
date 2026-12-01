@@ -386,6 +386,10 @@ pub enum WindowAct {
     /// Put the archive chooser up again in a window that has chosen, so that the next conversion
     /// is to another target or under another profile ([`crate::archiving::Choosing`], ADR 1985).
     ChooseArchive,
+    /// Put up the preferences dialogue: the annotation author and the document memo's budget
+    /// ([`crate::preferences`], ADR 4191). A dialogue is a window of its own, so this goes away
+    /// while a presentation is running, as [`Self::ChooseArchive`] does.
+    Preferences,
     /// Leave full screen, which is what Escape means while one is running.
     LeaveFullScreen,
     /// Move on to the next of Table 29's six arrangements ([`crate::arrangement`]).
@@ -689,6 +693,15 @@ pub fn ctrl_meaning(key: Key, held: Modifiers, mode: Mode) -> Option<Meaning> {
         Key::S => Meaning::Send(Command::Save),
         // §7.6.4.2's bit 3 is asked by the message this act sends once the window knows what
         // sheet the person chose; the key names the job (ADR 1180).
+        // The preferences dialogue on the letter it is named after, with Control and Shift as the
+        // archive chooser's row has them, and gone while a presentation runs for that row's reason
+        // (ADR 4191). Before Print's row, which takes every other Control + P.
+        Key::P if held.shift => {
+            if matches!(mode, Mode::Presenting) {
+                return None;
+            }
+            Meaning::Window(WindowAct::Preferences)
+        }
         Key::P => Meaning::Window(WindowAct::Print),
         // Three rows go away while a presentation is running, and for one reason: Table 29's
         // `FullScreen` shows "no menu bar, window controls, or any other window visible", so the
@@ -1261,7 +1274,8 @@ mod tests {
             meaning(Key::F, Modifiers::CTRL, Mode::Reading, Waiting::Nothing),
             Some(Meaning::Window(WindowAct::Find))
         ));
-        // Shift is not read with Control, so a third key held down asks for no fifth meaning.
+        // Shift with Control and P is the preferences dialogue, on the archive chooser's rule of
+        // Control and Shift on the letter a dialogue is named after (ADRs 1985, 4191).
         assert!(matches!(
             meaning(
                 Key::P,
@@ -1272,7 +1286,7 @@ mod tests {
                 Mode::Reading,
                 Waiting::Nothing
             ),
-            Some(Meaning::Window(WindowAct::Print))
+            Some(Meaning::Window(WindowAct::Preferences))
         ));
         // Table 29's `FullScreen` shows "no menu bar, window controls, or any other window
         // visible", so the find bar's row goes with its unmodified key.

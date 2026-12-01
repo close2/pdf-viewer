@@ -171,6 +171,7 @@ pub mod panel;
 pub mod password;
 pub mod policy;
 pub mod popup;
+pub mod preferences;
 pub mod presentation;
 pub mod presentation_pump;
 pub mod print_submission;
@@ -254,6 +255,7 @@ pub use policy::{
     handing_without_helper, is_a_sound,
 };
 pub use popup::Window;
+pub use preferences::Preferences;
 pub use presentation::{Chrome, Placing, Presenting, centred, fitted};
 pub use presentation_pump::{PresentationPump, Turned};
 pub use printing::Defaults as PrintDefaults;

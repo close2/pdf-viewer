@@ -155,4 +155,20 @@ impl Host {
             Err(refused) => self.say(&refused),
         }
     }
+
+    /// The annotation author the preferences dialogue starts on (ADR 4191).
+    pub(crate) fn preference_author(&self) -> String {
+        self.state.preferences.author_text()
+    }
+
+    /// The memo budget the preferences dialogue starts on, in mebibytes (ADR 4191).
+    pub(crate) fn preference_memo(&self) -> String {
+        self.state.preferences.memo_text()
+    }
+
+    /// The preferences dialogue's two entries as the reader accepted them (ADR 4191).
+    pub(crate) fn preferences_set(&mut self, author: &str, memo: &str) {
+        use viewer_host::native_window::NativeWindow;
+        self.preferences_chosen(author, memo);
+    }
 }

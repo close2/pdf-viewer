@@ -406,6 +406,9 @@ pub struct WindowState {
     /// Held here for [`Self::separations`]' reason, off when a window opens as A738 requires, and
     /// moved by [`crate::menu`]'s toggle (ADR 4141).
     pub null_font_substitute: bool,
+    /// The annotation author and the document memo's budget, as the command line started them
+    /// and the preferences dialogue last set them (ADR 4191).
+    pub preferences: crate::Preferences,
     /// §12.6.4.8: what this window does when a link asks for a URI, per `--links=`.
     ///
     /// The other direction from [`Self::restrictions`], and that is why it is a second value
@@ -552,6 +555,7 @@ impl WindowState {
             separations: settings.separations,
             guidelines: false,
             null_font_substitute: false,
+            preferences: crate::Preferences::default(),
             links: settings.links,
             remote_documents: settings.remote_documents,
         }
@@ -578,6 +582,15 @@ impl WindowState {
     #[must_use]
     pub fn trusting(self, trusting: crate::Trusting) -> Self {
         Self { trusting, ..self }
+    }
+
+    /// The same state, its preferences what the command line stated (ADR 4191).
+    #[must_use]
+    pub fn preferring(self, preferences: crate::Preferences) -> Self {
+        Self {
+            preferences,
+            ..self
+        }
     }
 
     /// The same state, with the document opening on its own thread (ADR 1811).
@@ -1986,9 +1999,23 @@ pub trait NativeWindow {
         } else {
             Vec::new()
         };
+        // And the preferences dialogue's two, for the same reason (ADR 4191).
+        let preferred: Vec<Event> = {
+            let state = self.state_mut();
+            let again = state.preferences.again();
+            again
+                .into_iter()
+                .flat_map(|command| state.viewer.handle(command).collect::<Vec<_>>())
+                .collect()
+        };
         let resized: Vec<Event> = self.state_mut().viewer.handle(resize).collect();
         let mut queue = VecDeque::new();
-        for event in opened.into_iter().chain(substitute).chain(resized) {
+        for event in opened
+            .into_iter()
+            .chain(substitute)
+            .chain(preferred)
+            .chain(resized)
+        {
             self.react(event, &mut queue);
         }
         self.drain(queue);
@@ -2666,6 +2693,27 @@ pub trait NativeWindow {
     /// Puts the six targets and the shipped profiles in front of the person, in this toolkit's
     /// dialogue; the answer is [`Self::archive_chosen`], or nothing where it was closed.
     fn offer_to_archive(&mut self, choosing: crate::archiving::Choosing);
+
+    /// Puts the preferences dialogue up in this toolkit's own form: an entry for the annotation
+    /// author holding [`crate::Preferences::author_text`] and one for the memo budget holding
+    /// [`crate::Preferences::memo_text`]. The answer is [`Self::preferences_chosen`], or nothing
+    /// where it was closed (ADR 4191).
+    fn offer_preferences(&mut self);
+
+    /// The person accepted the preferences dialogue with `author` and `memo` in its two entries:
+    /// both reach every open document and every later one, and the window says so, or says why the
+    /// budget was refused and changes neither (ADR 4191).
+    fn preferences_chosen(&mut self, author: &str, memo: &str) {
+        match self.state_mut().preferences.set(author, memo) {
+            Ok((commands, said)) => {
+                for command in commands {
+                    self.dispatch(command);
+                }
+                self.say(&said);
+            }
+            Err(refused) => self.say(&refused),
+        }
+    }
 
     /// The person chose a target and a profile: the window keeps the choice for its life, says
     /// so, and asks for the conversion (ADR 1966).

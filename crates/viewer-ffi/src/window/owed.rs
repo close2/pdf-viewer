@@ -82,11 +82,15 @@ pub enum OwedKind {
     /// the URL, and `quorra_window_open_failed` is called where it was not opened (ADRs 3217,
     /// 3280).
     OpenUri = 19,
+    /// The preferences dialogue: `quorra_owed_text` is the annotation author's entry, a line
+    /// feed, and the memo budget's in mebibytes, and `quorra_window_preferences` is the answer
+    /// (ADR 4191).
+    Preferences = 20,
 }
 
 impl OwedKind {
     /// How many kinds this build defines: `QUORRA_OWED_KIND_COUNT`.
-    pub const COUNT: u32 = 20;
+    pub const COUNT: u32 = 21;
 
     /// The number the header declares, as C sees it.
     #[must_use]
@@ -118,6 +122,7 @@ impl OwedKind {
             17 => Self::ListOpens,
             18 => Self::OpenFile,
             19 => Self::OpenUri,
+            20 => Self::Preferences,
             _ => return None,
         })
     }
@@ -146,6 +151,7 @@ impl OwedKind {
             Self::ListOpens => "list opens\0",
             Self::OpenFile => "open file\0",
             Self::OpenUri => "open uri\0",
+            Self::Preferences => "preferences\0",
         }
     }
 }
@@ -225,6 +231,8 @@ pub(crate) enum Owed {
     OpenFile(String),
     /// A URL for the platform's opener.
     OpenUri(String),
+    /// The preferences dialogue's two entries, a line feed between them.
+    Preferences(String),
 }
 
 impl Owed {
@@ -252,6 +260,7 @@ impl Owed {
             Self::ListOpens(_) => OwedKind::ListOpens,
             Self::OpenFile(_) => OwedKind::OpenFile,
             Self::OpenUri(_) => OwedKind::OpenUri,
+            Self::Preferences(_) => OwedKind::Preferences,
         }
     }
 
@@ -266,6 +275,7 @@ impl Owed {
             | Self::ListOpens(text)
             | Self::OpenFile(text)
             | Self::OpenUri(text)
+            | Self::Preferences(text)
             | Self::Password { words: text, .. }
             | Self::Script { title: text, .. }
             | Self::Print { words: text, .. }

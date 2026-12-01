@@ -339,6 +339,7 @@ fn nothing_changed() -> QtUpdate {
         choose_document: false,
         files: 0,
         free_text: false,
+        preferences: false,
         placement: false,
         beep: false,
         list_opens: -1,
@@ -505,6 +506,10 @@ impl NativeWindow for Host {
 
     fn offer_to_archive(&mut self, choosing: viewer_host::archiving::Choosing) {
         self.offer_the_archive_choice(choosing);
+    }
+
+    fn offer_preferences(&mut self) {
+        self.update.preferences = true;
     }
 
     fn opened(&mut self, document: DocumentId, pages: usize, queue: &mut VecDeque<Command>) {

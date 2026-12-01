@@ -327,6 +327,10 @@ internal sealed unsafe partial class QuorraWindow : IDisposable
     internal void Archive(int target, int profile) =>
         Library.Check("quorra_window_archive", Native.quorra_window_archive(handle, target, profile));
 
+    /// <summary>The answer to a PREFERENCES record: the author's name (empty for none) and the memo budget in whole MiB as text ("0" for none).</summary>
+    internal void Preferences(string author, string memo) =>
+        Library.Check("quorra_window_preferences", Native.quorra_window_preferences(handle, author, memo));
+
     /// <summary>The answer to a SCRIPT record, as a QUORRA_SCRIPT_ANSWER_*.</summary>
     internal void AnswerScript(ulong document, uint how) =>
         Library.Check(
@@ -860,5 +864,6 @@ internal sealed unsafe partial class QuorraWindow : IDisposable
         or Native.QUORRA_OWED_CLIPBOARD
         or Native.QUORRA_OWED_ARCHIVE
         or Native.QUORRA_OWED_SCRIPT
-        or Native.QUORRA_OWED_PRINT;
+        or Native.QUORRA_OWED_PRINT
+        or Native.QUORRA_OWED_PREFERENCES;
 }

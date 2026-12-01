@@ -82,6 +82,9 @@ pub struct Launch {
     archive: Option<viewer_core::Archiving>,
     /// The reader's words for whom it believes, kept for the trusted lists' fetch (ADR 2886).
     trusting: crate::Trusting,
+    /// The annotation author and the memo budget the words stated, which the window's dialogue
+    /// starts from (ADR 4191).
+    preferences: crate::Preferences,
     /// What the thread refused, where [`Refusals::Held`] keeps it for the join to say.
     refused: Option<std::sync::mpsc::Receiver<String>>,
     /// Who plays the window's sounds, as the core was told (ADRs 3350, 3417).
@@ -129,6 +132,7 @@ impl Launch {
         let drawing_ahead = ahead.clone();
         let archive = reader.archive.clone();
         let trusting = reader.trusting();
+        let preferences = crate::Preferences::stated(&reader);
         let (refusals, refused) = match refusals {
             Refusals::Held => {
                 let (sending, held) = std::sync::mpsc::channel();
@@ -185,6 +189,7 @@ impl Launch {
             anticipated,
             archive,
             trusting,
+            preferences,
             refused,
             hearing,
         }
@@ -210,6 +215,7 @@ impl Launch {
         )
         .archiving(self.archive)
         .trusting(self.trusting)
+        .preferring(self.preferences)
         .heard_by(self.hearing)
         .refusing(self.refused)
         .opening(self.anticipated)

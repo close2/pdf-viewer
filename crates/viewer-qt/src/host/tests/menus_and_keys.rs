@@ -128,3 +128,31 @@ fn the_null_font_toggle_draws_the_text_in_the_substitute() {
     assert_eq!(without, 0, "§7.3.9: no font, so nothing is shown");
     assert!(with > 0, "A738: the substitute draws the text");
 }
+
+/// **The preferences entry puts Qt's dialogue up**, and what the dialogue hands back sets the
+/// annotation author and the memo budget, saying so without repeating the name; a budget that is
+/// no number is said and changes neither (ADR 4191). Before, neither was reachable from the window.
+#[test]
+fn the_preferences_entry_asks_for_the_dialogue_and_its_answer_sets_both() {
+    let mut host = opened(&super::committed());
+    let entry = viewer_host::menu::ENTRIES
+        .iter()
+        .position(|entry| entry.label == "Preferences…")
+        .expect("the Document menu carries the preferences");
+    host.take_update();
+    host.choose_command(entry);
+    assert!(
+        host.take_update().preferences,
+        "the entry asks for the dialogue"
+    );
+    assert_eq!(host.preference_author(), "");
+    assert_eq!(host.preference_memo(), "64");
+    host.preferences_set("Ada Reader", "8");
+    assert_eq!(host.preference_author(), "Ada Reader");
+    assert_eq!(host.preference_memo(), "8");
+    assert!(host.status().contains("8 MiB"), "{}", host.status());
+    assert!(!host.status().contains("Ada"), "{}", host.status());
+    host.preferences_set("Grace", "lots");
+    assert_eq!(host.preference_author(), "Ada Reader");
+    assert!(host.status().contains("not a budget"), "{}", host.status());
+}
