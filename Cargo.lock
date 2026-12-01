@@ -4311,6 +4311,7 @@ dependencies = [
  "pdf-transform",
  "png",
  "rayon",
+ "rustix 1.1.6",
  "thiserror 2.0.21",
 ]
 

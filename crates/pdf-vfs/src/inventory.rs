@@ -12,7 +12,7 @@ use crate::cache::Cache;
 use crate::error::VfsError;
 use crate::layout::{Generator, Kind, Route};
 use crate::path;
-use crate::worker::{Answer, Query, Worker};
+use crate::worker::{Answer, Query};
 use crate::{Current, DirEntry, Embedded, mismatch};
 
 /// The row a path names, checked against what this document actually has.
@@ -154,7 +154,7 @@ pub(crate) fn attachments(current: &Current) -> Result<Arc<Vec<Embedded>>, VfsEr
     if let Some(known) = held.as_ref() {
         return Ok(Arc::clone(known));
     }
-    let Answer::Attachments(entries) = current.worker.ask(&Query::AttachmentInventory)? else {
+    let Answer::Attachments(entries) = current.ask(&Query::AttachmentInventory)? else {
         return Err(VfsError::Worker(mismatch(&Answer::Absent, "attachments")));
     };
     // **Who keeps the plain name is decided by the files themselves, not by where the
@@ -251,7 +251,7 @@ pub(crate) fn metadata_stream(
     if *known == Some(false) {
         return Ok(None);
     }
-    match current.worker.ask(&Query::MetadataStream)? {
+    match current.ask(&Query::MetadataStream)? {
         Answer::Bytes(bytes) => {
             *known = Some(true);
             Ok(Some(cache.put(current.generation, XMP, bytes)))
@@ -325,7 +325,7 @@ fn images(
     current: &Current,
     page: usize,
 ) -> Result<std::collections::BTreeMap<String, Vec<u8>>, VfsError> {
-    match current.worker.ask(&Query::ExtractImages { page })? {
+    match current.ask(&Query::ExtractImages { page })? {
         Answer::Files(files) => {
             if let Some(name) = files.keys().find(|name| !an_image_name(name)) {
                 return Err(VfsError::Worker(crate::worker::WorkerError::Refused(
