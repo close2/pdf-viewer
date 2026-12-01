@@ -39,7 +39,10 @@
 //! numbers, a `/BBox` of four, no `/Group`, `/Measure`, `/OC`, `/Ref` or structure entry. The form
 //! a page invokes is read up to its content by its own `Do` as always — its dictionary's effects
 //! are that `Do`'s — and only its content is what is not read. A stream ended short, damaged, lexed
-//! with a repair, or holding a cycle answers no to both questions, and is read.
+//! with a repair answers no to both questions, and is read. A form that reaches itself answers no
+//! to the second, and to the first answers as the forms of its cycle do together: a cycle among
+//! forms that mark nothing invokes the same forms in every state, so it is a chain with no bottom,
+//! and every reading of it reaches [`MAX_FORM_DEPTH`] (ADR 4167).
 //!
 //! # Which reports a form decided once may leave
 //!
@@ -58,11 +61,23 @@
 //!   and a compatibility section is the stream's own (`BX` and `EX` are not admitted here).
 //!
 //! The reports that do depend on the invocation are left to the reading: the nesting past
-//! [`MAX_FORM_DEPTH`], which depends on where the form is invoked and is answered by
-//! [`Answer::Yes`]'s depth; `Text`'s count of operations shown with no font, which counts
-//! invocations (and text is read anyway); and a marked-content sequence's record that a refusal
-//! happened inside it, which belongs to the sequence that invokes the form — so a form not read
-//! raises in the sequence what its one reading raised.
+//! [`MAX_FORM_DEPTH`], which depends on where the form is invoked; `Text`'s count of operations
+//! shown with no font, which counts invocations (and text is read anyway); and a marked-content
+//! sequence's record that a refusal happened inside it, which belongs to the sequence that invokes
+//! the form — so a form not read raises in the sequence what its one reading raised.
+//!
+//! # A form whose reading reaches the bound
+//!
+//! Where [`Answer::Yes`]'s depth says a reading would reach [`MAX_FORM_DEPTH`], `Interpreter::run`
+//! refuses the stream at the bound, and names it a cycle where that stream is on the chain of
+//! streams being run already and a depth where it is not (ADR 1411). That report depends on the
+//! invocation in exactly two things: the depth the form is invoked at, and which of the forms the
+//! reading can reach are on the chain above it — nothing else a form that marks nothing does can
+//! differ, since its `Do`s look up names in dictionaries no state selects. So such a form is read
+//! once a page for each depth and each such set ([`Bound`]), and left unread at every later `Do` that
+//! would read it the same way, raising what the reading raised. A fan-out that reaches the bound,
+//! and a cycle of forms that mark nothing, are then read in time linear in their forms times the
+//! depth, not in their paths (ADR 4167).
 //!
 //! What either answer misses is a form that is read: the price of a missed answer is time, and the
 //! time a hostile file can spend that way is the reader's to stop (ADR 1809, ADR 4077).
@@ -97,9 +112,10 @@ enum Answer {
     Yes { below: usize, reports: bool },
     /// No — or not decidable from the bytes, which is the same answer.
     No,
-    /// Being decided further up this scan's own stack: a form reached again is a cycle, and a
-    /// cycle is read, which is where it is reported.
-    Deciding,
+    /// Being decided further up this scan's own stack, `at` forms below the form that asked: a form
+    /// reached again is a cycle. Asked whether it marks, the cycle answers as its forms do together,
+    /// and with no bottom; asked whether it leaves only marks, it is read.
+    Deciding { at: usize },
 }
 
 /// A form as it is remembered: the stream, held so that no other allocation can take its address
@@ -112,15 +128,38 @@ struct Known {
     _resources: Arc<Dictionary>,
     /// The answer, or [`Answer::Deciding`] while it is being reached.
     answer: Answer,
+    /// Where the answer holds only once a form further up this scan's stack is decided — the depth
+    /// of the highest form being decided that this one reaches — and `None` where it is final.
+    within: Option<usize>,
+    /// The stream as `Interpreter::run`'s chain names it, the address of its bytes; `None` until
+    /// it is scanned (a form that does not decode is never on the chain).
+    identity: Option<usize>,
+    /// The forms its `Do`s reach, as keys of the same table: what [`Bound`] follows.
+    reaches: Vec<FormKey>,
+}
+
+/// A form's key in [`FormVerdicts`]: its stream's address and the page resources' address.
+type FormKey = (usize, usize);
+
+/// What the report a reading leaves at [`MAX_FORM_DEPTH`] depends on: the depth the form's content
+/// is read at, and those of the streams on the chain above it that the form can reach — sorted, as
+/// `Interpreter::run`'s question of the chain is one of membership (ADR 4167).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct Bound {
+    /// `Interpreter::nesting` at the `Do`.
+    nesting: usize,
+    /// The chain's streams the form reaches, as identities.
+    reached_on_chain: Box<[usize]>,
 }
 
 /// The form a `Do` names, as the page's reports of its one reading know it: the stream's address and
-/// the page resources' address, as [`FormVerdicts`] keys them, and the object the `Do` reached it
-/// through, which is the content site the reading's own `Do`s log at.
-type SaidKey = (usize, usize, Option<ObjectId>);
+/// the page resources' address, as [`FormVerdicts`] keys them, the object the `Do` reached it
+/// through, which is the content site the reading's own `Do`s log at, and — for a reading that
+/// reaches the bound — the [`Bound`] it reaches it under.
+type SaidKey = (usize, usize, Option<ObjectId>, Option<Bound>);
 
 /// What a `Do` does with a form's content.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Reading {
     /// Read it, as every form not decided here is read.
     Read,
@@ -140,18 +179,23 @@ pub(super) enum Reading {
 #[derive(Debug, Clone, Default)]
 pub(super) struct FormVerdicts {
     /// Answers to [`Question::Markless`].
-    markless: HashMap<(usize, usize), Known>,
+    markless: HashMap<FormKey, Known>,
     /// Answers to [`Question::MarksOnly`].
-    marks_only: HashMap<(usize, usize), Known>,
+    marks_only: HashMap<FormKey, Known>,
     /// The forms read once for their reports (ADR 4103), each with how many notes its reading
     /// raised. No stream is held here: a key is in this table only once [`Self::markless`] holds
     /// its stream and its resources under the same two addresses.
     said: HashMap<SaidKey, usize>,
+    /// The forms answered while a form further up the scan's stack was still being decided, in the
+    /// order they were: each holds its answer [`Known::within`] the cycle it reaches.
+    provisional: Vec<FormKey>,
+    /// The identities each form whose reading reaches the bound can reach, found once a page.
+    reached: HashMap<FormKey, Arc<std::collections::HashSet<usize>>>,
 }
 
 impl FormVerdicts {
     /// The table for `question`.
-    fn table(&mut self, question: Question) -> &mut HashMap<(usize, usize), Known> {
+    fn table(&mut self, question: Question) -> &mut HashMap<FormKey, Known> {
         match question {
             Question::Markless => &mut self.markless,
             Question::MarksOnly => &mut self.marks_only,
@@ -182,6 +226,10 @@ struct Scan {
     below: usize,
     /// Whether a reading leaves a report the file earns at every invocation (ADR 4103).
     reports: bool,
+    /// The depth of the highest form still being decided that this one reaches, if any.
+    within: Option<usize>,
+    /// The forms its `Do`s reach.
+    reaches: Vec<FormKey>,
 }
 
 impl Interpreter<'_> {
@@ -191,7 +239,8 @@ impl Interpreter<'_> {
     /// Unread where it leaves nothing in any state it is invoked in (ADR 4075), or where it leaves
     /// besides only reports the file earns at every invocation and this page has read it once
     /// already, in which case the notes its reading raised are raised again for the sequence that
-    /// encloses this `Do` (ADR 4103).
+    /// encloses this `Do` (ADR 4103). A form whose reading reaches [`MAX_FORM_DEPTH`] is so for each
+    /// [`Bound`] it is read under (ADR 4167).
     ///
     /// Always read wherever a ledger is kept: a ledger asks for every lookup every route makes,
     /// and a form not read makes none (ADR 1055).
@@ -200,32 +249,79 @@ impl Interpreter<'_> {
         stream: &Arc<Stream>,
         named: Option<ObjectId>,
     ) -> Reading {
-        if self.ledger.is_some() {
+        // A form invoked at the bound is refused by `run` before its content is read, in words that
+        // name the label this `Do` invoked it by (ADR 4104): two labels for one stream are two
+        // reports, and the refusal costs nothing to make again.
+        if self.ledger.is_some() || self.nesting >= MAX_FORM_DEPTH {
             return Reading::Read;
         }
-        match self.decide(Question::Markless, stream, 0) {
+        let form = (
+            Arc::as_ptr(stream) as usize,
+            Arc::as_ptr(&self.page_resources) as usize,
+        );
+        let bound = match self.decide(Question::Markless, stream, 0).0 {
             // The form's own content is read at `self.nesting`, and the deepest form below it one
-            // level per form further down; `run` reports a reading at `MAX_FORM_DEPTH`.
+            // level per form further down; `run` reports a reading at `MAX_FORM_DEPTH`, and what it
+            // reports there is the [`Bound`]'s to say (ADR 4167).
             Answer::Yes { below, .. } if self.nesting.saturating_add(below) >= MAX_FORM_DEPTH => {
-                Reading::Read
+                Some(Bound {
+                    nesting: self.nesting,
+                    reached_on_chain: self.reached_on_chain(form),
+                })
             }
-            Answer::Yes { reports: false, .. } => Reading::Unread,
-            Answer::Yes { reports: true, .. } => {
-                let key = (
-                    Arc::as_ptr(stream) as usize,
-                    Arc::as_ptr(&self.page_resources) as usize,
-                    named,
-                );
-                match self.forms.said.get(&key) {
-                    Some(&raised) => {
-                        self.notes_raised = self.notes_raised.saturating_add(raised);
-                        Reading::Unread
-                    }
-                    None => Reading::ReadOnce(key),
+            Answer::Yes { reports: false, .. } => return Reading::Unread,
+            Answer::Yes { reports: true, .. } => None,
+            Answer::No | Answer::Deciding { .. } => return Reading::Read,
+        };
+        let key = (form.0, form.1, named, bound);
+        match self.forms.said.get(&key) {
+            Some(&raised) => {
+                self.notes_raised = self.notes_raised.saturating_add(raised);
+                Reading::Unread
+            }
+            None => Reading::ReadOnce(key),
+        }
+    }
+
+    /// The streams on the chain above a `Do` that `form` can reach, sorted: what `run`'s question at
+    /// the bound — is the stream there on the chain already — asks of the chain above the form.
+    ///
+    /// The forms `form` reaches are found once a page, by following [`Known::reaches`] through the
+    /// table, which a form whose answer is yes has filled for every form below it.
+    fn reached_on_chain(&mut self, form: FormKey) -> Box<[usize]> {
+        let reached = if let Some(reached) = self.forms.reached.get(&form) {
+            Arc::clone(reached)
+        } else {
+            let mut identities = std::collections::HashSet::new();
+            let mut visited = std::collections::HashSet::new();
+            let mut pending: Vec<FormKey> = self
+                .forms
+                .markless
+                .get(&form)
+                .map_or_else(Vec::new, |known| known.reaches.clone());
+            while let Some(next) = pending.pop() {
+                if !visited.insert(next) {
+                    continue;
+                }
+                if let Some(known) = self.forms.markless.get(&next) {
+                    identities.extend(known.identity);
+                    pending.extend(known.reaches.iter().copied());
                 }
             }
-            Answer::No | Answer::Deciding => Reading::Read,
-        }
+            let reached = Arc::new(identities);
+            self.forms.reached.insert(form, Arc::clone(&reached));
+            reached
+        };
+        let mut on_chain: Vec<usize> = self
+            .chain
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|identity| reached.contains(identity))
+            .collect();
+        on_chain.sort_unstable();
+        on_chain.dedup();
+        on_chain.into_boxed_slice()
     }
 
     /// Records that the form [`Reading::ReadOnce`] named was read, raising `raised` notes: every
@@ -240,45 +336,85 @@ impl Interpreter<'_> {
             return false;
         }
         matches!(
-            self.decide(Question::MarksOnly, stream, 0),
+            self.decide(Question::MarksOnly, stream, 0).0,
             Answer::Yes { .. }
         )
     }
 
-    /// The answer to `question` for `stream`, found at most once per interpretation.
+    /// The answer to `question` for `stream`, found at most once per interpretation, and the depth
+    /// of the highest form still being decided that the answer depends on, if any.
     ///
     /// `depth` is how far below the form that asked this one is: past [`MAX_FORM_DEPTH`] a scan
     /// stops and answers no without remembering it, so the scan's own recursion is bounded as the
     /// interpreter's is, and a form reached only that deep is simply read.
-    fn decide(&mut self, question: Question, stream: &Arc<Stream>, depth: usize) -> Answer {
+    ///
+    /// A cycle is decided as one (ADR 4167). Every form of a cycle reaches every other, so whether
+    /// it marks is one answer for all of them: the form at the top of the cycle — the one the scan
+    /// entered it by — answers for the cycle when its own scan ends, and each form decided under it
+    /// while it was being decided ([`FormVerdicts::provisional`]) takes that answer then.
+    fn decide(
+        &mut self,
+        question: Question,
+        stream: &Arc<Stream>,
+        depth: usize,
+    ) -> (Answer, Option<usize>) {
         let page_resources = Arc::clone(&self.page_resources);
         let key = (
             Arc::as_ptr(stream) as usize,
             Arc::as_ptr(&page_resources) as usize,
         );
         if let Some(known) = self.forms.table(question).get(&key) {
-            return known.answer;
+            return match known.answer {
+                Answer::Deciding { at } => (known.answer, Some(at)),
+                answer => (answer, known.within),
+            };
         }
         if depth > MAX_FORM_DEPTH {
-            return Answer::No;
+            return (Answer::No, None);
         }
         self.forms.table(question).insert(
             key,
             Known {
                 _stream: Arc::clone(stream),
                 _resources: page_resources,
-                answer: Answer::Deciding,
+                answer: Answer::Deciding { at: depth },
+                within: None,
+                identity: None,
+                reaches: Vec::new(),
             },
         );
-        let answer = self.scan(question, stream, depth);
+        let first_provisional = self.forms.provisional.len();
+        let (answer, within, identity, reaches) = self.scan(question, stream, depth);
+        let within = within.filter(|&top| top < depth);
         if let Some(known) = self.forms.table(question).get_mut(&key) {
             known.answer = answer;
+            known.within = within;
+            known.identity = identity;
+            known.reaches = reaches;
         }
-        answer
+        if within.is_some() {
+            self.forms.provisional.push(key);
+        } else {
+            // This form answers for every form decided under it that waited on it.
+            for waiting in self.forms.provisional.split_off(first_provisional) {
+                if let Some(known) = self.forms.table(question).get_mut(&waiting) {
+                    known.answer = answer;
+                    known.within = None;
+                }
+            }
+        }
+        (answer, within)
     }
 
-    /// Reads `stream`'s content once, as tokens, and answers `question` of it.
-    fn scan(&mut self, question: Question, stream: &Arc<Stream>, depth: usize) -> Answer {
+    /// Reads `stream`'s content once, as tokens, and answers `question` of it: with the answer, the
+    /// depth of the highest form still being decided that it reached, the stream's identity on the
+    /// chain, and the forms it reaches.
+    fn scan(
+        &mut self,
+        question: Question,
+        stream: &Arc<Stream>,
+        depth: usize,
+    ) -> (Answer, Option<usize>, Option<usize>, Vec<FormKey>) {
         // The dictionary `draw_shown_xobject` would look the form's names up in: its own
         // `/Resources`, or the page's where it states none (Table 93; ADR 0255).
         let stated = self.document.get_key(&stream.dict, "Resources");
@@ -290,10 +426,10 @@ impl Interpreter<'_> {
             .unwrap_or_else(|| self.page_resources.as_ref().clone());
         // not a repair: a form that does not decode is not decided, and its `Do` reads it and says so.
         let Ok(content) = NestedContent::of(self.document, stream, String::new()) else {
-            return Answer::No;
+            return (Answer::No, None, None, Vec::new());
         };
         if content.stated_damage().is_some() || content.identity().is_none() {
-            return Answer::No;
+            return (Answer::No, None, None, Vec::new());
         }
         let mut reader = content.reader();
         let mut pending: Vec<Object> = Vec::new();
@@ -352,12 +488,16 @@ impl Interpreter<'_> {
             Question::MarksOnly => true,
         };
         if decided && clean && whole {
-            Answer::Yes {
+            let answer = Answer::Yes {
                 below: scan.below,
                 reports: scan.reports,
-            }
+            };
+            let mut reaches = scan.reaches;
+            reaches.sort_unstable();
+            reaches.dedup();
+            (answer, scan.within, content.identity(), reaches)
         } else {
-            Answer::No
+            (Answer::No, None, None, Vec::new())
         }
     }
 
@@ -527,14 +667,36 @@ impl Interpreter<'_> {
                 let Some(repaired) = repaired.filter(|_| read) else {
                     return false;
                 };
-                match self.decide(question, &stream, depth.saturating_add(1)) {
-                    Answer::Yes { below, reports } => {
-                        scan.below = scan.below.max(below.saturating_add(1));
-                        scan.reports |= reports || repaired;
-                        true
+                let (answer, within) = self.decide(question, &stream, depth.saturating_add(1));
+                let below = match (question, answer) {
+                    (_, Answer::Yes { below, reports }) => {
+                        scan.reports |= reports;
+                        below.saturating_add(1)
                     }
-                    Answer::No | Answer::Deciding => false,
+                    // A cycle of forms that mark nothing invokes the same forms in every state
+                    // (their names are looked up in dictionaries no state selects), so it has no
+                    // bottom: every reading of it reaches `MAX_FORM_DEPTH`. What else it leaves is
+                    // the cycle's answer, which the form being decided at its top gives (ADR 4167).
+                    (Question::Markless, Answer::Deciding { .. }) => MAX_FORM_DEPTH,
+                    // A cycle asked whether it leaves only marks is read, where it is reported.
+                    (_, Answer::No | Answer::Deciding { .. }) => return false,
+                };
+                scan.below = scan.below.max(below);
+                scan.reports |= repaired;
+                scan.within = match (scan.within, within) {
+                    (Some(ours), Some(theirs)) => Some(ours.min(theirs)),
+                    (ours, theirs) => ours.or(theirs),
+                };
+                if question == Question::Markless {
+                    let reached = (
+                        Arc::as_ptr(&stream) as usize,
+                        Arc::as_ptr(&self.page_resources) as usize,
+                    );
+                    if scan.reaches.last() != Some(&reached) {
+                        scan.reaches.push(reached);
+                    }
                 }
+                true
             }
             _ => false,
         }
