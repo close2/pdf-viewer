@@ -172,10 +172,11 @@ impl VfsError {
             },
             Self::TooManyEntries { .. } => Errno::Overflow,
             Self::Changed { .. } => Errno::Stale,
-            // `EFBIG` for both, and the sentence tells them apart: a new number would be a new
-            // kind across the C ABI's fixed table (`pdf-vfs-ffi`'s `KIND_COUNT`) for a refusal
-            // whose remedy is the same — write less, or finish a write first.
-            Self::TooLarge { .. } | Self::InFlightFull { .. } => Errno::TooBig,
+            // Two numbers because the remedies differ (ADR 4156): one write past its own ceiling
+            // is too big whatever else is in flight, and the mount's shared ceiling is room that
+            // finishing another write gives back.
+            Self::TooLarge { .. } => Errno::TooBig,
+            Self::InFlightFull { .. } => Errno::NoSpace,
             Self::Unnameable { .. } => Errno::Invalid,
             // The name is filed, or the pages are in: either way the thing exists already.
             Self::AlreadyFiled { .. } | Self::InsertedAlready { .. } => Errno::Exists,

@@ -583,6 +583,34 @@ pub unsafe extern "C" fn quorra_vfs_write_meaning(
     Status::Ok.code()
 }
 
+/// Whether a file manager should show `path` as writable: 1 where writing or deleting it means
+/// something, and for a directory where writing or deleting a name *in* it does (ADR 4157).
+/// `QUORRA_VFS_NO_ANSWER` for a path the layout does not name.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_vfs_writable(
+    mount: *mut Mount,
+    path: *const c_char,
+    out: *mut u32,
+) -> c_int {
+    let inside = match owned_text(path) {
+        Ok(Some(inside)) => inside,
+        Ok(None) => return Status::NullArgument.code(),
+        Err(()) => return Status::NotUtf8.code(),
+    };
+    let (Some(mount), Some(out)) = (mount.as_ref(), out.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    let Some(writable) = mount.writable(&inside) else {
+        return Status::NoAnswer.code();
+    };
+    *out = u32::from(writable);
+    Status::Ok.code()
+}
+
 /// Opens a file, materialising its bytes at the generation it was opened under.
 ///
 /// RFC 0003 section 5.4: an open file keeps that generation, so no reader ever receives a splice
@@ -717,6 +745,141 @@ pub unsafe extern "C" fn quorra_vfs_write(
     match mount.write(&inside, written) {
         Ok(commit) => {
             *out = Box::into_raw(Box::new(commit));
+            Status::Ok.code()
+        }
+        Err(refusal) => refused(refusal, why),
+    }
+}
+
+/// Begins a write whose bytes arrive a block at a time (ADR 4156), answering its token.
+///
+/// `replace` is KIO's `Overwrite` flag: 0 or 1, and anything else is
+/// `QUORRA_VFS_NUMBER_OUT_OF_RANGE` rather than a guess (ADR 4155). See [`Mount::create`].
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_vfs_create(
+    mount: *mut Mount,
+    path: *const c_char,
+    replace: u32,
+    token: *mut u64,
+    why: *mut *mut Refusal,
+) -> c_int {
+    let inside = match owned_text(path) {
+        Ok(Some(inside)) => inside,
+        Ok(None) => return Status::NullArgument.code(),
+        Err(()) => return Status::NotUtf8.code(),
+    };
+    let (Some(mount), Some(token)) = (mount.as_ref(), token.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    let replace = match replace {
+        0 => false,
+        1 => true,
+        _ => return Status::NumberOutOfRange.code(),
+    };
+    match mount.create(&inside, replace) {
+        Ok(began) => {
+            *token = began;
+            Status::Ok.code()
+        }
+        Err(refusal) => refused(refusal, why),
+    }
+}
+
+/// Writes one block of a write [`quorra_vfs_create`] began, at `offset`.
+///
+/// # Safety
+///
+/// See the module documentation. `bytes` is readable for `length` bytes, or null when `length` is
+/// zero.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_vfs_write_at(
+    mount: *mut Mount,
+    token: u64,
+    offset: u64,
+    bytes: *const u8,
+    length: usize,
+    why: *mut *mut Refusal,
+) -> c_int {
+    let Some(mount) = mount.as_ref() else {
+        return Status::NullArgument.code();
+    };
+    if bytes.is_null() && length != 0 {
+        return Status::NullArgument.code();
+    }
+    let block: &[u8] = if length == 0 {
+        &[]
+    } else {
+        core::slice::from_raw_parts(bytes, length)
+    };
+    match mount.write_at(token, offset, block) {
+        Ok(_) => Status::Ok.code(),
+        Err(refusal) => refused(refusal, why),
+    }
+}
+
+/// Commits a write [`quorra_vfs_create`] began.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_vfs_flush(
+    mount: *mut Mount,
+    token: u64,
+    out: *mut *mut Commit,
+    why: *mut *mut Refusal,
+) -> c_int {
+    let (Some(mount), Some(out)) = (mount.as_ref(), out.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    match mount.flush(token) {
+        Ok(commit) => {
+            *out = Box::into_raw(Box::new(commit));
+            Status::Ok.code()
+        }
+        Err(refusal) => refused(refusal, why),
+    }
+}
+
+/// Ends a write [`quorra_vfs_create`] began, committed or not. A token never flushed is
+/// abandoned, which is what a face that stopped reading wants; a token nothing answers to is
+/// nothing.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_vfs_release(mount: *mut Mount, token: u64) -> c_int {
+    let Some(mount) = mount.as_ref() else {
+        return Status::NullArgument.code();
+    };
+    // Whether a write was abandoned is the caller's own knowledge — it stopped before flushing —
+    // so the answer is not carried across.
+    let _abandoned = mount.release(token);
+    Status::Ok.code()
+}
+
+/// Every directory whose listing a commit can change, as a listing of paths (ADR 4158).
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_vfs_directories(
+    mount: *mut Mount,
+    out: *mut *mut Listing,
+    why: *mut *mut Refusal,
+) -> c_int {
+    let (Some(mount), Some(out)) = (mount.as_ref(), out.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    match mount.directories() {
+        Ok(listing) => {
+            *out = Box::into_raw(Box::new(listing));
             Status::Ok.code()
         }
         Err(refusal) => refused(refusal, why),

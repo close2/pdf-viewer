@@ -77,7 +77,7 @@ extern "C" {
  * This is what stands in for the Rust rule that a new refusal fails to compile in every consumer.
  * It cannot fail a build, so it fails a startup instead, once, naming the number that moved.
  */
-#define QUORRA_VFS_ERRNO_KIND_COUNT 13u
+#define QUORRA_VFS_ERRNO_KIND_COUNT 14u
 
 /* What an entry point returns. QUORRA_VFS_OK is zero; everything else is a refusal or a mistake. */
 #define QUORRA_VFS_OK                    0
@@ -253,6 +253,12 @@ int32_t quorra_vfs_stat(quorra_vfs_mount *mount, const char *path,
  */
 int32_t quorra_vfs_write_meaning(quorra_vfs_mount *mount, const char *path,
                              uint32_t *on_write, uint32_t *on_delete);
+/*
+ * 1 where a file manager should show the path writable: writing or deleting it means something,
+ * or, for a directory, writing or deleting a name in it does. QUORRA_VFS_NO_ANSWER for a path the
+ * layout does not name. Generates nothing, so a listing may ask it of every entry.
+ */
+int32_t quorra_vfs_writable(quorra_vfs_mount *mount, const char *path, uint32_t *out);
 
 int32_t quorra_vfs_open(quorra_vfs_mount *mount, const char *path,
                     quorra_vfs_file **out, quorra_vfs_refusal **why);
@@ -267,12 +273,40 @@ void quorra_vfs_file_free(quorra_vfs_file *file);
 /* ------------------------------------------------------------------------------------------- */
 
 /*
- * One whole file into the tree, as one transaction — which is the shape KIO's own `put` has, and
- * why the staged four a kernel needs (create/write/flush/release) are not on this boundary.
+ * One whole file into the tree, as one transaction, for a caller that already holds every byte.
  */
 int32_t quorra_vfs_write(quorra_vfs_mount *mount, const char *path,
                      const uint8_t *bytes, size_t length,
                      quorra_vfs_commit **out, quorra_vfs_refusal **why);
+
+/*
+ * The same transaction, with the bytes arriving a block at a time — what a KIO `put` reads off
+ * its socket (ADR 4156). `quorra_vfs_create` decides everything the bytes are not needed for,
+ * `quorra_vfs_write_at` refuses the block that would pass the mount's ceilings (EFBIG for one
+ * write, ENOSPC for every write in flight together) so nothing larger is ever held, and
+ * `quorra_vfs_flush` commits. `quorra_vfs_release` always follows, committed or not; releasing a
+ * token never flushed abandons the write.
+ *
+ * `replace` is 0 or 1, and is whether the caller was asked to replace a name the tree already
+ * holds (KIO's Overwrite flag, ADR 4155). With 0, an existing name is EEXIST. With 1, it is
+ * replaced where a write there replaces, and refused by name where a write there would do
+ * something else — onto a page, it would insert before it.
+ */
+int32_t quorra_vfs_create(quorra_vfs_mount *mount, const char *path, uint32_t replace,
+                      uint64_t *token, quorra_vfs_refusal **why);
+int32_t quorra_vfs_write_at(quorra_vfs_mount *mount, uint64_t token, uint64_t offset,
+                        const uint8_t *bytes, size_t length, quorra_vfs_refusal **why);
+int32_t quorra_vfs_flush(quorra_vfs_mount *mount, uint64_t token,
+                     quorra_vfs_commit **out, quorra_vfs_refusal **why);
+int32_t quorra_vfs_release(quorra_vfs_mount *mount, uint64_t token);
+
+/*
+ * Every directory whose listing a commit can change, as a listing whose names are paths from the
+ * root ("/", "/pages", "/images/0003", ...). A face that tells a file manager what changed
+ * (KIO's KDirNotify, ADR 4158) takes it before and after a commit. Generates nothing.
+ */
+int32_t quorra_vfs_directories(quorra_vfs_mount *mount, quorra_vfs_listing **out,
+                           quorra_vfs_refusal **why);
 int32_t quorra_vfs_remove(quorra_vfs_mount *mount, const char *path,
                       quorra_vfs_commit **out, quorra_vfs_refusal **why);
 int32_t quorra_vfs_commit_pages(const quorra_vfs_commit *commit, uint64_t *out);

@@ -16,8 +16,10 @@
  * with QT_PLUGIN_PATH naming a directory whose kf6/kio/ holds pdf.so.
  */
 
+#include <KDirNotify>
 #include <KIO/DeleteJob>
 #include <KIO/Job>
+#include <KIO/TransferJob>
 #include <KIO/ListJob>
 #include <KIO/MkdirJob>
 #include <KIO/SimpleJob>
@@ -25,6 +27,9 @@
 #include <KIO/StoredTransferJob>
 
 #include <QCoreApplication>
+#include <QDBusConnection>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QStringList>
 #include <QTextStream>
 #include <QUrl>
@@ -73,6 +78,112 @@ QStringList listing(const QUrl &url, QString &why)
     return names;
 }
 
+/*! The entry a `listDir` of `url` produced for `name`, or an empty one. */
+KIO::UDSEntry listedEntry(const QUrl &url, const QString &name)
+{
+    KIO::UDSEntry found;
+    KIO::ListJob *job = KIO::listDir(url, KIO::HideProgressInfo);
+    QObject::connect(job, &KIO::ListJob::entries, job,
+                     [&found, &name](KIO::Job *, const KIO::UDSEntryList &entries) {
+                         for (const KIO::UDSEntry &entry : entries) {
+                             if (entry.stringValue(KIO::UDSEntry::UDS_NAME) == name) {
+                                 found = entry;
+                             }
+                         }
+                     });
+    job->exec();
+    return found;
+}
+
+/*!
+ * What KDirNotify said about one document, as paths inside it, while a job ran.
+ *
+ * The worker is a separate process and its only channel to a file manager is the session bus, so
+ * this listens there exactly as `KDirLister` does — on every service and every object path.
+ */
+struct Heard {
+    QStringList added;
+    QStringList removed;
+};
+
+class Listener
+{
+public:
+    explicit Listener(const QString &document)
+        : m_interface(QString(), QString(), QDBusConnection::sessionBus())
+        , m_document(document)
+    {
+        QObject::connect(&m_interface, &OrgKdeKDirNotifyInterface::FilesAdded, &m_interface,
+                         [this](const QString &directory) { note(m_heard.added, directory); });
+        QObject::connect(&m_interface, &OrgKdeKDirNotifyInterface::FilesRemoved, &m_interface,
+                         [this](const QStringList &files) {
+                             for (const QString &file : files) {
+                                 note(m_heard.removed, file);
+                             }
+                         });
+    }
+
+    /*!
+     * Waits until every one of `expected` has been announced as added, then answers what was
+     * heard and forgets it.
+     *
+     * The worker emits a commit's announcements in one burst on one bus connection, and D-Bus
+     * delivers one sender's signals in order, so waiting for the *last* directory it announces
+     * (`/meta`, the root's last entry) means the whole burst is here and nothing of it can spill
+     * into the next operation's count. The thirty seconds are a bound on a failure, not a pause:
+     * the loop leaves the moment the condition holds.
+     */
+    Heard take(const QStringList &expected)
+    {
+        QElapsedTimer waited;
+        waited.start();
+        const auto complete = [this, &expected] {
+            for (const QString &one : expected) {
+                if (!m_heard.added.contains(one)) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        while (!complete() && waited.elapsed() < 30000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        }
+        Heard heard = m_heard;
+        m_heard = Heard();
+        heard.added.sort();
+        heard.removed.sort();
+        return heard;
+    }
+
+    /*! Forgets anything heard so far, so that only the next operation's announcements count. */
+    void reset()
+    {
+        QCoreApplication::processEvents(QEventLoop::AllEvents);
+        m_heard = Heard();
+    }
+
+private:
+    void note(QStringList &into, const QString &said)
+    {
+        const QString path = QUrl(said).path();
+        if (path.startsWith(m_document)) {
+            const QString inside = path.mid(m_document.size());
+            into << (inside.isEmpty() ? QStringLiteral("/") : inside);
+        }
+    }
+
+    OrgKdeKDirNotifyInterface m_interface;
+    QString m_document;
+    Heard m_heard;
+};
+
+/*! The number of pages a listing of pages/ shows. */
+qsizetype pageCount(const QString &document)
+{
+    QString why;
+    return listing(at(document, QStringLiteral("/pages")), why).size();
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -94,6 +205,16 @@ int main(int argc, char **argv)
         return 1;
     }
     out() << "root: " << root.join(QLatin1Char(' ')) << "\n";
+
+    /* 1a. Review 2395's F14: a listing and a stat describe one name one way, with a time. */
+    const KIO::UDSEntry listedPages = listedEntry(at(document, QString()), QStringLiteral("pages"));
+    KIO::StatJob *statPages = KIO::stat(at(document, QStringLiteral("/pages")), KIO::HideProgressInfo);
+    statPages->exec();
+    const KIO::UDSEntry stattedPages = statPages->statResult();
+    out() << "pages access: listed " << QString::number(listedPages.numberValue(KIO::UDSEntry::UDS_ACCESS, -1), 8)
+          << " statted " << QString::number(stattedPages.numberValue(KIO::UDSEntry::UDS_ACCESS, -1), 8)
+          << ", timed " << (listedPages.contains(KIO::UDSEntry::UDS_MODIFICATION_TIME) ? 1 : 0) << " "
+          << (stattedPages.contains(KIO::UDSEntry::UDS_MODIFICATION_TIME) ? 1 : 0) << "\n";
 
     /* 2. One page per page. */
     QStringList pages = listing(at(document, QStringLiteral("/pages")), why);
@@ -146,6 +267,20 @@ int main(int argc, char **argv)
     out() << "put into text/: " << typed->errorString() << "\n";
 
     /* 8-11. Section 5.2's verbs, over the scratch copy, through KIO's own put and del. */
+    const bool bus = QDBusConnection::sessionBus().isConnected();
+    out() << "session bus: " << (bus ? 1 : 0) << "\n";
+    Listener listener(scratch);
+    /* What every commit below must announce, ending with the last directory the worker names. */
+    const auto heard = [&listener, bus](const char *after, const QStringList &expected) {
+        if (!bus) {
+            return;
+        }
+        const Heard said = listener.take(expected + QStringList{QStringLiteral("/meta")});
+        out() << "notified after the " << after << ": added " << said.added.join(QLatin1Char(' '))
+              << "; removed " << said.removed.join(QLatin1Char(' ')) << "\n";
+    };
+
+    listener.reset();
     KIO::SimpleJob *deleted =
         KIO::file_delete(at(scratch, QStringLiteral("/pages/0005.pdf")), KIO::HideProgressInfo);
     /*
@@ -162,19 +297,61 @@ int main(int argc, char **argv)
         out().flush();
         return 1;
     }
-    QStringList after = listing(at(scratch, QStringLiteral("/pages")), why);
-    out() << "after the delete: " << after.size() << " page(s)\n";
+    out() << "after the delete: " << pageCount(scratch) << " page(s)\n";
+    heard("delete", {QStringLiteral("/"), QStringLiteral("/pages"), QStringLiteral("/images"),
+                     QStringLiteral("/text"), QStringLiteral("/images/0004")});
 
-    KIO::StoredTransferJob *inserted =
-        KIO::storedPut(page, at(scratch, QStringLiteral("/pages/0001.pdf")), -1,
+    /*
+     * Review 2395's F15: a put onto a page that exists. Without KIO's Overwrite flag it is
+     * ERR_FILE_ALREADY_EXIST, which is what makes a file manager ask; with it, replacing a page is
+     * not a verb this tree has, and the refusal says so rather than inserting a page.
+     */
+    KIO::StoredTransferJob *onto =
+        KIO::storedPut(page, at(scratch, QStringLiteral("/pages/0002.pdf")), -1, KIO::HideProgressInfo);
+    onto->exec();
+    out() << "put onto 0002 without overwrite: already exists "
+          << (onto->error() == KIO::ERR_FILE_ALREADY_EXIST ? 1 : 0) << "\n";
+    KIO::StoredTransferJob *over =
+        KIO::storedPut(page, at(scratch, QStringLiteral("/pages/0002.pdf")), -1,
                        KIO::Overwrite | KIO::HideProgressInfo);
+    over->exec();
+    out() << "put onto 0002 with overwrite: " << over->errorString() << "\n";
+    out() << "after the overwrites: " << pageCount(scratch) << " page(s)\n";
+
+    /* An insertion is a copy to the name one past the last page, which is a new name. */
+    listener.reset();
+    KIO::StoredTransferJob *inserted =
+        KIO::storedPut(page, at(scratch, QStringLiteral("/pages/0005.pdf")), -1, KIO::HideProgressInfo);
     if (!inserted->exec()) {
         out() << "insert refused: " << inserted->errorString() << "\n";
         out().flush();
         return 1;
     }
-    after = listing(at(scratch, QStringLiteral("/pages")), why);
-    out() << "after the insert: " << after.size() << " page(s)\n";
+    out() << "after the insert: " << pageCount(scratch) << " page(s)\n";
+    heard("insert", {QStringLiteral("/pages"), QStringLiteral("/images/0005")});
+
+    /*
+     * Review 2395's F09: an upload larger than the mount lets one write hold, offered a mebibyte
+     * at a time. The worker refuses it at the block that passes the ceiling, so how much of it was
+     * ever asked for is the measure — the whole stream, before, because the worker kept it all.
+     */
+    constexpr qint64 mebibyte = 1024 * 1024;
+    constexpr qint64 offered = 600;
+    qint64 supplied = 0;
+    KIO::TransferJob *large =
+        KIO::put(at(scratch, QStringLiteral("/attachments/large.bin")), -1, KIO::HideProgressInfo);
+    QObject::connect(large, &KIO::TransferJob::dataReq, large,
+                     [&supplied](KIO::Job *, QByteArray &data) {
+                         if (supplied < offered) {
+                             data = QByteArray(mebibyte, 'x');
+                             ++supplied;
+                         } else {
+                             data.clear();
+                         }
+                     });
+    large->exec();
+    out() << "too large: supplied " << supplied << " MiB of " << offered << ", "
+          << large->errorString() << "\n";
 
     out() << "ok\n";
     out().flush();

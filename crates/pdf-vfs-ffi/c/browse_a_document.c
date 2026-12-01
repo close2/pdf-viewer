@@ -381,6 +381,85 @@ static int writing(const char *source, const char *scratch)
         quorra_vfs_mount_free(mount);
         return 1;
     }
+
+    /* The same transaction with the bytes arriving a block at a time (ADR 4156), and a name the
+     * tree holds refused unless replacing it was asked for — and refused by name when it was,
+     * since a write onto a page inserts rather than replaces (ADR 4155). */
+    {
+        uint64_t token = 0;
+        uint32_t writable = 0;
+        static const uint8_t first[] = "a file ";
+        static const uint8_t second[] = "in two blocks";
+
+        why = NULL;
+        if (quorra_vfs_create(mount, "/pages/0001.pdf", 0, &token, &why) == QUORRA_VFS_REFUSED) {
+            describe("create onto a page", why);
+        }
+        why = NULL;
+        if (quorra_vfs_create(mount, "/pages/0001.pdf", 1, &token, &why) == QUORRA_VFS_REFUSED) {
+            describe("replace a page", why);
+        }
+        why = NULL;
+        if (quorra_vfs_create(mount, "/attachments/streamed.txt", 0, &token, &why) != QUORRA_VFS_OK) {
+            describe("create", why);
+            quorra_vfs_mount_free(mount);
+            return 1;
+        }
+        why = NULL;
+        if (quorra_vfs_write_at(mount, token, 0, first, sizeof first - 1, &why) != QUORRA_VFS_OK
+            || quorra_vfs_write_at(mount, token, sizeof first - 1, second, sizeof second - 1, &why)
+                   != QUORRA_VFS_OK) {
+            describe("write_at", why);
+            quorra_vfs_release(mount, token);
+            quorra_vfs_mount_free(mount);
+            return 1;
+        }
+        commit = NULL;
+        why = NULL;
+        if (quorra_vfs_flush(mount, token, &commit, &why) != QUORRA_VFS_OK) {
+            describe("flush", why);
+            quorra_vfs_release(mount, token);
+            quorra_vfs_mount_free(mount);
+            return 1;
+        }
+        quorra_vfs_commit_free(commit);
+        quorra_vfs_release(mount, token);
+        if (listing(mount, "/attachments") != 0) {
+            quorra_vfs_mount_free(mount);
+            return 1;
+        }
+        if (quorra_vfs_writable(mount, "/pages", &writable) == QUORRA_VFS_OK) {
+            printf("writable: /pages %u", writable);
+        }
+        if (quorra_vfs_writable(mount, "/text", &writable) == QUORRA_VFS_OK) {
+            printf(", /text %u\n", writable);
+        }
+    }
+
+    /* What a face announces after a commit: every directory whose listing it can change. */
+    {
+        quorra_vfs_listing *directories = NULL;
+        size_t count = 0;
+        why = NULL;
+        if (quorra_vfs_directories(mount, &directories, &why) != QUORRA_VFS_OK) {
+            describe("directories", why);
+            quorra_vfs_mount_free(mount);
+            return 1;
+        }
+        if (quorra_vfs_listing_len(directories, &count) == QUORRA_VFS_OK) {
+            size_t at = 0;
+            printf("directories:");
+            for (at = 0; at < count; at++) {
+                char name[ROOM];
+                size_t needed = 0;
+                if (quorra_vfs_listing_name(directories, at, name, sizeof name, &needed) == QUORRA_VFS_OK) {
+                    printf(" %s", name);
+                }
+            }
+            printf("\n");
+        }
+        quorra_vfs_listing_free(directories);
+    }
     quorra_vfs_mount_free(mount);
     return 0;
 }

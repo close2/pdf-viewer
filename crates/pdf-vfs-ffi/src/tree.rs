@@ -363,6 +363,36 @@ impl Mount {
             .map(|mapping| (meaning_of(mapping.on_write), meaning_of(mapping.on_delete)))
     }
 
+    /// Whether a file manager should show `path` as writable, or `None` where the layout names
+    /// no row at all.
+    ///
+    /// A file is writable where writing or deleting it means something. A directory is never
+    /// written itself, so it is writable where a name *in* it can be written or deleted — which
+    /// is what a file manager reads a directory's write bit as when it decides whether to offer
+    /// paste and delete there (review 2395's F14, ADR 4157). Both answers are the layout table's,
+    /// one row and its children, and generate nothing.
+    #[must_use]
+    pub fn writable(&self, path: &str) -> Option<bool> {
+        let declares = |mapping: pdf_vfs::layout::WriteMapping| {
+            meaning_of(mapping.on_write) != MEANS_NOTHING
+                || meaning_of(mapping.on_delete) != MEANS_NOTHING
+        };
+        let (route, _) = pdf_vfs::path::resolve(path)?;
+        if route.kind != Kind::Directory {
+            return Some(declares(route.write));
+        }
+        let parent_of = |pattern: &str| match pattern.rsplit_once('/') {
+            Some(("", _)) => String::from("/"),
+            Some((parent, _)) => parent.to_owned(),
+            None => String::new(),
+        };
+        Some(self.vfs.layout().iter().any(|child| {
+            child.pattern != route.pattern
+                && parent_of(child.pattern) == route.pattern
+                && declares(child.write)
+        }))
+    }
+
     /// A whole write, as one transaction.
     ///
     /// RFC 0003 section 5.4: "a KIO `put` commits when the worker's `put` completes (KIO's verb is
@@ -381,6 +411,163 @@ impl Mount {
             .write(path, bytes)
             .map(Commit::of)
             .map_err(|error| Refusal::of(&error))
+    }
+
+    /// Begins a write whose bytes arrive a block at a time, and answers the token the rest of it
+    /// is addressed by.
+    ///
+    /// `replace` is whether the caller was asked to replace a name the tree already holds —
+    /// KIO's `Overwrite` flag (ADR 4155). Without it an existing name is `EEXIST`, which is what a
+    /// file manager turns into its own "replace?" question. With it the name is replaced only
+    /// where a write there *is* a replacement (`meta/info.json`); where it would be something
+    /// else the overwrite is refused by name rather than performed as that other thing, because
+    /// a person who answered "replace" consented to a replacement:
+    ///
+    /// - onto `pages/NNNN.pdf`, a write inserts the written pages before that page and keeps it
+    ///   (RFC 0003 section 5.2), and the layout has no verb that replaces a page;
+    /// - onto `attachments/NAME`, §7.7.4's tree files the name already, and replacing an embedded
+    ///   file is not one of section 5.2's verbs either.
+    ///
+    /// # Errors
+    ///
+    /// `EEXIST` and `EPERM` as above, and every refusal [`pdf_vfs::Vfs::create`] states.
+    pub fn create(&self, path: &str, replace: bool) -> Result<u64, Refusal> {
+        if self.holds(path)? {
+            if !replace {
+                return Err(Refusal::stated(
+                    Errno::Exists,
+                    format!("{path}: the tree holds this name already"),
+                ));
+            }
+            match self.vfs.write_meaning(path).map(|mapping| mapping.on_write) {
+                Some(Write::InsertPages) => {
+                    return Err(Refusal::stated(
+                        Errno::OperationNotPermitted,
+                        format!(
+                            "{path}: a copy onto a page inserts the copied pages before it and \
+                             keeps it, and this tree has no verb that replaces a page, so \
+                             replacing it is refused rather than done as an insertion; delete \
+                             the page, or copy to the name one past the last page to append"
+                        ),
+                    ));
+                }
+                Some(Write::EmbedFile) => {
+                    return Err(Refusal::stated(
+                        Errno::OperationNotPermitted,
+                        format!(
+                            "{path}: the document files an embedded file under this name \
+                             already, and this tree has no verb that replaces one; delete it, \
+                             then copy the new file in"
+                        ),
+                    ));
+                }
+                // A replacement by nature, or a row the core refuses below in its own words.
+                _ => {}
+            }
+        }
+        self.vfs
+            .create(path)
+            .map(pdf_vfs::StagedId::as_u64)
+            .map_err(|error| Refusal::of(&error))
+    }
+
+    /// Whether the tree holds `path` now.
+    ///
+    /// Asked of a `stat` rather than of the parent's listing, because a listing of `pages/` is
+    /// the moment its names are renumbered (A1404) and a write must not move the names a person
+    /// is still using. A `stat` of a name that is absent fails before anything is generated; of
+    /// one that exists it generates, once, what the core's cache then keeps.
+    ///
+    /// # Errors
+    ///
+    /// The core's own, for a path that resolved and could not be answered.
+    fn holds(&self, path: &str) -> Result<bool, Refusal> {
+        match self.vfs.stat(path) {
+            Ok(_) => Ok(true),
+            Err(error) if error.errno() == Errno::NoSuchFile => Ok(false),
+            Err(error) => Err(Refusal::of(&error)),
+        }
+    }
+
+    /// Writes one block of a write [`Mount::create`] began, at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// `EFBIG` past one write's ceiling and `ENOSPC` past every write in flight together —
+    /// refused at the block that would pass it, so the face never holds more than the ceiling
+    /// and one block (review 2395's F09).
+    pub fn write_at(&self, token: u64, offset: u64, bytes: &[u8]) -> Result<usize, Refusal> {
+        self.vfs
+            .write_at(pdf_vfs::StagedId::from_u64(token), offset, bytes)
+            .map_err(|error| Refusal::of(&error))
+    }
+
+    /// Commits a write [`Mount::create`] began.
+    ///
+    /// # Errors
+    ///
+    /// As [`Mount::write`].
+    pub fn flush(&self, token: u64) -> Result<Commit, Refusal> {
+        self.vfs
+            .flush(pdf_vfs::StagedId::from_u64(token))
+            .map(Commit::of)
+            .map_err(|error| Refusal::of(&error))
+    }
+
+    /// Ends a write, committed or not; answers whether one never flushed was abandoned.
+    pub fn release(&self, token: u64) -> bool {
+        self.vfs
+            .release(pdf_vfs::StagedId::from_u64(token))
+            .is_some()
+    }
+
+    /// Every directory whose listing a commit can change, as paths from the root.
+    ///
+    /// The root, each directory it lists, and each directory those list — RFC 0003 section 4's
+    /// tree is three levels of directory (`/images/0003`, `/renders/150dpi`). A directory is
+    /// *listed* only where the layout puts directories beneath it, so `pages/` never is: its
+    /// listing is the moment its names are renumbered (A1404), and announcing a commit must not
+    /// move the names a person is still using. Listing generates nothing (RFC 0003 section 5.5),
+    /// and the deepest level is named rather than listed, since listing one would read a page's
+    /// resources.
+    ///
+    /// # Errors
+    ///
+    /// The core's own, where the root cannot be listed.
+    pub fn directories(&self) -> Result<Listing, Refusal> {
+        let directory = |name: String| pdf_vfs::DirEntry {
+            name,
+            kind: Kind::Directory,
+        };
+        let holds_directories = |path: &str| {
+            self.vfs.layout().iter().any(|route| {
+                route.kind == Kind::Directory
+                    && route
+                        .pattern
+                        .strip_prefix(path)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+        };
+        let mut found = vec![directory(String::from("/"))];
+        let root = self.vfs.list("/").map_err(|error| Refusal::of(&error))?;
+        for child in root.iter().filter(|entry| entry.kind == Kind::Directory) {
+            let path = format!("/{}", child.name);
+            found.push(directory(path.clone()));
+            if !holds_directories(&path) {
+                continue;
+            }
+            // A directory the core will not list today still changes, and is named above; what
+            // it holds is not, since the refusal says nothing about its children.
+            if let Ok(grandchildren) = self.vfs.list(&path) {
+                found.extend(
+                    grandchildren
+                        .iter()
+                        .filter(|entry| entry.kind == Kind::Directory)
+                        .map(|entry| directory(format!("{path}/{}", entry.name))),
+                );
+            }
+        }
+        Ok(Listing { entries: found })
     }
 
     /// Removing a name: a page deleted from §7.7.3.2's tree, or an embedded file from §7.7.4's.

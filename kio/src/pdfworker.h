@@ -17,7 +17,10 @@
 
 #include <QByteArray>
 #include <QString>
+#include <QStringList>
 #include <QUrl>
+
+#include <optional>
 
 extern "C" {
 #include "quorra_vfs.h"
@@ -88,6 +91,24 @@ private:
 
     /*! Shows a commit's warnings, and frees the commit. */
     void speak(quorra_vfs_commit *commit);
+
+    /*! The paths of every directory whose listing a commit can change, from the core. */
+    using Snapshot = QStringList;
+    Snapshot directories();
+
+    /*!
+     * Tells every file manager watching this document what a commit changed: each directory held
+     * before and not after as removed (and `url` itself where the verb removed it), and each held
+     * after as changed. Decision 6 in the definition's file.
+     */
+    void announce(const QUrl &url, const Located &located, const Snapshot &before, bool removed);
+
+    /*!
+     * One name's entry, for `listDir` and `stat` alike: the core's access bits, the document's
+     * time and owner, and a size only where the caller already knows it. Decision 5.
+     */
+    KIO::UDSEntry entryFor(const QString &name, const QByteArray &inside, bool directory,
+                           std::optional<quint64> size) const;
 
     /*! The document currently open, and the mount over it. */
     QByteArray m_document;
