@@ -511,6 +511,7 @@ impl Viewer {
             replaceable,
         } = read;
         let page = open.on_screen.get(index)?.page;
+        let own = reports.len();
         {
             // §7.5.7's losses become known when a page reaches into an object stream, which is
             // here and never at open. The sentence is the document's rather than the page's and
@@ -552,7 +553,9 @@ impl Viewer {
             if replaceable.is_some() {
                 on_screen.replaceable = replaceable;
             }
-            on_screen.interpreted = Some(Interpreted::new(reports, interpretation));
+            let mut interpreted = Interpreted::new(reports, interpretation);
+            interpreted.own_reports = own;
+            on_screen.interpreted = Some(interpreted);
         }
         open.on_screen
             .get(index)

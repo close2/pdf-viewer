@@ -48,6 +48,7 @@ mod page_geometry;
 mod page_resource_render_spec_audit;
 mod path_construction;
 mod path_painting_audit;
+mod read_ahead;
 mod reference_xobjects;
 mod render_real_pdf;
 mod rendering_10_5_10_8_spec_audit;

@@ -124,6 +124,65 @@ impl App {
         self.redraw();
     }
 
+    /// Reads the page after this one on a thread of its own while the window rests, and takes in
+    /// what an earlier read read (`doc/questions/A1203`, ADR 4227).
+    ///
+    /// Called where the loop is about to wait with nothing owed. The core hands a read out only
+    /// once every page on the screen has gone up ([`viewer_core::Viewer::read_ahead`]), and this
+    /// asks once per frame presented, so a read a command cancelled — any command cancels it — is
+    /// not started again until the next frame is up. The thread wakes the loop when it ends, and
+    /// the next rest takes the read in; a read cancelled meanwhile is dropped by the core.
+    pub(crate) fn read_ahead_while_idle(&mut self) {
+        if let Some(reading) = self.reading_ahead.take_if(|reading| reading.is_finished()) {
+            match reading.join() {
+                Ok(read) => {
+                    let page = read.page();
+                    let kept = self.viewer.read_ahead_done(read);
+                    self.trace.say(
+                        Topic::Frames,
+                        format_args!(
+                            "page {} read ahead, {}",
+                            page.saturating_add(1),
+                            if kept { "kept" } else { "dropped" }
+                        ),
+                    );
+                }
+                Err(_) => self.trace.say(
+                    Topic::Frames,
+                    format_args!("the read ahead's thread panicked; nothing is kept of it"),
+                ),
+            }
+        }
+        if self.reading_ahead.is_some()
+            || self.turning.is_some()
+            || self.read_ahead_at == Some(self.presents)
+        {
+            return;
+        }
+        let Some(read_ahead) = self.viewer.read_ahead() else {
+            return;
+        };
+        self.read_ahead_at = Some(self.presents);
+        let waker = self.waker.clone();
+        let spawned = std::thread::Builder::new()
+            .name("read-ahead".to_owned())
+            .spawn(move || {
+                let read = read_ahead.read();
+                if let Some(waker) = waker {
+                    // A loop that has already exited has no read left to take in.
+                    let _ = waker.send_event(());
+                }
+                read
+            });
+        match spawned {
+            Ok(reading) => self.reading_ahead = Some(reading),
+            Err(error) => self.trace.say(
+                Topic::Frames,
+                format_args!("no thread to read the next page ahead on: {error}"),
+            ),
+        }
+    }
+
     /// Reacts to events that were produced somewhere other than a [`Self::dispatch`].
     ///
     /// One caller: the thread that opens the document while the window and the graphics device

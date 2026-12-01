@@ -1208,15 +1208,23 @@ impl Interpreter<'_> {
         let readings = self.readings;
         self.list_budget = super::list_budget::ListBudget::for_piece(count, 0);
         let (send, arrived) = std::sync::mpsc::channel();
+        // A read ahead's cancel and its claim on the memo reach the pieces' threads as well as
+        // this one (ADR 4227).
+        let speculation = crate::progress::Speculation::installed();
         rayon::in_place_scope(|scope| {
             for (number, range, spine) in &rest {
                 let (send, range, number) = (send.clone(), range.clone(), *number);
                 let last = number.saturating_add(1) == count;
+                let speculation = speculation.clone();
                 scope.spawn(move |_| {
                     // not a repair: a range of this reader's own cuts, not a value the file states.
                     let piece = bytes.get(range.clone()).unwrap_or_default();
-                    let run =
-                        run_piece(inputs, piece, range.start, bytes.len(), spine, count, last);
+                    let read =
+                        || run_piece(inputs, piece, range.start, bytes.len(), spine, count, last);
+                    let run = match &speculation {
+                        Some(speculation) => speculation.during(read),
+                        None => read(),
+                    };
                     // A receiver gone is a division already given up, which wants no answer.
                     let _ = send.send((number, run));
                 });

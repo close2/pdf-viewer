@@ -142,6 +142,6 @@ pub use scripting::{ScriptAsks, ScriptRunners, Scripting};
 pub use secret::Secret;
 pub use select::find_in_text;
 pub use viewer::{
-    Anticipated, Anticipating, DocumentId, Foreseen, MAX_PIXELS, ReadOut, Reader, RenderToken,
-    Viewer,
+    AheadRead, Anticipated, Anticipating, DocumentId, Foreseen, MAX_PIXELS, ReadAhead, ReadOut,
+    Reader, RenderToken, Viewer,
 };

@@ -62,7 +62,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
@@ -154,6 +154,8 @@ thread_local! {
     /// The hand-over the next page interpretation on this thread claims, while a caller has one
     /// installed and no interpretation has claimed it yet.
     static HANDING: RefCell<Option<Parts>> = const { RefCell::new(None) };
+    /// The speculation this thread's interpretations run under, while a caller has one installed.
+    static SPECULATING: RefCell<Option<Speculation>> = const { RefCell::new(None) };
 }
 
 /// Takes the hand-over installed on this thread, so that the interpretation claiming it is the
@@ -522,6 +524,97 @@ pub(crate) fn publish(operators: usize, bytes: impl FnOnce() -> Option<(usize, u
             progress.publish(operators, bytes);
         }
     });
+}
+
+/// A read nobody has asked for yet: the next page interpreted while the reader looks at this one,
+/// and the handle that stops it (`doc/questions/A1203`, ADR 4227).
+///
+/// **Installed the way [`Progress`] is, for its reason**: what has to reach the operator loop is
+/// a shared handle, and threading one through every function between a page and its glyphs would
+/// add a parameter to a few dozen signatures for a value that changes nothing any of them
+/// computes. A caller installs it on its own thread for one call ([`Self::during`]); a page read in
+/// pieces carries it to each piece's thread (`content::divide`).
+///
+/// It asks two things of what runs under it, and both leave a finished interpretation a function
+/// of the bytes alone:
+///
+/// - **A cancel stops the run** at the operator loop's next periodic check — the check the list's
+///   budget and the window's figure already ride, so a read nobody cancels pays one thread-local
+///   look per check and no more. What a stopped run returns is a fragment, and the caller that
+///   cancelled it drops it: nothing here decides what a page draws.
+/// - **The open document's memo is not the speculation's to reorder**
+///   (`content::document_memo`): what such a read finds there is not marked as used, and what it
+///   keeps goes only where it fits without evicting anything, stamped oldest. So the rasters a
+///   turn back to the page before would find stay where that page's own reading left them
+///   (ADR 3999's first consequence).
+#[derive(Debug, Clone, Default)]
+pub struct Speculation {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Speculation {
+    /// A speculation not cancelled.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Stops the run this speculation is installed for, at its next periodic check, and every run
+    /// it is installed for afterwards before its first.
+    pub fn cancel(&self) {
+        // Relaxed: the flag publishes no other memory; a run that reads it a check late stops a
+        // check late.
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether [`Self::cancel`] has been called on this speculation or a clone of it.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    /// Runs `run` with this speculation installed on this thread, putting back what was installed
+    /// before on the way out.
+    pub fn during<T>(&self, run: impl FnOnce() -> T) -> T {
+        /// Puts back what was installed, on the way out however the way out is taken.
+        struct Restore(Option<Speculation>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let previous = self.0.take();
+                // A thread being torn down has no slot to restore.
+                let _ = SPECULATING.try_with(|slot| *slot.borrow_mut() = previous);
+            }
+        }
+        let previous = SPECULATING.with(|slot| slot.borrow_mut().replace(self.clone()));
+        let _restore = Restore(previous);
+        run()
+    }
+
+    /// The speculation installed on this thread, for a run that hands its work to other threads.
+    pub(crate) fn installed() -> Option<Self> {
+        SPECULATING
+            .try_with(|slot| slot.borrow().clone())
+            // not a repair: a thread-local slot's access error, this reader's own state, not a
+            // value the file states.
+            .ok()
+            .flatten()
+    }
+}
+
+/// Whether this thread's run is a [`Speculation`]'s.
+pub(crate) fn speculating() -> bool {
+    SPECULATING
+        .try_with(|slot| slot.borrow().is_some())
+        // not a repair: a thread-local slot's access error, this reader's own state.
+        .unwrap_or(false)
+}
+
+/// Whether this thread's run is a [`Speculation`]'s and it has been cancelled.
+pub(crate) fn abandoned() -> bool {
+    SPECULATING
+        .try_with(|slot| slot.borrow().as_ref().is_some_and(Speculation::is_cancelled))
+        // not a repair: a thread-local slot's access error, this reader's own state.
+        .unwrap_or(false)
 }
 
 #[cfg(test)]

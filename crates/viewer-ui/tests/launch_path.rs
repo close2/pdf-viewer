@@ -1524,17 +1524,104 @@ fn phase_page_turn() {
     let slowest = turns.iter().copied().fold(0.0_f64, f64::max);
     let quickest = turns.iter().copied().fold(f64::INFINITY, f64::min);
     let (judged, wall, runq) = corrected(quickest, quickest_scheduling.0, quickest_scheduling.1);
+    drop(viewer);
+    let (ahead, back) = turns_read_ahead_and_back(&path, &mut backend, wanted);
     measured_beside_the_machine(&[
         ("turn_ms", judged),
         ("turn_wall_ms", wall),
         ("turn_runq_ms", runq),
         ("slowest_turn_ms", format!("{slowest:.3}")),
+        ("turn_ahead_ms", format!("{:.3}", quickest_of(&ahead))),
+        (
+            "slowest_turn_ahead_ms",
+            format!("{:.3}", slowest_of(&ahead)),
+        ),
+        ("turn_back_ms", format!("{:.3}", quickest_of(&back))),
+        ("slowest_turn_back_ms", format!("{:.3}", slowest_of(&back))),
         ("turns", turns.len().to_string()),
         ("pages", pages.to_string()),
         ("commands", commands.to_string()),
         ("mapped_kib", or_absent(mapped_resident_kib())),
         ("peak_kib", or_absent(peak_resident_kib())),
     ]);
+}
+
+/// The quickest of `figures`, in milliseconds.
+fn quickest_of(figures: &[f64]) -> f64 {
+    figures.iter().copied().fold(f64::INFINITY, f64::min)
+}
+
+/// The slowest of `figures`, in milliseconds.
+fn slowest_of(figures: &[f64]) -> f64 {
+    figures.iter().copied().fold(0.0_f64, f64::max)
+}
+
+/// [`phase_page_turn`]'s other two gestures, on a viewer of their own so that the forward turns
+/// above are taken exactly as before (`doc/questions/A1203`, ADR 4229): `wanted` forward turns, each
+/// onto a page read ahead while the viewer was idle, and `wanted` turns back, each onto the page
+/// just left. Milliseconds of each, from the key to the frame, as `turn_ms` is.
+///
+/// **The read ahead is done as a host does it**: once the frame in front has been answered and
+/// nothing is queued, the page is read on a thread of its own ([`viewer_core::ReadAhead::read`])
+/// and taken in before the next key ([`Viewer::read_ahead_done`]); only the key and its frame are
+/// timed. A page the core hands nothing out for — the last, or one past the memo's budget — is
+/// turned onto all the same, so the figure says what a reader feels there too.
+///
+/// **Each turn back is onto the page just left**: back timed, then forward untimed, from the page
+/// the forward turns ended on, so every timed turn lands on the one page the owner's answer keeps
+/// behind the reader.
+fn turns_read_ahead_and_back(
+    path: &Path,
+    backend: &mut QuorraRasterizer,
+    wanted: usize,
+) -> (Vec<f64>, Vec<f64>) {
+    let (mut viewer, _) = open_document(path, None);
+    let resize = Command::Resize {
+        width: VIEWPORT.0,
+        height: VIEWPORT.1,
+        scale: 1.0,
+    };
+    if draw_one(&mut viewer, backend, resize).is_none() {
+        println!("failed page one was not drawn a second time");
+        std::process::exit(1);
+    }
+    if let Some(preparation) = viewer.preparation() {
+        viewer.prepared(preparation.run()).for_each(drop);
+    }
+    let mut ahead = Vec::new();
+    for _ in 0..wanted {
+        if let Some(read_ahead) = viewer.read_ahead() {
+            let read = std::thread::scope(|scope| {
+                scope
+                    .spawn(|| read_ahead.read())
+                    .join()
+                    .unwrap_or_else(|_| {
+                        println!("failed the read ahead's thread panicked");
+                        std::process::exit(1);
+                    })
+            });
+            viewer.read_ahead_done(read);
+        }
+        let began = Instant::now();
+        if draw_one(&mut viewer, backend, Command::GoTo(PageTarget::Next)).is_none() {
+            println!("failed a page turn onto a page read ahead drew nothing");
+            std::process::exit(1);
+        }
+        ahead.push(ms(began));
+    }
+    let mut back = Vec::new();
+    for _ in 0..wanted {
+        let began = Instant::now();
+        let drawn = draw_one(&mut viewer, backend, Command::GoTo(PageTarget::Previous));
+        back.push(ms(began));
+        if drawn.is_none()
+            || draw_one(&mut viewer, backend, Command::GoTo(PageTarget::Next)).is_none()
+        {
+            println!("failed a turn back, or the turn forward after it, drew nothing");
+            std::process::exit(1);
+        }
+    }
+    (ahead, back)
 }
 
 /// **Phase `count-open`**: the same open as [`phase_open`], with nothing beside it, for counting.
@@ -4429,6 +4516,22 @@ fn the_launch_path_stays_inside_its_bands() {
                     "launch-path:   page turn {value:.1} ms{} (slowest of {TURNS}: {slowest:.1})",
                     waiting(&fields, "turn_runq_ms")
                 );
+                // The forward turn onto a page read ahead and the turn back onto the page just
+                // left, from the same child (ADR 4229): printed beside the turn and judged
+                // nowhere until this machine's bands are taken for them.
+                for (said, quickest, slowest) in [
+                    ("read ahead", "turn_ahead_ms", "slowest_turn_ahead_ms"),
+                    ("turned back", "turn_back_ms", "slowest_turn_back_ms"),
+                ] {
+                    if let (Some(quickest), Some(slowest)) =
+                        (field(&fields, quickest), field(&fields, slowest))
+                    {
+                        println!(
+                            "launch-path:   page turn, {said}, {quickest:.1} ms (slowest of \
+                             {TURNS}: {slowest:.1})"
+                        );
+                    }
+                }
                 band_it(
                     &mut judged,
                     format!("{}: a page turn", row.path),

@@ -265,10 +265,12 @@ pub const FONT_BUDGET: usize = 2 * 1024 * 1024;
 /// workloads above are 12–31% and the gates' population is one page per document.
 #[derive(Debug)]
 pub struct FontCache {
-    /// Behind a lock because `viewer_core`'s per-document state crosses a thread once — ADR
-    /// 0182 opens the document beside the window and moves the viewer back — so everything held
-    /// beside a `Document` has to be `Send`. Nothing in this workspace locks it from two
-    /// threads; `pdf_font::LoadedFont`'s own header says what making that possible cost.
+    /// Behind a lock because `viewer_core`'s per-document state crosses a thread — ADR 0182
+    /// opens the document beside the window and moves the viewer back — and because a page read
+    /// on a thread of the host's (ADRs 2344, 4227) shares this cache with the window's thread,
+    /// which may interpret beside it. The lock is held for a lookup or an insertion and never
+    /// across a load, so the two wait on each other for no longer than one of those;
+    /// `pdf_font::LoadedFont`'s own header says what making a font shareable cost.
     held: std::sync::Mutex<Kept>,
     /// The document's memo of rasters and profiles: a host keeps one of these per open document
     /// and hands it to every interpretation, which is exactly the lifetime review 2327's G1 asks

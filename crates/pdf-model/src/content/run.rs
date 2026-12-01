@@ -231,7 +231,7 @@ impl Interpreter<'_> {
             // 1507), and a charge past it stops the run: no operator after it is dispatched, here
             // or in any stream enclosing this one.
             if self.operations >= self.list_budget.next_check() {
-                if self.list_spent(machine.state.stroke.dash_array.len()) {
+                if self.list_spent(machine.state.stroke.dash_array.len()) || self.abandoned() {
                     return None;
                 }
                 // The window's figure rides the same check, so it costs the loop nothing between

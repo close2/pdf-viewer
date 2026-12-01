@@ -488,6 +488,9 @@ impl App {
             // the turn after it ran out, which is what makes this a *transition* rather than a
             // second presentation mode (ADR 1216).
             let Some(effect) = self.effect.as_mut() else {
+                // Nothing owed and nothing moving: the window is idle, which is when the next
+                // page is read (ADR 4227).
+                self.read_ahead_while_idle();
                 let wake = match (self.script_wait, script_timer) {
                     (Some(question), Some(timer)) => Some(question.min(timer)),
                     (question, timer) => question.or(timer),
