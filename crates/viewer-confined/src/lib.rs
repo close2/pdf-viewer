@@ -367,9 +367,14 @@ pub enum ConfinedError {
 impl From<TransportError> for ConfinedError {
     /// The transport's failure population, in this crate's words.
     ///
-    /// **A wildcard-free match**, which is what keeps ADR 0846's split honest: a variant added to
-    /// the shared transport stops this crate's build until somebody has said which refusal it is
-    /// here, exactly as `doc/ui-boundary.md` asks of the vocabulary.
+    /// **Every variant the transport has today is named**, each with the refusal it is here, so
+    /// ADR 0846's split between the shared wire and this crate's vocabulary is decided arm by
+    /// arm rather than by default. The match still ends in a wildcard, and cannot do otherwise:
+    /// `TransportError` is `#[non_exhaustive]` and declared in `confined-transport`, so a crate
+    /// that matches it must answer the variants it cannot see. A variant added there therefore
+    /// does not stop this build; it arrives as [`Self::WorkerDied`] with its own sentence, which
+    /// [`Resuming::after`] — the match that *is* wildcard-free, over this crate's own enum —
+    /// answers with a bounded number of restarts.
     fn from(error: TransportError) -> Self {
         match error {
             TransportError::Spawn(error) => Self::Spawn(error),

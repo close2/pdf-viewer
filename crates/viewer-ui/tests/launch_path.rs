@@ -2594,18 +2594,19 @@ fn open_allocation_mib(fields: &Fields) -> Option<(f64, f64)> {
     Some(((anonymous_high_water_mib(fields) - before).max(0.0), before))
 }
 
-/// The CPUs this machine runs fastest on, as `taskset -c` spells them.
+/// The CPUs the running machine is fastest on, as `taskset -c` spells them: those whose
+/// `cpufreq/cpuinfo_max_freq` is the highest any CPU states.
 ///
-/// **Derived from the machine rather than written down, and it is why this gate can have a band
-/// at all.** The processor here is an AMD Ryzen AI 9 HX 370: four Zen 5 cores at 5.16 GHz and
-/// eight denser Zen 5c cores at 3.29 GHz, and `cpuinfo_max_freq` says so per CPU. A process the
-/// scheduler puts on the second kind runs a *fixed, serial, in-memory* probe in twice the time —
-/// measured, on a machine whose load average was under two — so an unpinned wall-clock figure is
-/// a lottery no band can span, and every launch number in `doc/performance.md` was drawn from
-/// that lottery without anybody knowing.
+/// **Derived from the machine rather than written down, because on a processor with two classes
+/// of core an unpinned clock is a lottery.** Where it was found, an AMD Ryzen AI 9 HX 370 with
+/// four Zen 5 cores at 5.16 GHz and eight denser Zen 5c cores at 3.29 GHz, a process the
+/// scheduler put on the second kind ran a *fixed, serial, in-memory* probe in twice the time —
+/// measured with a load average under two — so no band could span an unpinned wall-clock figure
+/// there (ADRs 0884, 0894).
 ///
-/// `None` where the machine has one class of core, or no `cpufreq` at all, which is the usual
-/// case on a server and on CI: there is then nothing to choose between and nothing to pin.
+/// `None` where every CPU states the same speed, or none states one — one class of core, or no
+/// `cpufreq` at all, which is the usual case on a server, a virtual machine and CI: there is then
+/// nothing to choose between and nothing to pin.
 fn the_performance_cores() -> Option<String> {
     let mut speeds: Vec<(usize, u64)> = Vec::new();
     for cpu in 0..1024_usize {

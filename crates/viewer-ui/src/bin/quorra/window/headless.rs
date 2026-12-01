@@ -187,6 +187,64 @@ fn a_typed_path_is_read_once_at_enter() {
     );
 }
 
+/// A field being typed into takes every key, `?` and Escape included (ADR 0201): `?` is a
+/// character of the value rather than the notices card, and Escape abandons the typing
+/// (ADR 2756) — the field shows what it held before — rather than reaching the key table.
+#[test]
+fn question_mark_and_escape_go_to_the_field_being_typed_into() {
+    let document = temporary("question-and-escape.pdf");
+    std::fs::write(
+        &document,
+        file_of(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] \
+             /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Annots [4 0 R] >>",
+            "<< /Type /Annot /Subtype /Widget /P 3 0 R /FT /Tx /T (note) /V (kept) \
+             /Rect [20 300 220 330] /DA (/Helv 12 Tf 0 g) >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        ]),
+    )
+    .expect("write the form");
+    let mut app = window_on(&document, viewer_host::ReaderWords::default());
+    let value = |app: &App| {
+        let Answer::Fields(fields) = app.viewer.query(Query::Fields) else {
+            panic!("the window's core answers its fields");
+        };
+        fields
+            .into_iter()
+            .find(|one| one.name.qualified == "note")
+            .and_then(|one| one.value)
+            .map(|value| value.text)
+    };
+    let field = at(&app, 120.0, 315.0);
+    app.click_page(field, ElementState::Pressed);
+    app.click_page(field, ElementState::Released);
+    assert!(
+        app.typing.is_some(),
+        "the press gives the field the keyboard"
+    );
+
+    app.pressed(&Key::Character("?"));
+    assert!(!app.about.shown, "`?` is typed, not the notices card");
+    assert!(app.typing.is_some(), "and the field keeps the keyboard");
+    assert!(
+        value(&app).is_some_and(|text| text.contains('?')),
+        "the `?` is in the value: {:?}",
+        value(&app)
+    );
+
+    app.pressed(&Key::Named(NamedKey::Escape));
+    let _ = std::fs::remove_file(&document);
+    assert!(app.typing.is_none(), "Escape gives the keyboard back");
+    assert!(!app.about.shown);
+    assert_eq!(
+        value(&app).as_deref(),
+        Some("kept"),
+        "Escape abandons the typing: the field shows what it held before"
+    );
+}
+
 /// What Shift + T leaves waiting for the person's answer: the references it will hand the
 /// refresh, or `None` where it put no question.
 fn shift_t(app: &mut App) -> Option<Vec<String>> {
