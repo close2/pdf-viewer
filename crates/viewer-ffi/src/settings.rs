@@ -219,6 +219,27 @@ mod tests {
         assert_eq!(by_number.settings(), by_word.settings());
     }
 
+    /// The document memo's budget arrives by number where the word puts it, in mebibytes, and a
+    /// value that is not one is refused with the word's own sentence (ADR 4171).
+    #[test]
+    fn the_document_memo_crosses_the_settings_boundary() {
+        let mut by_number = Stated::default();
+        by_number.state(9, "16").expect("sixteen mebibytes");
+        let mut by_word = Stated::default();
+        assert_eq!(by_word.take("--document-memo", Some("16")), Ok(2));
+        assert_eq!(by_number.words(), by_word.words());
+        assert_eq!(by_number.words().reader().document_memo, Some(16 << 20));
+        assert_eq!(by_number.state(9, "lots"), Err(Status::WrongKind));
+        assert!(
+            by_number
+                .refusal()
+                .is_some_and(|sentence| sentence.contains("whole number of mebibytes")),
+            "{:?}",
+            by_number.refusal()
+        );
+        assert_eq!(by_number.words().reader().document_memo, Some(16 << 20));
+    }
+
     /// A562's launched-document policy has the same four levels by word and by number.
     #[test]
     fn launched_document_levels_cross_the_settings_boundary() {

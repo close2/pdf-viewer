@@ -263,7 +263,7 @@ pub const FONT_BUDGET: usize = 2 * 1024 * 1024;
 /// `callgrind_interpret` before this round's change against after, which is the arm the oracle
 /// and the corpus gates run in. That is the trade, and it is taken because the reader's
 /// workloads above are 12–31% and the gates' population is one page per document.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct FontCache {
     /// Behind a lock because `viewer_core`'s per-document state crosses a thread once — ADR
     /// 0182 opens the document beside the window and moves the viewer back — so everything held
@@ -276,6 +276,17 @@ pub struct FontCache {
     /// signature that takes it — made the first time an interpretation asks for it, and bound
     /// like the fonts to the document it was filled from (ADR 3999).
     memo: std::sync::OnceLock<Arc<super::document_memo::DocumentMemo>>,
+    /// What the memo may hold: [`super::document_memo::MEMO_BUDGET`] unless a host set another
+    /// ([`Self::set_memo_budget`]). Shared with the memo once it is made, so that a host's
+    /// setting reaches it whichever comes first, and kept here so that setting it makes nothing.
+    memo_budget: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// [`FontCache::new`]: a derived default would hold its fonts and its memo under budgets of zero.
+impl Default for FontCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// What one [`FontCache`] holds, and the tally of what has happened to it.
@@ -360,13 +371,43 @@ impl FontCache {
                 ..Kept::default()
             }),
             memo: std::sync::OnceLock::new(),
+            memo_budget: Arc::new(std::sync::atomic::AtomicUsize::new(
+                super::document_memo::MEMO_BUDGET,
+            )),
         }
+    }
+
+    /// Sets what the document's memo of rasters and profiles may hold, in bytes: a host's setting,
+    /// [`super::document_memo::MEMO_BUDGET`] until one is made, and zero for none at all
+    /// (`doc/questions/A1283`, ADR 4171).
+    ///
+    /// **It makes nothing**: a memo no interpretation has asked for is still not made, so a host
+    /// that states its setting before page one costs page one an atomic store. A memo already
+    /// made evicts what no longer fits, least recently used first, before this returns.
+    pub fn set_memo_budget(&self, bytes: usize) {
+        // Relaxed: the value publishes no other memory; the memo reads it under its own lock.
+        self.memo_budget
+            .store(bytes, std::sync::atomic::Ordering::Relaxed);
+        if let Some(memo) = self.memo.get() {
+            memo.fit();
+        }
+    }
+
+    /// What the document's memo of rasters and profiles may hold, as [`Self::set_memo_budget`]
+    /// last set it.
+    #[must_use]
+    pub fn memo_budget(&self) -> usize {
+        self.memo_budget.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The document's memo of rasters and profiles, made here the first time it is asked for
     /// ([`super::document_memo`]).
     pub(crate) fn memo(&self) -> &Arc<super::document_memo::DocumentMemo> {
-        self.memo.get_or_init(Arc::default)
+        self.memo.get_or_init(|| {
+            Arc::new(super::document_memo::DocumentMemo::new(Arc::clone(
+                &self.memo_budget,
+            )))
+        })
     }
 
     /// What the document's memo of rasters and profiles holds and has done, or `None` where no

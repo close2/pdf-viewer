@@ -12,8 +12,8 @@
 use std::ffi::{OsStr, OsString};
 
 use super::{
-    INTERFACE_LANGUAGE, READER_NAME, READER_ORGANISATION, READER_TITLE, RECIPIENT_CERTIFICATE,
-    RECIPIENT_KEY, REFERENCE_FILES, Scripts, Settings, TRUST_ANCHORS,
+    DOCUMENT_MEMO, INTERFACE_LANGUAGE, READER_NAME, READER_ORGANISATION, READER_TITLE,
+    RECIPIENT_CERTIFICATE, RECIPIENT_KEY, REFERENCE_FILES, Scripts, Settings, TRUST_ANCHORS,
 };
 use super::{Level, Policy};
 use crate::{ReaderSupply, ReaderWords};
@@ -55,6 +55,9 @@ pub enum ReaderWord {
     /// [`crate::reader::ANNOTATION_AUTHOR`]: the name Table 172's `/T` carries on the annotations
     /// this reader adds, replacing one stated before (ADR 4175).
     AnnotationAuthor,
+    /// [`DOCUMENT_MEMO`]: what each open document may keep of the images and profiles it read,
+    /// in whole mebibytes, `0` for none (ADR 4171).
+    DocumentMemo,
 }
 
 impl ReaderWord {
@@ -71,6 +74,7 @@ impl ReaderWord {
             Self::RecipientCertificate => RECIPIENT_CERTIFICATE,
             Self::RecipientKey => RECIPIENT_KEY,
             Self::AnnotationAuthor => crate::reader::ANNOTATION_AUTHOR,
+            Self::DocumentMemo => DOCUMENT_MEMO,
         }
     }
 }

@@ -401,6 +401,7 @@ pub(crate) fn describe_command(command: &Command) -> String {
             document.0
         ),
         Command::Oversize(oversize) => format!("oversized pages {oversize:?}"),
+        Command::MemoBudget(bytes) => format!("document memo {bytes} bytes"),
         Command::Answer { proceed, .. } => format!("answer {proceed}"),
         Command::Scripts(scripting) => describe_scripting(scripting).to_owned(),
         Command::AnswerScripts { proceed, .. } => format!("answer scripts {proceed}"),

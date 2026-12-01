@@ -1,6 +1,6 @@
 Status: complete
 Given: 2026-11-29, in conversation — transcribed by the round
-Owes: keep the per-document decoded image and profile memo budget at 64 MiB by default and expose it as a host setting so low-memory hosts can lower or disable it (option 3)
+Owes: none — built in session 2434: `FontCache::set_memo_budget`, `Command::MemoBudget`, the `--document-memo <MiB>` word every window reads, `QUORRA_READER_DOCUMENT_MEMO` and `quorra_document_memo` (ADR 4171)
 
 > Q1283: your recommendation
 

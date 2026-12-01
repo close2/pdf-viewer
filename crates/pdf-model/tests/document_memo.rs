@@ -227,3 +227,87 @@ fn another_document_is_not_answered_from_the_memo() {
         "the second document was drawn with the first one's image"
     );
 }
+
+/// The budget is a host's setting whose default is `MEMO_BUDGET` (`doc/questions/A1283`): a cache
+/// nobody set holds its memo under the 64 MiB the memo was argued at, and setting it makes no
+/// memo, so a host that states its setting before page one costs page one nothing.
+#[test]
+fn the_memo_budget_is_sixty_four_mib_until_a_host_sets_another() {
+    let fonts = FontCache::new();
+    assert_eq!(fonts.memo_budget(), pdf_model::content::MEMO_BUDGET);
+    assert_eq!(pdf_model::content::MEMO_BUDGET, 64 << 20);
+    drop(page(&shared(40), 0, &fonts));
+    let report = fonts.memo_report().expect("the first page made the memo");
+    assert_eq!(report.budget, pdf_model::content::MEMO_BUDGET);
+    assert_eq!(report.evicted, 0);
+
+    let set = FontCache::new();
+    set.set_memo_budget(1 << 20);
+    assert_eq!(set.memo_report(), None, "setting the budget made a memo");
+    assert_eq!(set.memo_budget(), 1 << 20);
+}
+
+/// A lowered budget evicts sooner: what the default holds whole does not fit a budget a byte
+/// short of it, so the memo gives up its least recently used entries and stays inside the bound
+/// — whether the budget was set before the pages or lowered after them.
+#[test]
+fn a_lowered_memo_budget_evicts_sooner() {
+    let document = shared(40);
+    let whole = FontCache::new();
+    drop(page(&document, 0, &whole));
+    drop(page(&document, 1, &whole));
+    let held = whole.memo_report().expect("made");
+    assert_eq!(held.evicted, 0, "the default held both pages' entries");
+
+    let lowered = FontCache::new();
+    lowered.set_memo_budget(held.bytes.saturating_sub(1));
+    drop(page(&document, 0, &lowered));
+    drop(page(&document, 1, &lowered));
+    let under = lowered.memo_report().expect("made");
+    assert!(under.evicted > 0, "nothing was evicted: {under:?}");
+    assert!(
+        under.bytes < held.bytes && under.bytes <= under.budget,
+        "{under:?}"
+    );
+
+    whole.set_memo_budget(held.bytes / 2);
+    let after = whole.memo_report().expect("still made");
+    assert!(
+        after.evicted > 0,
+        "lowering the budget evicted nothing: {after:?}"
+    );
+    assert!(after.bytes <= held.bytes / 2, "{after:?}");
+}
+
+/// A budget of zero holds nothing: the page turned to decodes its own image, the memo keeps no
+/// entry of any kind, and what the page draws is what it draws with the memo on. Set on a memo
+/// already holding entries, it empties it.
+#[test]
+fn a_memo_budget_of_zero_holds_nothing() {
+    let document = shared(40);
+    let off = FontCache::new();
+    off.set_memo_budget(0);
+    let first = samples(&page(&document, 0, &off));
+    let second_list = page(&document, 1, &off);
+    let report = off.memo_report().expect("asked for, and made");
+    assert_eq!(
+        (report.rasters, report.profiles, report.bytes, report.hits),
+        (0, 0, 0, 0),
+        "{report:?}"
+    );
+    assert!(!Arc::ptr_eq(&first, &samples(&second_list)));
+    let on = FontCache::new();
+    drop(page(&document, 0, &on));
+    assert_eq!(
+        format!("{second_list:?}"),
+        format!("{:?}", page(&document, 1, &on))
+    );
+
+    on.set_memo_budget(0);
+    let emptied = on.memo_report().expect("made");
+    assert_eq!(
+        (emptied.rasters, emptied.profiles, emptied.bytes),
+        (0, 0, 0)
+    );
+    assert!(emptied.evicted > 0);
+}

@@ -6,7 +6,7 @@
 //! §8.11.4.4's two categories about the reader, [`SCRIPTS`] for RFC 0008 section 6.3's level, and
 //! [`RECIPIENT_CERTIFICATE`] and [`RECIPIENT_KEY`] for §7.6.5.1's match — and what each value
 //! becomes; [`ANNOTATION_AUTHOR`], Table 172's `/T`, is stated here. This is the other half: which words a command line holds, refused
-//! where one is mistyped, and the six commands they become, in the order a window sends them
+//! where one is mistyped, and the seven commands they become, in the order a window sends them
 //! before its first document.
 //!
 //! **One reading rather than one per window**, because the levelness rule `doc/todo/30` keeps is
@@ -21,17 +21,19 @@ use std::path::PathBuf;
 use viewer_core::Command;
 
 use crate::policy::{
-    ACCEPT_PHASED_OUT_SUITES, ACCEPT_UNKNOWN_REVOCATION, INTERFACE_LANGUAGE, READER_NAME,
-    READER_ORGANISATION, READER_TITLE, REAL_TIME_REVOCATION, RECIPIENT_CERTIFICATE, RECIPIENT_KEY,
-    REFERENCE_FILES, SCRIPTS, Scripts, TRUST_ANCHORS, TRUSTED_LISTS, audience, now, recipient_key,
-    reference_files, scripting, scripts, trust_anchors, trusted_lists,
+    ACCEPT_PHASED_OUT_SUITES, ACCEPT_UNKNOWN_REVOCATION, DOCUMENT_MEMO, INTERFACE_LANGUAGE,
+    READER_NAME, READER_ORGANISATION, READER_TITLE, REAL_TIME_REVOCATION, RECIPIENT_CERTIFICATE,
+    RECIPIENT_KEY, REFERENCE_FILES, SCRIPTS, Scripts, TRUST_ANCHORS, TRUSTED_LISTS, audience,
+    document_memo, now, recipient_key, reference_files, scripting, scripts, trust_anchors,
+    trusted_lists,
 };
 
 /// What a person typed of the reader's policy words.
 ///
-/// Every field defaults to the word not having been typed, under which the six commands
+/// Every field defaults to the word not having been typed, under which the seven commands
 /// [`ReaderWords::commands`] makes are the ones a host that never sent them would have meant: no
-/// anchor, no target document, nobody reading, no script run, no recipient key, no author.
+/// anchor, no target document, nobody reading, no script run, no recipient key, no author, and the
+/// memo at its default budget.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReaderWords {
     /// The directory [`TRUST_ANCHORS`] named: RFC 5280 section 6.1.1's input (d).
@@ -69,6 +71,9 @@ pub struct ReaderWords {
     /// 172's `/T` on the annotations this reader adds. `None` where none was, which is the
     /// default `doc/questions/A1346` chose (ADR 4175).
     pub annotation_author: Option<String>,
+    /// The bytes [`DOCUMENT_MEMO`] named, the last one typed where it was typed twice; `None`
+    /// where it was not, which is `pdf_model::content::MEMO_BUDGET` (ADR 4171).
+    pub document_memo: Option<usize>,
 }
 
 /// The word a person types to be named on the annotations they add — ISO 32000-2 §12.5.6.2,
@@ -145,12 +150,13 @@ impl Trusting {
     }
 }
 
-/// The six commands the words became, and every file a person named that did not take.
+/// The seven commands the words became, and every file a person named that did not take.
 #[derive(Debug)]
 pub struct ReaderSupply {
-    /// `Command::Trust`, `Command::References`, `Command::Audience`, `Command::Scripts` and
-    /// `Command::Recipient`, in that order, each sent before the window's first `Command::Open`.
-    pub commands: [Command; 6],
+    /// `Command::Trust`, `Command::References`, `Command::Audience`, `Command::Scripts`,
+    /// `Command::Recipient`, `Command::Author` and `Command::MemoBudget`, in that order, each sent
+    /// before the window's first `Command::Open`.
+    pub commands: [Command; 7],
     /// One sentence per file in a named directory that is not an anchor or not a target document.
     ///
     /// Said rather than dropped: a person who named six files and got four would otherwise read
@@ -166,9 +172,9 @@ impl ReaderWords {
          [--scripts off|ask|warn|on] [--archive <target>:<profile>] \
          [--archive-profiles <dir>] [--recipient-certificate <file>] \
          [--recipient-key <file>] [--accept-phased-out-suites] [--real-time-revocation] \
-         [--annotation-author <name>]";
+         [--annotation-author <name>] [--document-memo <MiB>]";
 
-    /// Takes `word` if it is one of the sixteen, reading the value after it from `rest`.
+    /// Takes `word` if it is one of the seventeen, reading the value after it from `rest`.
     ///
     /// `Ok(false)` where `word` is none of them, which leaves it to the window's own parser.
     ///
@@ -237,6 +243,12 @@ impl ReaderWords {
                     )
                 })?;
             self.archive = Some(crate::archiving::chosen(&value)?);
+        } else if word == DOCUMENT_MEMO {
+            let value = rest
+                .next()
+                .map(|value| value.into().to_string_lossy().into_owned())
+                .ok_or_else(|| format!("{DOCUMENT_MEMO} wants a whole number of mebibytes"))?;
+            self.document_memo = Some(document_memo(&value)?);
         } else if word == SCRIPTS {
             let level = rest
                 .next()
@@ -287,7 +299,7 @@ impl ReaderWords {
     }
 
     /// What the words become: reads the two directories and the two recipient files, and builds
-    /// the six commands.
+    /// the seven commands.
     ///
     /// Called on a window's document thread rather than before its window, because nothing in it
     /// is needed to show page one (`CLAUDE.md` principle 2), and with no directory named it reads
@@ -323,6 +335,11 @@ impl ReaderWords {
                 Command::Recipient(recipient),
                 // Table 172's `/T`, which a save writes only where a name was typed (ADR 4175).
                 Command::Author(self.annotation_author.clone()),
+                // not a repair: the word not typed is the default it names.
+                Command::MemoBudget(
+                    self.document_memo
+                        .unwrap_or(pdf_model::content::MEMO_BUDGET),
+                ),
             ],
             refused,
         }
@@ -437,14 +454,15 @@ mod tests {
                 viewer_core::Command::Scripts(viewer_core::Scripting::Off),
                 viewer_core::Command::Recipient(None),
                 viewer_core::Command::Author(None),
+                viewer_core::Command::MemoBudget(pdf_model::content::MEMO_BUDGET),
             ] => {
                 assert!(trust.anchors.is_empty(), "no anchor");
                 assert!(files.files.is_empty(), "no target document");
                 assert!(audience.is_empty(), "nobody reading");
             }
             other => panic!(
-                "Trust, References, Audience, Scripts off, no Recipient, no Author in that \
-                 order: {other:?}"
+                "Trust, References, Audience, Scripts off, no Recipient, no Author, the default memo \
+                 in that order: {other:?}"
             ),
         }
     }
@@ -509,6 +527,35 @@ mod tests {
         assert!(complaint.contains("off, ask, warn, on"), "{complaint}");
         let complaint = read(&["--scripts"]).expect_err("a level is wanted");
         assert!(complaint.contains("--scripts wants"), "{complaint}");
+    }
+
+    /// The memo word takes whole mebibytes, the last typed wins, `0` is a budget of none, and
+    /// anything else is refused by name; not typed, the memo keeps its default
+    /// (`doc/questions/A1283`, ADR 4171).
+    #[test]
+    fn the_document_memo_word_sets_the_budget_in_mebibytes() {
+        let (words, left) = read(&["--document-memo", "16", "doc.pdf", "--document-memo", "8"])
+            .expect("two budgets");
+        assert_eq!(words.document_memo, Some(8 << 20));
+        assert_eq!(left, ["doc.pdf"]);
+        assert!(matches!(
+            words.commands().commands[6],
+            viewer_core::Command::MemoBudget(bytes) if bytes == 8 << 20
+        ));
+        let (words, _) = read(&["--document-memo", "0"]).expect("none");
+        assert!(matches!(
+            words.commands().commands[6],
+            viewer_core::Command::MemoBudget(0)
+        ));
+        for refused in ["lots", "-1", "1.5"] {
+            let complaint = read(&["--document-memo", refused]).expect_err("not a budget");
+            assert!(
+                complaint.contains("whole number of mebibytes"),
+                "{complaint}"
+            );
+        }
+        let complaint = read(&["--document-memo"]).expect_err("a budget is wanted");
+        assert!(complaint.contains("--document-memo wants"), "{complaint}");
     }
 
     /// The revocation word takes no value, so the word after it is still the window's.

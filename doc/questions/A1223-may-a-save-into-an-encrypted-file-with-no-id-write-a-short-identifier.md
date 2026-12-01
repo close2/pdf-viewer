@@ -1,6 +1,6 @@
 Status: complete
 Given: 2026-11-29, in conversation — transcribed by the round
-Owes: refuse incremental saves by name when an encrypted revision 2–4 file has no trailer /ID (pointing to whole-file rev-6 re-encryption via Protect instead of writing a corrupting or non-conforming /ID)
+Owes: none — built in session 2434: `pdf_syntax::write::UpdateError::UnstatedIdentifier` (ADR 4172)
 
 > Q1223: agreed
 

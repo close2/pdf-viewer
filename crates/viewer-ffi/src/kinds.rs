@@ -2619,6 +2619,9 @@ pub enum ReaderKind {
     /// `--annotation-author`: Table 172's `/T` on the annotations the reader adds, replacing one
     /// stated before; unset by default (ADR 4175).
     AnnotationAuthor = 8,
+    /// `--document-memo`: what each open document may keep of the images and profiles it read,
+    /// in whole mebibytes, `0` for none (ADR 4171).
+    DocumentMemo = 9,
 }
 
 impl ReaderKind {
@@ -2635,6 +2638,7 @@ impl ReaderKind {
             6 => Self::RecipientCertificate,
             7 => Self::RecipientKey,
             8 => Self::AnnotationAuthor,
+            9 => Self::DocumentMemo,
             _ => return None,
         })
     }
@@ -2653,6 +2657,7 @@ impl ReaderKind {
             Self::RecipientCertificate => ReaderWord::RecipientCertificate,
             Self::RecipientKey => ReaderWord::RecipientKey,
             Self::AnnotationAuthor => ReaderWord::AnnotationAuthor,
+            Self::DocumentMemo => ReaderWord::DocumentMemo,
         }
     }
 }

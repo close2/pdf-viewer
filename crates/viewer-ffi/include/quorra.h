@@ -1362,6 +1362,11 @@ int32_t quorra_keys(quorra_viewer *viewer, bool shift, bool modifier, bool arrow
 /* The reader's level for every document's scripts: QUORRA_SCRIPTS_*. Applies to every open
  * document and every one opened afterwards, until sent again. */
 int32_t quorra_scripts(quorra_viewer *viewer, uint32_t level, quorra_events **events);
+/* What each open document may keep, in bytes, of the images it decoded and the colour profiles it
+ * parsed, so that the pages after do not read them again: 64 MiB until this is sent, 0 for none.
+ * Applies to every open document and every one opened afterwards, until sent again; a lowered
+ * budget gives up what no longer fits at once (ADR 4171). */
+int32_t quorra_document_memo(quorra_viewer *viewer, size_t bytes, quorra_events **events);
 /* The answer to a QUORRA_EVENT_ASKING_TO_RUN_SCRIPTS: true runs what was withheld, false keeps
  * every script withheld until the document closes. A document that is not asking does nothing. */
 int32_t quorra_answer_scripts(quorra_viewer *viewer, uint64_t document, bool proceed,
@@ -2250,8 +2255,8 @@ int32_t quorra_settings_take(quorra_settings *settings, const char *word, bool *
 /* One command-line word and the one after it (`next` null at the line's end): `*used` is how many
  * of the two were taken — 0 where `word` is none of the words, 1 where it takes no value, 2 where
  * `next` was its value, as --trust-anchors, --reference-files, --reader-name, --reader-title,
- * --reader-organisation, --interface-language, --scripts, --archive and --annotation-author take
- * one.
+ * --reader-organisation, --interface-language, --scripts, --archive, --annotation-author and
+ * --document-memo take one.
  * QUORRA_WRONG_KIND where it is refused, with quorra_settings_refusal's sentence. */
 int32_t quorra_settings_take_next(quorra_settings *settings, const char *word, const char *next,
                                   size_t *used);
@@ -2269,6 +2274,7 @@ int32_t quorra_settings_refusal(const quorra_settings *settings, char *out, size
 #define QUORRA_READER_RECIPIENT_CERTIFICATE 6u  /* a DER or PEM certificate: §7.6.5.1's match */
 #define QUORRA_READER_RECIPIENT_KEY         7u  /* the DER or PEM private key belonging to it */
 #define QUORRA_READER_ANNOTATION_AUTHOR     8u  /* Table 172's /T on annotations the reader adds */
+#define QUORRA_READER_DOCUMENT_MEMO         9u  /* whole MiB a document keeps of what it decoded; 0 none */
 /* A QUORRA_READER_* with its value. QUORRA_WRONG_KIND for a number that names none, and for a
  * directory that is not one, with quorra_settings_refusal's sentence; nothing changes. */
 int32_t quorra_settings_reader(quorra_settings *settings, uint32_t word, const char *value);

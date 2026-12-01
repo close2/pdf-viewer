@@ -2128,6 +2128,36 @@ pub fn submissions(word: &str) -> Result<Submissions, String> {
     })
 }
 
+/// The word a person types to say how much each open document may keep of the images it decoded
+/// and the colour profiles it parsed, for the pages after: `--document-memo <MiB>`, read by
+/// [`crate::ReaderWords`] for every window.
+///
+/// The value is whole mebibytes, and `0` keeps nothing. Not typed, the memo holds
+/// `pdf_model::content::MEMO_BUDGET`, 64 MiB — the owner's answer to `doc/questions/Q1283`, which
+/// made the budget a host's setting so that a low-memory host can lower it or turn it off
+/// (`doc/questions/A1283`, ADR 4171).
+pub const DOCUMENT_MEMO: &str = "--document-memo";
+
+/// The bytes [`DOCUMENT_MEMO`]'s value names, or the sentence that refuses it.
+///
+/// # Errors
+///
+/// A value that is not a whole number of mebibytes, or one past what this machine can count in
+/// bytes. Refused rather than read as the default: a person who typed a budget believes it holds.
+pub fn document_memo(value: &str) -> Result<usize, String> {
+    value
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .and_then(|mebibytes| mebibytes.checked_mul(1 << 20))
+        .ok_or_else(|| {
+            format!(
+                "{DOCUMENT_MEMO} {value}: not a budget. A whole number of mebibytes, 0 for none \
+                 (64 where the word is not typed)"
+            )
+        })
+}
+
 /// The word a person types to say whether a document's scripts run — RFC 0008 section 6.3's four
 /// levels, `--scripts off|ask|warn|on`, read by [`crate::ReaderWords`] for every window (ADR 1581).
 ///

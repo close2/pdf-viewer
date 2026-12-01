@@ -219,6 +219,10 @@ impl Viewer {
         open.view.run_scripts_with(runner);
         // The keys, on the same rule: a key held is held over every document (ADR 1771).
         open.view.set_keys(self.keys);
+        // What the document's memo of rasters and profiles may hold, on the same rule: a host
+        // short of memory is short of it for every document (`doc/questions/A1283`, ADR 4171).
+        // An atomic store, and no memo is made by it.
+        open.fonts.set_memo_budget(self.memo_budget);
         // A document opened *during* a presentation arrives in the mode the host is in: §12.4.4.2's
         // node is a property of the page being shown and NOTE 2's saved groups of the document, so
         // both are taken here rather than only on `Command::Present`.
