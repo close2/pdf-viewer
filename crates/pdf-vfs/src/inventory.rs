@@ -157,14 +157,39 @@ pub(crate) fn attachments(current: &Current) -> Result<Arc<Vec<Embedded>>, VfsEr
     let Answer::Attachments(entries) = current.worker.ask(&Query::AttachmentInventory)? else {
         return Err(VfsError::Worker(mismatch(&Answer::Absent, "attachments")));
     };
+    // **Who keeps the plain name is decided by the files themselves, not by where the
+    // inventory happens to list them** (review 2395's F12). The inventory's order is the
+    // tree's, and §7.9.6 sorts a name tree's keys, so a foreign update adding `a/b` lists it
+    // before `a_b`; given suffixes in that order, the name `a_b` would pass from the file the
+    // document spells so to the newcomer, and a script reading or deleting by the name it read
+    // before would reach the other file. So a name the document spells exactly is claimed
+    // before one made by replacing characters a directory cannot hold; then by the document's
+    // own name, so that two replaced spellings are ordered by what they replaced; and only last
+    // by the inventory's place, which is where two files the document names identically
+    // differ at all (ADR 4135).
+    let entries: Vec<(usize, String, String)> = entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, entry)| (index, safe_name(&entry.name), entry.name))
+        .collect();
+    let mut claiming: Vec<&(usize, String, String)> = entries.iter().collect();
+    claiming.sort_by(
+        |(left, left_safe, left_name), (right, right_safe, right_name)| {
+            (left_safe != left_name, left_name, left).cmp(&(
+                right_safe != right_name,
+                right_name,
+                right,
+            ))
+        },
+    );
     // A set, and a next suffix per name: the uniqueness is a lookup rather than a scan, so a
     // document that names four thousand annotations' files `x` costs four thousand lookups
     // and not the cube of it (review 2395's F11).
     let mut taken: HashSet<String> = HashSet::with_capacity(entries.len());
     let mut next_suffix: HashMap<String, u32> = HashMap::new();
     let mut embedded = Vec::with_capacity(entries.len());
-    for (index, entry) in entries.into_iter().enumerate() {
-        let safe = safe_name(&entry.name);
+    for (index, safe, _) in claiming {
+        let index = *index;
         let mut file_name = safe.clone();
         if taken.contains(&file_name) {
             let suffix = next_suffix.entry(safe.clone()).or_insert(1);
@@ -182,6 +207,8 @@ pub(crate) fn attachments(current: &Current) -> Result<Arc<Vec<Embedded>>, VfsEr
             ordinal: index.saturating_add(1),
         });
     }
+    // The listing keeps the document's order; only the claiming above was reordered.
+    embedded.sort_by_key(|file| file.ordinal);
     let shared = Arc::new(embedded);
     *held = Some(Arc::clone(&shared));
     Ok(shared)

@@ -12,8 +12,16 @@ use crate::commit::Provenance;
 use crate::consent::{Consenting, Questions};
 use crate::error::VfsError;
 use crate::generation::Generation;
-use crate::worker::{Answer, Query, Worker};
+use crate::worker::{Answer, Query, Worker, WorkerError};
 use crate::{Current, Serving, Vfs, mismatch};
+
+/// The most pages a worker can honestly count.
+///
+/// ISO 32000-2 §7.7.3.2's tree is walked by `pdf_model` under its own ceiling of 2^20 nodes
+/// visited (`MAX_NODES_VISITED`, private there and restated here as `pdf_transform::update`
+/// restates it), so no document read by this build has more pages than that; a worker that says
+/// otherwise is not describing a document.
+pub(crate) const MAX_PAGES: usize = 1 << 20;
 
 impl Vfs {
     /// Which generation is being served, building it where nothing has been read yet.
@@ -61,7 +69,10 @@ impl Vfs {
         {
             return Ok(Arc::clone(current));
         }
-        let bytes = self.backing.bytes().map_err(|error| VfsError::Backing {
+        // The key just read decided that a generation is to be built; the key the generation is
+        // *labelled* with is the one read with its bytes, from one open, so that a replacement
+        // landing in between cannot label new bytes with the old key (review 2395's F17).
+        let (generation, bytes) = self.backing.snapshot().map_err(|error| VfsError::Backing {
             document: self.backing.describe(),
             error,
         })?;
@@ -78,6 +89,19 @@ impl Vfs {
             Answer::Count(pages) => pages,
             other => return Err(VfsError::Worker(mismatch(&other, "count"))),
         };
+        // RFC 0003 section 6's worker is hostile by design, and this number sizes every
+        // per-page structure the broker builds — the `pages/` binding, a listing's names — so it
+        // is bounded here, where it is read, and not where the first of those is built (review
+        // 2395's F16).
+        if pages > MAX_PAGES {
+            return Err(VfsError::Worker(WorkerError::Declined {
+                subject: self.backing.describe(),
+                detail: format!(
+                    "the worker claimed {pages} pages, and no page tree this build reads can \
+                     reach more than {MAX_PAGES}"
+                ),
+            }));
+        }
         // Before anything of the new generation is answered, everything of the old one is
         // forgotten. In this order, so that no window exists in which a caller could be handed
         // an entry keyed by a generation the document no longer has.
