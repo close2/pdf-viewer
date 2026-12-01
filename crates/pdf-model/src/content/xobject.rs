@@ -287,6 +287,7 @@ impl Interpreter<'_> {
             return;
         }
         let notes_before = self.notes_raised;
+        let shows_before = self.text_operations;
 
         // §8.7.2: a pattern's matrix maps pattern space to "the default coordinate system of
         // the pattern's parent content stream", and the clause says what that means here:
@@ -331,7 +332,11 @@ impl Interpreter<'_> {
         self.stream = outer_stream;
         self.base = outer_base;
         if let super::markless::Reading::ReadOnce(key) = reading {
-            self.said(key, self.notes_raised.saturating_sub(notes_before));
+            let left = super::markless::Said {
+                notes: self.notes_raised.saturating_sub(notes_before),
+                shows: self.text_operations.saturating_sub(shows_before),
+            };
+            self.said(key, left);
         }
     }
 

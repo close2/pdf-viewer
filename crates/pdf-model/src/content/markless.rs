@@ -21,7 +21,9 @@
 //!   state, build a path and end it unpainted, and invoke forms of which the same is true, leaves
 //!   nothing — no mark, no text, no report entry — wherever it is invoked, and is not read. One
 //!   whose reading leaves besides a report the file earns the same way at every invocation is
-//!   read once a page to say it and not again ([`Reading::ReadOnce`], ADR 4103).
+//!   read once a page to say it and not again ([`Reading::ReadOnce`], ADR 4103). Text shown under a
+//!   font the form's own `Tf` set to none is such a report: §9.3.1's Table 103 has a show draw with
+//!   the font `Tf` set, so it draws nothing and selects nothing in any state (ADR 4183).
 //! - **Does it leave anything but marks?** ([`Question::MarksOnly`], ADR 4076.) Step c) of the same
 //!   list clips the form to its `/BBox`, and §8.5.4 makes a clip an
 //!   intersection, so where the box, where the CTM puts it, and the clip in force do not meet,
@@ -38,19 +40,20 @@
 //! every form *reached* is held to what its `Do` reads without a report: a `/Matrix` of six
 //! numbers, a `/BBox` of four, no `/Group`, `/Measure`, `/OC`, `/Ref` or structure entry. The form
 //! a page invokes is read up to its content by its own `Do` as always — its dictionary's effects
-//! are that `Do`'s — and only its content is what is not read. A stream ended short, damaged, lexed
-//! with a repair answers no to both questions, and is read. A form that reaches itself answers no
-//! to the second, and to the first answers as the forms of its cycle do together: a cycle among
-//! forms that mark nothing invokes the same forms in every state, so it is a chain with no bottom,
-//! and every reading of it reaches [`MAX_FORM_DEPTH`] (ADR 4167).
+//! are that `Do`'s — and only its content is what is not read. A stream ended short or damaged
+//! answers no to both questions, and is read; one lexed with a repair answers no to the second, and
+//! to the first as its operators do, the repair being one of the reports below. A form that reaches
+//! itself answers no to the second, and to the first answers as the forms of its cycle do together:
+//! a cycle among forms that mark nothing invokes the same forms in every state, so it is a chain
+//! with no bottom, and every reading of it reaches [`MAX_FORM_DEPTH`] (ADR 4167).
 //!
 //! # Which reports a form decided once may leave
 //!
 //! A report is a statement about the file, and the page's report and repair log are sets, so a
 //! report said at one invocation is said for every invocation that would say it again. What makes
 //! a report safe to say once is that it would be said again: that it depends on the form's bytes
-//! and on what names it, and on nothing the invocation brings. Three kinds are, and are admitted
-//! (ADR 4103):
+//! and on what names it, and on nothing the invocation brings. Five kinds are, and are admitted
+//! (ADR 4103, ADR 4183):
 //!
 //! - a `Do` whose name the resources do not define, or define as something other than a stream
 //!   (Table 86's operand, which `draw_xobject` reports whatever the state, since a form decided
@@ -58,11 +61,15 @@
 //! - a reached form whose `/Matrix` or `/BBox` is not the numbers Table 93 asks for, or whose
 //!   `/Resources` is not a dictionary — a repair logged at the content that invoked it;
 //! - a keyword Table 50 does not list, which §7.8.2 makes an error outside a compatibility section,
-//!   and a compatibility section is the stream's own (`BX` and `EX` are not admitted here).
+//!   and a compatibility section is the stream's own (`BX` and `EX` are not admitted here);
+//! - a repair lexing the stream needed, which `Interpreter::run` logs at the stream's own site;
+//! - a show under a font the stream's own `Tf` set to none: the font name it reaches no font by,
+//!   and the count of such shows — a count of invocations, which the reading's caller carries to
+//!   every invocation it leaves unread ([`Said`]), so the page counts what every reading would.
 //!
 //! The reports that do depend on the invocation are left to the reading: the nesting past
-//! [`MAX_FORM_DEPTH`], which depends on where the form is invoked; `Text`'s count of operations
-//! shown with no font, which counts invocations (and text is read anyway); and a marked-content
+//! [`MAX_FORM_DEPTH`], which depends on where the form is invoked; a show under the font the
+//! invoker left in force, which the form's bytes do not decide; and a marked-content
 //! sequence's record that a refusal happened inside it, which belongs to the sequence that invokes
 //! the form — so a form not read raises in the sequence what its one reading raised.
 //!
@@ -85,7 +92,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use pdf_syntax::{Dictionary, Name, Object, ObjectId, Stream};
+use pdf_syntax::{Dictionary, Document, Name, Object, ObjectId, Stream};
 
 use super::reader::{NestedContent, Operator, Strings, inline_dictionary};
 use super::run::{Step, next_step};
@@ -158,6 +165,17 @@ pub(super) struct Bound {
 /// reaches the bound — the [`Bound`] it reaches it under.
 type SaidKey = (usize, usize, Option<ObjectId>, Option<Bound>);
 
+/// What the one reading of a form read once for its reports left: what an invocation left unread
+/// adds to the page's tallies, so that the page's report is the one every reading would have made.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Said {
+    /// The notes it raised, which the marked-content sequence enclosing the `Do` records.
+    pub(super) notes: usize,
+    /// The shows it counted with no font in force (ADR 4183): a count of operations, which
+    /// §8.10.1's reading of the form at every `Do` makes once per invocation.
+    pub(super) shows: usize,
+}
+
 /// What a `Do` does with a form's content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Reading {
@@ -182,10 +200,10 @@ pub(super) struct FormVerdicts {
     markless: HashMap<FormKey, Known>,
     /// Answers to [`Question::MarksOnly`].
     marks_only: HashMap<FormKey, Known>,
-    /// The forms read once for their reports (ADR 4103), each with how many notes its reading
-    /// raised. No stream is held here: a key is in this table only once [`Self::markless`] holds
-    /// its stream and its resources under the same two addresses.
-    said: HashMap<SaidKey, usize>,
+    /// The forms read once for their reports (ADR 4103), each with what its reading left. No stream
+    /// is held here: a key is in this table only once [`Self::markless`] holds its stream and its
+    /// resources under the same two addresses.
+    said: HashMap<SaidKey, Said>,
     /// The forms answered while a form further up the scan's stack was still being decided, in the
     /// order they were: each holds its answer [`Known::within`] the cycle it reaches.
     provisional: Vec<FormKey>,
@@ -213,6 +231,54 @@ fn numbers(operands: &[Object], count: usize) -> bool {
     operands.len() == count && operands.iter().all(is_number)
 }
 
+/// Whether `operands` are what Table 107 gives the show `operator`: a string, two numbers and a
+/// string, or one array of strings and numbers — which the content reader hands over between two
+/// nulls (`run::operands::FlatArray`).
+fn shows_operands(operator: Operator, operands: &[Object]) -> bool {
+    match operator {
+        Operator::ShowText | Operator::NextLineShowText => {
+            matches!(operands, [Object::String(_)])
+        }
+        Operator::NextLineShowTextSpaced => {
+            matches!(operands, [word, character, Object::String(_)]
+                if is_number(word) && is_number(character))
+        }
+        Operator::ShowTextAdjusted => match operands {
+            [Object::Null, elements @ .., Object::Null] => elements
+                .iter()
+                .all(|element| matches!(element, Object::String(_)) || is_number(element)),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Whether a `Tf` with `operands`, read under `resources`, sets no font in any state (ADR 4183).
+///
+/// `Tf` sets the font its name finds (§9.3.1's Table 103), through §7.8.3's `/Font` subdictionary
+/// or as one of §9.6.2.2's fourteen, which this reader holds whatever the resources say
+/// (`super::font`). So a name that neither reaches sets none — and an entry present that is not a
+/// font dictionary is not taken here, because a host may draw it in a substitute face (ADR 2612).
+fn sets_no_font(document: &Document, operands: &[Object], resources: &Dictionary) -> bool {
+    let [Object::Name(name), size] = operands else {
+        return false;
+    };
+    if !is_number(size) {
+        return false;
+    }
+    if name
+        .as_str()
+        .is_some_and(pdf_font::standard::is_standard_name)
+    {
+        return false;
+    }
+    match document.get_key(resources, "Font") {
+        Object::Null => true,
+        Object::Dictionary(fonts) => fonts.get_by_name(name).is_none(),
+        _ => false,
+    }
+}
+
 /// What one scan carries from operator to operator.
 #[derive(Debug, Default)]
 struct Scan {
@@ -222,6 +288,8 @@ struct Scan {
     in_path: bool,
     /// Whether `W` or `W*` waits for the operator that ends the path.
     clip_pending: bool,
+    /// What the text state is known to be.
+    text: TextScan,
     /// The longest chain of forms below this one.
     below: usize,
     /// Whether a reading leaves a report the file earns at every invocation (ADR 4103).
@@ -230,6 +298,18 @@ struct Scan {
     within: Option<usize>,
     /// The forms its `Do`s reach.
     reaches: Vec<FormKey>,
+}
+
+/// What one scan knows of §9.3's text state and §9.4.1's text object (ADR 4183).
+#[derive(Debug, Default)]
+struct TextScan {
+    /// Whether a text object is open: `BT` without its `ET`.
+    open: bool,
+    /// Whether the font in force is one this stream's own `Tf` set to nothing, rather than the
+    /// invoker's, which the scan cannot see.
+    no_font: bool,
+    /// [`Self::no_font`] at each `q` not yet restored, which its `Q` puts back.
+    no_font_saved: Vec<bool>,
 }
 
 impl Interpreter<'_> {
@@ -275,8 +355,9 @@ impl Interpreter<'_> {
         };
         let key = (form.0, form.1, named, bound);
         match self.forms.said.get(&key) {
-            Some(&raised) => {
-                self.notes_raised = self.notes_raised.saturating_add(raised);
+            Some(&Said { notes, shows }) => {
+                self.notes_raised = self.notes_raised.saturating_add(notes);
+                self.text_operations = self.text_operations.saturating_add(shows);
                 Reading::Unread
             }
             None => Reading::ReadOnce(key),
@@ -324,10 +405,10 @@ impl Interpreter<'_> {
         on_chain.into_boxed_slice()
     }
 
-    /// Records that the form [`Reading::ReadOnce`] named was read, raising `raised` notes: every
-    /// later invocation on this page is left unread.
-    pub(super) fn said(&mut self, key: SaidKey, raised: usize) {
-        self.forms.said.insert(key, raised);
+    /// Records that the form [`Reading::ReadOnce`] named was read, leaving `left`: every later
+    /// invocation on this page is left unread.
+    pub(super) fn said(&mut self, key: SaidKey, left: Said) {
+        self.forms.said.insert(key, left);
     }
 
     /// Whether the content of `stream` leaves nothing but marks its `/BBox` confines (ADR 4076).
@@ -478,10 +559,17 @@ impl Interpreter<'_> {
                 }
             }
         };
-        // What a windowed read met on the way — a bound reached, a filter that failed — and what
-        // lexing it repaired are a reading's reports, so a stream that met either is read.
-        let clean = reader.take_issues().is_empty() && reader.lexical_repairs().is_empty();
-        let ended = pending.is_empty() && !scan.in_path && !scan.clip_pending;
+        // What a windowed read met on the way — a bound reached, a filter that failed — is a
+        // reading's report, so a stream that met it is read. What lexing it repaired is a class
+        // `run` logs at the stream's own site, whatever invoked it, and the log holds it once: the
+        // module's third kind, where only whether a form marks is asked (ADR 4183).
+        let repaired = !reader.lexical_repairs().is_empty();
+        if repaired {
+            scan.reports = true;
+        }
+        let clean =
+            reader.take_issues().is_empty() && (question == Question::Markless || !repaired);
+        let ended = pending.is_empty() && !scan.in_path && !scan.clip_pending && !scan.text.open;
         let whole = match question {
             // The interpreter reports a `Q` with nothing saved, and a `q` it could not save.
             Question::Markless => ended && scan.saved == 0,
@@ -506,10 +594,13 @@ impl Interpreter<'_> {
     /// The operators admitted, each with Table 50's operands and nothing else: §8.4.4's `q`, `Q`
     /// and `cm`; Table 56's `w`, `J`, `j`, `M` and `i`; Table 58's path construction; Table 59's
     /// `n`, which ends a path and paints nothing; Table 60's `W` and `W*`, whose clip §8.5.4 applies
-    /// only to what is painted after it; and `Do` of a form of which all of this is true. What is
-    /// left out is left out because it marks, because its reading can report something in some
-    /// state (the colour operators inside §8.6.8's uncoloured contexts, a `gs` naming a resource), or
-    /// because a reader can see it without ink (text, marked content).
+    /// only to what is painted after it; §9.4.1's `BT` and `ET`, Table 103's text state operators
+    /// and Table 106's positioning, which set state a text object discards; a `Tf` that sets no
+    /// font, and Table 107's shows after it (ADR 4183); and `Do` of a form of which all of this is
+    /// true. What is left out is left out because it marks, because its reading can report
+    /// something in some state (the colour operators inside §8.6.8's uncoloured contexts, a `gs`
+    /// naming a resource), or because a reader can see it without ink (text in a font, marked
+    /// content).
     fn admits_unmarked(
         &mut self,
         operator: Operator,
@@ -538,15 +629,28 @@ impl Interpreter<'_> {
         match operator {
             Operator::Save => {
                 scan.saved = scan.saved.saturating_add(1);
+                scan.text.no_font_saved.push(scan.text.no_font);
                 operands.is_empty() && scan.saved < MAX_STATE_DEPTH
             }
             Operator::Restore => {
-                let had = scan.saved;
                 scan.saved = scan.saved.saturating_sub(1);
-                operands.is_empty() && had > 0
+                // Every `q` saved the font beside it, so a `Q` that finds none restores nothing,
+                // which the interpreter reports.
+                let Some(no_font) = scan.text.no_font_saved.pop() else {
+                    return false;
+                };
+                scan.text.no_font = no_font;
+                operands.is_empty()
             }
             Operator::Concatenate => numbers(operands, 6),
-            Operator::LineWidth | Operator::MiterLimit | Operator::Flatness => numbers(operands, 1),
+            Operator::LineWidth
+            | Operator::MiterLimit
+            | Operator::Flatness
+            | Operator::CharSpacing
+            | Operator::WordSpacing
+            | Operator::HorizontalScaling
+            | Operator::Leading
+            | Operator::Rise => numbers(operands, 1),
             Operator::LineCap | Operator::LineJoin => {
                 matches!(operands, [Object::Integer(_)])
             }
@@ -577,6 +681,37 @@ impl Interpreter<'_> {
             }
             Operator::XObject => {
                 self.admits_form(Question::Markless, operands, resources, scan, depth)
+            }
+            Operator::BeginText => {
+                let opened = !scan.text.open;
+                scan.text.open = true;
+                opened && operands.is_empty()
+            }
+            Operator::EndText => {
+                let closed = scan.text.open;
+                scan.text.open = false;
+                closed && operands.is_empty()
+            }
+            Operator::Font => {
+                scan.text.no_font = sets_no_font(self.document, operands, resources);
+                scan.text.no_font
+            }
+            Operator::RenderMode => matches!(operands, [Object::Integer(0..=7)]),
+            Operator::MoveText | Operator::MoveTextSetLeading => {
+                scan.text.open && numbers(operands, 2)
+            }
+            Operator::TextMatrix => scan.text.open && numbers(operands, 6),
+            Operator::NextLine => scan.text.open && operands.is_empty(),
+            // §9.3.1's Table 103 has a show draw with the font `Tf` set, and this stream's own `Tf`
+            // set none: the show draws nothing and selects nothing in any state, and is counted
+            // (`text::show`) — a count the reading's caller carries to every invocation it leaves
+            // unread ([`Said`]).
+            Operator::ShowText
+            | Operator::ShowTextAdjusted
+            | Operator::NextLineShowText
+            | Operator::NextLineShowTextSpaced => {
+                scan.reports = true;
+                scan.text.open && scan.text.no_font && shows_operands(operator, operands)
             }
             _ => false,
         }
