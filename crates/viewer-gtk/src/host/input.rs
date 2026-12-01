@@ -161,6 +161,9 @@ impl Host {
         if let Some(said) = chosen.said {
             self.say(&said);
         }
+        if let Some(files) = chosen.files {
+            self.ask_for_files(files);
+        }
     }
 
     /// Gives GTK's keyboard to whatever §12.5.1's tab walk just landed on.
@@ -395,14 +398,12 @@ impl Host {
                 }
                 None => self.say("every control on this page already fits its /Rect"),
             },
-            // **Refused by name rather than ignored**, which is trap 5 and is the honest answer
-            // here: §12.5.6.6's annotation is authored by dragging a rectangle and then typing
-            // into it, and this host has neither the drag mode nor the editor. `doc/todo/30`
-            // carries it as the remaining asymmetry rather than leaving it silent.
-            viewer_host::WindowAct::FreeText => self.say(
-                "this host cannot draw a §12.5.6.6 free text annotation yet — the drag mode and \
-                 its editor are viewer-ui's alone (doc/todo/30)",
-            ),
+            // §12.5.6.6's annotation is authored by dragging a rectangle and then typing into it:
+            // the drag is `viewer_host::Annotating`'s and the typing is a `GtkTextView` (ADR 4148).
+            viewer_host::WindowAct::FreeText => {
+                let said = self.state.showing.annotating.toggle_free_text();
+                self.say(said);
+            }
             viewer_host::WindowAct::Print => self.ask_to_print(),
             viewer_host::WindowAct::Archive => self.ask_to_archive(),
             viewer_host::WindowAct::ChooseArchive => self.choose_the_archive_again(),
@@ -498,7 +499,7 @@ impl Host {
     }
 
     /// The pointer, in logical pixels of the overlay.
-    fn pointer(&mut self, x: f64, y: f64, action: PointerAction) {
+    pub(super) fn pointer(&mut self, x: f64, y: f64, action: PointerAction) {
         self.pointer_at = Some((x, y));
         // A synchronous sound or movie holds the reader: a press is refused and said, and the rest
         // of a gesture it began goes nowhere (ADRs 3343, 3853).
@@ -517,6 +518,11 @@ impl Host {
         // A press on a clip's controller bar is the bar's (ADR 3610); the page never sees it, so
         // the release that follows activates nothing.
         if matches!(action, PointerAction::Pressed) && self.press_the_bar(at) {
+            return;
+        }
+        // §12.5.6.6's rectangle and §12.5.6.15's file take the press while one is armed, and a
+        // press on a free text annotation this session added goes back into it (ADR 4148).
+        if self.annotating_pointer(at, action) {
             return;
         }
         // §12.9's mode takes the press before the text selection does, which is the one thing it
@@ -700,6 +706,8 @@ pub(super) fn listen(
     listen_motion(overlay, me, probe);
 
     presses(overlay, me);
+
+    super::annotating::take_drops(window, me);
 }
 
 /// The wheel: a scroll on one controller and Control's zoom on another (ADR 2274).

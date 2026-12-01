@@ -604,6 +604,13 @@ private:
     /// The dialogue decides nothing: it spells a path, and what the path becomes is the Rust
     /// side's `viewer_host::open_chosen`, which is ADR 1240's rule for the other chooser here.
     void chooseADocument();
+    /// One of §7.11.4's file commands from the Edit menu (`QtUpdate::files`): a `QFileDialog`
+    /// whose file the Rust side attaches, or a list of the attached files' names whose choice it
+    /// removes (ADR 4147).
+    void chooseFiles(unsigned char files);
+    /// §12.5.6.6's editor: Qt's own multi-line editor on what the annotation says now, whose
+    /// accepted text is what it says next (ADR 4148).
+    void editFreeText();
     /// The next document waiting to open beside this one, started from Qt's loop rather than
     /// from inside the update that found it due.
     void arrive();
@@ -735,6 +742,11 @@ protected:
     void resizeEvent(QResizeEvent* event) override;
     /// The window gained or lost the keyboard, which a screen reader is told (ADR 1565).
     void changeEvent(QEvent* event) override;
+    /// A drag carrying URIs is offered the drop: a file and a web address alike, so that what is
+    /// not a file on this machine is refused by name when it lands rather than by a cursor.
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    /// Each dropped URI goes to the Rust side, whose `viewer_host::dropped` decides it (ADR 4149).
+    void dropEvent(QDropEvent* event) override;
 
 private:
     /// Tells the host whether the window has the keyboard, once no other call into it is running.

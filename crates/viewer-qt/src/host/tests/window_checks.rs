@@ -5,9 +5,10 @@
 
 use super::{committed, opened};
 
-/// 2392-Q01, Q02, Q05 and Q11, each a sentence when it fails: a field destroyed while its chooser
-/// is open is not written to; a sentence quoting a document is shown as the characters it is; a
-/// right or a middle button presses nothing; the toolbar's buttons have names (ADRs 4043–4046).
+/// 2392-Q01, Q02, Q05, Q11 and Q12, each a sentence when it fails: a field destroyed while its
+/// chooser is open is not written to; a sentence quoting a document is shown as the characters it
+/// is; a right or a middle button presses nothing; the toolbar's buttons have names (ADRs
+/// 4043–4046); a dropped file opens and a dropped web address is refused by name (ADR 4149).
 #[test]
 fn the_window_holds_no_dead_field_and_reads_no_document_as_markup() {
     // Canonical, because a file dialogue reads `..` in a selected name as a name of its own.

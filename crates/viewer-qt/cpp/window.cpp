@@ -29,7 +29,12 @@
 #include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QAccessible>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFileDialog>
+#include <QInputDialog>
+#include <QMimeData>
+#include <QUrl>
 #include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QFontInfo>
@@ -1630,6 +1635,8 @@ MainWindow::MainWindow(rust::Box<Host> host)
     const rust::Vec<std::int32_t> size = host_->window_size();
     resize(size.size() >= 2 ? size[0] : 1000, size.size() >= 2 ? size[1] : 1100);
     setWindowTitle(text(host_->title()));
+    // A dropped file opens beside the document in front, as a chosen one does (ADR 4149).
+    setAcceptDrops(true);
 
     // The ground the pages are laid on. **Not ISO 32000-2 §11.4.7's 𝑊**, which is the page's own
     // colour and is composited by the rasteriser inside §14.11.2.1's crop box; what lies outside
@@ -3071,6 +3078,13 @@ void MainWindow::applyUpdates()
         // Queued for `update.password`'s reason: the dialogue runs a nested event loop.
         QTimer::singleShot(0, this, [this] { chooseADocument(); });
     }
+    if (update.files != 0) {
+        const unsigned char files = update.files;
+        QTimer::singleShot(0, this, [this, files] { chooseFiles(files); });
+    }
+    if (update.free_text) {
+        QTimer::singleShot(0, this, [this] { editFreeText(); });
+    }
     // Read last and apart from the update, because the first frame's `painted` above is what
     // raises it and that happens after the update was taken (ADR 1275).
     if (host_->arrival_due()) {
@@ -3093,6 +3107,80 @@ void MainWindow::chooseADocument()
     Busy guard(busy_);
     const QByteArray utf8 = chosen.toUtf8();
     host_->open_chosen(rust::Str(utf8.constData(), static_cast<std::size_t>(utf8.size())));
+    applyUpdates();
+}
+
+void MainWindow::chooseFiles(unsigned char files)
+{
+    if (busy_) {
+        return;
+    }
+    const QString title = text(host_->files_title(files));
+    if (files == 3) {
+        QStringList names;
+        for (const rust::String& name : host_->detach_names()) {
+            names << text(name);
+        }
+        bool chose = false;
+        const QString name = QInputDialog::getItem(this, title, QStringLiteral("The file to remove:"),
+                                                   names, 0, false, &chose);
+        if (!chose || name.isEmpty()) {
+            return;
+        }
+        Busy guard(busy_);
+        const QByteArray utf8 = name.toUtf8();
+        host_->detach_chosen(rust::Str(utf8.constData(), static_cast<std::size_t>(utf8.size())));
+        applyUpdates();
+        return;
+    }
+    const QString chosen = QFileDialog::getOpenFileName(this, title, text(host_->chooser_directory()),
+                                                        QStringLiteral("All files (*)"));
+    // A person who dismissed the chooser has asked for nothing.
+    if (chosen.isEmpty()) {
+        return;
+    }
+    Busy guard(busy_);
+    const QByteArray utf8 = chosen.toUtf8();
+    host_->attach_chosen(rust::Str(utf8.constData(), static_cast<std::size_t>(utf8.size())), files == 2);
+    applyUpdates();
+}
+
+void MainWindow::editFreeText()
+{
+    if (busy_) {
+        return;
+    }
+    bool accepted = false;
+    const QString typed =
+        QInputDialog::getMultiLineText(this, QStringLiteral("Free text annotation"),
+                                       QStringLiteral("What the annotation says:"), text(host_->free_text()), &accepted);
+    if (!accepted) {
+        return;
+    }
+    Busy guard(busy_);
+    const QByteArray utf8 = typed.toUtf8();
+    host_->set_free_text(rust::Str(utf8.constData(), static_cast<std::size_t>(utf8.size())));
+    applyUpdates();
+}
+
+void MainWindow::dragEnterEvent(QDragEnterEvent* event)
+{
+    if (event->mimeData()->hasUrls()) {
+        event->acceptProposedAction();
+    }
+}
+
+void MainWindow::dropEvent(QDropEvent* event)
+{
+    if (busy_ || !event->mimeData()->hasUrls()) {
+        return;
+    }
+    event->acceptProposedAction();
+    Busy guard(busy_);
+    for (const QUrl& url : event->mimeData()->urls()) {
+        const QByteArray utf8 = url.toString(QUrl::FullyEncoded).toUtf8();
+        host_->dropped(rust::Str(utf8.constData(), static_cast<std::size_t>(utf8.size())));
+    }
     applyUpdates();
 }
 
@@ -4455,6 +4543,42 @@ rust::Vec<rust::String> window_checks(rust::Box<Host> host, rust::Str chosen)
         if (capped.text() != QStringLiteral("ab") + grin) {
             fail(QStringLiteral("a %1 entry with /MaxLen 3 holds \"%2\" after a paste of four characters")
                      .arg(kind, capped.text()));
+        }
+    }
+
+    // 2392-Q12: the window takes a drop; a dropped web address is refused by name and opens
+    // nothing, and a dropped file opens beside the document (ADR 4149).
+    {
+        const QString path = QString::fromUtf8(chosen.data(), static_cast<qsizetype>(chosen.size()));
+        const std::size_t before = window.host_->documents().size();
+        const auto drop = [&window](const QUrl& url) {
+            QMimeData carried;
+            carried.setUrls({url});
+            const QPointF middle(window.width() / 2.0, window.height() / 2.0);
+            QDragEnterEvent enter(middle.toPoint(), Qt::CopyAction, &carried, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(&window, &enter);
+            const bool offered = enter.isAccepted();
+            QDropEvent dropped(middle, Qt::CopyAction, &carried, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(&window, &dropped);
+            return offered;
+        };
+        if (!window.acceptDrops()) {
+            fail(QStringLiteral("the window does not accept drops"));
+        }
+        if (!drop(QUrl(QStringLiteral("https://example.com/a.pdf")))) {
+            fail(QStringLiteral("a dragged web address was not offered the drop"));
+        }
+        if (!window.status_->text().contains(QStringLiteral("fetches nothing"))) {
+            fail(QStringLiteral("a dropped web address said \"%1\"").arg(window.status_->text()));
+        }
+        if (window.host_->documents().size() != before) {
+            fail(QStringLiteral("a dropped web address opened a document"));
+        }
+        drop(QUrl::fromLocalFile(path));
+        if (window.host_->documents().size() != before + 1) {
+            fail(QStringLiteral("a dropped file left %1 documents open, not %2")
+                     .arg(static_cast<qulonglong>(window.host_->documents().size()))
+                     .arg(static_cast<qulonglong>(before + 1)));
         }
     }
 

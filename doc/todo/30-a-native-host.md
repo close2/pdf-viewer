@@ -252,8 +252,10 @@ Ranked by ADR 0509's criterion; `tools/state.sh windows` prints the window rows 
   chosen converts to that choice for its life, and choosing again needs a new window.
 - **`quorra` shows what would print and has no printer of its own** (ADR 1180 section 6), where
   `quorra-gtk` prints through `GtkPrintOperation` and `quorra-qt` through a `QPrinter`.
-- **§12.5.6.6's free-text drag is refused by name in the two native windows**, because authoring
-  that annotation is a drag mode plus an editor; it is `doc/todo/33`'s.
+- **§12.5.6.6's free text is typed into a dialogue in the two native windows**, not under a caret
+  on the page as in `quorra` (ADR 4148): the rectangle is `viewer_host::Annotating`'s drag, and the
+  page redraws when the dialogue is accepted. An in-place editor would need the annotation's laid-out
+  lines from the core, which no `Query` answers yet.
 - **A Windows-native .NET host joins the level hosts through the C ABI** (the owner's `A287`, ADR
   2048), and RFC 0010 proposes it. Its C# declarations are `hosts/windows/Quorra.Interop/`, held
   to `include/quorra.h` by `crates/viewer-ffi/tests/header_and_interop_agree.rs` (ADR 2054), so an

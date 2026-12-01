@@ -608,6 +608,15 @@ pub mod ffi {
         /// A flag for `notices`' reason: a dialogue is a Qt object and Rust never calls one
         /// (ADR 1275).
         choose_document: bool,
+        /// One of §7.11.4's file commands was chosen from the Edit menu: `1` puts a file chooser
+        /// up whose answer `attach_chosen` files in the document, `2` one whose answer is carried
+        /// to the next press on a page, and `3` the list of `detach_names` whose answer is
+        /// `detach_chosen`; `0` is none. A flag for `choose_document`'s reason (ADR 4147).
+        files: u8,
+        /// §12.5.6.6's editor should be put up on the free text annotation just drawn or pressed:
+        /// `free_text` is what it says now, and the accepted text goes to `set_free_text`
+        /// (ADR 4148).
+        free_text: bool,
         /// The find bar should be shown and given the keyboard.
         ///
         /// `f` and `/` mean this in all three hosts since ADR 0526, and it is a flag for
@@ -1147,6 +1156,23 @@ pub mod ffi {
         fn open_chosen(self: &mut Host, path: &str);
         /// Where that dialogue starts: the directory of the document in front.
         fn chooser_directory(self: &Host) -> String;
+        /// The title of the dialogue `QtUpdate::files` asked for.
+        fn files_title(self: &Host, files: u8) -> String;
+        /// The file a person chose to attach: into the document, or to the page at the next
+        /// press where `to_page`. Empty for a dialogue dismissed.
+        fn attach_chosen(self: &mut Host, path: &str, to_page: bool);
+        /// The names of the files the removal dialogue offers.
+        fn detach_names(self: &Host) -> Vec<String>;
+        /// The name a person chose to remove. Empty for a dialogue dismissed.
+        fn detach_chosen(self: &mut Host, name: &str);
+        /// What the free text annotation `QtUpdate::free_text` asked the editor for says now.
+        fn free_text(self: &Host) -> String;
+        /// The free text editor was accepted with `text`.
+        fn set_free_text(self: &mut Host, text: &str);
+        /// One URI or path of a drop on the window, as `QUrl::FullyEncoded` spells it: a file on
+        /// this machine opens beside the document in front, and anything else is refused by name
+        /// (ADR 4149).
+        fn dropped(self: &mut Host, uri: &str);
         /// Whether a document waits to be opened beside this one and may start now, taken so that
         /// it is answered once; the answer is a zero-length `QTimer` and a call to `arrive`.
         fn arrival_due(self: &mut Host) -> bool;

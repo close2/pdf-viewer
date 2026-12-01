@@ -26,12 +26,9 @@ mod clipboard;
 #[path = "typing/keys.rs"]
 mod keys;
 
-/// The colour §12.5.6.6's text is written in when this host creates one, as `DeviceRGB`.
-///
-/// **A choice**, and the same one the highlight's yellow is: Table 177's `/DA` carries whatever a
-/// processor was told and no clause states what to tell it. A dark red is what a note written on
-/// somebody else's page is, and it is what this host offers a person with one key.
-const FREE_TEXT_INK: [f32; 3] = [0.7, 0.1, 0.1];
+// The colour §12.5.6.6's text is written in when this host creates one: the three windows' one
+// choice, stated where they share it (ADR 4148).
+use viewer_host::annotating::FREE_TEXT_INK;
 
 /// The nearest character boundary at or before `offset`, clamped to the value's length.
 ///

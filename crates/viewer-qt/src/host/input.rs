@@ -151,6 +151,9 @@ impl Host {
         if let Some(said) = chosen.said {
             self.say(&said);
         }
+        if let Some(files) = chosen.files {
+            self.ask_for_files(files);
+        }
     }
 
     /// The half of the key table that is a widget's rather than a message.
@@ -243,14 +246,12 @@ impl Host {
                 }
                 None => self.say("every control on this page already fits its /Rect"),
             },
-            // **Refused by name rather than ignored**, which is trap 5 and the honest answer here:
-            // §12.5.6.6's annotation is authored by dragging a rectangle and then typing into it,
-            // and this host has neither the drag mode nor the editor. `doc/todo/30` carries it as
-            // the remaining asymmetry rather than leaving it silent.
-            viewer_host::WindowAct::FreeText => self.say(
-                "this host cannot draw a §12.5.6.6 free text annotation yet — the drag mode and \
-                 its editor are viewer-ui's alone (doc/todo/30)",
-            ),
+            // §12.5.6.6's annotation is authored by dragging a rectangle and then typing into it:
+            // the drag is `viewer_host::Annotating`'s and the typing is Qt's own editor (ADR 4148).
+            viewer_host::WindowAct::FreeText => {
+                let said = self.state.showing.annotating.toggle_free_text();
+                self.say(said);
+            }
             // §7.6.4.2's bit 3, and then RFC 0004 §6's preview — which is what this host has
             // (ADRs 1180, 2157).
             viewer_host::WindowAct::Print => {
@@ -409,6 +410,11 @@ impl Host {
         // A press on a clip's controller bar is the bar's (ADR 3610); the page never sees it, so
         // the release that follows activates nothing.
         if matches!(action, PointerAction::Pressed) && self.press_the_bar((x, y)) {
+            return;
+        }
+        // §12.5.6.6's rectangle and §12.5.6.15's file take the press while one is armed, and a
+        // press on a free text annotation this session added goes back into it (ADR 4148).
+        if self.annotating_pointer((x, y), action) {
             return;
         }
         // §12.9's mode takes the press before the text selection does, which is the one thing

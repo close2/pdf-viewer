@@ -53,6 +53,7 @@ use crate::controls::Placed;
 use viewer_host::panel::{self, Miniatures};
 use viewer_host::trace::{Topic, Trace};
 
+mod annotating;
 mod archiving;
 #[cfg(test)]
 mod chrome_tests;

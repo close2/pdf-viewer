@@ -17,11 +17,15 @@
 //! `tests::every_command_the_key_table_states_has_an_entry`, which walks every key under every
 //! modifier and asks that each meaning has an entry (ADR 4140).
 //!
-//! Two things are not a chord, and both are stated as such:
+//! Three things are not a chord, and each is stated as such:
 //!
 //! - [`Does::NullFontSubstitute`], A738's reader setting, which no key states. The table's free
 //!   letters would need a fourth host's translation (`viewer-ui`'s) to bind one, and a setting a
 //!   reader turns on once does not need a key (ADR 4141).
+//! - [`Does::Files`], §7.11.4's three file commands: attaching a file to the document or to a
+//!   page, and removing one. Each begins with a dialogue that is the toolkit's, a chooser or a list
+//!   of names, so the entry asks for the dialogue rather than meaning a key's command, and for
+//!   [`Does::NullFontSubstitute`]'s reason it has no key (review 2392-Q08, ADR 4147).
 //! - The condition a chord is read under. Escape means "stop the draw" only while the window has
 //!   warned about one ([`Waiting::Warned`]), so that entry names the condition it is read under,
 //!   rather than meaning whatever Escape means at the moment it is chosen.
@@ -36,6 +40,7 @@
 
 use viewer_core::{Command, Edit, Viewer};
 
+use crate::attaching::Files;
 use crate::keys::{Decided, Key, Meaning, Mode, Modifiers, SELECT_FIRST, Waiting, meaning};
 use crate::native_window::WindowState;
 
@@ -84,6 +89,8 @@ pub enum Does {
     /// A738's reader setting: text under a null `/Font` entry drawn in the substitute, or not.
     /// A toggle, so a host shows it with a check mark ([`Entry::checked`]).
     NullFontSubstitute,
+    /// One of §7.11.4's file commands, whose dialogue the window puts up ([`Chosen::files`]).
+    Files(Files),
 }
 
 /// One entry of the window's menus.
@@ -103,7 +110,7 @@ impl Entry {
     pub const fn chord(&self) -> Option<(Key, Modifiers)> {
         match self.does {
             Does::Key { key, held, .. } => Some((key, held)),
-            Does::NullFontSubstitute => None,
+            Does::NullFontSubstitute | Does::Files(_) => None,
         }
     }
 
@@ -111,7 +118,7 @@ impl Entry {
     #[must_use]
     pub const fn checked(&self, window: &WindowState) -> Option<bool> {
         match self.does {
-            Does::Key { .. } => None,
+            Does::Key { .. } | Does::Files(_) => None,
             Does::NullFontSubstitute => Some(window.null_font_substitute),
         }
     }
@@ -132,6 +139,15 @@ const fn held(heading: Heading, label: &'static str, key: Key, held: Modifiers) 
             held,
             waiting: Waiting::Nothing,
         },
+    }
+}
+
+/// An entry for one of §7.11.4's file commands.
+const fn files(heading: Heading, label: &'static str, files: Files) -> Entry {
+    Entry {
+        heading,
+        label,
+        does: Does::Files(files),
     }
 }
 
@@ -187,6 +203,17 @@ pub const ENTRIES: &[Entry] = &[
     key(Heading::Edit, "Highlight the selection", Key::H),
     key(Heading::Edit, "Strike out the selection", Key::K),
     key(Heading::Edit, "Free text annotation", Key::T),
+    files(
+        Heading::Edit,
+        "Attach a file to the document…",
+        Files::AttachToDocument,
+    ),
+    files(
+        Heading::Edit,
+        "Attach a file to a page…",
+        Files::AttachToPage,
+    ),
+    files(Heading::Edit, "Remove an attached file…", Files::Detach),
     key(Heading::View, "Zoom in", Key::Plus),
     key(Heading::View, "Zoom out", Key::Minus),
     key(Heading::View, "Fit the page", Key::Zero),
@@ -235,6 +262,8 @@ pub struct Chosen {
     pub decided: Decided,
     /// The sentence the window says, for an entry whose state changed and no message reports.
     pub said: Option<String>,
+    /// The file dialogue the window puts up, for a [`Does::Files`] entry.
+    pub files: Option<Files>,
 }
 
 /// The window chose `entry` from its menus.
@@ -262,6 +291,7 @@ pub fn chosen(window: &mut WindowState, entry: &Entry) -> Chosen {
             Chosen {
                 decided,
                 said: None,
+                files: None,
             }
         }
         Does::NullFontSubstitute => {
@@ -269,8 +299,14 @@ pub fn chosen(window: &mut WindowState, entry: &Entry) -> Chosen {
             Chosen {
                 decided: Decided::Send(Command::NullFontSubstitute(window.null_font_substitute)),
                 said: Some(null_font_note(window.null_font_substitute)),
+                files: None,
             }
         }
+        Does::Files(files) => Chosen {
+            decided: Decided::Nothing,
+            said: None,
+            files: Some(files),
+        },
     }
 }
 
@@ -292,7 +328,7 @@ fn selected(viewer: &Viewer) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Does, ENTRIES, Heading};
+    use super::{Does, ENTRIES, Files, Heading};
     use crate::keys::{Key, Mode, Modifiers, Waiting, meaning};
 
     /// Every chord's meaning, as text: the key table's whole answer in the mode a menu is shown.
@@ -323,7 +359,7 @@ mod tests {
             .filter_map(|entry| match entry.does {
                 Does::Key { key, held, waiting } => meaning(key, held, Mode::Reading, waiting)
                     .map(|meant| (entry.label, format!("{meant:?}"))),
-                Does::NullFontSubstitute => None,
+                Does::NullFontSubstitute | Does::Files(_) => None,
             })
             .collect()
     }
@@ -411,6 +447,20 @@ mod tests {
         for ((label, text), (wanted, fragment)) in offered.iter().zip(expected) {
             assert_eq!(*label, wanted);
             assert!(text.contains(fragment), "{label} means {text}");
+        }
+    }
+
+    /// 2392-Q08: `Edit::Attach` and `Edit::Detach` have no key, and each of §7.11.4's three file
+    /// commands is an entry that asks for its dialogue (ADR 4147).
+    #[test]
+    fn every_file_command_is_an_entry() {
+        for wanted in [Files::AttachToDocument, Files::AttachToPage, Files::Detach] {
+            let entry = ENTRIES
+                .iter()
+                .find(|entry| entry.does == Does::Files(wanted))
+                .unwrap_or_else(|| panic!("no menu entry offers {wanted:?}"));
+            assert_eq!(entry.heading, Heading::Edit);
+            assert_eq!(entry.chord(), None);
         }
     }
 

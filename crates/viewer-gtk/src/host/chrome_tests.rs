@@ -160,3 +160,145 @@ fn a_russian_o_key_and_the_menu_reach_what_the_keys_reach() {
     let said = host.ui.status.text();
     assert!(said.contains("substitute"), "{said}");
 }
+
+/// The toplevel dialogue titled `title`, once the loop has put it up.
+fn dialogue(host: &Rc<RefCell<Host>>, title: &str) -> gtk4::Window {
+    let found = RefCell::new(None);
+    turn_until(host, &format!("put up {title:?}"), |_| {
+        let window = gtk4::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk4::Window>().ok())
+            .find(|window| window.title().as_deref() == Some(title) && window.is_visible());
+        let up = window.is_some();
+        *found.borrow_mut() = window;
+        up
+    });
+    found
+        .into_inner()
+        .unwrap_or_else(|| panic!("no {title:?} dialogue"))
+}
+
+/// The first widget of type `W` under `root`, depth first, that `wanted` accepts.
+fn descendant<W: IsA<gtk4::Widget>>(
+    root: &gtk4::Widget,
+    wanted: &impl Fn(&W) -> bool,
+) -> Option<W> {
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        if let Some(found) = widget.downcast_ref::<W>().filter(|found| wanted(found)) {
+            return Some(found.clone());
+        }
+        if let Some(found) = descendant(&widget, wanted) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
+/// The button labelled `label` in `dialog`, clicked.
+fn click(dialog: &gtk4::Window, label: &str) {
+    descendant::<gtk4::Button>(dialog.upcast_ref(), &|button| {
+        button.label().as_deref() == Some(label)
+    })
+    .unwrap_or_else(|| panic!("no {label:?} button"))
+    .emit_clicked();
+}
+
+/// The names `Query::Attachments` lists now.
+fn attached(host: &Host) -> Vec<String> {
+    viewer_host::attaching::detachable(&host.state.viewer)
+}
+
+/// **§7.11.4's file goes into the document and comes out again from the Edit menu**, and a file
+/// carried to a page is placed by the next press (review 2392-Q08, ADR 4147).
+#[gtk4::test]
+fn a_file_is_attached_and_removed_from_the_menu() {
+    let host = a_window();
+    let folder = std::env::temp_dir().join(format!("gtk-reaches-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("a temporary folder");
+    let path = folder.join("notes.txt");
+    std::fs::write(&path, b"what the reader attached").expect("the file is written");
+    let dirty = |host: &Host| {
+        matches!(
+            host.state.viewer.query(viewer_core::Query::Dirty),
+            viewer_core::Answer::Dirty(true)
+        )
+    };
+    let page = folder.join("page.txt");
+    std::fs::write(&page, b"on the page").expect("the file is written");
+    host.borrow_mut().attach_chosen(&page, true);
+    assert!(!dirty(&host.borrow()), "nothing is placed before the press");
+    host.borrow_mut()
+        .pointer(200.0, 200.0, viewer_core::PointerAction::Pressed);
+    host.borrow_mut()
+        .pointer(200.0, 200.0, viewer_core::PointerAction::Released);
+    // §12.5.6.15's file is the annotation's rather than the tree's, so the press is seen in the
+    // edit log rather than in `Query::Attachments`' list.
+    assert!(dirty(&host.borrow()), "the press placed the file");
+    host.borrow_mut().attach_chosen(&path, false);
+    assert!(attached(&host.borrow()).contains(&"notes.txt".to_owned()));
+
+    let detach = viewer_host::menu::ENTRIES
+        .iter()
+        .position(|entry| entry.does == viewer_host::menu::Does::Files(viewer_host::Files::Detach))
+        .expect("a removal entry");
+    host.borrow_mut().choose_command(detach);
+    let dialog = dialogue(&host, viewer_host::Files::Detach.title());
+    click(&dialog, "Remove");
+    assert!(!attached(&host.borrow()).contains(&"notes.txt".to_owned()));
+    std::fs::remove_dir_all(&folder).expect("the folder is removed");
+}
+
+/// **§12.5.6.6's annotation is drawn as a rectangle and typed into** in this window, where `t`
+/// answered before that it could not draw one (review 2392-Q08, ADR 4148).
+#[gtk4::test]
+fn a_free_text_annotation_is_drawn_and_typed_into() {
+    let host = a_window();
+    let free_text = viewer_host::menu::ENTRIES
+        .iter()
+        .position(|entry| entry.label == "Free text annotation")
+        .expect("a free text entry");
+    host.borrow_mut().choose_command(free_text);
+    for (x, y, action) in [
+        (120.0, 120.0, viewer_core::PointerAction::Pressed),
+        (200.0, 160.0, viewer_core::PointerAction::Dragged),
+        (260.0, 200.0, viewer_core::PointerAction::Released),
+    ] {
+        host.borrow_mut().pointer(x, y, action);
+    }
+    let dialog = dialogue(&host, "Free text annotation");
+    let view = descendant::<gtk4::TextView>(dialog.upcast_ref(), &|_| true).expect("an editor");
+    view.buffer().set_text("what the reader wrote");
+    click(&dialog, "OK");
+    let scale = host.borrow().scale;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a test's window scale, far inside f32's range"
+    )]
+    let at = ((190.0 * scale) as f32, (160.0 * scale) as f32);
+    let said = viewer_host::annotating::free_text_at(&host.borrow().state.viewer, at);
+    assert_eq!(
+        said.map(|(_, text)| text).as_deref(),
+        Some("what the reader wrote")
+    );
+}
+
+/// **A dropped file opens beside the document; a dropped address is refused by name** (review
+/// 2392-Q12, ADR 4149).
+#[gtk4::test]
+fn a_dropped_file_opens_and_a_dropped_address_is_refused() {
+    let host = a_window();
+    host.borrow_mut().dropped("https://example.com/a.pdf");
+    let said = host.borrow().ui.status.text();
+    assert!(said.contains("fetches nothing"), "{said}");
+    let document = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../doc/PDF20_AN001-BPC.pdf")
+        .canonicalize()
+        .expect("the committed document exists");
+    let uri = gio::File::for_path(&document).uri();
+    host.borrow_mut().dropped(&uri);
+    turn_until(&host, "opened the dropped file", |host| {
+        host.state.documents.len() == 2
+    });
+}

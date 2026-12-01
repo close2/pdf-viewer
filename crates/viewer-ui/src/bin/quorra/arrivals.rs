@@ -1,7 +1,7 @@
-//! The documents a reader names beside the one showing: a path typed after Ctrl + O, and every
-//! path on the command line after the first.
+//! The documents a reader names beside the one showing: a path typed after Ctrl + O, every path
+//! on the command line after the first, and a file dropped on the window.
 //!
-//! Both go through `viewer_host::Arrivals`, one at a time, and both become bytes in
+//! All go through `viewer_host::Arrivals`, one at a time, and all become bytes in
 //! `viewer_host::open_chosen` — the one place the three windows turn a path a person named into a
 //! document, so that `CLAUDE.md`'s levels have one place to attach (ADR 1275). What is this
 //! window's is the line a path is typed into: the other two put a file dialogue there, and this
@@ -39,6 +39,23 @@ impl App {
             }
         }
         self.redraw();
+    }
+
+    /// A file dropped on the window, from the window's events that have no arm of their own:
+    /// `winit` hands a path on this machine, which `viewer_host::dropped_path` holds to the rule
+    /// every window's drop is held to, and it waits its turn beside the others as a typed one does
+    /// (ADR 4149). Every other event here is one this window does not answer.
+    pub(crate) fn dropped(&mut self, event: winit::event::WindowEvent) {
+        let winit::event::WindowEvent::DroppedFile(path) = event else {
+            return;
+        };
+        match viewer_host::dropped_path(&path) {
+            Ok(path) => {
+                self.arrivals.wait(viewer_host::Named::file(path), false);
+                self.open_the_next();
+            }
+            Err(refused) => println!("note: {refused}"),
+        }
     }
 
     /// A key press while the line is open. Every key is the line's, which is the find bar's rule:
