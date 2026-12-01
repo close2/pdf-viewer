@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use crate::commit::{Abandoned, Committed, Pending, Staged, StagedId};
+use crate::consent::Consenting;
 use crate::error::{Refused, VfsError};
 use crate::generation::CommitError;
 use crate::inventory::{attachments, locate_in, safe_name, spells};
@@ -68,6 +69,7 @@ impl Vfs {
                 bytes: Vec::new(),
                 touched: false,
                 committed: false,
+                filed: false,
             },
         );
         Ok(StagedId(token))
@@ -80,12 +82,14 @@ impl Vfs {
     ///
     /// # Errors
     ///
-    /// [`VfsError::NoSuchWrite`] for a token nothing answers to, and [`VfsError::TooLarge`] past
-    /// [`crate::Config::max_staged_bytes`].
+    /// [`VfsError::NoSuchWrite`] for a token nothing answers to, [`VfsError::TooLarge`] past
+    /// [`crate::Config::max_staged_bytes`], and [`VfsError::InFlightFull`] past
+    /// [`crate::Config::max_staged_total`].
     pub fn write_at(&self, id: StagedId, offset: u64, bytes: &[u8]) -> Result<usize, VfsError> {
         let mut held = self.held();
+        let serving = &mut *held;
         let ceiling = self.config.max_staged_bytes;
-        let staged = held
+        let staged = serving
             .staged
             .get_mut(&id.0)
             .ok_or(VfsError::NoSuchWrite(id.0))?;
@@ -102,6 +106,12 @@ impl Vfs {
                 ceiling,
             });
         }
+        let in_flight = Self::in_flight_after(
+            &self.config,
+            serving.staged_bytes,
+            staged,
+            end.max(staged.bytes.len()),
+        )?;
         staged.touched = true;
         if staged.bytes.len() < end {
             staged.bytes.resize(end, 0);
@@ -112,6 +122,7 @@ impl Vfs {
             .ok_or(VfsError::NoSuchWrite(id.0))?
             .copy_from_slice(bytes);
         staged.committed = false;
+        serving.staged_bytes = in_flight;
         Ok(bytes.len())
     }
 
@@ -119,11 +130,13 @@ impl Vfs {
     ///
     /// # Errors
     ///
-    /// [`VfsError::NoSuchWrite`], and [`VfsError::TooLarge`] for a length past the ceiling.
+    /// [`VfsError::NoSuchWrite`], [`VfsError::TooLarge`] for a length past the ceiling, and
+    /// [`VfsError::InFlightFull`] for one past what the mount may stage.
     pub fn truncate(&self, id: StagedId, length: u64) -> Result<(), VfsError> {
         let mut held = self.held();
+        let serving = &mut *held;
         let ceiling = self.config.max_staged_bytes;
-        let staged = held
+        let staged = serving
             .staged
             .get_mut(&id.0)
             .ok_or(VfsError::NoSuchWrite(id.0))?;
@@ -135,10 +148,33 @@ impl Vfs {
                 reached: usize::try_from(length).unwrap_or(usize::MAX),
                 ceiling,
             })?;
+        let in_flight = Self::in_flight_after(&self.config, serving.staged_bytes, staged, to)?;
         staged.bytes.resize(to, 0);
         staged.touched = true;
         staged.committed = false;
+        serving.staged_bytes = in_flight;
         Ok(())
+    }
+
+    /// What every write in flight would hold together once `staged` holds `length` bytes, or
+    /// the refusal where that is past [`crate::Config::max_staged_total`] (review 2395's F18).
+    fn in_flight_after(
+        config: &crate::Config,
+        in_flight: usize,
+        staged: &Staged,
+        length: usize,
+    ) -> Result<usize, VfsError> {
+        let reached = in_flight
+            .saturating_sub(staged.bytes.len())
+            .saturating_add(length);
+        if reached > config.max_staged_total && length > staged.bytes.len() {
+            return Err(VfsError::InFlightFull {
+                path: staged.path.clone(),
+                reached,
+                ceiling: config.max_staged_total,
+            });
+        }
+        Ok(reached)
     }
 
     /// Commits a staged write, which is the moment RFC 0003 section 5.4 names: a FUSE write
@@ -147,17 +183,23 @@ impl Vfs {
     ///
     /// A second `flush` with nothing written since the first does nothing and says so with the
     /// same answer, because the kernel issues one per `close(2)` and a file opened twice is
-    /// closed twice.
+    /// closed twice. **A second `flush` with bytes written since the first replaces what the
+    /// first filed** (ADR 4136): a descriptor's duplicate that closes before the writer has
+    /// finished commits the file as it stood, and the writer's own `close` is where the whole
+    /// file arrives — so an embedded file is filed again in one update that removes the copy
+    /// this handle filed and files the whole one, and a description is set again. Pages are not
+    /// inserted twice: that is refused by name.
     ///
     /// # Errors
     ///
     /// [`VfsError::NoSuchWrite`], [`VfsError::Changed`] where the document moved under the write,
-    /// and the worker's own — including [`crate::worker::WorkerError::Restricted`] and
-    /// [`crate::worker::WorkerError::Unanswerable`], which are `CLAUDE.md` principle 3's two levels that
-    /// do not proceed.
+    /// [`VfsError::InsertedAlready`] for pages a duplicate's `close` inserted already, and the
+    /// worker's own — including [`crate::worker::WorkerError::Restricted`] and
+    /// [`crate::worker::WorkerError::Unanswerable`], which are `CLAUDE.md` principle 3's two
+    /// levels that do not proceed.
     pub fn flush(&self, id: StagedId) -> Result<Committed, VfsError> {
         let mut held = self.held();
-        let (path, mut route, mut captures, generation, foreign_edits, bytes, touched, committed) = {
+        let (path, mut route, mut captures, generation, foreign_edits, touched, committed, filed) = {
             let staged = held.staged.get(&id.0).ok_or(VfsError::NoSuchWrite(id.0))?;
             (
                 staged.path.clone(),
@@ -165,9 +207,9 @@ impl Vfs {
                 staged.captures.clone(),
                 staged.generation,
                 staged.foreign_edits,
-                staged.bytes.clone(),
                 staged.touched,
                 staged.committed,
+                staged.filed,
             )
         };
         let current = self.current_in(&mut held)?;
@@ -186,8 +228,14 @@ impl Vfs {
                 to: current.generation,
                 pages: current.pages,
                 warnings: Vec::new(),
+                unserved: None,
             });
         }
+        if filed && route.write.on_write == Write::InsertPages {
+            return Err(VfsError::InsertedAlready { path });
+        }
+        // The file this handle filed at an earlier `flush`, which this one replaces.
+        let mut supersedes = None;
         if current.generation != generation {
             // **Whose edit moved it decides, and so does what the name means.**
             //
@@ -196,10 +244,9 @@ impl Vfs {
             // update could discard it. [`Staged::foreign_edits`] is how that question is asked
             // exactly, across any number of transitions.
             //
-            // Our own commit is a different thing, and it used to be refused as though it were
-            // the same one — two writes in flight at once in a single mount, the first
-            // committing, the second `ESTALE` (ADR 0864). What decides there is whether the
-            // *name* still means what it meant. An embedded file's name and the information
+            // Our own commit is a different thing (ADR 0864): two writes in flight at once in a
+            // single mount, or this handle's own earlier `flush`. What decides there is whether
+            // the *name* still means what it meant. An embedded file's name and the information
             // dictionary are identities, so they still do. An insertion's ordinal is a
             // **position** — RFC 0003 section 5.2 keeps insertion positional (A1404) — so an
             // insertion staged before a commit that moved pages would land somewhere nobody asked
@@ -212,42 +259,64 @@ impl Vfs {
             if !rebasable {
                 return Err(VfsError::Changed { path });
             }
+            if filed && route.write.on_write == Write::EmbedFile {
+                let name = captures
+                    .name
+                    .clone()
+                    .ok_or_else(|| VfsError::NoSuchPath(path.clone()))?;
+                supersedes = attachments(&current)?
+                    .iter()
+                    .find(|embedded| embedded.file_name == name)
+                    .map(|embedded| embedded.ordinal);
+            }
             // Re-asked rather than reused, so that every check `create` made — the name §7.7.4's
             // tree already holds above all — is made again against the generation this is about
-            // to be committed to.
-            let (fresh_route, fresh_captures) = Self::locate_for_write(&current, &path)?;
-            route = fresh_route;
-            captures = fresh_captures;
+            // to be committed to. Not for the file this handle filed itself, whose name is filed
+            // because this handle filed it.
+            if supersedes.is_none() {
+                let (fresh_route, fresh_captures) = Self::locate_for_write(&current, &path)?;
+                route = fresh_route;
+                captures = fresh_captures;
+            }
             if let Some(staged) = held.staged.get_mut(&id.0) {
                 staged.route = route;
                 staged.captures = captures.clone();
                 staged.generation = current.generation;
             }
         }
-        let query = match route.write.on_write {
-            Write::InsertPages => Query::InsertPages {
-                at: captures
-                    .page
-                    .ok_or_else(|| VfsError::NoSuchPath(path.clone()))?,
-                document: bytes,
-            },
-            Write::EmbedFile => Query::Attach {
-                name: captures
-                    .name
-                    .clone()
-                    .ok_or_else(|| VfsError::NoSuchPath(path.clone()))?,
-                bytes,
-            },
-            Write::SetInformation => Query::SetInformation { json: bytes },
+        let missing = || VfsError::NoSuchPath(path.clone());
+        let target = match route.write.on_write {
+            Write::InsertPages => Target::Pages(captures.page.ok_or_else(missing)?),
+            Write::EmbedFile => Target::File(captures.name.clone().ok_or_else(missing)?),
+            Write::SetInformation => Target::Information,
             // `create` refused every other mapping before a byte was accepted, so this is a row
             // that changed under a staged write rather than a caller's mistake.
             Write::DeletePage | Write::RemoveAttachment | Write::Refused(_) => {
                 return Err(refusal_for(&path, Verb::Write)?.into());
             }
         };
-        let outcome = self.apply_update(&mut held, &current, &path, &query)?;
+        // The bytes are moved into the question and back out of it, not copied: a staged write
+        // may hold [`crate::Config::max_staged_bytes`], and a copy would hold it twice at the
+        // moment the worker holds it a third time (review 2395's F18). They go back whatever
+        // the outcome, because a refused `flush` leaves the write in flight for the next.
+        let bytes = held
+            .staged
+            .get_mut(&id.0)
+            .map_or_default(|staged| std::mem::take(&mut staged.bytes));
+        let mut steps = Vec::with_capacity(2);
+        if let Some(ordinal) = supersedes {
+            steps.push(Query::Detach { ordinal });
+        }
+        steps.push(target.query(bytes));
+        let outcome = self.apply_update(&mut held, &current, &path, &steps);
+        let bytes = steps.pop().map_or_default(Target::bytes_of);
+        if let Some(staged) = held.staged.get_mut(&id.0) {
+            staged.bytes = bytes;
+        }
+        let outcome = outcome?;
         if let Some(staged) = held.staged.get_mut(&id.0) {
             staged.committed = true;
+            staged.filed = true;
         }
         Ok(Committed {
             meaning: route.write.on_write,
@@ -263,6 +332,7 @@ impl Vfs {
     pub fn release(&self, id: StagedId) -> Option<Abandoned> {
         let mut held = self.held();
         let staged = held.staged.remove(&id.0)?;
+        held.staged_bytes = held.staged_bytes.saturating_sub(staged.bytes.len());
         (!staged.committed).then(|| Abandoned {
             path: staged.path,
             size: u64::try_from(staged.bytes.len()).unwrap_or(u64::MAX),
@@ -348,7 +418,12 @@ impl Vfs {
                 return Err(refusal_for(&canonical, Verb::Delete)?.into());
             }
         };
-        let outcome = self.apply_update(&mut held, &current, &canonical, &query)?;
+        let outcome = self.apply_update(
+            &mut held,
+            &current,
+            &canonical,
+            std::slice::from_ref(&query),
+        )?;
         Ok(Committed {
             meaning: route.write.on_delete,
             ..outcome
@@ -362,14 +437,9 @@ impl Vfs {
         held: &mut Serving,
         current: &Current,
         path: &str,
-        query: &Query,
+        steps: &[Query],
     ) -> Result<Committed, VfsError> {
-        let Answer::Written { bytes, warnings } = current.worker.ask(query)? else {
-            return Err(VfsError::Worker(mismatch(
-                &Answer::Absent,
-                "an updated document",
-            )));
-        };
+        let (bytes, mut warnings) = self.computed(current, steps)?;
         // The generation the worker computed from is the one the file must still be, checked
         // under whatever exclusion the backing holds across the replacement (review 2395's F02).
         self.backing
@@ -392,14 +462,48 @@ impl Vfs {
         // operation can see a tree that belongs to neither — and `ours` is what makes the next
         // one `Provenance::Ours` rather than looking like somebody else's edit.
         held.current = None;
-        held.ours = self.backing.generation().ok();
-        let next = self.current_in(held)?;
+        let written = self.backing.generation();
+        held.ours = written.as_ref().ok().copied();
+        let next = match self.current_in(held) {
+            Ok(next) => next,
+            // **The document has changed, and that is what is reported** (review 2395's F13):
+            // the replacement above is the commit, so an error from here on would tell
+            // `close(2)` that a write which landed did not, and a second `flush` would apply it
+            // again. What failed is reading the new file back — a worker that could not be
+            // started, a count that could not be read — and `ours` stays set, so the next
+            // operation that reads it knows it for this tree's own.
+            Err(error) => {
+                let sentence = format!(
+                    "the update was written to the document, and reading the document back \
+                     failed: {error}; the next operation reads it again"
+                );
+                if held.foreign_edits == foreign_before {
+                    match steps.last() {
+                        Some(Query::DeletePage { page }) => held.page_deleted(current, *page),
+                        // How many pages arrived is what the unread file would say, so the names
+                        // under `pages/` become positions now rather than follow a guess.
+                        Some(Query::InsertPages { .. }) => held.renumbered(),
+                        _ => {}
+                    }
+                }
+                warnings.push(sentence.clone());
+                return Ok(Committed {
+                    path: path.to_owned(),
+                    meaning: Write::Refused(Reason::LayoutIsNotWritable),
+                    from,
+                    to: written.unwrap_or(from),
+                    pages: current.pages,
+                    warnings,
+                    unserved: Some(sentence),
+                });
+            }
+        };
         // The names under `pages/` follow the pages this edit moved, until the next listing
         // (A1404). A generation that arrived as somebody else's has ended the binding already.
         if held.foreign_edits == foreign_before {
-            match query {
-                Query::DeletePage { page } => held.page_deleted(current, *page),
-                Query::InsertPages { at, .. } => {
+            match steps.last() {
+                Some(Query::DeletePage { page }) => held.page_deleted(current, *page),
+                Some(Query::InsertPages { at, .. }) => {
                     held.pages_inserted(current, *at, next.pages.saturating_sub(current.pages));
                 }
                 _ => {}
@@ -412,7 +516,51 @@ impl Vfs {
             to: next.generation,
             pages: next.pages,
             warnings,
+            unserved: None,
         })
+    }
+
+    /// The updated document `steps` make, each step computed over the one before.
+    ///
+    /// One step is the common case and is asked of the generation's own worker. A second step
+    /// is computed over the first's output, which no generation holds and nothing serves, so it
+    /// is asked of a worker of its own over those bytes, for that one question — and the result
+    /// is still one update of the document as it is on disk, appended after it, which is what
+    /// [`check_appended`] holds the commit to.
+    fn computed(
+        &self,
+        current: &Current,
+        steps: &[Query],
+    ) -> Result<(Vec<u8>, Vec<String>), VfsError> {
+        let mut warnings = Vec::new();
+        let mut written: Option<Vec<u8>> = None;
+        for step in steps {
+            let answer = match written.take() {
+                None => current.worker.ask(step)?,
+                Some(previous) => Consenting::new(
+                    self.workers.spawn(
+                        pdf_syntax::FileBytes::from(previous),
+                        self.password.as_ref(),
+                        self.config.policy,
+                        self.config.budget,
+                    )?,
+                    Arc::clone(&self.questions),
+                )
+                .ask(step)?,
+            };
+            let Answer::Written {
+                bytes,
+                warnings: said,
+            } = answer
+            else {
+                return Err(VfsError::Worker(mismatch(&answer, "an updated document")));
+            };
+            warnings.extend(said);
+            written = Some(bytes);
+        }
+        let bytes = written
+            .ok_or_else(|| VfsError::Worker(mismatch(&Answer::Absent, "an updated document")))?;
+        Ok((bytes, warnings))
     }
 
     /// The row a path names, for a **write** — which admits two paths a read does not.
@@ -502,6 +650,40 @@ impl Vfs {
             reason: Reason::ReorderIsAmbiguous,
         }
         .into())
+    }
+}
+
+/// What a staged write files, decided before its bytes are moved into the question.
+enum Target {
+    /// Pages inserted at this position.
+    Pages(usize),
+    /// An embedded file under this name.
+    File(String),
+    /// The information dictionary.
+    Information,
+}
+
+impl Target {
+    /// The question that files `bytes`.
+    fn query(self, bytes: Vec<u8>) -> Query {
+        match self {
+            Self::Pages(at) => Query::InsertPages {
+                at,
+                document: bytes,
+            },
+            Self::File(name) => Query::Attach { name, bytes },
+            Self::Information => Query::SetInformation { json: bytes },
+        }
+    }
+
+    /// The bytes [`Target::query`] moved into `query`, moved back out.
+    fn bytes_of(query: Query) -> Vec<u8> {
+        match query {
+            Query::InsertPages { document, .. } => document,
+            Query::Attach { bytes, .. } => bytes,
+            Query::SetInformation { json } => json,
+            _ => Vec::new(),
+        }
     }
 }
 

@@ -62,6 +62,11 @@ pub struct Generation {
     pub startxref: Option<u64>,
 }
 
+/// How many times [`Backing::snapshot`]'s default reads a document that keeps moving before it
+/// says so. A stated choice: a replacement is a rename, so two in a row inside one reading is
+/// already a program rewriting the file in a loop, and four readings serve every other case.
+pub const SNAPSHOT_ATTEMPTS: usize = 4;
+
 /// The file behind the mount, and the two questions this crate asks of it.
 ///
 /// A trait rather than a path, for two reasons that are the same reason twice. RFC 0003
@@ -88,6 +93,40 @@ pub trait Backing: Send + Sync + std::fmt::Debug {
     ///
     /// The file system's.
     fn bytes(&self) -> io::Result<FileBytes>;
+
+    /// The key and the bytes **of one and the same document**, which is what a generation is
+    /// built from.
+    ///
+    /// Two calls, [`Backing::generation`] and then [`Backing::bytes`], are two looks at the file,
+    /// and a replacement landing between them labels the new bytes with the old key — RFC 0003
+    /// section 5.4's "\[n]o reader ever receives a splice of two generations", broken by the
+    /// broker before any reader asked (review 2395's F17). A backing that can answer both from
+    /// one open overrides this, as [`FileBacking`] and [`MemoryBacking`] do. The default is for
+    /// one that cannot: the key is read on both sides of the bytes, and a key that moved
+    /// between the two readings is a replacement that landed between them, so the pair is read
+    /// again — a bounded number of times, after which the document is changing faster than it
+    /// can be read and that is said rather than served.
+    ///
+    /// # Errors
+    ///
+    /// The file system's, and [`io::ErrorKind::Interrupted`] for a document that never held
+    /// still across [`SNAPSHOT_ATTEMPTS`] readings.
+    fn snapshot(&self) -> io::Result<(Generation, FileBytes)> {
+        for _ in 0..SNAPSHOT_ATTEMPTS {
+            let before = self.generation()?;
+            let bytes = self.bytes()?;
+            if self.generation()? == before {
+                return Ok((before, bytes));
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            format!(
+                "{}: the document was replaced during each of {SNAPSHOT_ATTEMPTS} readings",
+                self.describe()
+            ),
+        ))
+    }
 
     /// What a face calls the document, for a message.
     fn describe(&self) -> String;
@@ -179,9 +218,10 @@ impl FileBacking {
     }
 }
 
-impl Backing for FileBacking {
-    fn generation(&self) -> io::Result<Generation> {
-        let mut file = std::fs::File::open(&self.path)?;
+impl FileBacking {
+    /// The key of the file `file` is open on, read through that descriptor: `fstat(2)` and a
+    /// read of the tail, and no second look at the path.
+    fn key_of(file: &mut std::fs::File) -> io::Result<Generation> {
         let metadata = file.metadata()?;
         if metadata.is_dir() {
             return Err(io::Error::from(io::ErrorKind::IsADirectory));
@@ -207,9 +247,25 @@ impl Backing for FileBacking {
             startxref: startxref_in(&tail),
         })
     }
+}
+
+impl Backing for FileBacking {
+    fn generation(&self) -> io::Result<Generation> {
+        Self::key_of(&mut std::fs::File::open(&self.path)?)
+    }
 
     fn bytes(&self) -> io::Result<FileBytes> {
         FileBytes::on_disk(&self.path)
+    }
+
+    /// One open: the key from the descriptor, and the same descriptor handed on as the bytes at
+    /// the length the key states. A rename that lands after the open gives the path a new file
+    /// and leaves this one as it was, so the key and the bytes are one document's.
+    fn snapshot(&self) -> io::Result<(Generation, FileBytes)> {
+        let mut file = std::fs::File::open(&self.path)?;
+        let key = Self::key_of(&mut file)?;
+        let bytes = FileBytes::from_handle(file, key.size)?;
+        Ok((key, bytes))
     }
 
     fn describe(&self) -> String {
@@ -421,6 +477,15 @@ impl Backing for MemoryBacking {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(FileBytes::from(state.0.clone()))
+    }
+
+    /// Both under the one lock the bytes are held by.
+    fn snapshot(&self) -> io::Result<(Generation, FileBytes)> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok((Self::key(&state), FileBytes::from(state.0.clone())))
     }
 
     fn describe(&self) -> String {

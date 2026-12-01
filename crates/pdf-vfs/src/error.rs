@@ -48,6 +48,34 @@ pub enum VfsError {
         /// Which path was being written.
         path: String,
     },
+    /// Pages a `flush` of this write inserted already, with bytes written to it since.
+    ///
+    /// A duplicate of the descriptor closed first and inserted the pages as they stood; filing
+    /// the rest as a second insertion would put the pages in twice, and an insertion is a
+    /// position rather than a name, so there is nothing to replace (ADR 4136).
+    #[error(
+        "{path}: a close of a duplicate of this file's descriptor inserted its pages already, \
+         and inserting the bytes written since would insert them a second time; nothing more \
+         was written"
+    )]
+    InsertedAlready {
+        /// Which path was being written.
+        path: String,
+    },
+    /// More bytes than [`crate::Config::max_staged_total`] allows every write in flight in this
+    /// mount together.
+    #[error(
+        "{path}: the writes in flight in this mount may hold {ceiling} bytes together, and this \
+         one would take them to {reached}"
+    )]
+    InFlightFull {
+        /// Which path was being written.
+        path: String,
+        /// How many bytes the writes in flight would have held together.
+        reached: usize,
+        /// The ceiling.
+        ceiling: usize,
+    },
     /// More bytes than [`crate::Config::max_staged_bytes`] allows one write in flight.
     #[error("{path}: a write in flight may hold {ceiling} bytes, and this one reached {reached}")]
     TooLarge {
@@ -144,9 +172,13 @@ impl VfsError {
             },
             Self::TooManyEntries { .. } => Errno::Overflow,
             Self::Changed { .. } => Errno::Stale,
-            Self::TooLarge { .. } => Errno::TooBig,
+            // `EFBIG` for both, and the sentence tells them apart: a new number would be a new
+            // kind across the C ABI's fixed table (`pdf-vfs-ffi`'s `KIND_COUNT`) for a refusal
+            // whose remedy is the same — write less, or finish a write first.
+            Self::TooLarge { .. } | Self::InFlightFull { .. } => Errno::TooBig,
             Self::Unnameable { .. } => Errno::Invalid,
-            Self::AlreadyFiled { .. } => Errno::Exists,
+            // The name is filed, or the pages are in: either way the thing exists already.
+            Self::AlreadyFiled { .. } | Self::InsertedAlready { .. } => Errno::Exists,
         }
     }
 }

@@ -78,6 +78,25 @@ impl Vfs {
         route: &'static Route,
         captures: &path::Captures,
     ) -> Result<Vec<DirEntry>, VfsError> {
+        // A directory of one name per page is as long as the document says, so its length is
+        // compared with the ceiling before the first name is built rather than after the last
+        // (review 2395's F16): a million-page claim is refused for the price of a comparison.
+        let per_page = match route.generator {
+            Generator::PageOrdinals | Generator::RenderOrdinals | Generator::ImagePageOrdinals => {
+                Some(current.pages)
+            }
+            Generator::TextOrdinals => Some(current.pages.saturating_add(1)),
+            _ => None,
+        };
+        if let Some(count) = per_page
+            && count > self.config.max_entries
+        {
+            return Err(VfsError::TooManyEntries {
+                path: path.to_owned(),
+                count,
+                ceiling: self.config.max_entries,
+            });
+        }
         let entries = match route.generator {
             Generator::Root => layout::children("/")
                 .into_iter()

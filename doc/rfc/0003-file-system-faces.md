@@ -118,7 +118,9 @@ any character but a separator, NUL, a control or a bidirectional control, and is
 `..`. Where the document's name holds a character a directory cannot, that character is listed
 as `_`; where two files would be listed under one name — a tree key and an annotation's `/UF`,
 or two annotations attaching a `photo.jpg` — the later is listed with a generated suffix,
-`photo.jpg~2`, and `~N` is always this program's and never the document's. A read or a
+`photo.jpg~2`, and `~N` is always this program's and never the document's. A name the
+document spells exactly keeps it over one that replacement made, so a foreign edit cannot move
+the plain name to a newcomer (review 2395's F12, ADR 4135). A read or a
 deletion addresses the file the listed name was made from, never the first file the name
 spells (review 2395's F01, ADR 4051).
 
@@ -238,7 +240,10 @@ committed write, another program's incremental update, or a full rewrite.
   `flush`**, whose error return reaches the application's `close()` — `release` reaches
   nobody, which is why it is only cleanup. (The archivemount/fuse-zip
   rewrite-on-unmount design is exactly what this avoids: no deferred surprise, every
-  `close` an answered transaction.)
+  `close` an answered transaction.) Every `close` of every duplicate of a descriptor is a
+  `flush`, and none can be told to be the last, so each commits what has arrived and a later
+  one with bytes written since replaces what its handle filed; pages are not inserted twice
+  (review 2395's F19, ADR 4136).
 - **Invalidation**: the FUSE face watches the backing file (inotify) and issues
   `notify_inval_entry`/`notify_inval_inode` from a separate task — separate because
   issuing them synchronously from a request handler can deadlock against the kernel

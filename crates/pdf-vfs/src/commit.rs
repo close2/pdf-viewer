@@ -131,6 +131,13 @@ pub(crate) struct Staged {
     /// issues on every `close` of every descriptor onto one file — does nothing rather than
     /// applying the edit twice.
     pub(crate) committed: bool,
+    /// Whether a `flush` of this handle has filed it in the document already, so that a later
+    /// `flush` after further writes replaces what that one filed rather than filing it twice.
+    ///
+    /// Every `close(2)` of every duplicate of a descriptor is a `flush`, and a duplicate that
+    /// closes first commits what had arrived by then; the bytes still on their way arrive after
+    /// it, and the last `close` is where the whole file is (review 2395's F19, ADR 4136).
+    pub(crate) filed: bool,
 }
 
 /// A write that is staged and not yet in the document, as a listing shows it.
@@ -162,6 +169,16 @@ pub struct Committed {
     /// What the transform said on the way — including `CLAUDE.md` principle 3's *warn*, which
     /// proceeds and speaks, and §7.5.6's own note that a deleted page's bytes stay in the file.
     pub warnings: Vec<String>,
+    /// Where the update was written and the generation after it could not then be read: why.
+    ///
+    /// **The write happened**, and this is not an error for that reason — the document on disk
+    /// is the updated one, and a face that returned failure to `close(2)` would be saying that a
+    /// write which landed did not (review 2395's F13). What did not happen is reading it back:
+    /// [`Committed::to`] is the key read after the write where it could be read and
+    /// [`Committed::from`]'s where it could not, and [`Committed::pages`] is the count before the
+    /// write, because nothing has counted the new file yet. The next operation reads it again.
+    /// The sentence is among [`Committed::warnings`] too, so a face that prints those says it.
+    pub unserved: Option<String>,
 }
 
 /// A write that was dropped without a `flush`.
@@ -227,7 +244,8 @@ pub enum Errno {
     /// `EINVAL` — a name this directory cannot hold, or a file whose content this write cannot
     /// make sense of.
     Invalid,
-    /// `EFBIG` — more bytes than a staged write may hold.
+    /// `EFBIG` — more bytes than a staged write may hold, or than every write in flight in the
+    /// mount may hold together.
     TooBig,
     /// `EROFS` — a derived file: written by asking what it was derived from.
     ReadOnly,

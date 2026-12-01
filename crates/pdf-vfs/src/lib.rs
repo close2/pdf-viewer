@@ -155,6 +155,13 @@ pub struct Config {
     /// is explicit, in principle-3 style, and a write past it is refused by name at the write
     /// that crosses it rather than when the machine runs out.
     pub max_staged_bytes: usize,
+    /// How many bytes every write in flight in this mount may hold together.
+    ///
+    /// [`Config::max_staged_bytes`] bounds one write, and a caller may open as many as it likes,
+    /// so without this a mount's staged memory is that ceiling times the number of handles
+    /// (review 2395's F18). A write that would take the mount past it is refused by name at the
+    /// write that crosses it, as one past its own ceiling is.
+    pub max_staged_total: usize,
     /// The most entries one directory may list.
     ///
     /// A listing is built from what the document says, so its length is the document's to choose
@@ -166,7 +173,7 @@ pub struct Config {
 
 impl Default for Config {
     /// 64 MiB of cache, the transform seam's own budget, restrictions off, both resolutions,
-    /// 512 MiB of one write in flight, and 65 536 entries a directory.
+    /// 512 MiB of one write in flight and 1 GiB of all of them, and 65 536 entries a directory.
     ///
     /// The cache figure is a stated choice rather than a measurement: it is a few pages of a
     /// large document at 300 dpi, which is the working set a `cp -r` of one directory has. A
@@ -178,6 +185,7 @@ impl Default for Config {
             policy: Policy::default(),
             resolutions: RESOLUTIONS.to_vec(),
             max_staged_bytes: 512 << 20,
+            max_staged_total: 1 << 30,
             max_entries: 1 << 16,
         }
     }
@@ -350,6 +358,9 @@ struct Serving {
     /// for. A counter rather than the served generation's own [`Provenance`], because that flag
     /// describes the *last* transition and a write can be staged across several.
     foreign_edits: u64,
+    /// How many bytes the writes in [`Serving::staged`] hold together, which
+    /// [`Config::max_staged_total`] bounds.
+    staged_bytes: usize,
 }
 
 /// One generation of the document, and what has been read of it so far.
