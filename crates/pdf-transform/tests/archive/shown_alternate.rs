@@ -7,6 +7,8 @@
 //! section 6.2.7.1 removes `/Alternates`; where an alternate is what was drawn, removing the entry
 //! alone draws the base instead.
 
+use pdf_model::optional_content::Purpose;
+
 use super::*;
 
 /// A 1 × 1 `DeviceRGB` image of one colour, as an object body.
@@ -56,10 +58,18 @@ fn an_image_with(alternates: &str, on: bool) -> Vec<u8> {
 
 /// The colour at the middle of the page as this viewer draws it on screen.
 fn middle(bytes: &[u8]) -> [u8; 3] {
+    middle_for(bytes, Purpose::View)
+}
+
+/// The colour at the middle of the page as this viewer draws it for `purpose`: the default
+/// configuration reapplied for it, which is where §8.9.5.4's step c) is taken in print.
+fn middle_for(bytes: &[u8], purpose: Purpose) -> [u8; 3] {
     use pdf_render::Rasterizer as _;
     let document = Document::open(bytes.to_vec()).expect("document");
     let page = pdf_model::Pages::new(&document).get(0).expect("page");
-    let drawn = pdf_model::interpret(&document, &page);
+    let mut state = pdf_model::view::ViewState::of(&document);
+    state.set_purpose(purpose);
+    let drawn = pdf_model::content::interpret_with(&document, &page, &state);
     let target =
         pdf_render::TargetSpec::for_page(&drawn.display_list, 0.1, 32 << 20).expect("target");
     let raster = render_cpu::CpuRasterizer::new()
@@ -135,23 +145,119 @@ fn an_alternate_with_no_oc_is_never_shown_and_the_base_stays() {
     assert!(bluest(middle(&output.expect("converts"))));
 }
 
+/// Converts `source` to part 4 with the loss `printed-rendition` authorised, or not.
+fn with_printed_rendition(source: &[u8], authorised: bool) -> (Report, Option<Vec<u8>>) {
+    convert(
+        source,
+        Target::Four(Flavour::Plain),
+        Authorisations {
+            printed_rendition: authorised,
+            ..Authorisations::default()
+        },
+    )
+}
+
 #[test]
-fn screen_and_paper_drawing_different_renditions_is_refused_by_name() {
+fn screen_and_paper_drawing_different_renditions_keep_the_screens_at_the_loss_printed_rendition() {
     // On screen step d) draws the red alternate; in print step c) draws the green one, which is
-    // DefaultForPrinting. The archive can hold one image at that object.
+    // DefaultForPrinting. ISO 19005-2 section 6.9 and ISO 19005-4 section 6.9 have a conforming
+    // reader draw the file in the default configuration's state, print or screen, so the archive
+    // holds the red one at the base's object and the green print is the loss (`doc/adr/4187`).
     let source = an_image_with(
         "[<< /Image 7 0 R /OC 8 0 R >> << /Image 9 0 R /DefaultForPrinting true >>]",
         true,
     );
-    let (report, output) = to_part_four(&source);
-    let decided = decision(&report, ROW);
-    let Decision::Refused(because) = decided else {
-        panic!("refused by name: {decided:?}");
-    };
+    let shown = middle(&source);
     assert!(
-        because.sentence().contains("on screen than in print"),
-        "{}",
-        because.sentence()
+        reddest(shown),
+        "the source shows the red alternate: {shown:?}"
     );
-    assert!(output.is_none());
+    let printed = middle_for(&source, Purpose::Print);
+    assert!(
+        !reddest(printed) && !bluest(printed),
+        "and prints the green one: {printed:?}"
+    );
+    let (report, output) = with_printed_rendition(&source, false);
+    assert_eq!(
+        decision(&report, ROW),
+        Decision::Unauthorised {
+            losses: Losses::one(Loss::PrintedRendition),
+            rewrite: Rewrite::ImageAlternatesAndOpi,
+        }
+    );
+    assert!(output.is_none(), "the loss is not authorised by default");
+    let (report, output) = with_printed_rendition(&source, true);
+    assert_eq!(
+        decision(&report, ROW),
+        Decision::Authorised {
+            losses: Losses::one(Loss::PrintedRendition),
+            rewrite: Rewrite::ImageAlternatesAndOpi,
+        }
+    );
+    let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+    let held = holds(&output, Target::Four(Flavour::Plain));
+    assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
+    assert_eq!(
+        middle(&output),
+        shown,
+        "the archive shows what the window showed"
+    );
+    assert_eq!(
+        middle_for(&output, Purpose::Print),
+        shown,
+        "and prints it, where the source printed green"
+    );
+}
+
+#[test]
+fn where_the_screen_draws_the_base_and_paper_an_alternate_the_base_is_kept_at_the_same_loss() {
+    // The group is off, so on screen step d) finds no visible alternate and the blue base is
+    // drawn; in print step c) draws the green `DefaultForPrinting` alternate.
+    let source = an_image_with(
+        "[<< /Image 7 0 R /OC 8 0 R >> << /Image 9 0 R /DefaultForPrinting true >>]",
+        false,
+    );
+    assert!(bluest(middle(&source)));
+    let (report, output) = with_printed_rendition(&source, true);
+    assert_eq!(
+        decision(&report, ROW),
+        Decision::Authorised {
+            losses: Losses::one(Loss::PrintedRendition),
+            rewrite: Rewrite::ImageAlternatesAndOpi,
+        }
+    );
+    let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+    assert!(bluest(middle(&output)));
+}
+
+#[test]
+fn as_shown_and_state_every_loss_take_the_printed_rendition_and_as_if_printed_does_not() {
+    // `as-shown` keeps what the window showed, which is what the archive keeps; `as-if-printed`
+    // keeps what paper carried, which is what is lost (`doc/adr/4187`).
+    for (name, text, takes) in [
+        (
+            "as-shown",
+            include_str!("../../../../doc/profiles/as-shown.toml"),
+            true,
+        ),
+        (
+            "state-every-loss",
+            include_str!("../../../../doc/profiles/state-every-loss.toml"),
+            true,
+        ),
+        (
+            "as-if-printed",
+            include_str!("../../../../doc/profiles/as-if-printed.toml"),
+            false,
+        ),
+    ] {
+        let target = Target::Four(Flavour::Plain);
+        let config =
+            pdf_transform::archive::Configuration::read(text, target).expect("the profile reads");
+        assert_eq!(
+            config.authorisations(target).grants(Loss::PrintedRendition),
+            takes,
+            "{name}"
+        );
+    }
 }

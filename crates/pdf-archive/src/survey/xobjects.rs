@@ -58,7 +58,10 @@ impl Walk<'_> {
     ///
     /// ISO 32000-2 §11.6.6 makes an isolated group's own `CS` the blending colour space for
     /// what it contains; a non-isolated group, or one that states no `CS`, inherits the space of
-    /// the page or group it is painted into.
+    /// the page or group it is painted into. A soft mask's group is painted into neither: §11.5.3
+    /// composites it with a backdrop Table 142's `BC` states in the components of its `CS`, and
+    /// allows the group to be isolated or not, so its `CS` is the blending space of what it
+    /// contains either way (`doc/adr/4188`).
     ///
     /// A form stating no `/Resources` is read against the page's dictionary — §7.8.3's NOTE 3
     /// since Errata Collection 3 names "the resource dictionary of the page on which they are
@@ -95,7 +98,8 @@ impl Walk<'_> {
             self.survey.transparent.insert(page);
             let place = id.map_or_else(|| Where::page(page), Where::object);
             let stated = self.record_group_space(group, &resources, page, place, stated_resources);
-            if self.document.get_key(group, "I") == Object::Boolean(true) && stated.kind.is_some() {
+            let isolated = self.document.get_key(group, "I") == Object::Boolean(true);
+            if (isolated || route == Via::SoftMask) && stated.kind.is_some() {
                 state.blending = stated;
             }
         }

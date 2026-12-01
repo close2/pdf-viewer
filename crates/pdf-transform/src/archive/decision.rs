@@ -655,18 +655,26 @@ pub enum Loss {
     /// ISO 19005 section 6.2.4.3's `DeviceGray` sentence is answered by the CMYK output intent
     /// this conversion adds alone, where the `/DefaultGray` of the grey the window drew is withheld
     /// (`doc/adr/4146`): a grey composited in four components, or content the survey could not
-    /// walk to its end.
+    /// walk to its end, beside a grey that is not (`doc/adr/4188`).
     ///
     /// Under that intent a conforming reader, and this one (ADR 2712), draws every `DeviceGray`
     /// colour as the press's black ink alone, so a grey or black the window showed outside a
     /// four-component group draws as that ink instead (`0 g` as the ink's dark grey); the content
     /// stream keeps every value.
     GreyAsThePressBlack,
+    /// An image whose `/Alternates` this viewer drew one way in the window and another on paper —
+    /// ISO 32000-2 §8.9.5.4's step c) `DefaultForPrinting` alternate, or a group a print event
+    /// turned on — is written as the window drew it (`doc/adr/4187`).
+    ///
+    /// ISO 19005 removes the entry, so the archive holds one image at that object, and its
+    /// section 6.9 has every reader draw the default configuration's state on screen and paper
+    /// alike; what is lost is the image the source printed in its place.
+    PrintedRendition,
 }
 
 impl Loss {
     /// Every loss this converter knows how to ask about.
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 46] = [
         Self::ImageSmoothing,
         Self::MetadataProperty,
         Self::MetadataPacket,
@@ -712,6 +720,7 @@ impl Loss {
         Self::FontMapsAsRead,
         Self::CmykByFormula,
         Self::GreyAsThePressBlack,
+        Self::PrintedRendition,
     ];
 
     /// The word a caller authorises it by.
@@ -763,6 +772,7 @@ impl Loss {
             Self::FontMapsAsRead => "font-maps-as-read",
             Self::CmykByFormula => "cmyk-by-formula",
             Self::GreyAsThePressBlack => "grey-as-the-press-black",
+            Self::PrintedRendition => "printed-rendition",
         }
     }
 
@@ -1104,9 +1114,14 @@ impl Loss {
                 "every DeviceGray colour is drawn through the CMYK output intent this conversion \
                  added as the press's black ink alone, because the DefaultGray of the neutral \
                  grey this viewer drew was withheld where grey composites in four components; \
-                 the content stream keeps every value, and grey and black drawn outside such a \
-                 group, wherever there are any, draw as that ink rather than as the grey the \
-                 window showed"
+                 the content stream keeps every value, and the grey and black drawn outside such \
+                 a group draw as that ink rather than as the grey the window showed"
+            }
+            Self::PrintedRendition => {
+                "an image this file drew one way on screen and another in print is written as \
+                 the window drew it, because ISO 19005 keeps one image at that object and has \
+                 every reader draw the default optional content state on screen and paper alike; \
+                 the image the source printed in its place is gone"
             }
         }
     }
@@ -1299,6 +1314,8 @@ pub struct Authorisations {
     pub cmyk_by_formula: bool,
     /// Whether [`Loss::GreyAsThePressBlack`] was authorised.
     pub grey_as_the_press_black: bool,
+    /// Whether [`Loss::PrintedRendition`] was authorised.
+    pub printed_rendition: bool,
 }
 
 impl Authorisations {
@@ -1351,6 +1368,7 @@ impl Authorisations {
             Loss::FontMapsAsRead => self.font_maps_as_read,
             Loss::CmykByFormula => self.cmyk_by_formula,
             Loss::GreyAsThePressBlack => self.grey_as_the_press_black,
+            Loss::PrintedRendition => self.printed_rendition,
         }
     }
 
@@ -1410,6 +1428,7 @@ impl Authorisations {
             Loss::FontMapsAsRead => self.font_maps_as_read = true,
             Loss::CmykByFormula => self.cmyk_by_formula = true,
             Loss::GreyAsThePressBlack => self.grey_as_the_press_black = true,
+            Loss::PrintedRendition => self.printed_rendition = true,
         }
     }
 }
@@ -2735,9 +2754,16 @@ fn answer_of(answer: Answer, authorised: Authorisations, prepared: &Prepared) ->
         // ISO 19005-2 section 6.2.8.1, ISO 19005-4 section 6.2.7.1: removing `/Alternates` loses
         // nothing drawn where the base image is what this viewer drew, and where it drew an
         // alternate on screen and on paper alike that alternate takes the base's place, which the
-        // decision says; where screen and paper differ it is refused (`doc/adr/4143`).
+        // decision says (`doc/adr/4143`); where screen and paper differ the window's rendition is
+        // written and the printed one is the loss `printed-rendition`, as `CONDITIONAL` says
+        // (`doc/adr/4187`).
         Answer::Mechanical(Rewrite::ImageAlternatesAndOpi) => match &prepared.shown_alternates {
             Err(because) => Decision::Refused(*because),
+            Ok(shown) if shown.printed_differs => losing(
+                Losses::one(Loss::PrintedRendition),
+                Rewrite::ImageAlternatesAndOpi,
+                authorised,
+            ),
             Ok(shown) if shown.at.is_empty() => {
                 Decision::Mechanical(Rewrite::ImageAlternatesAndOpi)
             }

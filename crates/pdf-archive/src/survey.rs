@@ -3265,6 +3265,34 @@ mod tests {
         }
     }
 
+    /// ISO 32000-2 §11.5.3 and Table 142: a luminosity soft mask's group is composited in its own
+    /// `CS`, isolated or not, so a colour painted inside it blends there, and a colour painted on
+    /// the page beside it does not.
+    #[test]
+    fn a_soft_masks_group_is_the_blending_space_of_what_it_paints_isolated_or_not() {
+        let group = "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] \
+                     /Group << /S /Transparency /CS /DeviceCMYK >> \
+                     /Length 3 >> stream\n0 g\nendstream";
+        let document = page_with(
+            "1 0 0 rg 0 0 1 1 re f /M gs 0 0 1 1 re f",
+            "/Resources << /ExtGState << /M << /SMask << /S /Luminosity /G 5 0 R >> >> >> >>",
+            &[group],
+        );
+        let survey = Survey::of(&document);
+        let inside = survey
+            .device_colours()
+            .iter()
+            .find(|colour| colour.family == DeviceFamily::Gray)
+            .expect("the mask group's g operator");
+        assert_eq!(inside.blending, Some(SpaceKind::Device(DeviceFamily::Cmyk)));
+        let beside = survey
+            .device_colours()
+            .iter()
+            .find(|colour| colour.family == DeviceFamily::Rgb)
+            .expect("the page's rg operator");
+        assert_eq!(beside.blending, None);
+    }
+
     /// §8.6.8's initial colour space is a `DeviceGray` the file never named, and a page that
     /// paints without selecting one is painting in it.
     #[test]

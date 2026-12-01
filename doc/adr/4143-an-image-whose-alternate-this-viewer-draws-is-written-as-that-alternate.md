@@ -1,5 +1,7 @@
 # 4143 — An image whose alternate this viewer draws is written as that alternate
 
+**The refusal where screen and paper differ is superseded by ADR 4187** (the window's rendition, at the loss `printed-rendition`).
+
 Session 2427, an archive round. Status: **implemented** (`pdf-transform`: `archive/shown_alternates.rs`,
 `Prepared::shown_alternates`, `Rewriter::shown_alternate`, the `ImageAlternatesAndOpi` arm of
 `answer_of`). Context: review 2390 Q04. Clauses: ISO 32000-2 §8.9.5.4 (Errata Collection 3 Issue #79);
