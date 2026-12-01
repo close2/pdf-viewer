@@ -10,7 +10,7 @@ use crate::error::VfsError;
 use crate::inventory::{attachments, extract_images, locate_in, metadata_stream, width};
 use crate::layout::{Generator, Kind, Route};
 use crate::path;
-use crate::worker::{Answer, Query, Worker};
+use crate::worker::{Answer, Query};
 use crate::{Current, Handle, Verb, Vfs, canonical_path, mismatch};
 
 impl Vfs {
@@ -64,7 +64,7 @@ impl Vfs {
             // refusal such a path earns is the layout's own and is unrelated to policy.
             return Ok(Consulted::Proceed);
         };
-        let consulted = match current.worker.ask(&Query::Consult { operation })? {
+        let consulted = match current.ask(&Query::Consult { operation })? {
             Answer::Consulted(consulted) => consulted,
             other => return Err(VfsError::Worker(mismatch(&other, "a consultation"))),
         };
@@ -158,10 +158,8 @@ impl Vfs {
         let missing = || VfsError::NoSuchPath(canonical.to_owned());
         let page = || captures.page.ok_or_else(missing);
         let answer = match route.generator {
-            Generator::ExtractedPage => {
-                current.worker.ask(&Query::ExtractPage { page: page()? })?
-            }
-            Generator::RenderedPage => current.worker.ask(&Query::RenderPage {
+            Generator::ExtractedPage => current.ask(&Query::ExtractPage { page: page()? })?,
+            Generator::RenderedPage => current.ask(&Query::RenderPage {
                 page: page()?,
                 dpi: captures.dpi.ok_or_else(missing)?,
             })?,
@@ -173,7 +171,7 @@ impl Vfs {
                     .map(|kept| kept.to_vec())
                     .ok_or_else(missing);
             }
-            Generator::PageText => current.worker.ask(&Query::PageText { page: page()? })?,
+            Generator::PageText => current.ask(&Query::PageText { page: page()? })?,
             Generator::DocumentText => return self.document_text(current),
             Generator::ExtractedAttachment => {
                 let name = captures.name.clone().ok_or_else(missing)?;
@@ -182,15 +180,15 @@ impl Vfs {
                     .find(|embedded| embedded.file_name == name)
                     .map(|embedded| embedded.ordinal)
                     .ok_or_else(missing)?;
-                current.worker.ask(&Query::ExtractAttachment { ordinal })?
+                current.ask(&Query::ExtractAttachment { ordinal })?
             }
-            Generator::Information => current.worker.ask(&Query::Information)?,
+            Generator::Information => current.ask(&Query::Information)?,
             Generator::MetadataStream => {
                 return metadata_stream(&self.cache, current)?
                     .map(|bytes| bytes.to_vec())
                     .ok_or_else(missing);
             }
-            Generator::Outline => current.worker.ask(&Query::Outline)?,
+            Generator::Outline => current.ask(&Query::Outline)?,
             Generator::Root
             | Generator::PageOrdinals
             | Generator::Resolutions
@@ -227,7 +225,7 @@ impl Vfs {
             let bytes = if let Some(bytes) = self.cache.get(current.generation, &path) {
                 bytes
             } else {
-                let Answer::Bytes(bytes) = current.worker.ask(&Query::PageText { page })? else {
+                let Answer::Bytes(bytes) = current.ask(&Query::PageText { page })? else {
                     return Err(VfsError::Worker(mismatch(&Answer::Absent, "bytes")));
                 };
                 self.cache.put(current.generation, &path, bytes)

@@ -83,6 +83,7 @@ mod mount;
 mod page_names;
 pub mod path;
 mod reading;
+mod replace;
 mod serve;
 mod wire;
 pub mod worker;
@@ -368,6 +369,11 @@ struct Serving {
 struct Current {
     /// The key this was built for.
     generation: Generation,
+    /// Whether the bytes the worker reads are still the ones [`Current::generation`] keys; asked
+    /// after every answer ([`Current::ask`]).
+    witness: generation::Witness,
+    /// What the backing calls the document, for [`VfsError::Rewritten`]'s sentence.
+    document: String,
     /// The confined side, over this generation's bytes, with `CLAUDE.md` principle 3's
     /// outstanding question and standing answer beside it.
     worker: Consenting,

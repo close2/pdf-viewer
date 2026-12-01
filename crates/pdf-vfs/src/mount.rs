@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use crate::commit::Provenance;
 use crate::consent::{Consenting, Questions};
 use crate::error::VfsError;
-use crate::generation::Generation;
+use crate::generation::{Generation, Snapshot, Witness};
 use crate::worker::{Answer, Query, Worker, WorkerError};
 use crate::{Current, Serving, Vfs, mismatch};
 
@@ -72,7 +72,11 @@ impl Vfs {
         // The key just read decided that a generation is to be built; the key the generation is
         // *labelled* with is the one read with its bytes, from one open, so that a replacement
         // landing in between cannot label new bytes with the old key (review 2395's F17).
-        let (generation, bytes) = self.backing.snapshot().map_err(|error| VfsError::Backing {
+        let Snapshot {
+            generation,
+            bytes,
+            witness,
+        } = self.backing.snapshot().map_err(|error| VfsError::Backing {
             document: self.backing.describe(),
             error,
         })?;
@@ -85,7 +89,9 @@ impl Vfs {
             )?,
             Arc::clone(&self.questions),
         );
-        let pages = match worker.ask(&Query::PageCount)? {
+        let pages = match settled(&witness, generation, worker.ask(&Query::PageCount), || {
+            self.backing.describe()
+        })? {
             Answer::Count(pages) => pages,
             other => return Err(VfsError::Worker(mismatch(&other, "count"))),
         };
@@ -121,6 +127,8 @@ impl Vfs {
         };
         let current = Arc::new(Current {
             generation,
+            witness,
+            document: self.backing.describe(),
             worker,
             pages,
             attachments: Mutex::new(None),
@@ -197,5 +205,50 @@ impl Vfs {
     /// As [`Vfs::list`].
     pub fn pages(&self) -> Result<usize, VfsError> {
         Ok(self.current()?.pages)
+    }
+}
+
+impl Current {
+    /// The worker's answer to `query`, **served only where the bytes it was read from are still
+    /// this generation's** (review 2395's F17, [`Witness`]).
+    ///
+    /// Every question this crate asks a generation's worker goes through here, so no call site
+    /// can forget the check. It costs one `fstat(2)` and one read of the file's last
+    /// [`crate::generation::TAIL`] bytes per question, against a question that crosses a process
+    /// boundary and parses the document.
+    ///
+    /// # Errors
+    ///
+    /// The worker's, and [`VfsError::Rewritten`] where the document was written into while the
+    /// worker read it.
+    pub(crate) fn ask(&self, query: &Query) -> Result<Answer, VfsError> {
+        settled(
+            &self.witness,
+            self.generation,
+            self.worker.ask(query),
+            || self.document.clone(),
+        )
+    }
+}
+
+/// `answer`, unless `witness` says the bytes moved while it was read.
+///
+/// Asked whether the answer is an error or not: a worker that failed because the bytes changed
+/// under it has failed *because of* the rewrite, and the rewrite is the true answer.
+fn settled(
+    witness: &Witness,
+    generation: Generation,
+    answer: Result<Answer, WorkerError>,
+    document: impl FnOnce() -> String,
+) -> Result<Answer, VfsError> {
+    match witness.still(&generation) {
+        Ok(true) => Ok(answer?),
+        Ok(false) => Err(VfsError::Rewritten {
+            document: document(),
+        }),
+        Err(error) => Err(VfsError::Backing {
+            document: document(),
+            error,
+        }),
     }
 }

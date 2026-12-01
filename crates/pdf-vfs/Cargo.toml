@@ -50,6 +50,14 @@ thiserror.workspace = true
 # `png` for one example: `examples/faces_on_the_port` measures what `doc/todo/59`'s resource port
 # buys, and "buys" means ink on a page — which needs the mount's own PNG decoded. Nothing in the
 # crate itself decodes an image.
+# The replacement's Linux half (`src/replace.rs`): `O_TMPFILE` and `linkat(2)`, so that a commit
+# killed while it writes leaves no file behind, and the extended attributes — POSIX ACLs among
+# them — carried onto the replacement (review 2395's F06 and F07). Its `fs` calls are safe wrappers
+# over the raw system calls, with no C beneath them on Linux; this crate keeps
+# `#![forbid(unsafe_code)]`.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
 [dev-dependencies]
 corpus-classes.workspace = true
 png.workspace = true

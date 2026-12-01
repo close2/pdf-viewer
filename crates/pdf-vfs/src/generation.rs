@@ -31,11 +31,14 @@
 //! not: it stats a file and looks for an ASCII keyword in a fixed-size window. Everything that
 //! reads the document as a document is behind [`crate::worker::Worker`].
 
-use std::io::{self, Read as _, Seek as _, SeekFrom};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use pdf_syntax::FileBytes;
+
+use crate::replace;
+pub use crate::replace::Unkept;
 
 /// How many bytes of the file's end are searched for the last `startxref`.
 ///
@@ -60,6 +63,66 @@ pub struct Generation {
     pub size: u64,
     /// The offset ISO 32000-2 §7.5.5's last `startxref` line states, where the tail states one.
     pub startxref: Option<u64>,
+}
+
+/// What a generation is built from: one document's key and bytes, and how to tell later
+/// whether the bytes are still that document.
+#[derive(Debug)]
+pub struct Snapshot {
+    /// The key the bytes were read under.
+    pub generation: Generation,
+    /// The bytes, which a worker reads as it needs them.
+    pub bytes: FileBytes,
+    /// What says whether [`Snapshot::bytes`] still holds the document [`Snapshot::generation`]
+    /// keys.
+    pub witness: Witness,
+}
+
+/// Whether the bytes a generation is served from are still the bytes its key describes.
+///
+/// **This is the question a rename cannot raise and a write in place can.** A program that
+/// replaces the document by renaming a new file over it leaves the file a generation holds open
+/// exactly as it was, so the generation stays a true answer about the document it was built
+/// from — and the key the path answers next tells every later operation to build a new one. A
+/// program that writes *into* the same file changes the bytes under the open descriptor, and a
+/// worker reads lazily, so an answer read across that write may be neither document (review
+/// 2395's F17). RFC 0003 section 5.4's "\[n]o reader ever receives a splice of two generations"
+/// then rests on this: [`crate::Vfs`] asks the witness after every answer the worker gives, and an
+/// answer given while the bytes moved is not served ([`crate::VfsError::Rewritten`], `ESTALE`).
+///
+/// What it cannot see is what the key cannot see: a rewrite that keeps the length and the last
+/// `startxref` and lands inside one tick of the file system's clock, which on Linux 6.12 is a
+/// scheduler tick for a file system without fine-grained timestamps.
+#[derive(Debug)]
+pub enum Witness {
+    /// The bytes are a copy the backing handed over, which nothing can write into.
+    Unwatched,
+    /// The bytes are read from this open file, and its own key, read through this descriptor,
+    /// is the answer.
+    Open(std::fs::File),
+}
+
+impl Witness {
+    /// Whether the bytes are still those of `generation`.
+    ///
+    /// # Errors
+    ///
+    /// The file system's, for a descriptor that can no longer be stat'd or read.
+    pub fn still(&self, generation: &Generation) -> io::Result<bool> {
+        match self {
+            Self::Unwatched => Ok(true),
+            #[cfg(unix)]
+            Self::Open(file) => Ok(FileBacking::key_of(file)? == *generation),
+            // Without a positional read, reading the tail would move the cursor the bytes are
+            // read through on another thread; the length and the time are what is compared.
+            #[cfg(not(unix))]
+            Self::Open(file) => {
+                let metadata = file.metadata()?;
+                Ok(metadata.len() == generation.size
+                    && modified_nanos(&metadata) == generation.modified_nanos)
+            }
+        }
+    }
 }
 
 /// How many times [`Backing::snapshot`]'s default reads a document that keeps moving before it
@@ -95,7 +158,8 @@ pub trait Backing: Send + Sync + std::fmt::Debug {
     fn bytes(&self) -> io::Result<FileBytes>;
 
     /// The key and the bytes **of one and the same document**, which is what a generation is
-    /// built from.
+    /// built from, and the [`Witness`] that says, later, whether those bytes are still that
+    /// document.
     ///
     /// Two calls, [`Backing::generation`] and then [`Backing::bytes`], are two looks at the file,
     /// and a replacement landing between them labels the new bytes with the old key — RFC 0003
@@ -111,12 +175,16 @@ pub trait Backing: Send + Sync + std::fmt::Debug {
     ///
     /// The file system's, and [`io::ErrorKind::Interrupted`] for a document that never held
     /// still across [`SNAPSHOT_ATTEMPTS`] readings.
-    fn snapshot(&self) -> io::Result<(Generation, FileBytes)> {
+    fn snapshot(&self) -> io::Result<Snapshot> {
         for _ in 0..SNAPSHOT_ATTEMPTS {
             let before = self.generation()?;
             let bytes = self.bytes()?;
             if self.generation()? == before {
-                return Ok((before, bytes));
+                return Ok(Snapshot {
+                    generation: before,
+                    bytes,
+                    witness: Witness::Unwatched,
+                });
             }
         }
         Err(io::Error::new(
@@ -192,6 +260,10 @@ pub enum CommitError {
     /// The check refused the document's bytes, in its own words.
     #[error("{0}")]
     Refused(String),
+    /// An attribute the document carries that its replacement could not be given (review 2395's
+    /// F07); the document was not touched.
+    #[error(transparent)]
+    Unkept(#[from] Unkept),
     /// The file system's.
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -221,60 +293,101 @@ impl FileBacking {
 impl FileBacking {
     /// The key of the file `file` is open on, read through that descriptor: `fstat(2)` and a
     /// read of the tail, and no second look at the path.
-    fn key_of(file: &mut std::fs::File) -> io::Result<Generation> {
+    ///
+    /// The tail is read at its offset without moving the descriptor's cursor, because the same
+    /// open file is shared with the [`FileBytes`] a generation reads from and with its
+    /// [`Witness`], and on Unix neither of those moves it either.
+    fn key_of(file: &std::fs::File) -> io::Result<Generation> {
         let metadata = file.metadata()?;
         if metadata.is_dir() {
             return Err(io::Error::from(io::ErrorKind::IsADirectory));
         }
         let size = metadata.len();
-        let modified_nanos = metadata.modified().ok().map(|time| {
-            match time.duration_since(std::time::UNIX_EPOCH) {
-                Ok(since) => i128::try_from(since.as_nanos()).unwrap_or(i128::MAX),
-                // A timestamp before the epoch is a file system's business and not a reason to
-                // fail; it is still a *key*, and negating it keeps the two sides distinct.
-                Err(before) => i128::try_from(before.duration().as_nanos())
-                    .map_or(i128::MIN, i128::saturating_neg),
-            }
-        });
         let mut tail = vec![0_u8; usize::try_from(TAIL.min(size)).unwrap_or(0)];
         if !tail.is_empty() {
-            file.seek(SeekFrom::Start(size.saturating_sub(TAIL)))?;
-            file.read_exact(&mut tail)?;
+            read_tail(file, size.saturating_sub(TAIL), &mut tail)?;
         }
         Ok(Generation {
-            modified_nanos,
+            modified_nanos: modified_nanos(&metadata),
             size,
             startxref: startxref_in(&tail),
         })
     }
 }
 
+/// The modification time `metadata` states, in nanoseconds since the Unix epoch.
+fn modified_nanos(metadata: &std::fs::Metadata) -> Option<i128> {
+    metadata
+        .modified()
+        .ok()
+        .map(|time| match time.duration_since(std::time::UNIX_EPOCH) {
+            Ok(since) => i128::try_from(since.as_nanos()).unwrap_or(i128::MAX),
+            // A timestamp before the epoch is a file system's business and not a reason to
+            // fail; it is still a *key*, and negating it keeps the two sides distinct.
+            Err(before) => {
+                i128::try_from(before.duration().as_nanos()).map_or(i128::MIN, i128::saturating_neg)
+            }
+        })
+}
+
+/// `buffer.len()` bytes of `file` from `at`, by a positional read.
+#[cfg(unix)]
+fn read_tail(file: &std::fs::File, at: u64, buffer: &mut [u8]) -> io::Result<()> {
+    use std::os::unix::fs::FileExt as _;
+    file.read_exact_at(buffer, at)
+}
+
+/// `buffer.len()` bytes of `file` from `at`, through the cursor: only ever called on a
+/// descriptor nothing else reads yet, which is why [`Witness::still`] does not call it here.
+#[cfg(not(unix))]
+fn read_tail(file: &std::fs::File, at: u64, buffer: &mut [u8]) -> io::Result<()> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut file = file;
+    file.seek(SeekFrom::Start(at))?;
+    file.read_exact(buffer)
+}
+
 impl Backing for FileBacking {
     fn generation(&self) -> io::Result<Generation> {
-        Self::key_of(&mut std::fs::File::open(&self.path)?)
+        Self::key_of(&std::fs::File::open(&self.path)?)
     }
 
     fn bytes(&self) -> io::Result<FileBytes> {
         FileBytes::on_disk(&self.path)
     }
 
-    /// One open: the key from the descriptor, and the same descriptor handed on as the bytes at
-    /// the length the key states. A rename that lands after the open gives the path a new file
-    /// and leaves this one as it was, so the key and the bytes are one document's.
-    fn snapshot(&self) -> io::Result<(Generation, FileBytes)> {
-        let mut file = std::fs::File::open(&self.path)?;
-        let key = Self::key_of(&mut file)?;
-        let bytes = FileBytes::from_handle(file, key.size)?;
-        Ok((key, bytes))
+    /// One open: the key from the descriptor, the same descriptor handed on as the bytes at the
+    /// length the key states, and a duplicate of it kept as the [`Witness`]. A rename that lands
+    /// after the open gives the path a new file and leaves this one as it was, so the key and
+    /// the bytes are one document's; a write *into* this file is what the witness is for.
+    fn snapshot(&self) -> io::Result<Snapshot> {
+        let file = std::fs::File::open(&self.path)?;
+        let generation = Self::key_of(&file)?;
+        let witness = Witness::Open(file.try_clone()?);
+        let bytes = FileBytes::from_handle(file, generation.size)?;
+        Ok(Snapshot {
+            generation,
+            bytes,
+            witness,
+        })
     }
 
     fn describe(&self) -> String {
         self.path.display().to_string()
     }
 
-    /// `replace` of the file the path resolves to.
+    /// The replacement under the same lock [`Backing::commit_over`] takes, without its check.
     fn commit(&self, bytes: &[u8]) -> io::Result<()> {
-        replace(&std::fs::canonicalize(&self.path)?, bytes)
+        let target = std::fs::canonicalize(&self.path)?;
+        let held = std::fs::File::open(&target)?;
+        held.lock()?;
+        if still_named(&held, &target)? {
+            replace::sweep(&target);
+        }
+        replace::replace(&target, &held, bytes).map_err(|failed| match failed {
+            replace::Failed::Unkept(unkept) => io::Error::other(unkept),
+            replace::Failed::Io(error) => error,
+        })
     }
 
     /// The transaction, held by an exclusive `flock(2)` on the document from the key's second
@@ -288,6 +401,11 @@ impl Backing for FileBacking {
     /// it locked with the one the path names now and is `Moved` if they differ, before any key is
     /// read. A program that takes no lock is not held off, and what holds it is the key read
     /// again: a foreign revert to an earlier revision changes the length, and so the key.
+    ///
+    /// The key and the bytes the check reads are the locked descriptor's own, so both describe
+    /// the file that is locked and about to be replaced, whatever the path names by then; and the
+    /// temporary names a dead commit left are swept here, where the lock makes every one of them
+    /// a leftover (ADR 4207).
     fn commit_over(
         &self,
         from: &Generation,
@@ -299,11 +417,20 @@ impl Backing for FileBacking {
         let target = std::fs::canonicalize(&self.path)?;
         let held = std::fs::File::open(&target)?;
         held.lock()?;
-        if !still_named(&held, &target)? || self.generation()? != *from {
+        if !still_named(&held, &target)? {
             return Err(CommitError::Moved);
         }
-        check(&FileBytes::on_disk(&target)?).map_err(CommitError::Refused)?;
-        replace(&target, bytes)?;
+        let now = Self::key_of(&held)?;
+        if now != *from {
+            return Err(CommitError::Moved);
+        }
+        replace::sweep(&target);
+        check(&FileBytes::from_handle(held.try_clone()?, now.size)?)
+            .map_err(CommitError::Refused)?;
+        replace::replace(&target, &held, bytes).map_err(|failed| match failed {
+            replace::Failed::Unkept(unkept) => CommitError::Unkept(unkept),
+            replace::Failed::Io(error) => CommitError::Io(error),
+        })?;
         // The lock goes with the descriptor, after the rename: the next mount's wait ends on a
         // file that is no longer the document, which `still_named` is what tells it.
         drop(held);
@@ -326,71 +453,6 @@ fn still_named(held: &std::fs::File, path: &Path) -> io::Result<bool> {
 fn still_named(_held: &std::fs::File, _path: &Path) -> io::Result<bool> {
     Ok(true)
 }
-
-/// A temporary file beside the document, synced, and then `rename(2)` over it.
-///
-/// Beside it, because `rename` is atomic only within one file system; synced before the
-/// rename, because a rename that published a file whose bytes were not yet on the disk would
-/// have moved the window it exists to close rather than closed it; and the directory synced
-/// after, because on Linux the rename itself is metadata and a crash can otherwise lose the
-/// name while keeping both files.
-///
-/// **The temporary file is created new, with the document's own mode** (review 2395's F06): a
-/// name somebody planted — a symbolic link to a file of theirs — is refused rather than
-/// followed, and the bytes are never readable by anybody the document is not readable by, not
-/// even until a later `chmod`.
-///
-/// **The mode is carried over and the inode is not.** A replacement gives the document a new
-/// inode, so a hard link to it keeps the old content and a reader holding the file open keeps
-/// reading the old document — which is the same guarantee RFC 0003 section 5.4 already makes
-/// inside this crate ("an open virtual file keeps the generation it was opened under"), here
-/// enforced by the kernel instead of by a type. Ownership is not carried, because a process
-/// that is not privileged cannot carry it and one that is should not be running a mount.
-fn replace(target: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::io::Write as _;
-
-    let directory = target.parent().unwrap_or_else(|| Path::new("."));
-    let name = target.file_name().map_or_else(
-        || String::from("document"),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    // Hidden, named after this process and this write, and in the document's own directory:
-    // two mounts of one file, or one mount committing twice, must not race for one name.
-    let ticket = NEXT_TEMPORARY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let temporary = directory.join(format!(".{name}.pdfvfs-{}-{ticket}", std::process::id()));
-    let permissions = std::fs::metadata(target)?.permissions();
-
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
-        options.mode(permissions.mode() & 0o7777);
-    }
-    let mut file = options.open(&temporary)?;
-    let written = (|| -> io::Result<()> {
-        // Again after the open, because the open's mode passed through the umask: what is
-        // carried is the document's mode, not the process's idea of a default.
-        file.set_permissions(permissions)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&temporary, target)?;
-        // The rename is a directory entry, and `fsync` on the directory is what makes it
-        // survive a crash. A file system that will not open a directory for reading is not a
-        // reason to fail a write that has already happened.
-        if let Ok(handle) = std::fs::File::open(directory) {
-            let _ = handle.sync_all();
-        }
-        Ok(())
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    written
-}
-
-/// Distinguishes one commit's temporary file from another's within this process.
-static NEXT_TEMPORARY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The offset the last `startxref` in `tail` states.
 ///
@@ -479,13 +541,18 @@ impl Backing for MemoryBacking {
         Ok(FileBytes::from(state.0.clone()))
     }
 
-    /// Both under the one lock the bytes are held by.
-    fn snapshot(&self) -> io::Result<(Generation, FileBytes)> {
+    /// Both under the one lock the bytes are held by, and a copy of them, which no later
+    /// [`MemoryBacking::replace`] reaches: so nothing is left for a witness to watch.
+    fn snapshot(&self) -> io::Result<Snapshot> {
         let state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok((Self::key(&state), FileBytes::from(state.0.clone())))
+        Ok(Snapshot {
+            generation: Self::key(&state),
+            bytes: FileBytes::from(state.0.clone()),
+            witness: Witness::Unwatched,
+        })
     }
 
     fn describe(&self) -> String {

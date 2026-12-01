@@ -451,6 +451,7 @@ impl Vfs {
                     path: path.to_owned(),
                 },
                 CommitError::Refused(sentence) => VfsError::Worker(WorkerError::Refused(sentence)),
+                CommitError::Unkept(unkept) => VfsError::Unkept(unkept),
                 CommitError::Io(error) => VfsError::Backing {
                     document: self.backing.describe(),
                     error,
@@ -536,7 +537,7 @@ impl Vfs {
         let mut written: Option<Vec<u8>> = None;
         for step in steps {
             let answer = match written.take() {
-                None => current.worker.ask(step)?,
+                None => current.ask(step)?,
                 Some(previous) => Consenting::new(
                     self.workers.spawn(
                         pdf_syntax::FileBytes::from(previous),

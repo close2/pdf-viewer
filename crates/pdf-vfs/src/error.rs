@@ -48,6 +48,25 @@ pub enum VfsError {
         /// Which path was being written.
         path: String,
     },
+    /// The document was written into, in place, while the worker read an answer from it.
+    ///
+    /// A generation's worker reads the file as it needs it, so an answer read across such a
+    /// write may be a splice of two documents, which RFC 0003 section 5.4 forbids. The answer is
+    /// not served; the next operation finds the document's new key and builds a generation of
+    /// what the file holds then (`crate::generation::Witness`). `ESTALE`, which Linux's own
+    /// path walk answers by looking the name up once more.
+    #[error(
+        "{document}: the document was written into while this answer was read from it, so the          answer may be neither the old document's nor the new one's and is not served; the next          operation reads the document as it is now"
+    )]
+    Rewritten {
+        /// The document, as the face names it.
+        document: String,
+    },
+    /// An attribute the document carries that a commit's replacement could not be given (review
+    /// 2395's F07): its group, an ACL or an extended attribute. Refused by name, and the
+    /// document is untouched.
+    #[error("{0}")]
+    Unkept(#[from] crate::generation::Unkept),
     /// Pages a `flush` of this write inserted already, with bytes written to it since.
     ///
     /// A duplicate of the descriptor closed first and inserted the pages as they stood; filing
@@ -171,7 +190,10 @@ impl VfsError {
                 | WorkerError::Transport(_) => Errno::InputOutput,
             },
             Self::TooManyEntries { .. } => Errno::Overflow,
-            Self::Changed { .. } => Errno::Stale,
+            Self::Changed { .. } | Self::Rewritten { .. } => Errno::Stale,
+            // The file system's own answer to a change of group or an attribute this process
+            // may not set.
+            Self::Unkept(_) => Errno::OperationNotPermitted,
             // Two numbers because the remedies differ (ADR 4156): one write past its own ceiling
             // is too big whatever else is in flight, and the mount's shared ceiling is room that
             // finishing another write gives back.

@@ -259,7 +259,17 @@ committed write, another program's incremental update, or a full rewrite.
   directory whose listing the commit can change, and removes those that went (ADR 4158).
 - **Mid-read change**: an open virtual file keeps the generation it was opened under
   (its bytes are already materialised in the cache); the *next* open sees the new
-  generation. No reader ever receives a splice of two generations.
+  generation. No reader ever receives a splice of two generations. A program that writes
+  *into* the file rather than renaming a new one over it changes the bytes a generation's worker
+  is still reading, so every answer the worker gives is checked against the key of the descriptor
+  it read from, and one read while that key moved is not served: the operation answers `ESTALE`
+  and the next one builds the new generation (review 2395's F17, ADR 4209).
+- **The commit's replacement** is a new file renamed over the document. On Linux it is written
+  unnamed (`O_TMPFILE`) and named only the instant before the rename, so a commit killed while it
+  writes leaves nothing, and a name a dead commit did leave is swept by the next commit under the
+  same lock (ADR 4207). It is given the document's group, extended attributes and POSIX ACLs and
+  mode before a byte is written, and one it cannot be given refuses the commit by name (`EPERM`,
+  ADR 4208).
 
 ### 5.5 Sizes and the cache
 
