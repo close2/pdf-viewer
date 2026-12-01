@@ -156,3 +156,20 @@ fn the_preferences_entry_asks_for_the_dialogue_and_its_answer_sets_both() {
     assert_eq!(host.preference_author(), "Ada Reader");
     assert!(host.status().contains("not a budget"), "{}", host.status());
 }
+
+/// **A refused save asks Qt for the save chooser** with the refusal and what the copy is in its
+/// words (ADR 4219); "Save a copy" is `fresh_copy_accepted`, and nothing asks for it here.
+#[test]
+fn a_refused_save_asks_for_the_fresh_copy_chooser_with_the_refusal() {
+    use viewer_host::native_window::NativeWindow;
+    let mut host = opened(&super::committed());
+    host.take_update();
+    host.offer_fresh_copy("no update keys this file the same way");
+    assert!(host.take_update().fresh_copy, "the chooser is asked for");
+    let question = host.fresh_copy_question();
+    assert!(
+        question.contains("no update keys this file the same way")
+            && question.contains("fresh-copy.pdf"),
+        "{question}"
+    );
+}

@@ -923,6 +923,18 @@ answers in two places"
                 fragment,
             } => self.extracted(document, asked, &name, bytes, fragment),
             Event::Saved { bytes, .. } => self.write_saved(&bytes),
+            // ADR 4219's offer, said: this window has no dialogue to put the save chooser in, so
+            // the document stays unsaved and the person is told where the copy can be made.
+            Event::FreshCopyOffered { refusal, .. } => println!(
+                "note: {refusal}; this window offers no copy, and the GTK, Qt and Windows windows \
+                 write one encrypted afresh"
+            ),
+            // Asked for by nothing this window sends, so nothing is written.
+            Event::FreshCopy { bytes, .. } => println!(
+                "note: a copy of {} bytes arrived that this window never asked for, and nothing \
+                 was written",
+                bytes.len()
+            ),
             // What a host does with this is mark its window and ask before closing. This one
             // has no dialogue to ask with, so it marks the title and says so on the way past.
             Event::Dirty { dirty, .. } => {

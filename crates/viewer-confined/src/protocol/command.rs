@@ -187,6 +187,8 @@ pub(super) mod command_kind {
     // What the worker holds of `REVOCATION_MATERIAL` written into the store by the save it starts:
     // the material is the worker's, so the request names nothing but the act (ADR 4215).
     pub(in crate::protocol) const SAVE_REVOCATION: u8 = 63;
+    // The whole copy encrypted afresh that a refused update offers (ADR 4219).
+    pub(in crate::protocol) const SAVE_FRESH_COPY: u8 = 64;
 }
 
 /// How [`Command::Open`]'s document is held, on the wire.
@@ -601,6 +603,9 @@ pub(crate) fn encode_command(command: &Command) -> Result<Vec<u8>, Uncarried> {
         }
         Command::SaveRevocation => {
             writer.u8(k::SAVE_REVOCATION);
+        }
+        Command::SaveFreshCopy => {
+            writer.u8(k::SAVE_FRESH_COPY);
         }
         Command::Report => {
             writer.u8(k::REPORT);
@@ -1229,6 +1234,7 @@ pub(crate) fn decode_command_holding(
         },
         k::SAVE => Command::Save,
         k::SAVE_REVOCATION => Command::SaveRevocation,
+        k::SAVE_FRESH_COPY => Command::SaveFreshCopy,
         k::OPEN_SIGNED_REVISION => Command::OpenSignedRevision {
             id: reader.document("a signed revision's identity")?,
             of: reader.document("the document whose signature it is")?,

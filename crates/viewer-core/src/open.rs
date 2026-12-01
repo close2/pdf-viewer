@@ -887,8 +887,12 @@ pub(crate) enum Held {
     ///
     /// Nothing is carried: the update is the log's, and the scripts that run before a save have
     /// run, so a `yes` writes the log as it stands and a `no` fires only the `postSave` XFA 3.3
-    /// page 400's cleanup owes.
-    Save,
+    /// page 400's cleanup owes. `fresh_copy` is whether the save asked for was
+    /// `crate::Command::SaveFreshCopy`'s whole copy (ADR 4219).
+    Save {
+        /// Whether the save writes a whole copy rather than §7.5.6's update.
+        fresh_copy: bool,
+    },
     /// A print an XFA form's `prePrint` script declined — `crate::Command::Print`, asked as
     /// `pdf_model::restriction::Operation::Print` after §7.6.4.2's bits 3 and 12 let it through
     /// (ADR 2777).

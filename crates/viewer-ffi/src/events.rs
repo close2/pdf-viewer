@@ -162,6 +162,12 @@ impl Events {
                 }
             }
             Event::Saved { bytes, .. } => format!("the saved file is {} byte(s)", bytes.len()),
+            Event::FreshCopyOffered { refusal, .. } => format!(
+                "{refusal}; quorra_save_fresh_copy writes a whole copy encrypted afresh instead"
+            ),
+            Event::FreshCopy { bytes, .. } => {
+                format!("the copy encrypted afresh is {} byte(s)", bytes.len())
+            }
             Event::Searched {
                 found,
                 remaining,
@@ -394,6 +400,8 @@ impl Events {
             | Event::Transition { document, .. }
             | Event::Dirty { document, .. }
             | Event::Saved { document, .. }
+            | Event::FreshCopyOffered { document, .. }
+            | Event::FreshCopy { document, .. }
             | Event::Extracted { document, .. }
             | Event::Refused { document, .. }
             | Event::Reported { document, .. }
@@ -420,7 +428,7 @@ impl Events {
         })
     }
 
-    /// The bytes of an [`Event::Saved`], an [`Event::Extracted`], an embedded [`Event::Media`]
+    /// The bytes of an [`Event::Saved`], an [`Event::FreshCopy`], an [`Event::Extracted`], an embedded [`Event::Media`]
     /// clip, an [`Event::Poster`]'s movie file, or the body of an [`Event::Submit`] (ADR 2060).
     ///
     /// **One accessor for every kind that carries bytes, and that is the point rather than a
@@ -436,6 +444,7 @@ impl Events {
     pub fn bytes(&self, index: usize) -> Result<&[u8], Status> {
         match self.events.get(index).ok_or(Status::OutOfRange)? {
             Event::Saved { bytes, .. }
+            | Event::FreshCopy { bytes, .. }
             | Event::Extracted { bytes, .. }
             | Event::Media {
                 media: viewer_core::Media::Embedded { bytes, .. },

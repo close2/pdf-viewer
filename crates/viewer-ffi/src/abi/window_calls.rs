@@ -916,6 +916,23 @@ pub unsafe extern "C" fn quorra_window_preferences(
     }
 }
 
+/// The answer "Save a copy" to a `FRESH_COPY` record: the core writes the whole copy encrypted
+/// afresh that the refused save offered, and the window writes it beside the document and says
+/// where (ADR 4219). A chooser declined or closed calls nothing.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_window_fresh_copy(window: *mut Window) -> c_int {
+    use viewer_host::native_window::NativeWindow;
+    let Some(window) = window.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    window.fresh_copy_chosen();
+    Status::Ok.code()
+}
+
 /// The answer to a `SCRIPT` record, in [`quorra_answer_script`](super::quorra_answer_script)'s numbers: `QUORRA_SCRIPT_ANSWER_*`,
 /// with `button` for a press and `text` for a typed answer; a dialogue closed without a press
 /// answers with the `dismissed` button the record gave. `QUORRA_NO_ANSWER` where no question from

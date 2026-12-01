@@ -329,3 +329,28 @@ fn the_preferences_dialogue_sets_the_author_and_the_memo_budget() {
     let said = shown.ui.status.text();
     assert!(said.contains("8 MiB") && !said.contains("Ada"), "{said}");
 }
+
+/// ADR 4219: a save the update refused puts the chooser up with the refusal and what the copy is,
+/// and Cancel leaves the document unsaved and nothing written beside it.
+#[test]
+fn a_refused_save_puts_up_the_fresh_copy_chooser_and_cancel_writes_nothing() {
+    let host = a_window();
+    host.borrow_mut()
+        .put_up_the_fresh_copy_chooser("no update keys this file the same way");
+    let dialog = dialogue(&host, "This file cannot take an update");
+    let words = descendant::<gtk4::Label>(dialog.upcast_ref(), &|label| {
+        label
+            .text()
+            .contains("no update keys this file the same way")
+    })
+    .expect("the refusal is in the chooser");
+    assert!(words.text().contains("fresh-copy.pdf"), "{}", words.text());
+    descendant::<gtk4::Button>(dialog.upcast_ref(), &|button| {
+        button.label().as_deref() == Some("Save a copy")
+    })
+    .expect("the copy is offered");
+    click(&dialog, "Cancel");
+    let beside =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../doc/PDF20_AN001-BPC.fresh-copy.pdf");
+    assert!(!beside.exists(), "nothing was written");
+}

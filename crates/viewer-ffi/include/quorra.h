@@ -51,7 +51,7 @@ extern "C" {
  * This is what stands in for the Rust rule that a new message fails to compile in every consumer.
  * It cannot fail a build, so it fails a startup instead, once, naming the number that moved.
  */
-#define QUORRA_EVENT_KIND_COUNT 34u
+#define QUORRA_EVENT_KIND_COUNT 36u
 
 /* What an entry point returns. `QUORRA_OK` is zero; everything else is a refusal. */
 #define QUORRA_OK                 0
@@ -164,6 +164,14 @@ extern "C" {
  * quorra_events_bytes is the movie file. A window this library drives decodes its first picture
  * itself and hands it through quorra_window_picture where no clip plays (ADR 3609). */
 #define QUORRA_EVENT_POSTER 33u
+
+/* §7.5.6's update refused for a file encrypted on an identifier it does not state (ADR 4172).
+ * quorra_events_describe gives the refusal; quorra_save_fresh_copy writes the copy offered. */
+#define QUORRA_EVENT_FRESH_COPY_OFFERED 34u
+
+/* The whole copy encrypted afresh under the document's own handler (ADR 4219).
+ * quorra_events_bytes is the file, for the caller to write where the person chose. */
+#define QUORRA_EVENT_FRESH_COPY 35u
 
 /* §12.5.5's three situations, of which a press is two. What `quorra_pointer` takes. */
 #define QUORRA_POINTER_MOVED     0u
@@ -1055,6 +1063,9 @@ int32_t quorra_redo(quorra_viewer *viewer, quorra_events **events);
 
 /* §7.5.6's incremental update, and §7.11.4's embedded file. Both answer with bytes on an event. */
 int32_t quorra_save(quorra_viewer *viewer, quorra_events **events);
+/* The whole copy encrypted afresh a QUORRA_EVENT_FRESH_COPY_OFFERED offers, on a
+ * QUORRA_EVENT_FRESH_COPY (ADR 4219). */
+int32_t quorra_save_fresh_copy(quorra_viewer *viewer, quorra_events **events);
 int32_t quorra_extract(quorra_viewer *viewer, const char *name, quorra_events **events);
 /* What the document says about *itself* — §12.8's signatures above all — on a QUORRA_EVENT_REPORTED
  * with no page. Ask once the reader has their page: it digests the signed part of the file. */
@@ -2212,7 +2223,9 @@ typedef struct quorra_owed quorra_owed;
                                      * where not opened (ADRs 3217, 3280) */
 #define QUORRA_OWED_PREFERENCES 20u /* quorra_owed_text: the annotation author, a line feed, the
                                      * memo budget in MiB; quorra_window_preferences (ADR 4191) */
-#define QUORRA_OWED_KIND_COUNT 21u
+#define QUORRA_OWED_FRESH_COPY 21u /* quorra_owed_text: the save chooser's words; "Save a copy"
+                                   * is quorra_window_fresh_copy (ADR 4219) */
+#define QUORRA_OWED_KIND_COUNT 22u
 
 /* What a REPAINT record changed since the caller was last told, quorra_owed_repaint's bits
  * (ADR 2168). */
@@ -2410,6 +2423,9 @@ int32_t quorra_window_archive(quorra_window *window, int32_t target, int32_t pro
  * none) and the memo budget in whole MiB (0 for none). Both reach every open document and every
  * later one; a budget that is not a number is said and changes neither. */
 int32_t quorra_window_preferences(quorra_window *window, const char *author, const char *memo);
+/* "Save a copy" in answer to a QUORRA_OWED_FRESH_COPY: the whole copy encrypted afresh the refused
+ * save offered is written beside the document (ADR 4219). */
+int32_t quorra_window_fresh_copy(quorra_window *window);
 /* The answer to a QUORRA_OWED_SCRIPT, as quorra_answer_script takes it: QUORRA_SCRIPT_ANSWER_*,
  * `button` for PRESSED and `text` for TYPED. QUORRA_NO_ANSWER where no question from `document`
  * is out — answered already, or withdrawn. */

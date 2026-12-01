@@ -25,6 +25,7 @@ mod deep_page_tree;
 mod deep_page_tree_order_spec_audit;
 mod direct_info_spec_audit;
 mod embedded_file_scan_launch;
+mod fresh_copy_save;
 mod function_faults;
 mod hostile_budgets;
 mod hostile_functions;

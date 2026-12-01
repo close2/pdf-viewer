@@ -152,7 +152,7 @@ fn every_entry_point_is_declared_once_in_the_header_and_nowhere_else() {
     let exported = exported_names();
     assert_eq!(
         exported.len(),
-        405,
+        407,
         "the count `unsafe_position.rs` also states"
     );
     let missing: Vec<&String> = exported.difference(&declared).collect();
@@ -298,6 +298,11 @@ fn the_event_kinds(expected: &mut BTreeMap<String, i64>) {
         ("QUORRA_EVENT_OPERATE_MEDIA", EventKind::OperateMedia),
         // §13.4's poster retrieved from the movie file (ADR 3609).
         ("QUORRA_EVENT_POSTER", EventKind::Poster),
+        (
+            "QUORRA_EVENT_FRESH_COPY_OFFERED",
+            EventKind::FreshCopyOffered,
+        ),
+        ("QUORRA_EVENT_FRESH_COPY", EventKind::FreshCopy),
     ] {
         expected.insert(name.to_owned(), i64::from(kind.code()));
     }
@@ -849,6 +854,7 @@ fn the_window(expected: &mut BTreeMap<String, i64>) {
         ("OPEN_FILE", OwedKind::OpenFile),
         ("OPEN_URI", OwedKind::OpenUri),
         ("PREFERENCES", OwedKind::Preferences),
+        ("FRESH_COPY", OwedKind::FreshCopy),
     ] {
         expected.insert(format!("QUORRA_OWED_{name}"), i64::from(kind.code()));
     }

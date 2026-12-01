@@ -615,6 +615,7 @@ private:
     /// memo's budget in two labelled `QLineEdit`s, whose accepted text the Rust side reads as the
     /// command line's two words are read (ADR 4191).
     void editPreferences();
+    void offerFreshCopy();
     /// The next document waiting to open beside this one, started from Qt's loop rather than
     /// from inside the update that found it due.
     void arrive();

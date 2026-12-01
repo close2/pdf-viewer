@@ -252,6 +252,7 @@ impl Encryption {
             unbound: None,
             // §7.6.5's handler has no `/R` to pair `/V` with.
             pairing_repaired: false,
+            legacy: None,
         })
     }
 }

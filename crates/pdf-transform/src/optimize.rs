@@ -101,25 +101,30 @@
 //! recompressor refuses to touch. `tests/optimize.rs` and `tests/optimize_corpus.rs` are what
 //! check it rather than this paragraph.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 
 use pdf_model::Pages;
 use pdf_syntax::Document;
-use pdf_syntax::object::{Dictionary, Name, Object, ObjectId, Stream};
+use pdf_syntax::object::{Name, Object, ObjectId};
 use pdf_syntax::serialize::{Assembly, Form, ObjectStreams, Options, Streams};
 use std::io::Write as _;
 
 use crate::optimize_images::{ImageRecompression, ImageRecompressor, ImageSavings};
+
 use crate::pattern::{Fill, Pattern};
 use crate::signatures::Unsigning;
 use crate::{Origin, Output, Protect, Refusal, Report, Sinks, Warning};
+/// The closure walk is `pdf-syntax`'s, shared with the fresh copy a reader's save writes (ADR
+/// 4219).
+pub(crate) use pdf_syntax::serialize::copy_closure;
+use pdf_syntax::serialize::{copy_closure_with, place_edits};
 
 /// The deepest an object's value tree is walked for references.
 ///
 /// One more than `pdf_syntax::Limits::DEFAULT`'s `max_depth`, so that every object the parser
 /// admitted has its references reached; the serializer's own rewrite depth is the same number
 /// for the same reason.
-pub(crate) const MAX_WALK_DEPTH: usize = 257;
+pub(crate) const MAX_WALK_DEPTH: usize = pdf_syntax::serialize::MAX_CLOSURE_DEPTH;
 
 /// One document rewritten smaller.
 #[derive(Debug, Clone, PartialEq)]
@@ -572,81 +577,6 @@ pub(crate) fn refuse_a_document_only_recovery_reads(
     Ok(())
 }
 
-/// Copies `start` and everything it reaches into the assembly, answering its output number.
-///
-/// Breadth-first in `Dictionary`'s own key order, which is sorted, so the output's numbering is
-/// a function of the source's object graph — RFC 0002 section 9's first layer, and the whole of
-/// why optimising an optimised file changes nothing.
-///
-/// With `prune` false the closure is still walked, and every object number the trailer's
-/// `/Size` declares is copied besides. Table 15 makes `/Size` "\[t]he total number of entries in
-/// the PDF file's cross-reference table", and §7.5.4 numbers those entries 0 to `/Size` − 1
-/// with 0 the free head, so 1 to `/Size` − 1 is every number the file states anything about.
-pub(crate) fn copy_closure(
-    assembly: &mut Assembly<'_>,
-    document: &Document,
-    start: ObjectId,
-    prune: bool,
-) -> Result<ObjectId, pdf_syntax::AssemblyError> {
-    copy_closure_with(assembly, document, start, prune, None, &BTreeMap::new())
-}
-
-/// [`copy_closure`], with the lossy image pass asked before each object is copied: an image it
-/// replaces takes a reserved slot at the place a copy would have had, and its references are
-/// walked as a copy's are ([`ImageRecompressor`], ADR 2138).
-///
-/// An object `edits` names crosses as the edit rather than as the source states it: it takes a
-/// reserved slot, the walk reaches what the *edit* refers to, and [`place_edits`] fills the slot
-/// once every number is known ([`unsigned_objects`]).
-fn copy_closure_with(
-    assembly: &mut Assembly<'_>,
-    document: &Document,
-    start: ObjectId,
-    prune: bool,
-    mut images: Option<&mut ImageRecompressor>,
-    edits: &BTreeMap<ObjectId, Object>,
-) -> Result<ObjectId, pdf_syntax::AssemblyError> {
-    let mapped = match assembly.copied(0, start) {
-        Some(already) => already,
-        None if edits.contains_key(&start) => assembly.replace(0, start)?,
-        None => assembly.copy(0, start)?,
-    };
-    let mut queue: VecDeque<ObjectId> = VecDeque::new();
-    queue.push_back(start);
-
-    if !prune {
-        let size = document
-            .trailer()
-            .get("Size")
-            .and_then(Object::as_integer)
-            .unwrap_or(0);
-        for number in 1..u32::try_from(size).unwrap_or(0) {
-            let id = document.defined_id(number);
-            if document.get(id) == Object::Null {
-                continue;
-            }
-            if assembly.copied(0, id).is_none() {
-                copy_or_take(assembly, document, id, images.as_deref_mut(), edits)?;
-                queue.push_back(id);
-            }
-        }
-    }
-
-    while let Some(id) = queue.pop_front() {
-        let value = edits.get(&id).cloned().unwrap_or_else(|| document.get(id));
-        reach(
-            assembly,
-            document,
-            &value,
-            0,
-            &mut queue,
-            images.as_deref_mut(),
-            edits,
-        )?;
-    }
-    Ok(mapped)
-}
-
 /// The source objects that cross edited because a signature does not survive the rewrite
 /// ([`crate::signatures`], ADR 3969), each as it crosses, in the *source's* numbering.
 ///
@@ -714,7 +644,9 @@ fn copy_document(
         document,
         root,
         prune,
-        images.as_deref_mut(),
+        images
+            .as_deref_mut()
+            .map(|pass| pass as &mut dyn pdf_syntax::serialize::Substitute),
         edits,
     )
     .map_err(|error| Refusal::Assembly(error.to_string()))?;
@@ -728,7 +660,9 @@ fn copy_document(
             document,
             info,
             prune,
-            images.as_deref_mut(),
+            images
+                .as_deref_mut()
+                .map(|pass| pass as &mut dyn pdf_syntax::serialize::Substitute),
             edits,
         )
         .map(Some)
@@ -764,157 +698,6 @@ pub(crate) fn report_unsigning(
                 .to_owned(),
         });
     }
-}
-
-/// Fills the slot each edit reserved, its references restated in the output's numbering.
-///
-/// # Errors
-///
-/// [`pdf_syntax::AssemblyError`] where a slot was not the reserved one the walk handed out.
-fn place_edits(
-    assembly: &mut Assembly<'_>,
-    edits: &BTreeMap<ObjectId, Object>,
-) -> Result<(), pdf_syntax::AssemblyError> {
-    for (id, edited) in edits {
-        let Some(slot) = assembly.copied(0, *id) else {
-            continue;
-        };
-        let renumbered = in_output_numbering(assembly, edited, 0);
-        assembly.place(slot, renumbered)?;
-    }
-    Ok(())
-}
-
-/// One source value with every reference restated as the output's number, and §7.3.10's null
-/// where the output holds no such object.
-fn in_output_numbering(assembly: &Assembly<'_>, value: &Object, depth: usize) -> Object {
-    if depth >= MAX_WALK_DEPTH {
-        return Object::Null;
-    }
-    let deeper = depth.saturating_add(1);
-    let dictionary = |dict: &Dictionary| {
-        let mut out = Dictionary::new();
-        for (key, item) in dict.iter() {
-            out.insert(key.clone(), in_output_numbering(assembly, item, deeper));
-        }
-        out
-    };
-    match value {
-        Object::Reference(id) => assembly
-            .copied(0, *id)
-            .map_or(Object::Null, Object::Reference),
-        Object::Array(items) => Object::Array(
-            items
-                .iter()
-                .map(|item| in_output_numbering(assembly, item, deeper))
-                .collect(),
-        ),
-        Object::Dictionary(dict) => Object::Dictionary(dictionary(dict)),
-        Object::Stream(stream) => Object::Stream(std::sync::Arc::new(Stream {
-            dict: dictionary(&stream.dict),
-            data: std::sync::Arc::clone(&stream.data),
-            decryption_failed: stream.decryption_failed,
-        })),
-        other => other.clone(),
-    }
-}
-
-/// Copies one source object, or lets the lossy image pass take its slot where it replaces it.
-fn copy_or_take(
-    assembly: &mut Assembly<'_>,
-    document: &Document,
-    id: ObjectId,
-    images: Option<&mut ImageRecompressor>,
-    edits: &BTreeMap<ObjectId, Object>,
-) -> Result<ObjectId, pdf_syntax::AssemblyError> {
-    if edits.contains_key(&id) {
-        return assembly.replace(0, id);
-    }
-    if let Some(images) = images
-        && let Some(slot) = images.take(assembly, document, id)?
-    {
-        return Ok(slot);
-    }
-    assembly.copy(0, id)
-}
-
-/// Every reference in one value, copied and queued.
-fn reach(
-    assembly: &mut Assembly<'_>,
-    document: &Document,
-    value: &Object,
-    depth: usize,
-    queue: &mut VecDeque<ObjectId>,
-    mut images: Option<&mut ImageRecompressor>,
-    edits: &BTreeMap<ObjectId, Object>,
-) -> Result<(), pdf_syntax::AssemblyError> {
-    if depth >= MAX_WALK_DEPTH {
-        return Ok(());
-    }
-    match value {
-        Object::Reference(id) => {
-            if assembly.copied(0, *id).is_some() {
-                return Ok(());
-            }
-            // §7.3.10: a reference to an object the file does not hold "shall be treated as a
-            // reference to the null object", and a source object whose value *is* null says the
-            // same thing. Neither is written, and the serializer states §7.3.10's null in place
-            // of the reference and counts it.
-            if document.get(*id) == Object::Null {
-                return Ok(());
-            }
-            copy_or_take(assembly, document, *id, images, edits)?;
-            queue.push_back(*id);
-        }
-        Object::Array(items) => {
-            for item in items {
-                reach(
-                    assembly,
-                    document,
-                    item,
-                    depth.saturating_add(1),
-                    queue,
-                    images.as_deref_mut(),
-                    edits,
-                )?;
-            }
-        }
-        Object::Dictionary(dict) => {
-            for (_, item) in dict.iter() {
-                reach(
-                    assembly,
-                    document,
-                    item,
-                    depth.saturating_add(1),
-                    queue,
-                    images.as_deref_mut(),
-                    edits,
-                )?;
-            }
-        }
-        Object::Stream(stream) => {
-            for (key, item) in stream.dict.iter() {
-                // §7.3.8.2's `/Length` is re-derived by the writer as a direct integer, so an
-                // object the source stated it in is referred to by nothing in the output. Not
-                // following it is what keeps that object out — and what keeps a second run of
-                // this verb from removing something the first one left.
-                if key.as_bytes() == b"Length" {
-                    continue;
-                }
-                reach(
-                    assembly,
-                    document,
-                    item,
-                    depth.saturating_add(1),
-                    queue,
-                    images.as_deref_mut(),
-                    edits,
-                )?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
 /// How many objects the source's trailer declares, less §7.5.4's free head.

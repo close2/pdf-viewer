@@ -755,6 +755,10 @@ pub enum Command {
     /// [`crate::Event::Reported`] naming why not. The *host* writes them somewhere: rule 2 says
     /// this crate has no filesystem, which is also what lets a confined process with none still
     /// produce a saved file.
+    ///
+    /// A file §7.5.6's update cannot key the same way — one encrypted on an identifier it does not
+    /// state (ADR 4172) — is answered with [`crate::Event::FreshCopyOffered`] instead, and
+    /// [`Command::SaveFreshCopy`] is the save that can be made.
     Save,
     /// Write what a host fetched for the focused document's signatures
     /// ([`Self::RevocationMaterial`]) into §12.8.4.3's document security store, and then save.
@@ -769,6 +773,15 @@ pub enum Command {
     /// Answered as [`Self::Save`] is, with [`crate::Event::Saved`] and [`crate::Event::Reported`]
     /// saying what the store gained; with nothing fetched, a sentence saying so and nothing written.
     SaveRevocation,
+    /// Write everything the log holds as a whole copy of the focused document, encrypted afresh
+    /// under its own security handler with a new file identifier (ADR 4219).
+    ///
+    /// The answer to [`crate::Event::FreshCopyOffered`], asked for by the person saving: the
+    /// copy does not keep the producer's bytes under the edits as an update does, so it is never
+    /// written in an update's place unasked. Answered with [`crate::Event::FreshCopy`] carrying
+    /// the bytes, or with [`crate::Event::Reported`] naming why not; the host writes them to a
+    /// file the person chooses.
+    SaveFreshCopy,
     /// Ask the focused document what it says about *itself*, and be told in words.
     ///
     /// Answered with [`crate::Event::Reported`] carrying `crate::notes::about`'s clauses

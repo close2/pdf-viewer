@@ -8,7 +8,7 @@ internal static partial class Native
 {
     internal const uint QUORRA_ABI_VERSION = 2;
 
-    internal const uint QUORRA_EVENT_KIND_COUNT = 34;
+    internal const uint QUORRA_EVENT_KIND_COUNT = 36;
 
     internal const int QUORRA_OK = 0;
     internal const int QUORRA_NULL_ARGUMENT = 1;
@@ -68,6 +68,8 @@ internal static partial class Native
     internal const uint QUORRA_EVENT_RECIPIENT_REQUIRED = 31;
     internal const uint QUORRA_EVENT_OPERATE_MEDIA = 32;
     internal const uint QUORRA_EVENT_POSTER = 33;
+    internal const uint QUORRA_EVENT_FRESH_COPY_OFFERED = 34;
+    internal const uint QUORRA_EVENT_FRESH_COPY = 35;
 
     internal const uint QUORRA_POINTER_MOVED = 0;
     internal const uint QUORRA_POINTER_PRESSED = 1;
@@ -494,7 +496,8 @@ internal static partial class Native
     internal const uint QUORRA_OWED_OPEN_FILE = 18;
     internal const uint QUORRA_OWED_OPEN_URI = 19;
     internal const uint QUORRA_OWED_PREFERENCES = 20;
-    internal const uint QUORRA_OWED_KIND_COUNT = 21;
+    internal const uint QUORRA_OWED_FRESH_COPY = 21;
+    internal const uint QUORRA_OWED_KIND_COUNT = 22;
     internal const uint QUORRA_REPAINT_FRAMES = 1;
     internal const uint QUORRA_REPAINT_PLACES = 2;
     internal const uint QUORRA_REPAINT_MARKS = 4;

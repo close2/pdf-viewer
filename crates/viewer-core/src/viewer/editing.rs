@@ -17,15 +17,6 @@ use crate::event::{Event, Extraction};
 use crate::open::Open;
 
 impl Viewer {
-    /// Writes §7.5.6's incremental update, or says why it could not be written.
-    ///
-    /// **An XFA form's `preSave` script may decline it**, by setting `$event.cancelAction`, which
-    /// XFA 3.3 page 402 says "causes the action to abort and a cleanup process to take place". A
-    /// save is the reader's own, so that is a document's restriction on its reader and is asked
-    /// at the reader's level for `pdf_model::restriction::Operation::Save`, once, here: `off`
-    /// writes, `warn` writes and says so, `ask` holds the save for [`Command::Answer`], and `on`
-    /// writes nothing and says why. A save not written still fires `postSave`, page 400's cleanup
-    /// of the pre-event that fired (ADR 2763).
     /// [`Command::SaveRevocation`]: what a host fetched for the focused document's signatures
     /// marked for §12.8.4.3's store, and the save that writes it (ADR 4215).
     ///
@@ -56,10 +47,22 @@ impl Viewer {
             return;
         }
         open.revocation_stored = true;
-        self.save(events);
+        self.save(events, false);
     }
 
-    pub(super) fn save(&mut self, events: &mut Vec<Event>) {
+    /// Writes §7.5.6's incremental update, or says why it could not be written.
+    ///
+    /// **An XFA form's `preSave` script may decline it**, by setting `$event.cancelAction`, which
+    /// XFA 3.3 page 402 says "causes the action to abort and a cleanup process to take place". A
+    /// save is the reader's own, so that is a document's restriction on its reader and is asked
+    /// at the reader's level for `pdf_model::restriction::Operation::Save`, once, here: `off`
+    /// writes, `warn` writes and says so, `ask` holds the save for [`Command::Answer`], and `on`
+    /// writes nothing and says why. A save not written still fires `postSave`, page 400's cleanup
+    /// of the pre-event that fired (ADR 2763).
+    ///
+    /// `fresh_copy` writes the log as a whole copy encrypted afresh rather than as §7.5.6's update
+    /// ([`Command::SaveFreshCopy`], ADR 4219); the level asked is the same, since both are a save.
+    pub(super) fn save(&mut self, events: &mut Vec<Event>, fresh_copy: bool) {
         use crate::notes::{Standing as Worded, restricted};
         use pdf_model::restriction::{Operation, Restriction, Verdict};
         let Some(id) = self.focused else { return };
@@ -83,9 +86,9 @@ impl Viewer {
             Vec::new()
         };
         match policy.level(operation).level().verdict(asserted) {
-            Verdict::Proceed => Self::write(id, open, events),
+            Verdict::Proceed => Self::write(id, open, events, fresh_copy),
             Verdict::Warn(restrictions) => {
-                Self::write(id, open, events);
+                Self::write(id, open, events, fresh_copy);
                 events.push(Event::Warned {
                     document: id,
                     operation,
@@ -101,7 +104,7 @@ impl Viewer {
                 not_written(open);
             }
             Verdict::Ask(restrictions) => {
-                open.asking = Some(crate::open::Held::Save);
+                open.asking = Some(crate::open::Held::Save { fresh_copy });
                 events.push(Event::Asking {
                     document: id,
                     operation,
@@ -114,8 +117,13 @@ impl Viewer {
     /// The update written, with Table 200's `/DS` and XFA's `postSave` after it, and what it
     /// carried said — the save's whole second half, which a `yes` to [`Self::save`]'s question
     /// begins as well.
-    pub(super) fn write(id: DocumentId, open: &mut Open, events: &mut Vec<Event>) {
-        let saved = written_with_scripts(open);
+    pub(super) fn write(
+        id: DocumentId,
+        open: &mut Open,
+        events: &mut Vec<Event>,
+        fresh_copy: bool,
+    ) {
+        let saved = written_with_scripts(open, fresh_copy);
         match saved {
             Ok(mut written) => {
                 store_after_the_save(id, open, &mut written, events);
@@ -217,10 +225,7 @@ impl Viewer {
                         ],
                     });
                 }
-                events.push(Event::Saved {
-                    document: id,
-                    bytes: written.bytes,
-                });
+                handed_to_the_host(id, written.bytes, written.signed_copy, fresh_copy, events);
                 // What the update wrote is now in a file, so the log up to the cursor owes it
                 // nothing. Said out loud for the same reason an edit says it: `Event::Dirty` is
                 // the only thing a host has to go on, and a mark that never comes off tells a
@@ -234,6 +239,12 @@ impl Viewer {
                     });
                 }
             }
+            // ADR 4172's refusal has a save that can be made, and the host is the one that can
+            // ask the person for it and for a file to hold it (ADR 4219).
+            Err(error) if error.offers_fresh_copy() => events.push(Event::FreshCopyOffered {
+                document: id,
+                refusal: error.to_string(),
+            }),
             // Trap 5 on the one path where a *file* can refuse to be written: a save that
             // quietly did nothing is a person's work lost without a word.
             Err(error) => events.push(Event::Reported {
@@ -431,6 +442,7 @@ impl Viewer {
     /// Addressed by document rather than to the focused one, because the question named a
     /// document and a person may have turned to another window before answering.
     pub(super) fn answer(&mut self, document: DocumentId, proceed: bool, events: &mut Vec<Event>) {
+        use crate::open::Held;
         let Some(open) = self.documents.get_mut(&document) else {
             return;
         };
@@ -441,21 +453,19 @@ impl Viewer {
         // Table 22 makes bit 3 the permission to print and bit 12 only the permission to print
         // faithfully, so declining there asks for the degraded job the cell describes rather than
         // for no job at all (ADR 1203). Every other `no` forgets what was held.
-        let answered_either_way = matches!(
-            held,
-            crate::open::Held::PrintFaithfully(_) | crate::open::Held::PrintScaling { .. }
-        );
-        if !proceed && matches!(held, crate::open::Held::Save) {
+        let answered_either_way =
+            matches!(held, Held::PrintFaithfully(_) | Held::PrintScaling { .. });
+        if !proceed && matches!(held, Held::Save { .. }) {
             // A save declined fires the `postSave` its `preSave` pushed (XFA 3.3 page 400).
             not_written(open);
             return;
         }
-        if !proceed && matches!(held, crate::open::Held::PrintCancelled { .. }) {
+        if !proceed && matches!(held, Held::PrintCancelled { .. }) {
             // And a print the `postPrint` its `prePrint` pushed (ADR 2777).
             Self::not_printed(open);
             return;
         }
-        if let (false, crate::open::Held::OpeningCancelled { field }) = (proceed, &held) {
+        if let (false, Held::OpeningCancelled { field }) = (proceed, &held) {
             // And a list the `postOpen` its `preOpen` pushed (ADR 2791).
             if opened_list(open, field) {
                 events.push(damage(self.viewport));
@@ -466,28 +476,28 @@ impl Viewer {
             // §12.11.6's question is the one whose `no` has something to undo: a document held
             // before it was processed was never opened, no `Event::Opened` named it, and leaving
             // it in the map would be this crate holding a document nobody can see or close.
-            if matches!(held, crate::open::Held::Process { .. }) {
+            if matches!(held, Held::Process { .. }) {
                 self.documents.remove(&document);
             }
             return;
         }
         match held {
-            crate::open::Held::Process { fragment } => {
+            Held::Process { fragment } => {
                 self.process(document, fragment.as_deref(), events);
             }
-            crate::open::Held::Edit(done) => commit(document, open, done, events),
+            Held::Edit(done) => commit(document, open, done, events),
             // The locked layer the person was asked about: the `yes` releases the switch.
-            crate::open::Held::Layer { group, on } => {
+            Held::Layer { group, on } => {
                 if open.view.set_group_past_lock(group, on) {
                     open.stale();
                 }
             }
             // The save the person was asked about, whose `preSave` already ran: what the `yes`
             // releases is the writing and what follows it (ADR 2763).
-            crate::open::Held::Save => Self::write(document, open, events),
+            Held::Save { fresh_copy } => Self::write(document, open, events, fresh_copy),
             // Nothing to commit: a copy changes no document. What the `yes` releases is the text
             // itself, taken at the moment the question was asked.
-            crate::open::Held::Copy {
+            Held::Copy {
                 logical,
                 page_order,
             } => events.push(Event::Copied {
@@ -500,7 +510,7 @@ impl Viewer {
             // A `yes` to bit 3 releases the printing; bit 12 is a second question and is asked
             // here for the first time, because a person answering one had not been asked the
             // other (ADR 1203).
-            crate::open::Held::PrintFaithfully(sheet) => {
+            Held::PrintFaithfully(sheet) => {
                 let fidelity = if proceed {
                     crate::Fidelity::Faithful
                 } else {
@@ -511,28 +521,28 @@ impl Viewer {
             }
             // The print whose `prePrint` script declined it, the scripts before it having run:
             // what the `yes` releases is the intent (ADR 2777).
-            crate::open::Held::PrintCancelled { sheet, fidelity } => {
+            Held::PrintCancelled { sheet, fidelity } => {
                 let policy = self.restrictions.under(open.restrictions);
                 Self::print_intent(document, open, policy, (sheet, fidelity), events);
             }
             // §12.2's `/Enforce`, asked: a `yes` lets the reader choose the scaling, a `no` holds
             // it to the document's, and the print goes ahead either way (ADR 2840).
-            crate::open::Held::PrintScaling { sheet, fidelity } => {
+            Held::PrintScaling { sheet, fidelity } => {
                 Self::grant_print(document, open, (sheet, fidelity), !proceed, events);
             }
             // The list whose `preOpen` script declined it, the scripts before it having run: what
             // the `yes` releases is the display (ADR 2791).
-            crate::open::Held::OpeningCancelled { field } => {
+            Held::OpeningCancelled { field } => {
                 events.push(Event::ListOpens { document, field });
             }
             // A conversion changes no document either: the `yes` releases the file to the host
             // for the target and profile the question was asked about (ADR 1954).
-            crate::open::Held::Archive(asked) => {
+            Held::Archive(asked) => {
                 events.push(Self::archiving(document, open, asked));
             }
             // Nothing to commit: a save changes no document. The `yes` releases the file the
             // question named, found again by the key the person chose (2316-R07).
-            crate::open::Held::Extract { name } => {
+            Held::Extract { name } => {
                 let found = super::answers::attachments_in_view(open)
                     .into_iter()
                     .find(|file| file.name == name);
@@ -542,7 +552,7 @@ impl Viewer {
                 }
             }
             // Nothing to commit: handing a clip over changes no document (ADR 1961).
-            crate::open::Held::Media {
+            Held::Media {
                 content_type,
                 media,
                 sound,
@@ -552,7 +562,7 @@ impl Viewer {
                 media,
                 sound,
             }),
-            crate::open::Held::Print(sheet) => {
+            Held::Print(sheet) => {
                 let policy = self.restrictions.under(open.restrictions);
                 let granted = Self::faithfulness(document, open, policy, sheet, events);
                 if let Some(fidelity) = granted {
@@ -560,7 +570,7 @@ impl Viewer {
                 }
             }
             // The click on a read-only annotation the person was asked about (ADR 4177).
-            held @ crate::open::Held::Press { .. } => self.press_granted(document, &held, events),
+            held @ Held::Press { .. } => self.press_granted(document, &held, events),
         }
     }
 
@@ -1468,11 +1478,21 @@ fn before_save(open: &mut Open) -> bool {
 /// The §7.5.6 update `open`'s view writes, with the scripts after it: Table 200's `/DS` after a
 /// save that was written (ADR 1614), and XFA 3.3 page 388's `postSave`, "just after", beside it
 /// (ADR 2702).
+///
+/// `fresh_copy` writes the whole copy ADR 4219 describes, its identifier and vectors drawn from
+/// the platform's source.
 fn written_with_scripts(
     open: &mut Open,
-) -> Result<pdf_model::view::Written, pdf_syntax::write::UpdateError> {
+    fresh_copy: bool,
+) -> Result<pdf_model::view::Written, pdf_model::view::SaveError> {
     let page = open.page_index;
-    let saved = open.view.save(&open.document);
+    let mut entropy = pdf_syntax::SystemEntropy;
+    let saving = if fresh_copy {
+        pdf_model::view::Saving::FreshCopy(&mut entropy)
+    } else {
+        pdf_model::view::Saving::Incremental
+    };
+    let saved = open.view.save_with(&open.document, saving);
     if saved.is_ok() {
         open.view.run_document_scripts(
             &open.document,
@@ -1484,6 +1504,42 @@ fn written_with_scripts(
         }
     }
     saved
+}
+
+/// The written file handed to the host: §7.5.6's update as [`Event::Saved`], a whole copy as
+/// [`Event::FreshCopy`] (ADR 4220), with what a copy of a signed document owes its reader said first.
+fn handed_to_the_host(
+    id: DocumentId,
+    bytes: Vec<u8>,
+    signed_copy: bool,
+    fresh_copy: bool,
+    events: &mut Vec<Event>,
+) {
+    // §12.8.1's byte range covers the bytes a signature was computed over, and a whole copy holds
+    // none of the source's bytes where they were: every signature it carries reads as broken, and
+    // the person is told before anyone else finds out.
+    if signed_copy {
+        events.push(Event::Reported {
+            document: id,
+            page: None,
+            notes: vec![
+                "the copy carries this document's signatures, and none of them covers the copy's \
+                 bytes, so each will read as altered (ISO 32000-2 §12.8.1)"
+                    .to_owned(),
+            ],
+        });
+    }
+    events.push(if fresh_copy {
+        Event::FreshCopy {
+            document: id,
+            bytes,
+        }
+    } else {
+        Event::Saved {
+            document: id,
+            bytes,
+        }
+    });
 }
 
 /// A save the reader's level did not write: XFA 3.3 page 400's cleanup fires the `postSave` its

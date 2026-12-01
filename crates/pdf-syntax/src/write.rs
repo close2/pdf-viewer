@@ -67,14 +67,14 @@ pub enum UpdateError {
     ///
     /// Any first identifier that long gives a key that opens nothing the file holds, and the only
     /// one that keeps the key is shorter than the table allows. No update is both openable and
-    /// conforming, so the file is left as it is; a copy written whole and encrypted afresh at
-    /// revision 6 (`Protect`), whose key reads no identifier, is the save that is (ADR 4172,
-    /// `doc/questions/A1223`).
+    /// conforming, so the file is left as it is; [`fresh_copy`], a copy written whole with an
+    /// identifier of its own and the key derived anew from it, is the save that is (ADRs 4172 and
+    /// 4219, `doc/questions/A1223`).
     #[error(
         "this file's encryption key was derived from a file identifier the file does not state \
          (ISO 32000-2 §7.6.4.3.2, Algorithm 2 step e), so no update can state the /ID that \
-         Table 15 requires and still be opened; the file is unchanged, and a copy encrypted \
-         afresh (Protect) is the save that can be made"
+         Table 15 requires and still be opened; the file is unchanged, and a whole copy \
+         encrypted afresh is the save that can be made"
     )]
     UnstatedIdentifier,
     /// A replacement is a stream whose decryption failed, which the reader holds empty.
@@ -550,6 +550,158 @@ pub fn incremental_update_extending(
         cross_reference_table(&mut out, &section, document, additions)?;
     }
     Ok(out)
+}
+
+/// Why a whole copy of an edited document could not be written ([`fresh_copy`]).
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum FreshCopyError {
+    /// The trailer states no `/Root`, which §7.5.5 makes required.
+    #[error("this file's trailer states no /Root")]
+    NoRoot,
+    /// The document's security handler cannot be carried into the copy: it was opened without a
+    /// key (§7.6.6's `EFOpen`), or a public-key crypt filter holds a key of its own (Table 27).
+    #[error(
+        "this file's security handler cannot be carried into a copy: it was opened without a key, \
+         or one of its crypt filters holds a key of its own (ISO 32000-2 §7.6.6, Table 27)"
+    )]
+    Handler,
+    /// The randomness source refused the copy's first file identifier.
+    #[error("the copy's file identifier could not be drawn, because the randomness source refused")]
+    Entropy,
+    /// The copy's object table could not take an object.
+    #[error("the copy could not be assembled: {0}")]
+    Assembly(#[from] crate::AssemblyError),
+    /// The whole-file writer refused the copy.
+    #[error("the copy could not be written: {0}")]
+    Serialize(#[from] crate::SerializeError),
+}
+
+/// A whole copy of an edited document, as [`fresh_copy`] wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FreshCopy {
+    /// The file.
+    pub bytes: Vec<u8>,
+    /// What the whole-file writer counted while writing it.
+    pub written: crate::Written,
+    /// Whether the copy's catalog states Table 225's `SignaturesExist`, whose signatures were
+    /// computed over the source's bytes and cover none of the copy's (§12.8.1).
+    pub signed: bool,
+}
+
+/// The document and its edits written whole: the copy §7.5.6's update cannot be (ADR 4219).
+///
+/// Takes what [`incremental_update_extending`] takes — `replacements` and new objects in the
+/// source's numbering, `freed` objects, `additions` to the trailer — and writes the object
+/// closure of the catalog and of the information dictionary, each edit standing in for the object
+/// it replaces ([`crate::serialize::copy_closure_with`]). A freed object is written by no one,
+/// and a reference to it is §7.3.10's null.
+///
+/// **An encrypted document stays encrypted, under its own handler**, and the copy states a new
+/// `/ID`: its first string is the source's where the source states one of Table 15's sixteen
+/// bytes, and sixteen bytes `entropy` draws where it does not — the file ADR 4172 refuses to
+/// update. Algorithm 2 step (e) then derives the file encryption key anew from that identifier
+/// at revisions 2, 3 and 4, and Algorithm 5 the `/U` that checks it; Algorithm 3's `/O` reads no
+/// identifier and is kept, so both passwords open the copy. Revisions 5 and 6 and the public-key
+/// handler read no identifier and keep their key. Every string and stream is encrypted under the
+/// object number it is written at, the vectors from `entropy`.
+///
+/// Every producer stream crosses as the bytes the source holds after decryption, still encoded by
+/// whatever filter its producer chose.
+///
+/// # Errors
+///
+/// [`FreshCopyError`].
+pub fn fresh_copy(
+    document: &crate::Document,
+    replacements: &BTreeMap<ObjectId, Object>,
+    freed: &[ObjectId],
+    additions: &Dictionary,
+    entropy: &mut dyn crate::Entropy,
+) -> Result<FreshCopy, FreshCopyError> {
+    use crate::serialize::{Assembly, Form, Options, Protected, copy_closure_with, place_edits};
+
+    let root = document
+        .trailer()
+        .get("Root")
+        .and_then(Object::as_reference)
+        .ok_or(FreshCopyError::NoRoot)?;
+    let mut edits = replacements.clone();
+    for id in freed {
+        edits.insert(*id, Object::Null);
+    }
+
+    let mut assembly = Assembly::new(vec![document]);
+    let catalog = copy_closure_with(&mut assembly, document, root, true, None, &edits)?;
+    assembly.set_root(catalog);
+    // §14.3.3's information dictionary is the trailer's second root, which nothing in the
+    // catalog reaches; the update's own trailer may name one the source did not have.
+    let info = additions
+        .get("Info")
+        .or_else(|| document.trailer().get("Info"))
+        .cloned();
+    match info {
+        Some(Object::Reference(id)) => {
+            let placed = copy_closure_with(&mut assembly, document, id, true, None, &edits)?;
+            assembly.set_info(Some(placed));
+        }
+        // Table 15 makes `/Info` an indirect reference; one stated directly is given its own
+        // number here, which is what the entry asks for.
+        Some(Object::Dictionary(dict)) => {
+            let value = Object::Dictionary(dict);
+            crate::serialize::copy_references_of(&mut assembly, document, &value, &edits)?;
+            let restated = crate::serialize::in_output_numbering(&assembly, &value, 0);
+            let placed = assembly.add(restated)?;
+            assembly.set_info(Some(placed));
+        }
+        _ => {}
+    }
+    place_edits(&mut assembly, &edits)?;
+
+    let first = match crate::serialize::permanent_identifier(document) {
+        Some(stated) if stated.len() >= 16 => stated,
+        _ => {
+            let mut drawn = vec![0u8; 16];
+            if !entropy.fill(&mut drawn) {
+                return Err(FreshCopyError::Entropy);
+            }
+            drawn
+        }
+    };
+    assembly.set_permanent_identifier(Some(first.clone()));
+
+    let signed = edits
+        .get(&root)
+        .cloned()
+        .unwrap_or_else(|| document.get(root))
+        .as_dict()
+        .map(|catalog| document.get_key(catalog, "AcroForm"))
+        .and_then(|form| {
+            form.as_dict()
+                .map(|form| document.get_key(form, "SigFlags"))
+        })
+        .and_then(|flags| flags.as_integer())
+        .is_some_and(|flags| flags & 1 == 1);
+
+    let version = document
+        .version()
+        .unwrap_or(crate::Version { major: 1, minor: 7 });
+    let options = Options::new(Form::of(document));
+    let mut bytes = Vec::new();
+    let written = if document.is_encrypted() {
+        let (encryption, dictionary) = document
+            .fresh_handler(&first)
+            .ok_or(FreshCopyError::Handler)?;
+        let mut handler = Protected::carried(encryption, dictionary, entropy);
+        crate::serialize::write_file(&assembly, version, options, Some(&mut handler), &mut bytes)?
+    } else {
+        crate::serialize::write_file(&assembly, version, options, None, &mut bytes)?
+    };
+    Ok(FreshCopy {
+        bytes,
+        written,
+        signed,
+    })
 }
 
 /// §14.3.2's document-level metadata stream as the updated file names it: the `/Metadata` of

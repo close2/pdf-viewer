@@ -1082,6 +1082,8 @@ pub trait NativeWindow {
                 fragment,
             } => self.extracted(document, asked, &name, bytes, fragment),
             Event::Saved { bytes, .. } => self.write_saved(&bytes),
+            Event::FreshCopyOffered { refusal, .. } => self.offer_fresh_copy(&refusal),
+            Event::FreshCopy { bytes, .. } => self.write_fresh_copy(&bytes),
             Event::Dirty { dirty, .. } => self.dirtied(dirty),
             Event::Searched {
                 found,
@@ -2136,6 +2138,13 @@ pub trait NativeWindow {
         self.say(&said.unwrap_or_else(|refusal| refusal));
     }
 
+    /// The whole copy encrypted afresh, written beside the document by
+    /// [`crate::saving::fresh_copy`] (ADR 4219).
+    fn write_fresh_copy(&mut self, bytes: &[u8]) {
+        let said = crate::saving::fresh_copy(&self.state().showing.path, bytes);
+        self.say(&said.unwrap_or_else(|refusal| refusal));
+    }
+
     /// §7.11.4's file, written beside the document by [`crate::saving::extracted`], the one writer
     /// every window uses: a new file under a cleaned name, never over anything and never over the
     /// document (ADR 4031).
@@ -2715,6 +2724,18 @@ pub trait NativeWindow {
     /// [`crate::Preferences::memo_text`]. The answer is [`Self::preferences_chosen`], or nothing
     /// where it was closed (ADR 4191).
     fn offer_preferences(&mut self);
+
+    /// Puts ADR 4172's refusal in front of the person in this toolkit's own dialogue, with
+    /// [`crate::saving::fresh_copy_question`]'s words and two answers: write the copy, or leave
+    /// the document unsaved. The answer is [`Self::fresh_copy_chosen`], or nothing where it was
+    /// declined or closed (ADR 4219).
+    fn offer_fresh_copy(&mut self, refusal: &str);
+
+    /// The person asked for the whole copy a refused save offered: the core writes it, and
+    /// [`Event::FreshCopy`] brings it back to be written beside the document (ADR 4219).
+    fn fresh_copy_chosen(&mut self) {
+        self.dispatch(Command::SaveFreshCopy);
+    }
 
     /// The person accepted the preferences dialogue with `author` and `memo` in its two entries:
     /// both reach every open document and every later one, and the window says so, or says why the

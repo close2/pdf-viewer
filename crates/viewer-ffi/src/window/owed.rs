@@ -86,11 +86,15 @@ pub enum OwedKind {
     /// feed, and the memo budget's in mebibytes, and `quorra_window_preferences` is the answer
     /// (ADR 4191).
     Preferences = 20,
+    /// The save chooser a refused update offers: `quorra_owed_text` is what it says — the
+    /// refusal, what the copy is and where it goes — and `quorra_window_fresh_copy` is the
+    /// answer "Save a copy"; a chooser declined or closed answers nothing (ADR 4219).
+    FreshCopy = 21,
 }
 
 impl OwedKind {
     /// How many kinds this build defines: `QUORRA_OWED_KIND_COUNT`.
-    pub const COUNT: u32 = 21;
+    pub const COUNT: u32 = 22;
 
     /// The number the header declares, as C sees it.
     #[must_use]
@@ -123,6 +127,7 @@ impl OwedKind {
             18 => Self::OpenFile,
             19 => Self::OpenUri,
             20 => Self::Preferences,
+            21 => Self::FreshCopy,
             _ => return None,
         })
     }
@@ -152,6 +157,7 @@ impl OwedKind {
             Self::OpenFile => "open file\0",
             Self::OpenUri => "open uri\0",
             Self::Preferences => "preferences\0",
+            Self::FreshCopy => "fresh-copy\0",
         }
     }
 }
@@ -233,6 +239,8 @@ pub(crate) enum Owed {
     OpenUri(String),
     /// The preferences dialogue's two entries, a line feed between them.
     Preferences(String),
+    /// The save chooser's words.
+    FreshCopy(String),
 }
 
 impl Owed {
@@ -261,6 +269,7 @@ impl Owed {
             Self::OpenFile(_) => OwedKind::OpenFile,
             Self::OpenUri(_) => OwedKind::OpenUri,
             Self::Preferences(_) => OwedKind::Preferences,
+            Self::FreshCopy(_) => OwedKind::FreshCopy,
         }
     }
 
@@ -276,6 +285,7 @@ impl Owed {
             | Self::OpenFile(text)
             | Self::OpenUri(text)
             | Self::Preferences(text)
+            | Self::FreshCopy(text)
             | Self::Password { words: text, .. }
             | Self::Script { title: text, .. }
             | Self::Print { words: text, .. }

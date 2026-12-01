@@ -56,6 +56,7 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QProgressDialog>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QResizeEvent>
@@ -3088,6 +3089,9 @@ void MainWindow::applyUpdates()
     if (update.preferences) {
         QTimer::singleShot(0, this, [this] { editPreferences(); });
     }
+    if (update.fresh_copy) {
+        QTimer::singleShot(0, this, [this] { offerFreshCopy(); });
+    }
     // Read last and apart from the update, because the first frame's `painted` above is what
     // raises it and that happens after the update was taken (ADR 1275).
     if (host_->arrival_due()) {
@@ -3174,6 +3178,28 @@ void MainWindow::editPreferences()
     const QByteArray budget = memo->text().toUtf8();
     host_->preferences_set(rust::Str(named.constData(), static_cast<std::size_t>(named.size())),
                            rust::Str(budget.constData(), static_cast<std::size_t>(budget.size())));
+    applyUpdates();
+}
+
+void MainWindow::offerFreshCopy()
+{
+    if (busy_) {
+        return;
+    }
+    // ADR 4219: the refusal and what the copy is; Cancel, Escape and the close button leave the
+    // document unsaved and its edits in the window.
+    QMessageBox box(this);
+    box.setWindowTitle(QStringLiteral("This file cannot take an update"));
+    box.setText(text(host_->fresh_copy_question()));
+    QPushButton* copy = box.addButton(QStringLiteral("Save a copy"), QMessageBox::AcceptRole);
+    box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(copy);
+    box.exec();
+    if (box.clickedButton() != copy) {
+        return;
+    }
+    Busy guard(busy_);
+    host_->fresh_copy_accepted();
     applyUpdates();
 }
 
