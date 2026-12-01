@@ -478,6 +478,9 @@ pub(crate) struct Open {
     /// [`crate::notes::About::revocation`] names and handed back, at most one for each location
     /// (ADR 4201).
     pub(crate) revocation_fetched: Vec<crate::notes::FetchedRevocation>,
+    /// Whether the reader asked for [`Self::revocation_fetched`] to be written into §12.8.4.3's
+    /// store, which every save from then on does ([`crate::Command::SaveRevocation`], ADR 4215).
+    pub(crate) revocation_stored: bool,
 }
 
 /// One end of a selection: a page, and a byte offset into that page's readback.
@@ -1263,6 +1266,7 @@ impl Open {
             about: OnceLock::new(),
             policy_copies: Vec::new(),
             revocation_fetched: Vec::new(),
+            revocation_stored: false,
         }
     }
 }

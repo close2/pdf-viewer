@@ -89,6 +89,10 @@
 //!   modifier this table reads; the standard names no key for it and keeps no history (ADR 2805).
 //! - **Shift with `t` fetches the European Union's trusted lists** ([`WindowAct::TrustedLists`]),
 //!   on the letter they are named after; `t` alone stays §12.5.6.6's free text (ADR 2886).
+//! - **Shift with `r` fetches the signers' revocation status** ([`WindowAct::FetchRevocation`])
+//!   from the locations their certificates name, and **Control and Shift with `r` saves what was
+//!   fetched into the document** ([`WindowAct::SaveRevocation`]); `r` alone stays the restrictions
+//!   menu, and the standard names no key for either (ADR 4216).
 //! - **Shift with `o` opens a signature's signed revision** ([`WindowAct::SignedRevision`]): `o`
 //!   opens the panel of what the document holds, and the shifted letter opens what it held when
 //!   it was signed; the standard names no key for it (ADR 3992).
@@ -466,6 +470,21 @@ pub enum WindowAct {
     /// and what crosses the boundary is [`viewer_core::Command::Trust`] read again from the
     /// directory once the refresh is in. ADR 2886.
     TrustedLists,
+    /// Fetch the revocation status of the focused document's signers from the locations their
+    /// certificates name, at the reader's network level ([`crate::revocation_fetch`], RFC 5280
+    /// sections 4.2.1.13 and 4.2.2.1).
+    ///
+    /// **A window act rather than a [`Command`] although it ends in one**, for
+    /// [`Self::TrustedLists`]' reason: the transmission is a host's, the question at `ask` is a
+    /// window's dialogue, and what crosses is [`viewer_core::Command::RevocationMaterial`] for
+    /// each answer. ADR 4216.
+    FetchRevocation,
+    /// Write what [`Self::FetchRevocation`] fetched into the focused document's §12.8.4.3 store,
+    /// by the save that follows.
+    ///
+    /// A window act for [`Self::OpenDocument`]'s reason: the file the save is written to is the
+    /// window's, and what crosses is [`viewer_core::Command::SaveRevocation`]. ADR 4216.
+    SaveRevocation,
     /// Open the next of the document's signatures' signed revisions in a tab of its own, titled
     /// with the signature and read-only (`doc/questions/A1198`, ADR 3992).
     ///
@@ -636,6 +655,10 @@ pub fn meaning(key: Key, held: Modifiers, mode: Mode, waiting: Waiting) -> Optio
         // §12.5.6.6's free text, and no clause names a key for either. A question this asks is
         // held while a presentation runs (ADR 2309), so the row stays then (ADR 2886).
         Key::T if shift => Meaning::Window(WindowAct::TrustedLists),
+        // The revocation status fetched, on Shift for `Print`'s reason: `r` unshifted is the
+        // restrictions menu. Before the row that takes `r` away while a presentation runs, since
+        // the question this asks is held as the trusted lists' is (ADR 4216).
+        Key::R if shift => Meaning::Window(WindowAct::FetchRevocation),
         Key::T => Meaning::Window(WindowAct::FreeText),
         // §12.9's measuring, on the letter it is named after and on no modifier: the clause
         // names no key, and the three letters a measurement could be called after — `m`, `d` for
@@ -670,11 +693,13 @@ pub fn meaning(key: Key, held: Modifiers, mode: Mode, waiting: Waiting) -> Optio
 ///
 /// **Shift changes no row here**, so Ctrl + Shift + P prints. A person holding a third key down has
 /// not asked for another meaning, and the shifted rows of the unmodified table are about
-/// *direction* — §12.5.1's tab — which none of these rows has. **One row is read with it, and it
-/// is a row of its own rather than another meaning of one**: Ctrl + Shift + A puts the archive
+/// *direction* — §12.5.1's tab — which none of these rows has. **Two rows are read with it, and
+/// each is a row of its own rather than another meaning of one**: Ctrl + Shift + A puts the archive
 /// chooser up again where the window has chosen, and Ctrl + A has no row. The conversion is on
 /// Shift + A, and choosing it again is that key with Control added, on the letter it is named
-/// after; every letter Shift alone could take is bound unshifted (ADR 1985).
+/// after; every letter Shift alone could take is bound unshifted (ADR 1985). Ctrl + Shift + R is
+/// the second on the same rule: Shift + R fetches the revocation status, and the same key with
+/// Control added saves what it fetched into the document (ADR 4216).
 ///
 /// # And a key with no row means nothing
 ///
@@ -725,6 +750,10 @@ pub fn ctrl_meaning(key: Key, held: Modifiers, mode: Mode) -> Option<Meaning> {
         Key::A if held.shift && !matches!(mode, Mode::Presenting) => {
             Meaning::Window(WindowAct::ChooseArchive)
         }
+        // What Shift + R fetched written into the document, on that key with Control added as the
+        // archive chooser's row adds it to Shift + A; Control alone with `r` has no row
+        // (ADR 4216).
+        Key::R if held.shift => Meaning::Window(WindowAct::SaveRevocation),
         _ => return None,
     })
 }
@@ -1349,6 +1378,33 @@ mod tests {
         );
     }
 
+    /// Shift + R fetches the signers' revocation status and Ctrl + Shift + R saves what was fetched
+    /// into the document; `r` alone is still the restrictions menu and Ctrl + R means nothing
+    /// (ADR 4216).
+    #[test]
+    fn shift_r_fetches_the_revocation_status_and_control_saves_it() {
+        let both = Modifiers {
+            shift: true,
+            ctrl: true,
+        };
+        for mode in [Mode::Reading, Mode::Presenting] {
+            assert!(matches!(
+                meaning(Key::R, Modifiers::SHIFT, mode, Waiting::Nothing),
+                Some(Meaning::Window(WindowAct::FetchRevocation))
+            ));
+        }
+        assert!(matches!(
+            meaning(Key::R, both, Mode::Reading, Waiting::Nothing),
+            Some(Meaning::Window(WindowAct::SaveRevocation))
+        ));
+        assert!(matches!(
+            meaning(Key::R, Modifiers::NONE, Mode::Reading, Waiting::Nothing),
+            Some(Meaning::Window(WindowAct::Restrictions))
+        ));
+        assert!(meaning(Key::R, Modifiers::NONE, Mode::Presenting, Waiting::Nothing).is_none());
+        assert!(meaning(Key::R, Modifiers::CTRL, Mode::Reading, Waiting::Nothing).is_none());
+    }
+
     /// Ctrl + Shift + A puts the archive chooser up again, Shift + A still converts, and Ctrl + A
     /// alone means nothing (ADR 1985).
     #[test]
@@ -1512,7 +1568,15 @@ mod tests {
         for key in Key::ALL {
             if matches!(
                 key,
-                Key::Tab | Key::P | Key::S | Key::A | Key::T | Key::O | Key::Left | Key::Right
+                Key::Tab
+                    | Key::P
+                    | Key::S
+                    | Key::A
+                    | Key::T
+                    | Key::O
+                    | Key::R
+                    | Key::Left
+                    | Key::Right
             ) {
                 continue;
             }

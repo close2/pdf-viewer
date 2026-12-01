@@ -25,12 +25,17 @@ const RESPONDER: &str = "http://ocsp.example.test/responder/";
 
 /// A viewer with the fixture open and its root named as the anchor at the fixture's instant.
 fn viewer() -> Viewer {
+    viewer_of(SIGNED)
+}
+
+/// A viewer with `bytes` open and the fixture's root named as the anchor at its instant.
+fn viewer_of(bytes: &[u8]) -> Viewer {
     let at = HOST_TIME.trim().parse::<i64>().expect("a Unix instant");
     let mut viewer = Viewer::new(800, 1000, 1.0);
     viewer
         .handle(Command::Open {
             id: DOCUMENT,
-            bytes: SIGNED.to_vec().into(),
+            bytes: bytes.to_vec().into(),
             password: None,
             fragment: None,
         })
@@ -136,5 +141,83 @@ fn material_from_a_location_nobody_named_is_not_read() {
         locations(&viewer).len(),
         1,
         "a CRL is not an OCSPResponse, so the status is still not good"
+    );
+}
+
+/// What [`Command::SaveRevocation`] answered: the file it wrote, and what it said.
+fn save_revocation(viewer: &mut Viewer) -> (Option<Vec<u8>>, Vec<String>) {
+    let mut saved = None;
+    let mut said = Vec::new();
+    for event in viewer.handle(Command::SaveRevocation) {
+        match event {
+            Event::Saved { bytes, .. } => saved = Some(bytes),
+            Event::Reported { notes, .. } | Event::Refused { notes, .. } => said.extend(notes),
+            _ => {}
+        }
+    }
+    (saved, said)
+}
+
+/// The fetched CRL saved into §12.8.4.3's DSS by §7.5.6's incremental update: the producer's
+/// bytes are the file's first bytes unchanged, and the file reopened answers the status from its
+/// own store, with nothing handed in (ADR 4215).
+#[test]
+fn the_fetched_material_saved_into_the_store_answers_the_status_on_reopening() {
+    let mut viewer = viewer();
+    let (nothing, said) = save_revocation(&mut viewer);
+    assert!(
+        nothing.is_none(),
+        "nothing was fetched, so nothing is written"
+    );
+    assert!(
+        said.iter()
+            .any(|note| note.contains("nothing has been fetched")),
+        "{said:?}"
+    );
+
+    hand_in(&mut viewer, DISTRIBUTION_POINT, CRL);
+    let (saved, said) = save_revocation(&mut viewer);
+    let saved = saved.expect("the store's update is written");
+    assert!(
+        saved.starts_with(SIGNED),
+        "§7.5.6: the update is appended and the producer's bytes are left intact"
+    );
+    assert!(
+        said.iter()
+            .any(|note| note.contains("document security store")),
+        "{said:?}"
+    );
+
+    let mut reopened = viewer_of(&saved);
+    assert!(
+        locations(&reopened).is_empty(),
+        "the store now holds the CRL, so the status is good with nothing fetched"
+    );
+    let report: Vec<String> = reopened
+        .handle(Command::Report)
+        .filter_map(|event| match event {
+            Event::Reported { notes, .. } => Some(notes),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(
+        report
+            .iter()
+            .any(|note| note.contains("validation material or a document timestamp")),
+        "§12.8.4.3's update is read as the store's, not as a change to what was signed: {report:?}"
+    );
+    assert!(
+        report.iter().any(|note| note.contains("is locally valid")),
+        "{report:?}"
+    );
+    let store = pdf_signature::signature::security_store(
+        &pdf_syntax::Document::open(saved.clone()).expect("the saved file reads"),
+    );
+    assert_eq!(store.revocation_lists.len(), 1);
+    assert_eq!(&*store.revocation_lists[0], CRL);
+    assert!(
+        store.ocsp_responses.is_empty(),
+        "only what was fetched is written"
     );
 }

@@ -819,6 +819,22 @@ pub trait NativeWindow {
         requests::trusted_lists(self);
     }
 
+    /// [`crate::WindowAct::FetchRevocation`]: the focused document's signers' revocation status
+    /// fetched from the locations their certificates name, under the level the menu holds — the
+    /// one answer `crate::revocation_fetch::may_fetch_revocation` gives. Declined, it is said;
+    /// fetched, each answer is looked for as a submission's is, said, and handed to the document
+    /// as `Command::RevocationMaterial` (ADR 4216).
+    fn fetch_revocation(&mut self) {
+        requests::revocation(self);
+    }
+
+    /// [`crate::WindowAct::SaveRevocation`]: what was fetched written into the focused document's
+    /// §12.8.4.3 store by the save `Command::SaveRevocation` starts, whose file comes back as
+    /// every save's does (ADR 4216).
+    fn save_revocation(&mut self) {
+        self.dispatch(Command::SaveRevocation);
+    }
+
     /// §7.11.4's file, or §O.2.1's, taken out of the document: written, or opened beside it.
     fn extracted(
         &mut self,

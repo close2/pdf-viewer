@@ -17,6 +17,10 @@ mkdir -p "$(dirname "$out")"
 mkdir -- "$out"
 out=$(cd "$out" && pwd)
 script_dir=$(cd "$(dirname "$0")" && pwd)
+# The two locations the signer's certificate names; a test that serves them on this machine's
+# loopback names its own (`../fetched_revocation_loopback/`).
+crl_url=${CRL_URL:-http://crl.example.test/root.crl}
+ocsp_url=${OCSP_URL:-http://ocsp.example.test/responder}
 workdir=$(mktemp -d "${TMPDIR:-/tmp}/signature-fetched-revocation.XXXXXX")
 
 cleanup() {
@@ -38,17 +42,17 @@ mkdir ca-db
 : > ca-db/index.txt
 printf '1000\n' > ca-db/serial
 printf '1000\n' > ca-db/crlnumber
-cat > ca.cnf <<'EOF'
+cat > ca.cnf <<EOF
 [ ca ]
 default_ca = local_ca
 [ local_ca ]
 dir = ./ca-db
-database = $dir/index.txt
-new_certs_dir = $dir
+database = \$dir/index.txt
+new_certs_dir = \$dir
 certificate = ./root.pem
 private_key = ./root.key
-serial = $dir/serial
-crlnumber = $dir/crlnumber
+serial = \$dir/serial
+crlnumber = \$dir/crlnumber
 default_md = sha256
 default_days = 3650
 default_crl_days = 60
@@ -63,8 +67,8 @@ keyUsage = critical,digitalSignature
 extendedKeyUsage = emailProtection
 subjectKeyIdentifier = hash
 authorityKeyIdentifier = keyid,issuer
-crlDistributionPoints = URI:http://crl.example.test/root.crl
-authorityInfoAccess = OCSP;URI:http://ocsp.example.test/responder
+crlDistributionPoints = URI:$crl_url
+authorityInfoAccess = OCSP;URI:$ocsp_url
 EOF
 
 openssl req -x509 -newkey rsa:2048 -nodes -sha256 \

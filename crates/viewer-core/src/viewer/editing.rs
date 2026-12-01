@@ -26,6 +26,39 @@ impl Viewer {
     /// writes, `warn` writes and says so, `ask` holds the save for [`Command::Answer`], and `on`
     /// writes nothing and says why. A save not written still fires `postSave`, page 400's cleanup
     /// of the pre-event that fired (ADR 2763).
+    /// [`Command::SaveRevocation`]: what a host fetched for the focused document's signatures
+    /// marked for §12.8.4.3's store, and the save that writes it (ADR 4215).
+    ///
+    /// **Refused before anything is marked** where the document is read-only or nothing has been
+    /// fetched, so a reader who pressed the key is told why no file came, and a later save is not
+    /// changed by a press that wrote nothing.
+    pub(super) fn save_revocation(&mut self, events: &mut Vec<Event>) {
+        use pdf_model::restriction::Operation;
+        let Some(id) = self.focused else { return };
+        if let Some(refused) = self.read_only(id, Operation::Save) {
+            events.push(refused);
+            return;
+        }
+        let Some(open) = self.focused_mut() else {
+            return;
+        };
+        if open.revocation_fetched.is_empty() {
+            events.push(Event::Reported {
+                document: id,
+                page: None,
+                notes: vec![
+                    "nothing has been fetched for this document's signatures, so there is nothing \
+                     to write into its document security store (ISO 32000-2 §12.8.4.3); fetching \
+                     their revocation status comes first"
+                        .to_owned(),
+                ],
+            });
+            return;
+        }
+        open.revocation_stored = true;
+        self.save(events);
+    }
+
     pub(super) fn save(&mut self, events: &mut Vec<Event>) {
         use crate::notes::{Standing as Worded, restricted};
         use pdf_model::restriction::{Operation, Restriction, Verdict};
@@ -84,7 +117,8 @@ impl Viewer {
     pub(super) fn write(id: DocumentId, open: &mut Open, events: &mut Vec<Event>) {
         let saved = written_with_scripts(open);
         match saved {
-            Ok(written) => {
+            Ok(mut written) => {
+                store_after_the_save(id, open, &mut written, events);
                 // Table 231 bit 14's NOTE, said out loud. `pdf_model::view::ViewState::save`
                 // declines to store a password field's value and this is the only channel that
                 // can tell a person their typing did not reach the file — a save that quietly
@@ -1459,5 +1493,115 @@ fn written_with_scripts(
 pub(super) fn not_written(open: &mut Open) {
     if open.view.activate_form_after_save(&open.document) {
         open.stale();
+    }
+}
+
+/// §12.8.4.3's store after the save's own update, where the reader asked for what a host fetched
+/// to be in the file (ADR 4215), and what came of it said.
+fn store_after_the_save(
+    id: DocumentId,
+    open: &Open,
+    written: &mut pdf_model::view::Written,
+    events: &mut Vec<Event>,
+) {
+    if !open.revocation_stored {
+        return;
+    }
+    let (bytes, said) = with_fetched_store(open, std::mem::take(&mut written.bytes));
+    written.unchanged &= said.as_ref().is_none_or(|said| !said.extended);
+    written.bytes = bytes;
+    if let Some(said) = said {
+        events.push(Event::Reported {
+            document: id,
+            page: None,
+            notes: vec![said.sentence],
+        });
+    }
+}
+
+/// What [`with_fetched_store`] came to, said.
+struct StoreSaid {
+    /// Whether the store gained anything.
+    extended: bool,
+    /// The sentence.
+    sentence: String,
+}
+
+/// The file a save wrote, with one more §7.5.6 update extending §12.8.4.3's store by what a host
+/// fetched (`pdf_signature::store_update`, ADR 4215), and what came of it.
+///
+/// **The save stands whatever the store does**: a store that cannot be extended leaves the file
+/// the save wrote and says why, since the reader's own work is in it.
+fn with_fetched_store(open: &Open, saved: Vec<u8>) -> (Vec<u8>, Option<StoreSaid>) {
+    use crate::notes::RevocationKind;
+    use pdf_signature::store_update::{Refusal, Supplied, extended};
+    let of = |kind| -> Vec<&[u8]> {
+        open.revocation_fetched
+            .iter()
+            .filter(|fetched| fetched.kind == kind)
+            .map(|fetched| fetched.octets.as_slice())
+            .collect()
+    };
+    let revocation_lists = of(RevocationKind::CertificateRevocationList);
+    let ocsp_responses = of(RevocationKind::OcspResponse);
+    let supplied = Supplied {
+        certificates: &[],
+        revocation_lists: &revocation_lists,
+        ocsp_responses: &ocsp_responses,
+    };
+    let unextended = |why: String| StoreSaid {
+        extended: false,
+        sentence: format!(
+            "the revocation material fetched for this document's signatures was not written into \
+             its document security store (ISO 32000-2 §12.8.4.3): {why}"
+        ),
+    };
+    let reread = match pdf_syntax::Document::open_with_limits(saved.clone(), open.document.limits())
+    {
+        Ok(reread) => reread,
+        Err(error) => {
+            return (
+                saved,
+                Some(unextended(format!(
+                    "the saved file did not read again: {error}"
+                ))),
+            );
+        }
+    };
+    match extended(&reread, &supplied) {
+        Ok(written) => {
+            let added = written.added;
+            let urls: Vec<&str> = open
+                .revocation_fetched
+                .iter()
+                .map(|fetched| fetched.url.as_str())
+                .collect();
+            (
+                written.bytes,
+                Some(StoreSaid {
+                    extended: true,
+                    sentence: format!(
+                        "{} CRL(s) and {} OCSP response(s) fetched from {} were written into this \
+                         document's document security store by an incremental update after the \
+                         save's own, leaving the producer's bytes as they were (ISO 32000-2 \
+                         §12.8.4.3, §7.5.6)",
+                        added.revocation_lists,
+                        added.ocsp_responses,
+                        urls.join(", ")
+                    ),
+                }),
+            )
+        }
+        Err(Refusal::NothingNew) => (
+            saved,
+            Some(StoreSaid {
+                extended: false,
+                sentence: "the document security store already holds everything fetched for \
+                           this document's signatures, so no update was added for it (ISO \
+                           32000-2 §12.8.4.3)"
+                    .to_owned(),
+            }),
+        ),
+        Err(refusal) => (saved, Some(unextended(refusal.to_string()))),
     }
 }

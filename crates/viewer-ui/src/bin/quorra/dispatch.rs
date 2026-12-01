@@ -500,6 +500,61 @@ impl App {
         self.open_the_next();
     }
 
+    /// Shift + R: the focused document's signers' revocation status fetched from the locations
+    /// their certificates name, at the level the menu holds (ADRs 4202, 4216).
+    pub(crate) fn fetch_revocation(&mut self) {
+        use viewer_host::revocation_fetch::{may_fetch_revocation, revocation_locations};
+        let document = self.documents.focused();
+        let locations = revocation_locations(&self.viewer);
+        match may_fetch_revocation(&locations, self.restrictions.submissions()) {
+            viewer_host::Sending::Send => self.start_revocation_fetch(document, locations, None),
+            viewer_host::Sending::Warn(note) => {
+                self.start_revocation_fetch(document, locations, Some(&note));
+            }
+            viewer_host::Sending::Ask(_) if self.asked.is_some() => println!(
+                "note: revocation: not fetched — another question was already waiting for your \
+                 answer"
+            ),
+            viewer_host::Sending::Ask(words) => self.put_a_question(
+                crate::app::Pending::Revocation {
+                    document,
+                    locations,
+                },
+                &words,
+            ),
+            viewer_host::Sending::Refuse(why) => {
+                println!("note: revocation: not fetched — {why}");
+            }
+        }
+    }
+
+    /// One `fetch-revocation` thread per location, woken and collected as a submission is; the
+    /// warning a `warn` level gave goes with the first (ADR 4202).
+    fn start_revocation_fetch(
+        &mut self,
+        document: viewer_core::DocumentId,
+        locations: Vec<String>,
+        warned: Option<&viewer_host::Warning>,
+    ) {
+        println!(
+            "note: revocation: fetching {} location(s): {}",
+            locations.len(),
+            locations.join(", ")
+        );
+        for (index, url) in locations.into_iter().enumerate() {
+            let wake = self.waker.clone().map(|waker| -> Box<dyn Fn() + Send> {
+                Box::new(move || {
+                    // A loop that has already exited has nobody to wake.
+                    let _ = waker.send_event(());
+                })
+            });
+            let warned = if index == 0 { warned.cloned() } else { None };
+            if let Err(sentence) = self.submitter.fetch_revocation(document, url, warned, wake) {
+                println!("note: {sentence}");
+            }
+        }
+    }
+
     pub(crate) fn fetch_trusted_lists(&mut self) {
         use viewer_host::trusted_list_fetch::{
             may_fetch_trusted_lists, referenced_lists, trusted_lists_declined,
@@ -1257,6 +1312,20 @@ impl App {
             }
             crate::app::Pending::TrustedLists { references } => {
                 self.trusted_lists_answered(references, proceed);
+            }
+            // A yes fetches every location the question named, and a `no` none (ADR 4216).
+            crate::app::Pending::Revocation {
+                document,
+                locations,
+            } => {
+                if proceed {
+                    self.start_revocation_fetch(document, locations, None);
+                } else {
+                    println!(
+                        "note: revocation: not fetched — you answered \"{}\"",
+                        viewer_host::restriction::DO_NOT
+                    );
+                }
             }
             // Table Annex O.4's `fdf` from a server: a `no` fetches nothing, and the core is told
             // so the import says it declined (ADR 1527).

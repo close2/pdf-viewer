@@ -184,6 +184,9 @@ pub(super) mod command_kind {
     // `POLICY_COPY`'s reason: the host holds the network, and the worker holds the signatures whose
     // status it answers and is the only one that reads it (ADR 4201).
     pub(in crate::protocol) const REVOCATION_MATERIAL: u8 = 62;
+    // What the worker holds of `REVOCATION_MATERIAL` written into the store by the save it starts:
+    // the material is the worker's, so the request names nothing but the act (ADR 4215).
+    pub(in crate::protocol) const SAVE_REVOCATION: u8 = 63;
 }
 
 /// How [`Command::Open`]'s document is held, on the wire.
@@ -595,6 +598,9 @@ pub(crate) fn encode_command(command: &Command) -> Result<Vec<u8>, Uncarried> {
         }
         Command::Save => {
             writer.u8(k::SAVE);
+        }
+        Command::SaveRevocation => {
+            writer.u8(k::SAVE_REVOCATION);
         }
         Command::Report => {
             writer.u8(k::REPORT);
@@ -1222,6 +1228,7 @@ pub(crate) fn decode_command_holding(
             name: reader.string("an attachment's name")?,
         },
         k::SAVE => Command::Save,
+        k::SAVE_REVOCATION => Command::SaveRevocation,
         k::OPEN_SIGNED_REVISION => Command::OpenSignedRevision {
             id: reader.document("a signed revision's identity")?,
             of: reader.document("the document whose signature it is")?,

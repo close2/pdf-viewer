@@ -70,6 +70,15 @@ pub enum Asked {
         /// The locations `viewer_core::Query::TrustedListReferences` answered with when asked.
         references: Vec<String>,
     },
+    /// The focused document's signers' revocation status, answered by fetching it from each
+    /// location their certificates name (ADR 4216). A document never asks; the reader pressed the
+    /// key, and the question named every location, so a yes fetches what it named.
+    Revocation {
+        /// The document whose certificates name them, which each answer is handed to.
+        document: DocumentId,
+        /// The locations `viewer_core::Query::RevocationLocations` answered with when asked.
+        locations: Vec<String>,
+    },
     /// A file a document named, answered by reading it and supplying it (ADRs 1227, 1239).
     RemoteDocument {
         /// Which of the three purposes asked, so that the answer goes back to the right one.
@@ -136,6 +145,7 @@ impl Asked {
             Self::Fetch { .. } => crate::Subject::Fetch,
             Self::Policy { .. } => crate::Subject::Policy,
             Self::TrustedLists { .. } => crate::Subject::TrustedLists,
+            Self::Revocation { .. } => crate::Subject::Revocation,
             Self::RemoteDocument { .. } | Self::LaunchedDocument { .. } => crate::Subject::Document,
             Self::Embedded { .. } => crate::Subject::Embedded,
             Self::Scripts { .. } => crate::Subject::Scripts,
@@ -218,9 +228,6 @@ pub(super) fn answer<W: NativeWindow + ?Sized>(window: &mut W, about: Asked, pro
                 });
             }
         }
-        Asked::TrustedLists { references } => {
-            trusted_lists_answered(window, references, proceed);
-        }
         // A signature policy's copy from a server: a `no` fetches nothing and says so (ADR 1738).
         Asked::Policy { document, policy } => {
             if proceed {
@@ -260,8 +267,12 @@ pub(super) fn answer<W: NativeWindow + ?Sized>(window: &mut W, about: Asked, pro
         // Clause 13: the act is the host's own, starting this machine's player on a file a document
         // supplied, so the answer decides whether it is handed over at all (ADR 3201).
         Asked::Media { id, handed } => media_answered(window, id, handed, proceed),
-        // §12.7.6.4's file and Table 29's full screen, the two acts ADR 3991 gave levels to.
-        about @ (Asked::Import { .. } | Asked::FullScreen) => acted(window, about, proceed),
+        // §12.7.6.4's file and Table 29's full screen, the two acts ADR 3991 gave levels to, and
+        // the two fetches a reader starts with a key (ADRs 2886, 4216).
+        about @ (Asked::Import { .. }
+        | Asked::FullScreen
+        | Asked::TrustedLists { .. }
+        | Asked::Revocation { .. }) => acted(window, about, proceed),
         Asked::LaunchedDocument { name, path } => {
             if proceed {
                 window.hand_launched_over(&name, &path, None);
@@ -426,6 +437,90 @@ fn start_refresh<W: NativeWindow + ?Sized>(
         return;
     }
     if first {
+        window.look_for_answers();
+    }
+}
+
+/// [`crate::WindowAct::FetchRevocation`]: the locations the focused document's certificates name,
+/// fetched at the level the window holds — refused and said, put to the person naming each, or
+/// fetched (ADRs 4202, 4216).
+///
+/// **A question that would wait behind another is declined with that reason**, as
+/// [`trusted_lists`] declines, so that neither is left unanswered and unsaid.
+pub(super) fn revocation<W: NativeWindow + ?Sized>(window: &mut W) {
+    use crate::revocation_fetch::{may_fetch_revocation, revocation_locations};
+    let document = window.state().documents.focused();
+    let locations = revocation_locations(&window.state().viewer);
+    match may_fetch_revocation(&locations, window.state().restrictions.submissions()) {
+        crate::Sending::Send => start_revocation_fetch(window, document, locations, None),
+        crate::Sending::Warn(note) => {
+            start_revocation_fetch(window, document, locations, Some(&note));
+        }
+        crate::Sending::Ask(_) if window.question_waiting() => window.say(&revocation_declined(
+            "another question was already waiting for your answer",
+        )),
+        crate::Sending::Ask(words) => window.ask(
+            Asked::Revocation {
+                document,
+                locations,
+            },
+            &words,
+        ),
+        crate::Sending::Refuse(why) => window.tell(&revocation_declined(&why)),
+    }
+}
+
+/// The answer to [`revocation`]'s question: a yes fetches every location it named, and a `no`
+/// fetches none and says so (ADR 4216).
+fn revocation_answered<W: NativeWindow + ?Sized>(
+    window: &mut W,
+    document: DocumentId,
+    locations: Vec<String>,
+    proceed: bool,
+) {
+    if proceed {
+        start_revocation_fetch(window, document, locations, None);
+    } else {
+        window.say(&revocation_declined(&format!(
+            "you answered \"{}\"",
+            crate::restriction::DO_NOT
+        )));
+    }
+}
+
+/// The sentence a revocation fetch that did not happen is said in.
+fn revocation_declined(why: &str) -> String {
+    format!("revocation: not fetched — {why}")
+}
+
+/// One `fetch-revocation` thread per location, each answer looked for as a submission's is and
+/// handed to `document` as `viewer_core::Command::RevocationMaterial` (ADR 4202). The warning a
+/// `warn` level gave is said with the first answer, which is when something was sent.
+fn start_revocation_fetch<W: NativeWindow + ?Sized>(
+    window: &mut W,
+    document: DocumentId,
+    locations: Vec<String>,
+    warned: Option<&crate::Warning>,
+) {
+    window.say(&format!(
+        "revocation: fetching {} location(s): {}",
+        locations.len(),
+        locations.join(", ")
+    ));
+    let first = !window.state().looking();
+    let mut started = false;
+    for (index, url) in locations.into_iter().enumerate() {
+        let warned = if index == 0 { warned.cloned() } else { None };
+        match window
+            .state_mut()
+            .submitter
+            .fetch_revocation(document, url, warned, None)
+        {
+            Ok(()) => started = true,
+            Err(sentence) => window.say(&sentence),
+        }
+    }
+    if first && started {
         window.look_for_answers();
     }
 }
@@ -599,7 +694,8 @@ fn import<W: NativeWindow + ?Sized>(
     }
 }
 
-/// The person's answer about one of the two acts ADR 3991 gave levels to.
+/// The person's answer about one of the two acts ADR 3991 gave levels to, or one of the two
+/// fetches a reader starts with a key (ADRs 2886, 4216).
 fn acted<W: NativeWindow + ?Sized>(window: &mut W, about: Asked, proceed: bool) {
     match about {
         // §12.7.6.4: the act is reading a file on this machine, so a `no` supplies nothing and the
@@ -608,6 +704,14 @@ fn acted<W: NativeWindow + ?Sized>(window: &mut W, about: Asked, proceed: bool) 
         // Table 29: a `yes` presents the document full screen as the catalog asked, and a `no`
         // leaves it in the window.
         Asked::FullScreen => full_screen_answered(window, proceed),
+        Asked::TrustedLists { references } => {
+            trusted_lists_answered(window, references, proceed);
+        }
+        // A yes fetches every location the question named, and a `no` fetches none (ADR 4216).
+        Asked::Revocation {
+            document,
+            locations,
+        } => revocation_answered(window, document, locations, proceed),
         _ => {}
     }
 }
