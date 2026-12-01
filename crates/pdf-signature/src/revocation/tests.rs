@@ -819,3 +819,93 @@ fn a_store_repeating_one_list_reads_it_once_and_answers_as_one_copy_does() {
         "the same list from two places is one list"
     );
 }
+
+/// The listed run's validation of `leaf` as its own anchor, `others` the certificates the document
+/// carries, under [`crate::trust::EndEntityAnchors::Current`] (ADR 4059).
+fn as_its_own_anchor(
+    leaf: &Certificate<'_>,
+    others: &[Certificate<'_>],
+    material: &Material<'_>,
+) -> Trust {
+    use crate::trust::{EndEntityAnchors, PathInputs, Purpose, validate_constrained};
+    let anchors = TrustAnchors::of(std::slice::from_ref(leaf));
+    validate_constrained(
+        leaf,
+        others,
+        &anchors,
+        material,
+        AT,
+        Purpose::Unstated,
+        &PathInputs {
+            end_entity_anchors: EndEntityAnchors::Current,
+            ..PathInputs::default()
+        },
+    )
+    .trust
+}
+
+/// **An end-entity anchor's revocation is asked through the issuer the document carries** (ADR
+/// 4160). RFC 5280 section 6.1.3 (a)(3) asks every certificate's status and section 6.3.3 asks
+/// it of a CRL the certificate's issuer signed; ETSI EN 319 102-1 clause 5.2.6.4 step 1) passes
+/// an end-entity anchor's path, and the status check that follows still needs that issuer's key.
+/// A listed signer's certificate is a path of no certificates, so no issuer is *on* it — but where
+/// the document carries the certificate whose key signed it, that key verifies a list about it
+/// exactly as it would one step up a path.
+///
+/// The control (trap 13) is the third case: the same material with no issuer carried asks
+/// nothing, and says so as [`Revocation::NotChecked`].
+#[test]
+fn an_end_entity_anchors_revocation_is_asked_through_the_issuer_the_document_carries() {
+    let (ca, good, revoked) = (
+        hex(fixtures::CA),
+        hex(fixtures::GOOD_LEAF),
+        hex(fixtures::REVOKED_LEAF),
+    );
+    let (ca, good, revoked) = (certificate(&ca), certificate(&good), certificate(&revoked));
+    let crl = hex(fixtures::CRL);
+    let material = Material::read(&[&crl], &[]);
+
+    let answer = as_its_own_anchor(&good, std::slice::from_ref(&ca), &material);
+    let Trust::Anchored {
+        length: 0,
+        revocation,
+        revocation_issuer,
+        ..
+    } = answer
+    else {
+        panic!("a current listed signer is a path of no certificates, and this said {answer:?}");
+    };
+    assert_eq!(
+        revocation,
+        Revocation::Good {
+            from: Evidence::CertificateRevocationList,
+            covered: 1,
+        }
+    );
+    assert!(
+        revocation_issuer.is_some(),
+        "the issuer the status was asked through is said"
+    );
+
+    let answer = as_its_own_anchor(&revoked, std::slice::from_ref(&ca), &material);
+    let Trust::Anchored {
+        revocation: Revocation::Revoked { reason, from, .. },
+        ..
+    } = answer
+    else {
+        panic!("the issuer revoked this certificate, and the anchor said {answer:?}");
+    };
+    assert_eq!(reason, Some(RevocationReason::KeyCompromise));
+    assert_eq!(from, Evidence::CertificateRevocationList);
+
+    let answer = as_its_own_anchor(&good, &[], &material);
+    let Trust::Anchored {
+        length: 0,
+        revocation: Revocation::NotChecked,
+        revocation_issuer: None,
+        ..
+    } = answer
+    else {
+        panic!("with no issuer carried nothing is asked, and this said {answer:?}");
+    };
+}

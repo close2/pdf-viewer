@@ -370,6 +370,7 @@ fn a_chain_to_a_supplied_anchor_validates() {
             keys,
             responders: Vec::new(),
             revocation_issued: None,
+            revocation_issuer: None,
         },
         "the signer and its one intermediate are RFC 5280 section 6.1's certificates 1 and 2"
     );
