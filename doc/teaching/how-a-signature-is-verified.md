@@ -8,11 +8,12 @@ under, the certification path and what the file says about revocation, the signe
 the sentences a reader is finally shown. `doc/crate-map.md` says what each crate is responsible
 for; this says what happens **in order**.
 
-**It describes the signature stack as of commit 2d54febf, with round 1863's
-`crates/pdf-signature/src/policy_rules.rs` (ADR 2560) on it** — the code `pdf-signature` and
-`viewer-core`'s `crates/viewer-core/src/notes.rs` held when this walk was drawn, and its `note:` lines are as the window prints them today. The policy rules of all three syntaxes ETSI defines — TR 102 272's ASN.1, TS 119 172-3's ASN.1 and
-TS 119 172-2's XML — are read and enforced by `policy_rules.rs` (ADRs 2580, 2604, 2644 and 2710); stage 4 says
-what stays unenforced (see [Keeping this document true](#keeping-this-document-true)).
+**It describes the signature stack of `pdf-signature` and of `viewer-core`'s
+`crates/viewer-core/src/notes.rs`**, whose `note:` lines are the sentences the window prints. The
+policy rules of all three syntaxes ETSI defines — TR 102 272's ASN.1, TS 119 172-3's ASN.1 and TS
+119 172-2's XML — are read and enforced by `crates/pdf-signature/src/policy_rules.rs` (ADRs 2560,
+2580, 2604, 2644 and 2710); stage 4 says what stays unenforced (see
+[Keeping this document true](#keeping-this-document-true)).
 
 **This document is checked and it is also allowed to be wrong, and those two facts are the reason
 for its last section.** `tools/conformance/tests/teaching.rs` holds every path and every
@@ -48,8 +49,8 @@ quorra bug854315.pdf
 ```
 
 No trust anchors are named (no `--trust-anchors`), which is every host's default. What the window
-prints on its terminal, once the first page is on the screen, was read off a `dev` build of `quorra`
-from an export of that commit with round 1863's files, under Xvfb — one sentence a line:
+prints on its terminal, once the first page is on the screen, is read off a `dev` build of `quorra`
+under Xvfb — one sentence a line:
 
 ```text
 note: this document is signed by an unnamed signer, reason: Scopo della firma: Genehmigt, at 2011-01-17T23:52:39+01:00
@@ -260,8 +261,10 @@ exactly this: the signature was made with the key in a certificate **that arrive
 A forger who edits the document cannot produce that, so it is a real check, but it is not a
 statement that the signer is anybody (ADR 0229). The arithmetic is reviewed code behind
 `crates/pdf-pki/src/bigint.rs`, a seam that keeps the budgets and the refusal names this
-project's own; the two curves no reviewed package carries are private stopgaps behind the ECDSA
-and `EdDSA` modules' named-curve seams (ADRs 1385 and 1386).
+project's own; the two curves no reviewed package carries are this tree's own stopgaps behind the
+ECDSA and `EdDSA` modules' named-curve seams: Ed448 is a module private to `pdf-signature`
+(`crates/pdf-signature/src/ed448.rs`, ADR 1386), and brainpoolP512r1 is `pdf-pki`'s
+`crates/pdf-pki/src/ec/brainpool_p512.rs`, which key agreement shares (ADRs 1385 and 3157).
 
 In the example there are no signed attributes and no encapsulated content, so what was signed is
 `Signed::TheDocumentsBytes` — the byte range itself — and the digest the signature commits to is
@@ -641,3 +644,28 @@ Written for the round that changes the code, not for the one that reads this.
    `doc/adr/` and `doc/history/`.
 6. **A bug found while drawing a diagram is reported, not fixed in the same change**: the diagram
    says what the code does, and a bug is a gap between that and what the standard says.
+
+## Run it
+
+`bug854315.pdf` is in pdf.js's test corpus, the `doc/pdf.js` submodule
+(`git submodule update --init doc/pdf.js`). Stage 2's answer for it, and the corpus's other
+signatures beside it, print with
+
+```sh
+cargo test -p pdf-signature --test signatures every_corpus_signature_is_asked_whether_it_verifies -- --nocapture
+```
+
+whose line for the example is
+`bug854315.pdf: UnderTheSignersKey / Verified { digest: Sha256, family: Rsa, key_bits: 2048, over: TheDocumentsBytes }`
+— question 1 left to the key, and the key's answer over the document's own bytes. Stage 5's
+sentences for it are held by
+
+```sh
+cargo test -p viewer-core --lib a_signature_over_the_documents_own_bytes_answers_both_questions_at_once -- --nocapture
+```
+
+which asserts the example's second `note:` line and that the question it answers is not also called
+unanswerable. Both tests print `skipped` and pass where the submodule is not checked out, so read the
+printed lines before taking a pass as a run. The window's own four lines are
+`quorra bug854315.pdf` under Xvfb (`xvfb-run -a`), which prints the four `note:` lines of
+[The running example](#the-running-example) once the first page is on the screen.

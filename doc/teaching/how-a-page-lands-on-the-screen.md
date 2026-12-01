@@ -600,3 +600,17 @@ Written for the round that changes the code, not for the one that reads this.
 5. **A bug found while drawing a diagram is reported, not fixed in the same change** (the owner's
    rule for the round that wrote this): the diagram says what the code does, and a bug is a gap
    between that and what the standard says.
+
+## Run it
+
+The running example is a file in the tree, `doc/teaching/fixtures/a-blue-rectangle.pdf`: the five
+operators above as the content stream of one US Letter page, with the catalog, the page tree and the
+cross-reference table a file needs around them. Stages 1 to 5 draw it on the processor with
+
+```sh
+cargo run -p pdf-model --example render_at -- doc/teaching/fixtures/a-blue-rectangle.pdf 1 1 page.png
+```
+
+which prints the drawing's size, `612x792`, and writes `page.png`: at scale 1 a point is a pixel, so
+the rectangle covers columns 72 to 272 and, with the device's y axis pointing down, rows 92 to 192,
+in the blue `0.2 0.4 0.8 rg` names. The example is `crates/pdf-model/examples/render_at.rs`.

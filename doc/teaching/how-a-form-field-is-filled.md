@@ -200,7 +200,12 @@ A file-select field's pathname is ordinary text while it is typed, and
 `crates/viewer-host/src/form.rs::commit_of` reads the file it names once, at the commit (ADRs 1216,
 3041). **The end of the typing is its own message**,
 `Command::CommitField`: Enter in a single-line field, a toolkit control losing the keyboard, and —
-for object 6, whose Enter is a line break — the Tab that moves §12.5.1's focus on (ADR 1592).
+for object 6, whose Enter is a line break — the Tab that moves §12.5.1's focus on (ADR 1592). Tab
+is not a field's key in any window: `quorra`'s field declines it
+(`crates/viewer-ui/src/bin/quorra/typing/keys.rs` has no arm for it), so it reaches
+`crates/viewer-host/src/keys.rs::meaning`, whose answer is `Command::Focused`, and
+`crates/viewer-core/src/viewer/editing.rs`'s `move_focus` commits the field it leaves as the focus
+moves on.
 
 ```mermaid
 flowchart TD
@@ -210,7 +215,7 @@ flowchart TD
     KIND["which control a field is<br/>viewer-host/src/form.rs::control_kind<br/>clause 12.7.5"]
     EDIT["the whole value as an edit<br/>viewer-host/src/form.rs::TypedPaths<br/>ADR 1216, ADR 3041"]
     SET["Command::Edit, Edit::SetField"]
-    TAB["Tab: Command::Focused<br/>clause 12.5.1"]
+    TAB["Tab: Command::Focused<br/>viewer-core/src/viewer/editing.rs::move_focus<br/>clause 12.5.1"]
     COMMIT["Enter in one line, or the control left: Command::CommitField<br/>Table 231 bit 13, ADR 1592"]
     PAGEKEY["any other key reaches the page<br/>viewer-host/src/keys.rs::decide, then ::meaning<br/>ADR 2092"]
 
@@ -220,10 +225,11 @@ flowchart TD
     QUO --> EDIT
     KIND --> EDIT
     EDIT --> SET
-    QUO --> TAB
     QUO --> COMMIT
     TK --> COMMIT
-    QUO -->|"not the field's key"| PAGEKEY
+    QUO -->|"not the field's key, Tab included"| PAGEKEY
+    PAGEKEY -->|"Tab"| TAB
+    TAB -->|"move_focus commits the field it leaves"| COMMIT
 ```
 
 **Maintenance note.** Depends on: `crates/viewer-host/src/keys.rs`, `crates/viewer-host/src/form.rs`,
@@ -231,8 +237,9 @@ flowchart TD
 `crates/viewer-ui/src/bin/quorra/window.rs`, `crates/viewer-ui/src/bin/quorra-confined/typing.rs`,
 `crates/viewer-gtk/src/controls.rs`, `crates/viewer-gtk/src/host/forms.rs`,
 `crates/viewer-qt/src/host/forms.rs`, `crates/viewer-qt/cpp/window.cpp`, ADR 0244, ADR 0245,
-ADR 0526, ADR 1216 and ADR 1592. Redraw it when a host stops sending whole values, when `quorra`
-places a toolkit control, when a new host joins — the .NET host of
+ADR 0526, ADR 1216 and ADR 1592, and `crates/viewer-ui/src/bin/quorra/typing/keys.rs` and
+`crates/viewer-core/src/viewer/editing.rs`. Redraw it when a host stops sending whole values, when
+`quorra` places a toolkit control, when a field starts taking Tab, when a new host joins — the .NET host of
 `doc/rfc/0010-a-windows-native-host-in-dotnet-on-the-c-abi.md` will — or when the commit stops
 being a message of its own.
 
@@ -271,6 +278,12 @@ and where is it kept?
    view state as an `Entry` beside the document. Where Table 231's bit 24, DoNotScroll, is set, the
    value a widget takes is the longest prefix that fits its rectangle (ADR 0197) — the place where
    §12.7.5.3's "no further text shall be accepted" binds, which is why a host sends whole values.
+   The encoded value is then cut to Table 232's `/MaxLen` characters, or to the `charLimit` a
+   script set on the widget, before any widget takes it (`fields.rs::held_to_max_len`, ADR 2816,
+   ADR 2980). And every applied edit is followed by one walk of Table 224's `/CO`, each entry's
+   one-call `/C` run once in the array's order, leaving alone the field being typed into
+   (`crates/pdf-model/src/view/scripts/calculation.rs::recalculate`, ADR 1579): a calculated total
+   follows each keystroke, and a script's own `/C` waits for the commit (stage 4).
 
 The view state, `crates/pdf-model/src/view.rs::ViewState`, holds four statements about a value — the
 file's `/V`, a reset's `/DV`, an import's value and a person's edit — and the latest wins
@@ -335,8 +348,8 @@ keystroke trigger is the one that runs first — Table 199's `/K`:
 triggers; Adobe's *JavaScript for Acrobat API Reference* ("Form event processing") orders them, and
 this tree follows it as evidence, not as the specification: each keystroke runs `/K` in its typing
 form, inside `set_field`, *before* any widget takes the value; the commit runs `/K` in its commit
-form, then `/V` (validate), then Table 224's `/CO` calculation order, then `/F` (format) wherever a
-runner formats (`crates/pdf-model/src/view/scripts/commit.rs` and
+form, then `/V` (validate), then Table 224's `/CO` calculation order with each script's `/C`, then
+`/F` (format) wherever a runner formats (`crates/pdf-model/src/view/scripts/commit.rs` and
 `crates/pdf-model/src/view/scripts/calculation.rs`, ADR 1579 and ADR 1603). A refusal leaves the
 field as it was before the typing began, and the sentence reaches the person.
 
@@ -581,3 +594,20 @@ Written for the round that changes the code, not for the one that reads this.
    `doc/adr/` and `doc/history/`.
 5. **A bug found while drawing a diagram is reported, not fixed in the same change**: the diagram
    says what the code does, and a bug is a gap between that and what the standard says.
+
+## Run it
+
+The walk's acts — a field typed into, a Tab that commits it, its scripts, the appearance and the
+save — run through `viewer_core::Viewer` with no window in
+
+```sh
+cargo test -p viewer-core --test field_commit
+```
+
+over a form of its own in `crates/viewer-core/tests/field_commit.rs`: three priced text fields with
+`AFNumber_Keystroke` and `AFNumber_Format` (stage 4's Tier 0) and a read-only total that Table 224's
+`/CO` calculates. `a_tab_out_of_a_field_commits_it` sends stage 2's `Command::Focused`, sees a refused
+value go back with its sentence, and reads the saved appearance streams of stage 5 and 6 as
+`($12.50) Tj`; the other six follow a commit through an undo, an abandoned typing, a refusal at the
+keystroke and at the commit, and the value a host and assistive technology are answered with. All
+seven pass.

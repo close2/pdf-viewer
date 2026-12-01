@@ -60,7 +60,7 @@ the next line's `ker`, and presses Ctrl + C; then selects the whole page and cop
 string below was read off the tree, not reasoned out: the page's readback with
 `crates/pdf-model/examples/readback.rs`, and the drag and both copies through the C ABI's
 `quorra_pointer`, `quorra_select` and `quorra_copy` (`crates/viewer-ffi/include/quorra.h`), on the
-objects above written out as a file.
+objects above written out as `doc/teaching/fixtures/drucker.pdf`.
 
 Three sentences of the standard frame the walk. §14.8.2.5.1 gives one page two orders:
 
@@ -138,29 +138,11 @@ reads the code back, `place_in_text_layer` builds the text rendering matrix and 
 
 1. **The string becomes codes.** `crates/pdf-font/src/loading/codes.rs::decode` splits it — one byte
    per code for a simple font like `/F1`, whatever the `CMap`'s codespace says for a composite one.
-2. **Each code becomes characters.** `crates/pdf-font/src/loading/codes.rs::text` takes §9.10.2's
-   methods in the clause's order:
-
-   > A PDF processor can use these methods, in the priority given, to map a character code to a
-   > Unicode value.
-
-   — the font's `/ToUnicode` first, a predefined collection's CID next, then the glyph name the
-   encoding selects through the Adobe Glyph List, and last `text_from_program`, the choice the
-   clause permits where its methods fail. `/F1` has no `/ToUnicode`, so every code here is named by
-   its glyph: `D`, `e`, `r`, and code 173's `/softhyphen`, which is U+00AD. Code 32 is
-   `crates/pdf-model/src/content/font.rs::text`'s last word: §9.3.3 identifies the single-byte code
-   with "the ASCII SPACE character", so the space inside `(Der Dru)` is a character the file
-   states.
-3. **Each code gets a box.** `glyph_quad` maps the glyph's advance and Table 120's `/Ascent` and
-   `/Descent` through §9.4.4's text rendering matrix and the page's transform, and the code's range
-   of the readback and that quadrilateral become one `Placed` in `Interpretation::text_layer`
-   (`crates/pdf-model/src/content/report.rs::Placed`, ADR 0118). Text in rendering modes 3 and 7 is
-   included — the OCR layer under a scanned page is invisible and is what a person most wants to
-   select — and text on an optional-content layer that is off is not.
-4. **The gaps between show operations become spaces and line breaks.** A content stream has
+2. **The gap before the string becomes a space or a line break.** A content stream has
    positions, not words, so `crates/pdf-model/src/content/text/readback.rs::separate_text` reads the step
-   from where the last glyph left the pen to where this string starts, once per show operation:
-   inside one string nothing but code 32 can state a word gap. The step is measured in text space
+   from where the last glyph left the pen to where this string starts, once per show operation and
+   before the string's first code is read (`show_text` calls it between `decode` and the loop over
+   the codes): inside one string nothing but code 32 can state a word gap. The step is measured in text space
    (ADR 1490), because §9.4.4 says so of the displacement it is compared with:
 
    > Both the glyph's shape and its displacement (horizontal or vertical) shall be interpreted in text space.
@@ -169,6 +151,28 @@ reads the code back, `place_in_text_layer` builds the text rendering matrix and 
    than a quarter of the font's space leaves a **provisional** space. The `-250` before
    `(druckt eine Seiten\255)` moves the pen 3 units at 12 points; Helvetica's space is 0.278 em,
    3.336 units, so the step is 0.9 of a space and the readback gets " ".
+3. **Each code becomes characters.** `crates/pdf-font/src/loading/codes.rs::text` takes §9.10.2's
+   methods by their priority:
+
+   > A PDF processor can use these methods, in the priority given, to map a character code to a
+   > Unicode value.
+
+   — the font's `/ToUnicode` first; then, for a simple font, the glyph name the encoding selects
+   through the Adobe Glyph List, or, for a composite font on a predefined collection, that
+   collection's CID; and last `text_from_program`, the choice the clause permits where its methods
+   fail. The clause prints the glyph name before the collection; the code asks the collection
+   first, and the two never compete, because a simple font is opened with glyph names and no
+   collection and a composite one with the reverse (`crates/pdf-font/src/loading/opening.rs`). `/F1` has no `/ToUnicode`, so every code here is named by
+   its glyph: `D`, `e`, `r`, and code 173's `/softhyphen`, which is U+00AD. Code 32 is
+   `crates/pdf-model/src/content/font.rs::text`'s last word: §9.3.3 identifies the single-byte code
+   with "the ASCII SPACE character", so the space inside `(Der Dru)` is a character the file
+   states.
+4. **Each code gets a box.** `glyph_quad` maps the glyph's advance and Table 120's `/Ascent` and
+   `/Descent` through §9.4.4's text rendering matrix and the page's transform, and the code's range
+   of the readback and that quadrilateral become one `Placed` in `Interpretation::text_layer`
+   (`crates/pdf-model/src/content/report.rs::Placed`, ADR 0118). Text in rendering modes 3 and 7 is
+   included — the OCR layer under a scanned page is invisible and is what a person most wants to
+   select — and text on an optional-content layer that is off is not.
 5. **Which provisional spaces stay is decided when the page is finished.**
    `crates/pdf-model/src/content/text/readback.rs::settle_word_gaps` reads each font's own threshold off
    every step it showed on the page (`own_threshold`, once a font shows `STEPS_TO_DECIDE` steps;
@@ -218,9 +222,22 @@ A `BDC` is read by the `Operator::BeginMarkedProperties` arm of
 family (ADR 2304). Its property list may be
 written inline or named in the `/Properties` resources (§14.6.2), and
 `crates/pdf-model/src/content/marked.rs::property_list` reads both (ADR 0060). From the one list the
-arm takes §14.9's `/ActualText`, `/Alt`, `/E` and `/Lang`, an `/MCID`, whether the tag is
-`/Artifact` or `/ReversedChars`, and it pushes a `Marked` that remembers where in the readback the
-section began. Everything else happens at the `EMC`.
+arm takes whether an `/OC` tag names a layer that is off (the one place a section is made hidden,
+§8.11.3.2), an `/MCID`, whether the tag is `/Artifact` or `/ReversedChars`, the associated files of an
+`/AF` tag (§14.13.5), and §14.9's `/ActualText`, `/Alt`, `/E` and `/Lang`, and it pushes a `Marked`
+that remembers where in the readback the section began. Everything else happens at the `EMC`.
+
+§14.9's four entries have a second home. The clause puts them on a structure element as well as on
+a property list, and a sequence with an `/MCID` names its element through §14.7.5.4's parent tree,
+so `crates/pdf-model/src/content/marked.rs::accessibility` asks the property list first, entry by
+entry, and takes whatever it did not state from the element and its ancestors:
+`crates/pdf-model/src/structure.rs::enclosing` walks up `/P` once per element, keeping the nearest
+`/Lang` and the outermost `/ActualText`, `/Alt` and `/E`, because an ancestor's replacement covers
+everything below it (ADR 2976). In a tagged file this is the common case: the replacement sits on
+the element, not in the content stream. Where one element owns several sequences, the first one
+met carries its `/ActualText` and the rest are replaced by nothing. A reading wanted only for its
+marks leaves the element unread and records that it did (`structure_deferred`), so the readback is
+taken from a reading that asked (ADR 3285).
 
 1. **A replacement cuts what the section read back and writes the stated text in its place.**
    `crates/pdf-model/src/content/text/readback.rs::cut_replaced` takes away `k-`, and
@@ -250,7 +267,8 @@ section began. Everything else happens at the `EMC`.
    the consumer); a `Described` span for §14.9.3's and §14.9.5's substitutions, which are what a
    page is *spoken* as and change nothing a person copies. An annotation's appearance reads back
    after the page's content with no `/MCID`, and the ones the tree claims by object reference are
-   `Interpretation::objects` (ADR 1970).
+   `Interpretation::objects` (ADR 1970); so is a form or image `XObject` whose own `/StructParent`
+   the tree claims, whose text is the element's content rather than its `Do`'s sequence (ADR 3625).
 
 The example's page reads back, in page content order, as
 
@@ -288,10 +306,12 @@ flowchart TD
 
 **Maintenance note.** Depends on: `crates/pdf-model/src/content/run.rs`, `crates/pdf-model/src/content/run/`,
 `crates/pdf-model/src/content/marked.rs`, `crates/pdf-model/src/content/text/readback.rs`,
-`crates/pdf-model/src/content/report.rs`, `crates/viewer-core/src/open.rs`, ADR 0060, ADR 1515,
-ADR 1948, ADR 1970 and ADR 2304. Redraw it when a replacement stops being applied to the readback during
+`crates/pdf-model/src/content/report.rs`, `crates/pdf-model/src/structure.rs`,
+`crates/viewer-core/src/open.rs`, ADR 0060, ADR 1515, ADR 1948, ADR 1970, ADR 2304, ADR 2976,
+ADR 3285 and ADR 3625. Redraw it when a replacement stops being applied to the readback during
 interpretation, when the line-end rule changes, when the soft hyphen starts being removed before a
-copy asks, or when a span is recorded before the replacements rather than after them.
+copy asks, when §14.9's entries stop being read from the element an `/MCID` names, or when a span
+is recorded before the replacements rather than after them.
 
 ## Stage 3 — a drag becomes a range of the readback (hosts, `viewer-core`)
 
@@ -418,6 +438,10 @@ it is the order the shapes are in — and a person pasting the page wants the se
 
    > The position of an annotation in the logical content order is determined from the document's logical structure.
 
+   A form or image `XObject` the tree names the same way, through an object reference and its own
+   `/StructParent`, is placed there too: §14.7.5.3 makes the whole object the element's content
+   (ADR 3625).
+
 5. **The pieces become a string.** `crates/viewer-core/src/viewer/editing.rs::logical_selection`
    asks `logical_range` for each page of `Open::spans`, and
    `crates/viewer-core/src/select.rs::logical_copy` joins the pieces: a line break for a block's
@@ -460,7 +484,7 @@ flowchart TD
 **Maintenance note.** Depends on: `crates/pdf-model/src/structure.rs`,
 `crates/pdf-model/src/structure/logical.rs`, `crates/viewer-core/src/viewer/editing.rs`,
 `crates/viewer-core/src/viewer/answers.rs`, `crates/viewer-core/src/select.rs`, ADR 1948,
-ADR 1970, ADR 2042 and ADR 2046. Redraw it when `logical_range` moves out of the structure's root,
+ADR 1970, ADR 2042, ADR 2046 and ADR 3625. Redraw it when `logical_range` moves out of the structure's root,
 when it starts answering for a range it only partly reaches, when an element's boundary changes, or
 when an inferred artifact starts counting as accounted for.
 
@@ -477,7 +501,11 @@ this, as bit 5:
 
 and `CLAUDE.md`'s rule is that a document's restriction is the reader's to set, at one of four
 levels, asked in one place a host can supply. So the gesture is `Command::Copy` and the answer is an
-event (ADR 1144).
+event (ADR 1144). The copy is the route bit 5 gates, not the only route the characters take:
+`Query::Text` answers the text of the pages on the screen at every level, as `Query::Find` searches
+it and `Query::AccessibilityTree` speaks it, because a question answered at pointer speed cannot
+become an ask and the page's text on the boundary is a reading, not a copy
+(`crates/viewer-core/src/viewer/answers.rs`, ADR 2844).
 
 1. **A key means copy in every window alike.** `C` and Ctrl + C are `WindowAct::Copy` in
    `crates/viewer-host/src/keys.rs::meaning` and `crates/viewer-host/src/keys.rs::ctrl_meaning`;
@@ -547,8 +575,9 @@ flowchart TD
 `crates/viewer-core/src/event.rs`, `crates/viewer-core/src/command.rs`,
 `crates/viewer-ui/src/bin/quorra/typing/clipboard.rs`, `crates/viewer-ui/src/clipboard.rs`,
 `crates/viewer-gtk/src/host.rs`, `crates/viewer-qt/src/host.rs`, `crates/viewer-qt/cpp/window.cpp`,
-`crates/viewer-ffi/src/events.rs`, `crates/viewer-ffi/src/session/editing.rs`, ADR 0519, ADR 1144,
-ADR 1971 and ADR 2087. Redraw it when the copy stops being a command, when the order is chosen anywhere but
+`crates/viewer-ffi/src/events.rs`, `crates/viewer-ffi/src/session/editing.rs`,
+`crates/viewer-core/src/viewer/answers.rs`, ADR 0519, ADR 1144, ADR 1971, ADR 2087 and ADR 2844.
+Redraw it when the copy stops being a command, when `Query::Text` starts asking a level, when the order is chosen anywhere but
 `copying.rs`, when a host gains or loses a clipboard — the confined window, or the .NET host of RFC
 0010 — or when the soft hyphen's division stops being undone at the copy.
 
@@ -580,8 +609,8 @@ Written for the round that changes the code, not for the one that reads this.
    above for the files it touched, redraws the diagram and rewrites the sentence beside it **in the
    present tense, as what is** (ADR 1023), not as what changed.
 3. **The running example's strings were read off the tree.** A round that changes stage 1, 2 or 4
-   writes the objects of [The running example](#the-running-example) out as a file, runs
-   `crates/pdf-model/examples/readback.rs` and a select-all and copy over it, and corrects every
+   runs the commands of [Run it](#run-it), and a select-all and copy over the example's file, and
+   corrects every
    string above that moved — a string reasoned out rather than read off is the kind of sentence this
    section exists to catch.
 4. **A new stage or a new host shape is a new section** with a diagram and a Maintenance note, in
@@ -590,3 +619,26 @@ Written for the round that changes the code, not for the one that reads this.
    `doc/adr/` and `doc/history/`.
 6. **A bug found while drawing a diagram is reported, not fixed in the same change**: the diagram
    says what the code does, and a bug is a gap between that and what the standard says.
+
+## Run it
+
+The running example is `doc/teaching/fixtures/drucker.pdf`, the objects above with the page tree and
+the cross-reference table a file needs. Stages 1 and 2 read it back with
+
+```sh
+cargo run -p pdf-model --example readback -- doc/teaching/fixtures/drucker.pdf
+```
+
+which prints the four lines stage 2 ends on, `Der Drucker druckt eine Seiten` with its U+00AD,
+`zahl.`, `Drucken` and `1`, then `--- 41 glyph(s) marked the page; 0 code(s) §9.10.2 could not
+name`. The clause's own EXAMPLE, on its own, and the structure's order with a copy over it are two
+tests:
+
+```sh
+cargo test -p pdf-model --test navigation_suite accessibility::the_clauses_hyphenation_example_reads_back_as_one_word
+cargo test -p viewer-core --test tagged_copy
+```
+
+The first reads `Drucker` back from §14.9.4's line (`crates/pdf-model/tests/accessibility.rs`);
+the second runs stage 4 and stage 5's `logical_copy` over tagged pages — the structure's order, an artifact left out, an annotation where
+the tree names it, a soft hyphen's word copied whole — and all nine pass.

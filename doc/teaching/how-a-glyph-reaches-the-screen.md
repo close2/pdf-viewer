@@ -39,8 +39,8 @@ stage: the code table, a program this tree carries itself, the published metrics
 and both a fill and a stroke at the end. Where a composite font (`Type0`) or an embedded program
 would leave the route, the stage says where.
 
-The figures below were read off the tree, not reasoned out: the objects above written out as a
-file, drawn at scale 2 with `crates/pdf-model/examples/render_at.rs` from a `dev` build, and read
+The figures below were read off the tree, not reasoned out: the objects above written out as
+`doc/teaching/fixtures/av-in-times-roman.pdf`, drawn at scale 2 with `crates/pdf-model/examples/render_at.rs` from a `dev` build, and read
 back with `crates/pdf-model/examples/readback.rs`. The drawing is 400 by 1520 pixels, the first
 `AV` filled and the second drawn as an outline; the readback prints
 
@@ -205,7 +205,8 @@ name starts being answered from the machine.
 - **An `sfnt`** — TrueType's `glyf` or OpenType's `CFF ` table — goes to `skrifa`'s outline
   collection, drawn unhinted at the em; ADR 0727's hint-reliant family alone is drawn through a
   hinting instance (`hinting`, a `OnceLock`, built only for such a face), and a hinted draw that
-  fails is drawn again unhinted.
+  fails is drawn again unhinted and recorded, glyph and interpreter's reason, so that stage 3's
+  report can say it (ADR 3894).
 
 **The pen does the scaling**: `PathPen` (`crates/pdf-font/src/loading.rs`) multiplies every point
 by one over the program's units per em — a bare CFF's taken from its `FontMatrix` — so the outline
@@ -298,6 +299,15 @@ complete `crates/pdf-model/src/content.rs::complete` turns each font's tally int
 the evaluator's own reason and the number of codes that reached it. A font every one of whose
 empty codes was lost or refused does not also get the sentence that the program has no outline.
 
+**Two more sentences reach the same report, and neither is about a code that drew nothing.** A
+hint-reliant TrueType glyph whose instructions did not run was drawn, from its outline unhinted, so
+`crates/pdf-model/src/content.rs::report_unhinted_glyphs` asks each font once after the page and
+writes one `Unsupported::Font` per font naming the first such glyph, the interpreter's reason and
+how many glyphs were drawn so (ADR 3894): the redraw is said, not silent. And a font entry that
+reached no dictionary is said before any glyph, at the start of
+`crates/pdf-model/src/content/text/show.rs::show_text`, from the text state's `owed_font_report`,
+whether the string is then not drawn or drawn in the reader's substitute (ADR 2550, ADR 2612).
+
 ```mermaid
 flowchart TD
     ASK["LoadedFont::outline(code)"]
@@ -320,11 +330,16 @@ flowchart TD
     MISS --> SOME
     MISS --> NONE
     NONE --> MISSING --> Q --> COV --> DONE
+    UNHINTED["report_unhinted_glyphs: glyphs drawn unhinted<br/>pdf-model/src/content.rs, ADR 3894"]
+    OWED["show_text: owed_font_report, before any glyph<br/>pdf-model/src/content/text/show.rs, ADR 2550"]
+    UNHINTED --> DONE
+    OWED --> DONE
 ```
 
 **Maintenance note.** Depends on: `crates/pdf-font/src/loading.rs`,
 `crates/pdf-font/src/loading/drawing.rs`, `crates/pdf-model/src/content/text/show.rs`,
-`crates/pdf-model/src/content/text.rs`, `crates/pdf-model/src/content.rs` and ADRs 0808 and 2586.
+`crates/pdf-model/src/content/text.rs`, `crates/pdf-model/src/content.rs` and ADRs 0808, 2550,
+2586, 2612 and 3894.
 Redraw it when the cache gains an eviction or a second home, when a refusal stops being cached,
 or when the report's order of questions changes.
 
@@ -527,12 +542,27 @@ Written for the round that changes the code, not for the one that reads this.
    rewrites the sentence beside it **in the present tense, as what is** (ADR 1023), not as what
    changed.
 3. **The running example's results were read off a build.** A round that changes stage 1, 2 or 4
-   writes the objects of [The running example](#the-running-example) out as a file, renders it with
-   `crates/pdf-model/examples/render_at.rs` and reads its text with
-   `crates/pdf-model/examples/readback.rs`, and corrects every figure above that moved.
+   runs the two commands of [Run it](#run-it) over the example's file and corrects every figure
+   above that moved.
 4. **A new stage is a new section** with a diagram and a Maintenance note, in the order the walk
    takes it.
 5. **A claim that stops being true is deleted or corrected, not annotated.** The record of why is
    `doc/adr/` and `doc/history/`.
 6. **A bug found while drawing a diagram is reported, not fixed in the same change**: the diagram
    says what the code does, and a bug is a gap between that and what the standard says.
+
+## Run it
+
+The running example is `doc/teaching/fixtures/av-in-times-roman.pdf`, the three objects above with
+the catalog, the page tree and the cross-reference table a file needs. Draw it at scale 2, and read
+its text back:
+
+```sh
+cargo run -p pdf-model --example render_at -- doc/teaching/fixtures/av-in-times-roman.pdf 1 2 av.png
+cargo run -p pdf-model --example readback -- doc/teaching/fixtures/av-in-times-roman.pdf
+```
+
+The first prints `400x1520` and writes the drawing, the first `AV` filled and the second an
+outline; the second prints the three lines [The running example](#the-running-example) quotes, ending
+`--- 4 glyph(s) marked the page; 0 code(s) §9.10.2 could not name`. The examples are
+`crates/pdf-model/examples/render_at.rs` and `crates/pdf-model/examples/readback.rs`.
