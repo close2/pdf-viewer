@@ -67,6 +67,7 @@ pub struct Anchored {
     length: usize,
     revocation: Revocation,
     revocation_issued: Option<Instant>,
+    revocation_issuer: Option<CertifiedKey>,
     keys: Vec<CertifiedKey>,
     responders: Vec<Responder>,
     standing: Standing,
@@ -139,10 +140,12 @@ impl Anchored {
                 keys,
                 responders,
                 revocation_issued,
+                revocation_issuer,
             } => Some(Self {
                 length: *length,
                 revocation: revocation.clone(),
                 revocation_issued: *revocation_issued,
+                revocation_issuer: *revocation_issuer,
                 keys: keys.clone(),
                 responders: responders.clone(),
                 standing: Standing::Local,
@@ -197,6 +200,13 @@ impl Anchored {
     #[must_use]
     pub const fn revocation_issued(&self) -> Option<Instant> {
         self.revocation_issued
+    }
+
+    /// The certificate the document carries that an end-entity anchor's revocation was asked
+    /// through ([`Trust::Anchored::revocation_issuer`], ADR 4160).
+    #[must_use]
+    pub const fn revocation_issuer(&self) -> Option<&CertifiedKey> {
+        self.revocation_issuer.as_ref()
     }
 }
 
@@ -483,6 +493,7 @@ pub struct Valid {
     path_length: usize,
     revocation: Revocation,
     revocation_issued: Option<Instant>,
+    revocation_issuer: Option<CertifiedKey>,
     keys: Vec<CertifiedKey>,
     responders: Vec<Responder>,
     when: BestSignatureTime,
@@ -525,6 +536,14 @@ impl Valid {
     #[must_use]
     pub const fn revocation_issued(&self) -> Option<Instant> {
         self.revocation_issued
+    }
+
+    /// Where the signer's certificate is itself the anchor, the certificate the document carries
+    /// that its revocation was asked through ([`Trust::Anchored::revocation_issuer`], ADR 4160);
+    /// `None` on a path of one or more certificates, whose issuers are the path's.
+    #[must_use]
+    pub const fn revocation_issuer(&self) -> Option<&CertifiedKey> {
+        self.revocation_issuer.as_ref()
     }
 
     /// RFC 5280 section 6.1.1's input (b): the instant the path was validated at.
@@ -720,6 +739,7 @@ impl Verdict {
             path_length: anchored.path_length(),
             revocation: anchored.revocation().clone(),
             revocation_issued: anchored.revocation_issued(),
+            revocation_issuer: anchored.revocation_issuer().copied(),
             keys: anchored.keys().to_vec(),
             responders: anchored.responders().to_vec(),
             when,

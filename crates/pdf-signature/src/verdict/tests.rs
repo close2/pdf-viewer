@@ -592,6 +592,7 @@ fn a_proof_in_hand_is_not_a_verdict() {
         keys: Vec::new(),
         responders: Vec::new(),
         revocation_issued: None,
+        revocation_issuer: None,
     })
     .expect("an anchored trust is a proof");
     assert_eq!(
@@ -617,6 +618,7 @@ fn a_proof_in_hand_is_not_a_verdict() {
         keys: Vec::new(),
         responders: Vec::new(),
         revocation_issued: None,
+        revocation_issuer: None,
     })
     .expect("an anchored trust is a proof");
     assert_eq!(
@@ -653,6 +655,7 @@ fn a_verification_answers_for_the_bytes_only_where_it_is_over_them() {
         keys: Vec::new(),
         responders: Vec::new(),
         revocation_issued: None,
+        revocation_issuer: None,
     })
     .expect("an anchored trust is a proof");
     let verified_over = |over| crate::signature::Authenticity::Verified {
@@ -827,6 +830,7 @@ fn a_certificate_on_hold_is_undetermined_whatever_the_host_accepts() {
         keys: Vec::new(),
         responders: Vec::new(),
         revocation_issued: None,
+        revocation_issuer: None,
     })
     .expect("an anchored trust is a proof");
     for acceptance in [
@@ -904,6 +908,7 @@ fn a_revocation_after_a_proven_instant_does_not_reach_the_signature() {
             keys: Vec::new(),
             responders: Vec::new(),
             revocation_issued: None,
+            revocation_issuer: None,
         })
         .expect("an anchored trust is a proof")
     };
@@ -1006,6 +1011,7 @@ fn only_an_anchored_trust_is_a_proof() {
             keys: Vec::new(),
             responders: Vec::new(),
             revocation_issued: None,
+            revocation_issuer: None,
         })
         .is_some()
     );

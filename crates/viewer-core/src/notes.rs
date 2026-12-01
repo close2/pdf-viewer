@@ -855,6 +855,7 @@ fn signatures(
     // signature needs to know whether the document states a time this program could establish.
     let store = pdf_signature::signature::security_store(document);
     let material = store.material();
+    let stored: Vec<&[u8]> = store.certificates.iter().map(AsRef::as_ref).collect();
     let chain = pdf_signature::timestamp::chain(
         document,
         &reading.anchors,
@@ -889,6 +890,7 @@ fn signatures(
         let asked = Asked {
             anchors: &reading.anchors,
             material: &material,
+            stored: &stored,
             when,
             acceptance: trust.acceptance,
             rules: trust.lists.rules(),
@@ -966,6 +968,9 @@ struct Asked<'a> {
     anchors: &'a pdf_signature::trust::TrustAnchors<'a>,
     /// §12.8.4's CRLs and OCSP responses, out of this document.
     material: &'a pdf_signature::revocation::Material<'a>,
+    /// §12.8.4's store's `/Certs`, as DER: candidates for the signer's path beside the signature's
+    /// own certificates, and where a listed signer's issuer may be (ADR 4160).
+    stored: &'a [&'a [u8]],
     /// Section 6.1.1's input (b), and which instant it is depends on the document.
     ///
     /// ETSI EN 319 102-1 clause 5.5.4's best-signature-time: the reader's clock unless a token
@@ -2413,6 +2418,9 @@ fn modifications(compared: &Compared, notes: &mut Vec<String>) {
         ranked_by_level(comparison, level, notes);
     }
     if let Some(rights) = &compared.rights {
+        if let Some(restated) = compared.rights_restated {
+            notes.push(rights_restated_sentence(restated));
+        }
         ranked_by_rights(comparison, rights, notes);
     }
     for transform in &compared.field_mdps {
@@ -2478,6 +2486,8 @@ struct Compared {
     /// §12.8.2.3's rights, where this signature is a `/UR3` one: those the revision it signed
     /// states, and the current catalog's only where the signed one states none (ADR 4063).
     rights: Option<pdf_signature::signature::UsageRights>,
+    /// What a later revision changed about those rights, where it changed anything (ADR 4159).
+    rights_restated: Option<RightsRestated>,
     /// §12.8.2.4's transforms this signature states (review 2319 G02).
     field_mdps: Vec<pdf_signature::signature::FieldMdp>,
     /// `None` where there is nothing to compare: the range covers the whole file and no transform
@@ -2539,17 +2549,33 @@ impl Compared {
         // revision the signature signed, which a later catalog cannot widen, narrow or drop
         // (ADR 4063). Where the two states cannot be compared, the current catalog's reading is
         // all there is, and the comparison's refusal already withholds the word.
-        let rights = match comparison.as_ref() {
+        let (rights, rights_restated) = match comparison.as_ref() {
             Some(Ok(comparison)) if grants_rights => {
-                pdf_signature::signature::usage_rights_of(comparison.signed_revision(), signature)
-                    .or(current_rights)
+                let signed = comparison.signed_revision();
+                let signed_rights = pdf_signature::signature::usage_rights_of(signed, signature);
+                let named_then = pdf_signature::signature::permissions(signed)
+                    .usage_rights_signature
+                    .as_ref()
+                    == Some(signature);
+                let named_now = permissions.usage_rights_signature.as_ref() == Some(signature);
+                // A catalog that stops naming the signature also stops stating its rights, so the
+                // dropped entry is said before the rights it took with it.
+                let restated = match (&signed_rights, &current_rights) {
+                    (None, Some(_)) => Some(RightsRestated::StatedOnlyLater),
+                    (Some(_), _) if named_then && !named_now => Some(RightsRestated::NoLongerNamed),
+                    (Some(_), None) => Some(RightsRestated::NoTransform),
+                    (Some(then), Some(now)) if then != now => Some(RightsRestated::Restated),
+                    _ => None,
+                };
+                (signed_rights.or(current_rights), restated)
             }
-            _ => current_rights,
+            _ => (current_rights, None),
         };
         Self {
             level,
             restated,
             rights,
+            rights_restated,
             field_mdps,
             comparison,
         }
@@ -2680,6 +2706,46 @@ fn restated_sentence(restated: Restated, level: pdf_signature::signature::Modifi
              changes are ranked against it all the same",
             stated_level(level)
         ),
+    }
+}
+
+/// What a revision after a usage rights signature changed about the rights it grants (ADR 4159).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RightsRestated {
+    /// The signed revision's permissions dictionary named the signature in `/UR3`, and the
+    /// current one does not.
+    NoLongerNamed,
+    /// The current file states other Table 258 rights for the same signature.
+    Restated,
+    /// The current file names the signature and states no UR transform for it.
+    NoTransform,
+    /// The signed revision states no rights for the signature and a later one does.
+    StatedOnlyLater,
+}
+
+/// The sentence for [`RightsRestated`]: §12.8.2.3's rights are what the signed revision states
+/// (ADR 4063), and what a later revision wrote about them is said beside the ranking, as
+/// [`restated_sentence`] says it of a certification (ADR 4159).
+fn rights_restated_sentence(restated: RightsRestated) -> String {
+    const RANKED: &str =
+        "the changes are ranked against the rights the signed revision states (§12.8.2.3)";
+    match restated {
+        RightsRestated::NoLongerNamed => format!(
+            "the revision that signature signed names it in its permissions dictionary's UR3 \
+             entry, and a later revision no longer names it there; {RANKED}"
+        ),
+        RightsRestated::Restated => format!(
+            "the revision that signature signed grants Table 258's rights in its /UR3, and a later \
+             revision restates them; {RANKED}"
+        ),
+        RightsRestated::NoTransform => format!(
+            "the revision that signature signed grants Table 258's rights in its /UR3, and a later \
+             revision no longer states a UR transform for it; {RANKED}"
+        ),
+        RightsRestated::StatedOnlyLater => "the revision that signature signed grants no Table \
+             258 rights through it, and a later revision does; those rights are not the signer's, \
+             and the changes are ranked against them all the same (§12.8.2.3)"
+            .to_owned(),
     }
 }
 
@@ -3106,7 +3172,8 @@ fn trust_as_of(
         // §12.8.5's document timestamp, and any proof a later build names.
         _ => Basis::Unstated,
     };
-    signature.trust_under(
+    signature.trust_beside(
+        asked.stored,
         anchors,
         asked.material,
         asked.when.at(),
@@ -3319,7 +3386,12 @@ fn valid_sentence(
                 statements_sentence(&listing.statements),
                 qualification_sentence(&listing.qualification),
                 level_sentence(level)
+            ) + &anchor_revocation_sentence(
+                valid.path_length(),
+                valid.revocation_issuer().is_some(),
+                valid.revocation(),
             )
+            .map_or_default(|said| format!(". {said}"))
         }
         // Every other standing — the reader's own anchors, and any a later build adds — is said
         // in the local words, which never claim more than the reader's own setting granted.
@@ -3330,6 +3402,56 @@ fn valid_sentence(
              your anchors that make the word sayable"
         ),
     }
+}
+
+/// Where the signer's certificate is itself the listed identity, which revocation was asked and
+/// through what (ADR 4160): a path of no certificates has no issuer on it, so the status is asked
+/// through the certificate the document carries that issued it, from the CRLs and OCSP responses
+/// the document holds — this program fetches none. `issuer_carried` is whether the document
+/// carries that certificate ([`pdf_signature::verdict::Valid::revocation_issuer`]). `None` on a
+/// path of one or more certificates, whose revocation is the path's.
+fn anchor_revocation_sentence(
+    path_length: usize,
+    issuer_carried: bool,
+    revocation: &pdf_signature::revocation::Revocation,
+) -> Option<String> {
+    use pdf_signature::revocation::{Evidence, Revocation};
+    const ANCHOR: &str = "The signer's own certificate is the identity the list publishes";
+    const CLAUSE: &str = "(RFC 5280 section 6.1.3 (a)(3), ETSI EN 319 102-1 clause 5.2.6.4)";
+    if path_length != 0 {
+        return None;
+    }
+    let evidence = |from: &Evidence| match from {
+        Evidence::CertificateRevocationList => "a CRL",
+        Evidence::OcspResponse => "an OCSP response",
+        // Any kind a later build adds, in the words that claim least.
+        _ => "material",
+    };
+    Some(match (issuer_carried, revocation) {
+        (false, _) => format!(
+            "{ANCHOR}, and its revocation was not asked: the document carries no certificate that \
+             issued it {CLAUSE}"
+        ),
+        (true, Revocation::NotChecked) => format!(
+            "{ANCHOR}, and its revocation was not asked: the document carries the certificate \
+             that issued it but no CRL or OCSP response {CLAUSE}"
+        ),
+        (true, Revocation::Good { from, .. }) => format!(
+            "{ANCHOR}, and its revocation was asked through the certificate that issued it, which \
+             the document carries: {} the document holds says it is not revoked {CLAUSE}",
+            evidence(from)
+        ),
+        (true, Revocation::Unknown { why, .. }) => format!(
+            "{ANCHOR}, and its revocation was asked through the certificate that issued it, which \
+             the document carries, and the document's material does not answer: {why} {CLAUSE}"
+        ),
+        // A revocation after the instant the signature was validated at (EN 319 102-1 clause
+        // 5.5.4 step 4) a)), and any answer a later build adds.
+        (true, _) => format!(
+            "{ANCHOR}, and its revocation was asked through the certificate that issued it, which \
+             the document carries, from the CRLs and OCSP responses the document holds {CLAUSE}"
+        ),
+    })
 }
 
 /// ETSI TS 119 172-4 clause 4.4.2's answer for a listed valid signature, with the requirement that
@@ -4729,6 +4851,116 @@ mod tests {
                            ranked — object(s) 1"
             ),
             "the catalog rewritten without /Perms is a change Table 258 ranks: {said}"
+        );
+    }
+
+    /// **A listed signer's revocation is said with the route it was asked by** (ADR 4160): through
+    /// the issuer the document carries and the material it holds, or not at all and why — never a
+    /// path of no certificates read as a status checked.
+    #[test]
+    fn a_listed_signers_revocation_is_said_with_the_issuer_it_was_asked_through() {
+        use pdf_signature::revocation::{Evidence, Revocation};
+        let good = Revocation::Good {
+            from: Evidence::OcspResponse,
+            covered: 1,
+        };
+        let said = super::anchor_revocation_sentence(0, true, &good).expect("a path of none");
+        assert!(
+            said.contains(
+                "asked through the certificate that issued it, which the document carries: an \
+                 OCSP response the document holds says it is not revoked"
+            ),
+            "{said}"
+        );
+        let said = super::anchor_revocation_sentence(0, false, &Revocation::NotChecked)
+            .expect("a path of none");
+        assert!(
+            said.contains("not asked: the document carries no certificate that issued it"),
+            "{said}"
+        );
+        let said = super::anchor_revocation_sentence(0, true, &Revocation::NotChecked)
+            .expect("a path of none");
+        assert!(said.contains("but no CRL or OCSP response"), "{said}");
+        // The control: a path of one certificate or more says nothing here, its issuers are on it.
+        assert_eq!(super::anchor_revocation_sentence(1, false, &good), None);
+    }
+
+    /// **What a later revision did to a `/UR3` is said beside the ranking** (ADR 4159), as ADR
+    /// 4058 says it for a certification: §12.8.2.3's rights are the signer's, read from the
+    /// revision the signature signed, so a catalog that stops naming the signature, or a
+    /// signature dictionary rewritten to grant more, is a later revision's word about them and a
+    /// reader is told it was written.
+    #[test]
+    fn what_a_later_revision_did_to_a_usage_rights_signature_is_said_beside_it() {
+        let signature = "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
+                         /Reference [ << /Type /SigRef /TransformMethod /UR3 /TransformParams \
+                         << /Type /TransformParams /V /2.2 /P true /Annots [/Create] >> >> ] \
+                         /ByteRange [0000000000 0000000000 0000000000 0000000000] \
+                         /Contents <00112233445566778899aabbccddeeff> >>";
+        let catalog = "<< /Type /Catalog /Pages 2 0 R /Perms << /UR3 4 0 R >> >>";
+        let annotation = (6, "<< /Type /Annot /Subtype /Text /Rect [1 1 6 6] >>");
+
+        // The catalog rewritten without `/Perms`.
+        let mut bytes = signed_document(catalog, signature);
+        append(
+            &mut bytes,
+            &[(1, "<< /Type /Catalog /Pages 2 0 R >>"), annotation],
+        );
+        let document = Document::open(bytes).expect("a valid file");
+        let said = about(&document, &crate::TrustPolicy::default())
+            .notes
+            .join("\n");
+        assert!(
+            said.contains(
+                "the revision that signature signed names it in its permissions dictionary's \
+                 UR3 entry, and a later revision no longer names it there"
+            ),
+            "{said}"
+        );
+
+        // The signature dictionary rewritten, the same signature, to grant `Delete` as well.
+        let signed = signed_document(catalog, signature);
+        let text = String::from_utf8(signed.clone()).expect("ascii");
+        let range_at = text.find("/ByteRange [").expect("a range");
+        let range_end = text[range_at..].find(']').expect("a closed range");
+        let range = &text[range_at..range_at.saturating_add(range_end).saturating_add(1)];
+        let widened = signature
+            .replace("/Annots [/Create]", "/Annots [/Create /Delete]")
+            .replace(
+                "/ByteRange [0000000000 0000000000 0000000000 0000000000]",
+                range,
+            );
+        let mut bytes = signed;
+        append(&mut bytes, &[(4, &widened), annotation]);
+        let document = Document::open(bytes).expect("a valid file");
+        assert!(
+            pdf_signature::signature::permissions(&document)
+                .usage_rights_signature
+                .is_some(),
+            "the control: the current catalog still names the signature"
+        );
+        let said = about(&document, &crate::TrustPolicy::default())
+            .notes
+            .join("\n");
+        assert!(
+            said.contains(
+                "the revision that signature signed grants Table 258's rights in its /UR3, and a \
+                 later revision restates them"
+            ),
+            "{said}"
+        );
+
+        // The control (trap 13): with nothing restated, neither sentence is said.
+        let mut bytes = signed_document(catalog, signature);
+        append(&mut bytes, &[annotation]);
+        let document = Document::open(bytes).expect("a valid file");
+        let said = about(&document, &crate::TrustPolicy::default())
+            .notes
+            .join("\n");
+        assert!(
+            !said.contains("a later revision no longer names it there")
+                && !said.contains("a later revision restates them"),
+            "{said}"
         );
     }
 

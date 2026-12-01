@@ -566,9 +566,11 @@ pub enum EndEntityAnchors {
     ///
     /// This is the reader's own verdict (ISO 32000-2 §12.8.3.4.5 (b)), where a list naming the
     /// signer's certificate as a service identity is a constraint of the EU validation and not
-    /// a waiver of the signer's validity (review 2388 Y11, ADR 4059). Revocation stays
-    /// [`Revocation::NotChecked`] — no issuer's key is on the path to verify a status with — and
-    /// [`crate::verdict::Acceptance::RevocationMustBeGood`] refuses that.
+    /// a waiver of the signer's validity (review 2388 Y11, ADR 4059). No issuer's key is on a
+    /// path of no certificates, so the anchor's revocation is asked through the certificate the
+    /// caller's `others` carry that issued it, where one does ([`Trust::Anchored`]'s
+    /// `revocation_issuer`, ADR 4160); with none it is [`Revocation::NotChecked`], which
+    /// [`crate::verdict::Acceptance::RevocationMustBeGood`] refuses.
     Current,
 }
 
@@ -585,6 +587,98 @@ fn represents_an_anchor(target: &Certificate<'_>, anchors: &TrustAnchors<'_>) ->
         && anchors.anchors().iter().any(|anchor| {
             anchor.name == target.subject && anchor.key_bits == target.public_key_bits
         })
+}
+
+/// What [`anchor_revocation`] asked about an end-entity anchor.
+struct AnchorRevocation {
+    /// The status, [`Revocation::NotChecked`] where no issuer is carried or no material supplied.
+    revocation: Revocation,
+    /// The issue instant of the information that decided it.
+    issued: Option<Instant>,
+    /// The delegated responders the material names about it.
+    responders: Vec<Responder>,
+    /// The issuer it was asked through.
+    issuer: Option<CertifiedKey>,
+}
+
+/// An end-entity anchor's revocation, asked through the certificate among `others` that issued it
+/// (ADR 4160).
+///
+/// RFC 5280 section 6.1.3 (a)(3) asks a certificate's status of its issuer, and section 6.3.3
+/// verifies a CRL under the issuer's key; a path of no certificates has no issuer on it. The
+/// certificate taken is one the document carries whose subject is the anchor's issuer name, whose
+/// key the anchor's own signature verifies under — so it is the key that issued the anchor and no
+/// other — and which section 6.1.4 (k), (n) and 6.1.3 (a)(2) would admit as an issuer at `at`: a
+/// version 3 certification authority whose key usage permits signing certificates, current at the
+/// instant asked about. The first such certificate is asked; with none, or with no material, the
+/// status is [`Revocation::NotChecked`] and a reader is told which of the two it was.
+fn anchor_revocation(
+    target: &Certificate<'_>,
+    others: &[Certificate<'_>],
+    material: &Material<'_>,
+    at: Instant,
+    issuance: revocation::Issuance,
+) -> AnchorRevocation {
+    let issuer = others
+        .iter()
+        .take(MAX_CANDIDATES)
+        .filter(|candidate| candidate.tbs != target.tbs && candidate.subject == target.issuer)
+        .filter(|candidate| {
+            candidate.version >= 3
+                && candidate
+                    .extensions
+                    .basic_constraints
+                    .is_some_and(|constraints| constraints.ca)
+                && candidate
+                    .extensions
+                    .key_usage
+                    .is_none_or(KeyUsage::key_cert_sign)
+                && candidate
+                    .validity
+                    .is_some_and(|validity| validity.includes(at))
+        })
+        .find(|candidate| matches!(verify_certificate(target, candidate.public_key), Ok(true)));
+    let Some(issuer) = issuer else {
+        return AnchorRevocation {
+            revocation: Revocation::NotChecked,
+            issued: None,
+            responders: Vec::new(),
+            issuer: None,
+        };
+    };
+    let key = Some(CertifiedKey::of(issuer, None));
+    if material.is_empty() {
+        return AnchorRevocation {
+            revocation: Revocation::NotChecked,
+            issued: None,
+            responders: Vec::new(),
+            issuer: key,
+        };
+    }
+    let subject = Subject {
+        issuer: target.issuer,
+        serial_number: target.serial_number,
+        issuer_name: issuer.subject_encoding,
+        issuer_key_bits: issuer.public_key_bits,
+        issuer_key: issuer.public_key,
+        issuer_key_usage: issuer.extensions.key_usage,
+        position: 0,
+    };
+    let (revocation, issued_at) =
+        revocation::status_within_issued(&subject, material, at, issuance);
+    let responders = revocation::delegated_responders(&subject, material)
+        .into_iter()
+        .map(|(delegate, algorithm)| Responder {
+            about: 0,
+            key: CertifiedKey::of(&delegate, Some(algorithm)),
+        })
+        .collect();
+    AnchorRevocation {
+        revocation,
+        issued: issued_at,
+        responders,
+        issuer: key,
+    }
 }
 
 /// What [`validate_constrained`] answers: the verdict, the path, and section 6.1.6's policy output.
@@ -634,6 +728,12 @@ pub enum Trust {
         /// instance, [`revocation::status_within_issued`] — or `None` where none answered about
         /// it: what ETSI TS 119 172-4 REQ-4.5-01 i) measures the freshness of (ADR 4013).
         revocation_issued: Option<Instant>,
+        /// The key and validity of the certificate a target that is itself an anchor had its
+        /// revocation asked through ([`EndEntityAnchors::Current`]): the issuer the document
+        /// carries whose key signed the target, so that a reader is told which authority the
+        /// status rests on (ADR 4160). `None` on every path of one or more certificates — their
+        /// issuers are the path's — and where the document carries no such issuer.
+        revocation_issuer: Option<CertifiedKey>,
     },
     /// No path from the signer's certificate to any supplied anchor could be built.
     ///
@@ -875,6 +975,19 @@ pub fn validate_constrained<'p, 'c: 'p>(
                     policies: Policies::default(),
                 };
             }
+            let asked = anchor_revocation(target, others, material, at, inputs.revocation_issuance);
+            return Validation {
+                trust: Trust::Anchored {
+                    length: 0,
+                    revocation: asked.revocation,
+                    keys: Vec::new(),
+                    responders: asked.responders,
+                    revocation_issued: asked.issued,
+                    revocation_issuer: asked.issuer,
+                },
+                path: Vec::new(),
+                policies: Policies::default(),
+            };
         }
         return Validation {
             trust: Trust::Anchored {
@@ -883,6 +996,7 @@ pub fn validate_constrained<'p, 'c: 'p>(
                 keys: Vec::new(),
                 responders: Vec::new(),
                 revocation_issued: None,
+                revocation_issuer: None,
             },
             path: Vec::new(),
             policies: Policies::default(),
@@ -917,6 +1031,7 @@ pub fn validate_constrained<'p, 'c: 'p>(
                 keys: CertifiedKey::of_path(&validated),
                 responders: std::mem::take(&mut search.responders),
                 revocation_issued: search.revocation_issued,
+                revocation_issuer: None,
             },
             path: validated,
             policies: search.policies,

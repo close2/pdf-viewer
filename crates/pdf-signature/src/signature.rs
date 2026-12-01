@@ -1574,6 +1574,28 @@ impl Signature {
         purpose: trust::Purpose,
         inputs: &trust::PathInputs,
     ) -> Trust {
+        self.trust_beside(&[], anchors, material, at, purpose, inputs)
+    }
+
+    /// [`Self::trust_under`], with the certificates §12.8.4's document security store holds
+    /// offered beside the signature's own.
+    ///
+    /// §12.8.4.2 puts them in either place — "certificates, CRLs and OCSP responses, when not
+    /// already present in the signature, shall be stored in a document security store (DSS)" — so
+    /// a certificate the path needs may be in the store alone, as the store's CRLs and OCSP
+    /// responses already are in `material`. The one a listed end-entity signer's revocation is
+    /// asked through is such a certificate (ADR 4160). `stored` is the store's `/Certs`, as DER;
+    /// one that does not parse is not a candidate.
+    #[must_use]
+    pub fn trust_beside(
+        &self,
+        stored: &[&[u8]],
+        anchors: &TrustAnchors<'_>,
+        material: &crate::revocation::Material<'_>,
+        at: Instant,
+        purpose: trust::Purpose,
+        inputs: &trust::PathInputs,
+    ) -> Trust {
         if anchors.is_empty() {
             return Trust::NoAnchorSupplied;
         }
@@ -1584,12 +1606,12 @@ impl Signature {
         // the entry for a PAdES signature, which is why the two routes cannot be tried in turn:
         // the sub-filter decides which one a file meant.
         if self.sub_filter.as_deref() == Some("adbe.x509.rsa_sha1") {
-            return self.chain_trust(anchors, material, at, purpose, inputs);
+            return self.chain_trust(stored, anchors, material, at, purpose, inputs);
         }
         let Ok(cms) = self.signed_data() else {
             return Trust::NoPathToAnyAnchor { examined: 0 };
         };
-        cms_trust(&cms, anchors, material, at, purpose, inputs)
+        cms_trust_beside(&cms, stored, anchors, material, at, purpose, inputs)
     }
 
     /// The signer's certificate as DER: `/Cert`'s first entry for §12.8.3.2's value, and for a CMS
@@ -1630,6 +1652,7 @@ impl Signature {
     /// carry §12.8.3.3.2's attribute; §12.8.4's store is the only supply, and it is the caller's.
     fn chain_trust(
         &self,
+        stored: &[&[u8]],
         anchors: &TrustAnchors<'_>,
         material: &crate::revocation::Material<'_>,
         at: Instant,
@@ -1642,13 +1665,12 @@ impl Signature {
         let Ok(target) = x509::parse(first) else {
             return Trust::NoPathToAnyAnchor { examined: 0 };
         };
-        let others: Vec<_> = self
+        let carried = self
             .chain
             .iter()
             .skip(1)
-            .filter_map(|entry| x509::parse(entry).ok())
-            .filter(|candidate| candidate.tbs != target.tbs)
-            .collect();
+            .filter_map(|entry| x509::parse(entry).ok());
+        let others = with_stored(carried, stored, &target);
         trust::validate_constrained(&target, &others, anchors, material, at, purpose, inputs).trust
     }
 
@@ -2381,6 +2403,36 @@ pub(crate) fn cms_trust(
     purpose: trust::Purpose,
     inputs: &trust::PathInputs,
 ) -> Trust {
+    cms_trust_beside(cms, &[], anchors, material, at, purpose, inputs)
+}
+
+/// The candidates a path from `target` is built from: the certificates the signature carried, then
+/// `stored`, §12.8.4's store's (ADR 4160), each once and none the target itself.
+fn with_stored<'c>(
+    carried: impl Iterator<Item = x509::Certificate<'c>>,
+    stored: &[&'c [u8]],
+    target: &x509::Certificate<'_>,
+) -> Vec<x509::Certificate<'c>> {
+    let mut others: Vec<x509::Certificate<'c>> = Vec::new();
+    for candidate in carried.chain(stored.iter().filter_map(|entry| x509::parse(entry).ok())) {
+        if candidate.tbs != target.tbs && others.iter().all(|seen| seen.tbs != candidate.tbs) {
+            others.push(candidate);
+        }
+    }
+    others
+}
+
+/// [`cms_trust`], with §12.8.4's store's certificates offered beside the `SignedData`'s own
+/// ([`Signature::trust_beside`]).
+fn cms_trust_beside(
+    cms: &SignedData<'_>,
+    stored: &[&[u8]],
+    anchors: &TrustAnchors<'_>,
+    material: &crate::revocation::Material<'_>,
+    at: Instant,
+    purpose: trust::Purpose,
+    inputs: &trust::PathInputs,
+) -> Trust {
     // §12.8.4's store and §12.8.3.3.2's signed attribute are one supply, and §12.8.4.2 is
     // what puts the material in two places rather than one: "Some of this information, i.e.
     // certificates, CRLs and OCSP responses, when not already present in the signature, shall
@@ -2397,12 +2449,11 @@ pub(crate) fn cms_trust(
     // Every certificate the object carries but the signer's own. A path may not hold one
     // certificate twice (RFC 5280 section 6.1) and the target is already in it, so offering it
     // again as a candidate issuer would only make the search reject it a second time.
-    let others: Vec<_> = cms
+    let carried = cms
         .certificates
         .iter()
-        .filter_map(|entry| x509::read(*entry).ok())
-        .filter(|candidate| candidate.tbs != target.tbs)
-        .collect();
+        .filter_map(|entry| x509::read(*entry).ok());
+    let others = with_stored(carried, stored, &target);
     trust::validate_constrained(&target, &others, anchors, &material, at, purpose, inputs).trust
 }
 
@@ -6695,6 +6746,28 @@ mod tests {
                 over: Signed::TheDocumentsBytes,
             },
             "and the step's verdict is decisive in the other direction too"
+        );
+    }
+
+    /// §12.8.4.2's store is a second place a path's certificates may be (ADR 4160): its `/Certs`
+    /// are offered after the signature's own, each certificate once, the target never, and bytes
+    /// that are not a certificate not at all.
+    #[test]
+    fn the_stores_certificates_are_candidates_beside_the_signatures_own() {
+        use crate::revocation::tests::fixtures as hierarchy;
+        let ca = hex(hierarchy::CA);
+        let leaf = hex(hierarchy::GOOD_LEAF);
+        let target = crate::x509::parse(&leaf).expect("the fixture leaf");
+        let carried = [crate::x509::parse(&ca).expect("the fixture CA")];
+        let stored: [&[u8]; 4] = [&ca, &leaf, b"not a certificate", &ca];
+        let others = super::with_stored(carried.iter().copied(), &stored, &target);
+        assert_eq!(others.len(), 1, "the CA once, from either place");
+
+        let others = super::with_stored(std::iter::empty(), &stored, &target);
+        assert_eq!(others.len(), 1, "the store alone supplies it");
+        assert_eq!(
+            others.first().map(|found| found.tbs),
+            carried.first().map(|ca| ca.tbs)
         );
     }
 }
