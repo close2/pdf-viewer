@@ -301,6 +301,7 @@ fn a_locally_valid_signature_has_no_level() {
         material: &Material::none(),
         timestamps: Timestamps::None,
         rules: Rules::default(),
+        stored: &[],
     };
     assert_eq!(determine(valid, &asked), None);
 }
@@ -324,7 +325,7 @@ fn a_listed_path_valid_only_by_the_hosts_acceptance_is_not_total_passed() {
             .expect("the written list reads"),
     ];
     let at = crate::verdict::tests::AT;
-    let found = crate::trusted_list::listed_anchors(&lists, &signature, at);
+    let found = crate::trusted_list::listed_anchors(&lists, &signature, &[], at);
     let [(listing, identities)] = found.as_slice() else {
         panic!("one service issued the signer: {found:?}");
     };
@@ -355,6 +356,7 @@ fn a_listed_path_valid_only_by_the_hosts_acceptance_is_not_total_passed() {
         material: &Material::none(),
         timestamps: Timestamps::None,
         rules: Rules::default(),
+        stored: &[],
     };
     assert_eq!(
         determine(valid, &asked),
@@ -484,7 +486,7 @@ fn level_of(signature: &str, identity: &str, crl: Option<&str>, rules: Rules) ->
     let crls: Vec<&[u8]> = crl.iter().map(Vec::as_slice).collect();
     let material = Material::read(&crls, &[]);
     assert!(material.refused.is_empty(), "{:?}", material.refused);
-    let found = crate::trusted_list::listed_anchors(&lists, &signature, LISTED_AT);
+    let found = crate::trusted_list::listed_anchors(&lists, &signature, &[], LISTED_AT);
     let [(listing, identities)] = found.as_slice() else {
         panic!("one service issued the signer: {found:?}");
     };
@@ -528,6 +530,7 @@ fn level_of(signature: &str, identity: &str, crl: Option<&str>, rules: Rules) ->
             material: &material,
             timestamps: Timestamps::None,
             rules,
+            stored: &[],
         },
     )
 }
@@ -1001,3 +1004,219 @@ fn the_freshness_of_the_revocation_information_used_is_measured_from_the_best_si
     assert_eq!(freshness.seconds_after_best_signature_time(), -43_200);
     assert_eq!(valid_under(None).revocation_issued(), None);
 }
+
+/// §12.8.4.2 puts a certificate "not already present in the signature" in the document security
+/// store, so clause 4.2's validation builds its path over the store's `/Certs` as the reader's own
+/// run does (ADR 4196). [`STORED_SIGNATURE`] carries its signer alone, and the authority between it
+/// and the listed root is in the store: with the store, clause 4.3 finds the service and the path
+/// of two certificates has a good status from each issuer's CRL, so the validation passes and
+/// Annex A's type is the advanced one. The control determines the same valid signature without the
+/// store, and finds no path to the listed identity.
+#[test]
+fn the_stores_certificates_build_the_path_clause_4_2_validates() {
+    let level = stored_level(true).expect("a listed path has a level");
+    assert_eq!(
+        level,
+        Level {
+            answer: Answer::Indeterminate,
+            decided_by: Requirement::Certificate,
+            certificate: None,
+            total_passed: true,
+        }
+    );
+    assert_eq!(level.annex_a(), Some(Type::Advanced));
+    let without = stored_level(false).expect("a listed path has a level");
+    assert!(!without.total_passed, "{without:?}");
+}
+
+/// [`STORED_SIGNATURE`]'s verdict as the reader reaches it — the list publishing [`STORED_ROOT`],
+/// the store holding [`STORED_INTERMEDIATE`], both CRLs as the material, nothing short of a good
+/// status accepted — and its level, determined with the store where `with_store` and with none
+/// otherwise.
+fn stored_level(with_store: bool) -> Option<Level> {
+    use crate::trusted_list::tests::{GRANTED_AT_LATER, Written, list_xml};
+    let (document, signature) =
+        crate::verdict::tests::opened(crate::verdict::tests::fixtures::document(STORED_SIGNATURE));
+    let root = crate::x509_fixtures::hex(STORED_ROOT);
+    let intermediate = crate::x509_fixtures::hex(STORED_INTERMEDIATE);
+    let stored: [&[u8]; 1] = [&intermediate];
+    let service = Written {
+        identity: Some(&root),
+        ..GRANTED_AT_LATER
+    };
+    let lists = [
+        TrustedList::read(list_xml("AT", &[("A provider", &[service])]).as_bytes())
+            .expect("the written list reads"),
+    ];
+    let crls = [
+        crate::x509_fixtures::hex(STORED_ROOT_CRL),
+        crate::x509_fixtures::hex(STORED_INTERMEDIATE_CRL),
+    ];
+    let crls: Vec<&[u8]> = crls.iter().map(Vec::as_slice).collect();
+    let material = Material::read(&crls, &[]);
+    assert!(material.refused.is_empty(), "{:?}", material.refused);
+    let found = crate::trusted_list::listed_anchors(&lists, &signature, &stored, LISTED_AT);
+    let [(listing, identities)] = found.as_slice() else {
+        panic!("one service issued the signer through the stored authority: {found:?}");
+    };
+    let parsed: Vec<_> = identities
+        .iter()
+        .map(|der| crate::x509::parse(der).expect("the identity parses"))
+        .collect();
+    let trust = signature.trust_beside(
+        &stored,
+        &TrustAnchors::of(&parsed),
+        &material,
+        LISTED_AT,
+        KeyUse::Unstated,
+        &PathInputs {
+            end_entity_anchors: EndEntityAnchors::Current,
+            ..PathInputs::default()
+        },
+    );
+    let anchored = Anchored::listed(&trust, listing.clone()).expect("the path reaches the anchor");
+    assert_eq!(
+        anchored.path_length(),
+        2,
+        "the signer and the stored authority"
+    );
+    let integrity = signature.integrity(document.bytes());
+    let authenticity = signature.authenticity(document.bytes());
+    let verdict = Verdict::reached(
+        &integrity,
+        &crate::verdict::Binding::whole(),
+        &authenticity,
+        &anchored,
+        Acceptance::RevocationMustBeGood,
+        Timestamps::None,
+        crate::verdict::BestSignatureTime::now(LISTED_AT),
+    );
+    let valid = verdict
+        .valid()
+        .expect("valid: each CRL lists nothing and was issued after the best signature time");
+    determine(
+        valid,
+        &Asked {
+            signature: &signature,
+            integrity: &integrity,
+            binding: &crate::verdict::Binding::whole(),
+            authenticity: &authenticity,
+            lists: &lists,
+            material: &material,
+            timestamps: Timestamps::None,
+            rules: Rules::default(),
+            stored: if with_store { &stored } else { &[] },
+        },
+    )
+}
+
+/// A third root generated for these tests, `C=AT, O=quorra`, 2026 to 2036, which the written list
+/// publishes as the `CA/QC` service's identity, and whose key signs [`STORED_ROOT_CRL`] and issued
+/// [`STORED_INTERMEDIATE`].
+const STORED_ROOT: &str = "\
+    308203573082023fa003020102020101300d06092a864886f70d01010b0500304d310b3009060355040613024154310f\
+    300d060355040a0c0671756f727261312d302b06035504030c2471756f7272612073746f72656420696e7465726d6564\
+    69617465207465737420726f6f74301e170d3236303130313030303030305a170d3336303130313030303030305a304d\
+    310b3009060355040613024154310f300d060355040a0c0671756f727261312d302b06035504030c2471756f72726120\
+    73746f72656420696e7465726d656469617465207465737420726f6f7430820122300d06092a864886f70d0101010500\
+    0382010f003082010a0282010100b422b9eb52b08f66a4e46711e6208595a2bb3e17b1c9268c9f3c94034a20db791c17\
+    b808bcbd6bd8b6ca7b44982c21c71141882f991a8404d05519776c7f7ee2780040d932e3afbb4ff1c09145fb6ef71305\
+    7b3e3da97d79475c964f8101f690f5a87a0c72ca1b748dc37a5016c631903c70f7407a5d9f05dcd34adeceaa395c30a1\
+    d1a41976cde5d6dbd628fd76c43535ae012dd4ae34be6bd670fbaec05cadc61da5b972f3f39d19aff7eb19f355e35e7f\
+    8f656456cb2cee7d1028de9c8780d16b5ac31469c4f0f2036153bd06dcb8cbe27f66dfbf28868d4c2ab988f4264b2de0\
+    1e9ab24b53fdee3f8406cf5fd9c80feb7616522c52157ab2e744520aea850203010001a3423040300f0603551d130101\
+    ff040530030101ff300e0603551d0f0101ff040403020106301d0603551d0e04160414cfb8002609885ae6d238edf396\
+    32ce9c3aeb4bf8300d06092a864886f70d01010b0500038201010021ac36004357b1c2b99ec185361a9fe67c0f8e01eb\
+    6ec7228926af49e6505226ef79e7ee151d386547b7baf5ef8a6cec738d032c2fbaa137b4ded75412ec8a4b2eadc85326\
+    1c06e711f2a120b4799c7c27aac0820397d2b6b845c658e31cb371208b79789d3b005d511cb027fb16240f3bdbd01f8c\
+    f11914a50d7273577ccbbece1809813791d1d59711373d0d5756acc8e35dbf9b4b970ff7236337b216a47fa80168bf94\
+    b87301cb4520bcfe6539ce005381253efca18bbd2053a6df1475b0a37a293a3695c3184a26f8fc23eb1d6c062e8b223d\
+    cf3165538e1ba4232330f679b84a260977ddfddefe6947c170ba763c94ed40737a33873012b4fc27b2c09a";
+
+/// A certification authority [`STORED_ROOT`] issued, `cA` `TRUE`, key usage `keyCertSign` and
+/// `cRLSign`, 2026 to 2036, whose key signs [`STORED_INTERMEDIATE_CRL`] and issued the signer of
+/// [`STORED_SIGNATURE`]. The signature does not carry it: only a store does.
+const STORED_INTERMEDIATE: &str = "\
+    308203553082023da003020102020102300d06092a864886f70d01010b0500304d310b3009060355040613024154310f\
+    300d060355040a0c0671756f727261312d302b06035504030c2471756f7272612073746f72656420696e7465726d6564\
+    69617465207465737420726f6f74301e170d3236303130313030303030305a170d3336303130313030303030305a304b\
+    310b3009060355040613024154310f300d060355040a0c0671756f727261312b302906035504030c2271756f72726120\
+    73746f72656420696e7465726d656469617465207465737420434130820122300d06092a864886f70d01010105000382\
+    010f003082010a0282010100ecf0267d2abcbd40d06683d280adcc8ed35eeab81d8cf42302bb6b5a095e86411f8d4cf2\
+    dd4a9001a644dec002e47b0324dc4825e80d660d2b9a8e324ce67cd7fef920a9d98ada416e1e18f7889c74d9c76491aa\
+    c9bb7cd7454313baea645e14bdc40d64bd5ad449cfc844c3856180e85880d71b904a774f496543b5b0f55479ba338798\
+    1c5857c1d32d0410ffc7f4db881b109c80891a77f1e2ab4ca788bfd6201ff9978a79e2d79c36c6c282770b6c5439cd3d\
+    f6e7353ac1cbec55a9d74126fca08959373af9d1ff211b630065f99139810191e08cb98bb453075eff568c6bbf2db76d\
+    7bf08808ce9c36ba9014d67432a6714ab8ee76e41e8ed0a7ab642fd50203010001a3423040300f0603551d130101ff04\
+    0530030101ff300e0603551d0f0101ff040403020106301d0603551d0e04160414af55bb327190186f6cbc222c72b242\
+    4476f9a83c300d06092a864886f70d01010b05000382010100648048b67318eca14b11c12548075b3ccf991d123c8c3a\
+    47931ef071efaef47d0cad13abddee9b4a9faebbbc9c4fe8f5a8e5c0126914f282e17f8e229d929c799034cc5e9e2b4b\
+    4386659de9c8a31f9251428e560ee66024506f013be4ce79912c5760ef624af027baf7427b39f0a81c62635c69ffe6ae\
+    17b5115d9fd53f3a192b42cd0e02e562e1becf01cb53d72fdfe28b33e34827ce5af6499f7da08d717ae7f28b17dae73c\
+    b16435b10b2637db4d4540a41d9180ca62590eb9e7ab3a166b0b2ac3b47d8df4f11de81c4309877412a593f8bdbfea4e\
+    fb9f525f9146c7e85810cc3a87cb6ce4a87aac39bb702d8d4ed1fbfd25b7d1cf60582ec2c96c8ca336";
+
+/// `openssl cms -sign -binary -md sha256 -cades` over the verdict fixture's signed range, by a
+/// signer [`STORED_INTERMEDIATE`] issued, `C=AT`, 2026 to 2036, stating no QC statement; its
+/// `certificates` field holds the signer's certificate alone.
+const STORED_SIGNATURE: &str = "\
+    3082067206092a864886f70d010702a08206633082065f020101310d300b0609608648016503040201300b06092a8648\
+    86f70d010701a0820347308203433082022ba003020102020103300d06092a864886f70d01010b0500304b310b300906\
+    0355040613024154310f300d060355040a0c0671756f727261312b302906035504030c2271756f7272612073746f7265\
+    6420696e7465726d6564696174652074657374204341301e170d3236303130313030303030305a170d33363031303130\
+    30303030305a303e310b3009060355040613024154312f302d06035504030c2671756f7272612073746f72656420696e\
+    7465726d6564696174652074657374207369676e657230820122300d06092a864886f70d01010105000382010f003082\
+    010a0282010100a03df5dfff0b4bab95b92127aaa0828ee1cc349ac645aac574bc9545d533c8622ac307f72d5f602876\
+    9d88133bc53d954236193ec7186693521f74a71e02d4e739705575d9a089aba1a2dc8da1add45e22dd8dd4de93ea012b\
+    ce5969caa5680bc1687c16b7a527337f2d469a765a9bb1a277a9ca934b0ad6aa951459ed98de7a3ffdb98abe25153616\
+    eee33d2c82b22b1dcc3dd54b3c5203e3c197474390a977c96046cce1f21b589a6ec4767cfc65479ec1cb044ae42d6adf\
+    34b6032d5e63399eece05ac34afc8bd4003e3e8b928da58e4c967647aa0a667abb005173fe8ff23c4291c5d34a78535b\
+    0a3be95f1e7f54056bd365e598ac6a1193ab314d8bd8510203010001a33f303d300c0603551d130101ff04023000300e\
+    0603551d0f0101ff0404030206c0301d0603551d0e04160414bb8006706b16efce8cad2f1c8746e29acd7e9809300d06\
+    092a864886f70d01010b0500038201010014c813c766ee21a9161ce16ca3b414f4bbdff1558e81da9b32c7c2637860a3\
+    fedd533b123faf469e95d377816a97a91dc3a98d2b63f1f901a5b31d818df94ab76a7da9aa5b5d6623ea795e76c05026\
+    9116999fbd06a44c97ed90f4bfcdbed1fe9ac980c4afd5adf28ab5d842048bfff2a7897ada886768a2cafbefa8e77ecc\
+    d0a71d5b6360679f2dd093dfee3629107629f2f4ffcce3e0f497fadf0eca9fea8ae02ec0fb549ba7120bfef86e42bf5b\
+    ab64f2c04080901985f2409e7f379d6dee4285311196635e3ee1251dd2b5d7d80537b35903ae6cd5001506223afa2edb\
+    03c82ce5d3a977cfc27f884ede252bd894a0145f1a3eecd331701958e4f18a2d54318202f1308202ed0201013050304b\
+    310b3009060355040613024154310f300d060355040a0c0671756f727261312b302906035504030c2271756f72726120\
+    73746f72656420696e7465726d6564696174652074657374204341020103300b0609608648016503040201a082017430\
+    1806092a864886f70d010903310b06092a864886f70d010701301c06092a864886f70d010905310f170d323631323031\
+    3131343331395a302f06092a864886f70d01090431220420a4a4c68c931b0e4f52b432969673d37c545bc784291231a7\
+    aff3f2568fc45797307906092a864886f70d01090f316c306a300b060960864801650304012a300b0609608648016503\
+    040116300b0609608648016503040102300a06082a864886f70d0307300e06082a864886f70d030202020080300d0608\
+    2a864886f70d0302020140300706052b0e030207300d06082a864886f70d030202012830818d060b2a864886f70d0109\
+    10022f317e307c307a307804201a9d9dff681965e90315528e56aad8b685a505504e730cb6b4dbec0cf45b66a7305430\
+    4fa44d304b310b3009060355040613024154310f300d060355040a0c0671756f727261312b302906035504030c227175\
+    6f7272612073746f72656420696e7465726d6564696174652074657374204341020103300d06092a864886f70d010101\
+    0500048201006319f419bab2193f2992c92be6a1dfe419031e8cc374871ebbe22d852caa5981ebc24970520307b23bc4\
+    cce5f6355b67fa2f420d55223be05bd54ebbe824b641f48761b8bbe704943a617ae1f2c5887c3c15316797c584a2faa1\
+    02b866b94326b48a67863f3825bc6e85467975f50c70a4ccdafccc6e46f0e90da618f0bd4ed0eb22ffe78cfedb2a0716\
+    066ca70276524bc0997bf0cedc2d4285525e5ad4ff72f85ca2ba1104abac757e5595dfbef1c15496abd8879ffef68af9\
+    d00be1bc519a3dc733bb09d8699f256b07e2dd7924dda6bb7e6c8a4fa8a67774aa304f6cdef86688c7d6d13d9f603056\
+    b8645862b0f74132a72dc18a1f27d44e5b481e28d774";
+
+/// [`STORED_ROOT`]'s CRL, `thisUpdate` 2026-12-02, `nextUpdate` 2036-12-02, listing nothing.
+const STORED_ROOT_CRL: &str = "\
+    308201a630818f020101300d06092a864886f70d01010b0500304d310b3009060355040613024154310f300d06035504\
+    0a0c0671756f727261312d302b06035504030c2471756f7272612073746f72656420696e7465726d6564696174652074\
+    65737420726f6f74170d3236313230323030303030305a170d3336313230323030303030305aa00e300c300a0603551d\
+    140403020101300d06092a864886f70d01010b050003820101000ec02bdd0a2a6aa474c24a813a3fcec04a45d32bff3b\
+    c25e11b02440b2e837a49c5e42f7fabbd2f3e33008fa68f4af12dd464478ac072ab52511e431316615e95208ba519fe6\
+    245c8b527045675db3f77c608e4ba68661a1fbac4a7c6363061d9c7aad066ac25f89c5724f09352ec95373f6dafdedf4\
+    4717a38b035a7f1fe10e3bafa629a28406661f1e822a1a29ce6501230ba1831a91802f3a7722d568f29482a7adc3af58\
+    810547c09e2e40b9486a572f04aeec3d408ac9b5f8c4a72098621c5e6f38d890ae73edb35105faca2e467afc716dcafa\
+    b74ace8a827db33adb047d2c850da61c5a3916742e6bf82dcb3dd6ad3573c6816a2f0e87c51be8fa2ad1";
+
+/// [`STORED_INTERMEDIATE`]'s CRL, `thisUpdate` 2026-12-02, `nextUpdate` 2036-12-02, listing
+/// nothing.
+const STORED_INTERMEDIATE_CRL: &str = "\
+    308201a430818d020101300d06092a864886f70d01010b0500304b310b3009060355040613024154310f300d06035504\
+    0a0c0671756f727261312b302906035504030c2271756f7272612073746f72656420696e7465726d6564696174652074\
+    657374204341170d3236313230323030303030305a170d3336313230323030303030305aa00e300c300a0603551d1404\
+    03020101300d06092a864886f70d01010b0500038201010025da54edaf9646b12d2a68261cec8f664fae51f6872d7661\
+    453fe819d82c5825f108263881ca7e021fd97721395c8cdde25f80ab2440006ffcd3243da3b550c9d3a2c2eefb0cdc63\
+    6ef6ce32d7487c868321e934f66475f0ae223d651a405ca4db160dac0fac412ce107797a23f3555501ffafb6d8f51198\
+    ece78f240ead44ad4fa53407a69b127d2696850b0d9a90a729ca2e438da9ba2279ef5b0b4eea348ec332f915db555e88\
+    df4b8a9afdc68355f1b5c41f62988ce899a523486bf63c9362dcb5f3f2fb345f56f26b5184f879458b9155a22f716396\
+    d47e8f804a87d34c53c4bd65e89b36280516138b8f3c027d9459b09f5fd778752318cd4b46b01768";

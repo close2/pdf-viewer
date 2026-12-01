@@ -426,6 +426,11 @@ pub struct Asked<'a, 'm> {
     /// status on that path ([`super::Valid::revocation_issued`]): i)'s subject. `None` where none
     /// did, or no path is handed in.
     pub revocation_issued: Option<Instant>,
+    /// Where the signer's certificate is itself the anchor, the certificate the document carries
+    /// that its revocation was asked through ([`super::Valid::revocation_issuer`], ADR 4160): the
+    /// key that issued the signer, which clause 9.5 asks about as the first authority above it
+    /// (ADR 4195). `None` on a path of one or more certificates, whose authorities `path` holds.
+    pub revocation_issuer: Option<CertifiedKey>,
 }
 
 /// A time-stamp token's own keys, for TS 119 312 clause 9.5: its unit's and, where the token's
@@ -497,7 +502,12 @@ impl Report {
                 Some(Ok(certificate)) => certificate.validity.map(|validity| validity.not_after),
                 _ => None,
             });
-            let (others, pairs) = other_keys(asked.path, asked.responders, &tokens);
+            let signing = parsed.as_ref().and_then(|read| read.as_ref().ok());
+            let through_issuer = anchor_and_issuer(asked, signing);
+            let path = through_issuer
+                .as_ref()
+                .map_or(asked.path, |pair| pair.as_slice());
+            let (others, pairs) = other_keys(path, asked.responders, &tokens);
             assessment.other_keys(&others);
             assessment.certifications(&pairs);
             assessment
@@ -515,6 +525,27 @@ impl Report {
             }),
         }
     }
+}
+
+/// The path clause 9.5 is asked over where the signer's certificate is itself the anchor and its
+/// revocation was asked through an issuer the document carries: the signer's key, then that
+/// issuer's (ADR 4195). `None` wherever `asked.path` is the path to ask over.
+///
+/// ETSI TS 119 312 clause 9.5 asks every key a validation relies on to resist for as long as what
+/// it certifies is relied on, and the issuer's key is relied on: its signature over the anchor is
+/// what bound it to the anchor, and the revocation information that decided the signer's status
+/// is verified under it (ADR 4160). It stands where a path's first authority stands, and a
+/// responder the material named about the signer is certified by it, as by any path's issuer.
+fn anchor_and_issuer(
+    asked: &Asked<'_, '_>,
+    signing: Option<&x509::Certificate<'_>>,
+) -> Option<[CertifiedKey; 2]> {
+    let issuer = asked.revocation_issuer?;
+    let signing = signing?;
+    asked
+        .path
+        .is_empty()
+        .then(|| [CertifiedKey::of(signing, None), issuer])
 }
 
 /// b) and c) of one certificate.

@@ -507,9 +507,16 @@ pub enum Qualification {
 
 /// Clause 4.4 for a signature's signing certificate at `at` — ETSI TS 119 172-4 REQ-4.4.2-01
 /// passes the best signature time — over the lists a host supplied, with the certificates the
-/// signature carries as the pool clause 4.3 builds paths through.
+/// signature carries, then `stored`, §12.8.4's document security store's `/Certs` as DER, as the
+/// pool clause 4.3 builds paths through (§12.8.4.2 puts a certificate "not already present in the
+/// signature" there, ADR 4196).
 #[must_use]
-pub fn qualification(lists: &[TrustedList], signature: &Signature, at: Instant) -> Qualification {
+pub fn qualification(
+    lists: &[TrustedList],
+    signature: &Signature,
+    stored: &[&[u8]],
+    at: Instant,
+) -> Qualification {
     let Some(der) = signature.signer_certificate() else {
         return Qualification::NoCertificate;
     };
@@ -517,11 +524,11 @@ pub fn qualification(lists: &[TrustedList], signature: &Signature, at: Instant) 
         return Qualification::NoCertificate;
     };
     let carried = signature.carried_certificates();
-    let pool: Vec<Certificate<'_>> = carried
-        .iter()
-        .filter_map(|der| x509::parse(der).ok())
-        .filter(|candidate| candidate.tbs != certificate.tbs)
-        .collect();
+    let pool = crate::signature::with_stored(
+        carried.iter().filter_map(|der| x509::parse(der).ok()),
+        stored,
+        &certificate,
+    );
     determine(lists, &certificate, &pool, at)
 }
 
