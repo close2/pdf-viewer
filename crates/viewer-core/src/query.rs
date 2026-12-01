@@ -349,7 +349,8 @@ pub enum Query<'a> {
     /// Whether anything has been edited since the document opened.
     Dirty,
     /// How many milliseconds of [`crate::Command::Tick`] may pass before a timer a script set —
-    /// `app.setInterval`, `app.setTimeOut` — is owed, the soonest of every open document's.
+    /// `app.setInterval`, `app.setTimeOut` — is owed, or a form `XObject` media clip's play ends
+    /// (ADR 4179), the soonest of every open document's.
     ///
     /// **What a host asks after every command to decide whether to tick at all**, because this
     /// crate has no clock and a timer is counted in the ticks a host sends: [`Answer::TimerDue`]

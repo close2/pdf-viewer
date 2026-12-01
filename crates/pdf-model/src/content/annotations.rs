@@ -143,6 +143,7 @@ impl Interpreter<'_> {
         // table's `/B` over it, after whatever the annotation draws (ADR 3407).
         // On the screen alone and only where the annotation is shown: a printed sheet plays
         // nothing, and §12.5.3's Hidden and `NoView` leave no rectangle on the screen to play in.
+        let form = self.form_shown_in(dict, id, view);
         let mut playing = id
             .and_then(|id| {
                 self.view
@@ -259,6 +260,86 @@ impl Interpreter<'_> {
         if let Some(background) = playing {
             self.draw_playing(dict, background, base);
         }
+        if let Some(form) = form {
+            self.draw_form_clip(dict, &form, &page.resources, base);
+        }
+    }
+
+    /// Table 285's form `XObject` clip playing in this screen annotation's rectangle, on the terms
+    /// a sound's background is painted on: on the screen alone, and only where the annotation is
+    /// shown (ADRs 3407, 4179).
+    fn form_shown_in(
+        &self,
+        dict: &Dictionary,
+        id: Option<ObjectId>,
+        view: crate::view::AnnotationView<'_>,
+    ) -> Option<crate::media::FormInRect> {
+        id.and_then(|id| self.view.form_in(id).cloned())
+            .filter(|_| {
+                self.view.purpose() == crate::optional_content::Purpose::View
+                    && crate::annotation::displayed(self.document, dict, view)
+            })
+    }
+
+    /// ISO 32000-2 Table 285's form `XObject` clip, drawn in its screen annotation's rectangle:
+    /// "the form `XObject` shall be rendered as if it were any other data type", in "the rectangle
+    /// occupied by the screen annotation" Table 294's `/W` 3 names (ADR 4179).
+    ///
+    /// Table 294's `/B` is painted first, at `/O`'s opacity, because it "shall be used if the media
+    /// object does not entirely cover the rectangle or if it has transparent sections"; then the
+    /// form, placed by Table 291's `/F` ([`crate::media::form_placement`]) and clipped to the
+    /// rectangle, inside which "Only the portions of the media rectangle that intersect the play
+    /// rectangle shall be displayed" for `/F` 4 and a slice's overflow is cut for `/F` 1. The form
+    /// runs as an appearance stream does — its `/BBox` its own clip (§8.10.2), its `/Resources`
+    /// its names — because both are form `XObject`s drawn over a page by nothing in its content.
+    fn draw_form_clip(
+        &mut self,
+        dict: &Dictionary,
+        form: &crate::media::FormInRect,
+        page_resources: &Dictionary,
+        base: Transform,
+    ) {
+        let Some(rect) = crate::annotation::rectangle(self.document, dict, "Rect") else {
+            return;
+        };
+        self.draw_playing(dict, form.background, base);
+        // §8.10.2 makes `/BBox` required of a form; one without it is no form this can place.
+        let Some(bbox) = crate::annotation::rectangle(self.document, &form.form.dict, "BBox")
+        else {
+            self.note(Unsupported::Annotation {
+                detail: "a form XObject media clip states no /BBox (§8.10.2)".to_owned(),
+            });
+            return;
+        };
+        let matrix = crate::annotation::matrix(self.document, &form.form.dict);
+        let mut path = Path::new();
+        path.push(PathCommand::MoveTo(Point::new(rect[0], rect[1])));
+        path.push(PathCommand::LineTo(Point::new(rect[2], rect[1])));
+        path.push(PathCommand::LineTo(Point::new(rect[2], rect[3])));
+        path.push(PathCommand::LineTo(Point::new(rect[0], rect[3])));
+        path.push(PathCommand::Close);
+        let Ok(clip) = self.list.add_clip(Clip {
+            path,
+            transform: base,
+            parent: self.annotations_clipped_to,
+            fill_rule: FillRule::NonZero,
+        }) else {
+            self.note(Unsupported::LimitReached { limit: "max_clips" });
+            return;
+        };
+        let appearance = crate::annotation::Appearance {
+            content: crate::annotation::Content::Stored(Arc::clone(&form.form)),
+            source: None,
+            transform: crate::media::form_placement(bbox, matrix, rect, form.fit),
+            bbox: Some(bbox),
+            fill_alpha: 1.0,
+            stroke_alpha: 1.0,
+            blend: None,
+            damaged: None,
+        };
+        let outer = self.annotations_clipped_to.replace(clip);
+        self.draw_appearance(&appearance, base, page_resources);
+        self.annotations_clipped_to = outer;
     }
 
     /// ISO 32000-2 Table 294's background for a media object playing in this screen annotation's

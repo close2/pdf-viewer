@@ -29,14 +29,18 @@
 //! media worker and presented in the host's window — is told every play parameter, and is judged
 //! for what it honours.
 //!
-//! # What is not judged here
+//! # A form `XObject` clip
 //!
-//! The playing itself, which is the media worker's and the host's, and with it §13.2.5's and
-//! §13.2.6's options beyond the one question viability asks of them. Table 285's form-`XObject`
-//! clip is named, not handed: "the associated player is implicitly the interactive PDF processor,
-//! and the form `XObject` shall be rendered as if it were any other data type", which is
-//! presenting content over time in the screen annotation's rectangle — neither a sound nor a
-//! picture stream the media worker decodes, and no player this program has (ADR 1960).
+//! ISO 32000-2 §13.2.4.2, Table 285:
+//!
+//! > If D references a form XObject, the associated player is implicitly the interactive PDF
+//! > processor, and the form XObject shall be rendered as if it were any other data type.
+//!
+//! So for every host this program is that clip's player, judged for what it honours: the page
+//! renderer draws the form in the screen annotation's rectangle ([`FormInRect`]), fitted by Table
+//! 291's `/F`, for `/D`'s simple duration repeated `/RC` times ([`Playing::active_seconds`]). It
+//! has no window of its own, no controller and no scrolling interface, and a form makes no sound,
+//! so `/V` is honoured by the silence a form already is (ADR 4179).
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -49,12 +53,15 @@ use crate::file_spec::FileSpec;
 
 pub mod container;
 mod deprecated;
+mod form_clip;
 mod playing;
 pub mod rich_media;
 mod screen;
 mod wave;
 
 pub use deprecated::{movie, poster_movie, sound};
+pub use form_clip::FormInRect;
+pub(crate) use form_clip::placement as form_placement;
 pub use playing::{Fit, Honoured, Playing, Section, SimpleDuration};
 pub use screen::{
     Floating, MonitorSpecifier, Offscreen, Position, Relative, Resize, Screens, Window, WindowKind,
@@ -155,8 +162,9 @@ pub enum Data {
     Url(String),
     /// A file outside the document, named by its specification — the name, not a path.
     File(String),
-    /// A form `XObject`, whose player "is implicitly the interactive PDF processor".
-    Form,
+    /// A form `XObject`, whose player "is implicitly the interactive PDF processor": the page
+    /// renderer draws it in the screen annotation's rectangle ([`FormInRect`], ADR 4179).
+    Form(Arc<Stream>),
     /// §13.3's sound object holding its own samples, which the hand-off decodes and writes as a
     /// RIFF WAVE file ([`wave()`], ADR 2398).
     Samples(Box<Samples>),
@@ -335,7 +343,11 @@ impl Clip {
             }
             Data::Url(url) => format!("{kind}at {url}"),
             Data::File(name) => format!("{kind}the file {name:?} outside this document"),
-            Data::Form => "a form XObject, which only this processor could play".to_owned(),
+            Data::Form(_) => {
+                "a form XObject, drawn by this program's page renderer in its screen annotation's \
+                 rectangle"
+                    .to_owned()
+            }
             Data::Samples(samples) => format!(
                 "{kind}{}, written as {:?} for the player",
                 samples.format.describe(),
@@ -553,14 +565,32 @@ impl Walk<'_> {
         // every window fits each of its six values, scrolling an overflowing `/F 3` picture (ADR
         // 3901).
         let pictures = here && clip.as_dict().is_some_and(|clip| self.has_pictures(clip));
+        // A form `XObject` is drawn by the page renderer in the screen annotation's rectangle,
+        // which has no window of its own, no controller and no scrolling interface (ADR 4179).
+        let form = here && clip.as_dict().is_some_and(|clip| self.is_form(clip));
         // Table 290's `/PL` takes part in §13.2.7.2.2's algorithm beside the clip's own.
         let play_players = parameters.map(|parameters| document.get_key(parameters, "PL"));
         let mut honoured = None;
         if let Some(parameters) = parameters {
             if here {
                 let mut read = Playing::of_play_parameters(document, parameters);
-                if !pictures && read.playing.controls {
-                    uncontrolled(&mut read);
+                if read.playing.controls {
+                    if form {
+                        uncontrolled(
+                            &mut read,
+                            "the page renderer draws a form XObject clip in its rectangle with no \
+                             controller user interface (/C true)",
+                        );
+                    } else if !pictures {
+                        uncontrolled(
+                            &mut read,
+                            "it shows its controller user interface over a clip's pictures, and \
+                             this clip has none (/C true)",
+                        );
+                    }
+                }
+                if form && read.playing.fit == Fit::Scroll {
+                    unscrolled(document, parameters, &mut read);
                 }
                 reasons.extend(read.must.iter().cloned());
                 honoured = Some(read);
@@ -579,12 +609,13 @@ impl Walk<'_> {
             if here {
                 // A window of the host's own is judged only for a clip with pictures, by a host
                 // that opens one (ADR 3585).
-                let windows = (pictures && self.processor.screens.windows)
+                let windows = (pictures && !form && self.processor.screens.windows)
                     .then_some((self.processor.screens, self.processor.language));
                 (background, window) = screen_here(
                     document,
                     screen,
                     windows,
+                    form,
                     &mut reasons,
                     &mut screen_set_aside,
                 );
@@ -638,12 +669,21 @@ impl Walk<'_> {
     }
 
     /// Whether `clip`'s data is an embedded MP4 file of `video/` type, which this program's player
-    /// shows pictures of (ADR 3538).
+    /// shows pictures of (ADR 3538), or a form `XObject`, which the page renderer draws (ADR 4179).
     fn has_pictures(&self, clip: &Dictionary) -> bool {
         let document = self.document;
-        self.terminal(clip, 0).is_some_and(|data| {
-            content_type(document, &data).is_some_and(|kind| container::is_mp4_video(&kind))
-        })
+        self.is_form(clip)
+            || self.terminal(clip, 0).is_some_and(|data| {
+                content_type(document, &data).is_some_and(|kind| container::is_mp4_video(&kind))
+            })
+    }
+
+    /// Whether `clip`'s media clip data, or the data a chain of sections ends in, is Table 285's
+    /// form `XObject`, whose player "is implicitly the interactive PDF processor" whatever players
+    /// a host has (ADR 4179).
+    fn is_form(&self, clip: &Dictionary) -> bool {
+        self.terminal(clip, 0)
+            .is_some_and(|data| matches!(self.data(&data, &mut Vec::new()), Some(Data::Form(_))))
     }
 
     /// Whether this program's own player takes `clip`: the host plays here, and the clip is
@@ -651,8 +691,13 @@ impl Walk<'_> {
     /// holding an embedded file whose Table 285 `/CT` names a RIFF WAVE file or an MP4 file of
     /// sound alone (ADR 3384), or, for a host that also shows video, an MP4 file of `video/` type
     /// (ADR 3538) — "If D references a file specification that has an embedded file
-    /// stream … the media clip data dictionary's CT entry shall identify the type of data".
+    /// stream … the media clip data dictionary's CT entry shall identify the type of data". A
+    /// form `XObject` clip is this program's for every host, because Table 285 names this
+    /// processor its player and nothing is decoded but the form (ADR 4179).
     fn played_here(&self, clip: &Dictionary) -> bool {
+        if self.is_form(clip) {
+            return true;
+        }
         let document = self.document;
         let plays = |kind: &str| match self.processor.players {
             Players::HandOff => false,
@@ -885,7 +930,8 @@ impl Walk<'_> {
                         .to_owned(),
                 ),
                 Offset::Frame(_) => Err(
-                    "a sound's container counts no frames for Table 298's offset to name"
+                    "neither a sound's container nor a form XObject counts frames for Table \
+                     298's offset to name"
                         .to_owned(),
                 ),
                 // "When B or E are specified by time or frames, their value shall be considered
@@ -1252,7 +1298,7 @@ impl Walk<'_> {
         // §13.2.4.2: "For media other than form XObjects, the media clip object shall provide
         // enough information to allow an interactive PDF processor to locate an appropriate
         // player", and §13.2.7.2.2 decides whether the hand-off may be that player.
-        if !matches!(data, Some(Data::Form)) {
+        if !matches!(data, Some(Data::Form(_))) {
             let clip_players = document.get_key(dict, "PL");
             players(
                 document,
@@ -1282,9 +1328,9 @@ impl Walk<'_> {
         // not contain a Type entry, the Type entry is unrecognised, or the referenced object is not
         // a dictionary or stream. This shall effectively exclude the use of simple file
         // specifications".
-        let (target_dict, is_stream) = match &target {
-            Object::Dictionary(dict) => (dict.clone(), false),
-            Object::Stream(stream) => (stream.dict.clone(), true),
+        let (target_dict, stream) = match &target {
+            Object::Dictionary(dict) => (dict.clone(), None),
+            Object::Stream(stream) => (stream.dict.clone(), Some(stream)),
             _ => {
                 reasons.push(
                     "its Table 285 /D is not a dictionary or a stream, which §13.2.4.2 makes \
@@ -1295,8 +1341,8 @@ impl Walk<'_> {
             }
         };
         let kind = document.get_key(&target_dict, "Type");
-        match (kind.as_name().map(pdf_syntax::Name::as_bytes), is_stream) {
-            (Some(b"Filespec"), false) => {
+        match (kind.as_name().map(pdf_syntax::Name::as_bytes), stream) {
+            (Some(b"Filespec"), None) => {
                 let specification = FileSpec::from_dictionary(document, &target_dict);
                 let name = specification
                     .display_name()
@@ -1311,13 +1357,13 @@ impl Walk<'_> {
                 }
                 Some(Data::File(name))
             }
-            (Some(b"XObject"), true)
+            (Some(b"XObject"), Some(stream))
                 if document
                     .get_key(&target_dict, "Subtype")
                     .as_name()
                     .is_some_and(|name| name.as_bytes() == b"Form") =>
             {
-                Some(Data::Form)
+                Some(Data::Form(Arc::clone(stream)))
             }
             (None, _) => {
                 reasons.push(
@@ -1524,18 +1570,12 @@ impl Walk<'_> {
     }
 }
 
-/// A dictionary of options the hand-off cannot pass to a player, judged by §13.2.2's rules.
-///
-/// Tables 291 and 294 define what may be asked — volume, controls, fit, duration, a window, a
-/// monitor — and every one of them is something a player would have to be *told*. In `MH` each is
-/// a reason the object is non-viable; in `BE` each is ignored, which §13.2.2 permits.
-/// Table 291's `/C` true over a clip with no pictures: the controller user interface this player
-/// shows is the bar a window draws over a clip's pictures (ADR 3610), and a sound has none to draw
-/// it over, so an `MH` `/C` makes the rendition non-viable and a `BE` one is set aside and said.
-fn uncontrolled(read: &mut Honoured) {
+/// Table 291's `/C` true where this program shows no controller: the controller user interface
+/// this player shows is the bar a window draws over a clip's pictures (ADR 3610), and a sound has
+/// none to draw it over, and the page renderer drawing a form `XObject` clip draws none (ADR 4179).
+/// An `MH` `/C` makes the rendition non-viable and a `BE` one is set aside and said, as `why`.
+fn uncontrolled(read: &mut Honoured, why: &str) {
     read.playing.controls = false;
-    let why = "it shows its controller user interface over a clip's pictures, and this clip has \
-               none (/C true)";
     if read.controls_must {
         read.must.push(format!(
             "it must be played with Table 291's /C honoured, and this program's player cannot: \
@@ -1547,6 +1587,37 @@ fn uncontrolled(read: &mut Honoured) {
     }
 }
 
+/// Table 291's `/F` 3 for a form `XObject` clip, which the page renderer draws in the screen
+/// annotation's rectangle: "A scrolling user interface shall be provided if the media rectangle is
+/// wider or taller than the play rectangle", and a rectangle on a page has none (ADR 4179). In
+/// `MH` the rendition is non-viable; in `BE` the entry is set aside, said, and the form drawn
+/// unscaled and cut at the rectangle, which is `/F` 4.
+fn unscrolled(document: &Document, parameters: &Dictionary, read: &mut Honoured) {
+    let must = document
+        .get_key(parameters, "MH")
+        .as_dict()
+        .is_some_and(|must| must.get("F").is_some());
+    read.playing.fit = Fit::Hidden;
+    let why = "the page renderer draws a form XObject clip in its screen annotation's rectangle, \
+               which has no scrolling user interface (/F 3)";
+    if must {
+        read.must.push(format!(
+            "it must be played with Table 291's /F honoured, and this program's player cannot: \
+             {why}"
+        ));
+    } else {
+        read.set_aside.push(format!(
+            "Table 291's best-effort /F, because {why}; it is drawn unscaled and cut at the \
+             rectangle"
+        ));
+    }
+}
+
+/// A dictionary of options the hand-off cannot pass to a player, judged by §13.2.2's rules.
+///
+/// Tables 291 and 294 define what may be asked — volume, controls, fit, duration, a window, a
+/// monitor — and every one of them is something a player would have to be *told*. In `MH` each is
+/// a reason the object is non-viable; in `BE` each is ignored, which §13.2.2 permits.
 fn unhonourable(document: &Document, dict: &Dictionary, table: &str, reasons: &mut Vec<String>) {
     let options = document.get_key(dict, "MH");
     let Some(options) = options.as_dict() else {
@@ -1602,11 +1673,14 @@ fn undefined_in_section(must_honour: &Object, reasons: &mut Vec<String>) {
 ///   ([`screen::window`], ADR 3585), and the answer is that window. Otherwise — a sound, which
 ///   shows nothing, or a host that opens no window — in `MH` the parameters are non-viable, and in
 ///   `BE` the entry is set aside and said. A floating window `BE` asks for whose Table 295 `/D`
-///   is unusable cannot be made, so the clip plays in the rectangle, said.
+///   is unusable cannot be made, so the clip plays in the rectangle, said. A form `XObject` clip,
+///   `drawn` by the page renderer, has no window of its own: `MH`'s 0 or 1 is non-viable, and
+///   `BE`'s is set aside for the rectangle, said (ADR 4179).
 fn screen_here(
     document: &Document,
     screen: &Dictionary,
     windows: Option<(Screens, Option<&str>)>,
+    drawn: bool,
     reasons: &mut Vec<String>,
     set_aside: &mut Vec<String>,
 ) -> (Option<Background>, Option<Window>) {
@@ -1664,6 +1738,20 @@ fn screen_here(
         }
         return (Some(background(document, screen, reasons, set_aside)), None);
     }
+    // A form `XObject` clip is drawn in the rectangle or nowhere (ADR 4179): a window type only
+    // `BE` asks for is set aside for Table 294's default, `/W` 3.
+    if drawn && must.flatten().is_none() {
+        set_aside.push(format!(
+            "the best-effort window type /W {settled} (Table 294): the page renderer draws a form \
+             XObject clip only in its screen annotation's rectangle, the table's default /W 3"
+        ));
+        return (Some(background(document, screen, reasons, set_aside)), None);
+    }
+    let player = if drawn {
+        "draws a form XObject clip in no window of its own"
+    } else {
+        "plays a sound in no window"
+    };
     for (key, is_must) in [("MH", true), ("BE", false)] {
         let options = document.get_key(screen, key);
         let Some(options) = options.as_dict() else {
@@ -1674,12 +1762,12 @@ fn screen_here(
             if is_must {
                 reasons.push(format!(
                     "it must be played with Table 294's /{name} honoured in a window of type \
-                     {settled}, and this program's player plays a sound in no window"
+                     {settled}, and this program's player {player}"
                 ));
             } else {
                 set_aside.push(format!(
                     "the best-effort screen parameter /{name} (Table 294): this program's player \
-                     plays a sound in no window, as Table 294's hidden window does"
+                     {player}, as Table 294's hidden window does"
                 ));
             }
         }
@@ -2377,7 +2465,98 @@ mod tests {
         ]);
         let report = judge(&doc, &rendition(2), Processor::default());
         let (_, clip) = report.chosen().expect("viable");
-        assert!(matches!(clip.data, Data::Form));
+        assert!(matches!(clip.data, Data::Form(_)));
+        // Table 285 names this processor the player for every host, the one that hands every
+        // other clip on included, and its default `/W` 3 plays it in the rectangle (ADR 4179).
+        assert!(clip.played_here);
+        assert_eq!(clip.temporary_file, None);
+        assert!(clip.background.is_some());
+        assert!(super::FormInRect::of(clip).is_some());
+    }
+
+    /// The form clip whose rendition states play parameters `parameters` and screen parameters
+    /// `screen`, judged for a host that says nothing: the clip, or every reason it is not viable.
+    fn form_clip(parameters: &str, screen: &str) -> Result<super::Clip, Vec<String>> {
+        let doc = document(&[
+            "<< /Type /Catalog >>",
+            &format!(
+                "<< /S /MR /C << /S /MCD /D 3 0 R >> /P << {parameters} >> /SP << {screen} >> >>"
+            ),
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length 0 >>\nstream\n\nendstream",
+        ]);
+        let report = judge(&doc, &rendition(2), Processor::default());
+        let found = report.considered.first().expect("one rendition");
+        found.verdict.clone()
+    }
+
+    /// Table 291 for a form clip drawn by the page renderer (ADR 4179): `/D` and `/RC` make the
+    /// clock, `/F` the fit and `/A` the start; `/V` is honoured by a form's silence. What the
+    /// rectangle cannot give is judged by §13.2.2's rule — `/F 3`'s "scrolling user interface" and
+    /// `/C`'s "controller user interface", non-viable in `MH` and set aside in `BE`, and so is
+    /// Table 294's floating window, which `BE` sets aside for the rectangle.
+    #[test]
+    fn a_form_clips_play_parameters_are_judged_for_the_page_renderer() {
+        use super::{Fit, SimpleDuration};
+        let clip = form_clip(
+            "/MH << /D << /S /T /T << /S /S /V 1.5 >> >> /RC 2 /F 1 /V 0 /A false >>",
+            "",
+        )
+        .expect("viable");
+        assert_eq!(clip.playing.duration, SimpleDuration::Seconds(1.5));
+        assert_eq!(clip.playing.active_seconds(), Some(3.0));
+        assert_eq!(clip.playing.fit, Fit::Slice);
+        assert!(!clip.playing.auto_play);
+        // Intrinsic, for a form with "no notion of time", is infinity: it plays until stopped.
+        assert_eq!(
+            form_clip("", "").expect("viable").playing.active_seconds(),
+            None
+        );
+        assert_eq!(
+            form_clip("/BE << /RC 0 /D << /S /T /T << /S /S /V 1 >> >> >>", "")
+                .expect("viable")
+                .playing
+                .active_seconds(),
+            None,
+            "/RC 0 repeats forever"
+        );
+
+        let refused = form_clip("/MH << /F 3 >>", "").expect_err("MH /F 3");
+        assert!(
+            refused.iter().any(|why| why.contains("scrolling")),
+            "{refused:?}"
+        );
+        let set_aside = form_clip("/BE << /F 3 >>", "").expect("BE /F 3");
+        assert_eq!(set_aside.playing.fit, Fit::Hidden);
+        assert!(
+            set_aside
+                .unhonoured
+                .iter()
+                .any(|why| why.contains("scrolling"))
+        );
+
+        let refused = form_clip("/MH << /C true >>", "").expect_err("MH /C");
+        assert!(
+            refused.iter().any(|why| why.contains("controller")),
+            "{refused:?}"
+        );
+        let set_aside = form_clip("/BE << /C true >>", "").expect("BE /C");
+        assert!(!set_aside.playing.controls);
+
+        assert!(
+            form_clip("", "/MH << /W 0 >>").is_err(),
+            "MH floating window"
+        );
+        let in_rectangle = form_clip("", "/BE << /W 1 /B [0 0 1] >>").expect("BE window");
+        assert!(in_rectangle.window.is_none());
+        assert_eq!(
+            in_rectangle.background.map(|background| background.colour),
+            Some([0.0, 0.0, 1.0])
+        );
+        let hidden = form_clip("", "/MH << /W 2 >>").expect("hidden window");
+        assert!(
+            super::FormInRect::of(&hidden).is_none(),
+            "a hidden window draws nothing"
+        );
     }
 
     /// A selector naming more renditions than the walk visits is said once, not once per rendition.

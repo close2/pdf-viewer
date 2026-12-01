@@ -322,6 +322,7 @@ impl Viewer {
     /// unmake.
     pub(super) fn tick(&mut self, millis: u32, events: &mut Vec<Event>) {
         self.run_timers(millis);
+        self.elapse_form_clips(millis, events);
         // Everything below is §12.4.4's advance timing, and the clause makes it a presentation's:
         // a page's `/Dur` and `/Trans` "specify how to display that page in presentation mode".
         // A window reading a document ticks for a script's timers too (ADR 1702), and those ticks

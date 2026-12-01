@@ -198,6 +198,26 @@ impl Default for Playing {
 }
 
 impl Playing {
+    /// How long a clip with no notion of time plays, in seconds, or `None` for until it is
+    /// stopped: §13.2.5's active duration, the simple duration repeated [`Self::repeat`] times,
+    /// for a form `XObject` clip (ADR 4179).
+    ///
+    /// The simple duration is Table 292's: `/T`'s seconds, or none for `/F`'s infinity. For `/I`
+    /// it is the clip's intrinsic duration, which §13.2.5 makes "the difference between the
+    /// absolute begin and end offsets" where a media clip section states both, and otherwise
+    /// infinity: "For a media type having no notion of time (such as a JPEG image), the duration
+    /// shall be considered to be infinity." A zero repeat count is `/RC`'s "Zero means repeat
+    /// forever."
+    #[must_use]
+    pub fn active_seconds(&self) -> Option<f64> {
+        let simple = match self.duration {
+            SimpleDuration::Seconds(seconds) => seconds,
+            SimpleDuration::Infinite => return None,
+            SimpleDuration::Intrinsic => (self.section.end? - self.section.begin).max(0.0),
+        };
+        (self.repeat > 0.0).then_some(simple * self.repeat)
+    }
+
     /// Whether the sound never ends by itself: a repeat count of zero, or an infinite duration.
     #[must_use]
     pub fn endless(&self) -> bool {

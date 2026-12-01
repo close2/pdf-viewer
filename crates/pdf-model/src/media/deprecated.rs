@@ -681,7 +681,7 @@ pub(super) fn file(document: &Document, specification: &Object, fallback: &str) 
 pub(super) fn content_type(data: &Data) -> Option<String> {
     match data {
         Data::Embedded(file) => file.media_type.clone(),
-        Data::Url(_) | Data::File(_) | Data::Form | Data::Samples(_) => None,
+        Data::Url(_) | Data::File(_) | Data::Form(_) | Data::Samples(_) => None,
     }
 }
 
