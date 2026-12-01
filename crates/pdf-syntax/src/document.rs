@@ -194,6 +194,11 @@ pub struct Document {
     encryption: Option<Encryption>,
     /// The object number holding the encryption dictionary, whose strings §7.6.2 exempts.
     encrypt_object: Option<u32>,
+    /// Whether the file key hashed a first file identifier the trailer does not state: the
+    /// standard handler at revision 2, 3 or 4 (§7.6.4.3.2 Algorithm 2 step (e)) over a trailer
+    /// with no `/ID`. An update cannot keep that key and state Table 15's `/ID`
+    /// (`write::UpdateError::UnstatedIdentifier`, ADR 4172).
+    key_hashed_no_identifier: bool,
     /// Which streams a file specification's `/EF` or `/RF` names, found the first time an
     /// untyped stream's crypt filter depends on it. See [`EmbeddedFileStreams`].
     embedded_files: EmbeddedFileStreams,
@@ -398,6 +403,7 @@ impl Document {
             recovered_compressed: CompressedRecovery::default(),
             encryption: None,
             encrypt_object: None,
+            key_hashed_no_identifier: false,
             embedded_files: EmbeddedFileStreams::default(),
             derived: RwLock::new(HashMap::new()),
             repairs: RwLock::new(repairs),
@@ -522,6 +528,7 @@ impl Document {
         let mut earlier = Self::around(self.bytes.clone(), xref, self.limits);
         earlier.encryption.clone_from(&self.encryption);
         earlier.encrypt_object = self.encrypt_object;
+        earlier.key_hashed_no_identifier = self.key_hashed_no_identifier;
         earlier
     }
 

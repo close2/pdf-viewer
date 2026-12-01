@@ -56,6 +56,27 @@ pub enum UpdateError {
     /// no key and whose attachments do — asked to write an object that needs it.
     #[error("this file's own encryption cannot be applied to what this update writes (§7.6.2)")]
     Encryption,
+    /// The document is encrypted under the standard security handler at revision 2, 3 or 4 and
+    /// its trailer states no `/ID`, so its key was derived from an empty first identifier.
+    ///
+    /// §7.6.4.3.2 Algorithm 2 step (e) hashes the first element of the file identifier array, and
+    /// the producer and this reader both hashed none. An update states the trailer's `/ID`, and of
+    /// its strings ISO 32000-2 §7.5.5, Table 15, says:
+    ///
+    /// > Each PDF file identifier byte-string shall have a minimum length of 16 bytes.
+    ///
+    /// Any first identifier that long gives a key that opens nothing the file holds, and the only
+    /// one that keeps the key is shorter than the table allows. No update is both openable and
+    /// conforming, so the file is left as it is; a copy written whole and encrypted afresh at
+    /// revision 6 (`Protect`), whose key reads no identifier, is the save that is (ADR 4172,
+    /// `doc/questions/A1223`).
+    #[error(
+        "this file's encryption key was derived from a file identifier the file does not state \
+         (ISO 32000-2 §7.6.4.3.2, Algorithm 2 step e), so no update can state the /ID that \
+         Table 15 requires and still be opened; the file is unchanged, and a copy encrypted \
+         afresh (Protect) is the save that can be made"
+    )]
+    UnstatedIdentifier,
     /// A replacement is a stream whose decryption failed, which the reader holds empty.
     ///
     /// §7.6.6: "PDF readers and security handlers shall treat any attempt to access a stream for
@@ -437,6 +458,11 @@ pub fn incremental_update_extending(
     // After the refusals above, which are about the file and hold whatever the update holds.
     if replacements.is_empty() && freed.is_empty() && additions.is_empty() {
         return Ok(original.to_vec());
+    }
+    // §7.6.4.3.2 Algorithm 2 step (e) keyed this file on an identifier it does not state, and the
+    // `/ID` this update writes would key it on another (ADR 4172, `doc/questions/A1223`).
+    if document.key_hashed_no_identifier() {
+        return Err(UpdateError::UnstatedIdentifier);
     }
 
     // §7.5.2's origin: what the reader counted this file's offsets from is what the update's

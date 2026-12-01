@@ -224,6 +224,10 @@ pub struct Viewer {
     /// Whether a document's scripts run — RFC 0008 section 6.3's level, as [`Command::Scripts`]
     /// last supplied it, and [`crate::Scripting::Off`] until a host says otherwise (ADR 1616).
     scripting: crate::Scripting,
+    /// What each document's memo of decoded rasters and parsed profiles may hold, in bytes, as
+    /// [`Command::MemoBudget`] last said: [`pdf_model::content::MEMO_BUDGET`] until a host says
+    /// otherwise (`doc/questions/A1283`, ADR 4171).
+    memo_budget: usize,
     /// What the window's keyboard holds, as [`Command::Keys`] last said: none down until a host
     /// says otherwise (ADR 1771).
     keys: pdf_model::view::Keys,
@@ -368,6 +372,7 @@ impl Viewer {
             restrictions: crate::RestrictionPolicy::default(),
             trust: crate::TrustPolicy::default(),
             scripting: crate::Scripting::Off,
+            memo_budget: pdf_model::content::MEMO_BUDGET,
             keys: pdf_model::view::Keys::default(),
             delegated: pdf_model::view::WidgetAppearances::default(),
             audience: pdf_model::optional_content::Audience::NONE,
@@ -615,6 +620,15 @@ impl Viewer {
             // A page refused at the old answer is asked for at the next settle, which follows
             // every command: the refusal it was said under is a refusal this host no longer makes.
             Command::Oversize(oversize) => self.oversize = oversize,
+            // The memo's budget, applied to every open document and to every one opened
+            // afterwards — `Command::Restrict`'s rule. A lowered budget evicts at once; what a
+            // page draws is the same under any budget, so nothing is superseded (ADR 4171).
+            Command::MemoBudget(bytes) => {
+                self.memo_budget = bytes;
+                for open in self.documents.values() {
+                    open.fonts.set_memo_budget(bytes);
+                }
+            }
             Command::Separations(simulate) => {
                 self.separations = simulate;
                 for open in self.documents.values_mut() {
@@ -955,6 +969,26 @@ mod tests {
             })
             .for_each(drop);
         viewer
+    }
+
+    /// The memo's budget reaches the document already open and the one opened after it, and is the
+    /// 64 MiB default where no host said otherwise (`doc/questions/A1283`, ADR 4171).
+    #[test]
+    fn the_memo_budget_reaches_every_open_document_and_every_later_one() {
+        let mut viewer = showing_page_one();
+        let budget = |viewer: &Viewer, id| viewer.documents[&DocumentId(id)].fonts.memo_budget();
+        assert_eq!(budget(&viewer, 1), pdf_model::content::MEMO_BUDGET);
+        viewer.handle(Command::MemoBudget(0)).for_each(drop);
+        assert_eq!(budget(&viewer, 1), 0);
+        viewer
+            .handle(Command::Open {
+                id: DocumentId(2),
+                bytes: two_pages().into(),
+                password: None,
+                fragment: None,
+            })
+            .for_each(drop);
+        assert_eq!(budget(&viewer, 2), 0);
     }
 
     /// What a run of events asks to be drawn: page, target and how many commands, in order.

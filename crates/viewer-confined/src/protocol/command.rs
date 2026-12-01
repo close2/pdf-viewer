@@ -177,6 +177,9 @@ pub(super) mod command_kind {
     // It crosses for `CLOCK`'s reason — the confined worker writes §7.5.6's update, and only the
     // host holds the reader's preference (ADR 4175).
     pub(in crate::protocol) const AUTHOR: u8 = 60;
+    // What each document's memo of rasters and profiles may hold, the host's memory to spend: the
+    // worker interprets the pages, so the budget is the worker's to apply (ADR 4171).
+    pub(in crate::protocol) const MEMO_BUDGET: u8 = 61;
 }
 
 /// How [`Command::Open`]'s document is held, on the wire.
@@ -296,6 +299,9 @@ pub(crate) fn encode_command(command: &Command) -> Result<Vec<u8>, Uncarried> {
         }
         Command::Tick { millis } => {
             writer.u8(k::TICK).u32(*millis);
+        }
+        Command::MemoBudget(bytes) => {
+            writer.u8(k::MEMO_BUDGET).usize(*bytes);
         }
         Command::Keys(keys) => {
             writer.u8(k::KEYS).u8(u8::from(keys.shift)
@@ -857,6 +863,7 @@ pub(crate) fn decode_command_holding(
         k::TICK => Command::Tick {
             millis: reader.u32("a tick")?,
         },
+        k::MEMO_BUDGET => Command::MemoBudget(reader.usize("a memo budget")?),
         k::KEYS => {
             let held = reader.u8("the keys")?;
             Command::Keys(pdf_model::view::Keys {

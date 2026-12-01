@@ -82,18 +82,19 @@ impl Document {
 
         // §7.6.4.3.2 step (e) wants "the first element of the file's file identifier array",
         // which §7.6.2 also names as the one string the trailer never encrypts.
-        let id_first = self
+        let stated_id_first = self
             .get_key(self.trailer(), "ID")
             .as_array()
             .and_then(|items| items.first().map(|item| self.resolve(item)))
-            .and_then(|item| item.as_string().map(<[u8]>::to_vec))
-            .unwrap_or_else(|| {
-                self.record_repair(
-                    &crate::repair::ENCRYPTION_ID_MISSING,
-                    crate::repair::Site::WholeFile,
-                );
-                Vec::new()
-            });
+            .and_then(|item| item.as_string().map(<[u8]>::to_vec));
+        let id_unstated = stated_id_first.is_none();
+        let id_first = stated_id_first.unwrap_or_else(|| {
+            self.record_repair(
+                &crate::repair::ENCRYPTION_ID_MISSING,
+                crate::repair::Site::WholeFile,
+            );
+            Vec::new()
+        });
 
         // Table 21 makes `/R`, `/O`, `/U` and `/P` required of the standard handler, an integer,
         // two strings and an integer; `Encryption::new` reads one that is absent or of another
@@ -129,6 +130,10 @@ impl Document {
         // is a filter chain's opinion of bytes that were never plaintext. The two lines above
         // drop the objects for that reason and this one drops their decoded form.
         write(&self.decoded).clear();
+        // Step (e) is Algorithm 2's, which only revisions 2, 3 and 4 of the standard handler run:
+        // revision 6's Algorithm 2.A and §7.6.5's public-key seed read no identifier.
+        let revision = self.get_key(&dict, "R").as_integer();
+        self.key_hashed_no_identifier = id_unstated && standard && matches!(revision, Some(2..=4));
         self.encryption = Some(encryption);
         Ok(())
     }
@@ -376,6 +381,12 @@ impl Document {
             out.insert(key.clone(), decrypted);
         }
         out
+    }
+
+    /// Whether this file's key hashed a first file identifier its trailer does not state, which
+    /// §7.5.6's update cannot keep (`write::UpdateError::UnstatedIdentifier`).
+    pub(crate) const fn key_hashed_no_identifier(&self) -> bool {
+        self.key_hashed_no_identifier
     }
 
     /// Applies §7.6.2 to one indirect object on the way *out*, for §7.5.6's writer.

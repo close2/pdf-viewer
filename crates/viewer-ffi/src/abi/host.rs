@@ -1264,6 +1264,26 @@ pub unsafe extern "C" fn quorra_scripts(
     Status::Ok.code()
 }
 
+/// What each open document may keep, in bytes, of the images it decoded and the colour profiles it
+/// parsed: 64 MiB until this is sent, `0` for none. Applies to every open document and every one
+/// opened afterwards (`doc/questions/A1283`, ADR 4171).
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_document_memo(
+    viewer: *mut Session,
+    bytes: usize,
+    events: *mut *mut Events,
+) -> c_int {
+    let (Some(viewer), Some(events)) = (viewer.as_mut(), events.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    *events = Box::into_raw(Box::new(viewer.document_memo(bytes)));
+    Status::Ok.code()
+}
+
 /// The answer to a `QUORRA_EVENT_ASKING_TO_RUN_SCRIPTS`, for the document the event named.
 ///
 /// `true` runs what was withheld; `false` keeps every script withheld until the document closes.

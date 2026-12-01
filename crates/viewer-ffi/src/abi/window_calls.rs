@@ -251,7 +251,7 @@ pub unsafe extern "C" fn quorra_settings_take_next(
 /// One of the reader's words that names a value, `QUORRA_READER_*`, with `value`: a directory for
 /// `TRUST_ANCHORS` and `REFERENCE_FILES`, read on the window's document thread when it opens; a
 /// name, title or organisation added to Table 100's lists; a language tag replacing the last
-/// (ADR 2156). `QUORRA_WRONG_KIND` for a number that names none, or where the value is refused as
+/// (ADR 2156); whole mebibytes for `DOCUMENT_MEMO`, `0` for none (ADR 4171). `QUORRA_WRONG_KIND` for a number that names none, or where the value is refused as
 /// the word's would be, with the sentence from [`quorra_settings_refusal`]; nothing changes.
 ///
 /// # Safety

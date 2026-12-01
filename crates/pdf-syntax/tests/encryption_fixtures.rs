@@ -134,6 +134,11 @@ fn owner_entry(owner: &str, user: &str, older: Older) -> Vec<u8> {
 
 /// §7.6.4.3.2 Algorithm 2: the file encryption key a user password yields.
 fn file_key(user: &str, owner_entry: &[u8], older: Older) -> Vec<u8> {
+    file_key_identified(user, owner_entry, older, &ID0)
+}
+
+/// [`file_key`] under a stated first identifier: empty for a file that states no `/ID`.
+fn file_key_identified(user: &str, owner_entry: &[u8], older: Older, id_first: &[u8]) -> Vec<u8> {
     let mut hash = Md5::new();
     // Steps (a) and (b).
     hash.update(padded(user));
@@ -142,7 +147,7 @@ fn file_key(user: &str, owner_entry: &[u8], older: Older) -> Vec<u8> {
     // Step (d): `/P` as a 32-bit unsigned number, low-order byte first.
     hash.update(older.flags.to_le_bytes());
     // Step (e): the first element of the file identifier.
-    hash.update(ID0);
+    hash.update(id_first);
     // Step (f): revision 4 or greater, metadata not encrypted.
     if older.revision >= 4 && !older.encrypt_metadata {
         hash.update([0xFF; 4]);
@@ -162,12 +167,17 @@ fn file_key(user: &str, owner_entry: &[u8], older: Older) -> Vec<u8> {
 
 /// §7.6.4.4.3 Algorithm 4 (revision 2) and §7.6.4.4.4 Algorithm 5 (revisions 3 and 4): `/U`.
 fn user_entry(key: &[u8], older: Older) -> Vec<u8> {
+    user_entry_identified(key, older, &ID0)
+}
+
+/// [`user_entry`] under a stated first identifier: empty for a file that states no `/ID`.
+fn user_entry_identified(key: &[u8], older: Older, id_first: &[u8]) -> Vec<u8> {
     if older.revision == 2 {
         // Algorithm 4 step (b): the padding string under the file encryption key.
         return rc4(key, &PADDING);
     }
     // Algorithm 5 steps (b) and (c): MD5 of the padding string and the identifier.
-    let digest = md5(&[&PADDING, &ID0]);
+    let digest = md5(&[&PADDING, id_first]);
     // Step (d), then step (e)'s nineteen rounds under the key XORed with 1 to 19.
     let mut value = rc4(key, &digest);
     for counter in 1..=19u8 {
@@ -1132,4 +1142,95 @@ fn an_update_refuses_a_stream_that_did_not_decrypt() {
         pdf_syntax::write::incremental_update(&document, &replacements).err(),
         Some(pdf_syntax::write::UpdateError::UndecryptedStream { object: id })
     );
+}
+
+/// A revision 2, 3 or 4 document that states no trailer `/ID`, encrypted as its producer must
+/// have encrypted it for this reader to open it: Algorithm 2 step (e) over an empty identifier.
+///
+/// The trailer is the fixture's own with the `/ID` entry taken out; the cross-reference table
+/// and `startxref` precede it, so every offset still names what it named.
+fn unidentified_document(
+    older: Older,
+    version: u8,
+    crypt_filters: &str,
+    methods: (Method, Method),
+) -> Vec<u8> {
+    let owner_entry = owner_entry(OWNER, USER, older);
+    let key = file_key_identified(USER, &owner_entry, older, &[]);
+    let user_entry = user_entry_identified(&key, older, &[]);
+    let dictionary = format!(
+        "<< /Filter /Standard /V {version} /R {} /Length {} {crypt_filters} /O {} /U {} /P {} >>",
+        older.revision,
+        older.length * 8,
+        hex_string(&owner_entry),
+        hex_string(&user_entry),
+        older.flags,
+    );
+    let identified = document(&dictionary, &key, methods.0, methods.1, false);
+    let id = format!(
+        " /ID [{} {}]",
+        hex_string(&ID0),
+        hex_string(b"fixture-id-other")
+    );
+    let at = identified
+        .windows(id.len())
+        .position(|window| window == id.as_bytes())
+        .expect("the fixture's trailer states its /ID");
+    let mut bytes = identified[..at].to_vec();
+    bytes.extend_from_slice(&identified[at + id.len()..]);
+    bytes
+}
+
+/// 2334-P01, as `doc/questions/A1223` answers it. §7.6.4.3.2 Algorithm 2 step (e) hashes "the
+/// first element of the file's file identifier array", so a revision 2, 3 or 4 file that states
+/// none was keyed on an empty one; §7.5.6's update must write Table 15's `/ID`, whose strings
+/// have "a minimum length of 16 bytes", and any first identifier it writes gives another key.
+/// The update is refused by name, the file it was asked to append to is not changed, and the
+/// same edit into the same file with an `/ID` is written and reads back.
+#[test]
+fn an_update_into_a_file_keyed_on_no_identifier_is_refused_by_name() {
+    let aes = aesv2_filters("StdCF", "StdCF");
+    let shapes = [
+        (REVISION_2, 1, "", (Method::Rc4, Method::Rc4)),
+        (REVISION_3, 2, "", (Method::Rc4, Method::Rc4)),
+        (
+            REVISION_4,
+            4,
+            aes.as_str(),
+            (Method::Aes128, Method::Aes128),
+        ),
+    ];
+    let info = pdf_syntax::ObjectId {
+        number: 6,
+        generation: 0,
+    };
+    for (older, version, filters, methods) in shapes {
+        let bytes = unidentified_document(older, version, filters, methods);
+        let document = open(&bytes, USER).expect("the producer's key opens the file");
+        assert_eq!(
+            page_content(&document),
+            CONTENT,
+            "revision {}",
+            older.revision
+        );
+        assert_eq!(title(&document), TITLE, "revision {}", older.revision);
+        let replacements =
+            std::collections::BTreeMap::from([(info, document.resolve(&Object::Reference(info)))]);
+        assert_eq!(
+            pdf_syntax::write::incremental_update(&document, &replacements).err(),
+            Some(pdf_syntax::write::UpdateError::UnstatedIdentifier),
+            "revision {}",
+            older.revision
+        );
+        assert_eq!(document.bytes().whole().expect("held"), &bytes[..]);
+
+        let identified = older_document(older, version, filters, methods).bytes;
+        let document = open(&identified, USER).expect("the identified file opens");
+        let replacements =
+            std::collections::BTreeMap::from([(info, document.resolve(&Object::Reference(info)))]);
+        let saved = pdf_syntax::write::incremental_update(&document, &replacements)
+            .expect("a file that states its /ID takes the update");
+        let reopened = open(&saved, USER).expect("the update keeps the key");
+        assert_eq!(title(&reopened), TITLE, "revision {}", older.revision);
+    }
 }

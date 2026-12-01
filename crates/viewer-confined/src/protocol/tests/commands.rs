@@ -51,6 +51,8 @@ fn every_carried_command_round_trips() {
             fragment: Some("page=3".to_owned()),
         },
         Command::Tick { millis: 16 },
+        Command::MemoBudget(0),
+        Command::MemoBudget(pdf_model::content::MEMO_BUDGET),
         Command::Close(DocumentId(7)),
         Command::Focus(DocumentId(7)),
         Command::Resize {

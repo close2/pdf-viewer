@@ -152,7 +152,7 @@ fn every_entry_point_is_declared_once_in_the_header_and_nowhere_else() {
     let exported = exported_names();
     assert_eq!(
         exported.len(),
-        400,
+        401,
         "the count `unsafe_position.rs` also states"
     );
     let missing: Vec<&String> = exported.difference(&declared).collect();
@@ -902,6 +902,7 @@ fn the_window(expected: &mut BTreeMap<String, i64>) {
             "ANNOTATION_AUTHOR",
             viewer_ffi::ReaderKind::AnnotationAuthor,
         ),
+        ("DOCUMENT_MEMO", viewer_ffi::ReaderKind::DocumentMemo),
     ] {
         expected.insert(format!("QUORRA_READER_{name}"), word as i64);
     }

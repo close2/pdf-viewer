@@ -786,6 +786,18 @@ static int exercise_the_eight_commands(quorra_viewer *viewer)
         return 0;
     }
     quorra_events_free(said);
+
+    /* The document memo's budget: none, then back to the 64 MiB a host that never sends it keeps.
+     * What a page draws is the same under either (ADR 4171). */
+    if (!check("quorra_document_memo", quorra_document_memo(viewer, 0, &said))) {
+        return 0;
+    }
+    quorra_events_free(said);
+    if (!check("quorra_document_memo",
+               quorra_document_memo(viewer, (size_t)64 << 20, &said))) {
+        return 0;
+    }
+    quorra_events_free(said);
     return 1;
 }
 

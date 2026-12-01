@@ -38,8 +38,12 @@
 //!
 //! # The budget
 //!
-//! [`MEMO_BUDGET`] states it and argues it.
+//! [`MEMO_BUDGET`] states it and argues it, and it is the default of a host's setting rather than
+//! a fixed bound: `FontCache::set_memo_budget` lowers it, or sets it to zero, which holds nothing
+//! (`doc/questions/A1283`, ADR 4171). The budget is shared with the cache that made the memo, so
+//! a host's change reaches a memo already made, and a lowered budget evicts at once.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use pdf_syntax::{Document, Object, ObjectId, Stream};
@@ -47,7 +51,7 @@ use pdf_syntax::{Document, Object, ObjectId, Stream};
 use crate::colour::{ColourSpace, Conversion};
 use crate::image::Parts;
 
-/// What one open document's memo may hold, in bytes: 64 MiB.
+/// What one open document's memo may hold by default, in bytes: 64 MiB.
 ///
 /// **Derived from the bound one page already has.** `RASTER_BUDGET`, the in-page raster memo's
 /// bound, is 64 MiB: what one interpretation may keep of the rasters it decoded (ADR 0374). What a
@@ -66,12 +70,19 @@ use crate::image::Parts;
 /// definitely ok" (ADR 0256); one photograph of the size review 2327 names is 16 MB with its
 /// mask, so a memo inside the lower figure holds none of what it exists for, and this one is put
 /// to the owner as `doc/questions/Q1283` with that recommendation (ADR 3999).
+///
+/// **A host may set another**, the owner's answer (`doc/questions/A1283`): a low-memory host, or
+/// one holding many documents open, lowers it or sets it to zero, which keeps nothing and turns a
+/// turn back into a decode (`FontCache::set_memo_budget`, ADR 4171).
 pub const MEMO_BUDGET: usize = 64 << 20;
 
 /// One open document's memo of what its interpretations decoded and parsed.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct DocumentMemo {
     held: Mutex<Held>,
+    /// The bytes it may hold, shared with the `FontCache` that made it so that a host's setting
+    /// reaches a memo already made; read under `held`'s lock at every entry it keeps.
+    budget: Arc<AtomicUsize>,
 }
 
 /// What an open document's memo of rasters and profiles holds and has done, for a test or a census
@@ -84,7 +95,8 @@ pub struct DocumentMemoReport {
     pub profiles: usize,
     /// The bytes they are charged.
     pub bytes: usize,
-    /// The ceiling those bytes are held under, [`MEMO_BUDGET`] for every document.
+    /// The ceiling those bytes are held under: the host's setting, [`MEMO_BUDGET`] unless it set
+    /// another, and zero where it turned the memo off.
     pub budget: usize,
     /// Questions answered from the memo.
     pub hits: u64,
@@ -152,7 +164,39 @@ pub(crate) enum ProfileKey {
     Intent(ObjectId),
 }
 
+/// Whether an entry charged `bytes` may be kept under `budget`: never under a budget of zero,
+/// which is a host turning the memo off, and never past the budget whole.
+const fn admits(bytes: usize, budget: usize) -> bool {
+    budget != 0 && bytes <= budget
+}
+
 impl DocumentMemo {
+    /// An empty memo under the budget `budget` holds, bound to no document yet.
+    pub(crate) fn new(budget: Arc<AtomicUsize>) -> Self {
+        Self {
+            held: Mutex::new(Held::default()),
+            budget,
+        }
+    }
+
+    fn budget(&self) -> usize {
+        // Relaxed: the budget publishes no other memory, and every entry is kept under `held`'s
+        // lock, which orders what the memo holds.
+        self.budget.load(Ordering::Relaxed)
+    }
+
+    /// Evicts what no longer fits the budget as it now stands: what a host lowering it, or
+    /// turning it off, sees at once rather than at the next entry kept.
+    pub(crate) fn fit(&self) {
+        let budget = self.budget();
+        let mut held = self.held();
+        if budget == 0 {
+            held.empty();
+        } else {
+            held.make_room(0, budget);
+        }
+    }
+
     fn held(&self) -> MutexGuard<'_, Held> {
         // not a repair: a poisoned lock of this reader's own memo, not a value the file states.
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
@@ -165,7 +209,7 @@ impl DocumentMemo {
             rasters: held.rasters.len(),
             profiles: held.profiles.len(),
             bytes: held.bytes,
-            budget: MEMO_BUDGET,
+            budget: self.budget(),
             hits: held.hits,
             misses: held.misses,
             evicted: held.evicted,
@@ -226,9 +270,10 @@ impl DocumentMemo {
         parts: &Parts,
         bytes: usize,
     ) {
+        let budget = self.budget();
         let mut held = self.held();
         held.bind(document);
-        if bytes > MEMO_BUDGET {
+        if !admits(bytes, budget) {
             return;
         }
         let clock = held.tick();
@@ -241,7 +286,7 @@ impl DocumentMemo {
             let previous = held.rasters.remove(at);
             held.bytes = held.bytes.saturating_sub(previous.bytes);
         }
-        held.make_room(bytes);
+        held.make_room(bytes, budget);
         held.bytes = held.bytes.saturating_add(bytes);
         held.rasters.push(Raster {
             stream: Arc::clone(stream),
@@ -291,10 +336,14 @@ impl DocumentMemo {
             .flatten()
             .map(String::len)
             .fold(size_of::<Reported>(), usize::saturating_add);
+        let budget = self.budget();
         let mut held = self.held();
         held.bind(document);
+        if !admits(bytes, budget) {
+            return;
+        }
         let clock = held.tick();
-        held.make_room(bytes);
+        held.make_room(bytes, budget);
         held.bytes = held.bytes.saturating_add(bytes);
         held.reported.push(Reported {
             stream: Arc::clone(stream),
@@ -330,13 +379,14 @@ impl DocumentMemo {
             return;
         };
         let bytes = profile.owned_bytes();
+        let budget = self.budget();
         let mut held = self.held();
         held.bind(document);
-        if bytes > MEMO_BUDGET || held.profiles.iter().any(|entry| entry.key == key) {
+        if !admits(bytes, budget) || held.profiles.iter().any(|entry| entry.key == key) {
             return;
         }
         let clock = held.tick();
-        held.make_room(bytes);
+        held.make_room(bytes, budget);
         held.bytes = held.bytes.saturating_add(bytes);
         held.profiles.push(Profiled {
             key,
@@ -374,9 +424,26 @@ impl Held {
         }
     }
 
-    /// Evicts the least recently used entries, of any kind, until `bytes` more fit.
-    fn make_room(&mut self, bytes: usize) {
-        while self.bytes.saturating_add(bytes) > MEMO_BUDGET {
+    /// Evicts every entry, counting each: a budget of zero holds nothing, whatever it is charged.
+    fn empty(&mut self) {
+        let entries = self
+            .rasters
+            .len()
+            .saturating_add(self.profiles.len())
+            .saturating_add(self.reported.len());
+        self.rasters.clear();
+        self.profiles.clear();
+        self.reported.clear();
+        self.bytes = 0;
+        // not a repair: a count of this reader's own entries, which no `usize` this target holds
+        // exceeds `u64`; the ceiling is a bound, not a value the file states.
+        let entries = u64::try_from(entries).unwrap_or(u64::MAX);
+        self.evicted = self.evicted.saturating_add(entries);
+    }
+
+    /// Evicts the least recently used entries, of any kind, until `bytes` more fit `budget`.
+    fn make_room(&mut self, bytes: usize, budget: usize) {
+        while self.bytes.saturating_add(bytes) > budget {
             let oldest = |used: &mut dyn Iterator<Item = u64>| {
                 used.enumerate().min_by_key(|&(_, used)| used)
             };

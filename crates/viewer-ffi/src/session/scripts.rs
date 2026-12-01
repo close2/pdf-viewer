@@ -77,6 +77,14 @@ impl Session {
         self.handle(Command::Scripts(viewer_host::policy::scripting(level)))
     }
 
+    /// What each open document may keep of the images it decoded and the profiles it parsed, in
+    /// bytes: [`viewer_core::Command::MemoBudget`], whose default a host that never sends this
+    /// keeps (`doc/questions/A1283`, ADR 4171).
+    #[must_use]
+    pub fn document_memo(&mut self, bytes: usize) -> Events {
+        self.handle(Command::MemoBudget(bytes))
+    }
+
     /// The person's answer to [`viewer_core::Event::AskingToRunScripts`].
     #[must_use]
     pub fn answer_scripts(&mut self, document: u64, proceed: bool) -> Events {

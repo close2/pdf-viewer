@@ -413,6 +413,13 @@ import a page from, matched by §14.4's identifier and never by its path (ADR 11
 is sent before the document, a file in a named directory that does not take is said as a `note:`,
 and a word with nothing after it, or a directory that is not one, stops the launch with the reason.
 
+**What an open document keeps for the pages after** — the images it decoded and the colour profiles
+it parsed, so that a turn to a page drawing the same ones does not read them again — is 64 MiB a
+document unless `--document-memo <MiB>` says otherwise; `--document-memo 0` keeps nothing, for a
+host short of memory, and draws the same pages more slowly (`doc/questions/A1283`, ADR 4171). Every
+window reads the word, and the C ABI states it with `QUORRA_READER_DOCUMENT_MEMO` or
+`quorra_document_memo`.
+
 **A document's scripts run at the reader's level**, `--scripts off|ask|warn|on`, read by the same
 `ReaderWords` and set again from the third group of every window's restrictions menu (ADR 1616):
 

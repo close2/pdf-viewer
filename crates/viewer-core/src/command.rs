@@ -603,6 +603,18 @@ pub enum Command {
     /// computed is on the page; a document asked under [`crate::Scripting::Ask`] keeps its answer
     /// (ADR 1616).
     Scripts(crate::Scripting),
+    /// What each open document may keep, in bytes, of the rasters it decoded and the colour
+    /// profiles it parsed for the pages after (`pdf_model::FontCache::set_memo_budget`).
+    ///
+    /// **A host-supplied value, because memory is the host's to spend**: the owner's answer to
+    /// `doc/questions/Q1283` keeps [`pdf_model::content::MEMO_BUDGET`], 64 MiB, as the default and
+    /// lets a low-memory host, or one holding many documents open, lower it or send zero, which
+    /// keeps nothing (`doc/questions/A1283`, ADR 4171). What a page draws is the same under any
+    /// budget; what a turn costs is not.
+    ///
+    /// Applies to every open document and to every one opened afterwards, until it is sent again,
+    /// and a lowered budget evicts what no longer fits at once.
+    MemoBudget(usize),
     /// What the window's keyboard holds: Adobe's `event.shift`, `event.modifier` and
     /// `event.keyDown`, which a script reads at the event it runs for (ADRs 1762, 1771).
     ///
