@@ -287,10 +287,11 @@ fn what_came_back(said: &str) {
         // time — the listing used to say read-only where the stat said writable.
         "pages access: listed 755 statted 755, timed 1 1",
         // Review 2395's F15: a put onto a page that exists is KIO's "already exists" without the
-        // Overwrite flag, and with it a refusal saying a copy there inserts rather than replaces —
-        // never a page inserted under a person who answered "replace".
+        // Overwrite flag, and with it the page replaced by the copied page (A1532, ADR 4233) — so
+        // the count stays at four, where an insertion under a person who answered "replace"
+        // would have made it five.
         "put onto 0002 without overwrite: already exists 1",
-        "put onto 0002 with overwrite: /pages/0002.pdf: a copy onto a page inserts",
+        "put onto 0002 with overwrite: replaced",
         "after the overwrites: 4 page(s)",
         "after the insert: 5 page(s)",
         // Review 2395's F09: an upload past what one write may hold, refused by name.
@@ -307,8 +308,8 @@ fn what_came_back(said: &str) {
     // three refusals sharing one substring is trap 27's shape.
     assert_eq!(
         said.matches("(EPERM)").count(),
-        4,
-        "each of section 5.3's three refusals, and the refused overwrite, carries its errno"
+        3,
+        "each of section 5.3's three refusals carries its errno"
     );
     // The upload is refused at the block that passes `pdf_vfs::Config::max_staged_bytes` (512
     // MiB), so the worker asked for no more than that and a block or two in flight — where it

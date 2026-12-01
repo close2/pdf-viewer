@@ -116,8 +116,9 @@ extern "C" {
 #define QUORRA_VFS_RESTRICT_WARN  3u
 
 /*
- * What writing to or deleting a path means: RFC 0003 section 5.2's five verbs, and NOTHING for a
- * row that refuses. Which refusal it is, is a sentence rather than a number — ask for the verb
+ * What writing to or deleting a path means: RFC 0003 section 5.2's six verbs, and NOTHING for a
+ * row that refuses. REPLACE_PAGE is what an overwrite of a page that exists means, and no row
+ * states it, so quorra_vfs_write_meaning never answers it. Which refusal it is, is a sentence rather than a number — ask for the verb
  * and read the `quorra_vfs_refusal` the attempt produces.
  */
 #define QUORRA_VFS_MEANS_NOTHING             0u
@@ -126,6 +127,7 @@ extern "C" {
 #define QUORRA_VFS_MEANS_EMBED_FILE          3u
 #define QUORRA_VFS_MEANS_REMOVE_ATTACHMENT   4u
 #define QUORRA_VFS_MEANS_SET_INFORMATION     5u
+#define QUORRA_VFS_MEANS_REPLACE_PAGE        6u
 
 /*
  * Which verb a `quorra_vfs_consult` is about. READ is not one of RFC 0003 section 5.2's write verbs
@@ -289,8 +291,9 @@ int32_t quorra_vfs_write(quorra_vfs_mount *mount, const char *path,
  *
  * `replace` is 0 or 1, and is whether the caller was asked to replace a name the tree already
  * holds (KIO's Overwrite flag, ADR 4155). With 0, an existing name is EEXIST. With 1, it is
- * replaced where a write there replaces, and refused by name where a write there would do
- * something else — onto a page, it would insert before it.
+ * replaced where the tree has a verb that replaces it — a page by the copied document's pages
+ * (ADR 4233), meta/info.json by its entries — and refused by name where it has none, onto an
+ * embedded file's name.
  */
 int32_t quorra_vfs_create(quorra_vfs_mount *mount, const char *path, uint32_t replace,
                       uint64_t *token, quorra_vfs_refusal **why);

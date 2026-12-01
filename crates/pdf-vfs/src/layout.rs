@@ -186,7 +186,7 @@ impl WriteMapping {
 
 /// One meaning a file verb has on one row.
 ///
-/// RFC 0003 section 5.2's five supported verbs and section 5.3's four refusals, stated together
+/// RFC 0003 section 5.2's six supported verbs and section 5.3's four refusals, stated together
 /// because they are one decision per row. Every mapping other than [`Write::Refused`] is built:
 /// `crate::Vfs::create` reads this to decide whether it may accept a byte, and `crate::Vfs::flush`
 /// reads it again to decide which `pdf_transform::update::Edit` the bytes become. A refusal is
@@ -200,6 +200,14 @@ pub enum Write {
     /// Deleting `pages/NNNN.pdf` deletes that page, through the transform layer's page
     /// deletion.
     DeletePage,
+    /// Overwriting a `pages/NNNN.pdf` that exists replaces that page with the copied document's
+    /// pages, through the transform layer's page replacement, saved as one §7.5.6 update (RFC
+    /// 0003 section 5.2 as A1532 amended it; ADR 4231).
+    ///
+    /// No row states it as its `on_write`, because a row is a *shape* and this is what one shape
+    /// means when the name already holds a page and the caller asked to replace it:
+    /// `crate::Vfs::create_replacing` is where that is decided.
+    ReplacePage,
     /// Copying a file into `attachments/` embeds it: §7.11.4's stream and §7.7.4's name tree
     /// gain an entry, by incremental update.
     EmbedFile,
@@ -223,7 +231,7 @@ impl Write {
         match self {
             // Table 22 bit 11 names both in as many words: "[a]ssemble the document (insert,
             // rotate, or delete pages …)".
-            Self::InsertPages | Self::DeletePage => Some(Operation::Assemble),
+            Self::InsertPages | Self::DeletePage | Self::ReplacePage => Some(Operation::Assemble),
             // Bit 4's residual — "[m]odify the contents of the document by operations other than
             // those controlled by bits 6, 9, and 11" — which is where an embedded file and
             // §14.3.3's entries both fall (ADR 0802).
@@ -253,8 +261,8 @@ pub enum Reason {
     Derived,
     /// Renaming within `pages/` is a reorder, and position-names make its meaning ambiguous.
     ReorderIsAmbiguous,
-    /// RFC 0003 section 5.2 states five write verbs, and this is not one of them.
-    NotOneOfTheFiveVerbs,
+    /// RFC 0003 section 5.2 states six write verbs, and this is not one of them.
+    NotOneOfTheWriteVerbs,
 }
 
 impl Reason {
@@ -285,10 +293,11 @@ impl Reason {
                 "this file is derived from the document and is not part of it; write to what it \
                  was derived from instead"
             }
-            Self::NotOneOfTheFiveVerbs => {
-                "RFC 0003 section 5.2 states five write verbs — insert pages, delete a page, \
-                 embed a file, remove an embedded file, set the §14.3.3 entries — and this is \
-                 not one of them; what it would mean to the document has not been designed"
+            Self::NotOneOfTheWriteVerbs => {
+                "RFC 0003 section 5.2 states six write verbs — insert pages, replace a page, \
+                 delete a page, embed a file, remove an embedded file, set the §14.3.3 entries \
+                 — and this is not one of them; what it would mean to the document has not been \
+                 designed"
             }
             Self::ReorderIsAmbiguous => {
                 "a rename inside pages/ is a reorder, and these names are positions rather than \
@@ -439,7 +448,7 @@ pub static LAYOUT: &[Route] = &[
         generator: Generator::Information,
         write: WriteMapping {
             on_write: Write::SetInformation,
-            on_delete: Write::Refused(Reason::NotOneOfTheFiveVerbs),
+            on_delete: Write::Refused(Reason::NotOneOfTheWriteVerbs),
         },
         clause: Some("ISO 32000-2 §14.3.3"),
     },

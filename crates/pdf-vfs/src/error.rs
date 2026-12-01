@@ -67,15 +67,16 @@ pub enum VfsError {
     /// document is untouched.
     #[error("{0}")]
     Unkept(#[from] crate::generation::Unkept),
-    /// Pages a `flush` of this write inserted already, with bytes written to it since.
+    /// Pages a `flush` of this write inserted, or put in a replaced page's place, already, with
+    /// bytes written to it since.
     ///
     /// A duplicate of the descriptor closed first and inserted the pages as they stood; filing
     /// the rest as a second insertion would put the pages in twice, and an insertion is a
     /// position rather than a name, so there is nothing to replace (ADR 4136).
     #[error(
-        "{path}: a close of a duplicate of this file's descriptor inserted its pages already, \
-         and inserting the bytes written since would insert them a second time; nothing more \
-         was written"
+        "{path}: a close of a duplicate of this file's descriptor put its pages into the \
+         document already, and putting the bytes written since in would do it a second time; \
+         nothing more was written"
     )]
     InsertedAlready {
         /// Which path was being written.
@@ -255,7 +256,7 @@ impl Refused {
                 | Reason::TextIsNotAByteStream
                 | Reason::ImageReplacementNotDesigned
                 | Reason::ReorderIsAmbiguous
-                | Reason::NotOneOfTheFiveVerbs => Errno::OperationNotPermitted,
+                | Reason::NotOneOfTheWriteVerbs => Errno::OperationNotPermitted,
             },
             Self::WrongVerb { .. } => Errno::NotImplemented,
         }
@@ -279,6 +280,7 @@ impl Write {
         match self {
             Self::InsertPages => "inserting the copied document's pages at this position",
             Self::DeletePage => "deleting this page",
+            Self::ReplacePage => "replacing this page with the copied document's pages",
             Self::EmbedFile => "embedding the copied file as a §7.11.4 embedded file",
             Self::RemoveAttachment => "removing this embedded file from §7.7.4's name tree",
             Self::SetInformation => "setting the §14.3.3 entries this file states",

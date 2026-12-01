@@ -62,6 +62,10 @@ pub const MEANS_EMBED_FILE: u32 = 3;
 pub const MEANS_REMOVE_ATTACHMENT: u32 = 4;
 /// Setting the §14.3.3 entries the written file states.
 pub const MEANS_SET_INFORMATION: u32 = 5;
+/// Replacing this page with the copied document's pages: what an overwrite of a page that exists
+/// means (RFC 0003 section 5.2 as A1532 amended it). No layout row states it, so
+/// `quorra_vfs_write_meaning` never answers it; a commit can.
+pub const MEANS_REPLACE_PAGE: u32 = 6;
 
 /// Reading a file out of the tree, or listing a directory that generates to list.
 pub const VERB_READ: u32 = 0;
@@ -96,6 +100,7 @@ pub fn meaning_of(write: Write) -> u32 {
         Write::EmbedFile => MEANS_EMBED_FILE,
         Write::RemoveAttachment => MEANS_REMOVE_ATTACHMENT,
         Write::SetInformation => MEANS_SET_INFORMATION,
+        Write::ReplacePage => MEANS_REPLACE_PAGE,
         Write::Refused(_) => MEANS_NOTHING,
     }
 }
@@ -418,19 +423,21 @@ impl Mount {
     ///
     /// `replace` is whether the caller was asked to replace a name the tree already holds —
     /// KIO's `Overwrite` flag (ADR 4155). Without it an existing name is `EEXIST`, which is what a
-    /// file manager turns into its own "replace?" question. With it the name is replaced only
-    /// where a write there *is* a replacement (`meta/info.json`); where it would be something
-    /// else the overwrite is refused by name rather than performed as that other thing, because
-    /// a person who answered "replace" consented to a replacement:
+    /// file manager turns into its own "replace?" question. With it the name is replaced where
+    /// the tree has a verb that replaces it, and refused by name where it has none rather than
+    /// performed as some other thing, because a person who answered "replace" consented to a
+    /// replacement:
     ///
-    /// - onto `pages/NNNN.pdf`, a write inserts the written pages before that page and keeps it
-    ///   (RFC 0003 section 5.2), and the layout has no verb that replaces a page;
+    /// - onto `pages/NNNN.pdf`, the page is replaced by the copied document's pages, in one
+    ///   §7.5.6 update (RFC 0003 section 5.2 as A1532 amended it, ADR 4233);
+    /// - onto `meta/info.json`, a write is a replacement by nature;
     /// - onto `attachments/NAME`, §7.7.4's tree files the name already, and replacing an embedded
-    ///   file is not one of section 5.2's verbs either.
+    ///   file is not one of section 5.2's verbs, so it is refused.
     ///
     /// # Errors
     ///
-    /// `EEXIST` and `EPERM` as above, and every refusal [`pdf_vfs::Vfs::create`] states.
+    /// `EEXIST` and `EPERM` as above, and every refusal [`pdf_vfs::Vfs::create`] and
+    /// [`pdf_vfs::Vfs::create_replacing`] state.
     pub fn create(&self, path: &str, replace: bool) -> Result<u64, Refusal> {
         if self.holds(path)? {
             if !replace {
@@ -439,31 +446,25 @@ impl Mount {
                     format!("{path}: the tree holds this name already"),
                 ));
             }
-            match self.vfs.write_meaning(path).map(|mapping| mapping.on_write) {
-                Some(Write::InsertPages) => {
-                    return Err(Refusal::stated(
-                        Errno::OperationNotPermitted,
-                        format!(
-                            "{path}: a copy onto a page inserts the copied pages before it and \
-                             keeps it, and this tree has no verb that replaces a page, so \
-                             replacing it is refused rather than done as an insertion; delete \
-                             the page, or copy to the name one past the last page to append"
-                        ),
-                    ));
-                }
-                Some(Write::EmbedFile) => {
-                    return Err(Refusal::stated(
-                        Errno::OperationNotPermitted,
-                        format!(
-                            "{path}: the document files an embedded file under this name \
-                             already, and this tree has no verb that replaces one; delete it, \
-                             then copy the new file in"
-                        ),
-                    ));
-                }
-                // A replacement by nature, or a row the core refuses below in its own words.
-                _ => {}
+            if self.vfs.write_meaning(path).map(|mapping| mapping.on_write)
+                == Some(Write::EmbedFile)
+            {
+                return Err(Refusal::stated(
+                    Errno::OperationNotPermitted,
+                    format!(
+                        "{path}: the document files an embedded file under this name already, \
+                         and this tree has no verb that replaces one; delete it, then copy the \
+                         new file in"
+                    ),
+                ));
             }
+            // A page is replaced, `meta/info.json` is a replacement by nature, and a row the
+            // layout refuses is refused by the core in its own words.
+            return self
+                .vfs
+                .create_replacing(path)
+                .map(pdf_vfs::StagedId::as_u64)
+                .map_err(|error| Refusal::of(&error));
         }
         self.vfs
             .create(path)
@@ -796,10 +797,11 @@ mod tests {
             meaning_of(Write::EmbedFile),
             meaning_of(Write::RemoveAttachment),
             meaning_of(Write::SetInformation),
+            meaning_of(Write::ReplacePage),
         ];
         numbers.sort_unstable();
         numbers.dedup();
-        assert_eq!(numbers.len(), 5, "two verbs share a number");
+        assert_eq!(numbers.len(), 6, "two verbs share a number");
         assert_eq!(meaning_of(Write::DeletePage), MEANS_DELETE_PAGE);
         for reason in [
             Reason::LayoutIsNotWritable,
@@ -807,7 +809,7 @@ mod tests {
             Reason::ImageReplacementNotDesigned,
             Reason::Derived,
             Reason::ReorderIsAmbiguous,
-            Reason::NotOneOfTheFiveVerbs,
+            Reason::NotOneOfTheWriteVerbs,
         ] {
             assert_eq!(
                 meaning_of(Write::Refused(reason)),

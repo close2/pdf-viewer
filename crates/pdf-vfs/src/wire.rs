@@ -86,6 +86,7 @@ mod query_kind {
     pub(super) const SET_INFORMATION: u8 = 15;
     pub(super) const CONSULT: u8 = 16;
     pub(super) const CONSENTED: u8 = 17;
+    pub(super) const REPLACE_PAGE: u8 = 18;
 }
 
 /// Answer discriminants. One per variant of [`Answer`].
@@ -388,6 +389,9 @@ pub(crate) fn encode_query(query: &Query) -> Vec<u8> {
         Query::DeletePage { page } => {
             writer.u8(k::DELETE_PAGE).count(*page);
         }
+        Query::ReplacePage { page, document } => {
+            writer.u8(k::REPLACE_PAGE).count(*page).bytes(document);
+        }
         Query::Attach { name, bytes } => {
             writer.u8(k::ATTACH).text(name).bytes(bytes);
         }
@@ -460,6 +464,10 @@ pub(crate) fn decode_query(bytes: &[u8]) -> Result<Query, WireError> {
         },
         k::DELETE_PAGE => Query::DeletePage {
             page: reader.count("a page ordinal")?,
+        },
+        k::REPLACE_PAGE => Query::ReplacePage {
+            page: reader.count("a page ordinal")?,
+            document: reader.bytes("the document replacing it")?.to_vec(),
         },
         k::ATTACH => Query::Attach {
             name: reader.text("an attachment's name")?,

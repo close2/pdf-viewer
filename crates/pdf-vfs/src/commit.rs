@@ -68,7 +68,7 @@
 //! generations and see a tree belonging to neither.
 
 use crate::generation::Generation;
-use crate::layout::{Route, Write};
+use crate::layout::Write;
 
 /// A write in flight, addressed by the token [`crate::Vfs::create`] handed back.
 ///
@@ -96,8 +96,9 @@ impl StagedId {
 pub(crate) struct Staged {
     /// Where it is going, canonically.
     pub(crate) path: String,
-    /// Which row of the layout that is.
-    pub(crate) route: &'static Route,
+    /// What committing it will mean: the row's own `on_write`, or [`Write::ReplacePage`] where
+    /// the caller asked to replace a page the name holds (`crate::Vfs::create_replacing`).
+    pub(crate) meaning: Write,
     /// What the path captured — the position a page goes at, the name a file takes.
     pub(crate) captures: crate::path::Captures,
     /// The generation it was created against, which is the generation it must still be at when

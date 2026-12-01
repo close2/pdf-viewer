@@ -640,7 +640,7 @@ fn every_row_states_what_both_file_verbs_mean_on_it() {
         (
             "/meta/info.json",
             Write::SetInformation,
-            Write::Refused(pdf_vfs::layout::Reason::NotOneOfTheFiveVerbs),
+            Write::Refused(pdf_vfs::layout::Reason::NotOneOfTheWriteVerbs),
         ),
     ];
     for (path, on_write, on_delete) in declared {
@@ -648,11 +648,11 @@ fn every_row_states_what_both_file_verbs_mean_on_it() {
         assert_eq!(mapping.on_write, on_write, "{path}");
         assert_eq!(mapping.on_delete, on_delete, "{path}");
     }
-    // Deleting `meta/info.json` is not one of the five verbs, and is refused by design rather
+    // Deleting `meta/info.json` is not one of the six verbs, and is refused by design rather
     // than by being unbuilt — the difference is the point of having two answers per row.
     match vfs.remove("/meta/info.json") {
         Err(VfsError::Refused(refused @ Refused::ByDesign { .. })) => {
-            assert!(refused.sentence().contains("five write verbs"), "{refused}");
+            assert!(refused.sentence().contains("six write verbs"), "{refused}");
             assert_eq!(refused.errno(), pdf_vfs::Errno::OperationNotPermitted);
         }
         other => panic!("deleting info.json: {other:?}"),

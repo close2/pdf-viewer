@@ -395,6 +395,16 @@ impl Face {
     /// permitted" — and now fails at the `open`, with the sentence RFC 0003 section 5.3 wrote for
     /// it, which is also what a *new* name in the same directory has always done.
     ///
+    /// **An open for writing is an overwrite of a name that exists**, and onto a page it is a
+    /// replacement (RFC 0003 section 5.2 as A1532 amended it; ADR 4232). The kernel answers
+    /// `O_CREAT` on a new name with [`Face::create`], so what reaches here is a name the tree
+    /// already showed — and `fuser` does not negotiate `FUSE_ATOMIC_O_TRUNC`, so the `O_TRUNC`
+    /// that `cp` and a shell redirect pass is not among the flags and arrives as the separate
+    /// size-zero `setattr` [`Face::truncate_at`] serves. So `cp new.pdf pages/0004.pdf` replaces
+    /// the fourth page with the copied pages, which is what both faces mean by a copy onto a
+    /// page; a copy to a new name, one past the last page, is an insertion through `create`.
+    /// [`pdf_vfs::Vfs::create_replacing`] decides, and every other row means what it always did.
+    ///
     /// A staged write starts **empty** whether or not the name it is opened on has bytes, which
     /// is what `O_TRUNC` asks for and what the write verbs mean: the bytes copied in are the
     /// document to insert, the file to embed or the information dictionary to set, never an edit
@@ -410,7 +420,7 @@ impl Face {
         if writing {
             let id = self
                 .vfs
-                .create(&path)
+                .create_replacing(&path)
                 .map_err(|error| self.refuse("open", &error))?;
             return Ok(self.file(Open::Staged(id)));
         }

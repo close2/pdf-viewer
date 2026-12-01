@@ -55,14 +55,95 @@ impl Vfs {
         let current = self.current_in(&mut held)?;
         let canonical = canonical_path(path)?;
         let (route, captures) = Self::locate_for_write(&current, &canonical)?;
+        Ok(Self::stage(
+            &mut held,
+            &current,
+            canonical,
+            captures,
+            route.write.on_write,
+        ))
+    }
+
+    /// Begins a write to `path` from a caller who asked to **replace** what the name holds: KIO's
+    /// `Overwrite` flag, and the FUSE face's open for writing of a name that exists, which is what
+    /// `cp` onto it issues.
+    ///
+    /// RFC 0003 section 5.2 as A1532 amended it: an overwrite of an existing `pages/NNNN.pdf`
+    /// replaces that page with the copied document's pages, [`Write::ReplacePage`] (ADR 4231).
+    /// The name is read through the last listing's binding, exactly as a deletion's is (A1404),
+    /// because the page being replaced is the one the person saw under it, and a name this mount
+    /// deleted since is [`VfsError::NoSuchPath`]. **Every other path means what [`Vfs::create`]
+    /// makes it mean** — a page name one past the end, where there is no page to replace, is an
+    /// append, and `meta/info.json` is a replacement by nature.
+    ///
+    /// # Errors
+    ///
+    /// As [`Vfs::create`], and [`VfsError::NoSuchPath`] for a page name the last listing showed
+    /// and this mount has deleted since.
+    pub fn create_replacing(&self, path: &str) -> Result<StagedId, VfsError> {
+        let mut held = self.held();
+        let current = self.current_in(&mut held)?;
+        let canonical = canonical_path(path)?;
+        let Some((route, captures)) = path::resolve(&canonical) else {
+            drop(held);
+            return self.create(path);
+        };
+        let Some(named) = captures
+            .page
+            .filter(|_| route.write.on_write == Write::InsertPages)
+        else {
+            drop(held);
+            return self.create(path);
+        };
+        let positional = match Self::as_listed(&held, &current, &canonical) {
+            Ok(positional) => positional,
+            // A name past every page the listing showed is a new name, and a new name in
+            // `pages/` is an insertion; a name inside the listing that answers nothing is a page
+            // this mount deleted, and there is nothing left there to replace.
+            Err(_) if named > current.pages => {
+                drop(held);
+                return self.create(path);
+            }
+            Err(error) => return Err(error),
+        };
+        let held_page = path::resolve(&positional)
+            .and_then(|(_, at)| at.page)
+            .filter(|page| {
+                (1..=current.pages).contains(page) && spells(&current, &positional, *page)
+            });
+        let Some(page) = held_page else {
+            drop(held);
+            return self.create(path);
+        };
+        let captures = path::Captures {
+            page: Some(page),
+            ..captures
+        };
+        Ok(Self::stage(
+            &mut held,
+            &current,
+            canonical,
+            captures,
+            Write::ReplacePage,
+        ))
+    }
+
+    /// A write staged under the next token, empty, against `current`.
+    fn stage(
+        held: &mut Serving,
+        current: &Current,
+        path: String,
+        captures: path::Captures,
+        meaning: Write,
+    ) -> StagedId {
         let token = held.next_token;
         held.next_token = held.next_token.saturating_add(1);
         let foreign_edits = held.foreign_edits;
         held.staged.insert(
             token,
             Staged {
-                path: canonical,
-                route,
+                path,
+                meaning,
                 captures,
                 generation: current.generation,
                 foreign_edits,
@@ -72,7 +153,7 @@ impl Vfs {
                 filed: false,
             },
         );
-        Ok(StagedId(token))
+        StagedId(token)
     }
 
     /// Writes into a staged file at an offset, as `pwrite(2)` does.
@@ -199,11 +280,11 @@ impl Vfs {
     /// levels that do not proceed.
     pub fn flush(&self, id: StagedId) -> Result<Committed, VfsError> {
         let mut held = self.held();
-        let (path, mut route, mut captures, generation, foreign_edits, touched, committed, filed) = {
+        let (path, mut meaning, mut captures, generation, foreign_edits, touched, committed, filed) = {
             let staged = held.staged.get(&id.0).ok_or(VfsError::NoSuchWrite(id.0))?;
             (
                 staged.path.clone(),
-                staged.route,
+                staged.meaning,
                 staged.captures.clone(),
                 staged.generation,
                 staged.foreign_edits,
@@ -223,7 +304,7 @@ impl Vfs {
             }
             return Ok(Committed {
                 path,
-                meaning: route.write.on_write,
+                meaning,
                 from: current.generation,
                 to: current.generation,
                 pages: current.pages,
@@ -231,7 +312,9 @@ impl Vfs {
                 unserved: None,
             });
         }
-        if filed && route.write.on_write == Write::InsertPages {
+        // A replacement filed once has put its pages where the page was, so filing again would
+        // replace the first of them: the same double filing, for the same reason.
+        if filed && matches!(meaning, Write::InsertPages | Write::ReplacePage) {
             return Err(VfsError::InsertedAlready { path });
         }
         // The file this handle filed at an earlier `flush`, which this one replaces.
@@ -252,14 +335,11 @@ impl Vfs {
             // insertion staged before a commit that moved pages would land somewhere nobody asked
             // for, and it stays `ESTALE`.
             let rebasable = foreign_edits == held.foreign_edits
-                && matches!(
-                    route.write.on_write,
-                    Write::EmbedFile | Write::SetInformation
-                );
+                && matches!(meaning, Write::EmbedFile | Write::SetInformation);
             if !rebasable {
                 return Err(VfsError::Changed { path });
             }
-            if filed && route.write.on_write == Write::EmbedFile {
+            if filed && meaning == Write::EmbedFile {
                 let name = captures
                     .name
                     .clone()
@@ -275,18 +355,19 @@ impl Vfs {
             // because this handle filed it.
             if supersedes.is_none() {
                 let (fresh_route, fresh_captures) = Self::locate_for_write(&current, &path)?;
-                route = fresh_route;
+                meaning = fresh_route.write.on_write;
                 captures = fresh_captures;
             }
             if let Some(staged) = held.staged.get_mut(&id.0) {
-                staged.route = route;
+                staged.meaning = meaning;
                 staged.captures = captures.clone();
                 staged.generation = current.generation;
             }
         }
         let missing = || VfsError::NoSuchPath(path.clone());
-        let target = match route.write.on_write {
+        let target = match meaning {
             Write::InsertPages => Target::Pages(captures.page.ok_or_else(missing)?),
+            Write::ReplacePage => Target::Replaced(captures.page.ok_or_else(missing)?),
             Write::EmbedFile => Target::File(captures.name.clone().ok_or_else(missing)?),
             Write::SetInformation => Target::Information,
             // `create` refused every other mapping before a byte was accepted, so this is a row
@@ -318,10 +399,7 @@ impl Vfs {
             staged.committed = true;
             staged.filed = true;
         }
-        Ok(Committed {
-            meaning: route.write.on_write,
-            ..outcome
-        })
+        Ok(Committed { meaning, ..outcome })
     }
 
     /// Drops a staged write.
@@ -336,7 +414,7 @@ impl Vfs {
         (!staged.committed).then(|| Abandoned {
             path: staged.path,
             size: u64::try_from(staged.bytes.len()).unwrap_or(u64::MAX),
-            meaning: staged.route.write.on_write,
+            meaning: staged.meaning,
         })
     }
 
@@ -370,7 +448,7 @@ impl Vfs {
                 id: StagedId(*token),
                 path: staged.path.clone(),
                 size: u64::try_from(staged.bytes.len()).unwrap_or(u64::MAX),
-                meaning: staged.route.write.on_write,
+                meaning: staged.meaning,
             })
             .collect()
     }
@@ -414,7 +492,11 @@ impl Vfs {
                         .ok_or_else(|| VfsError::NoSuchPath(canonical.clone()))?,
                 }
             }
-            Write::InsertPages | Write::EmbedFile | Write::SetInformation | Write::Refused(_) => {
+            Write::InsertPages
+            | Write::ReplacePage
+            | Write::EmbedFile
+            | Write::SetInformation
+            | Write::Refused(_) => {
                 return Err(refusal_for(&canonical, Verb::Delete)?.into());
             }
         };
@@ -483,7 +565,9 @@ impl Vfs {
                         Some(Query::DeletePage { page }) => held.page_deleted(current, *page),
                         // How many pages arrived is what the unread file would say, so the names
                         // under `pages/` become positions now rather than follow a guess.
-                        Some(Query::InsertPages { .. }) => held.renumbered(),
+                        Some(Query::InsertPages { .. } | Query::ReplacePage { .. }) => {
+                            held.renumbered();
+                        }
                         _ => {}
                     }
                 }
@@ -507,6 +591,15 @@ impl Vfs {
                 Some(Query::InsertPages { at, .. }) => {
                     held.pages_inserted(current, *at, next.pages.saturating_sub(current.pages));
                 }
+                // The first carried page takes the replaced page's name and position, and the
+                // rest push everything after it on by one each.
+                Some(Query::ReplacePage { page, .. }) => held.pages_inserted(
+                    current,
+                    page.saturating_add(1),
+                    next.pages
+                        .saturating_sub(current.pages.saturating_sub(1))
+                        .saturating_sub(1),
+                ),
                 _ => {}
             }
         }
@@ -614,7 +707,10 @@ impl Vfs {
                 }
             }
             Write::SetInformation => {}
-            Write::DeletePage | Write::RemoveAttachment | Write::Refused(_) => {
+            Write::DeletePage
+            | Write::ReplacePage
+            | Write::RemoveAttachment
+            | Write::Refused(_) => {
                 return Err(refusal_for(path, Verb::Write)?.into());
             }
         }
@@ -658,6 +754,8 @@ impl Vfs {
 enum Target {
     /// Pages inserted at this position.
     Pages(usize),
+    /// The page at this position replaced by the written document's pages.
+    Replaced(usize),
     /// An embedded file under this name.
     File(String),
     /// The information dictionary.
@@ -672,6 +770,10 @@ impl Target {
                 at,
                 document: bytes,
             },
+            Self::Replaced(page) => Query::ReplacePage {
+                page,
+                document: bytes,
+            },
             Self::File(name) => Query::Attach { name, bytes },
             Self::Information => Query::SetInformation { json: bytes },
         }
@@ -680,7 +782,7 @@ impl Target {
     /// The bytes [`Target::query`] moved into `query`, moved back out.
     fn bytes_of(query: Query) -> Vec<u8> {
         match query {
-            Query::InsertPages { document, .. } => document,
+            Query::InsertPages { document, .. } | Query::ReplacePage { document, .. } => document,
             Query::Attach { bytes, .. } => bytes,
             Query::SetInformation { json } => json,
             _ => Vec::new(),

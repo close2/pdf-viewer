@@ -8,6 +8,10 @@
     clippy::expect_used,
     reason = "a test states what it needs and stops where it is not there"
 )]
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "a fixture's object numbers are sums of a handful of small counts"
+)]
 
 mod support;
 
@@ -865,6 +869,174 @@ fn a_stream_whose_decryption_failed_is_refused_rather_than_carried_empty() {
     );
     assert!(
         matches!(&refused, Err(Refusal::Assembly(detail)) if detail.contains("decryption")),
+        "{refused:?}"
+    );
+}
+
+/// A document of one page per word, in Helvetica, whose page tree has an intermediate node over
+/// every two pages, so that an edit has a `/Count` to keep true at two heights.
+fn pages_showing(words: &[&str]) -> Vec<u8> {
+    let groups = words.len().div_ceil(2);
+    // 1 catalog, 2 root, 3 the font, then the intermediate nodes, then a page and its content
+    // per word.
+    let first_node = 4;
+    let first_page = first_node + groups;
+    let page_of = |index: usize| first_page + 2 * index;
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            (0..groups)
+                .map(|group| format!("{} 0 R", first_node + group))
+                .collect::<Vec<_>>()
+                .join(" "),
+            words.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    for group in 0..groups {
+        let members: Vec<usize> = (2 * group..(2 * group + 2).min(words.len())).collect();
+        objects.push(format!(
+            "<< /Type /Pages /Parent 2 0 R /Kids [{}] /Count {} >>",
+            members
+                .iter()
+                .map(|index| format!("{} 0 R", page_of(*index)))
+                .collect::<Vec<_>>()
+                .join(" "),
+            members.len()
+        ));
+    }
+    for (index, word) in words.iter().enumerate() {
+        let content = format!("BT /F1 12 Tf 20 100 Td ({word}) Tj ET");
+        objects.push(format!(
+            "<< /Type /Page /Parent {} 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 \
+             3 0 R >> >> /Contents {} 0 R >>",
+            first_node + index / 2,
+            page_of(index) + 1
+        ));
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len().saturating_add(1)
+        ));
+    }
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(
+            format!("{} 0 obj\n{object}\nendobj\n", index.saturating_add(1)).as_bytes(),
+        );
+    }
+    let xref = bytes.len();
+    let size = objects.len().saturating_add(1);
+    bytes.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+    for offset in offsets {
+        bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(
+        format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+    );
+    bytes
+}
+
+/// Every page's text, in the order the tree gives them.
+fn every_text(bytes: &[u8]) -> Vec<String> {
+    let document = read(bytes);
+    let pages = Pages::new(&document);
+    (0..pages.len())
+        .map(|index| {
+            let page = pages.get(index).expect("a page");
+            pdf_model::interpret(&document, &page)
+                .text
+                .trim()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// A page replaced is the page taken out and the incoming pages put where it was, in one update.
+///
+/// RFC 0003 section 5.2 as A1532 amended it: an overwrite of an existing `pages/NNNN.pdf` is a
+/// replacement. §7.7.3.2's Table 30 is what has to stay true — `/Kids` loses the one reference
+/// and gains the carried block at its place, and every ancestor's `/Count` moves by the
+/// difference — and §7.5.6 is how it is written: "changes shall be appended to the end of the
+/// file, leaving its original contents intact", in **one** update, so the file gains exactly one
+/// `%%EOF`.
+#[test]
+fn a_replaced_page_is_the_incoming_pages_at_its_place_in_one_update() {
+    let source = pages_showing(&["ONE", "TWO", "THREE"]);
+    let incoming = pages_showing(&["NEWA", "NEWB"]);
+    let (updated, warnings) = amend(
+        &source,
+        Edit::ReplacePage { from: 1, page: 2 },
+        Some(&incoming),
+    )
+    .expect("replaced");
+    appended(&source, &updated);
+    let eofs = |bytes: &[u8]| bytes.windows(5).filter(|w| w == b"%%EOF").count();
+    assert_eq!(eofs(&updated), eofs(&source) + 1, "one §7.5.6 update");
+    assert_eq!(every_text(&updated), ["ONE", "NEWA", "NEWB", "THREE"]);
+
+    // Table 30's `/Count`, read off every node rather than trusted from the page list.
+    let after = read(&updated);
+    let catalog = after.catalog().expect("a catalog");
+    let root = after.resolve(catalog.get("Pages").expect("/Pages"));
+    let count_of = |node: &pdf_syntax::object::Object| {
+        after
+            .resolve(
+                node.as_dict()
+                    .and_then(|dict| dict.get("Count"))
+                    .expect("/Count"),
+            )
+            .as_integer()
+            .expect("an integer")
+    };
+    assert_eq!(count_of(&root), 4);
+    let kids = after.resolve(
+        root.as_dict()
+            .and_then(|dict| dict.get("Kids"))
+            .expect("/Kids"),
+    );
+    let first = after.resolve(&kids.as_array().expect("an array")[0]);
+    assert_eq!(
+        count_of(&first),
+        3,
+        "the node that held page 2 holds its two replacements"
+    );
+
+    // §7.5.6: the replaced page's bytes are unreferenced, not erased, and that is said.
+    assert!(
+        warnings.iter().any(|detail| detail.contains("§7.5.6")),
+        "{warnings:?}"
+    );
+}
+
+/// The last page and the only page are replaced like any other, and a page the document does
+/// not have is refused by name.
+#[test]
+fn the_only_page_is_replaced_and_a_missing_one_is_refused() {
+    let (updated, _) = amend(
+        &one_page_showing("HERE"),
+        Edit::ReplacePage { from: 1, page: 1 },
+        Some(&pages_showing(&["NEWA", "NEWB"])),
+    )
+    .expect("replaced");
+    assert_eq!(every_text(&updated), ["NEWA", "NEWB"]);
+
+    let refused = amend(
+        &pages_showing(&["ONE", "TWO"]),
+        Edit::ReplacePage { from: 1, page: 3 },
+        Some(&one_page_showing("HERE")),
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(Refusal::NoSuchPage {
+                page: 3,
+                count: 2,
+                ..
+            })
+        ),
         "{refused:?}"
     );
 }

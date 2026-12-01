@@ -22,7 +22,7 @@
 //! where the producer put it, byte for byte. The output of every edit here is the whole file:
 //! the source's own bytes and then the update.
 //!
-//! # The three edits, and what each rests on
+//! # The four edits, and what each rests on
 //!
 //! ## `DeletePage` — one leaf out of the tree
 //!
@@ -100,6 +100,16 @@
 //! per page of the new list, so a surviving page keeps the label it had; `merge` writes the same
 //! shape for the same clause.
 //!
+//! ## `ReplacePage` — one leaf out, another document's pages in its place
+//!
+//! The two edits above, made to one node in one update: the carried block takes the victim's
+//! entry in its parent's `/Kids`, every ancestor's `/Count` moves by the number of pages carried
+//! less the one taken out, and the victim is freed exactly as a deletion frees it, with the same
+//! warning that its bytes stay in the file. One update rather than a deletion and then an
+//! insertion, because RFC 0003 section 5.2 (as A1532 amended it) makes an overwrite of an
+//! existing page one verb, and §7.5.6 writes one verb as one appended section. Everything an
+//! insertion refuses or names, this refuses or names for the same clause.
+//!
 //! ## `SetInformation` — §14.3.3's entries
 //!
 //! One object replaced, or one created and named by the update's own trailer (§7.5.5's Table 15
@@ -157,6 +167,14 @@ pub enum Edit {
     /// The page at this position, counted from 1, taken out of §7.7.3.2's tree.
     DeletePage {
         /// Which page.
+        page: usize,
+    },
+    /// The page at this position, counted from 1, taken out of §7.7.3.2's tree and every page of
+    /// another source put where it was, as one update.
+    ReplacePage {
+        /// Which source the pages come from.
+        from: usize,
+        /// Which page they replace, counted from 1.
         page: usize,
     },
     /// §14.3.3's entries set to what these state.
@@ -239,6 +257,10 @@ pub(crate) fn run(
         Edit::InsertPages { from, at: position } => {
             let incoming = opened(*from, sources, documents)?;
             insert_pages(document, incoming, at, *from, *position, report)?
+        }
+        Edit::ReplacePage { from, page } => {
+            let incoming = opened(*from, sources, documents)?;
+            replace_page(document, incoming, at, *from, *page, report)?
         }
         Edit::SetInformation { entries } => set_information(document, at, entries, report)?,
     };
@@ -608,16 +630,7 @@ fn delete_page(
         &mut fresh,
         &mut replacements,
     );
-    report.warnings.push(Warning {
-        source: at,
-        page: Some(page),
-        detail: String::from(
-            "§7.5.6 leaves a deleted object's bytes in the file — \"[d]eleted objects shall be \
-             left unchanged in the PDF file, but shall be marked as deleted by means of their \
-             cross-reference entries\" — so this page's content is still in the document, \
-             unreferenced, and removing it needs a rewrite rather than an update",
-        ),
-    });
+    report.warnings.push(left_in_the_file(at, page));
     let bytes = pdf_syntax::write::incremental_update_freeing(document, &replacements, &freed)
         .map_err(|error| Refusal::Update { at, error })?;
     Ok((bytes, after, format!("page {page} deleted")))
@@ -816,6 +829,34 @@ fn insert_pages(
     // genuinely damaged file the caller meant to insert looks like, which is why this is a
     // sentence rather than a refusal (trap 5: unsupported input stays loud, and a reader that
     // declined a file it can read would be deciding for the person holding it).
+    report_recovered(incoming, from, carried_count, report);
+
+    let bytes = pdf_syntax::write::incremental_update(document, &replacements)
+        .map_err(|error| Refusal::Update { at, error })?;
+    Ok((
+        bytes,
+        count.saturating_add(carried_count),
+        format!("{carried_count} page(s) of source {from} inserted at position {position}"),
+    ))
+}
+
+/// The warning a page taken out of the tree is given: §7.5.6 frees the object and keeps its bytes.
+fn left_in_the_file(at: usize, page: usize) -> Warning {
+    Warning {
+        source: at,
+        page: Some(page),
+        detail: String::from(
+            "§7.5.6 leaves a deleted object's bytes in the file — \"[d]eleted objects shall be \
+             left unchanged in the PDF file, but shall be marked as deleted by means of their \
+             cross-reference entries\" — so this page's content is still in the document, \
+             unreferenced, and removing it needs a rewrite rather than an update",
+        ),
+    }
+}
+
+/// The sentence an incoming document whose cross-reference table was rebuilt by scanning is
+/// carried with.
+fn report_recovered(incoming: &Document, from: usize, carried_count: usize, report: &mut Report) {
     if incoming.was_recovered() {
         report.warnings.push(Warning {
             source: from,
@@ -827,13 +868,127 @@ fn insert_pages(
             ),
         });
     }
+}
 
-    let bytes = pdf_syntax::write::incremental_update(document, &replacements)
+/// One page replaced by every page of another source, as one §7.5.6 update.
+///
+/// The carried block takes the victim's own entry in its parent's `/Kids`, which is the one place
+/// §7.7.3.2 lets a page's position be stated, and every node from that parent up has Table 30's
+/// `/Count` moved by the pages carried less the one taken out. The parent therefore never empties
+/// — it gains at least the one page it lost — so no node leaves the tree, unlike a deletion. The
+/// victim is freed as [`delete_page`] frees it, for the same clause and with the same warning.
+fn replace_page(
+    document: &Document,
+    incoming: &Document,
+    at: usize,
+    from: usize,
+    page: usize,
+    report: &mut Report,
+) -> Result<(Vec<u8>, usize, String), Refusal> {
+    let (root_id, catalog) = root_of(document, at)?;
+    let count = Pages::new(document).len();
+    let there = Pages::new(incoming);
+    let carried_count = there.len();
+    if carried_count == 0 {
+        return Err(Refusal::Assembly(format!(
+            "source {from} has no pages to put in page {page}'s place"
+        )));
+    }
+    let victim = page_id(document, at, page)?;
+    // The carried pages would be in no §14.12 range, which is an insertion's refusal.
+    the_document_parts_survive(document, &catalog, None, page)?;
+    let chain = ancestry(document, victim);
+    let Some(parent) = chain.first().copied() else {
+        return Err(Refusal::Assembly(format!(
+            "page {page} states no /Parent, and Table 31 makes it \"( Required; shall be an \
+             indirect reference )\", so this update cannot say which node to replace it in"
+        )));
+    };
+    the_catalog_reaches(&catalog, &chain, page)?;
+
+    let ids = carried_ids(incoming, &there, from, carried_count)?;
+    let mut carry = Carry::new(incoming, document.xref().next_object_number());
+    // Numbered before any is walked, for `insert_pages`'s reason.
+    let placed: Vec<ObjectId> = ids.iter().map(|id| carry.reserve(*id)).collect();
+    let mut replacements: BTreeMap<ObjectId, Object> = BTreeMap::new();
+    let mut stripped = Vec::new();
+    for (index, (source, target)) in ids.iter().zip(&placed).enumerate() {
+        let (built, unstructured) = build_page(incoming, &mut carry, *source, parent)?;
+        if unstructured {
+            stripped.push(index.saturating_add(1));
+        }
+        replacements.insert(*target, built);
+    }
+    let mut next = carry.finish(&mut replacements);
+    let mut fresh = move || {
+        let id = ObjectId {
+            number: next,
+            generation: 0,
+        };
+        next = next.saturating_add(1);
+        id
+    };
+
+    let mut kids = kids_of(document, parent);
+    let slot = kids
+        .iter()
+        .position(|kid| *kid == Object::Reference(victim))
+        .ok_or_else(|| {
+            Refusal::Assembly(format!(
+                "page {page} names object {} as its /Parent, and that node's /Kids does not \
+                 hold it",
+                parent.number
+            ))
+        })?;
+    kids.splice(slot..=slot, placed.iter().map(|id| Object::Reference(*id)));
+    let moved = i64::try_from(carried_count)
+        .unwrap_or(i64::MAX)
+        .saturating_sub(1);
+    replacements.insert(
+        parent,
+        node_with(
+            document,
+            parent,
+            kids,
+            count_of(document, parent).saturating_add(moved),
+        ),
+    );
+    for above in chain.iter().skip(1) {
+        replacements.insert(
+            *above,
+            node_with(
+                document,
+                *above,
+                kids_of(document, *above),
+                count_of(document, *above).saturating_add(moved),
+            ),
+        );
+    }
+
+    let mut order: Vec<Placed> = (0..count).map(Placed::Own).collect();
+    let cut = page.saturating_sub(1);
+    order.splice(cut..=cut, (0..carried_count).map(Placed::Carried));
+    rebuild_labels(
+        document,
+        Some(incoming),
+        &catalog,
+        root_id,
+        &order,
+        &mut fresh,
+        &mut replacements,
+    );
+    raise_version(document, incoming, root_id, &catalog, &mut replacements);
+
+    report_losses(incoming, from, &stripped, report);
+    report_recovered(incoming, from, carried_count, report);
+    report.warnings.push(left_in_the_file(at, page));
+
+    let bytes = pdf_syntax::write::incremental_update_freeing(document, &replacements, &[victim])
         .map_err(|error| Refusal::Update { at, error })?;
     Ok((
         bytes,
-        count.saturating_add(carried_count),
-        format!("{carried_count} page(s) of source {from} inserted at position {position}"),
+        count.saturating_sub(1).saturating_add(carried_count),
+        format!("page {page} replaced by the {carried_count} page(s) of source {from}"),
     ))
 }
 

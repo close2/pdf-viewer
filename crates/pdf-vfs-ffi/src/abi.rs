@@ -708,7 +708,7 @@ pub unsafe extern "C" fn quorra_vfs_file_free(file: *mut File) {
 
 /// Writes a whole file into the tree, as one transaction.
 ///
-/// This is RFC 0003 section 5.2's five verbs, whichever of them the path names: a PDF written to
+/// This is RFC 0003 section 5.2's verbs, whichever of them the path names: a PDF written to
 /// `pages/NNNN.pdf` inserts its pages there, a file written to `attachments/NAME` embeds it,
 /// `meta/info.json` sets §14.3.3's entries. The bytes arrive whole because **KIO's own verb is
 /// transactional** — section 5.4 says so — and the staged four a kernel needs are the FUSE face's.

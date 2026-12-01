@@ -67,13 +67,17 @@ fn every_question() -> Vec<Query> {
         questions.push(Query::ExtractImages { page });
     }
     questions.push(Query::RenderPage { page: 1, dpi: 150 });
-    // The five write queries. Each of them computes §7.5.6's update and hands the **whole**
+    // The six write queries. Each of them computes §7.5.6's update and hands the **whole**
     // document back, so what this compares is the byte-for-byte identity of a file two workers
     // wrote — which is RFC 0002 section 9's first layer applied across the confinement, and the
     // reason nothing here has a clock in it.
     questions.push(Query::DeletePage { page: 2 });
     questions.push(Query::InsertPages {
         at: 3,
+        document: std::fs::read(committed(FOURTEEN_PAGES)).expect("a committed document"),
+    });
+    questions.push(Query::ReplacePage {
+        page: 4,
         document: std::fs::read(committed(FOURTEEN_PAGES)).expect("a committed document"),
     });
     questions.push(Query::Attach {

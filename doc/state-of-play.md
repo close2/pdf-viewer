@@ -1350,11 +1350,12 @@ nothing else, held byte for byte against `pdf-transform`'s own output so that th
 become a second implementation (ADRs 0840, 0841). A generation key of (mtime, size, §7.5.5's last
 `startxref` offset) is asked before every answer, so no reader is handed a splice of two documents,
 and a `stat` generates, because a kernel clamps reads at the size a `stat` reported. **It is written
-to** by all five of RFC 0003 §5.2's verbs — a page inserted, a page removed, a file embedded or
+to** by all six of RFC 0003 §5.2's verbs — a page inserted, a page replaced by a copy onto it
+(KIO's overwrite, FUSE's open for writing; ADRs 4231 to 4233), a page removed, a file embedded or
 removed, `meta/info.json` overwritten — through §7.5.6's update edited in place, a staged write
 visible in the tree and absent from the document until its flush, the commit a synced `rename(2)`
 after the broker checks §7.5.6's prefix property against the disk, and §5.3's four refusals refused
-by design with a sentence and an `errno` each (ADRs 0854, 0855); all five verbs are walked over the
+by design with a sentence and an `errno` each (ADRs 0854, 0855); the first five verbs are walked over the
 corpus with every surviving page held bit-identical to the page it was (ADR 0860). **It has two
 faces**: `quorrafs <file.pdf> <mountpoint>` mounts a document on `fuser`'s pure-Rust path, an inode per
 *name* because an ordinal is a position, with RFC 0003 section 5.4's invalidation on a thread of its
