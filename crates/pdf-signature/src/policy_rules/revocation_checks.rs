@@ -86,7 +86,7 @@ use super::Verdict;
 use super::certification_path::Path;
 use super::duration::{self, Duration};
 use crate::revocation::{
-    self, Evidence, Issuance, Material, Revocation, StatedRetention, Subject, Undetermined,
+    self, Evidence, Issuance, Material, Revocation, Scope, StatedRetention, Subject, Undetermined,
 };
 use crate::x509::{self, Instant};
 
@@ -400,6 +400,7 @@ fn kind_check(
             issuer_key: issuer.public_key,
             issuer_key_usage: issuer.extensions.key_usage,
             position,
+            scope: Scope::of(&certificate),
         };
         match one(&subject, check, material, at, issuance) {
             None => answered = answered.saturating_add(1),
@@ -501,6 +502,7 @@ fn attribute_kind_check(
             issuer_key: authority.public_key,
             issuer_key_usage: authority.extensions.key_usage,
             position: 0,
+            scope: Scope::attribute(),
         };
         match one(&subject, check, material, at, issuance) {
             None => answered = answered.saturating_add(1),
@@ -529,6 +531,7 @@ fn attribute_kind_check(
             issuer_key: issuer.public_key,
             issuer_key_usage: issuer.extensions.key_usage,
             position: position.saturating_add(1),
+            scope: Scope::of(&certificate),
         };
         match one(&subject, check, material, at, issuance) {
             None => answered = answered.saturating_add(1),
@@ -703,6 +706,7 @@ fn retention_found(
         issuer_key: issuer.public_key,
         issuer_key_usage: issuer.extensions.key_usage,
         position: 0,
+        scope: Scope::of(&certificate),
     };
     let stated = match revocation::stated_retention(&subject, material) {
         Ok(stated) => stated,

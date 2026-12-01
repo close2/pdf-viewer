@@ -1,4 +1,7 @@
-use super::{AccessMethod, access_descriptions, distribution_points};
+use super::{
+    AccessMethod, GeneralName, OnlyContains, PointName, ReasonFlags, access_descriptions,
+    distribution_points, general_names, issuing_distribution_point,
+};
 use crate::x509::{X509Error, fixtures::hex, parse};
 
 /// A self-signed P-256 certificate generated with `openssl req -x509` for this test, whose
@@ -57,7 +60,7 @@ fn a_certificate_names_its_distribution_points_and_its_access_locations() {
     assert!(
         points
             .iter()
-            .all(|point| !point.reasons && !point.crl_issuer),
+            .all(|point| point.reasons.is_none() && point.crl_issuer.is_none()),
         "neither point narrows the reasons or names another CRL issuer"
     );
     let access = access_descriptions(
@@ -89,20 +92,24 @@ fn a_certificate_names_its_distribution_points_and_its_access_locations() {
     );
 }
 
-/// `reasons [1]` and `cRLIssuer [2]` are said, and a name that is no URI is not carried.
+/// `reasons [1]` and `cRLIssuer [2]` are read for what they state — the reason bits, and the
+/// `directoryName` the CRL issuer is named by — and the point's `fullName` keeps every form.
 #[test]
-fn a_point_that_narrows_its_reasons_or_names_another_issuer_says_so() {
-    // SEQUENCE { SEQUENCE { [0] { [0] { [6] "http://a/" , [4] {} } }, [1] 03 01 00 ... } }
+fn a_point_that_narrows_its_reasons_or_names_another_issuer_says_which() {
+    // SEQUENCE { SEQUENCE { [0] { [0] { [6] "http://a/" , [4] { SEQUENCE {} } } },
+    //   [1] 03 07 80 (keyCompromise and aACompromise), [2] { [4] { SEQUENCE { 31 00 } } } } }
     let uri = b"http://a/";
     let mut full_name = vec![0x86, 9];
     full_name.extend_from_slice(uri);
-    full_name.extend_from_slice(&[0xA4, 0x00]);
+    full_name.extend_from_slice(&[0xA4, 0x02, 0x30, 0x00]);
     let mut point_name = vec![0xA0, u8::try_from(full_name.len()).expect("short")];
     point_name.extend(full_name);
     let mut name = vec![0xA0, u8::try_from(point_name.len()).expect("short")];
     name.extend(point_name);
     let mut fields = name;
-    fields.extend_from_slice(&[0x81, 0x02, 0x07, 0x80, 0xA2, 0x02, 0xA4, 0x00]);
+    // Bit 1 is the first octet's 0x40, bit 8 the second octet's 0x80; seven unused bits.
+    fields.extend_from_slice(&[0x81, 0x03, 0x07, 0x40, 0x80]);
+    fields.extend_from_slice(&[0xA2, 0x06, 0xA4, 0x04, 0x30, 0x02, 0x31, 0x00]);
     let mut point = vec![0x30, u8::try_from(fields.len()).expect("short")];
     point.extend(fields);
     let mut list = vec![0x30, u8::try_from(point.len()).expect("short")];
@@ -110,8 +117,75 @@ fn a_point_that_narrows_its_reasons_or_names_another_issuer_says_so() {
     let points = distribution_points(&list).expect("a SEQUENCE OF DistributionPoint");
     assert_eq!(points.len(), 1);
     assert_eq!(points[0].uris, ["http://a/"]);
-    assert!(points[0].reasons);
-    assert!(points[0].crl_issuer);
+    assert_eq!(
+        points[0].name,
+        Some(PointName::Full(vec![
+            GeneralName::Other(&[
+                0x86, 9, b'h', b't', b't', b'p', b':', b'/', b'/', b'a', b'/'
+            ]),
+            GeneralName::Directory(&[]),
+        ]))
+    );
+    let reasons = points[0].reasons.expect("reasons is written");
+    assert_eq!(reasons, ReasonFlags::from_bits(1 << 1 | 1 << 8));
+    assert!(reasons.contains(1) && reasons.contains(8) && !reasons.contains(2));
+    assert!(!reasons.is_all());
+    assert_eq!(
+        points[0].crl_issuer,
+        Some(vec![GeneralName::Directory(&[0x31, 0x00])])
+    );
+}
+
+/// Section 5.2.5's six fields, each read where the CRL states it and defaulted where it does not.
+#[test]
+fn an_issuing_distribution_point_states_its_scope() {
+    // SEQUENCE { [0] { [1] { 30 00 } }, [2] FF, [3] 03 01 06 (bits 1 to 6 but 0), [4] FF }
+    let encoded = [
+        0x30, 0x10, 0xA0, 0x04, 0xA1, 0x02, 0x30, 0x00, 0x82, 0x01, 0xFF, 0x83, 0x02, 0x01, 0x7E,
+        0x84, 0x01, 0xFF,
+    ];
+    let scope = issuing_distribution_point(&encoded).expect("an IssuingDistributionPoint");
+    assert_eq!(scope.name, Some(PointName::RelativeToIssuer(&[0x30, 0x00])));
+    assert_eq!(scope.only, Some(OnlyContains::AuthorityCertificates));
+    assert_eq!(
+        scope.only_some_reasons,
+        Some(ReasonFlags::from_bits(0b0111_1110))
+    );
+    assert!(scope.indirect);
+    assert_eq!(
+        issuing_distribution_point(&[0x30, 0x03, 0x86, 0x01, 0xFF]),
+        Err(X509Error::MalformedLocations),
+        "a [6] is no field of the extension"
+    );
+    assert_eq!(
+        issuing_distribution_point(&[0x30, 0x06, 0x81, 0x01, 0xFF, 0x82, 0x01, 0xFF]),
+        Err(X509Error::MalformedLocations),
+        "at most one of the three kinds may be asserted"
+    );
+    assert_eq!(
+        issuing_distribution_point(&[0x02, 0x01, 0x01]),
+        Err(X509Error::MalformedLocations),
+        "a cRLNumber's INTEGER is not a scope"
+    );
+}
+
+/// Section 5.3.3's `certificateIssuer` names the entry's authority, and a list of names past the
+/// bound is refused rather than cut: the name cut off could be the one the entry is attributed by.
+#[test]
+fn a_certificate_issuer_is_read_whole_or_refused() {
+    let one = [0x30, 0x06, 0xA4, 0x04, 0x30, 0x02, 0x31, 0x00];
+    assert_eq!(
+        general_names(&one),
+        Ok(vec![GeneralName::Directory(&[0x31, 0x00])])
+    );
+    let mut many = vec![0x30, 0x22];
+    many.extend(std::iter::repeat_n([0x86, 0x00], 17).flatten());
+    assert_eq!(general_names(&many), Err(X509Error::MalformedLocations));
+    assert_eq!(
+        general_names(&[0x30, 0x00]),
+        Err(X509Error::MalformedLocations),
+        "GeneralNames is SIZE (1..MAX)"
+    );
 }
 
 /// A value that is not the extension's `SEQUENCE OF` is refused by name rather than read as none.
