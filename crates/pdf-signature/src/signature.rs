@@ -2408,7 +2408,7 @@ pub(crate) fn cms_trust(
 
 /// The candidates a path from `target` is built from: the certificates the signature carried, then
 /// `stored`, §12.8.4's store's (ADR 4160), each once and none the target itself.
-fn with_stored<'c>(
+pub(crate) fn with_stored<'c>(
     carried: impl Iterator<Item = x509::Certificate<'c>>,
     stored: &[&'c [u8]],
     target: &x509::Certificate<'_>,

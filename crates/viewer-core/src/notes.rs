@@ -3029,6 +3029,7 @@ fn verdicts(
                     material: asked.material,
                     timestamps: asked.timestamps,
                     rules: asked.rules,
+                    stored: asked.stored,
                 },
             );
             // REQ-4.5-01's whole report where a level was determined, which says the suite
@@ -3088,8 +3089,12 @@ fn listed_or_local(
     use pdf_signature::verdict::{Anchored, Verdict};
     let mut listed = None;
     // ETSI TS 119 172-4 REQ-4.4.2-01: clause 4.4 is asked at the best signature time.
-    let services =
-        pdf_signature::trusted_list::listed_anchors(asked.lists, signature, asked.when.at());
+    let services = pdf_signature::trusted_list::listed_anchors(
+        asked.lists,
+        signature,
+        asked.stored,
+        asked.when.at(),
+    );
     for (listing, identities) in services {
         let parsed: Vec<_> = identities
             .iter()
@@ -3598,6 +3603,7 @@ fn report_on(
             path: valid.keys(),
             responders: valid.responders(),
             revocation_issued: valid.revocation_issued(),
+            revocation_issuer: valid.revocation_issuer().copied(),
         },
     )
 }

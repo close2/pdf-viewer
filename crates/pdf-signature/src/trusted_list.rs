@@ -490,12 +490,16 @@ fn identity_issued(
 /// ETSI TS 119 172-4 REQ-4.2-03 a) for one signature: per list, the services clause 4.3 returns
 /// for the signing certificate with `TLS-Sti` [`CA_QC`] at the certificate's `notBefore`.
 ///
+/// Clause 4.3 builds paths through the certificates the signature carries, then `stored`, §12.8.4's
+/// document security store's `/Certs` as DER (§12.8.4.2, ADR 4196).
+///
 /// Empty where the signature names no certificate this reader can read, or the certificate states
 /// no validity.
 #[must_use]
 pub fn qualified_issuers<'l>(
     lists: &'l [TrustedList],
     signature: &Signature,
+    stored: &[&[u8]],
 ) -> Vec<(&'l TrustedList, Matching<'l>)> {
     let Some(der) = signature.signer_certificate() else {
         return Vec::new();
@@ -507,11 +511,11 @@ pub fn qualified_issuers<'l>(
         return Vec::new();
     };
     let carried = signature.carried_certificates();
-    let pool: Vec<Certificate<'_>> = carried
-        .iter()
-        .filter_map(|der| x509::parse(der).ok())
-        .filter(|candidate| candidate.tbs != certificate.tbs)
-        .collect();
+    let pool = crate::signature::with_stored(
+        carried.iter().filter_map(|der| x509::parse(der).ok()),
+        stored,
+        &certificate,
+    );
     lists
         .iter()
         .map(|list| {
@@ -529,17 +533,19 @@ pub fn qualified_issuers<'l>(
 /// at `best_signature_time` (REQ-4.4.2-01).
 ///
 /// One entry per service rather than one set for all of them, so that the verdict can name the
-/// service whose identity the path ended at.
+/// service whose identity the path ended at. `stored` is §12.8.4's document security store's
+/// `/Certs`, as DER, offered beside the signature's own ([`qualified_issuers`]).
 #[must_use]
 pub fn listed_anchors(
     lists: &[TrustedList],
     signature: &Signature,
+    stored: &[&[u8]],
     best_signature_time: Instant,
 ) -> Vec<(Listing, Vec<Vec<u8>>)> {
     let mut anchors = Vec::new();
     // Clause 4.4 is a question about the signing certificate and the list of its issuer's
     // territory, the same whichever service's identity a path ends at, so it is asked once.
-    let qualification = determination::qualification(lists, signature, best_signature_time);
+    let qualification = determination::qualification(lists, signature, stored, best_signature_time);
     // EN 319 412-5's statements are the signing certificate's, the same for every service that
     // issued it, so they are read once.
     let statements =
@@ -550,7 +556,7 @@ pub fn listed_anchors(
                     crate::qc_statement::Stated::of(&certificate)
                 })
             });
-    for (list, found) in qualified_issuers(lists, signature) {
+    for (list, found) in qualified_issuers(lists, signature, stored) {
         if found.status != Status::Passed {
             continue;
         }

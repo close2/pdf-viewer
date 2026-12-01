@@ -247,6 +247,10 @@ pub struct Asked<'a, 'm> {
     pub timestamps: Timestamps,
     /// The set of applicability rules the host chose with its lists (clause 4.1).
     pub rules: Rules,
+    /// §12.8.4's document security store's `/Certs`, as DER: candidates beside the signature's
+    /// own, for clause 4.3's matching and for the path the validation builds alike (§12.8.4.2,
+    /// ADR 4196). Empty where the document has no store.
+    pub stored: &'a [&'a [u8]],
 }
 
 /// The level of a [`Valid`] signature, or `None` where its path did not end at a listed service.
@@ -260,7 +264,8 @@ pub fn determine(valid: &Valid, asked: &Asked<'_, '_>) -> Option<Level> {
         return None;
     };
     let when = valid.when();
-    let services = crate::trusted_list::listed_anchors(asked.lists, asked.signature, when.at());
+    let services =
+        crate::trusted_list::listed_anchors(asked.lists, asked.signature, asked.stored, when.at());
     let identities = services
         .into_iter()
         .find(|(found, _)| found == listing.as_ref())
@@ -289,7 +294,10 @@ pub fn determine(valid: &Valid, asked: &Asked<'_, '_>) -> Option<Level> {
         .signature
         .signed_data()
         .is_ok_and(|cms| cms.signing_certificate.is_some() || cms.signing_certificate_v2.is_some());
-    let trust = asked.signature.trust_under(
+    // §12.8.4.2: a certificate "not already present in the signature" is in the store, so the
+    // path is built over both, as the reader's own run builds it (ADR 4196).
+    let trust = asked.signature.trust_beside(
+        asked.stored,
         &TrustAnchors::of(&parsed),
         asked.material,
         when.at(),

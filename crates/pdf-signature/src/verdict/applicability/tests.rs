@@ -295,6 +295,7 @@ fn the_report_over_a_signature_holds_each_item_in_the_clauses_order() {
         path: &[],
         responders: &[],
         revocation_issued: None,
+        revocation_issuer: None,
     });
     assert_eq!(report.scope, Scope::EuQualifiedUsingTrustedLists);
     assert_eq!(
@@ -422,6 +423,7 @@ fn the_authorities_keys_are_asked_by_clause_9_5_in_the_report() {
         path: &path,
         responders: &[],
         revocation_issued: None,
+        revocation_issuer: None,
     });
     let security = report.security.expect("a suite was reached");
     let clause_9_5: Vec<&Issue> = security
@@ -454,6 +456,85 @@ fn the_authorities_keys_are_asked_by_clause_9_5_in_the_report() {
             },
         ]
     );
+}
+
+/// TS 119 312 clause 9.5 over the issuer an end-entity anchor's revocation was asked through (ADR
+/// 4195): a path of no certificates holds no authority, but the issuer the document carries signed
+/// the anchor and the revocation information about it, so its key is asked as the first authority
+/// above the signer. Its RSA PKCS#1 v1.5 key, `LEGACY` and so usable only until its certificate's
+/// own end, is relied on for as long as the signer's certificate is, and that outlives it. The
+/// control is the same report with no issuer, which asks no authority's key at all.
+#[test]
+fn an_end_entity_anchors_issuer_key_is_asked_by_clause_9_5_in_the_report() {
+    use super::ts_119_312::KeyRole;
+    use crate::trust::{CertifiedKey, KeyParameters};
+    let (document, signature) = opened(fixtures::signed());
+    let authenticity = signature.authenticity(document.bytes());
+    let anchors = TrustAnchors::of(&[]);
+    let signer = signature
+        .signer_certificate()
+        .expect("the fixture names its signer");
+    let signer_not_after = x509::parse(&signer)
+        .expect("the fixture's signer parses")
+        .validity
+        .expect("the fixture's signer states a validity")
+        .not_after;
+    let issuer = CertifiedKey {
+        key: KeyParameters::Rsa {
+            modulus_bits: 3_072,
+            pss: Some(false),
+        },
+        validity: Some(x509::Validity {
+            not_before: Instant::from_unix_seconds(1_767_225_600),
+            // 2030-01-01T00:00:00Z, before the signer's certificate ends.
+            not_after: Instant::from_unix_seconds(1_893_456_000),
+        }),
+    };
+    let clause_9_5 = |revocation_issuer| {
+        let report = Report::of(&Asked {
+            signature: &signature,
+            authenticity: &authenticity,
+            when: BestSignatureTime::now(AT),
+            chain: &Chain::default(),
+            index: 0,
+            material: &Material::none(),
+            anchors: &anchors,
+            now: AT,
+            signatures: &[],
+            lists: &[],
+            path: &[],
+            responders: &[],
+            revocation_issued: None,
+            revocation_issuer,
+        });
+        report
+            .security
+            .expect("a suite was reached")
+            .issues
+            .into_iter()
+            .filter(|issue| {
+                matches!(
+                    issue,
+                    Issue::OtherKeyOutlived { .. }
+                        | Issue::OtherKeyNotListed { .. }
+                        | Issue::OtherKeyValidityNotRead { .. }
+                        | Issue::WeakerThanCertified { .. }
+                        | Issue::NotCompared { .. }
+                )
+            })
+            .collect::<Vec<Issue>>()
+    };
+    assert_eq!(
+        clause_9_5(Some(issuer)),
+        [Issue::OtherKeyOutlived {
+            key: KeyRole::CertificationAuthority { position: 1 },
+            rule: Rule::SignatureAlgorithms,
+            entry: "RSA-PKCS#1v1_5",
+            class: Class::LEGACY,
+            until: signer_not_after,
+        }]
+    );
+    assert_eq!(clause_9_5(None), []);
 }
 
 /// a): the scope text REQ-4.5-01 a) prints, carried as printed (`doc/questions/A855`). Each
@@ -604,6 +685,7 @@ fn every_tokens_imprint_hash_is_asked_of_table_1_in_the_report() {
         path: &[],
         responders: &[],
         revocation_issued: None,
+        revocation_issuer: None,
     });
     assert_eq!(
         report
@@ -731,6 +813,7 @@ fn the_report_asks_the_unit_of_each_token_it_takes_as_a_time() {
             path: &[],
             responders: &[],
             revocation_issued: None,
+            revocation_issuer: None,
         });
         report
             .security
@@ -972,6 +1055,7 @@ fn token_path_report(
         path: &[],
         responders: &[],
         revocation_issued: None,
+        revocation_issuer: None,
     });
     let established = report.times.iter().any(|timing| {
         timing.kind == TimeKind::DocumentTimestamp
@@ -1120,6 +1204,7 @@ fn stamped_report(
         path: &[],
         responders: &[],
         revocation_issued: None,
+        revocation_issuer: None,
     });
     let stamp = report
         .times
