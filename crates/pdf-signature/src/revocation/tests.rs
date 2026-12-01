@@ -14,9 +14,8 @@
 //! without material.
 
 use super::{
-    CertStatus, Evidence, ISSUING_DISTRIBUTION_POINT, Material, MaterialRefusal, Revocation,
-    RevocationReason, Subject, Undetermined, certificate_list, decide, ocsp_response, status,
-    worst,
+    CertStatus, Evidence, Material, MaterialRefusal, Revocation, RevocationReason, Subject,
+    Undetermined, certificate_list, decide, ocsp_response, status, worst,
 };
 use crate::trust::{Trust, TrustAnchors, validate};
 use crate::x509::{Certificate, Instant, parse};
@@ -52,6 +51,7 @@ fn subject<'a>(leaf: &'a Certificate<'a>, ca: &'a Certificate<'a>) -> Subject<'a
         issuer_key: ca.public_key,
         issuer_key_usage: ca.extensions.key_usage,
         position: 0,
+        scope: super::Scope::of(leaf),
     }
 }
 
@@ -344,12 +344,14 @@ fn a_certificate_list_states_its_issuer_its_window_and_its_entries() {
         "the CRL number is the only extension, and it is neither critical nor unrecognised"
     );
     let entry = list
-        .entry_for(&[0x2A])
+        .entry_for(ca.subject, &[0x2A])
         .expect("the entries walk")
         .expect("serial 2A is listed");
     assert_eq!(entry.reason, Some(RevocationReason::KeyCompromise));
     assert!(
-        list.entry_for(&[0x2B]).expect("the entries walk").is_none(),
+        list.entry_for(ca.subject, &[0x2B])
+            .expect("the entries walk")
+            .is_none(),
         "serial 2B was never revoked"
     );
 }
@@ -767,29 +769,33 @@ fn a_certificate_on_hold_is_undetermined_and_a_compromised_one_revoked() {
 }
 
 /// **An issuing distribution point scopes a list whatever its criticality says** (RFC 5280
-/// section 5.2.5, review 2319 G08). The fixture CRL's `cRLNumber` (2.5.29.20) has its last arc
-/// rewritten to 28, which makes it a non-critical `issuingDistributionPoint` of the same length;
-/// the control is the list as issued, which states no scope.
+/// section 5.2.5, review 2319 G08), **and one that will not read leaves the list's certificates
+/// undetermined** rather than reading as no scope. The fixture CRL's `cRLNumber` (2.5.29.20) has
+/// its last arc rewritten to 28, which makes it a non-critical `issuingDistributionPoint` of the
+/// same length whose value is an INTEGER; the control is the list as issued, which states no scope.
 #[test]
 fn a_non_critical_issuing_distribution_point_is_still_a_scope() {
     let issued = hex(fixtures::CRL);
-    assert_eq!(
-        certificate_list(&issued)
-            .expect("the fixture list reads")
-            .unrecognised_critical,
-        None
-    );
+    let control = certificate_list(&issued).expect("the fixture list reads");
+    assert_eq!(control.issuing_distribution_point, None);
     let text = fixtures::CRL.replace(['\\', ' ', '\n'], "");
     assert!(
         text.contains("0603551d14"),
         "the fixture states a cRLNumber"
     );
     let scoped = hex(&text.replace("0603551d14", "0603551d1c"));
+    let list = certificate_list(&scoped).expect("the rewritten list reads");
+    assert!(list.issuing_distribution_point.is_some());
+    assert_eq!(list.unrecognised_critical, None);
+    assert_eq!(list.scope(), Err(MaterialRefusal::ScopeUnreadable));
+    let (ca, leaf) = (hex(fixtures::CA), hex(fixtures::GOOD_LEAF));
+    let (ca, leaf) = (certificate(&ca), certificate(&leaf));
     assert_eq!(
-        certificate_list(&scoped)
-            .expect("the rewritten list reads")
-            .unrecognised_critical,
-        Some(ISSUING_DISTRIBUTION_POINT)
+        status(&subject(&leaf, &ca), &Material::read(&[&scoped], &[]), AT),
+        Revocation::Unknown {
+            why: Undetermined::Unreadable(MaterialRefusal::ScopeUnreadable),
+            position: 0
+        }
     );
 }
 

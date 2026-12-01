@@ -10,11 +10,12 @@
 //!
 //! # Which locations, and why only those
 //!
-//! - **A distribution point is named only where it covers every reason and its CRL is the
-//!   certificate issuer's**: no `reasons`, no `cRLIssuer`. Those are the two conditions under
-//!   which [`super`]'s reduction of section 6.3.3 — the assumed distribution point whose issuer is
-//!   the certificate's and whose reasons are all of them — reads a CRL at all; a CRL from any other
-//!   point would be fetched and then not read.
+//! - **Every distribution point is named**, an indirect one (`cRLIssuer`) and a partitioned one
+//!   (`reasons`) as well as one that covers every reason from the certificate's issuer: [`super`]
+//!   reads each of them under section 6.3.3 whole, so what such a point publishes is read when it
+//!   comes back (ADR 4223). A partitioned point is one of several the certificate needs, and an
+//!   indirect point's list is verified only under an issuer certificate validated to the same
+//!   anchor, which the document or the host must also supply.
 //! - **Only `http` and `https` URIs** are named, the two schemes the host's one client speaks.
 //!   Section 4.2.1.13 allows LDAP and FTP beside them and says a point "SHOULD include at least one
 //!   LDAP or HTTP URI"; one naming LDAP alone is a point this program cannot reach.
@@ -73,10 +74,7 @@ pub fn of(subject: &Subject<'_>, certificate: &Certificate<'_>) -> Wanted {
         .crl_distribution_points
         .and_then(|encoded| distribution_points(encoded).ok())
     {
-        for point in points
-            .iter()
-            .filter(|point| !point.reasons && !point.crl_issuer)
-        {
+        for point in &points {
             for uri in point.uris.iter().filter(|uri| is_http(uri)) {
                 push_once(&mut crls, (*uri).to_owned());
             }
@@ -219,7 +217,7 @@ fn push_once(list: &mut Vec<String>, value: String) {
 
 /// One DER value: `identifier`, X.690 clause 10.1's definite length in the fewest octets, and
 /// `contents`.
-fn tlv(identifier: u8, contents: &[u8]) -> Vec<u8> {
+pub(super) fn tlv(identifier: u8, contents: &[u8]) -> Vec<u8> {
     let mut out = vec![identifier];
     let length = contents.len();
     if let Ok(short) = u8::try_from(length).map(|short| short & 0x7F)

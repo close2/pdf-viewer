@@ -1472,7 +1472,10 @@ compared with the digest the signer signed, and opened beside the document only 
 `pdf_signature::revocation` reads §12.8.4's document security store and §12.8.3.3.2's archival
 attribute, applies them to every certificate on the path, and **absence of evidence is *unknown*
 and never *good*** — a host willing to accept an unknown status says so in the open rather than
-having it assumed (ADR 1067). §12.8.5's document timestamps are *established* rather than read:
+having it assumed (ADR 1067). Lists are read under RFC 5280 section 6.3.3 whole but for delta
+CRLs: a list's issuing distribution point is compared with the certificate's points, an indirect
+list's issuer is validated to the same anchor, and lists partitioned by reason answer good only
+together (ADR 4223). §12.8.5's document timestamps are *established* rather than read:
 the token has to parse, be covered by the signer's own digest attribute, verify, and reach a
 supplied anchor, with each token's path validated at the next one's stated time, and what a token
 merely claims is reported as a claim (ADR 1071).

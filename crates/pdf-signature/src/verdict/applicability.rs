@@ -921,7 +921,7 @@ fn revocation_times(
             at: list.this_update,
             assurance: Assurance::StatedBy(Evidence::CertificateRevocationList),
         });
-        if let Ok(Some(entry)) = list.entry_for(serial) {
+        if let Ok(Some(entry)) = list.entry_for(certificate.issuer, serial) {
             times.push(Timing {
                 kind: TimeKind::Revocation {
                     suspended: entry.reason == Some(RevocationReason::CertificateHold),

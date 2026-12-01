@@ -47,7 +47,7 @@ use libfuzzer_sys::fuzz_target;
 use pdf_signature::der::Reader;
 use pdf_signature::pkcs1;
 use pdf_signature::revocation::{
-    self, Material, Revocation, Subject, certificate_list, ocsp_response,
+    self, Material, Revocation, Scope, Subject, certificate_list, ocsp_response,
 };
 use pdf_signature::x509::{self, Certificate, Extensions, Instant, PublicKey, Validity};
 
@@ -75,8 +75,14 @@ fuzz_target!(|data: &[u8]| {
         // Three serial numbers: one out of the input, which is what a self-referential list would
         // name, and two the list cannot hold. The walk is bounded by `MAX_REVOKED_ENTRIES` and a
         // search that hits the bound must refuse rather than answer "not listed".
+        // An indirect list attributes each entry to an authority by RFC 5280 section 5.3.3's
+        // `certificateIssuer`, so an entry it carries may be another issuer's and not the list
+        // issuer's; and a scope that will not read refuses the search.
+        let scope = list.scope();
+        let indirect =
+            !matches!(&scope, Ok(read) if read.as_ref().is_none_or(|read| !read.indirect));
         for serial in [data, &[][..], &[0x01][..]] {
-            if let Ok(Some(entry)) = list.entry_for(serial) {
+            if let Ok(Some(entry)) = list.entry_for(list.issuer, serial) {
                 inside(entry.serial_number);
                 assert!(
                     entry.serial_number == serial,
@@ -90,7 +96,7 @@ fuzz_target!(|data: &[u8]| {
         // 5.3's reason code — was unreachable from any seed; asked with the list's own numbers,
         // a listed serial must be found or refused, never reported "not listed".
         for serial in listed_serials(data) {
-            match list.entry_for(serial) {
+            match list.entry_for(list.issuer, serial) {
                 Ok(Some(entry)) => {
                     inside(entry.serial_number);
                     assert!(
@@ -98,6 +104,7 @@ fuzz_target!(|data: &[u8]| {
                         "an entry answered for a serial number it does not carry"
                     );
                 }
+                Ok(None) if indirect => {}
                 Ok(None) => {
                     #[expect(
                         clippy::panic,
@@ -122,6 +129,7 @@ fuzz_target!(|data: &[u8]| {
                 issuer_key: named.public_key,
                 issuer_key_usage: None,
                 position: 0,
+                scope: Scope::of(&named),
             };
             let material = Material::read(&[data], &[]);
             assert!(
@@ -178,6 +186,7 @@ fuzz_target!(|data: &[u8]| {
                 issuer_key: named.public_key,
                 issuer_key_usage: None,
                 position: 0,
+                scope: Scope::of(&named),
             };
             let material = Material::read(&[], &[data]);
             assert!(
@@ -234,6 +243,7 @@ fuzz_target!(|data: &[u8]| {
         issuer_key: ours.public_key,
         issuer_key_usage: ours.extensions.key_usage,
         position: 0,
+        scope: Scope::of(&ours),
     };
     for at in [
         Instant::from_unix_seconds(0),

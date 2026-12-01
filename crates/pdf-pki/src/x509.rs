@@ -50,8 +50,9 @@ pub use keys::{
     ID_DSA, ID_DSA_WITH_SHA1, ID_DSA_WITH_SHA2, ID_ED448, ID_ED25519, RsaPublicKey, is_dsa,
 };
 pub use locations::{
-    AccessDescription, AccessMethod, DistributionPoint, MAX_LOCATIONS, access_descriptions,
-    distribution_points,
+    AccessDescription, AccessMethod, DistributionPoint, GeneralName, IssuingDistributionPoint,
+    MAX_LOCATIONS, OnlyContains, PointName, ReasonFlags, access_descriptions, distribution_points,
+    general_names, issuing_distribution_point,
 };
 
 /// RFC 8017's `rsaEncryption`, `1.2.840.113549.1.1.1`.
@@ -200,7 +201,8 @@ pub enum X509Error {
     NoDsaParameters,
     /// A `cRLDistributionPoints` or `authorityInfoAccess` value is not the `SEQUENCE OF` RFC 5280
     /// sections 4.2.1.13 and 4.2.2.1 give it, so it names no location ([`distribution_points`],
-    /// [`access_descriptions`]).
+    /// [`access_descriptions`]); or a CRL's `issuingDistributionPoint` or `certificateIssuer` is not
+    /// what sections 5.2.5 and 5.3.3 give it ([`issuing_distribution_point`], [`general_names`]).
     #[error("the certificate's revocation or issuer locations are malformed")]
     MalformedLocations,
 }

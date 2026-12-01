@@ -82,7 +82,7 @@ mod constrained;
 
 pub use constrained::Policies;
 
-use crate::revocation::{self, Material, Subject};
+use crate::revocation::{self, CrlSigner, Material, Scope, Subject};
 use crate::x509::{self, Certificate, Instant, KeyUsage, PublicKey};
 
 pub use crate::revocation::{Evidence, Revocation, RevocationReason, Undetermined};
@@ -663,6 +663,7 @@ fn anchor_revocation(
         issuer_key: issuer.public_key,
         issuer_key_usage: issuer.extensions.key_usage,
         position: 0,
+        scope: Scope::of(target),
     };
     let (revocation, issued_at) =
         revocation::status_within_issued(&subject, material, at, issuance);
@@ -1021,6 +1022,7 @@ pub fn validate_constrained<'p, 'c: 'p>(
         responders: Vec::new(),
         policies: Policies::default(),
         wanted: Vec::new(),
+        crl_signers_wanted: true,
     };
     // The path is held target-first while it is built and reversed before validation, because
     // section 6.1 numbers certificates from the anchor down and every step reads in that order.
@@ -1100,6 +1102,9 @@ struct Search<'p, 'c: 'p> {
     /// Where the certificates on the path that validated whose status is not good name more of
     /// it, written as [`Self::revocation`] is.
     wanted: Vec<revocation::wanted::Wanted>,
+    /// Whether the indirect CRL issuers of the material are validated for each prospective path
+    /// ([`Self::crl_signers`]) — false inside that validation, which is what bounds its recursion.
+    crl_signers_wanted: bool,
 }
 
 impl<'p, 'c: 'p> Search<'p, 'c> {
@@ -1152,6 +1157,83 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
         None
     }
 
+    /// The issuers of the material's indirect CRLs whose certification paths validate to `anchor`
+    /// — RFC 5280 section 6.3.3 (f): "Obtain and validate the certification path for the issuer of
+    /// the complete CRL. The trust anchor for the certification path MUST be the same as the trust
+    /// anchor used to validate the target certificate."
+    ///
+    /// The anchor itself where it bears the list issuer's name; otherwise each certificate the
+    /// document carries under that name, validated by section 6.1 to `anchor` alone with no
+    /// policy or name inputs and no purpose, and taken only where its own status came out
+    /// [`Revocation::Good`]: a path of which (a)(3) was not established has not been validated.
+    /// That inner validation asks for no indirect issuers of its own, so an indirect list never
+    /// vouches for its own issuer's certificate and the recursion is one level deep; its steps
+    /// count against this search's [`MAX_STEPS`]. A material without an indirect list costs one
+    /// pass over its lists.
+    fn crl_signers(&mut self, anchor: &TrustAnchor<'c>) -> Vec<CrlSigner<'c>> {
+        let mut signers: Vec<CrlSigner<'c>> = Vec::new();
+        if !self.crl_signers_wanted {
+            return signers;
+        }
+        let issuers = self.material.lists.iter().filter_map(|list| {
+            list.scope()
+                .ok()
+                .flatten()
+                .filter(|scope| scope.indirect)
+                .map(|_| list.issuer)
+        });
+        let mut asked: Vec<&'c [u8]> = Vec::new();
+        for name in issuers {
+            if asked.contains(&name) {
+                continue;
+            }
+            asked.push(name);
+            if anchor.name == name {
+                signers.push(CrlSigner {
+                    name,
+                    key: anchor.key,
+                    key_usage: anchor.key_usage,
+                });
+                continue;
+            }
+            let mut only = TrustAnchors::none();
+            only.push(*anchor);
+            for candidate in self.candidates.iter().filter(|held| held.subject == name) {
+                let mut inner = Search {
+                    candidates: self.candidates,
+                    anchors: &only,
+                    material: self.material,
+                    at: self.at,
+                    purpose: Purpose::Unstated,
+                    inputs: PathInputs {
+                        revocation_issuance: self.inputs.revocation_issuance,
+                        ..PathInputs::default()
+                    },
+                    target: candidate.tbs,
+                    steps: self.steps,
+                    first_refusal: None,
+                    revocation: Revocation::NotChecked,
+                    revocation_issued: None,
+                    responders: Vec::new(),
+                    policies: Policies::default(),
+                    wanted: Vec::new(),
+                    crl_signers_wanted: false,
+                };
+                let validated = inner.extend(&mut vec![candidate]).is_some();
+                self.steps = inner.steps;
+                if validated && matches!(inner.revocation, Revocation::Good { .. }) {
+                    signers.push(CrlSigner {
+                        name,
+                        key: candidate.public_key,
+                        key_usage: candidate.extensions.key_usage,
+                    });
+                    break;
+                }
+            }
+        }
+        signers
+    }
+
     /// Keeps the first refusal and discards the rest, for the reason the field documents.
     fn remember(&mut self, refusal: PathRefusal) {
         if self.first_refusal.is_none() {
@@ -1162,7 +1244,7 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
     /// RFC 5280 section 6.1.2 to 6.1.5 over one prospective path, anchor first.
     fn walk(
         &mut self,
-        anchor: &TrustAnchor<'_>,
+        anchor: &TrustAnchor<'c>,
         path: &[&Certificate<'_>],
     ) -> Result<(), PathRefusal> {
         // Section 6.1.2: the state this reduced algorithm keeps. `working_issuer_name` (f) and
@@ -1190,6 +1272,7 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
         let mut responders = Vec::new();
         let mut wanted = Vec::new();
         let mut target_issued = None;
+        let crl_signers = self.crl_signers(anchor);
         for (index, certificate) in path.iter().rev().enumerate() {
             // One certificate looked at, whether it passes or not: `examined` is the cost this
             // search paid, which is what a bound is about, rather than the number that passed.
@@ -1219,6 +1302,10 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
                 issuer_key: working_public_key,
                 issuer_key_usage: working_issuer_key_usage,
                 position: last.saturating_sub(index),
+                scope: Scope {
+                    crl_signers: &crl_signers,
+                    ..Scope::of(certificate)
+                },
             };
             if self.material.is_empty() {
                 // Nothing answered, so this certificate's status is wanted wherever it names one

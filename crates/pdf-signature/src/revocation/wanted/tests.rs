@@ -80,6 +80,7 @@ fn a_signer_nothing_answered_names_its_distribution_point_and_its_responder() {
         issuer_key: root.public_key,
         issuer_key_usage: root.extensions.key_usage,
         position: 0,
+        scope: crate::revocation::Scope::of(&leaf),
     };
     let composed = request(&subject);
     assert!(composed.len() < GET_LIMIT, "small enough for a GET");
