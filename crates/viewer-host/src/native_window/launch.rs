@@ -30,9 +30,11 @@ use crate::trace::{Topic, Trace};
 /// which files did not take (trap 5).
 #[derive(Debug)]
 pub enum Refusals {
-    /// On the terminal, `note: ` before each, where the toolkit windows say everything a launch
-    /// could not do: their window does not exist yet.
-    Terminal,
+    /// Held until the window takes the document in, and said then by the window as it says
+    /// everything else ([`NativeWindow::say`]), after the open's own sentences: the toolkit
+    /// windows', which do not exist while the thread runs, and whose terminal a reader who started
+    /// them from a desktop launcher never sees (review 2392-Q09).
+    Held,
     /// To the window, which says each where it says everything else at its next look — the C
     /// window's `SAID` record. A window freed before it looks has nobody to say them to, and the
     /// thread stops sending.
@@ -41,12 +43,12 @@ pub enum Refusals {
 
 impl Refusals {
     /// Says `refusal`, answering whether anybody is still there to say the next one to.
+    ///
+    /// Only [`Self::Sent`] reaches the thread: [`Launch::start`] turns [`Self::Held`] into a
+    /// channel whose receiving end the window's state keeps until the join.
     fn say(&self, refusal: String) -> bool {
         match self {
-            Self::Terminal => {
-                println!("note: {refusal}");
-                true
-            }
+            Self::Held => false,
             Self::Sent(window) => window.send(refusal).is_ok(),
         }
     }
@@ -80,6 +82,8 @@ pub struct Launch {
     archive: Option<viewer_core::Archiving>,
     /// The reader's words for whom it believes, kept for the trusted lists' fetch (ADR 2886).
     trusting: crate::Trusting,
+    /// What the thread refused, where [`Refusals::Held`] keeps it for the join to say.
+    refused: Option<std::sync::mpsc::Receiver<String>>,
     /// Who plays the window's sounds, as the core was told (ADRs 3350, 3417).
     hearing: crate::sound::Hearing,
 }
@@ -90,7 +94,8 @@ impl Launch {
     /// `reader` is the reader's policy words, which become their commands on that thread and
     /// before the document: reading an anchor or a target directory is not needed to show page one
     /// (`CLAUDE.md` principle 2), and a policy applied halfway through is not a policy (ADR 1580).
-    /// What each named directory refused goes where `refusals` says, before the document opens.
+    /// What each named directory refused is sent where `refusals` says before the document opens;
+    /// [`Refusals::Held`] keeps it for the window to say once the open is in.
     /// `hearing` is who plays the window's sounds, which the core is told on that thread too:
     /// [`crate::sound::Hearing::of_a_playing_window`] for GTK's and Qt's windows, and
     /// [`crate::sound::Hearing::HandsOn`] for the C ABI's.
@@ -124,6 +129,13 @@ impl Launch {
         let drawing_ahead = ahead.clone();
         let archive = reader.archive.clone();
         let trusting = reader.trusting();
+        let (refusals, refused) = match refusals {
+            Refusals::Held => {
+                let (sending, held) = std::sync::mpsc::channel();
+                (Refusals::Sent(sending), Some(held))
+            }
+            sent @ Refusals::Sent(_) => (sent, None),
+        };
         let plays_here = hearing.plays_here();
         let shows_video = hearing.shows_video();
         let media_windows = hearing.media_windows();
@@ -173,6 +185,7 @@ impl Launch {
             anticipated,
             archive,
             trusting,
+            refused,
             hearing,
         }
     }
@@ -198,6 +211,7 @@ impl Launch {
         .archiving(self.archive)
         .trusting(self.trusting)
         .heard_by(self.hearing)
+        .refusing(self.refused)
         .opening(self.anticipated)
     }
 }

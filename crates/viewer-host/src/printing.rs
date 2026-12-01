@@ -22,6 +22,10 @@
 //!
 //! ADR 1180.
 
+mod sheet_drawing;
+
+pub use sheet_drawing::{Drawn, POLL, PrintedSheet, PrintingPage, SheetDrawing};
+
 use pdf_model::page::Boundary;
 use pdf_model::viewer_preferences::{Duplex, PrintScaling, ViewerPreferences};
 use viewer_core::{Fidelity, Sheet};

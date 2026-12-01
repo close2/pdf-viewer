@@ -54,3 +54,15 @@ fn every_label_and_tooltip_in_the_window_is_plain_text() {
     }
     assert!(stray.is_empty(), "{stray:#?}");
 }
+
+/// 2392-Q06 across the whole window: no entry counts Table 232's `/MaxLen` in UTF-16 units.
+/// `QLineEdit::setMaxLength` is that count, and `capInCharacters` is the one cap a one-line or a
+/// password entry has (ADR 4128); the offscreen check above holds what the cap does.
+#[test]
+fn no_entry_counts_max_len_in_utf16_units() {
+    let window = include_str!("../../../cpp/window.cpp");
+    assert!(
+        !window.contains("->setMaxLength(") && !window.contains(".setMaxLength("),
+        "window.cpp caps an entry with QLineEdit::setMaxLength, which counts UTF-16 units"
+    );
+}

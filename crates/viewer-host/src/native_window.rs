@@ -316,6 +316,11 @@ pub struct WindowState {
     /// it is not ready inside `crate::drawing::WARN`, until the tick that finds it ready (ADR
     /// 1811).
     pub anticipated: Option<crate::Loading<(Viewer, Vec<Event>)>>,
+    /// What the opening thread's named directories refused, held for the join to say in the
+    /// window where [`launch::Refusals::Held`] started it (trap 5): a toolkit window does not
+    /// exist while the thread runs, and a sentence only on the terminal is lost to a reader who
+    /// started the window from a desktop launcher.
+    pub refused: Option<std::sync::mpsc::Receiver<String>>,
     /// A page turn's read, out on a thread of its own until the window takes it in (ADR 2344).
     pub turning: Option<crate::loading::Turning>,
     /// The commands that came after a second turn while a turn's read was out, in the order they
@@ -515,6 +520,7 @@ impl WindowState {
             ahead: Some(ahead),
             read_look: None,
             anticipated: None,
+            refused: None,
             turning: None,
             behind_the_turn: VecDeque::new(),
             awaiting: None,
@@ -569,6 +575,13 @@ impl WindowState {
             anticipated: Some(anticipated),
             ..self
         }
+    }
+
+    /// The same state, saying at the join what the opening thread's directories refused
+    /// ([`launch::Refusals::Held`]).
+    #[must_use]
+    pub fn refusing(self, refused: Option<std::sync::mpsc::Receiver<String>>) -> Self {
+        Self { refused, ..self }
     }
 
     /// Whether anything this window runs on a thread of its own is still out, so that the
@@ -1938,6 +1951,7 @@ pub trait NativeWindow {
             }
             self.dispatch(resize);
             self.open_document(None);
+            self.say_what_the_opening_refused();
             return;
         };
         self.state_mut().viewer = viewer;
@@ -1954,6 +1968,22 @@ pub trait NativeWindow {
             self.react(event, &mut queue);
         }
         self.drain(queue);
+        self.say_what_the_opening_refused();
+    }
+
+    /// What the opening thread's named directories refused, where [`launch::Refusals::Held`] kept
+    /// it: said once the thread is joined, when everything it refused has been sent.
+    ///
+    /// **After the document's own sentences**, so that a window with one status line ends its open
+    /// on the refusal rather than on a sentence about the page layout: a reader who started the
+    /// window from a desktop launcher has no terminal to read it on (review 2392-Q09, trap 5).
+    fn say_what_the_opening_refused(&mut self) {
+        let Some(refused) = self.state_mut().refused.take() else {
+            return;
+        };
+        for refusal in refused.try_iter() {
+            self.say(&refusal);
+        }
     }
 
     /// §7.6.4.1: a person typed a password, or dismissed the prompt with nothing in it.

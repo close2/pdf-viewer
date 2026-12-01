@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include <QAction>
@@ -48,6 +49,7 @@
 #include <QPalette>
 #include <QPlainTextEdit>
 #include <QProgressBar>
+#include <QProgressDialog>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QResizeEvent>
@@ -70,6 +72,7 @@
 #include <QTimer>
 #include <QToolBar>
 #include <QTreeView>
+#include <QValidator>
 #include <QVBoxLayout>
 #include <QtGlobal>
 #include <QFormLayout>
@@ -175,6 +178,51 @@ QLabel* plainLabel(const QString& said, QWidget* parent)
 QString plainTip(const QString& said)
 {
     return said.isEmpty() ? said : Qt::convertFromPlainText(said, Qt::WhiteSpaceNormal);
+}
+
+/// ISO 32000-2 12.7.5.3, Table 232's MaxLen on a one-line entry, counted as the model counts it.
+///
+/// Table 232: "The maximum length of the field's text, in characters". `pdf-model`'s
+/// `held_to_max_len` counts code points, and so does the multiline control below; a `QLineEdit`'s
+/// own `setMaxLength` counts UTF-16 units instead, which takes two characters outside the Basic
+/// Multilingual Plane where `/MaxLen 4` allows four, and cuts a paste between the two halves of a
+/// surrogate pair. So the cap is this validator's, which `QLineEdit` runs on every change before it
+/// emits `textEdited`: the characters past the limit that the change put in front of the cursor
+/// come out first, then any rest off the end, as the multiline control cuts (review 2392-Q06, ADR
+/// 4128).
+class CharacterCap final : public QValidator {
+public:
+    CharacterCap(int cap, QObject* parent) : QValidator(parent), cap_(cap) {}
+
+    State validate(QString& input, int& pos) const override
+    {
+        std::u32string points = input.toStdU32String();
+        const auto cap = static_cast<std::size_t>(cap_);
+        if (points.size() <= cap) {
+            return Acceptable;
+        }
+        const std::size_t excess = points.size() - cap;
+        std::size_t before = QStringView(input).left(pos).toString().toStdU32String().size();
+        const std::size_t taken = std::min(excess, before);
+        points.erase(before - taken, taken);
+        before -= taken;
+        points.resize(cap);
+        before = std::min(before, cap);
+        input = QString::fromStdU32String(points);
+        pos = static_cast<int>(QString::fromStdU32String(points.substr(0, before)).size());
+        return Acceptable;
+    }
+
+private:
+    int cap_;
+};
+
+/// Holds `entry` to `cap` characters, where the field states one (a negative `cap` states none).
+void capInCharacters(QLineEdit* entry, int cap)
+{
+    if (cap >= 0) {
+        entry->setValidator(new CharacterCap(cap, entry));
+    }
 }
 
 /// How many rows §12.3.3's `/Count` will open before the tree stops obeying it.
@@ -2326,6 +2374,17 @@ void MainWindow::say(const QString& what)
     status_->setToolTip(plainTip(what));
 }
 
+#if defined(QUORRA_QT_HAS_PRINT_SUPPORT)
+namespace {
+/// How long the print loop waits for a page's draw before it turns the window's loop once more:
+/// `viewer_host::printing::POLL`'s figure, short enough that a cancel is read within a frame or two.
+constexpr int kPrintPoll = 20;
+/// How long a job draws before its progress dialogue is put up: a page that draws in less is
+/// printed without one flashing over the window.
+constexpr int kPrintProgressAfter = 400;
+} // namespace
+#endif
+
 // RFC 0004 §5's Qt print path — the one place in this tree that names a `QPrinter`.
 //
 // Compiled only where QtPrintSupport's headers are installed. `build.rs` asks the same question of
@@ -2503,9 +2562,28 @@ void MainWindow::runThePrintDialogue()
     // `setFullPage` put the painter's origin at the paper's top-left corner, and a cell's origin
     // is its *lower*-left one because that is where ISO 32000-2 §8.3.2.3 puts an origin.
     const qreal perPoint = static_cast<qreal>(printer.resolution()) / 72.0;
+    int toPrint = 0;
+    for (int page = first; page <= last; ++page) {
+        toPrint += chosenPage(page) ? 1 : 0;
+    }
+    // Each page is drawn on a thread of its own and this loop turns while it draws, so the window
+    // repaints and the reader has a cancel: a page at a printer's resolution can draw for seconds,
+    // and on this thread it would take the window with it (ADR 0668's argument; review 2392-Q04,
+    // ADR 4127). Window-modal, and the window busy while it is up, so that nothing the loop turns
+    // over — a key, a timer's page turn — reaches the host in the middle of a job; the dialogue's
+    // Cancel and Escape are the input that does.
+    QProgressDialog progress(QStringLiteral("Drawing the pages to print"), QStringLiteral("Cancel"), 0,
+                             toPrint, this);
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(kPrintProgressAfter);
+    progress.setAutoClose(false);
+    progress.setAutoReset(false);
+    Busy guard(busy_);
     std::size_t onSheet = 0;
     bool begun = false;
-    for (int page = first; page <= last; ++page) {
+    bool stopped = false;
+    int done = 0;
+    for (int page = first; page <= last && !stopped; ++page) {
         if (!chosenPage(page)) {
             continue;
         }
@@ -2516,9 +2594,29 @@ void MainWindow::runThePrintDialogue()
             printer.newPage();
         }
         begun = true;
-        // The page's reports are said by `print_page` itself, and each that did not print is kept
-        // for the job's last word (ADR 4045).
-        const rust::Vec<std::uint32_t> size = host_->print_page(static_cast<std::size_t>(page - 1));
+        progress.setLabelText(QStringLiteral("Drawing page %1 (%2 of %3) to print")
+                                  .arg(page).arg(done + 1).arg(toPrint));
+        // The page's reports are said by `print_page_wait` itself, and each that did not print is
+        // kept for the job's last word (ADR 4045).
+        host_->print_page_start(static_cast<std::size_t>(page - 1));
+        rust::Vec<std::uint32_t> size = host_->print_page_wait(kPrintPoll);
+        while (size.empty()) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, kPrintPoll);
+            if (progress.wasCanceled() && !stopped) {
+                stopped = true;
+                host_->print_stop();
+            }
+            size = host_->print_page_wait(kPrintPoll);
+        }
+        // A cancel read after the page's draw was over still ends the job there.
+        if (progress.wasCanceled() && !stopped) {
+            stopped = true;
+            host_->print_stop();
+        }
+        if (stopped) {
+            break;
+        }
+        progress.setValue(++done);
         const std::uint32_t width = size.size() > 0 ? size[0] : 0;
         const std::uint32_t height = size.size() > 1 ? size[1] : 0;
         if (width != 0 && height != 0) {
@@ -2540,8 +2638,15 @@ void MainWindow::runThePrintDialogue()
         }
         onSheet = (onSheet + 1) % cells.size();
     }
+    progress.close();
+    if (stopped) {
+        // Where the print system can take a job back, nothing of it prints; where it cannot, the
+        // sheets already spooled are its to keep, and the last word names the page it stopped at.
+        printer.abort();
+    }
     painter.end();
-    // The job's last word is the host's: that it was sent, and which pages did not print.
+    // The job's last word is the host's: that it was sent or stopped, and which pages did not
+    // print.
     host_->print_finish();
     applyUpdates();
 #else
@@ -3300,9 +3405,7 @@ void MainWindow::rebuildControls()
         switch (control.kind) {
         case 0: { // §12.7.5.3's single-line text field
             auto* entry = new QLineEdit(page_);
-            if (control.max_len >= 0) {
-                entry->setMaxLength(control.max_len);
-            }
+            capInCharacters(entry, control.max_len);
             // `textEdited` rather than `textChanged`: Qt emits the first only for what a person
             // typed, so writing the field's own value back cannot look like a second keystroke.
             // That is one flag `viewer-gtk` needs and this host does not — GTK4's `Entry` has no
@@ -3381,9 +3484,7 @@ void MainWindow::rebuildControls()
             // `Answer::Field` answers a password field with bullets (ADR 0244 finding 3).
             auto* entry = new QLineEdit(page_);
             entry->setEchoMode(QLineEdit::Password);
-            if (control.max_len >= 0) {
-                entry->setMaxLength(control.max_len);
-            }
+            capInCharacters(entry, control.max_len);
             connect(entry, &QLineEdit::textEdited, this, [this, index](const QString& typed) {
                 if (busy_) {
                     return;
@@ -4217,6 +4318,36 @@ rust::Vec<rust::String> window_checks(rust::Box<Host> host, rust::Str chosen)
         if (read(actions[at]->toolTip(), false) != names[at]) {
             fail(QStringLiteral("the toolbar button for %1 has the tooltip \"%2\"")
                      .arg(names[at], actions[at]->toolTip()));
+        }
+    }
+
+    // 2392-Q06: a one-line entry and a password entry with Table 232's /MaxLen 3 take three
+    // characters outside the Basic Multilingual Plane, as the model counts them, and no fourth;
+    // a paste past the cap is cut between characters, never between a surrogate pair's halves.
+    const QString grin = QString::fromUcs4(U"\U0001F600");
+    for (const bool password : {false, true}) {
+        QLineEdit capped(window.page_);
+        if (password) {
+            capped.setEchoMode(QLineEdit::Password);
+        }
+        capInCharacters(&capped, 3);
+        QString typed;
+        QObject::connect(&capped, &QLineEdit::textEdited, &app,
+                         [&typed](const QString& edited) { typed = edited; });
+        for (int key = 0; key < 4; ++key) {
+            capped.insert(grin);
+        }
+        const QString three = grin + grin + grin;
+        const QString kind = password ? QStringLiteral("password") : QStringLiteral("one-line");
+        if (capped.text() != three || typed != three) {
+            fail(QStringLiteral("a %1 entry with /MaxLen 3 holds \"%2\" and said \"%3\" after four U+1F600")
+                     .arg(kind, capped.text(), typed));
+        }
+        capped.clear();
+        capped.insert(QStringLiteral("ab") + grin + grin);
+        if (capped.text() != QStringLiteral("ab") + grin) {
+            fail(QStringLiteral("a %1 entry with /MaxLen 3 holds \"%2\" after a paste of four characters")
+                     .arg(kind, capped.text()));
         }
     }
 
