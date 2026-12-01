@@ -1435,6 +1435,112 @@ fn a_form_at_one_depth_under_two_chains_says_what_each_chain_says() {
     );
 }
 
+/// A fan-out of forms that mark nothing, a hundred levels deep, is read once at each depth, and the
+/// depth is reported.
+///
+/// Every form is decided once whatever its depth (ADR 4203): the scan that decides a form is not
+/// bounded by `MAX_FORM_DEPTH`, which bounds a reading's stack, so the thirty-five forms below the
+/// bound are decided with the rest and the fan-out above them is read once at each depth, as the
+/// sixty-five-level one is (ADR 4167), rather than at each of its 2^64 paths to the bound.
+#[test]
+fn a_fan_out_of_forms_deeper_than_the_depth_bound_is_read_once_at_each_depth() {
+    let document = fan_out_of_forms_that_mark_nothing(100, "/F Do /G Do");
+    let (interpretation, elapsed) = timed(&document);
+    let reported = format!("{:?}", interpretation.unsupported);
+    assert!(
+        reported.contains("MAX_FORM_DEPTH") && !reported.contains("NestingCycle"),
+        "the depth is reported, as a depth: {reported}"
+    );
+    assert!(
+        interpretation.display_list.command_count() > 0,
+        "the square is drawn"
+    );
+    assert!(elapsed < LINEAR, "the fan-out ends: {elapsed:?}");
+}
+
+/// A fan-out of forms that paint behind a disjoint clip, deep enough to reach `MAX_FORM_DEPTH`, says
+/// the depth, keeps no stroke, and is read once at each depth.
+///
+/// ISO 32000-2 §8.10.1's `Do` clips the form to its `/BBox` and §8.5.4 makes the clip an
+/// intersection, so the strokes land nowhere (ADR 4076). But a reading that reaches the bound leaves
+/// besides the refusal `Interpreter::run` makes there (ADR 0793), which is a report and not a mark: a
+/// form whose reading reaches the bound does not leave only marks, and the culled form says its depth
+/// as every reading of it would (ADR 4204).
+#[test]
+fn a_fan_out_that_paints_behind_a_disjoint_clip_and_reaches_the_bound_says_its_depth() {
+    let document = fan_out_of_forms(
+        65,
+        "/F Do /F Do",
+        &Leaf::Plain("0 0 m 100 100 l S".to_owned()),
+        "q 1000 1000 10 10 re W n /F Do Q /G Do",
+    );
+    let (interpretation, elapsed) = timed(&document);
+    let reported = format!("{:?}", interpretation.unsupported);
+    assert!(
+        reported.contains("MAX_FORM_DEPTH") && !reported.contains("NestingCycle"),
+        "the depth is reported, as a depth: {reported}"
+    );
+    assert_eq!(
+        interpretation.display_list.command_count(),
+        1,
+        "the square is drawn, and no stroke of the fan-out is kept"
+    );
+    assert!(elapsed < LINEAR, "the fan-out ends: {elapsed:?}");
+}
+
+/// …and one a hundred levels deep, whose forms below the bound are decided with the rest, is read
+/// once at each depth rather than at each of its paths (ADR 4203, ADR 4204).
+#[test]
+fn a_fan_out_that_paints_behind_a_disjoint_clip_deeper_than_the_bound_is_read_once_at_each_depth() {
+    let document = fan_out_of_forms(
+        100,
+        "/F Do /F Do",
+        &Leaf::Plain("0 0 m 100 100 l S".to_owned()),
+        "q 1000 1000 10 10 re W n /F Do Q /G Do",
+    );
+    let (interpretation, elapsed) = timed(&document);
+    let reported = format!("{:?}", interpretation.unsupported);
+    assert!(
+        reported.contains("MAX_FORM_DEPTH") && !reported.contains("NestingCycle"),
+        "the depth is reported, as a depth: {reported}"
+    );
+    assert_eq!(
+        interpretation.display_list.command_count(),
+        1,
+        "the square is drawn, and no stroke of the fan-out is kept"
+    );
+    assert!(elapsed < LINEAR, "the fan-out ends: {elapsed:?}");
+}
+
+/// A fan-out whose middle form shows an array of strings and adjustments under a font name its
+/// resources do not define is read in time linear in its forms, and every show is counted.
+///
+/// Table 107 gives `TJ` one operand, an array whose elements are strings and numbers; under a `Tf`
+/// that sets no font (Table 103), each show draws nothing in any state (ADR 4183), and the
+/// level-thirty form is invoked 2^30 times. `Unsupported::Text` counts each string a show could not
+/// draw (`text::show`), three in the first array and none in the empty one, which is the same
+/// operand with no elements: 3 × 2^30.
+#[test]
+fn a_fan_out_whose_middle_form_shows_an_array_under_no_font_is_decided_once_per_form() {
+    let document = fan_out_damaged_at(30, &|object| {
+        object.replacen(
+            "/F Do /F Do",
+            "/F Do BT /T3 24 Tf 10 10 Td [(AA) -120 (BB) 3.5 <4142>] TJ [] TJ ET /F Do",
+            1,
+        )
+    });
+    let interpretation = assert_decided_once(&document, "T3");
+    assert!(
+        interpretation
+            .unsupported
+            .contains(&pdf_model::Unsupported::Text {
+                operations: 3 << 30
+            }),
+        "every one of the 3 × 2^30 strings is counted: {:?}",
+        interpretation.unsupported
+    );
+}
+
 /// A fan-out whose middle form shows text under a font name its resources do not define is read in
 /// time linear in its forms, and every show its paths make is counted (the `page` fuzz target's slow
 /// unit `a6689d88`, ADR 4183).

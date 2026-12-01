@@ -1,5 +1,7 @@
 # 4076 — A form whose box the clip does not meet, and which leaves only marks, is not entered
 
+**Amended by ADR 4204**: a culled form whose reading would reach the depth bound is read once per label and bound, so its depth report is said.
+
 Session 2410. Status: **accepted and built**. The owner's amended answer `doc/questions/A1135`, its
 second point. Code: `pdf-model`'s `content/markless.rs` (`Interpreter::leaves_only_marks`,
 `Question::MarksOnly`), `content/xobject.rs` (`draw_shown_xobject`), `content/marked.rs`

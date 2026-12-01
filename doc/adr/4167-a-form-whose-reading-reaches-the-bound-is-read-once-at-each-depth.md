@@ -1,5 +1,7 @@
 # 4167 — A form whose reading reaches the bound is read once at each depth, and a cycle is decided as one
 
+**Its cycle construction (`Answer::Deciding`, `Known::within`, the provisional list) is restated by ADR 4203** (strongly connected components over an explicit stack, with no depth cut-off; the same answers).
+
 Session 2433. Status: **accepted and built**. Extends ADRs 4075 and 4103; amends the first bullet of
 ADR 4104. Code: `pdf-model`'s `content/markless.rs` (`Answer::Deciding`, `Known`, `Bound`,
 `Interpreter::form_reading`, `Interpreter::reached_on_chain`, `Interpreter::decide`), with a comment in
