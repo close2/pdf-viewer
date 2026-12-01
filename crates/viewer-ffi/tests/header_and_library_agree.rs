@@ -152,7 +152,7 @@ fn every_entry_point_is_declared_once_in_the_header_and_nowhere_else() {
     let exported = exported_names();
     assert_eq!(
         exported.len(),
-        401,
+        402,
         "the count `unsafe_position.rs` also states"
     );
     let missing: Vec<&String> = exported.difference(&declared).collect();
@@ -792,6 +792,7 @@ fn the_keyboard(expected: &mut BTreeMap<String, i64>) {
         ("GUIDELINES", ActKind::Guidelines),
         ("TRUSTED_LISTS", ActKind::TrustedLists),
         ("SIGNED_REVISION", ActKind::SignedRevision),
+        ("PREFERENCES", ActKind::Preferences),
     ] {
         expected.insert(format!("QUORRA_ACT_{name}"), i64::from(kind.code()));
     }
@@ -845,6 +846,7 @@ fn the_window(expected: &mut BTreeMap<String, i64>) {
         ("LIST_OPENS", OwedKind::ListOpens),
         ("OPEN_FILE", OwedKind::OpenFile),
         ("OPEN_URI", OwedKind::OpenUri),
+        ("PREFERENCES", OwedKind::Preferences),
     ] {
         expected.insert(format!("QUORRA_OWED_{name}"), i64::from(kind.code()));
     }

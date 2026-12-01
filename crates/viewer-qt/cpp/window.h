@@ -611,6 +611,10 @@ private:
     /// §12.5.6.6's editor: Qt's own multi-line editor on what the annotation says now, whose
     /// accepted text is what it says next (ADR 4148).
     void editFreeText();
+    /// The preferences dialogue (`QtUpdate::preferences`): the annotation author and the document
+    /// memo's budget in two labelled `QLineEdit`s, whose accepted text the Rust side reads as the
+    /// command line's two words are read (ADR 4191).
+    void editPreferences();
     /// The next document waiting to open beside this one, started from Qt's loop rather than
     /// from inside the update that found it due.
     void arrive();

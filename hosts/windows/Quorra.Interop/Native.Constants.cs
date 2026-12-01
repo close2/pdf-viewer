@@ -249,7 +249,8 @@ internal static partial class Native
     internal const uint QUORRA_ACT_GUIDELINES = 22;
     internal const uint QUORRA_ACT_TRUSTED_LISTS = 23;
     internal const uint QUORRA_ACT_SIGNED_REVISION = 24;
-    internal const uint QUORRA_ACT_COUNT = 25;
+    internal const uint QUORRA_ACT_PREFERENCES = 25;
+    internal const uint QUORRA_ACT_COUNT = 26;
 
     internal const uint QUORRA_CONTROL_ENTRY = 0;
     internal const uint QUORRA_CONTROL_CHECK = 1;
@@ -490,7 +491,8 @@ internal static partial class Native
     internal const uint QUORRA_OWED_LIST_OPENS = 17;
     internal const uint QUORRA_OWED_OPEN_FILE = 18;
     internal const uint QUORRA_OWED_OPEN_URI = 19;
-    internal const uint QUORRA_OWED_KIND_COUNT = 20;
+    internal const uint QUORRA_OWED_PREFERENCES = 20;
+    internal const uint QUORRA_OWED_KIND_COUNT = 21;
     internal const uint QUORRA_REPAINT_FRAMES = 1;
     internal const uint QUORRA_REPAINT_PLACES = 2;
     internal const uint QUORRA_REPAINT_MARKS = 4;

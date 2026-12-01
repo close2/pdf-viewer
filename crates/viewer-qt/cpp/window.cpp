@@ -3085,6 +3085,9 @@ void MainWindow::applyUpdates()
     if (update.free_text) {
         QTimer::singleShot(0, this, [this] { editFreeText(); });
     }
+    if (update.preferences) {
+        QTimer::singleShot(0, this, [this] { editPreferences(); });
+    }
     // Read last and apart from the update, because the first frame's `painted` above is what
     // raises it and that happens after the update was taken (ADR 1275).
     if (host_->arrival_due()) {
@@ -3142,6 +3145,35 @@ void MainWindow::chooseFiles(unsigned char files)
     Busy guard(busy_);
     const QByteArray utf8 = chosen.toUtf8();
     host_->attach_chosen(rust::Str(utf8.constData(), static_cast<std::size_t>(utf8.size())), files == 2);
+    applyUpdates();
+}
+
+void MainWindow::editPreferences()
+{
+    if (busy_) {
+        return;
+    }
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("Preferences"));
+    auto* form = new QFormLayout(&dialog);
+    auto* author = new QLineEdit(text(host_->preference_author()), &dialog);
+    auto* memo = new QLineEdit(text(host_->preference_memo()), &dialog);
+    memo->setInputMethodHints(Qt::ImhDigitsOnly);
+    // The labels' buddies are the entries, so a screen reader names each entry by its label.
+    form->addRow(QStringLiteral("Your name on the annotations you add (empty for none):"), author);
+    form->addRow(QStringLiteral("Decoded images each document may keep, in MiB (0 for none):"), memo);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    form->addRow(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    Busy guard(busy_);
+    const QByteArray named = author->text().toUtf8();
+    const QByteArray budget = memo->text().toUtf8();
+    host_->preferences_set(rust::Str(named.constData(), static_cast<std::size_t>(named.size())),
+                           rust::Str(budget.constData(), static_cast<std::size_t>(budget.size())));
     applyUpdates();
 }
 

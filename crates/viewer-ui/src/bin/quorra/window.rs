@@ -829,6 +829,11 @@ impl App {
                 }
             }
             viewer_host::WindowAct::ChooseArchive => self.choose_the_archive_again(),
+            // This window draws its own chrome and has no text entry to put a dialogue in, so the
+            // key says where the two preferences are set instead (ADR 4191).
+            viewer_host::WindowAct::Preferences => {
+                println!("note: {}", viewer_host::preferences::IN_WORDS_ONLY);
+            }
             // §10.8.3: the state is this window's, because it is a preference a person toggles
             // and `viewer-core` holds none; what crosses is the answer (ADR 1228).
             viewer_host::WindowAct::Separations => {

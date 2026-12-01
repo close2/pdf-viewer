@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Quorra.Interop;
 
 namespace Quorra.App;
@@ -198,6 +199,21 @@ internal sealed class WindowDialogs
                     "The page area shows the print preview. Printer selection and spooling are not available in this window yet.");
                 card.CloseButtonText = "Finish preview";
                 answer = (open, _) => open.PrintFinished();
+                break;
+            case Native.QUORRA_OWED_PREFERENCES:
+                int split = record.Text.IndexOf('\n');
+                string authorText = split < 0 ? record.Text : record.Text[..split];
+                string memoText = split < 0 ? string.Empty : record.Text[(split + 1)..];
+                var authorBox = new TextBox { Header = "Your name on the annotations you add (empty for none)", Text = authorText };
+                var memoBox = new TextBox { Header = "Decoded images each document may keep, in MiB (0 for none)", Text = memoText,
+                    InputScope = new InputScope { Names = { new InputScopeName(InputScopeNameValue.Number) } } };
+                card.Title = "Preferences";
+                card.Content = Stack(authorBox, memoBox);
+                card.PrimaryButtonText = "Set";
+                answer = (open, result) =>
+                {
+                    if (result == ContentDialogResult.Primary) open.Preferences(authorBox.Text, memoBox.Text);
+                };
                 break;
             default:
                 throw new QuorraException($"no dialogue for {Library.OwedName(record.Kind)}");

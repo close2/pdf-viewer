@@ -958,6 +958,7 @@ impl Window {
             },
             WindowAct::Archive => self.ask_to_archive(),
             WindowAct::ChooseArchive => self.choose_the_archive_again(),
+            WindowAct::Preferences => self.offer_preferences(),
             WindowAct::AbortDrawing => self.stop_the_long_draw(),
             // The level, the question and the refresh's thread are the shared trait's, so the
             // caller is owed a question or a sentence and never the act (ADR 2886).
@@ -1159,6 +1160,14 @@ impl NativeWindow for Window {
     /// Held, and owed as one record on the target and the profile it starts on; the lists are
     /// `quorra_archive_target`'s and `quorra_archive_profile`'s, which are the chooser's own
     /// (ADRs 1966, 2121).
+    /// The caller's dialogue, as a record: the two entries' text, a line feed between them,
+    /// answered by `quorra_window_preferences` (ADR 4191).
+    fn offer_preferences(&mut self) {
+        let preferences = &self.state().preferences;
+        let words = format!("{}\n{}", preferences.author_text(), preferences.memo_text());
+        self.owing.owe(Owed::Preferences(words));
+    }
+
     fn offer_to_archive(&mut self, choosing: viewer_host::archiving::Choosing) {
         use viewer_host::archiving::{CHOOSING, CHOOSING_TITLE};
         self.say(&format!("{CHOOSING_TITLE}: {CHOOSING}"));

@@ -71,6 +71,7 @@ mod panels;
 mod pictures;
 #[cfg(test)]
 mod played_here;
+mod preferences;
 mod presentation;
 mod printing;
 mod questions;
@@ -619,6 +620,10 @@ impl NativeWindow for Host {
 
     fn offer_to_archive(&mut self, choosing: viewer_host::archiving::Choosing) {
         self.offer_the_archive_choice(choosing);
+    }
+
+    fn offer_preferences(&mut self) {
+        self.put_up_the_preferences();
     }
 
     fn opened(&mut self, document: DocumentId, pages: usize, queue: &mut VecDeque<Command>) {

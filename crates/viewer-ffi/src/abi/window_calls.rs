@@ -888,6 +888,34 @@ pub unsafe extern "C" fn quorra_window_archive(
     }
 }
 
+/// The answer to a `PREFERENCES` record, or the caller's own settings page: `author` and
+/// `memo` as the reader left the dialogue's two entries — a name, empty for none, and whole
+/// mebibytes, `0` for none. Both reach every open document and every later one, and the window
+/// says so; a budget that is not a number is said and changes neither (ADR 4191).
+///
+/// # Safety
+///
+/// See the module documentation. `author` and `memo` are NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_window_preferences(
+    window: *mut Window,
+    author: *const c_char,
+    memo: *const c_char,
+) -> c_int {
+    let Some(window) = window.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    match (owned_text(author), owned_text(memo)) {
+        (Ok(Some(author)), Ok(Some(memo))) => {
+            use viewer_host::native_window::NativeWindow;
+            window.preferences_chosen(&author, &memo);
+            Status::Ok.code()
+        }
+        (Err(()), _) | (_, Err(())) => Status::NotUtf8.code(),
+        _ => Status::NullArgument.code(),
+    }
+}
+
 /// The answer to a `SCRIPT` record, in [`quorra_answer_script`](super::quorra_answer_script)'s numbers: `QUORRA_SCRIPT_ANSWER_*`,
 /// with `button` for a press and `text` for a typed answer; a dialogue closed without a press
 /// answers with the `dismissed` button the record gave. `QUORRA_NO_ANSWER` where no question from

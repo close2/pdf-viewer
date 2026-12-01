@@ -416,7 +416,8 @@ extern "C" {
 #define QUORRA_ACT_GUIDELINES         22u
 #define QUORRA_ACT_TRUSTED_LISTS      23u
 #define QUORRA_ACT_SIGNED_REVISION    24u
-#define QUORRA_ACT_COUNT 25u
+#define QUORRA_ACT_PREFERENCES        25u
+#define QUORRA_ACT_COUNT 26u
 
 /*
  * Which platform control a §12.7 field is — `viewer_host::ControlKind`, which is one variant per
@@ -2191,7 +2192,9 @@ typedef struct quorra_owed quorra_owed;
 #define QUORRA_OWED_OPEN_URI  19u   /* quorra_owed_text: a media clip's URL or a §12.6.4.8 link's
                                      * URI, for the platform's opener; quorra_window_open_failed
                                      * where not opened (ADRs 3217, 3280) */
-#define QUORRA_OWED_KIND_COUNT 20u
+#define QUORRA_OWED_PREFERENCES 20u /* quorra_owed_text: the annotation author, a line feed, the
+                                     * memo budget in MiB; quorra_window_preferences (ADR 4191) */
+#define QUORRA_OWED_KIND_COUNT 21u
 
 /* What a REPAINT record changed since the caller was last told, quorra_owed_repaint's bits
  * (ADR 2168). */
@@ -2385,6 +2388,10 @@ int32_t quorra_window_answer(quorra_window *window, bool proceed);
  * QUORRA_NO_ANSWER where no chooser is out; QUORRA_OUT_OF_RANGE past a list, the chooser still
  * out. */
 int32_t quorra_window_archive(quorra_window *window, int32_t target, int32_t profile);
+/* The answer to a QUORRA_OWED_PREFERENCES, or a settings page's: the annotation author (empty for
+ * none) and the memo budget in whole MiB (0 for none). Both reach every open document and every
+ * later one; a budget that is not a number is said and changes neither. */
+int32_t quorra_window_preferences(quorra_window *window, const char *author, const char *memo);
 /* The answer to a QUORRA_OWED_SCRIPT, as quorra_answer_script takes it: QUORRA_SCRIPT_ANSWER_*,
  * `button` for PRESSED and `text` for TYPED. QUORRA_NO_ANSWER where no question from `document`
  * is out — answered already, or withdrawn. */

@@ -299,12 +299,14 @@ pub enum ActKind {
     TrustedLists = 23,
     /// Open the next signature's signed revision in a tab of its own (ADR 3992).
     SignedRevision = 24,
+    /// Put the preferences dialogue up: in a window, a `QUORRA_OWED_PREFERENCES` (ADR 4191).
+    Preferences = 25,
 }
 
 impl ActKind {
     /// How many acts this build answers with: `QUORRA_ACT_COUNT`. Not part of `quorra_abi_check`,
     /// for [`KeyKind::COUNT`]'s reason; `quorra_act_name` names one a caller has no arm for.
-    pub const COUNT: u32 = 25;
+    pub const COUNT: u32 = 26;
 
     /// The act a window act is, and the distance [`WindowAct::ScrollBy`] carries (zero for every
     /// other). Exhaustive with no catch-all arm.
@@ -334,6 +336,7 @@ impl ActKind {
             WindowAct::Guidelines => Self::Guidelines,
             WindowAct::TrustedLists => Self::TrustedLists,
             WindowAct::SignedRevision => Self::SignedRevision,
+            WindowAct::Preferences => Self::Preferences,
         };
         (kind, 0.0)
     }
@@ -367,6 +370,7 @@ impl ActKind {
             22 => Self::Guidelines,
             23 => Self::TrustedLists,
             24 => Self::SignedRevision,
+            25 => Self::Preferences,
             _ => return None,
         })
     }
@@ -400,6 +404,7 @@ impl ActKind {
             Self::Guidelines => "Guidelines\0",
             Self::TrustedLists => "TrustedLists\0",
             Self::SignedRevision => "SignedRevision\0",
+            Self::Preferences => "Preferences\0",
         }
     }
 

@@ -14,7 +14,7 @@
         </Grid.RowDefinitions>
         <Button x:Name="PermissionsButton" Grid.Row="0" Content="Permissions" Margin="8,4" />
         <NavigationView x:Name="Navigation" Grid.Row="1" IsPaneOpen="False"
-            PaneDisplayMode="Left" IsSettingsVisible="False" IsBackButtonVisible="Collapsed"
+            PaneDisplayMode="Left" IsSettingsVisible="True" ItemInvoked="NavigationInvoked" IsBackButtonVisible="Collapsed"
             OpenPaneLength="280">
             <NavigationView.PaneCustomContent>
                 <StackPanel>

@@ -302,3 +302,30 @@ fn a_dropped_file_opens_and_a_dropped_address_is_refused() {
         host.state.documents.len() == 2
     });
 }
+
+/// **Control, Shift and P put the preferences dialogue up, and Set sets both** (ADR 4191): the
+/// author's and the budget's entries start on what the window holds, and what is typed there
+/// reaches the window's preferences and is said without the name. Before, the window had no
+/// dialogue and the key printed.
+#[gtk4::test]
+fn the_preferences_dialogue_sets_the_author_and_the_memo_budget() {
+    let host = a_window();
+    let entry = viewer_host::menu::ENTRIES
+        .iter()
+        .position(|entry| entry.label == "Preferences…")
+        .expect("a preferences entry");
+    host.borrow_mut().choose_command(entry);
+    let dialog = dialogue(&host, "Preferences");
+    let author = descendant::<gtk4::Entry>(dialog.upcast_ref(), &|entry| entry.text().is_empty())
+        .expect("the author's entry, empty by default");
+    let memo = descendant::<gtk4::Entry>(dialog.upcast_ref(), &|entry| entry.text() == "64")
+        .expect("the budget's entry, at the default");
+    author.set_text("Ada Reader");
+    memo.set_text("8");
+    click(&dialog, "Set");
+    let shown = host.borrow();
+    assert_eq!(shown.state.preferences.author_text(), "Ada Reader");
+    assert_eq!(shown.state.preferences.memo_text(), "8");
+    let said = shown.ui.status.text();
+    assert!(said.contains("8 MiB") && !said.contains("Ada"), "{said}");
+}
