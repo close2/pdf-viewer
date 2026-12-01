@@ -70,6 +70,18 @@ internal static unsafe partial class Native
         nuint len,
         nint* events);
 
+    // A CRL or an OCSP response fetched from a location quorra_revocation_location named, handed to
+    // the document's validation and kept beside it (ADR 4201).
+    [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    internal static partial int quorra_revocation_material(
+        nint viewer,
+        ulong document,
+        string? url,
+        byte* bytes,
+        nuint len,
+        nint* events);
+
     [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     internal static partial int quorra_oversize(nint viewer, uint how, nint* events);

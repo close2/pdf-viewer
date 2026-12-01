@@ -34,6 +34,10 @@ pub(crate) struct About {
     /// reference, each once (TS 119 172-2 clause 4.22.2.1 b)): what
     /// [`crate::Query::TrustedListReferences`] answers (ADR 2936).
     pub(crate) references: Vec<String>,
+    /// Every certificate on a signer's validated path whose status the material — the document's
+    /// and what a host fetched — does not answer as good, with the locations it names, merged
+    /// across signatures: what [`crate::Query::RevocationLocations`] answers (ADR 4201).
+    pub(crate) revocation: Vec<pdf_signature::revocation::wanted::Wanted>,
 }
 
 /// What a document's signatures name that only a host may fetch, gathered as its report is
@@ -44,6 +48,8 @@ struct Fetchable {
     published: Vec<pdf_signature::policy::PublishedPolicy>,
     /// As [`About::references`].
     references: Vec<String>,
+    /// As [`About::revocation`].
+    revocation: Vec<pdf_signature::revocation::wanted::Wanted>,
 }
 
 impl Fetchable {
@@ -53,6 +59,7 @@ impl Fetchable {
             notes,
             published: self.published,
             references: self.references,
+            revocation: self.revocation,
         }
     }
 }
@@ -70,6 +77,51 @@ pub(crate) struct FetchedCopy {
     pub(crate) published: pdf_signature::policy::PublishedPolicy,
     /// What the server answered with.
     pub(crate) octets: Vec<u8>,
+}
+
+/// A CRL or an OCSP response a host fetched from a location [`About::revocation`] names and handed
+/// back as [`crate::Command::RevocationMaterial`].
+///
+/// Kept beside the document as [`FetchedCopy`] is, and for its reason: what a server answered is
+/// not what the file says, and the document is immutable. Read into the material every verdict
+/// is asked under, where a CRL is verified under its issuer's key and a response under its
+/// responder's exactly as the document's own are (`pdf_signature::revocation`), so a location
+/// that answered with anything else changes no status (ADR 4201).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FetchedRevocation {
+    /// The location it was fetched from, as [`About::revocation`] named it.
+    pub(crate) url: String,
+    /// Which of the two a location of that kind serves.
+    pub(crate) kind: RevocationKind,
+    /// What the server answered with.
+    pub(crate) octets: Vec<u8>,
+}
+
+/// Which list a fetched location came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RevocationKind {
+    /// RFC 5280 section 4.2.1.13's distribution point: a DER CRL.
+    CertificateRevocationList,
+    /// RFC 6960's responder: a DER `OCSPResponse`.
+    OcspResponse,
+}
+
+impl RevocationKind {
+    /// The kind of `url` among the locations `wanted` names, where it is one of them.
+    pub(crate) fn of(
+        url: &str,
+        wanted: &[pdf_signature::revocation::wanted::Wanted],
+    ) -> Option<Self> {
+        wanted.iter().find_map(|certificate| {
+            if certificate.crls.iter().any(|crl| crl == url) {
+                Some(Self::CertificateRevocationList)
+            } else if certificate.ocsp.iter().any(|ocsp| ocsp == url) {
+                Some(Self::OcspResponse)
+            } else {
+                None
+            }
+        })
+    }
 }
 
 /// What to say of a file whose `/Prev` named bytes that are no section.
@@ -132,6 +184,7 @@ pub(crate) fn about(
     document: &Document,
     trust: &crate::TrustPolicy,
     copies: &[FetchedCopy],
+    fetched: &[FetchedRevocation],
 ) -> About {
     let mut notes = Vec::new();
     let mut fetchable = Fetchable::default();
@@ -301,7 +354,7 @@ pub(crate) fn about(
     external_associated_files(document, &mut notes);
     xfa_form(document, &mut notes);
     tagged_structure(document, &mut notes);
-    signatures(document, trust, copies, &mut notes, &mut fetchable);
+    signatures(document, trust, copies, fetched, &mut notes, &mut fetchable);
     fetchable.beside(notes)
 }
 
@@ -830,6 +883,7 @@ fn signatures(
     document: &Document,
     trust: &crate::TrustPolicy,
     copies: &[FetchedCopy],
+    fetched: &[FetchedRevocation],
     notes: &mut Vec<String>,
     fetchable: &mut Fetchable,
 ) {
@@ -854,7 +908,10 @@ fn signatures(
     // word them: `Signature::trust` needs the material, the chain needs it too, and a verdict on a
     // signature needs to know whether the document states a time this program could establish.
     let store = pdf_signature::signature::security_store(document);
-    let material = store.material();
+    let mut material = store.material();
+    // What a host fetched from the locations the certificates name is one more supply beside the
+    // store, verified as the store's is (ADR 4201).
+    material.absorb(fetched_material(fetched));
     let stored: Vec<&[u8]> = store.certificates.iter().map(AsRef::as_ref).collect();
     let chain = pdf_signature::timestamp::chain(
         document,
@@ -917,7 +974,12 @@ fn signatures(
         };
         about_one(signature, document, length, &asked, notes, fetchable);
         modifications(&compared, notes);
+        merge_wanted(
+            &mut fetchable.revocation,
+            signature.revocation_wanted(&stored, &reading.anchors, &material, trust.anchors.at()),
+        );
     }
+    notes.extend(fetched_note(fetched));
     permissions_stated(&permissions, notes);
     security_store(&store, &material, notes);
     document_timestamps(&chain, notes);
@@ -956,6 +1018,64 @@ fn signatures(
          and from nothing else"
             .to_owned()
     });
+    except_fetched(fetched, notes);
+}
+
+/// Adds one signature's wanted certificates to the document's, each once: two signatures by one
+/// signer want the same status from the same places.
+fn merge_wanted(
+    into: &mut Vec<pdf_signature::revocation::wanted::Wanted>,
+    wanted: Vec<pdf_signature::revocation::wanted::Wanted>,
+) {
+    for certificate in wanted {
+        if !into.contains(&certificate) {
+            into.push(certificate);
+        }
+    }
+}
+
+/// The closing paragraph is about what this program does by itself; a host's fetch, made at the
+/// reader's level, is the one supply beside the file, and the reader is owed that.
+fn except_fetched(fetched: &[FetchedRevocation], notes: &mut [String]) {
+    if fetched.is_empty() {
+        return;
+    }
+    if let Some(last) = notes.last_mut() {
+        last.push_str(
+            ", except what a host fetched at your network level from the locations the \
+             certificates name, as said above",
+        );
+    }
+}
+
+/// The CRLs and OCSP responses a host fetched, as one supply of material.
+fn fetched_material(fetched: &[FetchedRevocation]) -> pdf_signature::revocation::Material<'_> {
+    let of = |kind| -> Vec<&[u8]> {
+        fetched
+            .iter()
+            .filter(|copy| copy.kind == kind)
+            .map(|copy| copy.octets.as_slice())
+            .collect()
+    };
+    pdf_signature::revocation::Material::read(
+        &of(RevocationKind::CertificateRevocationList),
+        &of(RevocationKind::OcspResponse),
+    )
+}
+
+/// The sentence saying that material beside the file was read, and from where.
+fn fetched_note(fetched: &[FetchedRevocation]) -> Option<String> {
+    if fetched.is_empty() {
+        return None;
+    }
+    let urls: Vec<&str> = fetched.iter().map(|copy| copy.url.as_str()).collect();
+    Some(format!(
+        "{} answer(s) a host fetched from the revocation locations the certificates name (RFC \
+         5280 sections 4.2.1.13 and 4.2.2.1) were read beside this document's own material and \
+         verified as it is; they are kept beside the document and not written into it: {}",
+        fetched.len(),
+        urls.join(", ")
+    ))
 }
 
 /// What §12.8.1's third question needs, gathered once per document and lent to every signature.
@@ -4519,7 +4639,7 @@ mod tests {
     /// [`super::about`] with no fetched policy copy, which is what every test but the ones about
     /// fetched copies asks.
     fn about(document: &Document, trust: &crate::TrustPolicy) -> super::About {
-        super::about(document, trust, &[])
+        super::about(document, trust, &[], &[])
     }
 
     use pdf_syntax::Document;
@@ -6054,7 +6174,7 @@ mod tests {
             octets: policy.clone().into_bytes(),
         }];
         let trust_sentence = |lists: Vec<(String, Vec<u8>)>| {
-            super::about(&document, &policy_of(lists), &copies)
+            super::about(&document, &policy_of(lists), &copies, &[])
                 .notes
                 .into_iter()
                 .find(|note| note.contains("signing certificate trust condition"))

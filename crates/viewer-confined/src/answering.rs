@@ -91,6 +91,10 @@ pub(crate) fn check(query: Query<'_>, reply: &Reply) -> Result<(), &'static str>
             "Reply::TrustedListReferences",
         ),
         Query::Signatures => (matches!(reply, Reply::Signatures(_)), "Reply::Signatures"),
+        Query::RevocationLocations => (
+            matches!(reply, Reply::RevocationLocations(_)),
+            "Reply::RevocationLocations",
+        ),
     };
     if takes || matches!(reply, Reply::None) {
         Ok(())

@@ -559,6 +559,59 @@ pub unsafe extern "C" fn quorra_trusted_list_reference(
     }
 }
 
+/// How many locations the focused document's certificates name for a status the material does
+/// not answer as good: RFC 5280 section 4.2.1.13's distribution points and section 4.2.2.1's OCSP
+/// responders, each responder's URL carrying RFC 6960 Appendix A.1's GET request — the
+/// `viewer_core::Query::RevocationLocations` answer, flattened. A caller puts them to the reader at
+/// their network level, fetches each, and hands the answer back with
+/// [`quorra_revocation_material`](super::quorra_revocation_material); a document never starts it
+/// (ADR 4197).
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_revocation_locations(
+    viewer: *const Session,
+    count: *mut usize,
+) -> c_int {
+    let (Some(viewer), Some(count)) = (viewer.as_ref(), count.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    match viewer.revocation_locations() {
+        Ok(locations) => {
+            *count = locations.len();
+            Status::Ok.code()
+        }
+        Err(status) => status.code(),
+    }
+}
+
+/// One of those locations.
+///
+/// # Safety
+///
+/// See the module documentation. `out` is writable for `cap` bytes, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_revocation_location(
+    viewer: *const Session,
+    index: usize,
+    out: *mut c_char,
+    cap: usize,
+    needed: *mut usize,
+) -> c_int {
+    let Some(viewer) = viewer.as_ref() else {
+        return Status::NullArgument.code();
+    };
+    match viewer.revocation_locations() {
+        Ok(locations) => match locations.get(index) {
+            Some(location) => copy_out(location, out, cap, needed),
+            None => Status::OutOfRange.code(),
+        },
+        Err(status) => status.code(),
+    }
+}
+
 /// How many signatures the focused document carries, in the order `QUORRA_ACT_SIGNED_REVISION`
 /// opens their signed revisions (ISO 32000-2 §12.8.1 NOTE 1, ADR 3992).
 ///

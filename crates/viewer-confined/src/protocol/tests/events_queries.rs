@@ -531,6 +531,7 @@ fn every_query_is_carried() {
         Query::Frame,
         Query::Reports,
         Query::TrustedListReferences,
+        Query::RevocationLocations,
         Query::Outline,
         Query::Layers,
         Query::Attachments,
@@ -552,7 +553,7 @@ fn every_query_is_carried() {
         Query::View,
         Query::Text,
     ];
-    assert_eq!(carried.len(), 42, "every question `viewer-core` states");
+    assert_eq!(carried.len(), 43, "every question `viewer-core` states");
     for query in carried {
         let encoded = encode_query(query).unwrap();
         let read = decode_query(&encoded).unwrap();

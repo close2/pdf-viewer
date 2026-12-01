@@ -1183,6 +1183,50 @@ pub unsafe extern "C" fn quorra_policy_copy(
     }
 }
 
+/// A CRL or an OCSP response the caller fetched from `url`, one of the locations
+/// [`quorra_revocation_location`](super::quorra_revocation_location) named, handed to
+/// `document`'s validation — `viewer_core::Command::RevocationMaterial` (ADR 4201).
+///
+/// Kept beside the document and never written into it; read into the material every verdict is
+/// asked under, where a CRL is verified under its issuer's key and a response under its
+/// responder's as stored material is. `events` says what the report has that it did not before;
+/// a `url` no certificate names is said there and not read. A null `bytes` with a zero `len` is
+/// an empty answer.
+///
+/// # Safety
+///
+/// See the module documentation. `url` is a NUL-terminated string; `bytes` is readable for `len`,
+/// or null with a zero `len`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_revocation_material(
+    viewer: *mut Session,
+    document: u64,
+    url: *const c_char,
+    bytes: *const u8,
+    len: usize,
+    events: *mut *mut Events,
+) -> c_int {
+    let (Some(viewer), Some(events)) = (viewer.as_mut(), events.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    if url.is_null() {
+        return Status::NullArgument.code();
+    }
+    let material = if bytes.is_null() {
+        if len > 0 {
+            return Status::NullArgument.code();
+        }
+        Vec::new()
+    } else {
+        core::slice::from_raw_parts(bytes, len).to_vec()
+    };
+    let url = CStr::from_ptr(url).to_string_lossy().into_owned();
+    *events = Box::into_raw(Box::new(
+        viewer.revocation_material(document, url, material),
+    ));
+    Status::Ok.code()
+}
+
 /// What this caller does with a page past `MAX_PIXELS`, or one whose window keeps few of its
 /// commands: `QUORRA_OVERSIZE_*`.
 ///

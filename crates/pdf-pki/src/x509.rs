@@ -43,10 +43,15 @@
 use crate::der::{DerError, INTEGER, OBJECT_IDENTIFIER, OCTET_STRING, Reader, SEQUENCE, Value};
 
 mod keys;
+mod locations;
 
 pub use keys::{
     DsaPublicKey, ED448_KEY_OCTETS, ED25519_KEY_OCTETS, EcCurve, EcPublicKey, EdCurve, EdPublicKey,
     ID_DSA, ID_DSA_WITH_SHA1, ID_DSA_WITH_SHA2, ID_ED448, ID_ED25519, RsaPublicKey, is_dsa,
+};
+pub use locations::{
+    AccessDescription, AccessMethod, DistributionPoint, MAX_LOCATIONS, access_descriptions,
+    distribution_points,
 };
 
 /// RFC 8017's `rsaEncryption`, `1.2.840.113549.1.1.1`.
@@ -107,6 +112,14 @@ const POLICY_CONSTRAINTS: &[u8] = &[0x55, 0x1D, 0x24];
 
 /// RFC 5280 section 4.2.1.14's `id-ce-inhibitAnyPolicy`, `2.5.29.54`.
 const INHIBIT_ANY_POLICY: &[u8] = &[0x55, 0x1D, 0x36];
+
+/// `id-ce-cRLDistributionPoints`, `2.5.29.31` — RFC 5280 section 4.2.1.13.
+const CRL_DISTRIBUTION_POINTS: const_oid::ObjectIdentifier =
+    const_oid::db::rfc5280::ID_CE_CRL_DISTRIBUTION_POINTS;
+
+/// `id-pe-authorityInfoAccess`, `1.3.6.1.5.5.7.1.1` — RFC 5280 section 4.2.2.1.
+const AUTHORITY_INFO_ACCESS: const_oid::ObjectIdentifier =
+    const_oid::db::rfc5280::ID_PE_AUTHORITY_INFO_ACCESS;
 
 /// RFC 5280's `id-ce-basicConstraints`, `2.5.29.19`.
 const BASIC_CONSTRAINTS: const_oid::ObjectIdentifier =
@@ -185,6 +198,11 @@ pub enum X509Error {
     /// parameters somebody else's key might have used.
     #[error("the certificate's DSA public key states no domain parameters")]
     NoDsaParameters,
+    /// A `cRLDistributionPoints` or `authorityInfoAccess` value is not the `SEQUENCE OF` RFC 5280
+    /// sections 4.2.1.13 and 4.2.2.1 give it, so it names no location ([`distribution_points`],
+    /// [`access_descriptions`]).
+    #[error("the certificate's revocation or issuer locations are malformed")]
+    MalformedLocations,
 }
 
 /// A point in time, as seconds before or after 1970-01-01T00:00:00Z.
@@ -363,6 +381,15 @@ pub struct Extensions<'a> {
     /// QCS-4.1-02 says it "shall not be marked as critical", so a path never decides anything on
     /// it. `pdf_signature::qc_statement` is its reader.
     pub qc_statements: Option<&'a [u8]>,
+    /// `cRLDistributionPoints`' encoded `CRLDistributionPoints` — RFC 5280 section 4.2.1.13, where a
+    /// CRL covering this certificate can be fetched. Read beside the chain like
+    /// [`Self::qc_statements`], so a critical one still lands in [`Self::unrecognised_critical`];
+    /// [`distribution_points`] decodes it.
+    pub crl_distribution_points: Option<&'a [u8]>,
+    /// `authorityInfoAccess`' encoded `AuthorityInfoAccessSyntax` — section 4.2.2.1, where this
+    /// certificate's issuer answers OCSP and publishes its own certificates. Read beside the chain
+    /// as [`Self::crl_distribution_points`] is; [`access_descriptions`] decodes it.
+    pub authority_info_access: Option<&'a [u8]>,
     /// The first critical extension this reader does not recognise, as its encoded identifier.
     pub unrecognised_critical: Option<&'a [u8]>,
     /// Whether the walk stopped at [`MAX_EXTENSIONS`] with extensions left unread.
@@ -1077,6 +1104,12 @@ fn read_extensions(extensions: Value<'_>) -> Result<Extensions<'_>, X509Error> {
         }
         if oid == QC_STATEMENTS {
             read.qc_statements = Some(value.unwrap_or(&[]));
+        }
+        if oid == CRL_DISTRIBUTION_POINTS.as_bytes() {
+            read.crl_distribution_points = Some(value.unwrap_or(&[]));
+        }
+        if oid == AUTHORITY_INFO_ACCESS.as_bytes() {
+            read.authority_info_access = Some(value.unwrap_or(&[]));
         }
         if oid == SUBJECT_KEY_IDENTIFIER {
             read.key_identifier = inner

@@ -597,6 +597,10 @@ pub enum Asked {
     /// (ADRs 1728, 1738). Boxed because the identifier, the URL and the digest travel with it and
     /// the other two arms are a byte.
     Policy(Box<pdf_signature::policy::PublishedPolicy>),
+    /// A CRL or an OCSP response from a location a certificate names, whose answer
+    /// [`crate::revocation_fetch::revocation_fetched`] says and [`Returned::follow_up`] hands to
+    /// the document's validation (ADR 4202).
+    Revocation,
 }
 
 /// One request's end, as it crosses back to the window.
@@ -647,11 +651,18 @@ impl Returned {
                         copy: response.body.clone(),
                     })
             }
+            (Asked::Revocation, Ok(response)) => (200..300).contains(&response.status).then(|| {
+                viewer_core::Command::RevocationMaterial {
+                    document: self.document,
+                    url: self.url.clone(),
+                    material: response.body.clone(),
+                }
+            }),
             (Asked::Submission, Ok(response)) if form_data(response).is_some() => None,
             (Asked::Submission, _) => Some(viewer_core::Command::Unanswered {
                 document: self.document,
             }),
-            (Asked::Policy(_), Err(_)) | (Asked::Import(_), _) => None,
+            (Asked::Policy(_) | Asked::Revocation, Err(_)) | (Asked::Import(_), _) => None,
         }
     }
 
@@ -665,6 +676,11 @@ impl Returned {
             (Asked::Policy(policy), answer) => {
                 crate::policy::signature_policy_fetched(&policy, answer, self.warned.as_ref())
             }
+            (Asked::Revocation, answer) => Reply::Say(crate::revocation_fetch::revocation_fetched(
+                &self.url,
+                &answer,
+                self.warned.as_ref(),
+            )),
             (Asked::Submission, Ok(response)) => reply(&self.url, response, self.warned.as_ref()),
             (Asked::Import(format), Ok(response)) => {
                 fetched(&self.url, format, response, self.warned.as_ref())
@@ -829,6 +845,46 @@ impl Submitter {
                     "signature policy {identifier}: no thread to fetch its document on: {error}"
                 )
             })?;
+        self.outstanding = self.outstanding.saturating_add(1);
+        Ok(())
+    }
+
+    /// Fetches the revocation material at one location a certificate names on a `fetch-revocation`
+    /// thread of its own — [`Self::fetch`]'s shape, so the answer is collected on the same timer
+    /// and handed to the document that asked, whichever is in front when it arrives (ADR 4202).
+    ///
+    /// Asked first, at [`crate::revocation_fetch::may_fetch_revocation`]; `warned` is its
+    /// [`crate::policy::Sending::Warn`] sentence, where the level gave one.
+    ///
+    /// # Errors
+    ///
+    /// The sentence to say where no thread could be started, in which case nothing was fetched.
+    pub fn fetch_revocation(
+        &mut self,
+        document: DocumentId,
+        url: String,
+        warned: Option<crate::Warning>,
+        wake: Option<Box<dyn Fn() + Send>>,
+    ) -> Result<(), String> {
+        let sender = self.sender.clone();
+        let named = url.clone();
+        std::thread::Builder::new()
+            .name("fetch-revocation".to_owned())
+            .spawn(move || {
+                let answer = fetch(&url);
+                // The window's absence, as in `send`.
+                let _ = sender.send(Returned {
+                    document,
+                    asked: Asked::Revocation,
+                    url,
+                    warned,
+                    answer,
+                });
+                if let Some(wake) = wake {
+                    wake();
+                }
+            })
+            .map_err(|error| format!("revocation: no thread to fetch {named} on: {error}"))?;
         self.outstanding = self.outstanding.saturating_add(1);
         Ok(())
     }

@@ -377,6 +377,12 @@ fn every_carried_command_round_trips() {
             },
             copy: Vec::new(),
         },
+        // A fetched CRL handed back under the location it came from (ADR 4201).
+        Command::RevocationMaterial {
+            document: DocumentId(6),
+            url: "http://crl.example.test/root.crl".to_owned(),
+            material: vec![0x30, 0x03, 0x02, 0x01, 0x00],
+        },
         // What a draw of a page the window drew from its marks declined, and a draw that
         // declined nothing (ADR 2290).
         Command::Declined {

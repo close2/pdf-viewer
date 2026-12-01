@@ -838,6 +838,11 @@ impl Viewer {
                 policy,
                 copy,
             } => self.policy_copy(document, policy, copy, events),
+            Command::RevocationMaterial {
+                document,
+                url,
+                material,
+            } => self.revocation_material(document, url, material, events),
             Command::RenderReady { token, rendered } => self.rendered(token, rendered, events),
             Command::Declined {
                 document,

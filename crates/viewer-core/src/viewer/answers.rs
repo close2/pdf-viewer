@@ -285,6 +285,9 @@ impl Viewer {
                 Answer::TrustedListReferences(&open.about(&self.trust).references)
             }
             Query::Signatures => Answer::Signatures(crate::viewer::signed_revision::named(open)),
+            Query::RevocationLocations => {
+                Answer::RevocationLocations(&open.about(&self.trust).revocation)
+            }
         }
     }
 }

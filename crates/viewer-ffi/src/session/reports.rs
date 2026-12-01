@@ -85,6 +85,25 @@ impl Session {
         }
     }
 
+    /// Every location the focused document's certificates name for a status the material does not
+    /// answer as good — `viewer_core::Query::RevocationLocations`' distribution points and OCSP
+    /// GET URLs, certificate by certificate, the CRLs first — flattened, because what a caller
+    /// does with each is the same: put it to the reader at their network level, fetch it, and hand
+    /// the answer back with [`Self::revocation_material`] (ADR 4201).
+    ///
+    /// # Errors
+    ///
+    /// [`Status::NoAnswer`] where no document is focused.
+    pub fn revocation_locations(&self) -> Result<Vec<String>, Status> {
+        match self.viewer.query(Query::RevocationLocations) {
+            Answer::RevocationLocations(wanted) => Ok(wanted
+                .iter()
+                .flat_map(|certificate| certificate.urls().map(str::to_owned))
+                .collect()),
+            _ => Err(Status::NoAnswer),
+        }
+    }
+
     /// The focused document's signatures, one sentence each, in the order
     /// `viewer_core::Command::OpenSignedRevision` counts them (ADR 3992).
     ///

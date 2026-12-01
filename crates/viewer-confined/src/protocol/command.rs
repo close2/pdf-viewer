@@ -180,6 +180,10 @@ pub(super) mod command_kind {
     // What each document's memo of rasters and profiles may hold, the host's memory to spend: the
     // worker interprets the pages, so the budget is the worker's to apply (ADR 4171).
     pub(in crate::protocol) const MEMO_BUDGET: u8 = 61;
+    // A CRL or an OCSP response a host fetched from a location the worker named. It crosses for
+    // `POLICY_COPY`'s reason: the host holds the network, and the worker holds the signatures whose
+    // status it answers and is the only one that reads it (ADR 4201).
+    pub(in crate::protocol) const REVOCATION_MATERIAL: u8 = 62;
 }
 
 /// How [`Command::Open`]'s document is held, on the wire.
@@ -779,6 +783,17 @@ pub(crate) fn encode_command(command: &Command) -> Result<Vec<u8>, Uncarried> {
             super::published_policy::write_published(&mut writer, policy);
             writer.bytes(copy);
         }
+        Command::RevocationMaterial {
+            document,
+            url,
+            material,
+        } => {
+            writer
+                .u8(k::REVOCATION_MATERIAL)
+                .document(*document)
+                .str(url)
+                .bytes(material);
+        }
         Command::Unanswered { document } => {
             writer.u8(k::UNANSWERED).document(*document);
         }
@@ -1287,6 +1302,11 @@ pub(crate) fn decode_command_holding(
             document: reader.document(what)?,
             policy: super::published_policy::read_published(&mut reader)?,
             copy: reader.owned_bytes("a signature policy's copy")?,
+        },
+        k::REVOCATION_MATERIAL => Command::RevocationMaterial {
+            document: reader.document(what)?,
+            url: reader.string("a revocation location")?,
+            material: reader.owned_bytes("fetched revocation material")?,
         },
         k::UNANSWERED => Command::Unanswered {
             document: reader.document(what)?,
