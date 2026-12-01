@@ -55,13 +55,13 @@ impl LoadedFont {
 
     /// Appends the text a character code represents, reporting whether any was found.
     ///
-    /// Three sources, in order of authority, and the first two are §9.10.2's own first two
-    /// methods. `/ToUnicode` is the producer's own statement of what a code means and is
-    /// preferred. Failing that, the glyph name the encoding selects identifies a character
-    /// through the Adobe Glyph List — which describes what was actually drawn, and so stays
-    /// right even when a producer's `/ToUnicode` is not. The third is not a method of the
-    /// clause but the choice it explicitly permits where its methods fail; see
-    /// `Self::text_from_program`.
+    /// §9.10.2's three methods, then the choice the clause permits where they fail.
+    /// `/ToUnicode` is the producer's own statement of what a code means and is preferred.
+    /// Failing that, a composite font's registered collection says what its CID means, and a
+    /// simple font's glyph name identifies a character through the Adobe Glyph List — which
+    /// describes what was actually drawn, and so stays right even when a producer's
+    /// `/ToUnicode` is not. The last is not a method of the clause but the choice it explicitly
+    /// permits where its methods fail; see `Self::text_from_program`.
     ///
     /// Takes the destination by reference because extraction calls this once per character
     /// on the page, and returning a `String` would allocate for every one.
@@ -69,10 +69,14 @@ impl LoadedFont {
         if self.to_unicode.append(code, out) {
             return true;
         }
-        // §9.10.2's third method, in the clause's own position: after `/ToUnicode` and before
-        // the permission it grants where its methods fail. It applies to an *embedded*
-        // composite font as much as to a substituted one — the collection says what a CID
-        // means whether or not the program that defines the CID is present.
+        // §9.10.2's third method, read here before its second: the second is a simple font's
+        // glyph name and the third a composite font's registered collection, and a font is one
+        // or the other — `load_simple` leaves `collection` empty and `load_composite` leaves
+        // `glyph_names` empty — so no code reaches both and the order between them decides
+        // nothing. Both come after `/ToUnicode` and before the permission the clause grants
+        // where its methods fail. The collection applies to an *embedded* composite font as
+        // much as to a substituted one: it says what a CID means whether or not the program
+        // that defines the CID is present.
         if let Some(table) = self.collection.as_ref()
             && let Some(cid) = self.cmap().and_then(|cmap| cmap.cid(code))
             && table.append(cid, out)

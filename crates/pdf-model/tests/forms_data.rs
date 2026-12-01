@@ -650,6 +650,49 @@ fn a_template_in_another_file_is_supplied_and_added() {
     );
 }
 
+/// A template's fields that arrive with the second file change values, and Table 224's `/CO`
+/// is "the calculation order in which their values will be recalculated when the value of any
+/// field changes" — so the supply recalculates, exactly as an import whose template is in this
+/// file does (ADR 1239).
+#[test]
+fn a_template_in_another_file_recalculates_once_its_fields_arrive() {
+    let form = String::from_utf8(form_with_a_template()).expect("the fixture is ASCII");
+    let form = form
+        .replace(
+            "/Fields [5 0 R 6 0 R]",
+            "/Fields [5 0 R 6 0 R 10 0 R] /CO [10 0 R]",
+        )
+        .replace("/Annots [5 0 R 6 0 R]", "/Annots [5 0 R 6 0 R 10 0 R]");
+    let copy = "10 0 obj\n<< /Type /Annot /Subtype /Widget /Rect [100 10 180 30] /F 4 /FT /Tx \
+         /T (copy) /DA (/Helv 12 Tf 0 g) /AA << /C << /S /JavaScript \
+         /JS (AFSimple_Calculate\\(\"SUM\", [\"name\"]\\)) >> >> >>\nendobj\n";
+    let document = Document::open(rebuild(&form, copy)).expect("the fixture is a valid PDF");
+    let library = Document::open(library("elsewhere")).expect("the second file is a valid PDF");
+    let mut view = ViewState::of(&document);
+    let data = FormsData::read(&fdf(
+        "<< /Pages [ << /Templates [ << /TRef << /Name (stamp) /F (library.pdf) >> \
+         /Rename false /Fields [ << /T (name) /V (7) >> ] >> ] >> ] >>",
+    ))
+    .expect("an FDF catalog");
+    view.import(&document, &data);
+    let value =
+        |view: &ViewState, name: &str| view.field_value(&document, name).map(|shown| shown.text);
+    assert_ne!(
+        value(&view, "name").as_deref(),
+        Some("7"),
+        "not before the file"
+    );
+
+    let supplied = view.supply_named_pages(&document, "library.pdf", &library);
+    assert_eq!(supplied.widgets, 1, "{:?}", supplied.refused);
+    assert_eq!(value(&view, "name").as_deref(), Some("7"));
+    assert_eq!(
+        value(&view, "copy").as_deref(),
+        Some("7"),
+        "the calculation order ran after the supplied value"
+    );
+}
+
 /// A file nobody supplies is named rather than forgotten (trap 5).
 #[test]
 fn a_template_in_another_file_that_is_not_supplied_is_named() {

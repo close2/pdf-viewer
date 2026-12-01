@@ -195,6 +195,8 @@ impl ViewState {
         let pages = crate::page::Pages::new(source);
         let widgets = widgets_by_field_name(document);
         let mut appearances = NamedPageAppearances::default();
+        // Whether a template's fields set a value; an `/APRef` changes an appearance only.
+        let mut valued = false;
         for awaited in mine {
             let Some(id) = named.lookup(&awaited.name) else {
                 outcome.refused.push(format!(
@@ -238,6 +240,7 @@ impl ViewState {
                     }
                     self.appended.push(AppendedPage::Carried(page));
                     outcome.pages = outcome.pages.saturating_add(1);
+                    let matched_before = outcome.widgets;
                     self.template_fields(
                         document,
                         &mut appearances,
@@ -245,10 +248,16 @@ impl ViewState {
                         (&awaited.name, &fields, rename),
                         &mut outcome,
                     );
+                    valued |= outcome.widgets > matched_before;
                 }
             }
         }
         self.bound_named_pages(&mut outcome);
+        // A template's fields change values as an import's do, and Table 224's `/CO` recalculates
+        // on any change, so a supply that set one recalculates as `import_fields` does.
+        if valued {
+            self.recalculate(document, &widgets);
+        }
         outcome
     }
 

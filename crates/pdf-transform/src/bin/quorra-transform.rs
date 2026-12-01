@@ -162,13 +162,13 @@ impl Failure {
 /// `CLAUDE.md` principle 3's *ask* level, on a command line — the first of ADR 0874's two round
 /// trips, asked here and answered on the terminal.
 ///
-/// **This level used to be a usage error**, on the argument RFC 0002 section 13's fourth open
-/// question makes: "a pipe cannot 'ask'". A pipe still cannot, and that half is unchanged — with
-/// no terminal on standard input the level is left alone and `apply` answers it with
+/// **The level is asked on a terminal, and only on one** (ADR 0875 section 2). RFC 0002 section
+/// 13's fourth open question is right that "a pipe cannot 'ask'": with no terminal on standard
+/// input the level is left alone and `apply` answers it with
 /// [`pdf_transform::Refusal::Unanswered`], which is the honest degradation and not a silent
-/// proceed. What was wrong was the *other* half: this program is not always a pipe, and the
-/// suite already draws the distinction for §7.6.4.1's password ("interactive, the default when a
-/// document refuses and stdin is a tty"). So where there is a terminal the question is put on it.
+/// proceed. But this program is not always a pipe, and the suite draws the same distinction for
+/// §7.6.4.1's password ("interactive, the default when a document refuses and stdin is a tty"),
+/// so where there is a terminal the question is put on it.
 ///
 /// The question is asked before anything is written, of every document the plan reads, and a
 /// `yes` lowers the run to `Level::Off` — which is what a person consenting to the operation has

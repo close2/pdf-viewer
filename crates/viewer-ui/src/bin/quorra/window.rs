@@ -601,12 +601,12 @@ impl App {
             self.question_key(key);
             return;
         }
-        // **A field being typed into takes every key, Escape included**, which is what ADR 0201
-        // decided and what an earlier version of this handler quietly defeated three times: Escape
-        // exited the program, `o` toggled the sidebar and `?` opened the notices card before
-        // `typed` was ever asked. `window/headless.rs`'s `a_typed_path_is_read_once_at_enter`
-        // types a path holding `o` and `/` into a field and reads every character back, rather
-        // than trusting the order.
+        // **A field being typed into takes every key, Escape included** (ADR 0201), so it is
+        // asked here, before the sound, the cards and the key table that give Escape, `o`, `/`
+        // and `?` meanings of their own; Escape inside a field abandons the typing (ADR 2756).
+        // `window/headless.rs` holds the order to that: `a_typed_path_is_read_once_at_enter`
+        // types a path holding `o` and `/` and reads every character back, and
+        // `question_mark_and_escape_go_to_the_field_being_typed_into` presses the other two.
         if self.typing.is_some() && self.typed(key) {
             return;
         }
