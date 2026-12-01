@@ -270,7 +270,9 @@ impl Interpreter<'_> {
         // because §11.6.6 composites it whatever it holds. This is what reads a fan-out of `Do`s
         // in time linear in its forms rather than in its paths through them (review 2307, S04).
         // One that leaves besides only reports the file earns at every invocation is read once a
-        // page, to say them, and is then left unread like the rest (ADR 4103).
+        // page, to say them, and is then left unread like the rest (ADR 4103); one whose reading
+        // reaches `MAX_FORM_DEPTH`, a cycle of such forms among them, is read once for each depth
+        // and each set of the forms it reaches that are on the chain above it (ADR 4167).
         let culled = inner
             .clip
             .is_some_and(|clip| self.clip_extent(clip).is_none());

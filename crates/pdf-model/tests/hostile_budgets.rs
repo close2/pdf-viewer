@@ -1292,6 +1292,148 @@ fn a_form_decided_once_still_encloses_its_refusal_in_a_sequence() {
     );
 }
 
+/// A form that draws itself twice is read once at each depth, and the cycle is still named.
+///
+/// `/Fx Do /Fx Do` inside `/Fx` is a fan-out with no bottom: ADR 0793 refuses a re-entry only at
+/// `MAX_FORM_DEPTH`, so each of the sixty-three readings above the bound invokes the next twice, and
+/// a reading per path is 2^63 readings that keep nothing. The form marks nothing, so what it invokes
+/// does not depend on the state it is invoked in, and what a reading of it at one depth leaves — the
+/// cycle `Interpreter::run` names at the bound — is what every reading at that depth under the same
+/// chain leaves: read once at each depth, it ends (ADR 4167).
+#[test]
+fn a_form_that_draws_itself_twice_is_read_once_at_each_depth() {
+    let form = "5 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] \
+                /Resources << /XObject << /Fx 5 0 R >> >> /Length 13 >>\n\
+                stream\n/Fx Do /Fx Do\nendstream\nendobj\n\
+                6 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Length 27 >>\n\
+                stream\n0 0 0 rg 10 10 100 100 re f\nendstream\nendobj\n";
+    let document = page(
+        "/Fx Do /G Do",
+        "<< /XObject << /Fx 5 0 R /G 6 0 R >> >>",
+        form,
+    );
+    let (interpretation, elapsed) = timed(&document);
+    let reported = format!("{:?}", interpretation.unsupported);
+    assert!(
+        reported.contains("NestingCycle") && reported.contains("/Fx"),
+        "the cycle is named (ADR 1411): {reported}"
+    );
+    assert!(
+        interpretation.display_list.command_count() > 0,
+        "the square the form after the cycle fills is drawn"
+    );
+    assert!(elapsed < LINEAR, "the cycle ends: {elapsed:?}");
+}
+
+/// A fan-out whose last form omits `/Resources` invokes the page's `/F`, which is the fan-out's
+/// top: a cycle through Table 93's fallback, read once at each depth.
+///
+/// The shape of the `page` fuzz target's timeout `2a84c760`: sixteen levels of `/F Do /F Do`, the
+/// sixteenth misspelling its `/Resources`, so that its `/F` is looked up in the page's dictionary
+/// (ADR 0255) and names the first. The cycle is sixteen forms long and doubles at every one of
+/// them, 2^63 paths to the bound (ADR 4167).
+#[test]
+fn a_cycle_through_a_form_that_inherits_the_pages_resources_is_read_once_at_each_depth() {
+    let document = fan_out_of_forms(
+        16,
+        "/F Do /F Do",
+        &Leaf::Plain("/F Do /F Do".to_owned()),
+        "/F Do /G Do",
+    );
+    let (interpretation, elapsed) = timed(&document);
+    let reported = format!("{:?}", interpretation.unsupported);
+    assert!(
+        reported.contains("NestingCycle") && reported.contains("/F"),
+        "the cycle is named: {reported}"
+    );
+    assert!(
+        interpretation.display_list.command_count() > 0,
+        "the square is drawn"
+    );
+    assert!(elapsed < LINEAR, "the cycle ends: {elapsed:?}");
+}
+
+/// A fan-out of forms that mark nothing and is deep enough to reach `MAX_FORM_DEPTH` is read once
+/// at each depth, and the depth is reported.
+///
+/// Sixty-five levels: the sixty-fifth form is refused by name, as
+/// `the_sixty_fourth_nested_form_draws_and_the_sixty_fifth_is_refused_by_name` holds of a chain, and
+/// the fan-out above it is 2^64 paths to it. ADR 4075 left a form whose reading reaches the bound to be
+/// read at every invocation, because the report depends on where it is invoked — but it depends on
+/// nothing else, so one reading at each depth says it (ADR 4167).
+#[test]
+fn a_fan_out_of_forms_that_reaches_the_depth_bound_is_read_once_at_each_depth() {
+    let document = fan_out_of_forms_that_mark_nothing(65, "/F Do /G Do");
+    let (interpretation, elapsed) = timed(&document);
+    let reported = format!("{:?}", interpretation.unsupported);
+    assert!(
+        reported.contains("MAX_FORM_DEPTH") && !reported.contains("NestingCycle"),
+        "the depth is reported, as a depth: {reported}"
+    );
+    assert!(
+        interpretation.display_list.command_count() > 0,
+        "the square is drawn"
+    );
+    assert!(elapsed < LINEAR, "the fan-out ends: {elapsed:?}");
+}
+
+/// A form that draws itself under two names is refused at the bound under each: the refusal names
+/// the label its `Do` invoked it by, so two labels for one stream are two reports (ADR 4104), and
+/// a form invoked at the bound is never held once for another `Do` (ADR 4167).
+#[test]
+fn a_form_that_draws_itself_under_two_names_is_refused_under_each() {
+    let form = "5 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] \
+                /Resources << /XObject << /Fa 5 0 R /Fb 5 0 R >> >> /Length 13 >>\n\
+                stream\n/Fa Do /Fb Do\nendstream\nendobj\n";
+    let document = page("/Fa Do", "<< /XObject << /Fa 5 0 R >> >>", form);
+    let (interpretation, elapsed) = timed(&document);
+    let reported = format!("{:?}", interpretation.unsupported);
+    assert!(
+        reported.contains("/Fa (") && reported.contains("/Fb ("),
+        "the cycle is named under both labels: {reported}"
+    );
+    assert!(elapsed < LINEAR, "the cycle ends: {elapsed:?}");
+}
+
+/// The control for the chain a reading at the bound consults: one form read under two chains
+/// that differ in whether the stream at the bound is on them says what each chain says.
+///
+/// `/A` and `/B` each invoke `/X`, and `/X` reaches `/A` again through sixty-two forms, so that
+/// `/A` is the sixty-fifth form under both. Read under `/A`, `Interpreter::run` finds it on the chain
+/// and names the cycle; read under `/B`, it is not on the chain and the depth is what is reported.
+/// A reading of `/X` at depth two held once for both would drop the second report, which is why the
+/// key holds the chain's forms that `/X` can reach (ADR 4167).
+#[test]
+fn a_form_at_one_depth_under_two_chains_says_what_each_chain_says() {
+    let mut objects = String::new();
+    let mut form = |number: usize, resources: &str, content: &str| {
+        let _ = write!(
+            objects,
+            "{number} 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] \
+             /Resources << /XObject << {resources} >> >> /Length {} >>\n\
+             stream\n{content}\nendstream\nendobj\n",
+            content.len()
+        );
+    };
+    form(5, "/X 7 0 R", "/X Do");
+    form(6, "/X 7 0 R", "/X Do");
+    form(7, "/Y 8 0 R", "/Y Do");
+    for number in 8..69 {
+        form(number, &format!("/Y {} 0 R", number + 1), "/Y Do");
+    }
+    form(69, "/A 5 0 R", "/A Do");
+    let document = page(
+        "/A Do /B Do",
+        "<< /XObject << /A 5 0 R /B 6 0 R >> >>",
+        &objects,
+    );
+    let reported = reported(&document);
+    assert!(
+        reported.contains("NestingCycle") && reported.contains("MAX_FORM_DEPTH"),
+        "under /A the bound is a cycle and under /B a depth: {reported}"
+    );
+}
+
 /// A form drawn a second time inside itself is not a cycle when what it invokes changes, and it
 /// draws whole.
 ///
