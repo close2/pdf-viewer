@@ -600,7 +600,10 @@ impl Plan {
 /// Why the whole operation produced nothing usable.
 ///
 /// The source's index is `at` rather than `source` because `thiserror` reads a field of that
-/// name as the error's cause.
+/// name as the error's cause. **A sentence counts the inputs from 1**, as it counts pages, so
+/// that `input 2` is the second file a person named; the index stays the plan's own, from zero,
+/// and [`Refusal::source`] hands it to a caller that knows the inputs by their names
+/// (2397-C16).
 ///
 /// Per-item refusals — one page the rasteriser would not draw, one image whose codec is
 /// unavailable — are not this: they are [`Report::refused`], beside the outputs that were
@@ -616,7 +619,7 @@ pub enum Refusal {
         count: usize,
     },
     /// The bytes are not a PDF this tree opens.
-    #[error("source {at}: does not open as a PDF ({error})")]
+    #[error("input {}: does not open as a PDF ({error})", .at.saturating_add(1))]
     Unopenable {
         /// Which source.
         at: usize,
@@ -625,13 +628,13 @@ pub enum Refusal {
     },
     /// §7.6.4.1: the document is encrypted and neither the empty password nor the one supplied
     /// opens it.
-    #[error("source {at}: a password is required")]
+    #[error("input {}: a password is required", .at.saturating_add(1))]
     PasswordRequired {
         /// Which source.
         at: usize,
     },
     /// The page selection does not resolve against this document.
-    #[error("source {at}: {error}")]
+    #[error("input {}: {error}", .at.saturating_add(1))]
     Selection {
         /// Which source.
         at: usize,
@@ -646,8 +649,9 @@ pub enum Refusal {
     /// documents land here, and a verb that answered by writing one piece would have cut nowhere
     /// while saying it cut at the bookmarks.
     #[error(
-        "source {at}: no outline item at depth {depth} or shallower resolves to a page of this \
-         document, so §12.3.3's outline says nowhere to cut"
+        "input {}: no outline item at depth {depth} or shallower resolves to a page of this \
+         document, so §12.3.3's outline says nowhere to cut",
+        .at.saturating_add(1)
     )]
     NoBookmarks {
         /// Which source.
@@ -693,8 +697,9 @@ pub enum Refusal {
     Linearization(String),
     /// A merge names one page twice, and Table 31 gives a page one `/Parent`.
     #[error(
-        "source {at}: page {page} would be in the merged document twice, and Table 31 makes a \
-         page's /Parent \"the page tree node that is the immediate parent of this page object\""
+        "input {}: page {page} would be in the merged document twice, and Table 31 makes a \
+         page's /Parent \"the page tree node that is the immediate parent of this page object\"",
+        .at.saturating_add(1)
     )]
     PageTwice {
         /// Which source.
@@ -786,8 +791,9 @@ pub enum Refusal {
     },
     /// A `pages` edit names a position the running page list does not have.
     #[error(
-        "source {at}: no position {position}; the page list has {count} page(s), so the \
-             positions are 1 to {count} and one past the end appends"
+        "input {}: no position {position}; the page list has {count} page(s), so the \
+             positions are 1 to {count} and one past the end appends",
+        .at.saturating_add(1)
     )]
     Position {
         /// Which source.
@@ -808,10 +814,11 @@ pub enum Refusal {
     /// representation of the same field, which needs an entry in that field's own `/Kids`. Both
     /// are a form edited rather than a page duplicated, so the operation is declined by name.
     #[error(
-        "source {at}: page {page} carries a widget annotation, and §12.7.4.2 makes a field's \
+        "input {}: page {page} carries a widget annotation, and §12.7.4.2 makes a field's \
          fully qualified name its identity; duplicating the page would either invent a second \
          field under that name or need an entry written into the field's own /Kids, and this \
-         verb does neither"
+         verb does neither",
+        .at.saturating_add(1)
     )]
     DuplicateWidget {
         /// Which source.
@@ -820,7 +827,7 @@ pub enum Refusal {
         page: usize,
     },
     /// `--to-page` names a page the document does not have.
-    #[error("source {at}: no page {page}; the document has {count}")]
+    #[error("input {}: no page {page}; the document has {count}", .at.saturating_add(1))]
     NoSuchPage {
         /// Which source.
         at: usize,
@@ -830,7 +837,7 @@ pub enum Refusal {
         count: usize,
     },
     /// No embedded file has the name asked for.
-    #[error("source {at}: no embedded file is named {name:?}")]
+    #[error("input {}: no embedded file is named {name:?}", .at.saturating_add(1))]
     NoSuchAttachment {
         /// Which source.
         at: usize,
@@ -842,7 +849,7 @@ pub enum Refusal {
     /// §7.9.6's keys "shall not overlap", so a second entry under one key would be a tree the
     /// clause forbids; and quietly replacing the file the document had would be a deletion
     /// nobody asked for.
-    #[error("source {at}: an embedded file is already named {name:?}")]
+    #[error("input {}: an embedded file is already named {name:?}", .at.saturating_add(1))]
     AttachmentExists {
         /// Which source.
         at: usize,
@@ -852,8 +859,9 @@ pub enum Refusal {
     /// The embedded file asked to be removed is not filed by §7.7.4's tree, whose entries are
     /// what a removal takes out, and the tree's entry that shares its name is a different file.
     #[error(
-        "source {at}: {name:?} is carried by {home} and not by the EmbeddedFiles tree, and only \
-         a tree entry is removed"
+        "input {}: {name:?} is carried by {home} and not by the EmbeddedFiles tree, and only \
+         a tree entry is removed",
+        .at.saturating_add(1)
     )]
     NotInTheTree {
         /// Which source.
@@ -864,7 +872,7 @@ pub enum Refusal {
         home: String,
     },
     /// §7.5.6's update cannot be appended to this document, for a reason the writer names.
-    #[error("source {at}: {error}")]
+    #[error("input {}: {error}", .at.saturating_add(1))]
     Update {
         /// Which source.
         at: usize,
@@ -887,6 +895,28 @@ pub enum Refusal {
 }
 
 impl Refusal {
+    /// Which of the plan's sources this refusal is about, counted from zero as the plan counts
+    /// them, where it is about one: so that a caller which knows the sources by their names —
+    /// the command line's positionals — can name the file rather than leave a person to count.
+    #[must_use]
+    pub fn source(&self) -> Option<usize> {
+        match self {
+            Self::Unopenable { at, .. }
+            | Self::PasswordRequired { at }
+            | Self::Selection { at, .. }
+            | Self::NoBookmarks { at, .. }
+            | Self::PageTwice { at, .. }
+            | Self::Position { at, .. }
+            | Self::DuplicateWidget { at, .. }
+            | Self::NoSuchPage { at, .. }
+            | Self::NoSuchAttachment { at, .. }
+            | Self::AttachmentExists { at, .. }
+            | Self::NotInTheTree { at, .. }
+            | Self::Update { at, .. } => Some(*at),
+            _ => None,
+        }
+    }
+
     /// RFC 0002 section 4.4's exit status for this refusal.
     #[must_use]
     pub fn exit(&self) -> Exit {

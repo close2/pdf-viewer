@@ -19,7 +19,7 @@ use pdf_transform::profiles::Contribution;
 
 use super::files::Guard;
 use super::here::Here;
-use super::{Arguments, input_spec, program};
+use super::{Arguments, program};
 #[cfg(unix)]
 use super::{Exit, configuration_text};
 
@@ -54,7 +54,7 @@ fn guard(arguments: &Arguments) -> Guard {
     let inputs: Vec<PathBuf> = arguments
         .positional
         .iter()
-        .map(|spec| input_spec(spec).0)
+        .map(|spec| arguments.input(spec).0)
         .collect();
     let document_chooses = arguments.value(&["-o", "--output"]).is_some_and(|output| {
         output.ends_with('/')
@@ -149,7 +149,7 @@ fn fences(here: &mut Here, arguments: &Arguments) -> Fences {
     let mut named: Vec<PathBuf> = arguments
         .positional
         .iter()
-        .map(|spec| input_spec(spec).0)
+        .map(|spec| arguments.input(spec).0)
         .collect();
     for flag in ["--attach", "--config", "--output-intent-profile"] {
         named.extend(arguments.every(flag).into_iter().map(PathBuf::from));
@@ -163,6 +163,8 @@ fn fences(here: &mut Here, arguments: &Arguments) -> Fences {
     );
     named.extend(configured_press_file(here, arguments));
     if let Some(directory) = super::cjk_pack_directory(arguments) {
+        // The directory itself too: `pack_files` asks whether it is one before reading it.
+        named.push(directory.clone());
         named.extend(
             pdf_transform::archive::Collection::ALL
                 .into_iter()
@@ -170,6 +172,8 @@ fn fences(here: &mut Here, arguments: &Arguments) -> Fences {
         );
     }
     if let Some(directory) = super::lgc_pack_directory(arguments) {
+        // The directory itself too: `pack_files` asks whether it is one before reading it.
+        named.push(directory.clone());
         named.extend(
             pdf_transform::archive::LgcFace::ALL
                 .into_iter()
@@ -201,7 +205,7 @@ fn fences(here: &mut Here, arguments: &Arguments) -> Fences {
         arguments
             .positional
             .first()
-            .map(|spec| input_spec(spec).0)
+            .map(|spec| arguments.input(spec).0)
             .and_then(|path| path.parent().map(Path::to_path_buf))
     } else {
         None

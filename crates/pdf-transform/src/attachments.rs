@@ -76,7 +76,7 @@ use std::sync::Arc;
 use pdf_model::Pages;
 use pdf_model::attachment::filing::{self, Holder, Tree};
 use pdf_model::attachment::{Attachment, attachments, of_annotation};
-use pdf_syntax::{Date, Document, Object, ObjectId};
+use pdf_syntax::{Date, Document, FilterRefusal, MalformedChain, Object, ObjectId, StreamRefusal};
 
 use crate::json::Value;
 use crate::pattern::{Fill, Pattern};
@@ -937,8 +937,7 @@ fn save(
     let decoded = match document.decoded_stream_data_reported(&attachment.stream) {
         Ok(decoded) => decoded,
         Err(refusal) => {
-            // `StreamRefusal` has no `Display`, like `Unsupported`; its `Debug` names the variant.
-            report.refused.push(declined(format!("{refusal:?}")));
+            report.refused.push(declined(undecodable(&refusal)));
             return Ok(());
         }
     };
@@ -994,4 +993,73 @@ fn save(
         },
     });
     Ok(())
+}
+
+/// Why an embedded file's stream was not saved, in a sentence that names the filter or the entry
+/// and the clause (2397-C18, ADR 4134).
+///
+/// `pdf_syntax`'s [`StreamRefusal`] keeps its causes apart as values and gives them no sentence,
+/// so the sentence is this verb's: a person reading `refused:` is told which of §7.4's filters,
+/// or which of Table 5's entries, stopped the file, and never a Rust rendering of the value. The
+/// match is exhaustive, so a cause added there is a sentence owed here.
+fn undecodable(refusal: &StreamRefusal) -> String {
+    match refusal {
+        StreamRefusal::DecryptionFailed => {
+            "the stream's §7.6 decryption produced no plaintext, so \
+             none of its §7.4 filters could be applied"
+                .to_owned()
+        }
+        StreamRefusal::External => "the stream's data is in an external file (§7.3.8.1's /F \
+             entry), which this program does not open, so no §7.4 filter was applied"
+            .to_owned(),
+        StreamRefusal::Chain(chain) => format!(
+            "the stream's {}, a form §7.3.8.2's Table 5 does not admit, so no §7.4 filter was run",
+            malformed(*chain)
+        ),
+        StreamRefusal::Filter { name, why } => match why {
+            FilterRefusal::Unsupported => {
+                format!("the filter {name} is not one of §7.4's that this program decodes")
+            }
+            FilterRefusal::Corrupt => format!(
+                "the data is not what the filter {name}'s grammar admits (§7.4), and nothing of \
+                 it decoded"
+            ),
+            FilterRefusal::TooLarge { limit } => format!(
+                "the filter {name} (§7.4) decoded past this program's bound of {limit} bytes for \
+                 one stream, and the file is not saved short"
+            ),
+            FilterRefusal::Parameter { key } => format!(
+                "the filter {name}'s parameter /{key} has a type or a value its table in §7.4 does \
+                 not admit"
+            ),
+        },
+    }
+}
+
+/// What is wrong with a stream's `/Filter` or `/DecodeParms`, as a clause of a sentence; an
+/// array's element is counted from 1.
+fn malformed(chain: MalformedChain) -> String {
+    match chain {
+        MalformedChain::Filter => "/Filter is neither a name nor an array".to_owned(),
+        MalformedChain::FilterEntry { index } => {
+            format!(
+                "/Filter's element {} is not a name",
+                index.saturating_add(1)
+            )
+        }
+        MalformedChain::Parms => {
+            "/DecodeParms is neither a dictionary, an array nor null".to_owned()
+        }
+        MalformedChain::ParmsEntry { index } => format!(
+            "/DecodeParms's element {} is neither a dictionary nor null",
+            index.saturating_add(1)
+        ),
+        MalformedChain::SharedParms => "/DecodeParms is one dictionary for a chain in which more \
+             than one filter takes parameters"
+            .to_owned(),
+        MalformedChain::CryptNotFirst { index } => format!(
+            "/Filter names /Crypt as its element {}, where §7.4.10 makes it the first",
+            index.saturating_add(1)
+        ),
+    }
 }

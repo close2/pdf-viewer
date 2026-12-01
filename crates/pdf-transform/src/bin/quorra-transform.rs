@@ -1,34 +1,34 @@
 //! Derives files from a document: pages as images, embedded images, embedded files.
 //!
 //! ```sh
-//! pdf-transform render      in.pdf --dpi 150 -o 'page-%d.png'
-//! pdf-transform render      in.pdf --pages 7 --scale-to 1600 -o -
-//! pdf-transform images      in.pdf --pages 1-10 --min-pixels 32 -o 'img-%d.png'
-//! pdf-transform images      in.pdf --list --report=json
-//! pdf-transform images      in.pdf --native -o 'img-%d'
-//! pdf-transform attachments in.pdf --list
-//! pdf-transform attachments in.pdf --save-all -o dir/
-//! pdf-transform attachments in.pdf --save NAME -o file.bin
-//! pdf-transform attachments in.pdf --attach report.csv --description 'Q3' -o out.pdf
-//! pdf-transform attachments in.pdf --attach data.csv --to-page 3 --icon Graph -o out.pdf
-//! pdf-transform attachments in.pdf --remove report.csv -o out.pdf
-//! pdf-transform render      in.pdf --page-box media --no-annotations -o 'page-%d.png'
-//! pdf-transform images      in.pdf --no-mask -o 'img-%d.png'
-//! pdf-transform split       in.pdf -o 'page-%d.pdf'
-//! pdf-transform split       in.pdf --every 10 -o 'part-%d.pdf'
-//! pdf-transform split       in.pdf --pages 1-3,7-end -o 'sel-%d.pdf'
-//! pdf-transform split       in.pdf --at-bookmarks=1 -o '%d-%t.pdf'
-//! pdf-transform merge       a.pdf b.pdf -o out.pdf
-//! pdf-transform merge       a.pdf:1-5 b.pdf:end-1 -o out.pdf
-//! pdf-transform merge       --collate a.pdf b.pdf -o out.pdf
-//! pdf-transform pages       in.pdf --delete r1 --rotate +90:1-end -o out.pdf
-//! pdf-transform optimize    in.pdf -o out.pdf
-//! pdf-transform optimize    in.pdf --object-streams disable --recompress none -o out.pdf
-//! pdf-transform optimize    in.pdf --images quality=80 -o out.pdf
-//! pdf-transform archive     in.pdf --to 4 -o out.pdf
-//! pdf-transform archive     in.pdf --to 2b --authorise image-smoothing -o out.pdf
-//! pdf-transform archive     in.pdf --to 2b --or-else-to 4 -o out.pdf
-//! pdf-transform archive     in.pdf --to 4 --output-intent-profile press.icc -o out.pdf
+//! quorra-transform render      in.pdf --dpi 150 -o 'page-%d.png'
+//! quorra-transform render      in.pdf --pages 7 --scale-to 1600 -o -
+//! quorra-transform images      in.pdf --pages 1-10 --min-pixels 32 -o 'img-%d.png'
+//! quorra-transform images      in.pdf --list --report=json
+//! quorra-transform images      in.pdf --native -o 'img-%d'
+//! quorra-transform attachments in.pdf --list
+//! quorra-transform attachments in.pdf --save-all -o dir/
+//! quorra-transform attachments in.pdf --save NAME -o file.bin
+//! quorra-transform attachments in.pdf --attach report.csv --description 'Q3' -o out.pdf
+//! quorra-transform attachments in.pdf --attach data.csv --to-page 3 --icon Graph -o out.pdf
+//! quorra-transform attachments in.pdf --remove report.csv -o out.pdf
+//! quorra-transform render      in.pdf --page-box media --no-annotations -o 'page-%d.png'
+//! quorra-transform images      in.pdf --no-mask -o 'img-%d.png'
+//! quorra-transform split       in.pdf -o 'page-%d.pdf'
+//! quorra-transform split       in.pdf --every 10 -o 'part-%d.pdf'
+//! quorra-transform split       in.pdf --pages 1-3,7-end -o 'sel-%d.pdf'
+//! quorra-transform split       in.pdf --at-bookmarks=1 -o '%d-%t.pdf'
+//! quorra-transform merge       a.pdf b.pdf -o out.pdf
+//! quorra-transform merge       a.pdf:1-5 b.pdf:end-1 -o out.pdf
+//! quorra-transform merge       --collate a.pdf b.pdf -o out.pdf
+//! quorra-transform pages       in.pdf --delete r1 --rotate +90:1-end -o out.pdf
+//! quorra-transform optimize    in.pdf -o out.pdf
+//! quorra-transform optimize    in.pdf --object-streams disable --recompress none -o out.pdf
+//! quorra-transform optimize    in.pdf --images quality=80 -o out.pdf
+//! quorra-transform archive     in.pdf --to 4 -o out.pdf
+//! quorra-transform archive     in.pdf --to 2b --authorise image-smoothing -o out.pdf
+//! quorra-transform archive     in.pdf --to 2b --or-else-to 4 -o out.pdf
+//! quorra-transform archive     in.pdf --to 4 --output-intent-profile press.icc -o out.pdf
 //! ```
 
 //!
@@ -356,6 +356,32 @@ const KNOWN: &[&str] = &[
     "--replace-input",
 ];
 
+/// The valued flags that may be given more than once and mean every value, in the order written.
+///
+/// `--info` states one of §14.3.3's Table 349 keys each, `--font` one family each, `--authorise`
+/// one remedy each, and `pages`'s four edits compose in the order they were written. Every other
+/// valued flag takes one value, and a second is refused by name rather than read as the last one
+/// (2397-C17, ADR 4133): `--to 2b --to 4` names two targets, and choosing either is a guess at
+/// the person.
+const REPEATABLE: &[&str] = &[
+    "--info",
+    "--font",
+    "--authorise",
+    "--delete",
+    "--rotate",
+    "--move",
+    "--insert",
+];
+
+/// The one name a flag is counted under where it has two spellings.
+fn spelling(flag: &str) -> &str {
+    match flag {
+        "-o" => "--output",
+        "-h" => "--help",
+        other => other,
+    }
+}
+
 /// The options every verb reads, or that the code checks against the verb itself with a sentence
 /// of its own: the output and the report, the input's password, the reader's restriction level and
 /// the budget, the route, and three that their own check refuses outside their verbs — the
@@ -469,15 +495,37 @@ impl Arguments {
     }
 
     /// Reads argv.
+    ///
+    /// Three edges of the grammar are decided here (2397-C13, ADRs 4132 and 4133). `--` ends the
+    /// options, so a file whose name begins with `-` is named as it is. `-` alone is refused by
+    /// name: it is the usual spelling of standard input, and this program reads a document only
+    /// from a file it can seek in (ADR 0809's window), so taking it as a file named `-` would
+    /// answer a request nobody made. And a valued flag whose next argument is itself one of this
+    /// program's flags is refused rather than given it as a value — `-o --report=json` is a report
+    /// forgotten, not a file named `--report=json` — while the inline spelling `-o=--report=json`
+    /// still says that the value is meant.
     fn parse(given: Vec<String>) -> Result<Self, Failure> {
         let mut arguments = given.into_iter();
         let verb = arguments.next().unwrap_or_default();
         let mut positional = Vec::new();
-        let mut flags = Vec::new();
+        let mut flags: Vec<(String, Option<String>)> = Vec::new();
+        let mut options_ended = false;
         while let Some(argument) = arguments.next() {
-            if !argument.starts_with('-') || argument == "-" {
+            if options_ended || !argument.starts_with('-') {
                 positional.push(argument);
                 continue;
+            }
+            if argument == "--" {
+                options_ended = true;
+                continue;
+            }
+            if argument == "-" {
+                return Err(Failure::Usage(
+                    "\"-\" as an input names standard input, and this program reads a document \
+                     only from a file, which it can seek in; name the file (after --, if its name \
+                     is \"-\")"
+                        .to_owned(),
+                ));
             }
             let (name, inline) = match argument.split_once('=') {
                 Some((name, value)) => (name.to_owned(), Some(value.to_owned())),
@@ -487,13 +535,23 @@ impl Arguments {
                 return Err(Failure::Usage(format!("unknown option {name:?}")));
             }
             let value = if VALUED.contains(&name.as_str()) {
-                match inline {
-                    Some(value) => Some(value),
-                    None => Some(
-                        arguments
-                            .next()
-                            .ok_or_else(|| Failure::Usage(format!("{name} takes a value")))?,
-                    ),
+                if let Some(value) = inline {
+                    Some(value)
+                } else {
+                    let value = arguments
+                        .next()
+                        .ok_or_else(|| Failure::Usage(format!("{name} takes a value")))?;
+                    let named = value
+                        .split_once('=')
+                        .map_or(value.as_str(), |(flag, _)| flag);
+                    if value.starts_with('-') && KNOWN.contains(&named) {
+                        return Err(Failure::Usage(format!(
+                            "{name} takes a value, and the argument after it, {value:?}, is \
+                             this program's {named}; write {name}={value} if that is the \
+                             value meant"
+                        )));
+                    }
+                    Some(value)
                 }
             } else if OPTIONAL.contains(&name.as_str()) {
                 inline
@@ -502,6 +560,19 @@ impl Arguments {
             } else {
                 None
             };
+            if value.is_some()
+                && !REPEATABLE.contains(&name.as_str())
+                && let Some((first, earlier)) = flags
+                    .iter()
+                    .find(|(flag, _)| spelling(flag) == spelling(&name))
+            {
+                return Err(Failure::Usage(format!(
+                    "{name} is given more than once — {first} {earlier:?}, then {name} {value:?} — \
+                     and it takes one value; give it once",
+                    earlier = earlier.as_deref().unwrap_or_default(),
+                    value = value.as_deref().unwrap_or_default(),
+                )));
+            }
             flags.push((name, value));
         }
         Ok(Self {
@@ -516,7 +587,8 @@ impl Arguments {
         self.flags.iter().any(|(flag, _)| flag == name)
     }
 
-    /// The last value a flag was given, under either of its spellings.
+    /// The value a flag was given, under either of its spellings — its one value, since
+    /// [`Self::parse`] refuses a second for every flag outside [`REPEATABLE`].
     fn value(&self, names: &[&str]) -> Option<&str> {
         self.flags
             .iter()
@@ -527,15 +599,35 @@ impl Arguments {
 
     /// Every value a repeatable flag was given, in the order they were written.
     ///
-    /// `--info` is the one flag a caller may state more than once and mean all of them:
-    /// §14.3.3's Table 349 has nine keys and a merge may state any of them, so the last-wins
-    /// rule [`Self::value`] applies to every other flag would silently drop eight of nine.
+    /// The flags of [`REPEATABLE`] are the ones a caller may state more than once and mean all of
+    /// them: §14.3.3's Table 349 has nine keys and a merge may state any of them, so reading
+    /// `--info` by [`Self::value`] would silently drop eight of nine.
     fn every(&self, name: &str) -> Vec<&str> {
         self.flags
             .iter()
             .filter(|(flag, _)| flag == name)
             .filter_map(|(_, value)| value.as_deref())
             .collect()
+    }
+
+    /// One positional argument as a path and, for `merge`, the page selection it carries.
+    ///
+    /// `merge` takes its ranges per input — `a.pdf:1-5` — because one `--pages` cannot say
+    /// different things about different files, and RFC 0002 section 4.3 gives the colon form to
+    /// `merge` alone: "`merge` interleaves per-input ranges with a colon". So only there is a
+    /// positional split, at its **last** colon and only where what follows parses as section 4.2's
+    /// range grammar; every other verb opens the file of the whole name, which is what a person who
+    /// named `scan:5` meant (2397-C11, ADR 4132). The RFC's long form for a merge input whose name
+    /// ends in a colon and a range, `--input a.pdf --range 1-5`, is not built (`doc/todo/57`).
+    fn input(&self, spec: &str) -> (PathBuf, Option<Selection>) {
+        if self.verb == "merge"
+            && let Some((path, range)) = spec.rsplit_once(':')
+            && let Ok(selection) = range.parse::<Selection>()
+            && !path.is_empty()
+        {
+            return (PathBuf::from(path), Some(selection));
+        }
+        (PathBuf::from(spec), None)
     }
 
     /// A parsed value, with the flag named in the error.
@@ -586,15 +678,17 @@ fn main() -> std::process::ExitCode {
 pub(crate) fn program(io: &mut dyn World, given: Vec<String>) -> u8 {
     // Whether the failure path owes a JSON report too (2397-C07): the arguments parsed, asked for
     // one, and left stdout free for it.
-    let json = Arguments::parse(given.clone()).is_ok_and(|arguments| {
+    let parsed = Arguments::parse(given.clone()).ok();
+    let json = parsed.as_ref().is_some_and(|arguments| {
         arguments.value(&["--report"]) == Some("json")
             && arguments.value(&["-o", "--output"]) != Some("-")
     });
     match run(io, given) {
         Ok(exit) => exit.code(),
         Err(failure) => {
+            let said = said(&failure, parsed.as_ref());
             if json {
-                let report = Report::failure_to_json(failure.exit(), &failure.to_string());
+                let report = Report::failure_to_json(failure.exit(), &said);
                 out!(io, "{}", report.render());
             }
             // Usage above the message wherever the status is 1 — the seam's own usage refusals
@@ -602,9 +696,27 @@ pub(crate) fn program(io: &mut dyn World, given: Vec<String>) -> u8 {
             if failure.exit() == Exit::Usage && !matches!(failure, Failure::Configuration(_)) {
                 err!(io, "{USAGE}");
             }
-            errln!(io, "error: {failure}");
+            errln!(io, "error: {said}");
             failure.exit().code()
         }
+    }
+}
+
+/// The failure's sentence, led by the file it is about where the seam refused one input (2397-C16,
+/// ADR 4134): the seam counts its sources and this program knows them by the names the person
+/// wrote, so `merge a.pdf b.pdf` refusing its second says `b.pdf: input 2: …`.
+fn said(failure: &Failure, arguments: Option<&Arguments>) -> String {
+    let file = match failure {
+        Failure::Refused(refusal) => refusal.source().and_then(|at| {
+            let arguments = arguments?;
+            let spec = arguments.positional.get(at)?;
+            Some(arguments.input(spec).0)
+        }),
+        _ => None,
+    };
+    match file {
+        Some(file) => format!("{}: {failure}", file.display()),
+        None => failure.to_string(),
     }
 }
 
@@ -974,7 +1086,10 @@ fn resolve_the_external_data(
     let Some(conversion) = &report.archive else {
         return false;
     };
-    let source = arguments.positional.first().map(|spec| input_spec(spec).0);
+    let source = arguments
+        .positional
+        .first()
+        .map(|spec| arguments.input(spec).0);
     let directory = source.as_deref().and_then(Path::parent);
     let mut resolved = false;
     for stream in &conversion.external_data {
@@ -1214,8 +1329,8 @@ fn archive_plan(
         authorised.authorise(loss);
     }
     let supplied_fonts = supplied_fonts(io, arguments)?;
-    let cjk_pack = cjk_pack(io, arguments);
-    let lgc_pack = lgc_pack(io, arguments);
+    let cjk_pack = cjk_pack(io, arguments)?;
+    let lgc_pack = lgc_pack(io, arguments)?;
     // `doc/rfc/0007`: the configuration is read by the *caller* and handed in as data, so `apply`
     // stays the pure function RFC 0002 section 5 tests. What it contributes is the losses its
     // `discard` remedies stand for — folded into the same `Authorisations` the flags build — and
@@ -1374,6 +1489,13 @@ fn supplied_fonts(
                  equals sign and the font program's path on the right"
             )));
         }
+        // One program per /BaseFont: a second is two answers to one question (2397-C17).
+        if out.contains_key(base_font) {
+            return Err(Failure::Usage(format!(
+                "--font names {base_font} more than once, and one /BaseFont is embedded from one \
+                 program; give it once"
+            )));
+        }
         let path = PathBuf::from(path);
         let bytes = io
             .read(&path, Reading::Bytes)
@@ -1438,16 +1560,63 @@ fn with_the_pack_beside(mut given: Vec<String>) -> Vec<String> {
 /// **Read whole when the directory is there**, because `apply` opens no path and a confined worker
 /// cannot reach the disk later: the cost is the read of five files on an `archive` run whose pack
 /// is installed, and the hash is paid only for a collection a font asks for (`doc/adr/2303`).
-fn cjk_pack(io: &mut dyn World, arguments: &Arguments) -> Option<CjkPack> {
-    let directory = cjk_pack_directory(arguments)?;
-    let mut files = BTreeMap::new();
-    for collection in Collection::ALL {
-        // An absent file is the pack's absence, which the font that needed it reports by name.
-        if let Ok(bytes) = io.read(&directory.join(collection.file()), Reading::Bytes) {
-            files.insert(collection.file(), Arc::<[u8]>::from(bytes));
+fn cjk_pack(io: &mut dyn World, arguments: &Arguments) -> Result<Option<CjkPack>, Failure> {
+    let Some(directory) = cjk_pack_directory(arguments) else {
+        return Ok(None);
+    };
+    let files = pack_files(
+        io,
+        "--cjk-pack",
+        &directory,
+        Collection::ALL.into_iter().map(Collection::file),
+    )?;
+    Ok(Some(CjkPack::new(Arc::new(ReadPack(files)))))
+}
+
+/// The files of a pack directory, each read whole where it is there (2397-C15, ADR 4134).
+///
+/// **Only a file that is not there is the pack's absence**, which the font that needed it
+/// reports by name: a person may install some of a pack's files and not others. Anything else is
+/// a failure naming the path — a directory that is not there or is not a directory, a file that
+/// is there and does not read — because each of those would otherwise reach the person as "the
+/// pack is not installed" when they named one. The directory is asked about as itself: read as a
+/// file, a directory answers `IsADirectory`, and what is not there answers `NotFound`, which is a
+/// question the confined route's broker answers for a path the command line named
+/// (`route::fences`) without a request of its own.
+fn pack_files(
+    io: &mut dyn World,
+    flag: &str,
+    directory: &Path,
+    files: impl IntoIterator<Item = &'static str>,
+) -> Result<BTreeMap<&'static str, Arc<[u8]>>, Failure> {
+    match io.read(directory, Reading::Bytes) {
+        Err(error) if error.kind() == std::io::ErrorKind::IsADirectory => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Failure::Usage(format!(
+                "{flag} {}: there is no such directory",
+                directory.display()
+            )));
+        }
+        Ok(_) => {
+            return Err(Failure::Usage(format!(
+                "{flag} {}: a file, where a directory holding the pack is meant",
+                directory.display()
+            )));
+        }
+        Err(error) => return Err(Failure::Unreadable(directory.to_path_buf(), error)),
+    }
+    let mut read = BTreeMap::new();
+    for file in files {
+        let path = directory.join(file);
+        match io.read(&path, Reading::Bytes) {
+            Ok(bytes) => {
+                read.insert(file, Arc::<[u8]>::from(bytes));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Failure::Unreadable(path, error)),
         }
     }
-    Some(CjkPack::new(Arc::new(ReadPack(files))))
+    Ok(read)
 }
 
 /// Where the Latin-Greek-Cyrillic pack is looked for: the directory `--lgc-pack` names, which
@@ -1459,15 +1628,17 @@ fn lgc_pack_directory(arguments: &Arguments) -> Option<PathBuf> {
 
 /// The Latin-Greek-Cyrillic pack's files the directory holds, read through `io` as [`cjk_pack`]
 /// reads the CJK pack's, their digests checked where a font first asks for one.
-fn lgc_pack(io: &mut dyn World, arguments: &Arguments) -> Option<LgcPack> {
-    let directory = lgc_pack_directory(arguments)?;
-    let mut files = BTreeMap::new();
-    for face in LgcFace::ALL {
-        if let Ok(bytes) = io.read(&directory.join(face.file()), Reading::Bytes) {
-            files.insert(face.file(), Arc::<[u8]>::from(bytes));
-        }
-    }
-    Some(LgcPack::new(Arc::new(ReadPack(files))))
+fn lgc_pack(io: &mut dyn World, arguments: &Arguments) -> Result<Option<LgcPack>, Failure> {
+    let Some(directory) = lgc_pack_directory(arguments) else {
+        return Ok(None);
+    };
+    let files = pack_files(
+        io,
+        "--lgc-pack",
+        &directory,
+        LgcFace::ALL.into_iter().map(LgcFace::file),
+    )?;
+    Ok(Some(LgcPack::new(Arc::new(ReadPack(files)))))
 }
 
 /// The pack files this run read, handed to the conversion as data.
@@ -2294,7 +2465,7 @@ fn merge_plan(arguments: &Arguments, names: Pattern) -> Result<MergePlan, Failur
     }
     let mut inputs = Vec::new();
     for (source, spec) in arguments.positional.iter().enumerate() {
-        let (_, selection) = input_spec(spec);
+        let (_, selection) = arguments.input(spec);
         inputs.push(Input {
             source,
             pages: selection.unwrap_or_else(Selection::all),
@@ -2336,22 +2507,6 @@ fn information_entries(arguments: &Arguments) -> Result<Vec<InfoEntry>, Failure>
     Ok(out)
 }
 
-/// One positional argument split into a path and, where it has one, a page selection.
-///
-/// `merge` takes its ranges per input — `a.pdf:1-5` — because one `--pages` cannot say
-/// different things about different files. The split is at the **last** colon and only where
-/// what follows it parses as RFC 0002 section 4.2's range grammar, so a file whose name contains a colon and no
-/// range is still opened by its own name.
-fn input_spec(spec: &str) -> (PathBuf, Option<Selection>) {
-    if let Some((path, range)) = spec.rsplit_once(':')
-        && let Ok(selection) = range.parse::<Selection>()
-        && !path.is_empty()
-    {
-        return (PathBuf::from(path), Some(selection));
-    }
-    (PathBuf::from(spec), None)
-}
-
 /// The files the plan reads, opened into [`pdf_transform::Source`]s.
 ///
 /// **One `--password-fd` opens one document**, which is `viewer_core::Secret`'s own rule: it is
@@ -2385,7 +2540,7 @@ fn open_inputs(
     }
     let mut sources = Vec::with_capacity(wanted);
     for spec in &arguments.positional {
-        let (path, _) = input_spec(spec);
+        let (path, _) = arguments.input(spec);
         // On disk rather than read whole: ADR 0809's window, so that a merge of six-gigabyte
         // inputs costs each one's trailer, table and selected pages rather than its bytes.
         let bytes = io
@@ -2816,7 +2971,8 @@ split:
 
 merge:
   a.pdf b.pdf …         the inputs, in the order their pages appear; a range per input, as
-                        a.pdf:1-5 or b.pdf:end-1, using the same grammar as --pages
+                        a.pdf:1-5 or b.pdf:end-1, using the same grammar as --pages; the
+                        colon is read so only here, and every other verb opens the whole name
   --collate             interleave the inputs a page at a time (pdftk's shuffle) instead of
                         concatenating them
   --info Key=value      one of §14.3.3's Table 349 entries the merged document states, repeat
@@ -3122,9 +3278,13 @@ options for every verb:
   --restrictions=off|on|ask|warn
                         whether what the document asserts over its reader — Table 22's /P bits,
                         §12.8.2.2's certification — is honoured (default off: the program is
-                        the reader's); `on` refuses with exit 4, `warn` reports; `ask` is the
-                        fourth level and a command line has nobody to ask
+                        the reader's); `on` refuses with exit 4, `warn` reports; `ask` puts
+                        the question on stderr before anything is written and reads the answer
+                        from the terminal, going on only on a yes, and with no terminal on
+                        standard input it is unanswered and refuses with exit 4
 
+arguments: -- ends the options, so a file whose name begins with - follows it; an input is a
+  file, never standard input; a flag that takes one value is given it once
 page selection (RFC 0002 section 4.2): 5  3-7  7-3  1-end  r1  r3-r1  a,b,c  x3-4  3-7:odd  @iv
   @{A-3}  @iv-@ix — parity is the page number's; a label is §12.4.2's, first match where the
   document repeats one
@@ -3136,3 +3296,46 @@ exit: 0 clean, 1 usage, 2 the file defeated this program, 3 written with warning
   name with nothing written, 5 refused in part with files written, 6 this program could not run
   (no confined worker, a broker that stopped, no thread): the installation, not the document
 ";
+
+#[cfg(test)]
+mod tests {
+    use super::USAGE;
+
+    /// 2397-C10: the usage says what `--restrictions=ask` does — the question put on a terminal,
+    /// and exit 4 where there is none ([`super::ask_before_the_operation`]).
+    #[test]
+    fn the_usage_says_what_ask_does() {
+        let paragraph = USAGE
+            .split("--restrictions=")
+            .nth(1)
+            .and_then(|rest| rest.split("\n\n").next())
+            .unwrap_or_default();
+        assert!(
+            !paragraph.contains("nobody to ask"),
+            "the usage denies the question the code asks: {paragraph}"
+        );
+        assert!(
+            paragraph.contains("terminal") && paragraph.contains("exit 4"),
+            "the usage names the terminal and the status without one: {paragraph}"
+        );
+    }
+
+    /// 2397-C12: every example in this program's documentation runs this program.
+    #[test]
+    fn every_example_names_this_program() {
+        let source = include_str!("quorra-transform.rs");
+        let examples: Vec<&str> = source
+            .lines()
+            .skip_while(|line| *line != "//! ```sh")
+            .skip(1)
+            .take_while(|line| *line != "//! ```")
+            .collect();
+        assert!(!examples.is_empty(), "the documentation shows examples");
+        for line in examples {
+            assert!(
+                line.starts_with("//! quorra-transform "),
+                "an example runs another program: {line}"
+            );
+        }
+    }
+}
