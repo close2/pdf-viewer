@@ -373,6 +373,12 @@ pub(crate) fn describe_command(command: &Command) -> String {
             Some(at) => format!("clock {}", pdf_model::attachment::filing::pdf_date(*at)),
             None => "clock: nothing stated".to_owned(),
         },
+        // Table 172's `/T` is a person's name, so a trace says whether one was stated and never
+        // what it is: a trace is a file a person may hand to somebody else (ADR 4175).
+        Command::Author(name) => match name {
+            Some(_) => "annotation author stated".to_owned(),
+            None => "annotation author: nothing stated".to_owned(),
+        },
         Command::Separations(simulate) => format!("separation simulation {simulate}"),
         Command::Guidelines(shown) => format!("page-boundary guidelines {shown}"),
         Command::NullFontSubstitute(substitute) => {

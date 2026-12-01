@@ -361,6 +361,14 @@ pub struct ViewState {
     ///
     /// `None` until a host says otherwise, under which no `/M` is written at all. ADR 1160.
     modified: Option<pdf_syntax::Date>,
+    /// The name a reader asked to be known by, for Table 172's `/T` on the annotations they add.
+    ///
+    /// The fifth property of the host here, and `modified`'s twin: it decides what goes into the
+    /// file and changes no pixel. A person's name is personal data, and once a save has written it
+    /// §7.5.6 keeps it in every later revision, so it arrives only from a host preference the
+    /// reader filled in, **empty by default** (`doc/questions/A1346`), and is never read from the
+    /// machine. `None` writes no `/T`. ADR 4175.
+    author: Option<String>,
     /// How many object numbers this state has handed out since it last held nothing added.
     ///
     /// One counter for annotations and attachments alike, and it only ever grows while anything
@@ -409,6 +417,12 @@ pub struct Added {
     pub page: ObjectId,
     /// The annotation dictionary, whole, as §7.5.6 will write it.
     pub dict: Dictionary,
+    /// Whether an FDF or XFDF file carried it here rather than the reader making it.
+    ///
+    /// Table 172's `/T` "shall identify the user who added the annotation", and an imported
+    /// comment was added by whoever wrote it in the other file: the reader's name is written only
+    /// on what the reader made (ADR 4175).
+    pub imported: bool,
 }
 
 /// §7.11.4's embedded file a person is putting into the document, and where.
@@ -1188,6 +1202,7 @@ impl ViewState {
             filed: Vec::new(),
             unfiled: Vec::new(),
             modified: None,
+            author: None,
             allocated: 0,
             uncommitted: BTreeMap::new(),
             script_reports: Vec::new(),

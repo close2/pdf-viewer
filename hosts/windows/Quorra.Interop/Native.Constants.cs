@@ -517,6 +517,7 @@ internal static partial class Native
     internal const uint QUORRA_READER_LANGUAGE = 5;
     internal const uint QUORRA_READER_RECIPIENT_CERTIFICATE = 6;
     internal const uint QUORRA_READER_RECIPIENT_KEY = 7;
+    internal const uint QUORRA_READER_ANNOTATION_AUTHOR = 8;
     internal const uint QUORRA_WHEEL_LINES = 0;
     internal const uint QUORRA_WHEEL_PIXELS = 1;
     internal const uint QUORRA_TAB_CONTENTS = 0;

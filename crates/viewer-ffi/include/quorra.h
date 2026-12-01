@@ -1280,6 +1280,13 @@ int32_t quorra_audience(quorra_viewer *viewer, const char *const *names, size_t 
  * re-interprets every page. */
 int32_t quorra_separations(quorra_viewer *viewer, bool simulate, quorra_events **events);
 
+/* Table 172's /T: the name the reader asked to be known by on the annotations they add, which
+ * "shall identify the user who added the annotation". The caller's preference, empty by default
+ * and never seeded from the operating system's account: a name a save writes stays in every
+ * later revision. `name` null or empty states none, and then no annotation a save writes carries
+ * the entry; it is never written over an annotation an import carried. */
+int32_t quorra_annotation_author(quorra_viewer *viewer, const char *name, quorra_events **events);
+
 /* The name a document opened *beside* the one showing would be called by.
  *
  * Table 203's /NewWindow (12.6.4.3's remote go-to) and Table 204's (12.6.4.4's embedded one) each
@@ -2243,7 +2250,8 @@ int32_t quorra_settings_take(quorra_settings *settings, const char *word, bool *
 /* One command-line word and the one after it (`next` null at the line's end): `*used` is how many
  * of the two were taken — 0 where `word` is none of the words, 1 where it takes no value, 2 where
  * `next` was its value, as --trust-anchors, --reference-files, --reader-name, --reader-title,
- * --reader-organisation, --interface-language, --scripts and --archive take one.
+ * --reader-organisation, --interface-language, --scripts, --archive and --annotation-author take
+ * one.
  * QUORRA_WRONG_KIND where it is refused, with quorra_settings_refusal's sentence. */
 int32_t quorra_settings_take_next(quorra_settings *settings, const char *word, const char *next,
                                   size_t *used);
@@ -2260,6 +2268,7 @@ int32_t quorra_settings_refusal(const quorra_settings *settings, char *out, size
 #define QUORRA_READER_LANGUAGE        5u  /* §8.11.4.4's Language, replacing the last stated */
 #define QUORRA_READER_RECIPIENT_CERTIFICATE 6u  /* a DER or PEM certificate: §7.6.5.1's match */
 #define QUORRA_READER_RECIPIENT_KEY         7u  /* the DER or PEM private key belonging to it */
+#define QUORRA_READER_ANNOTATION_AUTHOR     8u  /* Table 172's /T on annotations the reader adds */
 /* A QUORRA_READER_* with its value. QUORRA_WRONG_KIND for a number that names none, and for a
  * directory that is not one, with quorra_settings_refusal's sentence; nothing changes. */
 int32_t quorra_settings_reader(quorra_settings *settings, uint32_t word, const char *value);

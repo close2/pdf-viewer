@@ -37,7 +37,12 @@ impl ViewState {
                     crate::attachment::filing::DEFAULT_ICON,
                     filing.description.as_deref(),
                 );
-                self.added.push(Added { id, page, dict });
+                self.added.push(Added {
+                    id,
+                    page,
+                    dict,
+                    imported: false,
+                });
                 Some(id)
             }
         };

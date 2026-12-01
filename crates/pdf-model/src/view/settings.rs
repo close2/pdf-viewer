@@ -331,4 +331,28 @@ impl ViewState {
     pub fn modification_time(&self) -> Option<pdf_syntax::Date> {
         self.modified
     }
+
+    /// The name a reader asked to be known by, for Table 172's `/T` on what [`Self::save`] writes.
+    ///
+    /// ISO 32000-2 §12.5.6.2, Table 172's entry for it:
+    ///
+    /// > The text label that shall be displayed in the title bar of the annotation's popup window
+    /// > when open and active. This entry shall identify the user who added the annotation.
+    ///
+    /// It arrives the way [`Self::set_modification_time`]'s instant does, as a host's statement
+    /// this crate writes and never invents: a name read from the machine would be a claim about a
+    /// person nobody asked. **An empty name is no name**, so a host passing its preference
+    /// unchanged — empty by default (`doc/questions/A1346`) — writes nothing. The entry is
+    /// Optional, and a save under `None` writes the annotations the reader added without it. It is
+    /// written on what the reader made and never over an imported comment, whose author is the
+    /// other file's to state ([`super::Added::imported`]). ADR 4175.
+    pub fn set_annotation_author(&mut self, author: Option<String>) {
+        self.author = author.filter(|name| !name.is_empty());
+    }
+
+    /// The name a host last stated for Table 172's `/T`, where it stated a non-empty one.
+    #[must_use]
+    pub fn annotation_author(&self) -> Option<&str> {
+        self.author.as_deref()
+    }
 }

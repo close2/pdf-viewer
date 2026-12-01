@@ -917,6 +917,18 @@ pub(crate) enum Held {
         /// The key of `crate::Query::Attachments`'s row.
         name: String,
     },
+    /// A press on a read-only annotation other than a widget, held at the *ask* level of
+    /// `pdf_model::restriction::Operation::ChangeReadOnly` (ADR 4177). The annotation and the
+    /// point are carried for [`Self::Print`]'s reason: a `yes` releases the click the person was
+    /// asked about, where it was aimed.
+    Press {
+        /// The annotation pressed.
+        annotation: ObjectId,
+        /// The page the point is on.
+        page: usize,
+        /// The point, in the page's default user space.
+        at: (f32, f32),
+    },
     /// A copy, with the text already taken in both of §14.8.2.5's orders — `crate::Command::Copy`.
     Copy {
         /// §14.8.2.5's logical content order, where the structure tree reached the whole

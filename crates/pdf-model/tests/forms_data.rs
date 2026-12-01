@@ -1939,6 +1939,53 @@ fn an_fdf_annotation_naming_a_page_this_document_has_not_got_is_refused() {
     );
 }
 
+/// ISO 32000-2 §12.5.2: Table 166's `/NM` is "\[t]he annotation name, a text string uniquely
+/// identifying it among all the annotations on its page", so an imported annotation whose name the
+/// page already holds — in the file, among what was added before, or earlier in the same import —
+/// is refused by name rather than placed beside it (A1347 option 3, ADR 4176).
+#[test]
+fn an_imported_annotation_whose_name_the_page_holds_is_refused_by_name() {
+    let named = String::from_utf8(form())
+        .expect("the fixture is ASCII")
+        .replace("/T (name) /V", "/T (name) /NM (taken) /V");
+    let document = Document::open(rebuilt(&named)).expect("the fixture is a valid PDF");
+    let mut view = ViewState::of(&document);
+    let data = FormsData::read(&fdf(
+        "<< /Annots [ << /Type /Annot /Subtype /Square /Page 0 /NM (taken) \
+         /Rect [10 70 190 95] >> << /Type /Annot /Subtype /Square /Page 0 /NM (fresh) \
+         /Rect [10 70 190 95] >> << /Type /Annot /Subtype /Circle /Page 0 /NM (fresh) \
+         /Rect [10 70 190 95] >> ] >>",
+    ))
+    .expect("an FDF catalog");
+    let outcome = view.import(&document, &data);
+    assert_eq!(outcome.annotations, 1, "{outcome:?}");
+    assert_eq!(outcome.refused.len(), 2, "{:?}", outcome.refused);
+    assert!(
+        outcome
+            .refused
+            .iter()
+            .all(|refused| refused.contains("/NM")),
+        "{:?}",
+        outcome.refused
+    );
+    assert!(
+        outcome.refused[0].contains("\"taken\""),
+        "{:?}",
+        outcome.refused
+    );
+    assert!(
+        outcome.refused[1].contains("\"fresh\""),
+        "{:?}",
+        outcome.refused
+    );
+
+    // The same file again: what the first import placed is on the page now.
+    let again = view.import(&document, &data);
+    assert_eq!(again.annotations, 0, "{again:?}");
+    assert_eq!(again.refused.len(), 3, "{:?}", again.refused);
+    assert_eq!(view.additions().len(), 1);
+}
+
 /// Table 249's `/A` and `/AA` replace the widget's corresponding entries, and §12.6.3's Table 197
 /// precedence between them is still read once.
 ///

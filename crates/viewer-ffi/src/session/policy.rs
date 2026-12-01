@@ -155,6 +155,12 @@ impl Session {
         self.handle(Command::Audience(audience))
     }
 
+    /// ISO 32000-2 Table 172's `/T`: the name the reader asked to be known by on the annotations
+    /// they add, `None` or empty for none (ADR 4175).
+    pub fn annotation_author(&mut self, name: Option<String>) -> Events {
+        self.handle(Command::Author(name))
+    }
+
     /// ISO 32000-2 §10.8.3's separation simulation, as this reader has asked for it.
     pub fn separations(&mut self, simulate: bool) -> Events {
         self.handle(Command::Separations(simulate))

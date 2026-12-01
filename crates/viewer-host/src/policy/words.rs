@@ -52,6 +52,9 @@ pub enum ReaderWord {
     RecipientCertificate,
     /// [`RECIPIENT_KEY`]: the private key that belongs to it, one DER or PEM file.
     RecipientKey,
+    /// [`crate::reader::ANNOTATION_AUTHOR`]: the name Table 172's `/T` carries on the annotations
+    /// this reader adds, replacing one stated before (ADR 4175).
+    AnnotationAuthor,
 }
 
 impl ReaderWord {
@@ -67,6 +70,7 @@ impl ReaderWord {
             Self::Language => INTERFACE_LANGUAGE,
             Self::RecipientCertificate => RECIPIENT_CERTIFICATE,
             Self::RecipientKey => RECIPIENT_KEY,
+            Self::AnnotationAuthor => crate::reader::ANNOTATION_AUTHOR,
         }
     }
 }

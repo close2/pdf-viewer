@@ -173,6 +173,10 @@ pub(super) mod command_kind {
     // which only the host's players know and the confined worker draws a snapshot for (ADR 3889).
     pub(in crate::protocol) const IN_HAND: u8 = 58;
     pub(in crate::protocol) const OPEN_SIGNED_REVISION: u8 = 59;
+    // Table 172's `/T`: the name the reader asked to be known by on the annotations a save writes.
+    // It crosses for `CLOCK`'s reason — the confined worker writes §7.5.6's update, and only the
+    // host holds the reader's preference (ADR 4175).
+    pub(in crate::protocol) const AUTHOR: u8 = 60;
 }
 
 /// How [`Command::Open`]'s document is held, on the wire.
@@ -491,6 +495,12 @@ pub(crate) fn encode_command(command: &Command) -> Result<Vec<u8>, Uncarried> {
                 writer.u8(k::BESIDE).u8(0);
             }
         },
+        Command::Author(name) => {
+            writer
+                .u8(k::AUTHOR)
+                .bool(name.is_some())
+                .str(name.as_deref().unwrap_or_default());
+        }
         Command::Separations(simulate) => {
             writer.u8(k::SEPARATIONS).bool(*simulate);
         }
@@ -1011,6 +1021,11 @@ pub(crate) fn decode_command_holding(
                 second,
                 offset: zoned.then_some(offset),
             }))
+        }
+        k::AUTHOR => {
+            let stated = reader.bool("whether an annotation author is stated")?;
+            let name = reader.string("the annotation author")?;
+            Command::Author(stated.then_some(name))
         }
         k::SEPARATIONS => Command::Separations(reader.bool("whether separations are simulated")?),
         k::GUIDELINES => Command::Guidelines(reader.bool("whether guidelines are shown")?),
