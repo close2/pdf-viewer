@@ -474,10 +474,29 @@ fn a_grey_painted_into_a_cmyk_mask_masks_by_its_grey_in_the_source_and_the_archi
     // profile, and ISO 19005-2 and ISO 19005-4 section 6.2.4.3 convert a `DeviceGray` colour in a
     // PDF/A file under a CMYK intent to CMYK by that same classic method before the profile, which
     // this reader follows (the owner's A788, ADR 2712): the grey is black ink alone, and the mask
-    // is 0.5 again. The sentence the conversion carries says so.
+    // is 0.5 again. The sentence the conversion carries says so. No `/DefaultGray` is written
+    // beside a grey that composites in four components, so the grey rows are the named loss
+    // `grey-as-the-press-black`, which a caller authorises (ADR 4146).
     for target in TARGETS {
         let source = black_through_a_cmyk_mask(target, "0.5 g", "0.5 g");
-        let (report, output) = convert(&source, target, Authorisations::default());
+        let (_, output) = convert(&source, target, Authorisations::default());
+        assert!(
+            output.is_none(),
+            "{target:?}: the loss is not authorised by default"
+        );
+        let authorised = Authorisations {
+            grey_as_the_press_black: true,
+            ..Authorisations::default()
+        };
+        let (report, output) = convert(&source, target, authorised);
+        assert!(
+            conversion(&report).decided.iter().any(|decided| matches!(
+                decided.decision,
+                Decision::Authorised { losses, .. }
+                    if losses == Losses::one(Loss::GreyAsThePressBlack)
+            )),
+            "{target:?}: the grey row names the loss"
+        );
         let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
         let sentence = intent_sentence(&report, cmyk_row(target));
         assert!(

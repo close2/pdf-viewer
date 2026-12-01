@@ -63,6 +63,16 @@ page-not-held = "discard"
 [site."graphics/device-cmyk-needs-a-default-a-blending-space-or-a-cmyk-output-intent"]
 remedy = "discard"
 
+# A grey beside the CMYK intent this conversion adds, where the DefaultGray of the window's neutral
+# grey is withheld because grey composites in four components there: the intent alone answers the
+# grey rows, and a conforming reader draws the grey as that press's black ink, which is what a print
+# on that press would have shown. The loss `grey-as-the-press-black` (ADR 4146).
+[site."graphics/device-gray-needs-a-default-or-an-output-intent"]
+remedy = "discard"
+
+[site."graphics/device-gray-needs-a-default-or-a-current-output-intent"]
+remedy = "discard"
+
 # ---------------------------------------------------------------------------------------------
 # Attachments. Paper carries none. Note that the answer is still `preserve` wherever preserving is
 # free: a PDF attachment that converts costs nothing to keep, and this profile is about not being

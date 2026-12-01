@@ -109,8 +109,12 @@ fn packet_dates(output: &[u8]) -> (Option<String>, String) {
 fn one_instant_spelled_two_ways_is_equivalent_and_nothing_changes() {
     // §7.9.4 defaults an absent second to zero and the W3C forms ISO 16684-1 references may stop
     // after the minutes; an offset moves the clock and not the instant; a fraction of zeros
-    // names the whole second. Each pair below is one instant, so no profile loses anything.
+    // names the whole second; and Errata Collection 3's Issue #251, approved, has a §7.9.4 date
+    // that states no zone name the GMT instant (+0'00), which `Z` names in the packet. Each pair
+    // below is one instant, so no profile loses anything.
     for (info, packet) in [
+        ("D:20250102030405", "2025-01-02T03:04:05Z"),
+        ("D:20140924232303", "2014-09-24T21:23:03-02:00"),
         ("D:20060922094100-07'00'", "2006-09-22T09:41-07:00"),
         ("D:20140924192303Z", "2014-09-24T21:23:03+02:00"),
         ("D:20140924212303+02'00'", "2014-09-24T21:23:03.000+02:00"),
@@ -146,12 +150,15 @@ fn one_instant_spelled_two_ways_is_equivalent_and_nothing_changes() {
 }
 
 #[test]
-fn a_zone_stated_on_one_side_alone_or_a_fraction_is_another_instant() {
-    // An absent zone is a producer saying nothing, so equating it with a stated one would choose
-    // what was meant; and a fraction that is not zero names no second §7.9.4 can write.
+fn a_packet_date_stating_no_zone_or_a_fraction_is_another_instant() {
+    // ISO 16684-1 leaves an XMP date's missing zone unknown and has a processor assume nothing
+    // about it, so it names no instant, even beside a dictionary date that states none either
+    // (which Issue #251 reads as GMT); and a fraction that is not zero names no second §7.9.4 can
+    // write.
     for (info, packet) in [
-        ("D:20140924212303", "2014-09-24T21:23:03Z"),
         ("D:20140924212303Z", "2014-09-24T21:23:03"),
+        ("D:20140924212303", "2014-09-24T21:23:03"),
+        ("D:20140924212303", "2014-09-24T23:23:03+01:00"),
         ("D:20140924212303+02'00'", "2014-09-24T21:23:03.5+02:00"),
         ("D:20140924212303+02'00'", "2014-09-24T21:23:04+02:00"),
     ] {
@@ -221,6 +228,39 @@ fn another_instant_is_restated_from_the_dictionary_and_the_former_value_recorded
                 .iter()
                 .any(|entry| entry.key == "ModDate" && entry.fate.contains("disagreeing")),
             "{name}: the report names the answer: {moved:?}"
+        );
+    }
+}
+
+#[test]
+fn a_restated_zoneless_date_names_one_instant_and_a_second_pass_keeps_it() {
+    // The restated property is spelled with `Z` (Issue #251 via `spelled_date`), and the output's
+    // own pair — the zone-less entry beside it — names one instant, so converting the output again
+    // restates nothing and records nothing more.
+    let (info, packet) = ("D:20250102030405", "2025-01-02T03:04:05");
+    let source = a_piece_info_document(info, packet);
+    for (name, profile) in RESTATING {
+        let (report, output) = convert_with_plan(&source, &planned(profile));
+        let output = output.unwrap_or_else(|| panic!("{name}: {}", conversion(&report).render()));
+        let (modify, first) = packet_dates(&output);
+        assert_eq!(modify.as_deref(), Some("2025-01-02T03:04:05Z"), "{name}");
+        let (report, again) = convert_with_plan(&output, &planned(profile));
+        let again = again.unwrap_or_else(|| panic!("{name}: {}", conversion(&report).render()));
+        assert_eq!(
+            kept_date(&again),
+            info.as_bytes(),
+            "{name}: the entry stays"
+        );
+        let (modify, second) = packet_dates(&again);
+        assert_eq!(modify.as_deref(), Some("2025-01-02T03:04:05Z"), "{name}");
+        assert_eq!(
+            second
+                .matches("restated as the document information dictionary")
+                .count(),
+            first
+                .matches("restated as the document information dictionary")
+                .count(),
+            "{name}: the second pass records no second restatement"
         );
     }
 }

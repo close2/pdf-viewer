@@ -2268,6 +2268,7 @@ impl<'a> Rewriter<'a> {
             default_cmyk: prepared.default_cmyk.as_ref().ok(),
             default_rgb: prepared.default_rgb.as_ref().ok(),
             default_gray: prepared.default_gray.as_ref().ok(),
+            shown_alternates: prepared.shown_alternates.as_ref().ok(),
             supplied_cmyk: prepared.supplied_cmyk.as_ref().ok(),
             to_unicode: prepared.to_unicode.as_ref().ok(),
             fresh: prepared.fresh.as_ref().ok(),
@@ -3277,6 +3278,8 @@ struct Rewriter<'a> {
     default_rgb: Option<&'a super::default_rgb::DefaultRgb>,
     /// The `/DefaultGray` to write, where one is being written (`doc/adr/4066`).
     default_gray: Option<&'a super::default_gray::DefaultGray>,
+    /// The images written as the alternate this viewer drew in their place (`doc/adr/4143`).
+    shown_alternates: Option<&'a super::shown_alternates::Shown>,
     /// The `/DefaultCMYK` over the operator's press profile, where one is being written
     /// (`doc/adr/2130`).
     supplied_cmyk: Option<&'a super::supplied_cmyk::SuppliedCmyk>,
@@ -3473,6 +3476,9 @@ impl Rewriter<'_> {
         value: &Object,
         applied: &mut BTreeMap<Rewrite, usize>,
     ) -> Rewritten {
+        if let Some(written) = self.shown_alternate(id, applied) {
+            return Rewritten::Changed(written);
+        }
         match value {
             Object::Dictionary(dict) => self
                 .rewrite_dictionary(id, dict, applied)
@@ -3487,6 +3493,42 @@ impl Rewriter<'_> {
             Object::Array(_) => self.rewrite_array(id, value, applied),
             _ => Rewritten::Carried,
         }
+    }
+
+    /// The base image at `id` written as the alternate this viewer drew in its place, where it
+    /// drew one (`super::shown_alternates`): the alternate's own object as this rewrite writes
+    /// it, its `/OC` removed, because §8.9.5.4 step d) has "that OC in the image dictionary shall
+    /// not be examined" and at the base's object it would be.
+    ///
+    /// The alternate's own rewrites are counted where its own object is written, so the ones
+    /// made again here go to a scratch tally.
+    fn shown_alternate(
+        &self,
+        id: ObjectId,
+        applied: &mut BTreeMap<Rewrite, usize>,
+    ) -> Option<Object> {
+        if !self.wants(Rewrite::ImageAlternatesAndOpi) {
+            return None;
+        }
+        let alternate = *self.shown_alternates?.at.get(&id)?;
+        let source = self.document.get(alternate);
+        let written = match self.rewrite(alternate, &source, &mut BTreeMap::new()) {
+            Rewritten::Changed(written) => written,
+            Rewritten::Carried => source,
+        };
+        let Object::Stream(stream) = written else {
+            return None;
+        };
+        let mut dict = stream.dict.clone();
+        for key in ["OC", "Alternates", "OPI"] {
+            dict.remove(key);
+        }
+        count(applied, Rewrite::ImageAlternatesAndOpi);
+        Some(Object::Stream(std::sync::Arc::new(Stream {
+            dict,
+            data: std::sync::Arc::clone(&stream.data),
+            decryption_failed: stream.decryption_failed,
+        })))
     }
 
     /// An object that is an array: both of ISO 19005 section 6.2.4.4's array rewrites, and

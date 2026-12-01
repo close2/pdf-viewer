@@ -295,6 +295,9 @@ pub(super) struct Prepared {
     /// The `/DefaultGray` to write beside a CMYK intent this conversion adds, or why one cannot
     /// be (`doc/adr/4066`). Prepared after the survey, which says whether anything is grey.
     pub(super) default_gray: Result<super::default_gray::DefaultGray, Because>,
+    /// The images written as the alternate this viewer drew in their place, or why one cannot be
+    /// (`doc/adr/4143`).
+    pub(super) shown_alternates: Result<super::shown_alternates::Shown, Because>,
     /// The `/DefaultCMYK` over the operator's press profile, or why one cannot be
     /// (`doc/adr/2130`).
     ///
@@ -920,6 +923,11 @@ impl Prepared {
             (true, Ok(intent)) => prepare_default_cmyk(document, intent, &mut spare),
             (true, Err(because)) => Err(*because),
             (false, _) => Err(Because::NotBuiltYet(NOT_ASKED_FOR)),
+        };
+        let shown_alternates = if wanted(Rewrite::ImageAlternatesAndOpi) {
+            super::shown_alternates::prepare(document)
+        } else {
+            Err(Because::NotBuiltYet(NOT_ASKED_FOR))
         };
         let default_gray = match (wanted(Rewrite::DefaultGray), intent.as_ref()) {
             (true, Ok(intent)) => {
@@ -2023,6 +2031,7 @@ impl Prepared {
             default_cmyk,
             default_rgb,
             default_gray,
+            shown_alternates,
             supplied_cmyk,
             metadata,
             to_unicode,

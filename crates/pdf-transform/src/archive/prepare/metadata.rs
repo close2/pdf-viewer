@@ -2642,6 +2642,8 @@ fn information_value(value: &Object, key: &str) -> Result<String, Unreadable> {
 ///
 /// §14.5 compares a data dictionary's `LastModified` with the dictionary's entry and with nothing
 /// in the packet, so the dictionary's stays and the packet's is the one restated (`doc/adr/2748`).
+/// The restated property is spelled with a zone, so the output's own pair names one instant and a
+/// second conversion keeps it.
 fn kept_modification(
     (value, already, restate_disagreeing): (&Object, Option<&str>, bool),
     (namespace, prefix, local, form): (&'static str, &'static str, &str, xmp::Form),
@@ -2684,12 +2686,17 @@ fn information_date(value: &Object) -> Result<pdf_syntax::Date, Unreadable> {
 /// and day 1, every other field zero — which is the default the dictionary's date was read with.
 /// A fraction that is not zero names no whole second, so no §7.9.4 date is equivalent to it.
 ///
-/// **A zone stated on one side only is not equivalence.** §7.9.4 reads an absent offset as GMT
-/// for comparing two dates, but an absent zone is a producer saying nothing, and equating it with
-/// a stated one would be choosing what the producer meant (`doc/adr/2748`).
+/// **The two sides read an absent zone differently, and each by its own standard**
+/// (`doc/adr/4145`). On the dictionary's side Errata Collection 3's Issue #251, which the working
+/// group approved and which is therefore §7.9.4's text, states that "the missing timezone offset
+/// shall be assumed to be the same as Greenwich Mean Time's timezone offset (+0'00)", so a
+/// `/ModDate` stating none names the UTC instant, as [`pdf_syntax::Date::instant`] reads it and as
+/// `pdf_model::xmp::spelled_date` writes it (`doc/adr/3720`). On the packet's side ISO 16684-1
+/// leaves a missing zone unknown and has a processor assume nothing about it, so an XMP date
+/// stating none names no instant, and nothing is equivalent to it.
 fn names_the_same_instant(kept: pdf_syntax::Date, packet: &str) -> bool {
     xmp_date(packet).is_some_and(|stated| {
-        stated.offset.is_some() == kept.offset.is_some()
+        stated.offset.is_some()
             && stated.instant() == kept.instant()
             && stated.second == kept.second
     })

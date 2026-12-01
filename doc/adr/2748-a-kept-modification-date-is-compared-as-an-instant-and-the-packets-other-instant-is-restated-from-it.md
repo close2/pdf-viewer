@@ -1,6 +1,7 @@
 # 2748 — A kept `/ModDate` is compared as an instant, and the packet's other instant is restated from it
 
 Session 1968, a single archive round.
+**Section 2's rule on a zone stated on one side only is superseded by ADR 4145** (Issue #251).
 Status: accepted and built in `pdf-transform` (`archive/prepare/metadata.rs`: `names_the_same_instant`,
 `xmp_date`, `information_date`, `RESTATED`, `Information::restated_modification` and
 `restated_history`, the cut in `prepare_metadata`; `archive/prepare.rs`: `NO_PLACE_TO_RECORD_A_DATE`;

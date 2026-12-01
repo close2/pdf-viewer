@@ -930,7 +930,10 @@ ISO 19005-2 6.2.4.3, ISO 19005-4 6.2.4.3 · all six · today **built**: the outp
   file paints grey, an `ICCBased` `/DefaultGray` over `data/icc/quorra-srgb-grey.icc` (sRGB's tone
   curve) states the grey the window drew, a statement and no loss. It is withheld from a file that
   composites grey in four components (a soft mask built of grey), where the black ink is what the
-  source drew too, and the `DeviceGray` row's sentence then says the greys move.
+  source drew too, and from one whose content the survey could not walk to its end. There the
+  greys drawn outside such a group move to the ink, which is the loss `grey-as-the-press-black`
+  (ADR 4146): `as-if-printed` takes it (a print on that press draws them so), `state-every-loss`
+  states it on the appended page, and every other shipped profile refuses.
 - **The operator's press, named once** (A784, ADRs 2704 and 2705) — `[profile] press =
   "<file.icc>"` in an operator's configuration, a relative path taken from that file's directory,
   stands in for GRACoL wherever `press-assumed` is taken: the intent ADR 2701 writes and the
@@ -1264,7 +1267,11 @@ session 971**
   after the first — so the first box is the used one by the core part's own rule, and a file
   written to that edition is exactly the file that fails ISO 19005's *exactly one marked best* for
   no other reason. Any other shape — two marked best, or a mixture — is refused, because that is
-  the ranking session 962 refused and it stays refused.
+  the ranking session 962 refused. **Both rules give way to the box this viewer drew**: where the
+  dictionary states no `/ColorSpace` and this viewer draws one of the boxes, §7.4.9's own ranking
+  (precedence, then approximation, then the first drawn — `pdf_model::image::jpx_drawn_specification`,
+  the function the window draws with) has chosen it already, and the box kept is that one, so the
+  output draws as the source drew (ADR 4144).
 - **What it costs, and why it is an Ask rather than owed.** §7.4.9 makes the removed boxes a
   fallback chain: *"[i]f the colour space is given by an unsupported ICC profile, the next lower
   colour space, in terms of precedence and approximation value, shall be used."* A processor that

@@ -189,6 +189,7 @@ mod report;
 mod rewrite;
 mod roles;
 mod settle;
+mod shown_alternates;
 mod signatures;
 mod sites;
 mod smoothing;

@@ -1074,20 +1074,7 @@ fn jpx_colour_choice(data: &[u8], declared: bool, sycc: Sycc) -> JpxColourChoice
             extended: None,
         };
     }
-    let mut ranked: Vec<(usize, &crate::jpeg2000::ColourSpecification<'_>)> =
-        headers.colour.iter().enumerate().collect();
-    ranked.sort_by_key(|(index, colour)| {
-        let approximation = if colour.approximation == 0 {
-            u8::MAX
-        } else {
-            colour.approximation
-        };
-        (std::cmp::Reverse(colour.precedence), approximation, *index)
-    });
-    let kept = ranked.into_iter().find_map(|(index, colour)| {
-        jpx_drawn(colour, &headers, sycc).map(|drawn| (index, colour, drawn))
-    });
-    let Some((index, colour, drawn)) = kept else {
+    let Some((index, colour, drawn)) = jpx_ranked_drawn(&headers, sycc) else {
         return JpxColourChoice {
             data: std::borrow::Cow::Owned(headers.keeping_colour(data, None, None)),
             space: None,
@@ -1119,6 +1106,48 @@ fn jpx_colour_choice(data: &[u8], declared: bool, sycc: Sycc) -> JpxColourChoice
         space,
         extended: None,
     }
+}
+
+/// The colour specification §7.4.9's ranking keeps among those this crate draws: by precedence,
+/// then by approximation (1 best, 4 worst, and part 1's 0 after those), then in file order, the
+/// first [`jpx_drawn`] answers. `None` where it draws none, which leaves the codec's own fallback.
+fn jpx_ranked_drawn<'h, 'a>(
+    headers: &'h crate::jpeg2000::Headers<'a>,
+    sycc: Sycc,
+) -> Option<(
+    usize,
+    &'h crate::jpeg2000::ColourSpecification<'a>,
+    JpxDrawn,
+)> {
+    let mut ranked: Vec<(usize, &crate::jpeg2000::ColourSpecification<'_>)> =
+        headers.colour.iter().enumerate().collect();
+    ranked.sort_by_key(|(index, colour)| {
+        let approximation = if colour.approximation == 0 {
+            u8::MAX
+        } else {
+            colour.approximation
+        };
+        (std::cmp::Reverse(colour.precedence), approximation, *index)
+    });
+    ranked.into_iter().find_map(|(index, colour)| {
+        jpx_drawn(colour, headers, sycc).map(|drawn| (index, colour, drawn))
+    })
+}
+
+/// Which of a `JPXDecode` image's colour specification boxes this crate draws its samples
+/// through, as its index among the boxes [`crate::jpeg2000::Headers::parse`] reads, where the
+/// image's dictionary states no `/ColorSpace` (ISO 32000-2 §7.4.9).
+///
+/// It is the choice [`jpx_samples`] makes, by the same function, so a caller that keeps one box
+/// and removes the others — the PDF/A converter's colour-specification remedy — keeps the box
+/// this viewer drew. `None` where the data is not read, states no box, or states none this crate
+/// draws, in which case §7.4.9's device-space fallback is what was drawn.
+#[must_use]
+pub fn jpx_drawn_specification(data: &[u8]) -> Option<usize> {
+    // not a repair: data whose headers do not parse states no box this crate draws, which is what
+    // `None` answers, and `jpx_colour_choice` leaves such data to the codec the same way.
+    let headers = crate::jpeg2000::Headers::parse(data).ok()?;
+    jpx_ranked_drawn(&headers, Sycc::ByAnnexC).map(|(index, _, _)| index)
 }
 
 /// How this crate draws a colour specification it draws at all.
