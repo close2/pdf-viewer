@@ -849,6 +849,10 @@ impl App {
             }
             // The trusted lists' fetch, under the level the menu holds (ADR 2886).
             viewer_host::WindowAct::TrustedLists => self.fetch_trusted_lists(),
+            // The revocation status fetched under the same level, and what was fetched saved into
+            // the document by the core's save (ADR 4216).
+            viewer_host::WindowAct::FetchRevocation => self.fetch_revocation(),
+            viewer_host::WindowAct::SaveRevocation => self.dispatch(Command::SaveRevocation),
             viewer_host::WindowAct::SignedRevision => self.show_signed_revision(),
             viewer_host::WindowAct::FreeText => {
                 self.drawing = if self.drawing.is_some() {

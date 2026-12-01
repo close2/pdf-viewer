@@ -101,6 +101,7 @@ pub mod revision;
 pub mod revocation;
 pub mod saml;
 pub mod signature;
+pub mod store_update;
 pub mod timestamp;
 pub mod trust;
 pub mod trusted_list;

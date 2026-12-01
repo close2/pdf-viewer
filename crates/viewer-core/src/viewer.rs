@@ -743,6 +743,7 @@ impl Viewer {
             Command::Undo => self.move_cursor(-1, events),
             Command::Redo => self.move_cursor(1, events),
             Command::Save => self.save(events),
+            Command::SaveRevocation => self.save_revocation(events),
             Command::OpenSignedRevision { id, of, signature } => {
                 self.open_signed_revision(id, of, signature, events);
             }

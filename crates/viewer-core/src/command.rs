@@ -756,6 +756,19 @@ pub enum Command {
     /// this crate has no filesystem, which is also what lets a confined process with none still
     /// produce a saved file.
     Save,
+    /// Write what a host fetched for the focused document's signatures
+    /// ([`Self::RevocationMaterial`]) into §12.8.4.3's document security store, and then save.
+    ///
+    /// **A separate verb from [`Self::Save`], and [`Self::Save`] is what carries it out**: the
+    /// fetched material is kept beside the document until a reader asks for it to be in the file,
+    /// and from then on every save of the document appends one more §7.5.6 update after its own,
+    /// extending the store the file holds with whatever it does not hold yet — so a later save
+    /// cannot write a file without what the reader once put in it. The producer's bytes and the
+    /// store's own entries stay as they were (ADR 4215).
+    ///
+    /// Answered as [`Self::Save`] is, with [`crate::Event::Saved`] and [`crate::Event::Reported`]
+    /// saying what the store gained; with nothing fetched, a sentence saying so and nothing written.
+    SaveRevocation,
     /// Ask the focused document what it says about *itself*, and be told in words.
     ///
     /// Answered with [`crate::Event::Reported`] carrying `crate::notes::about`'s clauses

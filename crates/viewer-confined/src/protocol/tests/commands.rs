@@ -257,6 +257,7 @@ fn every_carried_command_round_trips() {
             name: "attachment.txt".to_owned(),
         },
         Command::Save,
+        Command::SaveRevocation,
         // What the document says about itself, asked for rather than done by the open
         // (ADR 1044).
         Command::Report,

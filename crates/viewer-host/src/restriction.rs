@@ -87,6 +87,9 @@ pub enum Subject {
     /// The European Union's trusted lists, which would be fetched from the servers that publish
     /// them (ADR 2886).
     TrustedLists,
+    /// A signer's revocation status, which would be fetched from the locations the certificates
+    /// name (ADR 4202).
+    Revocation,
     /// §O.2.1's `ef`, which would open a file carried inside the document.
     Embedded,
     /// A document's scripts, which would run in a confined worker (RFC 0008 section 6.3).
@@ -111,6 +114,7 @@ impl Subject {
             Self::Fetch => "Fetch this form data?",
             Self::Policy => "Fetch this signature policy?",
             Self::TrustedLists => "Update the trusted lists?",
+            Self::Revocation => "Fetch the revocation status?",
             Self::Embedded => "Open this embedded document?",
             Self::Scripts => "Run this document's scripts?",
             Self::Media => "Play this media clip?",

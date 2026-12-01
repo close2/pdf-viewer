@@ -4617,9 +4617,9 @@ note = "The introduction to the DSS, whose entries are §12.8.4.3's. Its `shall`
 clause = "12.8.4.3"
 title = "Document Security Store (DSS)"
 status = "implemented"
-code = ["crates/pdf-signature/src/signature/security_store.rs", "crates/pdf-signature/src/revocation.rs"]
-test = ["crates/pdf-signature/src/signature.rs::a_documents_own_declaration_can_be_held_against_it"]
-note = "Table 261 whole: `/Certs`, `/CRLs`, `/OCSPs` and `/VRI`, each counted. The `/VRI` keys are \"the base-16-encoded (uppercase) SHA-1 digest of the signature to which it applies\", which this reader does not compute — it counts the entries, since what a caller can act on is how many signatures somebody has already validated."
+code = ["crates/pdf-signature/src/signature/security_store.rs", "crates/pdf-signature/src/revocation.rs", "crates/pdf-signature/src/store_update.rs"]
+test = ["crates/pdf-signature/src/signature.rs::a_documents_own_declaration_can_be_held_against_it", "crates/pdf-signature/src/store_update/tests.rs::a_store_is_extended_and_what_it_held_stays", "crates/viewer-core/tests/fetched_revocation.rs::the_fetched_material_saved_into_the_store_answers_the_status_on_reopening"]
+note = "Table 261 whole: `/Certs`, `/CRLs`, `/OCSPs` and `/VRI`, each counted. The `/VRI` keys are \"the base-16-encoded (uppercase) SHA-1 digest of the signature to which it applies\", which this reader does not compute — it counts the entries, since what a caller can act on is how many signatures somebody has already validated. **Written as well as read** (`store_update`, ADR 4215): what a host fetched for the signatures extends the store by one §7.5.6 update after the save's own, so \"the DSS/VRI update shall be done later than the signature update\" holds; every entry and `/VRI` the store held stays, so \"All validation material referenced in VRI entries is included in DSS entries too\" stays true; no `/VRI` is added, on \"The inclusion of VRI dictionary entries is optional.\""
 
 [[clause]]
 clause = "12.8.4.4"

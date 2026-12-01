@@ -301,12 +301,16 @@ pub enum ActKind {
     SignedRevision = 24,
     /// Put the preferences dialogue up: in a window, a `QUORRA_OWED_PREFERENCES` (ADR 4191).
     Preferences = 25,
+    /// Fetch the focused document's signers' revocation status (ADR 4216).
+    FetchRevocation = 26,
+    /// Save what was fetched into the document's security store (ADR 4216).
+    SaveRevocation = 27,
 }
 
 impl ActKind {
     /// How many acts this build answers with: `QUORRA_ACT_COUNT`. Not part of `quorra_abi_check`,
     /// for [`KeyKind::COUNT`]'s reason; `quorra_act_name` names one a caller has no arm for.
-    pub const COUNT: u32 = 26;
+    pub const COUNT: u32 = 28;
 
     /// The act a window act is, and the distance [`WindowAct::ScrollBy`] carries (zero for every
     /// other). Exhaustive with no catch-all arm.
@@ -337,6 +341,8 @@ impl ActKind {
             WindowAct::TrustedLists => Self::TrustedLists,
             WindowAct::SignedRevision => Self::SignedRevision,
             WindowAct::Preferences => Self::Preferences,
+            WindowAct::FetchRevocation => Self::FetchRevocation,
+            WindowAct::SaveRevocation => Self::SaveRevocation,
         };
         (kind, 0.0)
     }
@@ -371,6 +377,8 @@ impl ActKind {
             23 => Self::TrustedLists,
             24 => Self::SignedRevision,
             25 => Self::Preferences,
+            26 => Self::FetchRevocation,
+            27 => Self::SaveRevocation,
             _ => return None,
         })
     }
@@ -405,6 +413,8 @@ impl ActKind {
             Self::TrustedLists => "TrustedLists\0",
             Self::SignedRevision => "SignedRevision\0",
             Self::Preferences => "Preferences\0",
+            Self::FetchRevocation => "FetchRevocation\0",
+            Self::SaveRevocation => "SaveRevocation\0",
         }
     }
 

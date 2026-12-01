@@ -67,6 +67,14 @@ pub(crate) enum Pending {
         /// The locations the core answered with when the question was put.
         references: Vec<String>,
     },
+    /// The focused document's signers' revocation status, answered by fetching it from every
+    /// location the question named (ADR 4216).
+    Revocation {
+        /// The document whose certificates name them.
+        document: viewer_core::DocumentId,
+        /// The locations the core answered with when the question was put.
+        locations: Vec<String>,
+    },
     /// A file a document named, answered by reading it and supplying it (ADRs 1227, 1239).
     RemoteDocument {
         /// Which of the three purposes asked, so that the answer goes back to the right one.

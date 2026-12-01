@@ -793,6 +793,8 @@ fn the_keyboard(expected: &mut BTreeMap<String, i64>) {
         ("TRUSTED_LISTS", ActKind::TrustedLists),
         ("SIGNED_REVISION", ActKind::SignedRevision),
         ("PREFERENCES", ActKind::Preferences),
+        ("FETCH_REVOCATION", ActKind::FetchRevocation),
+        ("SAVE_REVOCATION", ActKind::SaveRevocation),
     ] {
         expected.insert(format!("QUORRA_ACT_{name}"), i64::from(kind.code()));
     }
