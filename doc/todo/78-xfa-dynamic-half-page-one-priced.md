@@ -266,8 +266,9 @@ the file's pages dropped first, on the example's clock and not the gate child's 
 | `xfa_bug1718740` | 13.39 / 10.00 | 107.8 / 88.0 | 70.0 / 48.8 |
 
 The clock column is the loaded machine's (loads of 20 to 60) and moves by more than the cuts on issue13679; the
-instruction column is the one to read. What is left is `xmlparser`'s tokenizer, 43 % of dhl's read, and the
-Flate decode, 24 %.
+instruction column is the one to read. The tokenizer, 43 % of dhl's read here, is the module's own since ADR
+4211, which takes the four reads a further 23 to 29 % of their instructions (dhl 262.4 → 197.4) and leaves the
+Flate decode, the shared filter's and now 32 % of dhl's read.
 
 **After the cuts, on the gate's own children** (ADR 4119): the gate's `PDFVIEWER_LAUNCH_XFA_READ`, which reads,
 opens and merges on a thread beside the open, holding the file as the gate's open does. Two sittings of nine on

@@ -3,14 +3,20 @@
 //! The ranges are the point. RFC 0011 section 5's second step writes a `datasets` packet in which
 //! the values a person changed are new and every other byte is the producer's, so the writer
 //! splices into the packet's own text rather than serialising a tree of its own: a value it never
-//! touched cannot come back reformatted, re-namespaced or re-escaped. Reading is
-//! `xmlparser`'s, the tokenizer XMP and XFDF already use, under the depth and element budgets
-//! below, because a packet is a stream's decoded bytes and as hostile as any (principle 3).
+//! touched cannot come back reformatted, re-namespaced or re-escaped. The prolog is read by
+//! `xmlparser`, the tokenizer XMP and XFDF already use, and the root element by [`tokens`], which
+//! accepts what `xmlparser` accepts and reads each character once (ADR 4211); both under the depth
+//! and element budgets below, because a packet is a stream's decoded bytes and as hostile as any
+//! (principle 3).
+
+mod tokens;
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::sync::Arc;
+
+use tokens::Token;
 
 /// The deepest element nesting this module follows.
 ///
@@ -93,14 +99,57 @@ impl std::fmt::Display for Name {
     }
 }
 
+/// How many names [`Names`] keeps at hand in front of its table.
+const RECENT: usize = 64;
+
 /// The names one [`parse`] has handed out, by spelling; dropped with the parse.
-#[derive(Default)]
-struct Names<'text>(HashMap<&'text str, Name>);
+///
+/// A packet spells the same few names over and over, so a name is first looked for in a small
+/// array of the names last handed out, at a slot chosen from its length and its first and last
+/// bytes, and compared there; only a name not found there is hashed. The table keeps its
+/// hasher's resistance to a packet built so that its names collide, which a cheaper hash would
+/// give up; the array costs a comparison instead (ADR 4211).
+struct Names<'text> {
+    /// Every name handed out, by spelling.
+    table: HashMap<&'text str, Name>,
+    /// The name last handed out at each slot.
+    recent: [Option<Name>; RECENT],
+}
+
+impl Default for Names<'_> {
+    fn default() -> Self {
+        Self {
+            table: HashMap::new(),
+            recent: [const { None }; RECENT],
+        }
+    }
+}
 
 impl<'text> Names<'text> {
     /// The one [`Name`] spelled `spelling`.
     fn get(&mut self, spelling: &'text str) -> Name {
-        self.0
+        let bytes = spelling.as_bytes();
+        let first = bytes.first().map_or(0, |&byte| usize::from(byte));
+        let last = bytes.last().map_or(0, |&byte| usize::from(byte));
+        let slot = spelling
+            .len()
+            .wrapping_mul(31)
+            .wrapping_add(first.wrapping_mul(7))
+            ^ last;
+        let Some(recent) = self.recent.get_mut(slot % RECENT) else {
+            return Self::held(&mut self.table, spelling);
+        };
+        if let Some(name) = recent.as_ref().filter(|name| name.as_str() == spelling) {
+            return name.clone();
+        }
+        let name = Self::held(&mut self.table, spelling);
+        *recent = Some(name.clone());
+        name
+    }
+
+    /// The table's [`Name`] spelled `spelling`, made the first time it is asked for.
+    fn held(table: &mut HashMap<&'text str, Name>, spelling: &'text str) -> Name {
+        table
             .entry(spelling)
             .or_insert_with(|| Name(Arc::from(spelling)))
             .clone()
@@ -140,15 +189,15 @@ pub(crate) struct Element {
 }
 
 impl Element {
-    /// An element whose start tag begins with `span` (`<` and the name), before its attributes,
-    /// children and end are read.
+    /// An element whose start tag begins with `span` (`<` and the name `spelled`), before its
+    /// attributes, children and end are read.
     fn opened<'text>(
         local: &'text str,
-        span: xmlparser::StrSpan<'text>,
+        spelled: &'text str,
+        span: &Range<usize>,
         names: &mut Names<'text>,
     ) -> Self {
         let local = names.get(local);
-        let spelled = span.as_str().trim_start_matches('<');
         // The local name is the end of the qualified one, so a name of the same length is the
         // same name: an unprefixed element, every element of a template, is one lookup and not
         // two, 3 to 5 % of a template read's instructions (ADR 4107).
@@ -163,9 +212,9 @@ impl Element {
             attributes: Vec::new(),
             children: Vec::new(),
             text: String::new(),
-            start: span.start(),
-            start_end: span.end()..span.end(),
-            end: span.end(),
+            start: span.start,
+            start_end: span.end..span.end,
+            end: span.end,
             declarations: Vec::new(),
             content: None,
             instructions: Vec::new(),
@@ -182,7 +231,7 @@ impl Element {
 }
 
 /// A packet's elements, in document order.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Tree {
     /// Every element; an element's index is its position in document order.
     pub(crate) elements: Vec<Element>,
@@ -265,6 +314,9 @@ impl Tree {
 pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, XmlError> {
     let text = std::str::from_utf8(bytes).map_err(|_| XmlError::NotUtf8)?;
     let mut elements: Vec<Element> = Vec::new();
+    let Some(root) = root(text)? else {
+        return Ok(Tree::default());
+    };
     let mut open: Vec<usize> = Vec::new();
     // Where the content of each open element starts, beside `open`.
     let mut content_from: Vec<usize> = Vec::new();
@@ -276,10 +328,14 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, XmlError> {
     // where the template's average is under two: 3.0 MiB of `xfa_dhl_shipment`'s template read
     // where 1.2 are used (ADR 4107).
     let mut attributes: Vec<(Name, String)> = Vec::new();
-    for token in xmlparser::Tokenizer::from(text) {
+    for token in tokens::Tokens::from_root(text, root) {
         let token = token.map_err(|error| XmlError::Malformed(error.to_string()))?;
         match token {
-            xmlparser::Token::ElementStart { local, span, .. } => {
+            Token::ElementStart {
+                local,
+                qualified,
+                span,
+            } => {
                 if elements.len() >= MAX_ELEMENTS {
                     return Err(XmlError::TooMany);
                 }
@@ -290,73 +346,67 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, XmlError> {
                 if let Some(parent) = open.last().and_then(|&parent| elements.get_mut(parent)) {
                     parent.children.push(index);
                 }
-                elements.push(Element::opened(local.as_str(), span, &mut names));
+                elements.push(Element::opened(local, qualified, &span, &mut names));
                 open.push(index);
-                content_from.push(span.end());
+                content_from.push(span.end);
             }
-            xmlparser::Token::Attribute {
+            Token::Attribute {
                 prefix,
                 local,
                 value,
-                ..
+                references,
             } => {
                 let element = open
                     .last()
                     .and_then(|&index| elements.get_mut(index))
                     .ok_or_else(unbalanced)?;
                 let mut expanded = String::with_capacity(value.len());
-                kept_reference |= crate::xmp::unescape_noting(value.as_str(), &mut expanded);
-                if let Some(declared) = declared(prefix.as_str(), local.as_str()) {
+                kept_reference |= expand(value, references, &mut expanded);
+                if let Some(declared) = declared(prefix, local) {
                     element.declarations.push((declared, expanded.clone()));
                 }
-                attributes.push((names.get(local.as_str()), expanded));
+                attributes.push((names.get(local), expanded));
             }
-            xmlparser::Token::ElementEnd { end, span } => match end {
-                xmlparser::ElementEnd::Open => {
-                    let element = open
-                        .last()
-                        .and_then(|&index| elements.get_mut(index))
-                        .ok_or_else(unbalanced)?;
-                    element.start_end = span.range();
-                    element.attributes = moved(&mut attributes);
-                    if let Some(from) = content_from.last_mut() {
-                        *from = span.end();
-                    }
+            Token::Open { span } => {
+                let element = open
+                    .last()
+                    .and_then(|&index| elements.get_mut(index))
+                    .ok_or_else(unbalanced)?;
+                element.attributes = moved(&mut attributes);
+                if let Some(from) = content_from.last_mut() {
+                    *from = span.end;
                 }
-                xmlparser::ElementEnd::Empty => {
-                    let index = open.pop().ok_or_else(unbalanced)?;
-                    content_from.pop();
-                    let element = elements.get_mut(index).ok_or_else(unbalanced)?;
-                    element.start_end = span.range();
-                    element.attributes = moved(&mut attributes);
-                    element.end = span.end();
+                element.start_end = span;
+            }
+            Token::Empty { span } => {
+                let index = open.pop().ok_or_else(unbalanced)?;
+                content_from.pop();
+                let element = elements.get_mut(index).ok_or_else(unbalanced)?;
+                element.attributes = moved(&mut attributes);
+                element.end = span.end;
+                element.start_end = span;
+            }
+            Token::Close {
+                prefix,
+                local,
+                span,
+            } => {
+                let index = open.pop().ok_or_else(unbalanced)?;
+                let from = content_from.pop().ok_or_else(unbalanced)?;
+                let element = elements.get_mut(index).ok_or_else(unbalanced)?;
+                // The tokenizer does not pair end tags with start tags; a mismatch is a packet
+                // whose structure is not the one its text claims, and a splice into it would
+                // land somewhere nobody meant.
+                if !closes(&element.qualified, prefix, local) {
+                    return Err(mismatched(&element.qualified, prefix, local));
                 }
-                xmlparser::ElementEnd::Close(prefix, local) => {
-                    let index = open.pop().ok_or_else(unbalanced)?;
-                    let from = content_from.pop().ok_or_else(unbalanced)?;
-                    let element = elements.get_mut(index).ok_or_else(unbalanced)?;
-                    // The tokenizer does not pair end tags with start tags; a mismatch is a packet
-                    // whose structure is not the one its text claims, and a splice into it would
-                    // land somewhere nobody meant.
-                    if !closes(&element.qualified, prefix.as_str(), local.as_str()) {
-                        let closing = if prefix.is_empty() {
-                            local.as_str().to_owned()
-                        } else {
-                            format!("{}:{}", prefix.as_str(), local.as_str())
-                        };
-                        return Err(XmlError::Malformed(format!(
-                            "<{}> is closed by </{closing}>",
-                            element.qualified
-                        )));
-                    }
-                    // Nothing is added to an element's text once it is closed, and its text
-                    // grew by doubling as its pieces were met: a script's or an image's text
-                    // held up to twice its length (ADR 4107).
-                    element.text.shrink_to_fit();
-                    element.content = Some(from..span.start());
-                    element.end = span.end();
-                }
-            },
+                // Nothing is added to an element's text once it is closed, and its text
+                // grew by doubling as its pieces were met: a script's or an image's text
+                // held up to twice its length (ADR 4107).
+                element.text.shrink_to_fit();
+                element.content = Some(from..span.start);
+                element.end = span.end;
+            }
             other => {
                 kept_reference |= content(
                     open.last().and_then(|&index| elements.get_mut(index)),
@@ -365,7 +415,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, XmlError> {
             }
         }
     }
-    // `xmlparser` hands back the tokens of a truncated packet without complaint (the same
+    // The tokens of a truncated packet end without complaint, as `xmlparser`'s do (the same
     // reason `xfdf::read` checks its balance).
     if !open.is_empty() {
         return Err(XmlError::Malformed("an element is left open".to_owned()));
@@ -388,6 +438,16 @@ fn closes(qualified: &str, prefix: &str, local: &str) -> bool {
             .and_then(|rest| rest.strip_prefix(':'))
             .is_some_and(|rest| rest == local)
     }
+}
+
+/// The refusal of an end tag of `prefix` and `local` that does not close `qualified`.
+fn mismatched(qualified: &Name, prefix: &str, local: &str) -> XmlError {
+    let closing = if prefix.is_empty() {
+        local.to_owned()
+    } else {
+        format!("{prefix}:{local}")
+    };
+    XmlError::Malformed(format!("<{qualified}> is closed by </{closing}>"))
 }
 
 /// Everything in `scratch`, moved into a list of its own allocated at their number; `scratch`
@@ -414,24 +474,49 @@ fn declared(prefix: &str, local: &str) -> Option<String> {
 /// expanded and CDATA taken as written, and a processing instruction, up to
 /// [`MAX_INSTRUCTIONS`]. Any other token adds nothing. Answers whether a reference no entity
 /// defines was kept as written.
-fn content(element: Option<&mut Element>, token: &xmlparser::Token<'_>) -> bool {
+fn content(element: Option<&mut Element>, token: &Token<'_>) -> bool {
     let Some(element) = element else {
         return false;
     };
     match token {
-        xmlparser::Token::Text { text } => {
-            return crate::xmp::unescape_noting(text.as_str(), &mut element.text);
+        Token::Text { text, references } => {
+            return expand(text, *references, &mut element.text);
         }
-        xmlparser::Token::Cdata { text, .. } => element.text.push_str(text.as_str()),
-        xmlparser::Token::ProcessingInstruction {
-            target, content, ..
-        } if element.instructions.len() < MAX_INSTRUCTIONS => element.instructions.push((
-            target.as_str().to_owned(),
-            content.map_or_else(String::new, |content| content.as_str().to_owned()),
-        )),
+        Token::Cdata(text) => element.text.push_str(text),
+        Token::Instruction { target, content } if element.instructions.len() < MAX_INSTRUCTIONS => {
+            element.instructions.push((
+                (*target).to_owned(),
+                content.map_or_else(String::new, str::to_owned),
+            ));
+        }
         _ => {}
     }
     false
+}
+
+/// Appends `written` to `out` with XML's references expanded, answering whether one no entity
+/// defines was kept as written. Text the tokenizer saw no `&` in is copied without a second look
+/// for one (ADR 4211).
+fn expand(written: &str, references: bool, out: &mut String) -> bool {
+    if references {
+        crate::xmp::unescape_noting(written, out)
+    } else {
+        out.push_str(written);
+        false
+    }
+}
+
+/// Where the root element's `<` is, the prolog before it read by `xmlparser`, which refuses a
+/// malformed one: an XML declaration, a document type declaration, comments and processing
+/// instructions (XML 1.0 section 2.8). `None` where the text holds no element.
+fn root(text: &str) -> Result<Option<usize>, XmlError> {
+    for token in xmlparser::Tokenizer::from(text) {
+        let token = token.map_err(|error| XmlError::Malformed(error.to_string()))?;
+        if let xmlparser::Token::ElementStart { span, .. } = token {
+            return Ok(Some(span.start()));
+        }
+    }
+    Ok(None)
 }
 
 /// `text` as XML character data: the three characters markup reserves, and the carriage return,
