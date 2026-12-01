@@ -1400,6 +1400,19 @@ ISO 19005-2 6.2.8.1, ISO 19005-4 6.2.7.1 · all six · **built** (ADR 2498)
 - **Departure** — **B**, and close to free; the inline form below is written inside the content
   stream (ADR 3373).
 
+#### `graphics/no-image-alternates-or-opi`
+ISO 19005-2 6.2.8.1, ISO 19005-4 6.2.7.1 · all six · **built** (ADRs 4143 and 4187)
+
+- **Mitigation** — `/Alternates` and `/OPI` are removed. Where this viewer drew an alternate in
+  place of the base image (ISO 32000-2 8.9.5.4 steps c and d), the alternate it drew is written at
+  the base's object, a statement and no loss, when screen and paper drew the same one. Where they
+  drew different images the window's is written — section 6.9 of both parts has a reader draw the
+  default configuration's state on paper as on screen — and the image the source printed is the
+  loss `printed-rendition`.
+- **From a configuration** — `as-shown` and `state-every-loss` (stated on the appended page) take
+  the loss; `as-if-printed` and the stricter profiles stop, because what the archive keeps is the
+  window's. The loss can be authorised on the command line as `--authorise printed-rendition`.
+
 #### `graphics/inline-image-interpolation-is-off`
 ISO 19005-2 6.2.8.1, ISO 19005-4 6.2.7.1 · all six · **built** under `as-shown` (A978, ADR 3373);
 under `as-if-printed` the page is photographed (ADR 2516)

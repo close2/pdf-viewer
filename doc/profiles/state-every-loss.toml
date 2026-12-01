@@ -264,6 +264,12 @@ try = ["append-statement", "discard"]
 [site."graphics/device-gray-needs-a-default-or-a-current-output-intent"]
 try = ["append-statement", "discard"]
 
+# An image whose Alternates the window drew one way and paper another: the window's rendition is
+# written, and the printed one is the loss `printed-rendition`, stated on the appended page
+# (ADR 4187).
+[site."graphics/no-image-alternates-or-opi"]
+try = ["append-statement", "discard"]
+
 [site."graphics/no-halftone-name"]
 try = ["append-statement", "discard"]
 

@@ -444,6 +444,13 @@ remedy = "discard"
 [site."graphics/no-overprint-mode-one-under-icc-cmyk"]
 remedy = "discard"
 
+# An image whose Alternates the window drew one way and paper another (ISO 32000-2 8.9.5.4 steps c
+# and d): the archive holds the image the window drew at the base's object, and the image the
+# source printed in its place, which the window never showed, is the loss `printed-rendition`
+# (doc/adr/4187).
+[site."graphics/no-image-alternates-or-opi"]
+remedy = "discard"
+
 # ---------------------------------------------------------------------------------------------
 # JPEG 2000 images outside the JPX baseline. A codestream with no boxes around it is given the JP2
 # file structure ISO 32000-2 7.4.9 has the filter expect, its bytes kept (doc/adr/2695); any other

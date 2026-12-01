@@ -1,5 +1,7 @@
 # 4146 — A grey moved to the press's black is the named loss `grey-as-the-press-black`
 
+**Its condition is narrowed by ADR 4188** (the survey records a soft mask's blending space; the loss is stated only where a grey moves).
+
 Session 2427, an archive round. Status: **implemented** (`pdf-transform`: `Loss::GreyAsThePressBlack`,
 `Authorisations::grey_as_the_press_black`, `default_gray::moves_grey`, the `GreyUnderAnyIntent` arm of
 `decide`, two `CONDITIONAL` rows; `doc/profiles/as-if-printed.toml`, `state-every-loss.toml`). Settles ADR

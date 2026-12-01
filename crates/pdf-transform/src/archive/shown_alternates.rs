@@ -24,16 +24,25 @@
 //! The question is asked twice, once as the window draws the page at rest (`Purpose::View`) and
 //! once as it prints (`Purpose::Print`), each under the file's default configuration, because a
 //! PDF/A file carries one image at that object and every reader, on screen or on paper, draws it.
-//! Where the two agree the substitution is exact; where they do not, one rendition is lost
-//! whichever is kept, and that is refused by name rather than chosen ([`SCREEN_AND_PAPER_DIFFER`]).
+//! Where the two agree the substitution is exact.
+//!
+//! # Where screen and paper differ: the screen's, at the loss `printed-rendition`
+//!
+//! One object holds one image, so one rendition goes whichever is kept (`doc/adr/4187`). The
+//! target decides which: ISO 19005-2 section 6.9 has a conforming reader render the file "in the
+//! default state set by the value of the D key", absent instructions to the contrary, and forbids
+//! the `AS` entry through which a configuration changes for printing; ISO 19005-4 section 6.9 has
+//! a conforming processor ignore that entry. A PDF/A file is therefore drawn alike on screen and
+//! on paper, in the default configuration's state as a window shows it at rest, so the window's
+//! rendition is the one written — the alternate step d) drew, or the base where it drew none —
+//! and the image paper drew instead, step c)'s `DefaultForPrinting` alternate or a group a print
+//! event turned on, is the loss [`super::decision::Loss::PrintedRendition`].
 
 use std::collections::BTreeMap;
 
 use pdf_model::optional_content::{Audience, OptionalContent, Purpose, Visibility};
 use pdf_syntax::Document;
 use pdf_syntax::object::{Dictionary, Object, ObjectId};
-
-use super::decision::Because;
 
 /// What the decision says where the drawn alternate takes the base's place.
 pub(super) const ALTERNATE_IN_ITS_PLACE: &str = "an image in this file states Alternates, and \
@@ -44,23 +53,20 @@ pub(super) const ALTERNATE_IN_ITS_PLACE: &str = "an image in this file states Al
      goes is the base image and the other alternates, which a reader switching the groups could \
      have brought back";
 
-/// Why an image drawn differently on screen and on paper is refused.
-pub(super) const SCREEN_AND_PAPER_DIFFER: &str = "an image in this file states Alternates, and \
-     this viewer draws a different one of them, or the base image, on screen than in print \
-     (ISO 32000-2 8.9.5.4 steps c and d). ISO 19005 removes the entry, so the archive carries one \
-     image at that object and every reader draws it in both; keeping either rendition loses the \
-     other, and no loss naming it is built yet";
-
 /// The images to write as their drawn alternate: the base image's object, and the alternate
 /// image's.
 #[derive(Debug, Default)]
 pub(super) struct Shown {
     /// Base image → the alternate image drawn in its place.
     pub(super) at: BTreeMap<ObjectId, ObjectId>,
+    /// Whether some image printed differently from what the window showed, so that the printed
+    /// rendition is gone from the archive.
+    pub(super) printed_differs: bool,
 }
 
-/// Every image `XObject` whose drawn image is one of its alternates, or why one cannot be written.
-pub(super) fn prepare(document: &Document) -> Result<Shown, Because> {
+/// Every image `XObject` whose image the window draws is one of its alternates, and whether paper
+/// draws any image otherwise.
+pub(super) fn prepare(document: &Document) -> Shown {
     let configuration = |purpose| {
         OptionalContent::read(document).map(|mut content| {
             content.reapply(None, &Audience::default(), purpose);
@@ -88,14 +94,12 @@ pub(super) fn prepare(document: &Document) -> Result<Shown, Because> {
         };
         let on_screen = drawn(document, alternates, view.as_ref(), Purpose::View);
         let on_paper = drawn(document, alternates, print.as_ref(), Purpose::Print);
-        if on_screen != on_paper {
-            return Err(Because::NotBuiltYet(SCREEN_AND_PAPER_DIFFER));
-        }
+        shown.printed_differs |= on_screen != on_paper;
         if let Some(alternate) = on_screen {
             shown.at.insert(base, alternate);
         }
     }
-    Ok(shown)
+    shown
 }
 
 /// The alternate image §8.9.5.4's steps c) and d) draw for a base image stating no `/OC`, as the

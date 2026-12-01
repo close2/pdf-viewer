@@ -74,19 +74,28 @@ const COMPOSITED_IN_FOUR: &str = "a DeviceGray colour here is composited in a bl
      separate it through the profile instead and move the mask, so none is written and the grey \
      is drawn as the intent's black ink";
 
+/// Why no `/DefaultGray` is written where every grey is composited in four components.
+const EVERY_GREY_IN_FOUR: &str = "every DeviceGray colour here is composited in a blending space \
+     of four components, where this renderer took it as black ink alone in the source as the \
+     intent takes it in the archive, so none moves; a DefaultGray would separate it through the \
+     profile instead and move it, so none is written";
+
 /// Why the objects could not be numbered.
 const NO_SPARE_OBJECT: &str = "no unused object number was found for the DefaultGray's profile \
      stream and colour space array";
 
 /// Whether a `/DefaultGray` that was not prepared leaves a grey this document draws to move: every
-/// reason but "nothing selects `DeviceGray`" and "the intent is not one this applies beside" does
-/// (`doc/adr/4146`).
+/// reason but "nothing selects `DeviceGray`", "every grey is composited in four components" and
+/// "the intent is not one this applies beside" does (`doc/adr/4146`, `doc/adr/4188`).
 pub(super) fn moves_grey(prepared: &Result<DefaultGray, Because>) -> bool {
     match prepared {
         Ok(_) => false,
-        Err(Because::NotBuiltYet(reason)) => {
-            *reason != NOTHING_IN_GREY && *reason != NOT_BESIDE_AN_ADDED_CMYK_INTENT
-        }
+        Err(Because::NotBuiltYet(reason)) => ![
+            NOTHING_IN_GREY,
+            EVERY_GREY_IN_FOUR,
+            NOT_BESIDE_AN_ADDED_CMYK_INTENT,
+        ]
+        .contains(reason),
         Err(_) => true,
     }
 }
@@ -110,11 +119,10 @@ fn draws_in_grey(survey: &Survey) -> bool {
         })
 }
 
-/// Whether a `DeviceGray` colour this survey walked may be composited in a space of four
-/// components: one painted where ISO 32000-2 §11.3.4's blending space is CMYK, or any in a file
-/// with a transparency group whose `CS` is CMYK — a soft mask's group among them, whose
-/// luminosity §11.5.3 takes in that space whether or not the group is isolated, and which the
-/// survey's blending record does not reach.
+/// Whether a `DeviceGray` colour this survey walked is composited in a space of four components:
+/// one painted where ISO 32000-2 §11.3.4's blending space is CMYK, a soft mask's group stating a
+/// CMYK `CS` among them, whose luminosity §11.5.3 takes in that space whether or not the group is
+/// isolated and which the survey records as the blending space of what it paints (ADR 4188).
 ///
 /// There the source took the grey as §10.4.2.3's black ink alone, and the archive's intent takes
 /// it the same way (ADR 2712), so a soft mask built of it masks as it did; a `/DefaultGray` would
@@ -122,18 +130,37 @@ fn draws_in_grey(survey: &Survey) -> bool {
 /// differently (ADR 2708). The default is one entry per resource dictionary and cannot leave
 /// those greys out, so it is not written at all beside one.
 fn composited_in_four(survey: &Survey) -> bool {
-    let four = |kind: SpaceKind| {
-        matches!(
-            kind,
-            SpaceKind::Device(DeviceFamily::Cmyk)
-                | SpaceKind::Independent(Some(DeviceFamily::Cmyk))
-        )
-    };
     survey
         .device_colours()
         .iter()
         .any(|colour| colour.family == DeviceFamily::Gray && colour.blending.is_some_and(four))
-        || survey.group_spaces().iter().any(|group| four(group.kind))
+}
+
+/// Whether `kind` is a blending space of four components.
+const fn four(kind: SpaceKind) -> bool {
+    matches!(
+        kind,
+        SpaceKind::Device(DeviceFamily::Cmyk) | SpaceKind::Independent(Some(DeviceFamily::Cmyk))
+    )
+}
+
+/// Whether every grey [`draws_in_grey`] counts is composited in four components — painted where
+/// ISO 32000-2 §11.3.4's blending space is CMYK, a soft mask's group among them — and the survey
+/// walked the content to its end, so that no grey drawn under the intent alone moves.
+///
+/// A grey painted outside such a group was drawn as the sRGB grey and would draw as the press's
+/// black ink; so would a group blending in `DeviceGray`, whose result is a grey painted onto its
+/// backdrop. Either makes the withheld default the loss `grey-as-the-press-black`.
+fn every_grey_in_four(survey: &Survey) -> bool {
+    !survey.stopped_short()
+        && survey.device_colours().iter().all(|colour| {
+            colour.family != DeviceFamily::Gray
+                || colour.default.explicit.is_some()
+                || colour.blending.is_some_and(four)
+        })
+        && !survey.group_spaces().iter().any(|group| {
+            group.kind == SpaceKind::Device(DeviceFamily::Gray) && group.default.explicit.is_none()
+        })
 }
 
 /// Prepares the `/DefaultGray`: [`SRGB_GREY`] as a stream, and the `ICCBased` array.
@@ -149,8 +176,12 @@ pub(super) fn prepare(
     if !survey.is_some_and(draws_in_grey) {
         return Err(Because::NotBuiltYet(NOTHING_IN_GREY));
     }
-    if survey.is_some_and(composited_in_four) {
-        return Err(Because::NotBuiltYet(COMPOSITED_IN_FOUR));
+    if let Some(survey) = survey.filter(|survey| composited_in_four(survey)) {
+        return Err(Because::NotBuiltYet(if every_grey_in_four(survey) {
+            EVERY_GREY_IN_FOUR
+        } else {
+            COMPOSITED_IN_FOUR
+        }));
     }
     let missing = Because::NotBuiltYet(NO_SPARE_OBJECT);
     let profile = spare.take(document).ok_or(missing)?;

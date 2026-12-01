@@ -398,6 +398,16 @@ fn pixel(raster: &pdf_render::Raster, x: u32, y: u32) -> [f64; 3] {
 /// `0 0 0 1 k` painted through a `/Luminosity` soft mask whose group states `/CS /DeviceCMYK` and
 /// paints `left` over its left half and `right` over its right.
 fn black_through_a_cmyk_mask(target: Target, left: &str, right: &str) -> Vec<u8> {
+    black_through_a_cmyk_mask_beside(target, left, right, "")
+}
+
+/// [`black_through_a_cmyk_mask`], with `beside` painted on the page first, outside every group.
+fn black_through_a_cmyk_mask_beside(
+    target: Target,
+    left: &str,
+    right: &str,
+    beside: &str,
+) -> Vec<u8> {
     let base = match target {
         Target::Two(_) => Conforming::part_two(),
         Target::Four(_) => Conforming::default(),
@@ -413,7 +423,8 @@ fn black_through_a_cmyk_mask(target: Target, left: &str, right: &str) -> Vec<u8>
         )],
         contents: Some((
             String::new(),
-            b"0 0 0 1 k 0 100 200 100 re f\nq /M gs 0 0 0 1 k 0 0 200 100 re f Q\n".to_vec(),
+            format!("{beside}0 0 0 1 k 0 100 200 100 re f\nq /M gs 0 0 0 1 k 0 0 200 100 re f Q\n")
+                .into_bytes(),
         )),
         ..base
     }
@@ -475,10 +486,48 @@ fn a_grey_painted_into_a_cmyk_mask_masks_by_its_grey_in_the_source_and_the_archi
     // PDF/A file under a CMYK intent to CMYK by that same classic method before the profile, which
     // this reader follows (the owner's A788, ADR 2712): the grey is black ink alone, and the mask
     // is 0.5 again. The sentence the conversion carries says so. No `/DefaultGray` is written
-    // beside a grey that composites in four components, so the grey rows are the named loss
-    // `grey-as-the-press-black`, which a caller authorises (ADR 4146).
+    // beside a grey that composites in four components; every grey here is inside the mask's
+    // group, whose `CS` §11.5.3 composites it in whether or not the group is isolated, so no grey
+    // moves and the grey rows are no loss (`doc/adr/4188`).
     for target in TARGETS {
         let source = black_through_a_cmyk_mask(target, "0.5 g", "0.5 g");
+        let (report, output) = convert(&source, target, Authorisations::default());
+        assert!(
+            !conversion(&report).decided.iter().any(|decided| matches!(
+                decided.decision,
+                Decision::Authorised { losses, .. } | Decision::Unauthorised { losses, .. }
+                    if losses.contains(Loss::GreyAsThePressBlack)
+            )),
+            "{target:?}: no grey moved, so no row names the loss"
+        );
+        let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+        let sentence = intent_sentence(&report, cmyk_row(target));
+        assert!(
+            sentence.contains("black ink alone") && sentence.contains("soft mask"),
+            "{sentence}"
+        );
+        let [before, _] = masks_drawn(&source);
+        let [after, _] = masks_drawn(&output);
+        assert!(
+            (before - 0.5).abs() < 0.01,
+            "{target:?}: the source masked by {before}"
+        );
+        assert!(
+            (after - before).abs() < 0.01,
+            "{target:?}: the archive masked by {after}, the source by {before}"
+        );
+    }
+}
+
+#[test]
+fn a_grey_on_the_page_beside_a_cmyk_mask_is_the_loss_grey_as_the_press_black() {
+    // The same mask, and a `0.5 g` patch painted on the page, outside every group. The grey in the
+    // mask still withholds the `/DefaultGray`, so the intent alone draws the patch as the press's
+    // black ink where the source drew the sRGB grey: the loss `grey-as-the-press-black`, which a
+    // caller authorises (ADR 4146, narrowed by ADR 4188).
+    for target in TARGETS {
+        let source =
+            black_through_a_cmyk_mask_beside(target, "0.5 g", "0.5 g", "0.5 g 0 0 1 1 re f\n");
         let (_, output) = convert(&source, target, Authorisations::default());
         assert!(
             output.is_none(),
@@ -498,20 +547,42 @@ fn a_grey_painted_into_a_cmyk_mask_masks_by_its_grey_in_the_source_and_the_archi
             "{target:?}: the grey row names the loss"
         );
         let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
-        let sentence = intent_sentence(&report, cmyk_row(target));
-        assert!(
-            sentence.contains("black ink alone") && sentence.contains("soft mask"),
-            "{sentence}"
-        );
         let [before, _] = masks_drawn(&source);
         let [after, _] = masks_drawn(&output);
         assert!(
-            (before - 0.5).abs() < 0.01,
-            "{target:?}: the source masked by {before}"
-        );
-        assert!(
             (after - before).abs() < 0.01,
             "{target:?}: the archive masked by {after}, the source by {before}"
+        );
+    }
+}
+
+#[test]
+fn a_grey_on_the_page_beside_a_cmyk_mask_painting_no_grey_keeps_its_default() {
+    // The `DeviceCMYK` mask group paints ink alone, so no grey is composited in four components,
+    // and the grey on the page takes the `/DefaultGray` of the window's grey, a statement and no
+    // loss (ADR 4066; the survey records the mask group's blending, ADR 4188).
+    for target in TARGETS {
+        let source = black_through_a_cmyk_mask_beside(
+            target,
+            "0 0 0 0.5 k",
+            "0 0 0 0.5 k",
+            "0.5 g 0 0 1 1 re f\n",
+        );
+        let (report, output) = convert(&source, target, Authorisations::default());
+        assert!(
+            conversion(&report).decided.iter().any(|decided| matches!(
+                decided.decision,
+                Decision::Stated {
+                    rewrite: Rewrite::DefaultGray,
+                    ..
+                }
+            )),
+            "{target:?}: the grey rows state the default"
+        );
+        let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+        assert!(
+            largest_difference(&source, &output) <= 1,
+            "{target:?}: the archive draws as its source"
         );
     }
 }

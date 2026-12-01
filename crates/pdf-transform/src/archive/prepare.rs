@@ -295,8 +295,8 @@ pub(super) struct Prepared {
     /// The `/DefaultGray` to write beside a CMYK intent this conversion adds, or why one cannot
     /// be (`doc/adr/4066`). Prepared after the survey, which says whether anything is grey.
     pub(super) default_gray: Result<super::default_gray::DefaultGray, Because>,
-    /// The images written as the alternate this viewer drew in their place, or why one cannot be
-    /// (`doc/adr/4143`).
+    /// The images written as the alternate the window drew in their place, and whether paper drew
+    /// one otherwise (`doc/adr/4143`, `doc/adr/4187`); `Err` where the row was not asked.
     pub(super) shown_alternates: Result<super::shown_alternates::Shown, Because>,
     /// The `/DefaultCMYK` over the operator's press profile, or why one cannot be
     /// (`doc/adr/2130`).
@@ -925,7 +925,7 @@ impl Prepared {
             (false, _) => Err(Because::NotBuiltYet(NOT_ASKED_FOR)),
         };
         let shown_alternates = if wanted(Rewrite::ImageAlternatesAndOpi) {
-            super::shown_alternates::prepare(document)
+            Ok(super::shown_alternates::prepare(document))
         } else {
             Err(Because::NotBuiltYet(NOT_ASKED_FOR))
         };

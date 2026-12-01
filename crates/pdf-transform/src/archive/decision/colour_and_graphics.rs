@@ -660,6 +660,13 @@ pub(super) const CONDITIONAL: &[(&str, Conditional)] = &[
         "graphics/device-gray-needs-a-default-or-a-current-output-intent",
         Conditional::PerDocument(Losses::one(Loss::GreyAsThePressBlack)),
     ),
+    // ISO 19005-2 section 6.2.8.1, ISO 19005-4 section 6.2.7.1: removing `/Alternates` is
+    // mechanical, or states the alternate the window drew in the base's place, and where paper
+    // drew another image it is `printed-rendition` (`doc/adr/4187`).
+    (
+        "graphics/no-image-alternates-or-opi",
+        Conditional::PerDocument(Losses::one(Loss::PrintedRendition)),
+    ),
 ];
 
 /// This family's rows of [`super::SHAPES`].
