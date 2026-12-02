@@ -1,0 +1,194 @@
+[
+ {
+  "id": "2480-F01",
+  "kind": "spec-divergence",
+  "severity": "medium",
+  "principle": "CLAUDE.md principle 5; principle 1 (no silent wrong value)",
+  "clauses": [
+   "XFA 3.3 p. 1056",
+   "XFA 3.3 p. 1057",
+   "XFA 3.3 p. 1062",
+   "XFA 3.3 p. 1072"
+  ],
+  "summary": "A number that overflows to an infinity becomes a value instead of raising the error exception. Page 1057 says that any intermediate expression evaluating to NaN, +Inf or -Inf raises an error exception, and page 1062 says FormCalc then terminates. (a) A number literal past the largest double, `1e999`, is parsed by `str::parse` to +Inf. The lexer, the parser and `operand` pass it on unchecked, so `run(\"1e999\")` returns `Ok(Number(inf))`, and `x = 1e999` hands +Inf to `Host::assign`. (b) The `for` loop's step arithmetic, `current + step` or `current - step`, is stored in the loop variable with no `finite` check, so `downto` with a negative step of 1e308 gives the variable +Inf. The operators (`binary`, `unary`) and `Sum` do check, through `finite`. These sites are the ones that do not.",
+  "code": "crates/pdf-formcalc/src/lex.rs:366-396 (number: the parse yields inf); crates/pdf-formcalc/src/parse.rs:597; crates/pdf-formcalc/src/eval.rs:521 (Expr::Number), 456-466 (for_body's next)",
+  "source": "Read here against pages 1056-1057 and 1062. No test names an overflowing literal: `grep -rn 'e999\\|e400\\|e309' crates/pdf-formcalc` finds none.",
+  "failing_test": "pdf-formcalc `tests/chapter_25.rs`: `an_overflowing_literal_raises_an_error_exception`. It asserts that `run(\"1e999\")` and `run(\"-1e999\")` are `Err(Stop::Exception(_))`, and that `run(\"x = 1e999\")` makes no assignment on the test host. Also `a_for_step_that_overflows_raises_an_error_exception`: `var i = 0 for i = 1e308 downto 0 step -1e308 do if (i > 1e308) then break endif endfor i` is `Err(Stop::Exception(_))`, where today it is `Ok(Number(inf))`.",
+  "change": "Route `Expr::Number` through `finite` in `operand`, or refuse a non-finite literal in the lexer as `LexError::BadNumber`. Route `for_body`'s `next` through `finite`.",
+  "fix_group": "G2-formcalc-semantics",
+  "execution": "not run: round 2480 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2480-F02",
+  "kind": "unbounded-work",
+  "severity": "medium",
+  "principle": "CLAUDE.md principle 3 (explicit memory budgets)",
+  "clauses": [
+   "XFA 3.3 p. 380"
+  ],
+  "summary": "`Budget` is documented as 'every ceiling one evaluation is held to', but its memory ceiling is per value: `string_bytes` bounds the longest string one expression produces, and nothing bounds how many such strings are live at once. A value is copied on every variable read (`read` clones it, as `Expr::Var` and `Expr::Assign` do), so each variable holds its own copy. A script of about 450 KB can do this: double `var a = \"x\"` to 1 MiB with twenty `a = Concat(a, a)`, then declare 30 000 variables `var bN = a`. That takes about 60 000 steps, inside `CALCULATION`'s 100 000, and holds about 30 GiB. Inside the script worker, `RLIMIT_AS` ends it as an allocation failure, so the worker is lost rather than a `Stop::Exceeded`. The fuzz target and the in-process tests have no ceiling at all.",
+  "code": "crates/pdf-formcalc/src/eval.rs:66-88 (Budget, CALCULATION), 298-303 (checked: per value), 341-361 (Var and Assign clone), 600-607 (read clones a variable); crates/pdf-script-worker/src/wire.rs:53 (MAX_SCRIPT_BYTES, 1 MiB)",
+  "source": "Read here. The count of steps is the evaluator's own: `expression` and `operand` each take one, so `var b = a` costs two or three.",
+  "failing_test": "pdf-formcalc `tests/chapter_25.rs`: `the_bytes_a_run_holds_are_bounded`. The test uses a `Budget` of `string_bytes: 1 << 10` and the same steps, and generates a script that builds a 1 KiB string and then declares 10 000 variables holding it. It asserts `Err(Stop::Exceeded(..))` naming a live-bytes ceiling. Today the run ends `Ok`, holding about 10 MiB, ten thousand times the per-value ceiling.",
+  "change": "Add a live-bytes ceiling to `Budget`, charged when a string is stored in a variable, a frame or a set and released when its scope pops. Alternatively, share strings (`Rc<str>`), so that a read copies nothing and only a new string is charged. Name it in `Stop::Exceeded`.",
+  "fix_group": "G1-formcalc-budgets",
+  "execution": "not run: round 2480 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2480-F03",
+  "kind": "unbounded-work",
+  "severity": "medium",
+  "principle": "CLAUDE.md principle 3 (explicit time budgets); principle 2",
+  "clauses": [
+   "XFA 3.3 p. 380"
+  ],
+  "summary": "A step is not a bounded unit of work, so `Budget::steps` does not bound time. One step can copy a whole value of up to 1 MiB: a variable read, a `Var` declaration (twice), an `Assign`, `Concat`, `Replace`, or a comparison of two 1 MiB strings. One step can also clone a function's whole syntax tree, because `Expr::Func` stores `body.clone()` each time the declaration is evaluated, for example in a loop. `while (1) do var b = a endwhile` with a 1 MiB `a` copies about 25 GB within the step budget. A `func` declaration with a body of several hundred kilobytes, inside a `while`, clones that tree some 30 000 times. In the worker only the host's per-trigger deadline ends either one, by killing the worker. Page 380's 'means of ending a seemingly infinite loop' is then the deadline, and the step budget the crate documents is not.",
+  "code": "crates/pdf-formcalc/src/eval.rs:286-292 (step), 343-374 (Assign, Var, Func: `body: body.clone()` at 369), 600-607 (read), 733-750 (concat), 756-791 (replace); crates/pdf-script-worker/src/worker/form.rs:13-19 (the host's deadline)",
+  "source": "Read here. The worker's deadline is `pdf-script-worker/src/client.rs`'s `within(self.deadline, ...)`.",
+  "failing_test": "pdf-formcalc `tests/chapter_25.rs`: `a_step_is_a_bounded_unit_of_work`. Build a 1 MiB `a` and run `while (1) do var b = a endwhile` under `Budget::CALCULATION`. Assert that it ends in `Stop::Exceeded` after copying at most a stated multiple of the step budget in bytes: a test-only byte counter on the evaluator, with a wall-clock bound of one second as the fallback. Do the same for a loop that declares a function with a 200 KB body.",
+  "change": "Charge steps in proportion to bytes copied or produced (for example one step per 4 KiB), and hold function bodies behind `Rc<[Expr]>` so that a declaration costs one step. F02's shared strings remove most copies outright.",
+  "fix_group": "G1-formcalc-budgets",
+  "execution": "not run: round 2480 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2480-F04",
+  "kind": "unbounded-work",
+  "severity": "medium",
+  "principle": "CLAUDE.md principle 3 (a hostile script costs a refusal, never the stack)",
+  "clauses": [],
+  "summary": "The parser bounds the depth of one syntax tree, `MAX_NESTING` 64 and `MAX_OPERATOR_DEPTH` 200, and ADR 2482 and two tests show that one such tree walks safely on a 256 KiB stack. User-defined calls compose those trees. Each of the 16 nested calls `Budget::calls` allows evaluates a body at full depth on the same stack. One recursive function whose call stands at the leaf of a 190-operator chain, `f(n - 1) + 1 + 1 + …`, inside nested `if`s, therefore needs about 16 times the depth the tests prove. Nothing measures that product. The module comment says 'a hostile script's nesting or chain costs a refusal and never the stack', and the composition is outside what was measured.",
+  "code": "crates/pdf-formcalc/src/parse.rs:1-27 (the claim and the two constants); crates/pdf-formcalc/src/eval.rs:81-88 (calls: 16), 674-701 (call_user); crates/pdf-formcalc/tests/chapter_25.rs:325-394 (the two stack tests, one tree each)",
+  "source": "Read here. Stack frames per level were not measured, because this round runs nothing. The finding is that the bound is unmeasured, not that it overflows.",
+  "failing_test": "pdf-formcalc `tests/chapter_25.rs`: `recursion_at_full_depth_never_overflows_the_stack`. On a 256 KiB thread, run `func f(n) do if (n > 0) then f(n - 1) + 1 + 1 … (189 more) else 0 endif endfunc f(15)`, the chain generated and wrapped in as many `if (1) then … endif` as `MAX_NESTING` admits. Assert a value or a `Stop`. If it aborts, the fix is to bound the product.",
+  "change": "Either count evaluation depth across calls against one ceiling (calls times the body's depth), or lower `calls` until the product fits the smallest stack the worker runs on, and record the measured frame size in ADR 2482's successor.",
+  "fix_group": "G1-formcalc-budgets",
+  "execution": "not run: round 2480 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2480-F05",
+  "kind": "spec-divergence",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 5",
+  "clauses": [
+   "XFA 3.3 p. 1073 (production 96)",
+   "XFA 3.3 p. 1076 (production 102)"
+  ],
+  "summary": "`foreach x in () do … endfor` parses, and it evaluates to 0. Production 96 requires an `ArgumentList`, which production 102 defines as at least one `SimpleExpression`, and page 1073 says outright 'The argument list cannot be empty'. `foreach_expression` calls `arguments`, which accepts the empty list a function call takes. A function call's list is optional, `( ArgumentList )?`, while `foreach`'s is not.",
+  "code": "crates/pdf-formcalc/src/parse.rs:496-507 (foreach_expression), 530-543 (arguments)",
+  "source": "Read here against pages 1073 and 1076.",
+  "failing_test": "pdf-formcalc `tests/chapter_25.rs`: `a_foreach_with_no_arguments_does_not_parse`. Assert that `parse(\"foreach x in () do 1 endfor\")` is `Err(ParseError::Unexpected(..))`.",
+  "change": "Have `foreach_expression` refuse a `)` straight after its `(`.",
+  "fix_group": "G2-formcalc-semantics",
+  "execution": "not run: round 2480 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2480-F06",
+  "kind": "spec-divergence",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 5; principle 1 (no silent change of data)",
+  "clauses": [
+   "XFA 3.3 p. 1054",
+   "XFA 3.3 p. 1055 (productions 2, 6-8)"
+  ],
+  "summary": "A `\\U` escape followed by eight hexadecimal digits is read as a four-digit escape followed by four literal characters. So `\"\\U0001F600\"` becomes U+0001 followed by `F600`: a different string from the one the script wrote, and no error says so. Production 7 defines the eight-digit form. Page 1054's rule, the longest sequence that forms an input element, takes all eight digits. The code's reason is that production 2's character set stops at U+FFFD. Read that way, the eight-digit escape names a character outside the set and is an error. Reinterpreting it is not a reading the text offers. (Production 6's `['m'-'f']` is a typo for `['a'-'f']`, and the code rightly reads it as such.)",
+  "code": "crates/pdf-formcalc/src/lex.rs:322-358 (string)",
+  "source": "Read here against pages 1054-1055. The module comment states the reading.",
+  "failing_test": "pdf-formcalc lexer test `an_eight_digit_escape_is_not_split`. `tokens(\"\\\"\\\\U0001F600\\\"\")` must not be `Ok` with `String(\"\\u{1}F600\")`. Pin `Err(LexError::BadEscape(..))` under production 2, or the decoded character if a later reading takes production 7 whole.",
+  "change": "When eight hexadecimal digits follow `\\U`, take all eight. Refuse a value outside production 2's set, as `BadEscape` or a new variant.",
+  "fix_group": "G2-formcalc-semantics",
+  "execution": "not run: round 2480 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2480-F07",
+  "kind": "spec-divergence",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 5 (a reading, written as one)",
+  "clauses": [
+   "XFA 3.3 p. 1071",
+   "XFA 3.3 p. 1072",
+   "XFA 3.3 p. 1073"
+  ],
+  "summary": "Pages 1071 and 1072 say 'The value of the break expression is always the value zero (0)' (paraphrased) and the same of `continue`. Page 1073 gives a loop the value of the last expression list evaluated. The loops keep the previous iteration's value when an iteration ends in `continue` or `break`, so `foreach x in (1, 2) do if (x == 2) then continue endif x endfor` is 1. Under the pages' reading, the last list evaluated ended in a `continue` whose value is 0, so the loop is 0. The code's choice is not written down as a reading.",
+  "code": "crates/pdf-formcalc/src/eval.rs:405-419 (while), 445-453 (for), 494-503 (foreach)",
+  "source": "Read here against pages 1071-1073.",
+  "failing_test": "pdf-formcalc `tests/chapter_25.rs`: `break_and_continue_have_the_value_zero`. The `foreach … continue` script above is `Ok(Number(0.0))`, and so is `foreach x in (1, 2) do x if (x == 2) then break endif endfor`.",
+  "change": "On `Signal::Break` or `Signal::Continue`, set the loop's `last` to `Number(0.0)`. Or, if the present behaviour is kept, write it down as a reading with its page.",
+  "fix_group": "G2-formcalc-semantics",
+  "execution": "not run: round 2480 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2480-F08",
+  "kind": "spec-divergence",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 5 (a citation must hold what it cites)",
+  "clauses": [
+   "XFA 3.3 p. 1076",
+   "XFA 3.3 pp. 1143-1149"
+  ],
+  "summary": "`BUILT_INS`, 'every built-in function chapter 25 documents, with the page it is on', has four rows that are not that. `eval` is cited at page 1146, which holds `Put()`. `null` is cited at 1147, which holds `Ref()` and `Exists()`. `messagebox` is cited at 1076, where it is a `$host` method in Example 25.32, not a built-in. `upper` appears twice. No chapter-25 heading names `Eval()` or `Null()`. Page 1076 gives precedence over a user-defined function only to built-ins, yet a script's own `func Eval(x)` or `func MessageBox(x)` is refused as 'the built-in function … (page 1146)'. The `null` row is dead, because `null` lexes as a keyword.",
+  "code": "crates/pdf-formcalc/src/eval.rs:115-186 (BUILT_INS, 175-176 and 183-185), 650-652 (the refusal)",
+  "source": "Read here: an awk over `doc/md/XFA-3_3.md` printing every `Name()` heading with its page finds no `Eval()` or `Null()` in chapter 25.",
+  "failing_test": "pdf-formcalc `tests/chapter_25.rs`: `a_user_function_may_take_a_name_no_built_in_has`. Assert that `func Eval(x) do x endfunc Eval(3)` is `Ok(Number(3.0))`. A conformance-style test asserts that every `BUILT_INS` row's page carries a heading of that name in `doc/md/XFA-3_3.md`.",
+  "change": "Remove the `eval`, `null` and `messagebox` rows and the second `upper`, and correct the array's length.",
+  "fix_group": "G2-formcalc-semantics",
+  "execution": "not run: round 2480 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2480-F09",
+  "kind": "error-handling",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 1 (every error typed)",
+  "clauses": [],
+  "summary": "`nodes` and `assign` map every `Host` error to `Stop::Unsupported`, whose text is '… is not evaluated by this program'. The host's errors are of three kinds: a construct it does not resolve (`..`, `.#`), a budget (the worker's `MAX_PATH_STEPS`, `MAX_NAME_BYTES`, and the host's `MAX_QUESTIONS` of 10 000 per run), and the form's refusal of a value (a read-only field, a length limit). The second and third are reported to the reader as features this program lacks. A cascade that stopped on the question budget says 'a run of more than 10000 questions about the form is not evaluated by this program'. The `Host` trait's `Result<_, String>` gives the evaluator nothing to tell them apart.",
+  "code": "crates/pdf-formcalc/src/eval.rs:28-40 (Host: String errors), 596-600 (nodes), 637 (assign); crates/pdf-script-worker/src/worker/form.rs:243-262 (budget refusals as String)",
+  "source": "Read here. `run_counted` returns `Stop` to `execute`, which formats it into `Done.outcome`.",
+  "failing_test": "pdf-script-worker `tests/form_script.rs`: `a_run_past_its_questions_is_reported_as_a_budget`. A script that resolves more than `MAX_QUESTIONS` paths ends with an outcome naming the exceeded budget, not 'is not evaluated'. A pdf-formcalc unit test with a host whose `assign` refuses: `Stop` is a refusal variant, not `Unsupported`.",
+  "change": "Give `Host` a typed error (`Unsupported`, `Exceeded(&'static str)`, `Refused(String)`) and map each to its own `Stop` variant.",
+  "fix_group": "G3-formcalc-host-errors",
+  "execution": "not run: round 2480 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2480-F10",
+  "kind": "spec-divergence",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 5 (a reading, written as one)",
+  "clauses": [
+   "XFA 3.3 p. 1117",
+   "XFA 3.3 p. 1055 (production 3)"
+  ],
+  "summary": "`HasValue` decides 'non-blank' with `str::trim`, which removes every Unicode `White_Space` character: NO-BREAK SPACE, the U+2000 spaces, U+3000, NEL. Page 1117 defines a non-blank value as one containing characters other than white spaces. The chapter defines white space in production 3 (tab, vertical tab, form feed, space), and `Value::numeric` uses that set with the line terminators. So `HasValue(\"\\u00a0\")` is 0 here and 1 under production 3. The choice is not written down.",
+  "code": "crates/pdf-formcalc/src/eval.rs:812; crates/pdf-formcalc/src/value.rs:110",
+  "source": "Read here against pages 1055 and 1117.",
+  "failing_test": "pdf-formcalc `tests/chapter_25.rs`: `has_value_reads_white_space_as_production_3`. Assert that `HasValue(\"\\u00a0\")` is `Ok(Number(1.0))`, and that `HasValue(\"\\t \")` is `Ok(Number(0.0))`.",
+  "change": "Trim production 3's set (and the line terminators, as `numeric` does), and share the set between the two sites.",
+  "fix_group": "G2-formcalc-semantics",
+  "execution": "not run: round 2480 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2480-F11",
+  "kind": "unbounded-work",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 3 (every input length bounded)",
+  "clauses": [
+   "XFA 3.3 p. 440"
+  ],
+  "summary": "`code39::encode` takes data of any length and writes ten elements a character, and `Linear::bars` writes a `Bar` for each of five. Data Matrix and PDF417 both refuse past their capacity before doing any work (`MOST_BYTES`). Page 440's Data Length column states no limit for `code3of9`, so the bound must be the crate's own. No caller exists yet (ADR 2877 says the drawing piece is unbuilt), so this is cheap to fix before one does.",
+  "code": "crates/xfa-barcode/src/code39.rs:192-260 (base_characters, encode); crates/xfa-barcode/src/lib.rs:310-336 (Linear::bars, width)",
+  "source": "Read here. `fuzz/fuzz_targets/xfa_barcode.rs` passes Code 39 the whole input, which libFuzzer's default `max_len` keeps small.",
+  "failing_test": "xfa-barcode `tests/code39.rs`: `a_message_past_the_longest_symbol_is_refused`. Assert that `code39::encode(code3Of9, Checksum::None, &\"A\".repeat(1 << 20))` is `Err(Refusal::Capacity { .. })`.",
+  "change": "Add a `MOST_CHARACTERS` constant (for example the characters page 440's narrowest module fits across the widest page a template can state), and refuse past it with `Refusal::Capacity`.",
+  "fix_group": "G4-barcode-input-bounds",
+  "execution": "not run: round 2480 is read-only and builds nothing",
+  "remaining": ""
+ }
+]
