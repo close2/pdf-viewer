@@ -61,6 +61,12 @@ fuzz_target!(|data: &[u8]| {
         );
     };
 
+    // What a `caIssuers` location answers (RFC 5280 section 4.2.2.1): a certificate or a
+    // certs-only message, each certificate read out of the input and none outgrowing it.
+    for certificate in revocation::wanted::published_certificates(data) {
+        inside(certificate);
+    }
+
     if let Ok(list) = certificate_list(data) {
         inside(list.issuer);
         inside(list.tbs);
@@ -96,6 +102,16 @@ fuzz_target!(|data: &[u8]| {
         // 5.3's reason code — was unreachable from any seed; asked with the list's own numbers,
         // a listed serial must be found or refused, never reported "not listed".
         for serial in listed_serials(data) {
+            // An issuer's alternative names (RFC 5280 section 5.3.3, ADR 4248) widen whose entries
+            // an indirect list's search reads as the certificate issuer's, so they may find more
+            // and never lose an entry the distinguished name alone found.
+            if let Ok(Some(_)) = list.entry_for(list.issuer, serial) {
+                let aliases = [x509::GeneralName::Other(data)];
+                assert!(
+                    matches!(list.entry_named(list.issuer, &aliases, serial), Ok(Some(_))),
+                    "an alternative name lost an entry the distinguished name found"
+                );
+            }
             match list.entry_for(list.issuer, serial) {
                 Ok(Some(entry)) => {
                     inside(entry.serial_number);
@@ -139,6 +155,16 @@ fuzz_target!(|data: &[u8]| {
                 ),
                 "a revocation list nobody's key signed said a certificate it names was not revoked"
             );
+            // Where an indirect list says its signer is published: only the two schemes a host's
+            // client speaks (ADR 4247).
+            for location in revocation::wanted::crl_signers(&subject, &material) {
+                assert!(
+                    location
+                        .get(..4)
+                        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http")),
+                    "an indirect list's signer was named at a location no host fetches"
+                );
+            }
         }
         // Reading the same bytes twice must give the same answer: the reader carries a depth
         // across nested calls, and state leaking between them is what one pass cannot see.

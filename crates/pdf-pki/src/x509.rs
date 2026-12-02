@@ -118,6 +118,9 @@ const INHIBIT_ANY_POLICY: &[u8] = &[0x55, 0x1D, 0x36];
 const CRL_DISTRIBUTION_POINTS: const_oid::ObjectIdentifier =
     const_oid::db::rfc5280::ID_CE_CRL_DISTRIBUTION_POINTS;
 
+/// `id-ce-issuerAltName`, `2.5.29.18` — RFC 5280 section 4.2.1.7.
+const ISSUER_ALT_NAME: const_oid::ObjectIdentifier = const_oid::db::rfc5280::ID_CE_ISSUER_ALT_NAME;
+
 /// `id-pe-authorityInfoAccess`, `1.3.6.1.5.5.7.1.1` — RFC 5280 section 4.2.2.1.
 const AUTHORITY_INFO_ACCESS: const_oid::ObjectIdentifier =
     const_oid::db::rfc5280::ID_PE_AUTHORITY_INFO_ACCESS;
@@ -392,6 +395,14 @@ pub struct Extensions<'a> {
     /// certificate's issuer answers OCSP and publishes its own certificates. Read beside the chain
     /// as [`Self::crl_distribution_points`] is; [`access_descriptions`] decodes it.
     pub authority_info_access: Option<&'a [u8]>,
+    /// `issuerAltName`'s encoded `GeneralNames` — section 4.2.1.7, the issuer's other names, which
+    /// section 6.3.3 compares where it names "the certificate issuer": the distribution point it
+    /// assumes, whose `fullName` "is generated from the certificate issuer field as well as the
+    /// certificate issuerAltName extension", and section 5.3.3's `certificateIssuer`. Read beside
+    /// the chain as [`Self::crl_distribution_points`] is — "Issuer alternative names are not
+    /// processed as part of the certification path validation algorithm" — so a critical one still
+    /// lands in [`Self::unrecognised_critical`]; [`general_names`] decodes it.
+    pub issuer_alt_name: Option<&'a [u8]>,
     /// The first critical extension this reader does not recognise, as its encoded identifier.
     pub unrecognised_critical: Option<&'a [u8]>,
     /// Whether the walk stopped at [`MAX_EXTENSIONS`] with extensions left unread.
@@ -1112,6 +1123,9 @@ fn read_extensions(extensions: Value<'_>) -> Result<Extensions<'_>, X509Error> {
         }
         if oid == AUTHORITY_INFO_ACCESS.as_bytes() {
             read.authority_info_access = Some(value.unwrap_or(&[]));
+        }
+        if oid == ISSUER_ALT_NAME.as_bytes() {
+            read.issuer_alt_name = Some(value.unwrap_or(&[]));
         }
         if oid == SUBJECT_KEY_IDENTIFIER {
             read.key_identifier = inner

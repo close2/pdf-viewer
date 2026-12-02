@@ -1357,13 +1357,14 @@ fn every_panel_answer_round_trips() {
     };
     assert_eq!(read, locations, "every location, in order");
 
-    // The certificates whose status is wanted, each with its serial number and both lists intact:
+    // The certificates whose status is wanted, each with its serial number and all three lists intact:
     // a window puts exactly these URLs to the reader before a fetch (ADR 4201).
     let wanted = vec![pdf_signature::revocation::wanted::Wanted {
         position: 1,
         serial_number: vec![0x10, 0x00],
         crls: vec!["http://crl.example.test/root.crl".to_owned()],
         ocsp: vec!["http://ocsp.example.test/r/MEMw%2BA%3D%3D".to_owned()],
+        certificates: vec!["http://ca.example.test/signer.der".to_owned()],
     }];
     let Reply::RevocationLocations(read) = round_trip(&Answer::RevocationLocations(&wanted)) else {
         panic!("the locations come back as themselves");

@@ -104,6 +104,9 @@ pub(crate) enum RevocationKind {
     CertificateRevocationList,
     /// RFC 6960's responder: a DER `OCSPResponse`.
     OcspResponse,
+    /// RFC 5280 section 4.2.2.1's `id-ad-caIssuers`, named by an indirect list whose signer nothing
+    /// validated: a DER certificate or a "certs-only" CMS message (ADR 4247).
+    Certificates,
 }
 
 impl RevocationKind {
@@ -117,6 +120,8 @@ impl RevocationKind {
                 Some(Self::CertificateRevocationList)
             } else if certificate.ocsp.iter().any(|ocsp| ocsp == url) {
                 Some(Self::OcspResponse)
+            } else if certificate.certificates.iter().any(|issuer| issuer == url) {
+                Some(Self::Certificates)
             } else {
                 None
             }
@@ -912,7 +917,7 @@ fn signatures(
     // What a host fetched from the locations the certificates name is one more supply beside the
     // store, verified as the store's is (ADR 4201).
     material.absorb(fetched_material(fetched));
-    let stored: Vec<&[u8]> = store.certificates.iter().map(AsRef::as_ref).collect();
+    let stored = candidates(&store.certificates, fetched);
     let chain = pdf_signature::timestamp::chain(
         document,
         &reading.anchors,
@@ -1061,6 +1066,29 @@ fn fetched_material(fetched: &[FetchedRevocation]) -> pdf_signature::revocation:
         &of(RevocationKind::CertificateRevocationList),
         &of(RevocationKind::OcspResponse),
     )
+}
+
+/// The certificates the store holds, then what a host fetched from an indirect list's
+/// `id-ad-caIssuers`: candidates for the list signer's validation to the same anchor, as the
+/// store's certificates are (ADR 4247).
+fn candidates<'a>(
+    stored: &'a [impl AsRef<[u8]>],
+    fetched: &'a [FetchedRevocation],
+) -> Vec<&'a [u8]> {
+    stored
+        .iter()
+        .map(AsRef::as_ref)
+        .chain(fetched_certificates(fetched))
+        .collect()
+}
+
+/// The certificates a host fetched from `id-ad-caIssuers` locations, each as its DER encoding.
+pub(crate) fn fetched_certificates(fetched: &[FetchedRevocation]) -> Vec<&[u8]> {
+    fetched
+        .iter()
+        .filter(|copy| copy.kind == RevocationKind::Certificates)
+        .flat_map(|copy| pdf_signature::revocation::wanted::published_certificates(&copy.octets))
+        .collect()
 }
 
 /// The sentence saying that material beside the file was read, and from where.

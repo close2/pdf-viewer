@@ -929,6 +929,11 @@ impl<'a> SignedData<'a> {
 /// A [`CmsError`] naming what the value is instead. Nothing here is recovered from or guessed at:
 /// a signature this reader cannot read is one it says it cannot read.
 pub fn signed_data(bytes: &[u8]) -> Result<SignedData<'_>, CmsError> {
+    read_signed_data(signed_content(bytes)?)
+}
+
+/// The `SignedData` a `ContentInfo` of type `id-signedData` wraps, unread.
+fn signed_content(bytes: &[u8]) -> Result<Value<'_>, CmsError> {
     let mut reader = Reader::new(bytes)?;
     let Some(content_info) = reader.next_value()? else {
         return Err(CmsError::NotContentInfo);
@@ -953,7 +958,36 @@ pub fn signed_data(bytes: &[u8]) -> Result<SignedData<'_>, CmsError> {
     let Some(signed) = explicit.children()?.next_value()? else {
         return Err(CmsError::MalformedSignedData);
     };
-    read_signed_data(signed)
+    Ok(signed)
+}
+
+/// The `certificates` of a `SignedData` that need have no signer: the "certs-only" CMS message
+/// RFC 5280 section 4.2.2.1 lets an `id-ad-caIssuers` location answer with ("a collection of
+/// certificates in a BER or DER encoded "certs-only" CMS message"), each entry unparsed and at
+/// most `MAX_CERTIFICATES` of them, the bound a signature's own list is read under.
+///
+/// Nothing is verified, since such a message signs nothing; a certificate out of it is a
+/// candidate for a path like any other.
+///
+/// # Errors
+///
+/// As [`signed_data`] for a message that is not a `ContentInfo` wrapping a `SignedData`.
+pub fn certificates_only(bytes: &[u8]) -> Result<Vec<Value<'_>>, CmsError> {
+    let signed = signed_content(bytes)?;
+    let mut members = signed.children()?;
+    let mut certificates = Vec::new();
+    while let Some(member) = members.next_value()? {
+        if member.is_context(0) {
+            let mut entries = member.children()?;
+            while let Some(entry) = entries.next_value()? {
+                if certificates.len() >= MAX_CERTIFICATES {
+                    break;
+                }
+                certificates.push(entry);
+            }
+        }
+    }
+    Ok(certificates)
 }
 
 /// The members of `SignedData ::= SEQUENCE { version, digestAlgorithms, encapContentInfo,
