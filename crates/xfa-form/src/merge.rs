@@ -43,10 +43,10 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use super::ResourceError;
 use super::datasets::Datasets;
 use super::template::{Bind, Class, Presence, Relation, Template};
 use super::xml::{self, Tree};
+use crate::PacketError;
 
 /// The most Form DOM nodes one merge makes.
 ///
@@ -67,7 +67,7 @@ pub enum MergeError {
     NoRoot,
     /// The resource's template, or a packet stated beside it, could not be read.
     #[error(transparent)]
-    Unread(#[from] ResourceError),
+    Unread(#[from] PacketError),
 }
 
 /// How a form node found its data.
@@ -146,16 +146,16 @@ impl FormDom {
     /// [`MergeError`]: bytes that are not XML this module reads, no `template` element, or a
     /// merge [`FormDom::merge`] refuses.
     pub fn from_xdp(bytes: &[u8]) -> Result<Self, MergeError> {
-        let tree = xml::parse(bytes).map_err(|error| ResourceError::Xml {
+        let tree = xml::parse(bytes).map_err(|error| PacketError::Xml {
             packet: "XDP",
             error,
         })?;
         let template = tree
             .child(0, "template")
             .or_else(|| tree.first("template"))
-            .ok_or(ResourceError::Missing("template"))?;
+            .ok_or(PacketError::Missing("template"))?;
         // not a repair: the reading's repair classes are dropped because no document holds these
-        //   bytes to record them at; `xfa::merged` records them where one does.
+        //   bytes to record them at; `pdf_model::xfa::merged` records them where one does.
         let (template, _) = Template::read_noting(&tree, template);
         let datasets = tree.first("datasets");
         let datasets = datasets.map(|at| {
@@ -165,6 +165,11 @@ impl FormDom {
             Datasets::new(text, tree, at)
         });
         Self::merge(&template, datasets.as_ref())
+    }
+
+    /// The Form DOM's nodes, the root first, which the layout processor walks.
+    pub(crate) fn nodes(&self) -> &[FormNode] {
+        &self.nodes
     }
 
     /// How many nodes the Form DOM holds.
@@ -857,9 +862,9 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::{FormDom, MergeError};
-    use crate::xfa::datasets::Datasets;
-    use crate::xfa::template::Template;
-    use crate::xfa::xml::parse;
+    use crate::datasets::Datasets;
+    use crate::template::Template;
+    use crate::xml::parse;
 
     /// Merges `template` (the inside of a `template` element) with `data` (the inside of
     /// `xfa:data`), or with no `datasets` packet where `data` is `None`; answers the outline.

@@ -70,7 +70,8 @@ struct Node {
 impl Datasets {
     /// Reads the packet whose text is `text`, `datasets` being the element index of its
     /// `xfa:datasets` element in `tree`.
-    pub(crate) fn new(text: String, tree: Tree, datasets: usize) -> Self {
+    #[must_use]
+    pub fn new(text: String, tree: Tree, datasets: usize) -> Self {
         let data = tree.child(datasets, "data");
         Self { text, tree, data }
     }
@@ -101,7 +102,11 @@ impl Datasets {
     /// binds it: `Ok(None)` where the packet holds no data for it — no record, a binding to
     /// nothing, or no node on the path — and the reason where the binding is one this module does
     /// not follow.
-    pub(crate) fn bound(
+    ///
+    /// # Errors
+    ///
+    /// [`super::template::Unbindable`]: a binding this module does not follow.
+    pub fn bound(
         &self,
         template: &Template,
         target: usize,
@@ -124,12 +129,14 @@ impl Datasets {
     }
 
     /// The packet's text, which every element's ranges are offsets into.
-    pub(crate) fn text(&self) -> &str {
+    #[must_use]
+    pub fn text(&self) -> &str {
         &self.text
     }
 
     /// The packet's elements.
-    pub(crate) fn tree(&self) -> &Tree {
+    #[must_use]
+    pub fn tree(&self) -> &Tree {
         &self.tree
     }
 
@@ -610,20 +617,22 @@ fn typed(
 }
 
 /// A typed value in the Form DOM's canonical form, with what was read to get it there.
-pub(super) struct Canonical {
+#[derive(Debug)]
+pub struct Canonical {
     /// The canonical value (chapter 24), the one page 382's validation tests are run against.
-    pub(super) value: String,
+    pub value: String,
     hint: picture::Hint,
     locale: String,
 }
 
 /// Why a typed value has no canonical form this reader can name.
-pub(super) struct Cannot {
+#[derive(Debug)]
+pub struct Cannot {
     /// The sentence saying so.
-    pub(super) reason: String,
+    pub reason: String,
     /// Whether the reason is that a numeric field's text is no number (page 156), which is a
     /// value the field's type cannot hold and not a limit of this reader.
-    pub(super) not_a_number: bool,
+    pub not_a_number: bool,
 }
 
 impl From<String> for Cannot {
@@ -638,7 +647,11 @@ impl From<String> for Cannot {
 /// The canonical value of the non-empty `value` a person typed into the `ui` field `container`:
 /// chapter 4's input parsing (pages 162–164) by the picture hint its value type gives and the
 /// prevailing locale at `target`.
-pub(super) fn canonical_text(
+///
+/// # Errors
+///
+/// [`Cannot`]: the text has no canonical form this reader can name.
+pub fn canonical_text(
     template: &Template,
     locales: &LocaleSet,
     target: usize,
@@ -664,7 +677,8 @@ pub(super) fn canonical_text(
 }
 
 /// What a `validate` picture's format test made of a canonical value.
-pub(super) enum Formatted {
+#[derive(Debug)]
+pub enum Formatted {
     /// The container states no picture or turns the test off.
     Untested,
     /// The picture can format the value (page 382).
@@ -679,11 +693,8 @@ pub(super) enum Formatted {
 }
 
 /// Page 382's format test of `canonical` by `container`'s `validate` picture.
-pub(super) fn format_test(
-    container: &Container,
-    locales: &LocaleSet,
-    canonical: &Canonical,
-) -> Formatted {
+#[must_use]
+pub fn format_test(container: &Container, locales: &LocaleSet, canonical: &Canonical) -> Formatted {
     let pictures = &container.pictures;
     let Some(validate) = &pictures.validate else {
         return Formatted::Untested;
@@ -814,7 +825,8 @@ fn defaulted(
 }
 
 /// A check button's on (`0`) or off (`1`) value: the `items` element's, empty where it states none.
-pub(super) fn item(container: &Container, which: usize) -> String {
+#[must_use]
+pub fn item(container: &Container, which: usize) -> String {
     container
         .items
         .first()
@@ -829,10 +841,10 @@ pub(super) fn item(container: &Container, which: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Change, Datasets};
-    use crate::xfa::config::Config;
-    use crate::xfa::locale::LocaleSet;
-    use crate::xfa::template::Template;
-    use crate::xfa::xml::parse;
+    use crate::config::Config;
+    use crate::locale::LocaleSet;
+    use crate::template::Template;
+    use crate::xml::parse;
 
     fn template(text: &str) -> Template {
         Template::read(&parse(text.as_bytes()).expect("well formed"), 0)

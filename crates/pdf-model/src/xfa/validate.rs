@@ -33,11 +33,11 @@
 //! preamble).
 
 use super::calculate::{Level, Test};
-use super::canonical;
-use super::config::{Config, Messaging};
-use super::datasets::{Change, Formatted, canonical_text, format_test, item};
-use super::locale::LocaleSet;
-use super::template::{Class, Container, Digits, NullTest, Template};
+use xfa_form::canonical;
+use xfa_form::config::{Config, Messaging};
+use xfa_form::datasets::{Change, Formatted, canonical_text, format_test, item};
+use xfa_form::locale::LocaleSet;
+use xfa_form::template::{Class, Container, Digits, NullTest, Template};
 
 /// The moment a form's validations are run at: page 1340's `preSave` and `preSubmit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -432,7 +432,7 @@ impl Tested<'_> {
 
     /// The canonical value of a text typed into the field, `text` itself where its widget is not
     /// one chapter 4 reads input for.
-    fn canonical(&self, text: &str) -> Result<String, super::datasets::Cannot> {
+    fn canonical(&self, text: &str) -> Result<String, xfa_form::datasets::Cannot> {
         match self.container.ui.as_ref().map(|(ui, _)| ui.as_str()) {
             Some("textEdit" | "passwordEdit" | "numericEdit" | "dateTimeEdit") => {
                 self.canonical_value(text).map(|canonical| canonical.value)
@@ -444,7 +444,7 @@ impl Tested<'_> {
     fn canonical_value(
         &self,
         text: &str,
-    ) -> Result<super::datasets::Canonical, super::datasets::Cannot> {
+    ) -> Result<xfa_form::datasets::Canonical, xfa_form::datasets::Cannot> {
         let ui = self.container.ui.as_ref().map_or("", |(ui, _)| ui.as_str());
         canonical_text(
             self.template,
@@ -583,11 +583,11 @@ fn is_null(container: &Container, value: &Change) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{Occasion, before};
-    use crate::xfa::config::Config;
-    use crate::xfa::datasets::Change;
-    use crate::xfa::locale::LocaleSet;
-    use crate::xfa::template::Template;
-    use crate::xfa::xml::parse;
+    use xfa_form::config::Config;
+    use xfa_form::datasets::Change;
+    use xfa_form::locale::LocaleSet;
+    use xfa_form::template::Template;
+    use xfa_form::xml::parse;
 
     const TEMPLATE: &str = "<template><subform name=\"form1\">\
         <field name=\"LoanAmount\"><ui><numericEdit/></ui><value><decimal/></value>\

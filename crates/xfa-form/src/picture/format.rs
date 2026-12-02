@@ -23,7 +23,7 @@
 use std::fmt::Write as _;
 
 use super::{Category, Field, Piece, Token};
-use crate::xfa::canonical::{self, Date, Decimal, Time};
+use crate::canonical::{self, Date, Decimal, Time};
 
 /// The output of an alternative's `pieces` for the canonical `value`, `None` where one of its
 /// clauses cannot write it.

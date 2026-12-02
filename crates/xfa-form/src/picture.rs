@@ -1,6 +1,6 @@
 //! XFA 3.3's picture clauses, read for input parsing: a value a person typed, taken apart by the
 //! field's picture and written in [`super::canonical`]'s form. The same reading serves output
-//! formatting, the inverse, which [`format()`] writes (ADR 2434).
+//! formatting, the inverse, which `format` writes (ADR 2434).
 //!
 //! Chapter 26, *Picture Clause Specification* (pages 1150–1186), is the grammar: alternates
 //! separated by `|` (page 1159), each a run of literals and of `category(locale){symbols}`
@@ -1225,8 +1225,8 @@ fn time(read: &Read) -> Option<Time> {
 #[cfg(test)]
 mod tests {
     use super::{Category, Hint, canonicalize, format};
-    use crate::xfa::locale::LocaleSet;
-    use crate::xfa::xml::parse;
+    use crate::locale::LocaleSet;
+    use crate::xml::parse;
 
     /// An `en_US` and an `fr_FR` locale, spelled with the symbols chapter 26's examples assume.
     fn locales() -> LocaleSet {

@@ -118,11 +118,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Calculation, Event, Exited, Form, Replaced, Scalar, Step, Test, Validity};
 use crate::view::{CommitKey, Keys};
-use crate::xfa::datasets::Change;
-use crate::xfa::template::{
+use crate::xfa::{Resource, Template, validate};
+use xfa_form::datasets::Change;
+use xfa_form::template::{
     Bound, Class, Container, Entry, Language, Override, Performs, Script, ScriptTest,
 };
-use crate::xfa::{Resource, Template, validate};
 
 /// What a [`Runner`] says of one script.
 #[derive(Debug, Clone, PartialEq)]
@@ -2067,7 +2067,7 @@ impl<'f, 'a, 'r> Session<'f, 'a, 'r> {
         let label = self.label(node);
         match performs {
             Performs::Script(_) => {}
-            Performs::Submit(submit) => match submit.action() {
+            Performs::Submit(submit) => match crate::xfa::submit::action(submit) {
                 Err(why) => self.say(format!(
                     "{label}: its {activity} event's submit {why} (XFA 3.3 page 858)"
                 )),

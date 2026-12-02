@@ -52,7 +52,7 @@ pub struct LocaleSet {
     /// Whether a `locale` element stated no `name`, which page 954 says "must be supplied": such
     /// a locale is one no picture clause can ask for, and is not kept. The reader that holds the
     /// document logs it as `XFA_LOCALE_NAME_ABSENT` (ADR 2230's shape).
-    pub(crate) unnamed: bool,
+    pub unnamed: bool,
 }
 
 /// Which list of names a picture symbol reads.
@@ -97,7 +97,8 @@ fn normalised(name: &str) -> String {
 
 impl LocaleSet {
     /// Reads `localeSet` under `root` in `tree`, and the default locale from `config`.
-    pub(crate) fn read(locale_set: Option<(&Tree, usize)>, config: Option<&Tree>) -> Self {
+    #[must_use]
+    pub fn read(locale_set: Option<(&Tree, usize)>, config: Option<&Tree>) -> Self {
         let mut set = Self::default();
         if let Some((tree, root)) = locale_set
             && let Some(element) = tree.get(root)
@@ -126,7 +127,8 @@ impl LocaleSet {
     }
 
     /// A set whose packet was present and unreadable, with the reason.
-    pub(crate) fn unreadable(reason: String) -> Self {
+    #[must_use]
+    pub fn unreadable(reason: String) -> Self {
         Self {
             trouble: Some(reason),
             ..Self::default()
@@ -326,7 +328,7 @@ fn defaulted(list: Vec<(String, String)>, default: &str) -> Vec<(String, String)
 #[cfg(test)]
 mod tests {
     use super::{LocaleSet, Names, Patterns};
-    use crate::xfa::xml::parse;
+    use crate::xml::parse;
 
     /// Page 158's inheritance: `fr_BE` takes what it does not state from `fr`, and nothing past
     /// the packet is invented.

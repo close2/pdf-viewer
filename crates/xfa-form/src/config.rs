@@ -26,7 +26,7 @@ use super::xml::Tree;
 
 /// How a form's validation messages are presented: page 386's `validationMessaging`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum Messaging {
+pub enum Messaging {
     /// Each message on its own: page 386's default.
     #[default]
     Individually,
@@ -71,7 +71,8 @@ impl Default for Config {
 
 impl Config {
     /// Reads the `config` element of `tree`; the defaults where `tree` holds none.
-    pub(crate) fn read(tree: &Tree) -> Self {
+    #[must_use]
+    pub fn read(tree: &Tree) -> Self {
         let mut config = Self::default();
         let Some(root) = tree.first("config") else {
             return config;
@@ -171,7 +172,8 @@ impl Config {
 
     /// The sentence naming the extended mapping rules this program does not carry out, where
     /// the packet states any.
-    pub(crate) fn unfollowed(&self) -> Option<String> {
+    #[must_use]
+    pub fn unfollowed(&self) -> Option<String> {
         (!self.unfollowed.is_empty()).then(|| {
             format!(
                 "its XFA config packet states extended mapping rules (XFA 3.3 chapter 15, pages \
@@ -209,18 +211,21 @@ impl Config {
     }
 
     /// Whether the form asks for its validations before a save (page 1340's `preSave`).
-    pub(crate) fn validates_on_save(&self) -> bool {
+    #[must_use]
+    pub fn validates_on_save(&self) -> bool {
         self.validates_on_save
     }
 
     /// Whether the form asks for its validations before a submit (page 1340's `preSubmit`, which
     /// is also the default where the `config` states no `validate` element).
-    pub(crate) fn validates_on_submit(&self) -> bool {
+    #[must_use]
+    pub fn validates_on_submit(&self) -> bool {
         self.validates_on_submit
     }
 
     /// Page 386's option.
-    pub(crate) fn messaging(&self) -> Messaging {
+    #[must_use]
+    pub fn messaging(&self) -> Messaging {
         self.messaging
     }
 }
@@ -228,7 +233,7 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::{Config, Messaging};
-    use crate::xfa::xml::parse;
+    use crate::xml::parse;
 
     fn config(text: &str) -> Config {
         Config::read(&parse(text.as_bytes()).expect("well formed"))

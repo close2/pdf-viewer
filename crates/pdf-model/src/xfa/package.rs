@@ -36,6 +36,7 @@
 use std::fmt::Write as _;
 
 use pdf_syntax::Document;
+use xfa_form::template::Content;
 
 /// The namespace page 1039 gives the `pdf` packet.
 const PDF_NAMESPACE: &str = "http://ns.adobe.com/xdp/pdf/";
@@ -47,45 +48,6 @@ const DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
 /// RFC 2045 section 6.8: "\[t]he encoded output stream must be represented in lines of no more
 /// than 76 characters each", the encoding page 1039 names for the `pdf` packet's `chunk`.
 const BASE64_LINE: usize = 76;
-
-/// Which packets an `xdp` body holds: page 861's `xdpContent`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Content {
-    /// `*`: "\[a]ll data elements are submitted to the host" — every packet.
-    All,
-    /// "Elements with tags matching any of the specified tags are submitted to the host", by
-    /// local name.
-    Tags(Vec<String>),
-}
-
-impl Content {
-    /// Reads `xdpContent`: its tags, separated by white space; `*` for every packet; and, where it
-    /// is omitted or blank, `datasets pdf xfdf` (the module's choice).
-    pub(crate) fn read(stated: Option<&str>) -> Self {
-        // not a repair: an omitted property states nothing, and a blank one reads as the
-        //   omitted one; both take the module's default below (this function's doc).
-        let tags: Vec<String> = stated
-            .unwrap_or_default()
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect();
-        if tags.iter().any(|tag| tag == "*") {
-            Self::All
-        } else if tags.is_empty() {
-            Self::Tags(["datasets", "pdf", "xfdf"].map(str::to_owned).to_vec())
-        } else {
-            Self::Tags(tags)
-        }
-    }
-
-    /// Whether the packet of this local name is submitted.
-    fn holds(&self, local: &str) -> bool {
-        match self {
-            Self::All => true,
-            Self::Tags(tags) => tags.iter().any(|tag| tag == local),
-        }
-    }
-}
 
 /// Which of the two packagings, with what page 858 lets the `xdp` one vary.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,7 +185,7 @@ impl Packaging {
 }
 
 /// The sentence for a range the parse handed out that does not lie in its own text, which
-/// [`super::xml::parse`] cannot produce; said rather than unwrapped.
+/// [`xfa_form::xml::parse`] cannot produce; said rather than unwrapped.
 fn unreadable() -> String {
     "the XFA resource's text does not hold the element ranges read from it".to_owned()
 }
@@ -299,7 +261,7 @@ fn base64(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Content, base64};
+    use super::base64;
 
     /// RFC 4648 section 10's test vectors, which RFC 2045 section 6.8's alphabet and padding
     /// produce alike, and a line broken at RFC 2045's 76 characters.
@@ -322,20 +284,5 @@ mod tests {
             lines.iter().map(|line| line.len()).collect::<Vec<_>>(),
             [76, 4]
         );
-    }
-
-    /// Page 861: tags separated by white space, `*` for all; an omitted value is the first one the
-    /// page lists (the module's choice).
-    #[test]
-    fn xdp_content_is_read_as_page_861_lists_it() {
-        assert_eq!(
-            Content::read(None),
-            Content::Tags(vec!["datasets".into(), "pdf".into(), "xfdf".into()])
-        );
-        assert_eq!(
-            Content::read(Some(" pdf  datasets template ")),
-            Content::Tags(vec!["pdf".into(), "datasets".into(), "template".into()])
-        );
-        assert_eq!(Content::read(Some("*")), Content::All);
     }
 }

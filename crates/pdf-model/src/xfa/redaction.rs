@@ -42,8 +42,9 @@ use std::ops::Range;
 use pdf_syntax::Document;
 use pdf_syntax::object::{Object, ObjectId};
 
-use super::template::{Class, Template};
-use super::{Resource, packet, read_template, xml};
+use super::{Resource, packet, read_template};
+use xfa_form::template::{Class, Template};
+use xfa_form::xml;
 
 /// What a redaction leaves of a document's XFA resource.
 #[derive(Debug, Clone, PartialEq, Eq)]

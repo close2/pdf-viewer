@@ -19,8 +19,8 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use super::Resource;
-use super::datasets::Change;
-use super::template::{Class, Container, Language, Override, Template};
+use xfa_form::datasets::Change;
+use xfa_form::template::{Class, Container, Language, Override, Template};
 
 pub use activate::{
     Activation, Ended, FormLanguage, FormSubmit, Invalid, Level, Limits, MAX_SUBMITS, Overridden,

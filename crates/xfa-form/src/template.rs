@@ -17,13 +17,30 @@
 //! match by name and by index among same-named siblings, through the transparent nodes page 193
 //! lists. XFA 3.3 is cited and paraphrased, never quoted (RFC 0011's preamble).
 
-use super::submit::{Execute, Submit};
-use super::xml::{Element, Tree};
-use pdf_syntax::RepairClass;
+mod event;
+mod geometry;
+
+pub use event::{Content, Execute, Submit};
+pub use geometry::{
+    Anchor, BoxModel, ContentArea, Draw, Fixed, Font, Margin, Member, Strategy, measurement,
+};
+
+use crate::xml::{Element, Tree};
+
+/// What reading a template read past, for a caller that holds the packet's container to record:
+/// the reader holds no document, so the caller, which does, records each where the packet is
+/// (ADR 3621). In this program `pdf_model::xfa` records each as a repair class at the stream, by
+/// an exhaustive match, so a reading added here is a class added there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Noted {
+    /// An `occur` bound, a `fracDigits` or a `leadDigits` that does not read as the integer its
+    /// grammar gives it was read as absent, the grammar's default standing in its place.
+    AttributeUnusable,
+}
 
 /// The container classes this module reads, by their element names in XFA 3.3's template grammar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Class {
+pub enum Class {
     /// `subform`.
     Subform,
     /// `subformSet`, which page 333 makes the mark of a dynamic form.
@@ -56,7 +73,8 @@ impl Class {
     }
 
     /// The name `#class` spells this class with (chapter 3, *Reference by Class*).
-    pub(crate) fn name(self) -> &'static str {
+    #[must_use]
+    pub fn name(self) -> &'static str {
         match self {
             Self::Subform => "subform",
             Self::SubformSet => "subformSet",
@@ -114,7 +132,7 @@ impl Default for Occur {
 impl Occur {
     /// Reads an `occur` element. A bound that does not read as the integer page 786 gives it —
     /// a `min` or `initial` below zero, a `max` below -1 — is read as absent and noted.
-    fn read(occur: &Element, noted: &mut Vec<&'static RepairClass>) -> Self {
+    fn read(occur: &Element, noted: &mut Vec<Noted>) -> Self {
         let mut bound = |name: &str| -> Option<i64> {
             let value = occur.attribute(name)?;
             let read = value.trim().parse::<i64>().ok().filter(|&n| {
@@ -122,7 +140,7 @@ impl Occur {
                 n >= if name == "max" { -1 } else { 0 }
             });
             if read.is_none() {
-                note(noted, &crate::repair::XFA_TEMPLATE_ATTRIBUTE_UNUSABLE);
+                note(noted, Noted::AttributeUnusable);
             }
             read
         };
@@ -196,16 +214,17 @@ impl Relation {
 /// A container's picture clauses: the `picture` of its `ui` (the edit pattern), its `bind` (the
 /// data pattern) and its `validate`, as XFA 3.3 page 161's table names them.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Pictures {
+pub struct Pictures {
     pub(crate) edit: Option<String>,
     pub(crate) bind: Option<String>,
-    pub(crate) validate: Option<String>,
+    /// Its `validate`'s `picture`, which the format test reads (page 880).
+    pub validate: Option<String>,
     /// Its `validate`'s `formatTest` (page 880).
     pub(crate) format_test: FormatTest,
     /// Its `validate`'s `nullTest` (pages 880–881).
-    pub(crate) null_test: NullTest,
+    pub null_test: NullTest,
     /// Its `validate`'s `scriptTest` (page 881).
-    pub(crate) script_test: ScriptTest,
+    pub script_test: ScriptTest,
     /// Its `validate`'s `message` texts, each by the test its `name` gives it — `nullTest`,
     /// `formatTest` or `scriptTest` (page 383) — and the form designer's words for that test.
     pub(crate) messages: Vec<(String, String)>,
@@ -213,7 +232,8 @@ pub(crate) struct Pictures {
 
 impl Pictures {
     /// The form designer's message for `test` (page 383), where the `validate` element gives one.
-    pub(crate) fn message(&self, test: &str) -> Option<&str> {
+    #[must_use]
+    pub fn message(&self, test: &str) -> Option<&str> {
         self.messages
             .iter()
             .find(|(name, _)| name == test)
@@ -223,7 +243,7 @@ impl Pictures {
 
 /// A `validate` element's `nullTest` (XFA 3.3 pages 880–881, the levels of page 384).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum NullTest {
+pub enum NullTest {
     /// No null test: page 881's default, an empty field being acceptable.
     #[default]
     Disabled,
@@ -235,7 +255,7 @@ pub(crate) enum NullTest {
 
 /// A `validate` element's `scriptTest` (XFA 3.3 page 881, the levels of page 385).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum ScriptTest {
+pub enum ScriptTest {
     /// A value the script reports erroneous is refused: page 881's default.
     #[default]
     Error,
@@ -260,13 +280,13 @@ pub(crate) enum FormatTest {
 
 /// The digits a `decimal` element allows on either side of its radix point (XFA 3.3 page 671).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Digits {
+pub struct Digits {
     /// `fracDigits`: the most digits after the point; page 671's default is 2 and `-1`, read here
     /// as `None`, allows any number.
-    pub(crate) fraction: Option<usize>,
+    pub fraction: Option<usize>,
     /// `leadDigits`: the most digits before the point; page 671's default, `-1`, read here as
     /// `None`, retains however many there are.
-    pub(crate) lead: Option<usize>,
+    pub lead: Option<usize>,
 }
 
 impl Default for Digits {
@@ -281,8 +301,8 @@ impl Default for Digits {
 impl Digits {
     /// The limits `element` states, the defaults for one it does not or states badly: `-1` is
     /// page 671's no limit, and a value that is no integer or is below `-1` is read as absent and
-    /// noted as `XFA_TEMPLATE_ATTRIBUTE_UNUSABLE`.
-    fn of(element: &Element, noted: &mut Vec<&'static RepairClass>) -> Self {
+    /// noted as [`Noted::AttributeUnusable`].
+    fn of(element: &Element, noted: &mut Vec<Noted>) -> Self {
         let mut bound = |name: &str, default: Option<usize>| {
             let Some(text) = element.attribute(name) else {
                 // not a repair: page 671 states both defaults, which `Digits::default` holds.
@@ -294,7 +314,7 @@ impl Digits {
                 // conversion fails on none.
                 Ok(limit) if limit >= 0 => usize::try_from(limit).ok(),
                 _ => {
-                    note(noted, &crate::repair::XFA_TEMPLATE_ATTRIBUTE_UNUSABLE);
+                    note(noted, Noted::AttributeUnusable);
                     default
                 }
             }
@@ -331,11 +351,11 @@ impl Language {
 
 /// The `script` of a container's `calculate` element.
 #[derive(Debug, Clone)]
-pub(crate) struct Script {
+pub struct Script {
     /// Its language.
-    pub(crate) language: Language,
+    pub language: Language,
     /// Its text, as the template states it.
-    pub(crate) text: String,
+    pub text: String,
 }
 
 /// What a `calculate` element's `override` lets a person do to the calculated value (XFA 3.3
@@ -369,22 +389,22 @@ impl Override {
 /// What one of a container's `event` elements does when it fires (XFA 3.3 pages 390–391, 703,
 /// 706–707, 1539).
 #[derive(Debug, Clone)]
-pub(crate) struct Event {
+pub struct Event {
     /// The `activity` it fires on.
-    pub(crate) activity: String,
+    pub activity: String,
     /// The object its `ref` names as the one that generates the event (page 706).
-    pub(crate) bound: Bound,
+    pub bound: Bound,
     /// Whether its `listen` is `refAndDescendents`, so that it also hears the event on every
     /// object its `ref` contains (page 387). Page 706 gives the default as `refOnly`.
-    pub(crate) listens: bool,
+    pub listens: bool,
     /// What it does.
-    pub(crate) performs: Performs,
+    pub performs: Performs,
 }
 
 /// The object an event's `ref` names (XFA 3.3 pages 706–707): the container holding it, which is
 /// the default, one of the two objects whose events this reader raises, or another.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Bound {
+pub enum Bound {
     /// `$`, or no `ref`: the container the event belongs to.
     Own,
     /// `$form` or `xfa.form`, the Form DOM, whose `ready` fires once the merge, its calculations
@@ -416,7 +436,7 @@ impl Bound {
 
 /// Page 703's one-of properties of an `event`: the one it states.
 #[derive(Debug, Clone)]
-pub(crate) enum Performs {
+pub enum Performs {
     /// A non-blank `script`, which a runner runs.
     Script(Script),
     /// A `submit`, which a host carries out as a submit-form action (ADR 2738).
@@ -467,7 +487,7 @@ fn schema_version(uri: &str) -> Option<(u32, u32)> {
 
 /// Whether a field supports rich text, in the two words page 403 gives `$event`'s content types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Entry {
+pub enum Entry {
     /// The field supports rich text.
     AllowRichText,
     /// It does not, and markup in its data is passed through rather than interpreted.
@@ -476,7 +496,8 @@ pub(crate) enum Entry {
 
 impl Entry {
     /// The word page 403 gives it.
-    pub(crate) fn word(self) -> &'static str {
+    #[must_use]
+    pub fn word(self) -> &'static str {
         match self {
             Self::AllowRichText => "allowRichText",
             Self::PlainTextOnly => "plainTextOnly",
@@ -486,36 +507,36 @@ impl Entry {
 
 /// One container of the template.
 #[derive(Debug, Clone)]
-pub(crate) struct Container {
+pub struct Container {
     /// Which container it is.
-    pub(crate) class: Class,
+    pub class: Class,
     /// Its `name`; `None` where it states none, which page 193 makes it transparent for.
-    pub(crate) name: Option<String>,
+    pub name: Option<String>,
     /// Whether it states `scope="none"`, the named subform page 194 treats as nameless.
     pub(crate) scope_none: bool,
     /// Its `bind`.
     pub(crate) bind: Bind,
     /// The element its `ui` holds — `textEdit`, `checkButton`, `choiceList`, … — with the
     /// `choiceList`'s `open` beside it.
-    pub(crate) ui: Option<(String, Option<String>)>,
+    pub ui: Option<(String, Option<String>)>,
     /// Its `items` elements, each with whether it states `save="1"`, and their values in order.
-    pub(crate) items: Vec<(bool, Vec<String>)>,
+    pub items: Vec<(bool, Vec<String>)>,
     /// Whether its `value` holds `exData`, rich text whose data is markup.
     pub(crate) rich: bool,
     /// Whether a person may enter rich text into it: its `ui`'s `textEdit`'s `allowRichText`
     /// (page 865), which is 0 where it is not stated and the `textEdit` holds no `exData`, and 1
     /// where it holds one. The schema gives `textEdit` no `exData` child, so a template that does
     /// not state the attribute allows none (ADR 2726). Plain for every other `ui`.
-    pub(crate) entry: Entry,
+    pub entry: Entry,
     /// The element its `value` holds — `text`, `integer`, `decimal`, `float`, `date`, `time`,
     /// `dateTime`, … — the content type chapter 4's Rules 2A and 4 (pages 164–165) read.
-    pub(crate) value_type: Option<String>,
+    pub value_type: Option<String>,
     /// The digits its `value`'s `decimal` allows (page 671).
-    pub(crate) digits: Digits,
+    pub digits: Digits,
     /// Its `locale`, page 1153's second source of the prevailing locale.
     pub(crate) locale: Option<String>,
     /// Its picture clauses.
-    pub(crate) pictures: Pictures,
+    pub pictures: Pictures,
     /// Its `occur` (pages 263 and 339–345); every bound 1 where it states none.
     pub(crate) occur: Occur,
     /// Its `presence` as the template states it (page 67), which no script has changed.
@@ -523,20 +544,27 @@ pub(crate) struct Container {
     /// A `subformSet`'s `relation` (page 349); `ordered` for every other container.
     pub(crate) relation: Relation,
     /// Its `calculate`'s script, where it holds a non-blank one (page 379).
-    pub(crate) calculation: Option<Script>,
+    pub calculation: Option<Script>,
     /// Its `calculate`'s `override` (page 641).
-    pub(crate) calc_override: Override,
+    pub calc_override: Override,
     /// Its `validate`'s script, where it holds a non-blank one: the script test of page 382.
-    pub(crate) validation: Option<Script>,
+    pub validation: Option<Script>,
     /// Its `event` elements that hold a non-blank script, in document order.
-    pub(crate) events: Vec<Event>,
+    pub events: Vec<Event>,
     /// The container it is in; `None` for a top-level subform.
-    pub(crate) parent: Option<usize>,
+    pub parent: Option<usize>,
     /// Its own containers, in document order.
-    pub(crate) children: Vec<usize>,
+    pub children: Vec<usize>,
+    /// Its box model (pages 49–51 and 264–268), which the layout reads.
+    pub box_model: BoxModel,
+    /// The font its text is set in (page 741).
+    pub font: Font,
+    /// What it holds that the layout places, in document order: its containers, its `draw`s and,
+    /// for a `pageArea`, its `contentArea`s.
+    pub members: Vec<Member>,
     /// The element of the packet it was read from, which a writer that empties its `value`
     /// splices at (ADR 3789).
-    pub(crate) element: usize,
+    pub element: usize,
 }
 
 impl Container {
@@ -544,7 +572,8 @@ impl Container {
     /// apply to: a field whose `ui` holds a `choiceList` whose `open` is `userControl`, the
     /// property's default, or `onEntry` (page 653). A list displayed `always` or for
     /// `multiSelect` never drops down.
-    pub(crate) fn drops_down(&self) -> bool {
+    #[must_use]
+    pub fn drops_down(&self) -> bool {
         self.class == Class::Field
             && matches!(
                 &self.ui,
@@ -585,6 +614,8 @@ impl Container {
 #[derive(Debug, Clone)]
 pub struct Template {
     containers: Vec<Container>,
+    draws: Vec<Draw>,
+    content_areas: Vec<ContentArea>,
     roots: Vec<usize>,
     /// Whether a choice list follows the event model of the versions before XFA 2.4 (pages
     /// 392–393), [`legacy_event_model`]'s answer.
@@ -612,22 +643,25 @@ pub(crate) enum Binding {
 }
 
 /// Why a container's data could not be found by the part of chapter 4 this module reads.
-pub(crate) type Unbindable = &'static str;
+pub type Unbindable = &'static str;
 
 impl Template {
-    /// Reads the template under `root`, the `template` element of a packet.
-    #[cfg(test)]
-    pub(crate) fn read(tree: &Tree, root: usize) -> Self {
+    /// Reads the template under `root`, the `template` element of a packet, for a caller that
+    /// records nothing of what the reading noted ([`Self::read_noting`] answers that too).
+    #[must_use]
+    pub fn read(tree: &Tree, root: usize) -> Self {
         Self::read_noting(tree, root).0
     }
 
     /// Reads the template under `root`, the `template` element of a packet, with the classes of
     /// repair the reading made: the reader holds no document, so its caller, which does, records
     /// them (ADR 3621).
-    pub(crate) fn read_noting(tree: &Tree, root: usize) -> (Self, Vec<&'static RepairClass>) {
+    pub fn read_noting(tree: &Tree, root: usize) -> (Self, Vec<Noted>) {
         let mut noted = Vec::new();
         let mut template = Self {
             containers: Vec::new(),
+            draws: Vec::new(),
+            content_areas: Vec::new(),
             roots: Vec::new(),
             legacy_events: tree.get(root).is_some_and(legacy_event_model),
         };
@@ -642,6 +676,7 @@ impl Template {
                 continue;
             };
             let Some(class) = Class::of(&element.local) else {
+                template.read_member(tree, index, element, parent, &mut noted);
                 continue;
             };
             let at = template.containers.len();
@@ -674,10 +709,16 @@ impl Template {
                 parent,
                 children: Vec::new(),
                 element: index,
+                box_model: BoxModel::read(tree, index, element, &mut noted),
+                font: Font::read(tree, index, &mut noted),
+                members: Vec::new(),
             };
             read_properties(&mut container, tree, element, &mut noted);
             match parent.and_then(|parent| template.containers.get_mut(parent)) {
-                Some(parent) => parent.children.push(at),
+                Some(parent) => {
+                    parent.children.push(at);
+                    parent.members.push(Member::Container(at));
+                }
                 None => template.roots.push(at),
             }
             template.containers.push(container);
@@ -690,6 +731,52 @@ impl Template {
             );
         }
         (template, noted)
+    }
+
+    /// Reads the element at `index` into its container's members where it is a `draw`, or a
+    /// `contentArea` of a `pageArea`; any other element that is no container is a property, read
+    /// with its container.
+    fn read_member(
+        &mut self,
+        tree: &Tree,
+        index: usize,
+        element: &Element,
+        parent: Option<usize>,
+        noted: &mut Vec<Noted>,
+    ) {
+        let Some(holder) = parent.and_then(|parent| self.containers.get(parent)) else {
+            return;
+        };
+        let member = match element.local.as_str() {
+            "draw" => {
+                let at = self.draws.len();
+                self.draws.push(Draw::read(tree, index, element, noted));
+                Member::Draw(at)
+            }
+            // Page 661 places a `contentArea` in a `pageArea` alone.
+            "contentArea" if holder.class == Class::PageArea => {
+                let at = self.content_areas.len();
+                self.content_areas
+                    .push(ContentArea::read(tree, index, element, noted));
+                Member::ContentArea(at)
+            }
+            _ => return,
+        };
+        if let Some(holder) = parent.and_then(|parent| self.containers.get_mut(parent)) {
+            holder.members.push(member);
+        }
+    }
+
+    /// The `draw` at `index` of the template's list, which [`Member::Draw`] names.
+    #[must_use]
+    pub fn draw(&self, index: usize) -> Option<&Draw> {
+        self.draws.get(index)
+    }
+
+    /// The `contentArea` at `index` of the template's list, which [`Member::ContentArea`] names.
+    #[must_use]
+    pub fn content_area(&self, index: usize) -> Option<&ContentArea> {
+        self.content_areas.get(index)
     }
 
     /// The `locale` the container at `index` states or inherits from the nearest container
@@ -707,7 +794,8 @@ impl Template {
 
     /// Whether a choice list's selection commit fires the events of the versions before XFA 2.4
     /// rather than 2.4's (pages 392–393): an `exit` at each commit and no `enter` between two.
-    pub(crate) fn legacy_events(&self) -> bool {
+    #[must_use]
+    pub fn legacy_events(&self) -> bool {
         self.legacy_events
     }
 
@@ -717,12 +805,14 @@ impl Template {
     }
 
     /// How many containers the template holds.
-    pub(crate) fn container_count(&self) -> usize {
+    #[must_use]
+    pub fn container_count(&self) -> usize {
         self.containers.len()
     }
 
     /// The container at an index this template handed out.
-    pub(crate) fn get(&self, index: usize) -> Option<&Container> {
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<&Container> {
         self.containers.get(index)
     }
 
@@ -730,7 +820,8 @@ impl Template {
     /// a container inside one, which page 388's note has the layout process assign to the form
     /// only after the Form DOM's `ready` has fired (ADR 2783). The walk up is bounded by the
     /// number of containers, so a parent chain that loops ends.
-    pub(crate) fn in_page_background(&self, index: usize) -> bool {
+    #[must_use]
+    pub fn in_page_background(&self, index: usize) -> bool {
         let mut at = Some(index);
         for _ in 0..=self.containers.len() {
             let Some(container) = at.and_then(|at| self.containers.get(at)) else {
@@ -764,7 +855,8 @@ impl Template {
     /// with an optional `[index]`, counted from 0. Page 72 writes the expression with a leading
     /// `form`; the hybrids of the corpora write it without, starting at the root subform, so a
     /// leading `form` that does not itself resolve is skipped.
-    pub(crate) fn resolve(&self, expression: &str) -> Option<usize> {
+    #[must_use]
+    pub fn resolve(&self, expression: &str) -> Option<usize> {
         let steps: Vec<&str> = expression.split('.').collect();
         self.resolve_steps(&steps)
             .or_else(|| match steps.split_first() {
@@ -822,7 +914,8 @@ impl Template {
 
     /// The containers named `name` among `parent`'s own, nameless ones and areas looked through
     /// (pages 94 and 95); a `None` parent is the template's top level.
-    pub(crate) fn named_within(&self, parent: Option<usize>, name: &str) -> Vec<usize> {
+    #[must_use]
+    pub fn named_within(&self, parent: Option<usize>, name: &str) -> Vec<usize> {
         let mut found = Vec::new();
         match parent {
             Some(at) => {
@@ -838,7 +931,8 @@ impl Template {
     /// The containers an unqualified SOM name reaches from the script container `here`, by page
     /// 114's order: the container's children; the container and its siblings; its parent and the
     /// parent's siblings; and so up to the root, the first level that holds a match deciding.
-    pub(crate) fn unqualified(&self, here: usize, name: &str) -> Vec<usize> {
+    #[must_use]
+    pub fn unqualified(&self, here: usize, name: &str) -> Vec<usize> {
         let below = self.named_within(Some(here), name);
         if !below.is_empty() {
             return below;
@@ -857,7 +951,8 @@ impl Template {
 
     /// The index of the container at `at` among the containers of its own name beside it, which
     /// page 115 infers for a reference that states none; 0 for a nameless one.
-    pub(crate) fn own_index(&self, at: usize) -> usize {
+    #[must_use]
+    pub fn own_index(&self, at: usize) -> usize {
         let Some(container) = self.get(at) else {
             return 0;
         };
@@ -874,7 +969,8 @@ impl Template {
 
     /// The containers with a `calculate` script, in document order (the order the containers
     /// are read in).
-    pub(crate) fn calculating(&self) -> Vec<usize> {
+    #[must_use]
+    pub fn calculating(&self) -> Vec<usize> {
         (0..self.containers.len())
             .filter(|&at| self.get(at).is_some_and(|c| c.calculation.is_some()))
             .collect()
@@ -1016,7 +1112,7 @@ fn read_properties(
     container: &mut Container,
     tree: &Tree,
     element: &Element,
-    noted: &mut Vec<&'static RepairClass>,
+    noted: &mut Vec<Noted>,
 ) {
     for &child in &element.children {
         let Some(property) = tree.get(child) else {
@@ -1176,8 +1272,8 @@ fn picture(tree: &Tree, property: usize) -> Option<String> {
 
 /// Adds `class` to `noted` once.
 #[cold]
-fn note(noted: &mut Vec<&'static RepairClass>, class: &'static RepairClass) {
-    if !noted.iter().any(|seen| std::ptr::eq(*seen, class)) {
+fn note(noted: &mut Vec<Noted>, class: Noted) {
+    if !noted.contains(&class) {
         noted.push(class);
     }
 }
@@ -1221,7 +1317,7 @@ fn explicit(reference: &str, scope: &[(String, usize)]) -> Result<Binding, Unbin
 #[cfg(test)]
 mod tests {
     use super::{Binding, Template};
-    use crate::xfa::xml::parse;
+    use crate::xml::parse;
 
     fn template(text: &str) -> Template {
         let tree = parse(text.as_bytes()).expect("well formed");
@@ -1320,18 +1416,14 @@ mod tests {
             let tree = parse(text.as_bytes()).expect("well formed");
             Template::read_noting(&tree, 0).1
         };
-        assert!(
+        assert_eq!(
             read(
                 "<template><subform name=\"r\"><occur min=\"2\" max=\"-1\"/></subform></template>"
-            )
-            .is_empty()
+            ),
+            []
         );
         let noted = read("<template><subform name=\"r\"><occur min=\"two\"/></subform></template>");
-        assert!(
-            noted
-                .iter()
-                .any(|class| class.name == "model/xfa-template-attribute-unusable")
-        );
+        assert!(noted.contains(&super::Noted::AttributeUnusable));
         let noted = read(
             "<template><field name=\"f\"><value><decimal fracDigits=\"-4\"/></value></field>\
              </template>",

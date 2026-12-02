@@ -4,7 +4,7 @@
 //! the values a person changed are new and every other byte is the producer's, so the writer
 //! splices into the packet's own text rather than serialising a tree of its own: a value it never
 //! touched cannot come back reformatted, re-namespaced or re-escaped. The prolog is read by
-//! `xmlparser`, the tokenizer XMP and XFDF already use, and the root element by [`tokens`], which
+//! `xmlparser`, the tokenizer XMP and XFDF already use, and the root element by `tokens`, which
 //! accepts what `xmlparser` accepts and reads each character once (ADR 4211); both under the depth
 //! and element budgets below, because a packet is a stream's decoded bytes and as hostile as any
 //! (principle 3).
@@ -58,11 +58,12 @@ pub enum XmlError {
 /// [`parse`]'s table, took 3.4 MiB off that read's anonymous high-water and 5 % of its
 /// instructions (ADR 4107).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Name(Arc<str>);
+pub struct Name(Arc<str>);
 
 impl Name {
     /// The name as the packet spells it.
-    pub(crate) fn as_str(&self) -> &str {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -158,31 +159,31 @@ impl<'text> Names<'text> {
 
 /// One element of a packet.
 #[derive(Debug, Clone)]
-pub(crate) struct Element {
+pub struct Element {
     /// The local name, the prefix dropped: XFA 3.3 names a template's containers and a data
     /// node by it, and a packet may bind its namespace to any prefix.
-    pub(crate) local: Name,
+    pub local: Name,
     /// The name as the start tag spells it, for an end tag this module writes.
-    pub(crate) qualified: Name,
+    pub qualified: Name,
     /// Every attribute, by local name, its value with XML's references expanded.
     pub(crate) attributes: Vec<(Name, String)>,
     /// The element's own child elements, in document order.
-    pub(crate) children: Vec<usize>,
+    pub children: Vec<usize>,
     /// The element's direct character data, references expanded and CDATA taken as written.
-    pub(crate) text: String,
+    pub text: String,
     /// The `<` that begins the start tag.
-    pub(crate) start: usize,
+    pub start: usize,
     /// The `>` or `/>` that ends the start tag.
-    pub(crate) start_end: Range<usize>,
+    pub start_end: Range<usize>,
     /// Just past the end tag, or past the `/>` of an empty-element tag: with [`Self::start`],
     /// the element's whole text.
-    pub(crate) end: usize,
+    pub end: usize,
     /// The namespace declarations its start tag makes, each its prefix (empty for the default
     /// namespace) and its name — what an element taken out of the packet still needs where it
     /// uses a prefix an ancestor declared ([`Tree::extracted`]).
     pub(crate) declarations: Vec<(String, String)>,
     /// What lies between the start tag and the end tag; `None` for an empty-element tag.
-    pub(crate) content: Option<Range<usize>>,
+    pub content: Option<Range<usize>>,
     /// The processing instructions among its content, each its target and what follows it, at
     /// most [`MAX_INSTRUCTIONS`] — XFA 3.3's `originalXFAVersion` is one (page 393).
     pub(crate) instructions: Vec<(String, String)>,
@@ -222,7 +223,8 @@ impl Element {
     }
 
     /// The value of the attribute of this local name.
-    pub(crate) fn attribute(&self, local: &str) -> Option<&str> {
+    #[must_use]
+    pub fn attribute(&self, local: &str) -> Option<&str> {
         self.attributes
             .iter()
             .find(|(name, _)| name == local)
@@ -232,22 +234,24 @@ impl Element {
 
 /// A packet's elements, in document order.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Tree {
+pub struct Tree {
     /// Every element; an element's index is its position in document order.
-    pub(crate) elements: Vec<Element>,
+    pub elements: Vec<Element>,
     /// Whether a reference no entity defines was kept as the characters it is written in
-    /// (`crate::xmp::unescape_noting`), for the reader holding the document to log (ADR 3795).
-    pub(crate) kept_reference: bool,
+    /// ([`unescape_noting`]), for the reader holding the document to log (ADR 3795).
+    pub kept_reference: bool,
 }
 
 impl Tree {
     /// The element at an index this tree handed out.
-    pub(crate) fn get(&self, index: usize) -> Option<&Element> {
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<&Element> {
         self.elements.get(index)
     }
 
     /// The first child of `parent` with this local name.
-    pub(crate) fn child(&self, parent: usize, local: &str) -> Option<usize> {
+    #[must_use]
+    pub fn child(&self, parent: usize, local: &str) -> Option<usize> {
         self.get(parent)?.children.iter().copied().find(|&child| {
             self.get(child)
                 .is_some_and(|element| element.local == local)
@@ -259,7 +263,8 @@ impl Tree {
     /// into its start tag: an element taken out of its packet keeps the names it was read with
     /// (Namespaces in XML 1.0 section 6.1's scope, which ends with the element that declares).
     /// `None` where `at` is not an element of this tree or `text` is not its packet.
-    pub(crate) fn extracted(&self, text: &str, at: usize) -> Option<String> {
+    #[must_use]
+    pub fn extracted(&self, text: &str, at: usize) -> Option<String> {
         let element = self.get(at)?;
         let mut inherited: Vec<(&str, &str)> = Vec::new();
         // Elements are in document order, so an ancestor is an earlier element whose text
@@ -299,7 +304,8 @@ impl Tree {
     /// The first element of this local name, at any depth — how a whole-resource stream's
     /// `datasets` packet is found inside its `xdp:xdp` (§K.2's first form), and its `template`
     /// only where no child of the root is one.
-    pub(crate) fn first(&self, local: &str) -> Option<usize> {
+    #[must_use]
+    pub fn first(&self, local: &str) -> Option<usize> {
         self.elements
             .iter()
             .position(|element| element.local == local)
@@ -311,7 +317,7 @@ impl Tree {
 /// # Errors
 ///
 /// [`XmlError`], whose variants are the reasons.
-pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, XmlError> {
+pub fn parse(bytes: &[u8]) -> Result<Tree, XmlError> {
     let text = std::str::from_utf8(bytes).map_err(|_| XmlError::NotUtf8)?;
     let mut elements: Vec<Element> = Vec::new();
     let Some(root) = root(text)? else {
@@ -499,11 +505,67 @@ fn content(element: Option<&mut Element>, token: &Token<'_>) -> bool {
 /// for one (ADR 4211).
 fn expand(written: &str, references: bool, out: &mut String) -> bool {
     if references {
-        crate::xmp::unescape_noting(written, out)
+        unescape_noting(written, out)
     } else {
         out.push_str(written);
         false
     }
+}
+
+/// Expands the entity references XML defines, appending to `out`, and answers whether one was
+/// kept as written.
+///
+/// Five predefined general entities and numeric character references, which is everything a
+/// packet may use where the tokenizer resolves nothing and a *declared* entity is dropped with
+/// its declaration. An undefined reference is kept verbatim, because dropping it would silently
+/// delete text a producer wrote and erroring would refuse a whole packet over one ampersand. It
+/// is not XML: XML 1.0's well-formedness constraints Entity Declared and Legal Character each
+/// refuse it. So keeping it is a repair, and `true` is the answer that lets a reader holding the
+/// document log it — XMP's `model/xmp-reference-undefined`, XFA's
+/// `model/xfa-reference-undefined` — which is why every XML reader of this workspace calls this
+/// one function.
+pub fn unescape_noting(text: &str, out: &mut String) -> bool {
+    let mut kept = false;
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let Some(end) = rest.find(';') else {
+            out.push_str(rest);
+            return true;
+        };
+        let reference = &rest[1..end];
+        match reference {
+            "amp" => out.push('&'),
+            "lt" => out.push('<'),
+            "gt" => out.push('>'),
+            "quot" => out.push('"'),
+            "apos" => out.push('\''),
+            _ => {
+                if let Some(character) = numeric(reference) {
+                    out.push(character);
+                } else {
+                    kept = true;
+                    out.push_str(&rest[..=end]);
+                }
+            }
+        }
+        rest = &rest[end.saturating_add(1)..];
+    }
+    out.push_str(rest);
+    kept
+}
+
+/// `#x41` or `#65`, where it names a character.
+fn numeric(reference: &str) -> Option<char> {
+    // not a repair: a reference that names no character is `None`, which
+    // `unescape_noting` keeps as written and answers for.
+    let digits = reference.strip_prefix('#')?;
+    let value = match digits.strip_prefix(['x', 'X']) {
+        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+        None => digits.parse::<u32>().ok()?,
+    };
+    char::from_u32(value)
 }
 
 /// Where the root element's `<` is, the prolog before it read by `xmlparser`, which refuses a

@@ -1,7 +1,9 @@
 # 78 — XFA's dynamic half: page one of the `/NeedsRendering` documents, priced
 
-Status: **in progress** — the merge's first slice is built (ADR 3917) and page one's cost is measured
-(section 6, ADRs 3918 and 4099). The owner's answer `doc/questions/A840` (2026-11-13) lifts XFA's dynamic half from
+Status: **in progress** — the merge's first slice is built (ADR 3917), page one's cost is measured
+(section 6, ADRs 3918 and 4099), and the owner's `doc/questions/A1607` decided the build's shape: a crate
+with no PDF types, `xfa-form` (ADR 4277), whose positioned layout is the first layout slice (section 4b,
+ADR 4278). The owner's answer `doc/questions/A840` (2026-11-13) lifts XFA's dynamic half from
 `CLAUDE.md`'s exclusions as the near-side construction *a page laid out by a producer's own XFA template* (ADR
 2876, `doc/scope-ratifications.md`), and `A1122` (2026-11-28) starts it while §12.10.4 waits on Q1114 alone.
 It is built in section 4's order, under section 5's first requirement.
@@ -111,12 +113,12 @@ later pages, `breakAfter`, `rest` page areas — and nothing of the merge, the s
 The static half (RFC 0011 section 5, ADR 2380) built the parts a layout would read, and none of
 the layout:
 
-- `pdf_model::xfa`: the template's containers (`subform`, `subformSet`, `field`, `exclGroup`,
+- `xfa_form` (re-exported by `pdf_model::xfa`, ADR 4277): the template's containers (`subform`, `subformSet`, `field`, `exclGroup`,
   `area`, `pageSet`, `pageArea`), `bind` (direct, `global`, `dataRef`, `none`), `occur`'s bounds and
   each container's `presence`, the `datasets` packet read and written, pictures and locales,
   `config`, calculations and validations; no `draw`, no geometry, no `para`, `font`, `border` or
   `margin` is read.
-- `pdf_model::xfa::merge`: the merge's first slice, section 4a (ADR 3917) — `FormDom::merge`,
+- `xfa_form::merge`: the merge's first slice, section 4a (ADR 3917) — `FormDom::merge`,
   `xfa::merged(document)` and `FormDom::from_xdp(bytes)` (the `xfa_merge` fuzz target), under a node
   budget. Nothing on the launch path calls it.
 - `pdf-script` and `pdf-formcalc`: both script languages run, but over the AcroForm object model
@@ -134,12 +136,12 @@ section 3's holdings. Nothing here is measured but the corpus; the estimate is t
 
 | piece | XFA 3.3 | where it would live | rounds |
 |---|---|---|---|
-| the template read whole: geometry, `para`, `font`, `margin`, `border`, `fill`, `caption`, `value`, `ui`, every `draw`'s content | chapter 2; the template reference | `pdf_model::xfa::template` | 2 |
+| the template read whole: geometry, `para`, `font`, `margin`, `border`, `fill`, `caption`, `value`, `ui`, every `draw`'s content | chapter 2; the template reference | `xfa_form::template` (the box model, `font` and `draw`s read, ADR 4278) | 2 |
 | the merge: instances made from data by `occur`, `subformSet` relations, `global` and `dataRef` in an instance list, the empty merge | chapter 4 (pages 171–213), chapter 9 (333–370) | a merge module beside `datasets` | 3 |
 | a template script's object model: SOM resolution, `presence`, `instanceManager`, `rawValue`, `xfa.layout`; `initialize` and `ready` in order | chapters 3 and 10 (events, page 388) | `pdf-script`, `pdf-formcalc` | 3–4 |
-| the layout processor: positioned and flowed (`tb`, `lr-tb`, `rl-tb`), growable containers, content-area filling and splitting, pagination by `relation`, `pagePosition` and `oddOrEven`, breaks, overflow leaders and trailers, `keep`, tables | chapter 8 (pages 274–332) | a new crate, `xfa-layout`, over `pdf-model` | 6–8 |
+| the layout processor: positioned and flowed (`tb`, `lr-tb`, `rl-tb`), growable containers, content-area filling and splitting, pagination by `relation`, `pagePosition` and `oddOrEven`, breaks, overflow leaders and trailers, `keep`, tables | chapter 8 (pages 274–332) | `xfa_form::layout`, a crate with no PDF types below `pdf-model` (A1607, ADR 4277) | 6–8 |
 | text from metrics: `para`, a typeface found in `/AcroForm /DR` and then on the system, rich text, line breaking | chapter 8, chapter 27 | `rich_text` and `variable_text` reused | 2 |
-| drawing: `draw`s (text, line, rectangle, arc, image), edges, corners and fills, each field's `ui` and caption; barcodes from `xfa-barcode`, a symbology not built refused by name | the template reference | `xfa-layout` into `pdf-render`'s display list | 3–4 |
+| drawing: `draw`s (text, line, rectangle, arc, image), edges, corners and fills, each field's `ui` and caption; barcodes from `xfa-barcode`, a symbology not built refused by name | the template reference | `xfa_form::layout`'s tree, converted into `pdf-render`'s display list in our crates (A1607) | 3–4 |
 | the generated pages in the document's page view, fillable, saved by §7.5.6 into the `datasets` packet, and said to be generated | §K.2; ADR 1932 | `pdf_model::view`, `viewer-core` | 2–3 |
 | the instruments: a test per rule derived from XFA 3.3's text, the earlier-output reference, a fuzz target, the budgets, page one's launch cost | — | tests, `fuzz/` | 2 |
 
@@ -197,6 +199,40 @@ long formats (196–197), `subformSet`'s three relations (349–353), and `xfa:d
 - bind to properties, `setProperty` and `bindItems` (step 5, pages 210–213), and the template's
   default values in an empty merge (pages 182 and 213), which the template read whole (section 4's
   first row) supplies.
+
+## 4b. The layout, slice by slice
+
+**The shape (A1607, ADR 4277).** `xfa-form` takes the packets' XML and gives back a layout tree of
+pages and placed nodes, each with its nominal extent, its content region and its text runs; text is
+measured by the host through `layout::TextMetrics`; the tree's conversion into the display list is
+our crates'; scripts change data through an interface that relayouts; the API is unstable until an ADR
+says the layout covers chapter 8.
+
+**Built (ADR 4278)**, the positioned half, each rule with a test naming its page: page 288's start
+(the first content area of the first page area of the root subform's page set, the background
+first); offsets from the parent's nominal content region (266, 662); the nine anchors (267, 728);
+margins (50, 776), none for an `area` (264); fixed and growable sizes between their bounds, a maximum
+of zero no limit and a maximum below the minimum swapped with a warning (275–277); growth away from
+the anchor (277); an area grown to its members (264); text lines by newline, as wide as the longest
+and as tall as their line heights (52, 278); a figure's minimum (276); `presence` (731–732); a
+content area's absent size from its minimum (265); a subform set's members in its parent (851).
+Flowed containers and lines wider than a fixed container are declined by name.
+
+**The next slices, in order**:
+1. **The conversion and its launch cost**: the tree into `pdf-render`'s display list in
+   `pdf_model::xfa`, a host `TextMetrics` over `pdf-font` and `/AcroForm /DR`, and the merge, layout
+   and conversion measured on page one of the sample's smallest and largest forms (A1607's "page one
+   pays") — before the layout grows, so that the cost is read while it can still change the design.
+2. **`para` and text**: `hAlign`, `vAlign`, margins and line height, and page 56's line breaking, so
+   that a fixed-width field's value wraps.
+3. **Flowed layout**: `tb`, `lr-tb` and `rl-tb` (pages 279–286), which every sampled dynamic form's
+   root uses.
+4. **Content-area filling and pagination**: overflow into the next content area and page,
+   `breakBefore` and `breakAfter`, `pagePosition` and `oddOrEven`, leaders and trailers, `keep`
+   (pages 290–332).
+5. **Drawing**: borders, fills, captions, each `ui`, the figures and images, barcodes.
+6. **Scripts through data** (A1607): the SOM interface that changes data and relayouts, where
+   `pdf_model::xfa::calculate` and `validate` decide their crate.
 
 ## 5. The order, and the first requirement
 

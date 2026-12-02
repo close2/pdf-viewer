@@ -1,0 +1,19 @@
+[package]
+name = "xfa-form"
+description = "XFA 3.3's form without PDF: the XDP packets read, the template merged with its data, and the form laid out into a neutral tree of pages."
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# No `pdf-*` crate, on purpose and by gate: the owner's `doc/questions/A1607` gives this crate no
+# PDF type, so that another viewer can take the layout without this program's PDF reader, and
+# `tools/conformance/tests/xfa_form_boundary.rs` fails on the day one comes back (ADR 4277).
+[dependencies]
+thiserror.workspace = true
+# The packets' prolog, read by the tokenizer XMP and XFDF already use (ADR 0186, ADR 4211).
+xmlparser.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,365 @@
+//! The positioned layout, a test per rule, each expected value derived from the XFA 3.3 page it
+//! names. The host's metrics are a fixed-pitch face of the test's own: every character advances
+//! half the font's size, and a line reaches 0.8 of it above the baseline and 0.2 below, so a line
+//! is one size tall.
+
+use super::{Layout, LayoutError, LineMetrics, Node, TextMetrics, lay_out, lay_out_within};
+use crate::merge::FormDom;
+use crate::template::{Font, Template};
+use crate::xml::parse;
+
+/// Points in an inch and in a centimetre (page 37).
+const IN: f64 = 72.0;
+const CM: f64 = 72.0 / 2.54;
+
+/// The fixed-pitch host.
+struct Pitch;
+
+impl TextMetrics for Pitch {
+    fn advance(&self, font: &Font, text: &str) -> f64 {
+        let chars = text.chars().fold(0.0, |n, _| n + 1.0);
+        chars * font.size / 2.0
+    }
+
+    fn line(&self, font: &Font) -> LineMetrics {
+        LineMetrics {
+            ascent: 0.8 * font.size,
+            descent: 0.2 * font.size,
+        }
+    }
+}
+
+/// `body`, a root subform's content, inside a template whose one page area holds a content area
+/// at the origin, laid out over `data` (a `datasets` packet's `xfa:data` content, or none).
+fn laid_with(root: &str, body: &str, data: &str) -> (Template, Layout) {
+    let xdp = format!(
+        "<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template><subform name=\"A\" {root}>\
+         <pageSet><pageArea name=\"X\"><contentArea name=\"Y\" w=\"8in\" h=\"10in\"/></pageArea>\
+         </pageSet>{body}</subform></template><xfa:datasets \
+         xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data>{data}</xfa:data>\
+         </xfa:datasets></xdp:xdp>"
+    );
+    laid_xdp(&xdp)
+}
+
+fn laid(body: &str) -> (Template, Layout) {
+    laid_with("", body, "")
+}
+
+fn laid_xdp(xdp: &str) -> (Template, Layout) {
+    let tree = parse(xdp.as_bytes()).expect("well formed");
+    let root = tree.first("template").expect("a template");
+    let template = Template::read(&tree, root);
+    let form = FormDom::from_xdp(xdp.as_bytes()).expect("merges");
+    let layout = lay_out(&template, &form, &Pitch).expect("lays out");
+    (template, layout)
+}
+
+/// The node of the first page named `name`: a container's or a draw's.
+fn named<'a>(template: &Template, layout: &'a Layout, name: &str) -> &'a Node {
+    layout.pages[0]
+        .nodes
+        .iter()
+        .find(|node| {
+            let stated = match node.source {
+                super::Source::Container { template: at, .. } => {
+                    template.get(at).and_then(|c| c.name.as_deref())
+                }
+                super::Source::Draw(at) => template.draw(at).and_then(|d| d.name.as_deref()),
+                _ => None,
+            };
+            stated == Some(name)
+        })
+        .unwrap_or_else(|| panic!("{name} is laid out"))
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+fn at(node: &Node, x: f64, y: f64) {
+    assert!(
+        near(node.extent.x, x) && near(node.extent.y, y),
+        "{:?} is not at ({x}, {y})",
+        node.extent
+    );
+}
+
+fn sized(node: &Node, w: f64, h: f64) {
+    assert!(
+        near(node.extent.w, w) && near(node.extent.h, h),
+        "{:?} is not {w} by {h}",
+        node.extent
+    );
+}
+
+/// Pages 266–267 and 288–289, Examples 7.14 and 8.17: the content area at (2, 2) cm on the page,
+/// the root subform at its top-left, field B 2 cm right and down of the subform and so at (4, 4),
+/// C at (4, 9), the boilerplate at (3, 14), and the background at (1, 20) from the page area's own
+/// origin; the page area first, its background ahead of the content area, then the content.
+#[test]
+fn example_7_14_places_each_object_by_its_offsets_up_the_tree() {
+    let xdp = "<template><subform name=\"A\" layout=\"position\"><pageSet><pageArea name=\"X\">\
+               <draw name=\"XBackground\" x=\"1cm\" y=\"20cm\"><value><text>background text</text>\
+               </value></draw><contentArea name=\"Y\" x=\"2cm\" y=\"2cm\" w=\"13cm\" h=\"15cm\"/>\
+               </pageArea></pageSet><draw name=\"ABoilerplate\" x=\"1cm\" y=\"12cm\"><value>\
+               <text>boilerplate text</text></value></draw><field name=\"B\" x=\"2cm\" y=\"2cm\"/>\
+               <field name=\"C\" x=\"2cm\" y=\"7cm\"/></subform></template>";
+    let (template, layout) = laid_xdp(xdp);
+    assert_eq!(layout.pages.len(), 1);
+    at(named(&template, &layout, "B"), 4.0 * CM, 4.0 * CM);
+    at(named(&template, &layout, "C"), 4.0 * CM, 9.0 * CM);
+    at(
+        named(&template, &layout, "ABoilerplate"),
+        3.0 * CM,
+        14.0 * CM,
+    );
+    at(
+        named(&template, &layout, "XBackground"),
+        1.0 * CM,
+        20.0 * CM,
+    );
+    let nodes = &layout.pages[0].nodes;
+    assert!(matches!(nodes[0].source, super::Source::PageArea(_)));
+    assert!(matches!(nodes[2].source, super::Source::ContentArea(_)));
+    let background = nodes
+        .iter()
+        .position(|node| matches!(node.source, super::Source::Draw(_)))
+        .expect("the background is placed");
+    assert_eq!(
+        background, 1,
+        "the background comes ahead of the content area"
+    );
+}
+
+/// Pages 50 and 662: an offset is from the parent's nominal content region, the nominal extent
+/// less the `margin` element's insets.
+#[test]
+fn an_offset_is_from_the_parent_s_content_region_inside_its_margins() {
+    let (template, layout) = laid(
+        "<subform name=\"S\" x=\"1in\" y=\"1in\" w=\"4in\" h=\"3in\"><margin leftInset=\"1cm\" \
+         topInset=\"0.5cm\" rightInset=\"2mm\" bottomInset=\"3pt\"/><draw name=\"D\" w=\"1in\" \
+         h=\"1in\"/></subform>",
+    );
+    let subform = named(&template, &layout, "S");
+    at(subform, IN, IN);
+    assert!(near(subform.content.x, IN + CM) && near(subform.content.y, IN + 0.5 * CM));
+    assert!(near(subform.content.w, 4.0 * IN - CM - 0.2 * CM));
+    assert!(near(subform.content.h, 3.0 * IN - 0.5 * CM - 3.0));
+    at(named(&template, &layout, "D"), IN + CM, IN + 0.5 * CM);
+}
+
+/// Pages 267 and 728: the offset places the anchor point, so a bottom-right anchor puts the
+/// extent's top-left corner one width left and one height up of it, and a centre anchor half.
+#[test]
+fn the_anchor_is_the_point_the_offset_places() {
+    let (template, layout) = laid(
+        "<field name=\"R\" x=\"5in\" y=\"5in\" w=\"2in\" h=\"1in\" anchorType=\"bottomRight\"/>\
+         <field name=\"M\" x=\"5in\" y=\"5in\" w=\"2in\" h=\"1in\" anchorType=\"middleCenter\"/>\
+         <field name=\"T\" x=\"5in\" y=\"5in\" w=\"2in\" h=\"1in\"/>",
+    );
+    at(named(&template, &layout, "R"), 3.0 * IN, 4.0 * IN);
+    at(named(&template, &layout, "M"), 4.0 * IN, 4.5 * IN);
+    at(named(&template, &layout, "T"), 5.0 * IN, 5.0 * IN);
+}
+
+/// Pages 52 and 278: a draw growable on both axes is as wide as its longest line and as tall as
+/// its lines together, a newline starting the next, each line a run on its own baseline.
+#[test]
+fn growable_text_is_as_wide_as_its_longest_line_and_as_tall_as_its_lines() {
+    let (template, layout) = laid(
+        "<draw name=\"D\" x=\"1in\" y=\"1in\"><font size=\"10pt\"/><value><text>ab\nabcd</text>\
+         </value></draw>",
+    );
+    let draw = named(&template, &layout, "D");
+    sized(draw, 20.0, 20.0);
+    let lines: Vec<(&str, f64)> = draw
+        .text
+        .iter()
+        .map(|run| (run.text.as_str(), run.baseline))
+        .collect();
+    assert_eq!(lines, [("ab", IN + 8.0), ("abcd", IN + 18.0)]);
+    assert!(draw.text.iter().all(|run| near(run.x, IN)));
+}
+
+/// Page 276's table: a stated `h` fixes the height and its `minH` and `maxH` are ignored; a
+/// growable height is held between them.
+#[test]
+fn a_stated_size_is_fixed_and_a_growable_one_held_between_its_bounds() {
+    let (template, layout) = laid(
+        "<draw name=\"Fixed\" w=\"1in\" h=\"1in\" minH=\"2in\"><value><text>a</text></value></draw>\
+         <draw name=\"Capped\" w=\"1in\" maxH=\"12pt\"><value><text>a\nb\nc</text></value></draw>\
+         <draw name=\"Floored\" w=\"1in\" minH=\"1in\"><value><text>a</text></value></draw>",
+    );
+    sized(named(&template, &layout, "Fixed"), IN, IN);
+    sized(named(&template, &layout, "Capped"), IN, 12.0);
+    sized(named(&template, &layout, "Floored"), IN, IN);
+}
+
+/// Page 277: a maximum below the minimum is swapped with it, with a warning; and a maximum of
+/// zero is no limit.
+#[test]
+fn a_maximum_below_the_minimum_is_swapped_and_a_zero_maximum_is_no_limit() {
+    let (template, layout) = laid(
+        "<draw name=\"Swapped\" h=\"1in\" minW=\"2in\" maxW=\"1in\"><value><text>a</text></value>\
+         </draw><draw name=\"Unlimited\" h=\"1in\" maxW=\"0\"><value><text>abcdefgh</text>\
+         </value></draw>",
+    );
+    sized(named(&template, &layout, "Swapped"), IN, IN);
+    assert!(
+        layout
+            .warned
+            .iter()
+            .any(|remark| remark.object == "Swapped")
+    );
+    sized(named(&template, &layout, "Unlimited"), 40.0, IN);
+}
+
+/// Page 277: growth goes away from the anchor, so a bottom-right anchored growable draw keeps its
+/// bottom-right corner at its offset however large its text makes it.
+#[test]
+fn growth_goes_away_from_the_anchor() {
+    let (template, layout) = laid(
+        "<draw name=\"D\" x=\"5in\" y=\"5in\" anchorType=\"bottomRight\"><value>\
+         <text>abcdef\nab</text></value></draw>",
+    );
+    let draw = named(&template, &layout, "D");
+    sized(draw, 30.0, 20.0);
+    assert!(near(draw.extent.right(), 5.0 * IN) && near(draw.extent.bottom(), 5.0 * IN));
+}
+
+/// Page 264: an area grows to hold its members' nominal extents and has no margins of its own;
+/// its members are placed from its top-left corner.
+#[test]
+fn an_area_grows_to_hold_its_members() {
+    let (template, layout) = laid(
+        "<area name=\"G\" x=\"1in\" y=\"1in\"><margin leftInset=\"1in\"/><draw name=\"D\" \
+         x=\"1in\" w=\"1in\" h=\"1in\"/></area>",
+    );
+    let area = named(&template, &layout, "G");
+    at(area, IN, IN);
+    sized(area, 2.0 * IN, IN);
+    at(named(&template, &layout, "D"), 2.0 * IN, IN);
+}
+
+/// Pages 731–732: `hidden` and `inactive` take no part in layout, and `invisible` takes space and
+/// is not drawn.
+#[test]
+fn presence_decides_what_is_laid_out_and_what_is_drawn() {
+    let (template, layout) = laid(
+        "<draw name=\"Hidden\" presence=\"hidden\" w=\"1in\" h=\"1in\"/><draw name=\"Inactive\" \
+         presence=\"inactive\" w=\"1in\" h=\"1in\"/><draw name=\"Invisible\" \
+         presence=\"invisible\" w=\"1in\" h=\"1in\"/>",
+    );
+    let names: Vec<Option<&str>> = layout.pages[0]
+        .nodes
+        .iter()
+        .filter_map(|node| match node.source {
+            super::Source::Draw(at) => template.draw(at).map(|d| d.name.as_deref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, [Some("Invisible")]);
+    assert!(!named(&template, &layout, "Invisible").visible);
+}
+
+/// Page 276: a figure does not grow, so its minimum stands for an absent size.
+#[test]
+fn a_figure_takes_its_minimum_for_an_absent_size() {
+    let (template, layout) =
+        laid("<draw name=\"Box\" minW=\"1in\" minH=\"0.5in\"><value><rectangle/></value></draw>");
+    sized(named(&template, &layout, "Box"), IN, 0.5 * IN);
+}
+
+/// Pages 264–265: a content area's size is mandatory, and where one is absent the layout infers
+/// it from the minimum the element states, or takes zero, and carries on.
+#[test]
+fn a_content_area_without_a_size_takes_its_minimum() {
+    let xdp = "<template><subform name=\"A\"><pageSet><pageArea name=\"X\"><contentArea \
+               name=\"Y\" w=\"5in\" minH=\"2in\"/></pageArea></pageSet></subform></template>";
+    let (_, layout) = laid_xdp(xdp);
+    let area = &layout.pages[0].nodes[1];
+    sized(area, 5.0 * IN, 2.0 * IN);
+}
+
+/// Pages 268 and 279: a subform that flows its content is not placed by this layout, and says so
+/// by name rather than placing its members by offsets the flowed layout ignores.
+#[test]
+fn a_flowed_subform_is_declined_by_name() {
+    let (_, layout) = laid_with(
+        "layout=\"tb\"",
+        "<draw name=\"D\" w=\"1in\" h=\"1in\"/>",
+        "",
+    );
+    assert!(layout.declined.iter().any(|remark| remark.object == "A"));
+    assert!(
+        layout.pages[0]
+            .nodes
+            .iter()
+            .all(|node| !matches!(node.source, super::Source::Draw(_)))
+    );
+}
+
+/// Page 288: the layout starts at a content area of a page area of the root subform's page set,
+/// and a form without one is declined, with no page made.
+#[test]
+fn a_form_without_a_page_area_is_declined() {
+    let (_, layout) =
+        laid_xdp("<template><subform name=\"A\"><field name=\"F\"/></subform></template>");
+    assert_eq!(layout.pages, []);
+    assert_eq!(layout.declined.len(), 1);
+}
+
+/// Pages 51 and 180: a field's content is the value the merge bound to it, and a growable field
+/// is as large as that text.
+#[test]
+fn a_field_grows_to_its_bound_value() {
+    let (template, layout) = laid_with(
+        "",
+        "<field name=\"F\" x=\"1in\" y=\"1in\"/>",
+        "<A><F>hello</F></A>",
+    );
+    let field = named(&template, &layout, "F");
+    sized(field, 25.0, 10.0);
+    assert_eq!(field.text[0].text, "hello");
+}
+
+/// Page 851 gives a subform set no `x`, `y`, `w`, `h` or `margin`: the subforms it holds lie in its
+/// parent's content region.
+#[test]
+fn a_subform_set_s_subforms_lie_in_its_parent() {
+    let (template, layout) = laid(
+        "<subform name=\"S\" x=\"1in\" y=\"1in\" w=\"4in\" h=\"4in\"><subformSet>\
+         <subform name=\"T\" x=\"1in\" y=\"0\" w=\"1in\" h=\"1in\"/></subformSet></subform>",
+    );
+    at(named(&template, &layout, "T"), 2.0 * IN, IN);
+}
+
+/// Page 56's line breaking is a later slice, so a line wider than a container that may not grow
+/// to hold it is declined by name rather than broken by a rule this layout has not read.
+#[test]
+fn a_line_too_wide_for_its_container_is_declined() {
+    let (_, layout) =
+        laid("<draw name=\"Narrow\" w=\"10pt\"><value><text>abcd</text></value></draw>");
+    assert!(
+        layout
+            .declined
+            .iter()
+            .any(|remark| remark.object == "Narrow")
+    );
+}
+
+/// The node budget stops a layout that would pass it (principle 3).
+#[test]
+fn a_layout_past_its_budget_stops() {
+    let xdp = "<template><subform name=\"A\"><pageSet><pageArea><contentArea w=\"1in\" \
+               h=\"1in\"/></pageArea></pageSet><draw/><draw/></subform></template>";
+    let tree = parse(xdp.as_bytes()).expect("well formed");
+    let template = Template::read(&tree, 0);
+    let form = FormDom::merge(&template, None).expect("merges");
+    assert_eq!(
+        lay_out_within(&template, &form, &Pitch, 3),
+        Err(LayoutError::TooLarge)
+    );
+    assert!(lay_out_within(&template, &form, &Pitch, 5).is_ok());
+}
