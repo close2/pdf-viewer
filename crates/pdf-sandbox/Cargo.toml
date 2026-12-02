@@ -15,6 +15,13 @@ hayro-jpeg2000.workspace = true
 # the samples a document's image decoded to reach its SIMD dependencies only inside the worker (ADR 2138).
 mozjpeg-rs.workspace = true
 thiserror.workspace = true
+# §7.4.8's `DCTDecode`, here rather than in `pdf-model` because it carries `unsafe` of its own and
+# a document's codestream reaches it: decoded in the confined worker beside the other codecs
+# (`doc/questions/A1129`, option 2; ADR 4283).
+zune-jpeg.workspace = true
+# The bands a `DCTDecode` frame is decoded in where the decoding process may start threads — in
+# place, never in the worker, whose filter admits none (ADR 1433, ADR 4283).
+rayon.workspace = true
 # The first statement of the program this crate builds closes the descriptors it inherited; the
 # close and its one `unsafe` are that crate's, so the program has none of its own (ADRs 1945, 3361).
 inherited-descriptors.workspace = true

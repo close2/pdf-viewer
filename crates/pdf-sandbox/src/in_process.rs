@@ -105,7 +105,13 @@ fn within(request: &Request<'_>, timeout: Duration) -> Result<Decoded, SandboxEr
         .ok_or_else(|| SandboxError::Malformed {
             detail: "a request did not survive its own framing".to_owned(),
         })?;
-    on_a_kept_thread(timeout, None, move || {
+    // A `DCTDecode` frame decoded in bands hands them to `rayon`'s pool, so a caller that is one
+    // of the pool's threads runs the pool's work while it waits, or the bands would have no
+    // thread to run on ([`run_here_within`], ADR 3289).
+    let mut help_the_pool = || rayon::yield_now() == Some(rayon::Yield::Executed);
+    let meanwhile: Option<&mut dyn FnMut() -> bool> =
+        rayon::current_thread_index().map(|_| &mut help_the_pool as &mut dyn FnMut() -> bool);
+    on_a_kept_thread(timeout, meanwhile, move || {
         protocol::typed_request(&wire).map_or_else(
             || {
                 Err(SandboxError::Malformed {

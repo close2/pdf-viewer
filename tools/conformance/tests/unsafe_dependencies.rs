@@ -34,6 +34,16 @@
 //! comment fails, and so does a package in the table whose source has none. The scan reads every
 //! `.rs` file of the package but those under `tests`, `benches`, `examples` and `fuzz`, and prints
 //! each package's count, so the figure is the command's and is not written down.
+//!
+//! # Where a row says its packages run
+//!
+//! **A row that claims the confined worker is checked against the lock as well** (ADR 4283): a
+//! package named as running "in `pdf-sandbox`'s confined worker alone" is one the two roots reach
+//! only through `pdf-sandbox`, so a row that claims the worker for a package the document process
+//! links some other way fails. The converse is not the lock's to say: `pdf-sandbox` may run a
+//! codec in place as well as in its worker, and `zune-jpeg` is that case — reached only through
+//! `pdf-sandbox` and run in this process until `doc/questions/Q1609` is answered, which its row
+//! says in words.
 
 #![expect(
     clippy::print_stdout,
@@ -58,6 +68,13 @@ const SECTION: &str = "### The `unsafe` the document process links";
 
 /// The sentence that opens the list of packages with no `unsafe`.
 const NONE_LIST: &str = "**No `unsafe` in its source**";
+
+/// The member whose worker is the confined process: what the roots reach only through it runs
+/// there, or is the confinement itself.
+const CONFINED_MEMBER: &str = "pdf-sandbox";
+
+/// A row's words for "these run in the confined worker and nowhere else".
+const CONFINED_ROW: &str = "in `pdf-sandbox`'s confined worker alone";
 
 /// One `[[package]]` of a lock.
 #[derive(Debug, Clone)]
@@ -176,6 +193,15 @@ fn closure(
     lock: &str,
     manifest: &dyn Fn(&str) -> Option<String>,
 ) -> (BTreeMap<String, Locked>, Vec<String>) {
+    closure_without(lock, manifest, None)
+}
+
+/// [`closure`], with the member `skipped` not entered: what the roots reach without it.
+fn closure_without(
+    lock: &str,
+    manifest: &dyn Fn(&str) -> Option<String>,
+    skipped: Option<&str>,
+) -> (BTreeMap<String, Locked>, Vec<String>) {
     let all = packages(lock);
     let mut reached: BTreeMap<String, Locked> = BTreeMap::new();
     let mut members_seen = BTreeSet::new();
@@ -186,7 +212,8 @@ fn closure(
         .collect();
     while let Some(package) = queue.pop() {
         let normal = if package.source.is_none() {
-            if !members_seen.insert(package.name.clone()) {
+            if skipped == Some(package.name.as_str()) || !members_seen.insert(package.name.clone())
+            {
                 continue;
             }
             let Some(text) = manifest(&package.name) else {
@@ -251,6 +278,61 @@ fn stack_lists(stack: &str) -> (BTreeMap<String, bool>, BTreeSet<String>) {
         }
     }
     (with_unsafe, without)
+}
+
+/// The section's table rows: each row's package names, and its "what reaches" text.
+fn table_rows(stack: &str) -> Vec<(Vec<String>, String)> {
+    let Some(start) = stack.find(SECTION) else {
+        return Vec::new();
+    };
+    stack[start + SECTION.len()..]
+        .lines()
+        .take_while(|line| !line.starts_with('#'))
+        .filter_map(|line| line.strip_prefix('|'))
+        .filter_map(|row| {
+            let mut cells = row.split('|');
+            let names = backticked(cells.next()?);
+            let reaches = cells.next()?.to_owned();
+            (!names.is_empty()).then_some((names, reaches))
+        })
+        .collect()
+}
+
+/// What the confined rows say about where their packages run, against what the roots reach without
+/// [`CONFINED_MEMBER`]: each confined row's package reached without it.
+fn placement_findings(
+    rows: &[(Vec<String>, String)],
+    without_confined: &BTreeMap<String, Locked>,
+    linked: &BTreeSet<&str>,
+) -> Vec<String> {
+    let outside: BTreeSet<&str> = without_confined.values().map(|p| p.name.as_str()).collect();
+    let mut found = Vec::new();
+    for (names, reaches) in rows {
+        if !reaches.contains(CONFINED_ROW) {
+            continue;
+        }
+        for name in names.iter().filter(|name| linked.contains(name.as_str())) {
+            if outside.contains(name.as_str()) {
+                found.push(format!(
+                    "`{name}`'s row says it runs {CONFINED_ROW}, and pdf-syntax or pdf-model links \
+                     it without {CONFINED_MEMBER}"
+                ));
+            }
+        }
+    }
+    found
+}
+
+/// [`placement_findings`] for one lock, whose whole closure is `reached`.
+fn placement_in(
+    lock: &str,
+    manifest: &dyn Fn(&str) -> Option<String>,
+    rows: &[(Vec<String>, String)],
+    reached: &BTreeMap<String, Locked>,
+) -> Vec<String> {
+    let (outside, _) = closure_without(lock, manifest, Some(CONFINED_MEMBER));
+    let linked: BTreeSet<&str> = reached.values().map(|p| p.name.as_str()).collect();
+    placement_findings(rows, &outside, &linked)
 }
 
 /// Whether a row names an ADR by number.
@@ -493,11 +575,14 @@ fn every_package_the_document_process_links_is_named_in_the_stack_with_its_unsaf
     let stack = fs::read_to_string(root.join("doc/stack.md")).unwrap_or_default();
     let (with_unsafe, without) = stack_lists(&stack);
     let manifest = |name: &str| member_manifest(&root, name);
+    let rows = table_rows(&stack);
     let mut found = Vec::new();
     let mut union: BTreeMap<String, Locked> = BTreeMap::new();
     for lock_path in ["Cargo.lock", "fuzz/Cargo.lock"] {
         let lock = fs::read_to_string(root.join(lock_path)).unwrap_or_default();
         let (reached, unresolved) = closure(&lock, &manifest);
+        let placed = placement_in(&lock, &manifest, &rows, &reached);
+        found.extend(placed.into_iter().map(|f| format!("{lock_path}: {f}")));
         println!(
             "{lock_path}: {} package(s) reached from {}",
             reached.len(),
@@ -602,6 +687,47 @@ fn other_version_has_unsafe(
 
 /// A lock and a stack planted with one package each list misses, one named in both, one row
 /// without an ADR, and a member's test dependency that must not count (trap 13).
+/// A row that claims the confinement for a package the document process links is named, against
+/// the real lock and stack (trap 13): `flate2`, which `pdf-syntax` links, planted in the confined
+/// row, beside the confined row's own packages, which are not named.
+#[test]
+fn a_row_on_the_wrong_side_of_the_confinement_is_named() {
+    let root = conformance::workspace_root();
+    let stack = fs::read_to_string(root.join("doc/stack.md")).unwrap_or_default();
+    let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap_or_default();
+    let manifest = |name: &str| member_manifest(&root, name);
+    let (reached, _) = closure(&lock, &manifest);
+    let (outside, _) = closure_without(&lock, &manifest, Some(CONFINED_MEMBER));
+    let linked: BTreeSet<&str> = reached.values().map(|p| p.name.as_str()).collect();
+    let rows = table_rows(&stack);
+    assert!(
+        placement_findings(&rows, &outside, &linked).is_empty(),
+        "the real stack is clean, or the plants below prove nothing"
+    );
+    let confined: Vec<String> = rows
+        .iter()
+        .filter(|(_, reaches)| reaches.contains(CONFINED_ROW))
+        .flat_map(|(names, _)| names.clone())
+        .filter(|name| linked.contains(name.as_str()))
+        .collect();
+    assert!(!confined.is_empty(), "the stack has a confined row");
+
+    let mut planted = rows.clone();
+    planted.push((
+        vec!["flate2".to_owned()],
+        format!("a plant, {CONFINED_ROW}"),
+    ));
+    let found = placement_findings(&planted, &outside, &linked);
+    assert_eq!(
+        found,
+        [format!(
+            "`flate2`'s row says it runs {CONFINED_ROW}, and pdf-syntax or pdf-model links it \
+             without {CONFINED_MEMBER}"
+        )],
+        "the plant alone is named"
+    );
+}
+
 #[test]
 fn the_sweep_names_each_planted_omission() {
     let lock = "version = 4\n\n\

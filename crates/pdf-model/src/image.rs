@@ -10,7 +10,8 @@
 //! its filter chain:
 //!
 //! - No codec: the bytes *are* samples, and `unpack` reads them at the declared depth.
-//! - `DCTDecode`: `zune-jpeg`, in this process.
+//! - `DCTDecode`: [`pdf_sandbox::jpeg`], in this process under the sandbox's budget until
+//!   `doc/questions/Q1609` is answered (ADR 4283).
 //! - `JBIG2Decode` and `JPXDecode`: [`pdf_sandbox`], which by default decodes them in a
 //!   confined worker process. The samples come back in the form the filter is defined to
 //!   deliver — packed bits for JBIG2, eight-bit components for JPEG 2000 — and everything
@@ -67,7 +68,6 @@ mod unpack;
 
 pub(crate) use ahead::{AHEAD_FLOOR, DecodesAhead};
 pub use cache::{MaskCache, NamedStream, RasterCache, ShapeMasks, StreamIdentity};
-pub use dct::{BandedDecodes, banded_decodes};
 pub use device_scale::SoftMaskAtDeviceScale;
 use dispatch::decode_parts_in;
 pub use dispatch::{FilterSamples, filter_samples};
@@ -77,6 +77,7 @@ pub use mask::{
     ccitt_bound_below_its_height, overrides_graphics_state_mask, short_of_its_grid, unapplied_mask,
 };
 pub(crate) use mask::{decode_reporting_frame, decode_stencil_reporting_frame};
+pub use pdf_sandbox::jpeg::{BandedDecodes, banded_decodes};
 
 /// [`ImageError::Malformed`]'s detail for a stream whose bytes a filter this reader runs found not
 /// to be in its format: the stream's own fault, which

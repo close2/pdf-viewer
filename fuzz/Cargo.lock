@@ -1836,7 +1836,6 @@ dependencies = [
  "rayon",
  "thiserror",
  "xmlparser",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -1882,9 +1881,11 @@ dependencies = [
  "libc",
  "mozjpeg-rs",
  "pdf-ccitt",
+ "rayon",
  "rustix",
  "seccompiler",
  "thiserror",
+ "zune-jpeg",
 ]
 
 [[package]]

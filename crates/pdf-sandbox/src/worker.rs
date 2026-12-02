@@ -64,7 +64,8 @@ pub fn serve() -> Result<(), std::io::Error> {
 /// that the page reports and draws around, and treating it as a transport failure would
 /// throw away a healthy worker on every malformed image in a corpus.
 ///
-/// `admitted` is the most samples a full-resolution JPEG 2000 decode may produce here: what this
+/// `admitted` is the most samples a full-resolution JPEG 2000 decode or a JPEG frame, four to a
+/// pixel, may produce here: what this
 /// worker's ceiling was sized for, whatever a request asks.
 fn answer(request: &protocol::Request<'_>, admitted: u64) -> Vec<u8> {
     let decoded = match request {
@@ -86,6 +87,21 @@ fn answer(request: &protocol::Request<'_>, admitted: u64) -> Vec<u8> {
             samples,
             parameters,
         } => crate::encode::dct(samples, *parameters).map(Decoded::Dct),
+        // Whole, because this process's filter admits no thread to decode a band on; the frame is
+        // held to the samples this worker's ceiling was sized for (ADR 4283).
+        protocol::Request::Jpeg {
+            data,
+            colour_transform,
+            output,
+            ..
+        } => crate::jpeg::answer(
+            data,
+            *colour_transform,
+            *output,
+            crate::jpeg::Bands::None,
+            admitted,
+        )
+        .map(Decoded::Jpeg),
     };
     match decoded {
         Ok(decoded) => protocol::encode_response(&decoded),

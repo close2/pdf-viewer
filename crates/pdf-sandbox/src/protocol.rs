@@ -18,8 +18,9 @@ use crate::{Decoded, SandboxError};
 /// cheapest place to find that out is the first thing either says. The version counts the
 /// changes a peer from another build would misread: the greeting's byte saying whether the
 /// system-call filter is in force (ADR 0194), a raster response's codestream grid beside the
-/// raster's (ADR 0321), and the greeting's [`BUILD`] (ADR 0458).
-const MAGIC: &[u8; 8] = b"PDFSBX04";
+/// raster's (ADR 0321), the greeting's [`BUILD`] (ADR 0458), and `DCTDecode`'s request and
+/// answer (ADR 4283).
+const MAGIC: &[u8; 8] = b"PDFSBX05";
 
 /// This build's identity, from `build.rs`: sixteen lowercase hex digits.
 ///
@@ -75,9 +76,17 @@ const KIND_JPX_WHOLE: u8 = 4;
 /// Request kind: the one encode, samples to §7.4.8's `DCTDecode` data; the auxiliary field is
 /// [`DctParameters`]'s ten bytes (ADR 2138).
 const KIND_DCT: u8 = 5;
+/// Request kind: the `DCTDecode` filter; the auxiliary field is Table 13's `/ColorTransform` as
+/// the dictionary states it, eight big-endian bytes, or empty where it states none.
+const KIND_JPEG: u8 = 6;
 
 /// Request flag: return palette indices rather than colours. `JPXDecode` only.
 const FLAG_INDICES: u8 = 1 << 0;
+/// Request flag: the frame's one luminance channel rather than its raster. `DCTDecode` only.
+const FLAG_LUMINANCE: u8 = 1 << 1;
+/// Request flag: the frame is decoded alone, so a process that may decode in bands may cut it
+/// at the rows an entropy pass finds. `DCTDecode` only.
+const FLAG_ALONE: u8 = 1 << 2;
 
 /// Response status: the decoder refused, and the payload says why.
 const STATUS_ERROR: u8 = 0;
@@ -87,6 +96,8 @@ const STATUS_BILEVEL: u8 = 1;
 const STATUS_RASTER: u8 = 2;
 /// Response status: an encode's JPEG, the payload whole.
 const STATUS_DCT: u8 = 3;
+/// Response status: a `DCTDecode` frame's samples.
+const STATUS_JPEG: u8 = 4;
 
 /// An image to decode.
 ///
@@ -156,6 +167,48 @@ pub enum Request<'a> {
         /// The grid, the components and the quality.
         parameters: DctParameters,
     },
+    /// The `DCTDecode` filter (ISO 32000-2 §7.4.8), answered as [`crate::Decoded::Jpeg`].
+    Jpeg {
+        /// The JPEG codestream, after any filter that precedes this one in the chain.
+        data: &'a [u8],
+        /// Table 13's `/ColorTransform` as the filter's parameter dictionary states it, or `None`
+        /// where it states none: the second of the three cases the table ranks, which the decoder
+        /// ranks against the codestream's own Adobe marker.
+        colour_transform: Option<i64>,
+        /// What is wanted of the frame.
+        output: JpegOutput,
+        /// Whether the frame is decoded alone rather than beside the page's other images, which
+        /// decides whether a process that decodes in bands also cuts a frame with no restart
+        /// intervals at its rows (ADR 1481). The worker decodes whole and reads no more of it.
+        alone: bool,
+    },
+}
+
+/// What a [`Request::Jpeg`] asks of its frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JpegOutput {
+    /// The raster a `DCTDecode` image is drawn from: straight RGBA for one and three components,
+    /// and four components left four.
+    Raster,
+    /// The one channel of a frame of one luminance component, for a soft mask; any other frame is
+    /// refused, and the caller takes [`Self::Raster`] instead.
+    Luminance,
+}
+
+/// A `DCTDecode` frame's samples, as [`crate::jpeg`] decoded them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Jpeg {
+    /// Straight-alpha RGBA8 for one and three components; four components stay four, with `k`
+    /// in the fourth byte; for [`JpegOutput::Luminance`], one byte a pixel.
+    pub samples: Vec<u8>,
+    /// How many components the samples carry a pixel, which is what interprets
+    /// [`Self::samples`]: one for a luminance plane alone.
+    pub components: usize,
+    /// How many components the frame header states: [`Self::components`] except for a grey
+    /// frame, which is delivered as three equal channels and states one.
+    pub stated_components: usize,
+    /// The grid the *codestream* states, which is not always the dictionary's.
+    pub grid: (u32, u32),
 }
 
 /// The colour components of the samples a [`Request::Dct`] encodes.
@@ -647,6 +700,27 @@ pub(crate) fn encode_request(request: &Request<'_>) -> Vec<u8> {
             encoded_dct = parameters.encode();
             (KIND_DCT, 0, *samples, encoded_dct.as_slice())
         }
+        Request::Jpeg {
+            data,
+            colour_transform,
+            output,
+            alone,
+        } => {
+            encoded_samples = colour_transform.unwrap_or_default().to_be_bytes();
+            let mut flags = 0;
+            if *output == JpegOutput::Luminance {
+                flags |= FLAG_LUMINANCE;
+            }
+            if *alone {
+                flags |= FLAG_ALONE;
+            }
+            let stated = if colour_transform.is_some() {
+                encoded_samples.as_slice()
+            } else {
+                [].as_slice()
+            };
+            (KIND_JPEG, flags, *data, stated)
+        }
     };
 
     let mut out = Vec::with_capacity(
@@ -748,6 +822,19 @@ pub(crate) fn typed_request(wire: &Wire) -> Option<Request<'_>> {
             samples: &wire.primary,
             parameters: DctParameters::decode(&wire.auxiliary)?,
         }),
+        KIND_JPEG => Some(Request::Jpeg {
+            data: &wire.primary,
+            colour_transform: match wire.auxiliary.as_slice() {
+                [] => None,
+                stated => Some(i64::from_be_bytes(stated.try_into().ok()?)),
+            },
+            output: if wire.flags & FLAG_LUMINANCE == 0 {
+                JpegOutput::Raster
+            } else {
+                JpegOutput::Luminance
+            },
+            alone: wire.flags & FLAG_ALONE != 0,
+        }),
         _ => None,
     }
 }
@@ -805,6 +892,15 @@ pub(crate) fn encode_response(decoded: &Decoded) -> Vec<u8> {
             (STATUS_RASTER, payload)
         }
         Decoded::Dct(jpeg) => (STATUS_DCT, jpeg.clone()),
+        Decoded::Jpeg(jpeg) => {
+            let mut payload = Vec::with_capacity(jpeg.samples.len().saturating_add(10));
+            payload.extend_from_slice(&jpeg.grid.0.to_be_bytes());
+            payload.extend_from_slice(&jpeg.grid.1.to_be_bytes());
+            payload.push(u8::try_from(jpeg.components).unwrap_or(u8::MAX));
+            payload.push(u8::try_from(jpeg.stated_components).unwrap_or(u8::MAX));
+            payload.extend_from_slice(&jpeg.samples);
+            (STATUS_JPEG, payload)
+        }
     };
     frame(status, &payload)
 }
@@ -835,7 +931,7 @@ pub(crate) fn parse_response_header(header: [u8; RESPONSE_HEADER_LEN]) -> Option
     let status = *header.first()?;
     if !matches!(
         status,
-        STATUS_ERROR | STATUS_BILEVEL | STATUS_RASTER | STATUS_DCT
+        STATUS_ERROR | STATUS_BILEVEL | STATUS_RASTER | STATUS_DCT | STATUS_JPEG
     ) {
         return None;
     }
@@ -981,8 +1077,39 @@ pub(crate) fn parse_response(
             }
             Ok(Decoded::Dct(payload.to_vec()))
         }
+        STATUS_JPEG => parse_jpeg(payload),
         _ => Err(malformed("unrecognised status".to_owned())),
     }
+}
+
+/// Reads a `DCTDecode` answer: the grid, the two component counts, and samples whose length is
+/// the grid's at four bytes a pixel, or one for a luminance plane — anything else is not an
+/// answer [`crate::jpeg`] gives.
+fn parse_jpeg(payload: &[u8]) -> Result<Decoded, SandboxError> {
+    let (width, height, rest) = dimensions(payload)?;
+    let Some((&[components, stated_components], samples)) = rest.split_first_chunk::<2>() else {
+        return Err(SandboxError::Malformed {
+            detail: "a JPEG answer ends before its component counts".to_owned(),
+        });
+    };
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    let length = u64::try_from(samples.len()).ok();
+    let sized =
+        length == Some(pixels.saturating_mul(4)) || (components == 1 && length == Some(pixels));
+    if !matches!(components, 1 | 3 | 4) || !matches!(stated_components, 1..=4) || !sized {
+        return Err(SandboxError::Malformed {
+            detail: format!(
+                "a JPEG answer of {} bytes for a {width}x{height} frame of {components} components",
+                samples.len()
+            ),
+        });
+    }
+    Ok(Decoded::Jpeg(Jpeg {
+        samples: samples.to_vec(),
+        components: usize::from(components),
+        stated_components: usize::from(stated_components),
+        grid: (width, height),
+    }))
 }
 
 /// Reads a raster response's per-channel depths at `at`: a count of zero or `channels`, then

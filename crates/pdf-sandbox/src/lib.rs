@@ -1,7 +1,7 @@
 //! Process isolation for untrusted image decoding.
 //!
-//! Confines the code that decodes JBIG2 and JPEG 2000 to an unprivileged process with no
-//! filesystem and no network, using seccomp-BPF to restrict system calls and Landlock to
+//! Confines the code that decodes JBIG2, JPEG 2000, CCITT fax and JPEG to an unprivileged process
+//! with no filesystem and no network, using seccomp-BPF to restrict system calls and Landlock to
 //! restrict filesystem reachability. The privileged process holds the document; the worker
 //! receives one image's bytes at a time over a pipe and returns samples over another. It
 //! never learns which document they came from, and it cannot ask.
@@ -62,12 +62,14 @@
 //!   abandoned on its own thread rather than killed, and may never finish ([`in_process`]);
 //! - the no-filesystem, no-network property is gone with it.
 //!
-//! What it does not cost is memory safety in the decoders: both are `#![forbid(unsafe_code)]` with
-//! no unsafe dependency, in process or out of it. That is why this can be a flag at all. **The
-//! encoder is the exception the flag also moves**, and it is said here rather than left to be
-//! found: `mozjpeg-rs` forbids `unsafe` in its own source and its SIMD dependencies carry it, so a
-//! process that turns the worker off runs that code over a document's decoded samples in itself
-//! (ADR 2138).
+//! What it does not cost is memory safety in the JBIG2, JPEG 2000 and fax decoders: each is
+//! `#![forbid(unsafe_code)]` with no unsafe dependency, in process or out of it. That is why this
+//! can be a flag at all. **Two codecs are the exception the flag also moves**, and it is said here
+//! rather than left to be found: `mozjpeg-rs` forbids `unsafe` in its own source and its SIMD
+//! dependencies carry it (ADR 2138), and `zune-jpeg`, which decodes `DCTDecode`, carries `unsafe`
+//! of its own — so a process that turns the worker off runs that code over a document's bytes in
+//! itself. `pdf-model` runs `zune-jpeg` in place whatever the flag says, through
+//! [`jpeg::decode_in_place`], until `doc/questions/Q1609` is answered (ADR 4283).
 //!
 //! # The one encoder
 //!
@@ -92,6 +94,7 @@ mod clock;
 mod decode;
 mod encode;
 pub mod in_process;
+pub mod jpeg;
 pub mod lockdown;
 #[cfg(target_os = "linux")]
 mod lockdown_linux;
@@ -104,7 +107,8 @@ mod worker;
 pub use clock::{Allowance, Ended};
 pub use in_process::{MEANWHILE_SLICE, decode_here, decode_here_within, run_here_within};
 pub use protocol::{
-    Bilevel, CcittParameters, Colour, DctComponents, DctParameters, MAX_PRECISION, Raster, Request,
+    Bilevel, CcittParameters, Colour, DctComponents, DctParameters, Jpeg, JpegOutput,
+    MAX_PRECISION, Raster, Request,
 };
 pub use worker::serve;
 
@@ -217,6 +221,12 @@ pub fn decode(request: &Request<'_>) -> Result<Decoded, SandboxError> {
         {
             Sandbox::whole(*samples).decode(request)
         }
+        // A frame the ordinary worker's ceiling cannot hold goes to a worker sized for it, as a
+        // full-resolution JPEG 2000 does (ADR 4283).
+        (Isolation::Sandboxed, Request::Jpeg { data, .. }) => match jpeg::worker_samples(data) {
+            Some(samples) => Sandbox::whole(samples).decode(request),
+            None => Sandbox::shared().decode(request),
+        },
         (Isolation::Sandboxed, _) => Sandbox::shared().decode(request),
         // A process behind its own filter decodes on its own thread: starting the kept thread
         // asks for `prctl` (the thread's name), and a thread's first allocation may ask glibc's
@@ -642,6 +652,8 @@ pub enum Decoded {
     /// The answer to the one request that encodes, [`Request::Dct`]: a baseline JPEG from SOI to
     /// EOI, the data of a §7.4.8 `DCTDecode` stream as it stands.
     Dct(Vec<u8>),
+    /// A `DCTDecode` frame's samples, the answer to [`Request::Jpeg`].
+    Jpeg(Jpeg),
 }
 
 /// Encodes samples as baseline JPEG under the process's isolation policy — [`decode()`]'s route,
@@ -661,9 +673,11 @@ pub fn encode_dct(samples: &[u8], parameters: DctParameters) -> Result<Vec<u8>, 
         parameters,
     })? {
         Decoded::Dct(jpeg) => Ok(jpeg),
-        Decoded::Bilevel(_) | Decoded::Raster(_) => Err(SandboxError::Malformed {
-            detail: "an encode was answered with a decoded image".to_owned(),
-        }),
+        Decoded::Bilevel(_) | Decoded::Raster(_) | Decoded::Jpeg(_) => {
+            Err(SandboxError::Malformed {
+                detail: "an encode was answered with a decoded image".to_owned(),
+            })
+        }
     }
 }
 
