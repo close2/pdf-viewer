@@ -84,10 +84,18 @@ const MARKER: &str = "figures ";
 const ARMS: [&str; 2] = ["in-process", "confined"];
 
 /// The figures, in the order the table prints them.
-const FIGURES: [&str; 9] = [
+const FIGURES: [&str; 17] = [
     "cold_open_ms",
     "first_page_ms",
     "turn_ms",
+    "turn_handle_ms",
+    "turn_frame_ms",
+    "turn_draw_ms",
+    "turn_encode_ms",
+    "turn_decode_ms",
+    "turn_list_kib",
+    "turn_outlines",
+    "turn_outlines_held",
     "turn_ahead_ms",
     "turn_back_ms",
     "peak_kib",
@@ -350,13 +358,34 @@ fn child_in_process(path: &Path) {
     }
     let wanted = TURNS.min(pages.saturating_sub(1));
     let mut turns = Vec::new();
+    let mut before = Vec::new();
     for _ in 0..wanted {
         let began = Instant::now();
+        let request = viewer
+            .handle(Command::GoTo(PageTarget::Next))
+            .find_map(|event| match event {
+                Event::NeedsRender(request) => Some(request),
+                _ => None,
+            })
+            .expect("a turn asks for a render");
+        let handled = ms(began);
+        let drawing = Instant::now();
         assert!(
-            draw_in_process(&mut viewer, &mut backend, Command::GoTo(PageTarget::Next)),
+            backend.rasterize(&request.list, request.target).is_ok(),
             "a turn drew"
         );
-        turns.push(ms(began));
+        let drawn = ms(drawing);
+        viewer
+            .handle(Command::RenderReady {
+                token: request.token,
+                rendered: Rendered::Presented,
+            })
+            .for_each(drop);
+        let total = ms(began);
+        turns.push(
+            Split::timed(total, handled, 0.0, drawn, &request.list)
+                .sharing(&mut before, &request.list),
+        );
     }
     // The two other gestures on a viewer of their own, as the gate takes them, the first dropped
     // as the confined arm ends its first worker.
@@ -409,14 +438,27 @@ fn child_in_process(path: &Path) {
 fn print_turns(
     cold_open: f64,
     first_page: f64,
-    turns: &[f64],
+    turns: &[Split],
     ahead: &[f64],
     back: &[f64],
     peak: u64,
 ) {
     let mut fields = vec![("cold_open_ms", cold_open), ("first_page_ms", first_page)];
     if !turns.is_empty() {
-        fields.push(("turn_ms", quickest(turns)));
+        // The quickest turn's parts, so that they sum to the `turn_ms` beside them.
+        let quickest_turn = turns
+            .iter()
+            .min_by(|one, other| one.total.total_cmp(&other.total))
+            .expect("turns is not empty");
+        fields.push(("turn_ms", quickest_turn.total));
+        fields.push(("turn_handle_ms", quickest_turn.handle));
+        fields.push(("turn_frame_ms", quickest_turn.frame));
+        fields.push(("turn_draw_ms", quickest_turn.draw));
+        fields.push(("turn_encode_ms", quickest_turn.encode));
+        fields.push(("turn_decode_ms", quickest_turn.decode));
+        fields.push(("turn_list_kib", quickest_turn.list_kib));
+        fields.push(("turn_outlines", quickest_turn.outlines));
+        fields.push(("turn_outlines_held", quickest_turn.outlines_held));
         fields.push(("turn_ahead_ms", quickest(ahead)));
         fields.push(("turn_back_ms", quickest(back)));
     }
@@ -426,6 +468,101 @@ fn print_turns(
     )]
     fields.push(("peak_kib", peak as f64));
     print_figures(&fields);
+}
+
+/// One forward turn, in its parts (ADR 4289): what the turn cost key to frame, and where.
+///
+/// `handle` is the turn's command — in process the page's interpretation, confined its crossing —
+/// `frame` the confined frame's query (the worker's interpretation and encode, the crossing, the
+/// host's decode; nothing in process), `draw` the device's rasterisation of the list. `encode` and
+/// `decode` are this boundary's codec run again on the same list *after* the turn's clock, so that
+/// either arm's page says what its crossing's codec costs without the clock carrying it twice.
+struct Split {
+    total: f64,
+    handle: f64,
+    frame: f64,
+    draw: f64,
+    encode: f64,
+    decode: f64,
+    list_kib: f64,
+    /// The distinct outlines the turn's page names.
+    outlines: f64,
+    /// Of those, the ones that are the same `Arc` as an outline of the page drawn before it:
+    /// what the device's outline cache, keyed by that address, finds already uploaded.
+    outlines_held: f64,
+}
+
+impl Split {
+    fn timed(
+        total: f64,
+        handle: f64,
+        frame: f64,
+        draw: f64,
+        list: &pdf_render::DisplayList,
+    ) -> Self {
+        let encoding = Instant::now();
+        let bytes = viewer_confined::wire::encode_display_list(list).expect("a drawn list encodes");
+        let encode = ms(encoding);
+        let decoding = Instant::now();
+        drop(viewer_confined::wire::display_list(&bytes).expect("an encoded list decodes"));
+        let decode = ms(decoding);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a byte count below 2^52, printed"
+        )]
+        let list_kib = bytes.len() as f64 / 1024.0;
+        Self {
+            total,
+            handle,
+            frame,
+            draw,
+            encode,
+            decode,
+            list_kib,
+            outlines: 0.0,
+            outlines_held: 0.0,
+        }
+    }
+
+    /// Counts the outlines `list` names and those `before` — the addresses of the outlines the
+    /// page drawn before it named — already holds, then leaves `list`'s in `before`.
+    fn sharing(mut self, before: &mut Vec<usize>, list: &pdf_render::DisplayList) -> Self {
+        let mut outlines = Vec::new();
+        outlines_of(list.commands(), &mut outlines);
+        outlines.sort_unstable();
+        outlines.dedup();
+        let held = outlines
+            .iter()
+            .filter(|address| before.binary_search(address).is_ok())
+            .count();
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "an outline count below 2^52, printed"
+        )]
+        {
+            self.outlines = outlines.len() as f64;
+            self.outlines_held = held as f64;
+        }
+        *before = outlines;
+        self
+    }
+}
+
+/// The addresses of the outlines `commands` fill and stroke, groups and shaped marks included.
+fn outlines_of(commands: &[pdf_render::Command], into: &mut Vec<usize>) {
+    for command in commands {
+        match command {
+            pdf_render::Command::Fill { path, .. } | pdf_render::Command::Stroke { path, .. } => {
+                into.push(std::sync::Arc::as_ptr(path) as usize);
+            }
+            pdf_render::Command::Group { commands, .. } => outlines_of(commands, into),
+            pdf_render::Command::Shaped { object, shape } => {
+                outlines_of(std::slice::from_ref(object.as_ref()), into);
+                outlines_of(std::slice::from_ref(shape.as_ref()), into);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Hands `command` to the viewer and draws the page it asks for on the device, as
@@ -477,13 +614,29 @@ fn child_confined(path: &Path) {
     std::thread::sleep(Duration::from_millis(200));
     let wanted = TURNS.min(pages.saturating_sub(1));
     let mut turns = Vec::new();
+    let mut before = Vec::new();
     for _ in 0..wanted {
         let began = Instant::now();
         confined
             .handle(&Command::GoTo(PageTarget::Next))
             .expect("a turn crosses");
-        assert!(draw_confined(&mut confined, &mut backend), "a turn drew");
-        turns.push(ms(began));
+        let handled = ms(began);
+        let asking = Instant::now();
+        let Ok(Reply::Frame(frames)) = confined.query(Query::Frame) else {
+            panic!("a turn's frame crosses");
+        };
+        let asked = ms(asking);
+        let [shown] = frames.as_slice() else {
+            panic!("a turn's frame is one page");
+        };
+        let Payload::List { list, target } = &shown.payload else {
+            panic!("a turn's page crosses as marks");
+        };
+        let drawing = Instant::now();
+        assert!(backend.rasterize(list, *target).is_ok(), "a turn drew");
+        let drawn = ms(drawing);
+        let total = ms(began);
+        turns.push(Split::timed(total, handled, asked, drawn, list).sharing(&mut before, list));
     }
     let mut peak = children_kib("VmHWM:");
     drop(confined);

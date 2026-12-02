@@ -94,6 +94,10 @@ pub(crate) struct HeldLists {
     /// whose target is past the bound ([`decode_list_payload`], ADR 1944) and a window the worker
     /// drew of any page ([`decode_window_payload`], ADR 2016).
     past_the_bound: bool,
+    /// The outlines, samples and shading kinds of the lists decoded before, found again by their
+    /// bytes, so that a page the host never held is handed the `Arc`s it shares with the pages the
+    /// host holds and every device cache keyed by them hits (ADR 4289).
+    shared: display_list::Shared,
 }
 
 /// Per page, the encoded bytes as they crossed and what they decoded to.
@@ -106,6 +110,7 @@ impl Default for HeldLists {
             left: Pages::new(),
             memo_budget: pdf_model::content::MEMO_BUDGET,
             past_the_bound: false,
+            shared: display_list::Shared::default(),
         }
     }
 }
@@ -166,6 +171,7 @@ impl HeldLists {
                 Pages::new()
             };
         }
+        self.shared.forget_unheld();
     }
 }
 
@@ -204,7 +210,7 @@ pub(super) fn decode_list_payload(
     let list = if let Some(list) = held.same(page, bytes) {
         list
     } else {
-        let list = std::sync::Arc::new(display_list::decode(bytes)?);
+        let list = std::sync::Arc::new(display_list::decode_sharing(bytes, &mut held.shared)?);
         held.keep(page, bytes, &list);
         list
     };

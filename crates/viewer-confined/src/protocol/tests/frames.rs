@@ -28,12 +28,23 @@ fn a_list_frame_of(page: usize, width: u32, height: u32) -> Vec<u8> {
         mask: None,
         blend: BlendMode::Normal,
     });
+    a_frame_carrying(page, width, height, &list)
+}
+
+/// One frame carrying `list` as page `page`'s marks, at a target of `width` by `height`.
+fn a_frame_carrying(
+    page: usize,
+    width: u32,
+    height: u32,
+    list: &pdf_render::DisplayList,
+) -> Vec<u8> {
+    use pdf_render::Transform;
 
     let mut writer = Writer::new();
     writer.u8(answer_kind::FRAME).usize(1);
     writer.usize(page).u8(PAYLOAD_LIST).u32(width).u32(height);
     display_list::write_transform(&mut writer, Transform::IDENTITY);
-    writer.bytes(&display_list::encode(&list).expect("a one-command page encodes"));
+    writer.bytes(&display_list::encode(list).expect("a hand-built page encodes"));
     writer.point((1.5, -2.5)).bool(false);
     writer.finish()
 }
@@ -169,6 +180,140 @@ fn a_turn_back_onto_the_page_just_left_finds_the_same_arc() {
     assert!(
         !std::sync::Arc::ptr_eq(&the_list_of(&back), &the_list_of(&far)),
         "a page two turns back is not held"
+    );
+}
+
+/// A page of two marks: a line from the origin to `(x, x)` filled, which two pages share where
+/// they are given the same `x`, and a 2-by-2 image of `grey` samples, likewise.
+///
+/// Each call allocates its own `Arc`s, as two pages a worker interpreted and encoded separately
+/// arrive: what two pages share on the wire is equal bytes, never an identity.
+fn a_page_of(x: f32, grey: u8) -> pdf_render::DisplayList {
+    use pdf_render::{
+        BlendMode, Color, Command as Mark, DisplayList, FillRule, Image, ImageSource, Paint, Path,
+        PathCommand, Point, SampleAlpha, Transform,
+    };
+
+    let mut path = Path::new();
+    path.extend(&[
+        PathCommand::MoveTo(Point::new(0.0, 0.0)),
+        PathCommand::LineTo(Point::new(x, x)),
+        PathCommand::Close,
+    ]);
+    let mut list = DisplayList::new(Size::new(10.0, 20.0));
+    list.push(Mark::Fill {
+        path: std::sync::Arc::new(path),
+        paint: Paint::Solid(Color::BLACK),
+        fill_rule: FillRule::NonZero,
+        transform: Transform::IDENTITY,
+        clip: None,
+        mask: None,
+        blend: BlendMode::Normal,
+    });
+    list.push(Mark::Image {
+        image: ImageSource::Decoded(Image {
+            width: 2,
+            height: 2,
+            data: vec![grey; 16].into(),
+            interpolate: false,
+            sample_alpha: SampleAlpha::Opacity,
+        }),
+        transform: Transform::IDENTITY,
+        alpha: 1.0,
+        clip: None,
+        mask: None,
+        blend: BlendMode::Normal,
+    });
+    list
+}
+
+/// The outline and the samples of `list`'s two marks, as [`a_page_of`] placed them.
+fn outline_and_samples(
+    list: &pdf_render::DisplayList,
+) -> (std::sync::Arc<pdf_render::Path>, std::sync::Arc<[u8]>) {
+    let [
+        pdf_render::Command::Fill { path, .. },
+        pdf_render::Command::Image {
+            image: pdf_render::ImageSource::Decoded(image),
+            ..
+        },
+    ] = list.commands()
+    else {
+        panic!("a page of a fill and an image decodes as one");
+    };
+    (
+        std::sync::Arc::clone(path),
+        std::sync::Arc::clone(&image.data),
+    )
+}
+
+/// A turn forward onto a page the host never held finds the outlines and samples it shares with
+/// the page on hand as the `Arc`s the host already holds, so a device cache keyed by them hits
+/// (ADR 4289).
+///
+/// Two pages of one document share a font's glyph outlines and often an image; the in-process
+/// window hands both pages the same `Arc`s out of its own caches, and a stateless decode handed
+/// the second page new ones, which every `Arc`-keyed device cache uploaded again — 1.4 to 2.4 ms
+/// of a forward turn the in-process window does not pay. Equal bytes are the test, as
+/// [`HeldLists`] tests a whole list: the worker is the untrusted side.
+#[test]
+fn a_new_page_finds_the_outlines_and_samples_it_shares_with_the_page_on_hand() {
+    let mut held = HeldLists::default();
+    let one = decode_answer_reusing(
+        &a_frame_carrying(0, 100, 200, &a_page_of(3.0, 0x40)),
+        &mut held,
+    )
+    .expect("a frame");
+    let two = decode_answer_reusing(
+        &a_frame_carrying(1, 100, 200, &a_page_of(3.0, 0x40)),
+        &mut held,
+    )
+    .expect("a frame");
+    let (outline_one, samples_one) = outline_and_samples(&the_list_of(&one));
+    let (outline_two, samples_two) = outline_and_samples(&the_list_of(&two));
+    assert!(
+        std::sync::Arc::ptr_eq(&outline_one, &outline_two),
+        "the outline two pages share is the one the host holds"
+    );
+    assert!(
+        std::sync::Arc::ptr_eq(&samples_one, &samples_two),
+        "the samples two pages share are the ones the host holds"
+    );
+
+    // A page whose outline and samples differ in a byte shares neither.
+    let three = decode_answer_reusing(
+        &a_frame_carrying(2, 100, 200, &a_page_of(4.0, 0x41)),
+        &mut held,
+    )
+    .expect("a frame");
+    let (outline_three, samples_three) = outline_and_samples(&the_list_of(&three));
+    assert!(!std::sync::Arc::ptr_eq(&outline_two, &outline_three));
+    assert!(!std::sync::Arc::ptr_eq(&samples_two, &samples_three));
+}
+
+/// What a page shared is found only while something still holds it: once no list the host holds
+/// and no cache of its own keeps an outline, the same bytes decode afresh, so the store of shared
+/// objects never holds what it shares (ADR 4289).
+#[test]
+fn a_shared_outline_nothing_holds_any_longer_decodes_afresh() {
+    let mut held = HeldLists::default();
+    held.told(&Command::MemoBudget(0));
+    let one = decode_answer_reusing(
+        &a_frame_carrying(0, 100, 200, &a_page_of(3.0, 0x40)),
+        &mut held,
+    )
+    .expect("a frame");
+    let (outline, _) = outline_and_samples(&the_list_of(&one));
+    let weak = std::sync::Arc::downgrade(&outline);
+    drop((one, outline));
+    decode_answer_reusing(
+        &a_frame_carrying(1, 100, 200, &a_page_of(5.0, 0x50)),
+        &mut held,
+    )
+    .expect("a frame");
+    assert!(
+        weak.upgrade().is_none(),
+        "page one was left under a budget of nothing, so nothing holds its outline"
     );
 }
 

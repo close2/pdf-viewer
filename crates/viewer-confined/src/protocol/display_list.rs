@@ -256,9 +256,21 @@ fn write_down(list: &DisplayList, budget: usize) -> Result<Vec<u8>, Uncodable> {
 /// it, an identifier is past the table it indexes, a discriminant is not one this build defines,
 /// the list nests too deep, or bytes are left over.
 pub(crate) fn decode(bytes: &[u8]) -> Result<DisplayList, ProtocolError> {
+    decode_sharing(bytes, &mut Shared::default())
+}
+
+/// [`decode`], handing back the outlines, samples and shading kinds `shared` holds where the
+/// bytes are what they decoded from, and keeping what this list read for the lists after it
+/// (ADR 4289).
+pub(crate) fn decode_sharing(
+    bytes: &[u8],
+    shared: &mut Shared,
+) -> Result<DisplayList, ProtocolError> {
     let mut reader = Reader::new(bytes);
-    let list = read_list(&mut reader, true)?;
+    let mut read = Read::default();
+    let list = read_list(&mut reader, true, shared, &mut read)?;
     reader.end("a display list")?;
+    shared.keep(read);
     Ok(list)
 }
 
@@ -403,6 +415,204 @@ impl<T: ?Sized> Interned<T> {
         self.at.insert(identity, next);
         Ok(next)
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sharing across frames, on the host's side
+// ---------------------------------------------------------------------------------------------
+
+/// The outlines, samples and shading kinds of the lists a host decoded before, found again by
+/// their bytes, so that a page that shares them with a page the host holds is handed the same
+/// `Arc`s (ADR 4289).
+///
+/// **What it buys is the device's caches.** `render-raster` keys every outline, image and ramp it
+/// uploads by its `Arc`'s address. The in-process window hands two pages of one document the same
+/// glyph outlines out of its font caches, so a forward turn uploads only what the new page adds; a
+/// stateless decode handed the new page new `Arc`s for every outline it shared with the page on
+/// hand, and the device uploaded them all again — 1.4 to 2.4 ms of a forward turn, more than half
+/// of what the boundary added to it (ADR 4289's profile).
+///
+/// **Equal bytes are the test, and the only one**, as [`super::HeldLists`] tests a whole list: the
+/// worker is the untrusted side, so nothing short of "these bytes are exactly what that object
+/// decoded from" may stand in for "the same object". An outline or a kind keeps the bytes it
+/// decoded from beside it; samples are compared with themselves, because an image's samples *are*
+/// its bytes on the wire and keeping a second copy of a scanned page to compare against would
+/// double what the host holds.
+///
+/// **It holds nothing it shares.** Each entry is a [`std::sync::Weak`], so an object is found only
+/// while a list the host holds — the frame on hand and the pages left, inside the memo's budget —
+/// or a device cache still holds it; [`Self::forget_unheld`] drops the entries nothing holds at
+/// every frame's close, and with them the bytes kept beside outlines and kinds. So what this adds
+/// to the host is those bytes of objects that are alive anyway, never an object.
+///
+/// **A list finds only what earlier lists kept.** What one decode reads joins the store once the
+/// list is whole, so a decode still mirrors its own message exactly — two equal outlines the
+/// worker sent as two table entries stay two `Arc`s, the encoder's rule ([`Tables`]) on this side.
+#[derive(Debug, Default)]
+pub(crate) struct Shared {
+    paths: Pool<Path>,
+    samples: Pool<[u8]>,
+    kinds: Pool<ShadingKind>,
+}
+
+impl Shared {
+    /// Drops every entry whose object nothing holds any longer.
+    pub(crate) fn forget_unheld(&mut self) {
+        self.paths.forget_unheld();
+        self.samples.forget_unheld();
+        self.kinds.forget_unheld();
+    }
+
+    /// Keeps what one whole list read, for the lists after it.
+    fn keep(&mut self, read: Read) {
+        self.paths.keep(read.paths);
+        self.samples.keep(read.samples);
+        self.kinds.keep(read.kinds);
+    }
+}
+
+/// What one decode read, waiting for its list to be whole before it joins [`Shared`].
+#[derive(Default)]
+struct Read {
+    paths: Vec<Found<Path>>,
+    samples: Vec<Found<[u8]>>,
+    kinds: Vec<Found<ShadingKind>>,
+}
+
+/// One table of [`Shared`], by a fingerprint of the bytes each object decoded from.
+#[derive(Debug)]
+struct Pool<T: ?Sized> {
+    by_fingerprint: HashMap<u64, Vec<Held<T>>>,
+}
+
+impl<T: ?Sized> Default for Pool<T> {
+    fn default() -> Self {
+        Self {
+            by_fingerprint: HashMap::new(),
+        }
+    }
+}
+
+/// One object [`Shared`] can hand back: the bytes it decoded from, where they are not the
+/// object's own, and the object while something else holds it.
+#[derive(Debug)]
+struct Held<T: ?Sized> {
+    encoded: Box<[u8]>,
+    object: std::sync::Weak<T>,
+}
+
+/// An object one decode read, with its fingerprint, on its way into a [`Pool`].
+struct Found<T: ?Sized> {
+    fingerprint: u64,
+    held: Held<T>,
+}
+
+impl<T: ?Sized> Pool<T> {
+    /// The live object whose fingerprint is `fingerprint` and which `same` accepts.
+    fn find(&self, fingerprint: u64, same: impl Fn(&Held<T>, &T) -> bool) -> Option<Arc<T>> {
+        self.by_fingerprint
+            .get(&fingerprint)?
+            .iter()
+            .find_map(|held| held.object.upgrade().filter(|object| same(held, object)))
+    }
+
+    fn keep(&mut self, found: Vec<Found<T>>) {
+        for Found { fingerprint, held } in found {
+            self.by_fingerprint
+                .entry(fingerprint)
+                .or_default()
+                .push(held);
+        }
+    }
+
+    fn forget_unheld(&mut self) {
+        self.by_fingerprint.retain(|_, held| {
+            held.retain(|held| held.object.strong_count() > 0);
+            !held.is_empty()
+        });
+    }
+}
+
+/// A fingerprint of `bytes`: their length and, past [`FINGERPRINT_ENDS`] at either end, only
+/// those ends.
+///
+/// A fingerprint only chooses which entries to compare; the comparison is of every byte. So a
+/// scanned page's 37 MB of samples is not hashed whole — that would cost tens of milliseconds a
+/// turn to find what one comparison at memory speed confirms — and two images of one size that
+/// agree at both ends cost only a comparison more.
+fn fingerprint(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.len().hash(&mut hasher);
+    if bytes.len() <= 2 * FINGERPRINT_ENDS {
+        bytes.hash(&mut hasher);
+    } else {
+        bytes.get(..FINGERPRINT_ENDS).hash(&mut hasher);
+        bytes
+            .get(bytes.len().saturating_sub(FINGERPRINT_ENDS)..)
+            .hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// How many bytes at each end of a long run [`fingerprint`] reads.
+const FINGERPRINT_ENDS: usize = 2048;
+
+/// Reads one object whose bytes are not the object's own — an outline or a shading kind — and
+/// hands back the one [`Shared`] holds where those bytes are what it decoded from.
+///
+/// The object is decoded either way, because its extent on the wire is known only by reading it;
+/// what a hit saves is the allocation and, downstream, every device upload keyed by it.
+fn read_or_find<T>(
+    reader: &mut Reader<'_>,
+    pool: &Pool<T>,
+    found: &mut Vec<Found<T>>,
+    read: impl FnOnce(&mut Reader<'_>) -> Result<T, ProtocolError>,
+) -> Result<Arc<T>, ProtocolError> {
+    let before = reader.unread();
+    let object = read(reader)?;
+    let encoded = before
+        .get(..before.len().saturating_sub(reader.remaining()))
+        .unwrap_or_default();
+    let print = fingerprint(encoded);
+    if let Some(held) = pool.find(print, |held, _| *held.encoded == *encoded) {
+        return Ok(held);
+    }
+    let object = Arc::new(object);
+    found.push(Found {
+        fingerprint: print,
+        held: Held {
+            encoded: encoded.into(),
+            object: Arc::downgrade(&object),
+        },
+    });
+    Ok(object)
+}
+
+/// Reads one image's samples and hands back the ones [`Shared`] holds where they are equal.
+fn read_or_find_samples(
+    reader: &mut Reader<'_>,
+    pool: &Pool<[u8]>,
+    found: &mut Vec<Found<[u8]>>,
+) -> Result<Arc<[u8]>, ProtocolError> {
+    // The one allocation on this boundary whose size the other side chose, and therefore the one
+    // that is a `try_reserve` — `Reader::owned_bytes`'s own rule. The `Arc` copies it a second
+    // time, which is what stable Rust can do without `unsafe`.
+    let samples = reader.owned_bytes("an image's samples")?;
+    let print = fingerprint(&samples);
+    if let Some(held) = pool.find(print, |_, object| *object == *samples) {
+        return Ok(held);
+    }
+    let samples = Arc::<[u8]>::from(samples);
+    found.push(Found {
+        fingerprint: print,
+        held: Held {
+            encoded: Box::default(),
+            object: Arc::downgrade(&samples),
+        },
+    });
+    Ok(samples)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1303,7 +1513,12 @@ mod least {
 }
 
 /// Everything one table-and-body pair decodes to. `page` mirrors [`write_list`]'s.
-fn read_list(reader: &mut Reader<'_>, page: bool) -> Result<DisplayList, ProtocolError> {
+fn read_list(
+    reader: &mut Reader<'_>,
+    page: bool,
+    shared: &Shared,
+    read: &mut Read,
+) -> Result<DisplayList, ProtocolError> {
     let size = Size::new(
         reader.f32("a page's width")?,
         reader.f32("a page's height")?,
@@ -1317,24 +1532,21 @@ fn read_list(reader: &mut Reader<'_>, page: bool) -> Result<DisplayList, Protoco
     }
 
     let paths = table(reader, "a display list's paths", least::PATH, |reader| {
-        Ok(Arc::new(read_path(reader, "a path")?))
+        read_or_find(reader, &shared.paths, &mut read.paths, |reader| {
+            read_path(reader, "a path")
+        })
     })?;
     let samples = table(
         reader,
         "a display list's image samples",
         least::SAMPLES,
-        |reader| {
-            // The one allocation on this boundary whose size the other side chose, and therefore
-            // the one that is a `try_reserve` — `Reader::owned_bytes`'s own rule. The `Arc`
-            // copies it a second time, which is what stable Rust can do without `unsafe`.
-            Ok(Arc::<[u8]>::from(reader.owned_bytes("an image's samples")?))
-        },
+        |reader| read_or_find_samples(reader, &shared.samples, &mut read.samples),
     )?;
     let kinds = table(
         reader,
         "a display list's shading kinds",
         least::KIND,
-        |reader| Ok(Arc::new(read_shading_kind(reader)?)),
+        |reader| read_or_find(reader, &shared.kinds, &mut read.kinds, read_shading_kind),
     )?;
     let held = kinds.len();
     let shadings = table(
@@ -1378,7 +1590,7 @@ fn read_list(reader: &mut Reader<'_>, page: bool) -> Result<DisplayList, Protoco
         list.push(command);
     }
 
-    read_blending(reader, &mut list, page)?;
+    read_blending(reader, &mut list, page, shared, read)?;
     Ok(list)
 }
 
@@ -1388,6 +1600,8 @@ fn read_blending(
     reader: &mut Reader<'_>,
     list: &mut DisplayList,
     page: bool,
+    shared: &Shared,
+    read: &mut Read,
 ) -> Result<(), ProtocolError> {
     // The spot planes a list of the group's own components carries, which wait for the press
     // conversion read after the shape.
@@ -1405,25 +1619,25 @@ fn read_blending(
         }
         1 => {
             let space = read_blending_space(reader)?;
-            let black = read_list(reader, false)?;
+            let black = read_list(reader, false, shared, read)?;
             list.set_blending(space, black);
         }
         4 => {
             let space = read_blending_space(reader)?;
-            let black = read_list(reader, false)?;
-            let separation = read_separation(reader)?;
+            let black = read_list(reader, false, shared, read)?;
+            let separation = read_separation(reader, shared, read)?;
             list.set_separated(space, black, separation);
         }
         2 => list.set_grey_curve(read_grey_curve(reader)?),
         3 => list.set_colour_cube(read_colour_cube(reader)?),
-        5 => spots = Some(read_separation(reader)?),
+        5 => spots = Some(read_separation(reader, shared, read)?),
         6 => {
             list.set_grey_curve(read_grey_curve(reader)?);
-            spots = Some(read_separation(reader)?);
+            spots = Some(read_separation(reader, shared, read)?);
         }
         7 => {
             list.set_colour_cube(read_colour_cube(reader)?);
-            spots = Some(read_separation(reader)?);
+            spots = Some(read_separation(reader, shared, read)?);
         }
         value => {
             return Err(ProtocolError::Unrecognised {
@@ -2180,7 +2394,11 @@ fn read_colour_cube(reader: &mut Reader<'_>) -> Result<ColourCube, ProtocolError
 
 /// [`write_separation`]'s counterpart. Every spot plane is a companion list, so none of them can
 /// carry a separation or a blending space of its own and the recursion stops one level down.
-fn read_separation(reader: &mut Reader<'_>) -> Result<SpotSeparation, ProtocolError> {
+fn read_separation(
+    reader: &mut Reader<'_>,
+    shared: &Shared,
+    read: &mut Read,
+) -> Result<SpotSeparation, ProtocolError> {
     let colourants = table(
         reader,
         "a separation's spot colourants",
@@ -2213,7 +2431,7 @@ fn read_separation(reader: &mut Reader<'_>) -> Result<SpotSeparation, ProtocolEr
         .div_ceil(pdf_render::separation::COLOURANTS_PER_PLANE);
     let mut planes = Vec::new();
     for _ in 0..wanted {
-        planes.push(read_list(reader, false)?);
+        planes.push(read_list(reader, false, shared, read)?);
     }
     // `SpotSeparation::new` owns the rest — a colourant at least, and three to a plane.
     SpotSeparation::new(colourants, planes, process_to_flat, flat_to_device).ok_or(
@@ -2869,7 +3087,13 @@ mod tests {
         let mut reader = Reader::new(&bytes);
         let mut alone = plane(0.5);
         assert!(matches!(
-            read_blending(&mut reader, &mut alone, true),
+            read_blending(
+                &mut reader,
+                &mut alone,
+                true,
+                &Shared::default(),
+                &mut Read::default()
+            ),
             Err(ProtocolError::Unbuildable { .. })
         ));
 
@@ -2880,7 +3104,7 @@ mod tests {
         let bytes = writer.finish();
         let mut reader = Reader::new(&bytes);
         assert!(matches!(
-            read_list(&mut reader, false),
+            read_list(&mut reader, false, &Shared::default(), &mut Read::default()),
             Err(ProtocolError::Unbuildable { .. })
         ));
     }

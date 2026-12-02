@@ -225,6 +225,13 @@ impl<'a> Reader<'a> {
         self.rest.len()
     }
 
+    /// The bytes still unread, so that a caller can name the bytes one read consumed: what was
+    /// unread before it, short of what is unread after (`display_list`'s cross-frame sharing,
+    /// ADR 4289).
+    pub(super) fn unread(&self) -> &'a [u8] {
+        self.rest
+    }
+
     /// Refuses unless everything was consumed.
     pub(super) fn end(&self, what: &'static str) -> Result<(), ProtocolError> {
         if self.rest.is_empty() {
