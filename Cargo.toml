@@ -105,8 +105,10 @@ boa_engine = { version = "0.22.0", default-features = false, features = ["annex-
 rayon = "1.12.0"
 
 # FlateDecode is on the hot path of essentially every PDF. The `zlib-rs` backend
-# is a pure-Rust rewrite that is performance-competitive with C zlib-ng, so this
-# costs no safety.
+# is pure Rust but not `unsafe`-free; `miniz_oxide` (`rust_backend`), which forbids
+# `unsafe`, was measured against it and broke the launch gate's counted bands
+# both ways, so `zlib-rs` stays as a measured, accounted exception (ADR 4259,
+# doc/stack.md's "The `unsafe` the document process links").
 flate2 = { version = "1.1.9", default-features = false, features = ["zlib-rs"] }
 
 # CPU rasteriser. Chosen over vello_cpu for maturity: this backend is the

@@ -17,7 +17,7 @@ is `doc/PLAN.md` §1; `doc/crate-map.md` says which crate each choice lives in.
 | Audio output | `cpal` 0.18, no default features, **in the sound helper `quorra-sound` only** — a program of its own, which a window starts at the first sound and hands converted samples over a pipe (`quorra_sound::wire`), so that **no window links an audio library** (ADR 3317, superseding ADR 3301's load-time link; `doc/questions/Q972`). `quorra` plays §13.3's sounds through it (RFC 0015 section 5); the window's half is `quorra_sound::Helper` behind `viewer_host::sound::Sink` (`viewer_host::sound::helper::open`), started at the first sound and never at start. On Linux `cpal` is ALSA alone — `alsa` and `alsa-sys`, which links `libasound` at load time and has no switch to open it at first use instead: that link is why the device is a program and not a library, and `tests/no_audio_library.rs` in `viewer-ui`, `viewer-gtk` and `viewer-qt` reads `quorra`'s, `quorra-gtk`'s and `quorra-qt`'s dynamic sections to hold it there. A machine without `libasound.so.2` starts `quorra`, and its first sound is said not to have been played. **C outside the sandbox, admitted on the output side** because it is handed samples this program decoded in its confined media worker and parses nothing a document wrote (ADR 3297's justification under principle 3); a document's bytes reach only `pdf-media-worker`. Its `pulseaudio`, `pipewire` and `jack` features stay off: each is a second sound-server client where ALSA's plug-in already reaches the server. GTK and Qt take the same helper through the same `open` (ADR 3329, which sets RFC 0015's `QAudioSink` aside for ADR 3317's reason); the C ABI and WinUI are step 5. GTK's `MediaFile`, `GStreamer` and any system framework handed a document's media bytes stay refused (RFC 0009 section 3.6) |
 | Accessibility | `AccessKit` (AT-SPI on Linux), the Linux adapter `accesskit_unix` in **`viewer-accessibility` only** (ADR 0214). It reaches the session bus through `zbus` 5, and with it `zvariant`, `zbus_names` and `zvariant_derive`, which RustSec marks unmaintained since `zbus` 6.0.0 took them in (RUSTSEC-2026-0370, 0371, 0372: informational, no vulnerability, no patched version); the tree's `accesskit_unix` 0.22.1 asks `zbus` 5, and so does the newest release, 0.24.0, so `deny.toml` ignores the three by identifier, with the cost and the revisit condition beside them — the first `accesskit_unix` on `zbus` 6, which `cargo deny` reports as `advisory-not-detected` (ADR 2038) |
 | Parallelism | `rayon` |
-| Deflate | `flate2` with `zlib-rs` backend (pure Rust, ~C speed) |
+| Deflate | `flate2` with `zlib-rs` backend (pure Rust, ~C speed, not `unsafe`-free): measured against `miniz_oxide`, which forbids `unsafe`, and kept as an accounted exception (ADR 4259) |
 | Image codecs | `hayro-jbig2` and `hayro-jpeg2000` for §7.4.7 and §7.4.9 (ADR 0014), taken from the owner's fork `close2/hayro` (`quorra/t88-patches`, `doc/questions/A514`): upstream's 0.3.1 and 0.4.1 commit with three T.88 patches on `hayro-jbig2` and nothing else (ADR 2102), a git source so that the reference renderer's `simd` feature, which Cargo would unify into a crates.io copy, never reaches the worker's (ADR 1714); **`pdf-ccitt`, this tree's own**, for §7.4.6's Group 3 and Group 4 fax, because Table 11's `/DamagedRowsBeforeError` needs a decoder that says where a row broke — all three in `pdf-sandbox`'s confined worker. `hayro-ccitt`, from the same fork and commit, is in the lock only as `hayro-jbig2`'s MMR decoder and as `pdf-model`'s `ccitt_decoder_census`, evidence and never a decoder a page is drawn with (ADR 1349). **`zune-jpeg`** for §7.4.8's baseline and progressive JPEG, in this process, taken from the owner's fork `close2/zune-image` at 0.5.15's own commit with the two patches `doc/patches/` holds and nothing else, until a release carries them; the reference renderer keeps crates.io's 0.5.15, a package of its own (ADRs 1589, 1730). **The one encoder is `mozjpeg-rs`** (the owner's choice, `doc/questions/A01`), `=0.9.2`, BSD-3-Clause, `default-features = false`: imazen's pure-Rust port of mozjpeg, `forbid(unsafe_code)` in its own source, no build script and no C — C mozjpeg is only its opt-in `mozjpeg-sys-config` feature, which nothing turns on. It brings seven packages (`archmage`, `archmage-macros`, `safe_unaligned_simd`, `wide`, `safe_arch`, `enough`, `winarm-cpufeatures`; `bytemuck` was here), five of which carry SIMD `unsafe`, so it is linked by `pdf-sandbox` alone and runs in the decoders' confined worker under their budgets; `cargo deny` takes it with no exception. It writes §7.4.8's baseline JPEG for `optimize --images` and `render --format jpeg` and for nothing unless a format is explicitly requested (ADRs 2138, 2139) |
 | CJK pack | **A second download, not a dependency of any build**: five CID-keyed programs, one per Adobe character collection, about 27 MB, derived from Source Han Sans 2.005R (SIL OFL 1.1) by `tools/cjk-pack.py`, found beside `quorra-transform` or at `--cjk-pack`, never fetched by the program, and held to the SHA-256 digests `archive::fonts::pack` carries; the converter embeds a subset of one into a composite font of that collection the file does not embed (A569, ADRs 2302, 2303, `doc/cjk-pack.md`). **fontTools 4.66.1 is the first build-time dependency of a release and of no Cargo build**: CI's `cjk-pack` job fetches its wheel and the Source Han files by digest, builds the pack, holds it to those digests, and the snapshot publishes `quorra-cjk-pack-<n>.zip` with `SHA256SUMS` beside the binaries, one number per Source Han release or change of the output (A596, ADR 2386) |
 | Latin-Greek-Cyrillic pack | **A download beside the CJK pack, not a dependency of any build**: Noto Serif in four styles and Noto Sans Mono in two, as bare CFF programs built from google/fonts' variable fonts by `tools/lgc-pack.py` under the same fontTools 4.66.1, found beside `quorra-transform` or at `--lgc-pack`, never fetched by the program, and held to the digests `archive::fonts::lgc_pack` carries; the converter embeds one into a serif or upright fixed-pitch simple font the file does not embed whose shown codes the shipped face cannot all draw. CI's `lgc-pack` job builds it by digest and the snapshot publishes `quorra-lgc-pack-<n>.zip` (ADRs 2630, 2934, `doc/lgc-pack.md`) |
@@ -78,6 +78,10 @@ had protected — undefined behaviour on every drop, whatever the bytes (upstrea
 already admits the fix; the floor is the lock's, and `crates/pdf-syntax/tests/flate_drop_soundness.rs`
 is the test to run under `cargo +nightly miri test` before a lockfile moves either package.
 `tools/dependency-lag.py` lists the document path's packages that lag a compatible release (ADR 4022).
+**Why `zlib-rs` and not `miniz_oxide`** (ADR 4259, `doc/questions/A1129`): both decode the same
+bytes, but `miniz_oxide` inflates the launch documents' and fixtures' streams at about two thirds of
+`zlib-rs`'s rate and moves the launch gate's counted figures out of their bands in both directions;
+`crates/pdf-syntax/examples/inflate_bench.rs` is the comparison to run again when either moves.
 
 **Not used, and recorded for a reopening: an H.264 decoder.** Video stays excluded until the owner
 decides to build its player (`CLAUDE.md`, ADR 2428). When it is reopened the decoder is already
@@ -86,6 +90,39 @@ chosen on RFC 0012's audit: `rusty_h264-decoder` with `default-features = false,
 `#[global_allocator]` and a SIMD crate that `deny.toml`'s four checks do not see. `rust_h264` and
 `oxideav-aac` are declined on their conformance figures. A version newer than the one RFC 0012
 audited is run against that RFC's streams again before it is taken.
+
+### The `unsafe` the document process links
+
+Principle 3's `#![forbid(unsafe_code)]` reaches this tree's crates and stops at their dependencies,
+so the `unsafe` of every package `pdf-syntax` or `pdf-model` links is accounted for here instead,
+row by row with what reaches it, as the owner's `doc/questions/A1129` asks (option 1, ADR 4260).
+`tools/conformance/tests/unsafe_dependencies.rs` holds this section to `Cargo.lock` and
+`fuzz/Cargo.lock`: a package in either closure named in neither list below fails, and where the
+source is unpacked on the machine a package listed on the wrong side fails too. It prints each
+package's count of lines; the count is the command's, not this file's.
+
+| packages | what reaches their `unsafe` | ADR |
+|---|---|---|
+| `flate2`, `zlib-rs` | every `FlateDecode` stream the host inflates: the document's own bytes, in the unconfined process | ADR 4259, ADR 4019 |
+| `zune-jpeg` | every `DCTDecode` stream, in this process until it moves to the confined worker (`doc/questions/A1129`, option 2) | ADR 4260, ADR 1589 |
+| `font-types`, `bytemuck` | an embedded font program, read by `read-fonts` and `skrifa`: `font-types`' `unsafe` is its `unsafe impl`s of `bytemuck`'s marker traits for its big-endian scalars, and `bytemuck`'s casts read the program's bytes through them | ADR 4260 |
+| `aes`, `md-5`, `sha1`, `sha2`, `keccak`, `sponge-cursor`, `block-buffer`, `hybrid-array`, `inout`, `cpufeatures`, `cmov`, `subtle`, `zeroize`, `crypto-bigint`, `curve25519-dalek`, `elliptic-curve`, `der`, `base16ct`, `const-oid`, `num-traits` | §7.6's ciphertext and key derivation, and §12.8's signed byte ranges and the DER of a signature's CMS: the document's bytes, as data to cipher, hash and parse | ADR 4260 |
+| `unicode-bidi`, `unicode-normalization`, `icu_collections`, `icu_locale_core`, `icu_provider`, `zerovec`, `yoke`, `zerotrie`, `tinystr`, `potential_utf`, `utf8_iter`, `writeable`, `stable_deref_trait` | a document's text as `char`s, looked up in tables compiled into this program | ADR 1413, ADR 3161, ADR 4260 |
+| `rayon`, `rayon-core`, `crossbeam-deque`, `crossbeam-epoch`, `crossbeam-utils`, `either`, `once_cell` | nothing a document holds: work queues and one-time cells that carry this program's closures | ADR 4260 |
+| `libc`, `rustix`, `linux-raw-sys`, `memmap2`, `getrandom`, `landlock`, `seccompiler`, `enumflags2`, `bitflags` | system calls: the document file mapped as a whole (`memmap2`), the sandbox's confinement, random salts; the document's bytes are their payload, never their argument | ADR 4260 |
+| `mozjpeg-rs`, `archmage`, `safe_arch`, `safe_unaligned_simd`, `wide`, `winarm-cpufeatures` | decoded samples, in `pdf-sandbox`'s confined worker alone | ADR 2138, ADR 4260 |
+| `syn`, `proc-macro2`, `unicode-ident`, `synstructure`, `archmage-macros`, `bytemuck_derive`, `curve25519-dalek-derive`, `enumflags2_derive`, `yoke-derive`, `zerovec-derive` | nothing: procedural macros, which run in the compiler | ADR 4260 |
+| `windows-sys`, `r-efi`, `errno`, `libm`, `crc32fast`, `simd-adler32`, `serde`, `serde_core`, `semver` | nothing on Linux: the lock lists them under packages above for another platform, a build script or a feature these two crates do not turn on — `crc32fast` and `simd-adler32` are what `flate2`'s `miniz_oxide` backend would add (ADR 4259) | ADR 4260 |
+
+**No `unsafe` in its source**: `adler2`, `autocfg`, `block-padding`, `bp256`, `bp384`, `cbc`,
+`cfg-if`, `cipher`, `cpubits`, `crypto-common`, `ctutils`, `des`, `digest`, `displaydoc`, `ecdsa`,
+`ed25519`, `ed25519-dalek`, `enough`, `ff`, `fiat-crypto`, `group`, `hayro-ccitt`, `hayro-jbig2`,
+`hayro-jpeg2000`, `hmac`, `icu_properties`, `icu_properties_data`, `litemap`, `miniz_oxide`,
+`p256`, `p384`, `p521`, `primefield`, `primeorder`, `quote`, `rand_core`, `rc2`, `rc4`,
+`read-fonts`, `rfc6979`, `ripemd`, `rustc_version`, `sec1`, `serde_derive`, `serdect`, `sha3`,
+`shake`, `signature`, `skrifa`, `stringprep`, `thiserror`, `thiserror-impl`, `tinyvec`,
+`tinyvec_macros`, `typenum`, `unicode-properties`, `windows-link`, `wnaf`, `xmlparser`, `zerofrom`,
+`zerofrom-derive`, `zune-core`.
 
 ## The public-key *constructions* are in the tree; the arithmetic under them no longer is
 
