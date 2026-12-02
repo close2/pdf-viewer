@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pdf_signature::signature::Operation;
+use pdf_syntax::serialize::Unsigning;
 use pdf_syntax::{Dictionary, Document, Name, Object, ObjectId};
 
 use super::fields::{field_name_of, named_field, state_name, toggles};
@@ -104,7 +105,7 @@ impl ViewState {
     pub fn save(&self, document: &Document) -> Result<Written, pdf_syntax::write::UpdateError> {
         self.write_edits(document, |replacements, freed| {
             pdf_syntax::write::incremental_update_freeing(document, replacements, freed)
-                .map(|bytes| (bytes, false))
+                .map(|bytes| (bytes, None))
         })
     }
 
@@ -116,7 +117,7 @@ impl ViewState {
     /// derives the key anew from it. The producer's bytes are not under the copy's objects, as
     /// they are under an update's, so this is asked for by the person saving and never chosen
     /// here. Everything [`Written`] reports of an update it reports of the copy, and
-    /// [`Written::signed_copy`] besides.
+    /// [`Written::unsigned_copy`] besides.
     ///
     /// # Errors
     ///
@@ -133,7 +134,7 @@ impl ViewState {
                         &Dictionary::new(),
                         entropy,
                     )
-                    .map(|copy| (copy.bytes, copy.signed))
+                    .map(|copy| (copy.bytes, Some(copy.unsigning)))
                     .map_err(SaveError::FreshCopy)
                 })
                 .map(|written| Written {
@@ -144,12 +145,15 @@ impl ViewState {
     }
 
     /// Everything a person changed, gathered into one set of replacements and freed objects and
-    /// handed to `write`, which answers the file and whether it carries signatures that cover
-    /// none of its bytes.
+    /// handed to `write`, which answers the file and, for a whole copy, the signatures it does
+    /// not state.
     fn write_edits<E>(
         &self,
         document: &Document,
-        write: impl FnOnce(&BTreeMap<ObjectId, Object>, &[ObjectId]) -> Result<(Vec<u8>, bool), E>,
+        write: impl FnOnce(
+            &BTreeMap<ObjectId, Object>,
+            &[ObjectId],
+        ) -> Result<(Vec<u8>, Option<Unsigning>), E>,
     ) -> Result<Written, E> {
         let mut update = Update::beside(document, self.modified);
         let mut withheld = Vec::new();
@@ -269,7 +273,7 @@ impl ViewState {
             .map(|widget| field_name_of(document, *widget))
             .collect();
         let unchanged = update.replacements.is_empty() && freed.is_empty();
-        let (bytes, signed_copy) = write(&update.replacements, &freed)?;
+        let (bytes, unsigned_copy) = write(&update.replacements, &freed)?;
         withheld.sort_unstable();
         withheld.dedup();
         unconstructed.sort_unstable();
@@ -284,7 +288,7 @@ impl ViewState {
             xfa_unkept,
             xfa_invalid,
             unchanged,
-            signed_copy,
+            unsigned_copy,
         })
     }
 

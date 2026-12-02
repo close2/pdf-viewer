@@ -1,0 +1,173 @@
+//! A whole copy of a signed document (`pdf_syntax::write::fresh_copy`, ADRs 4219 and 4236).
+//!
+//! ISO 32000-2 §12.8.1 makes a signature's byte range cover the bytes it was computed over, and a
+//! copy written whole holds none of them where they were. The copy states no signature: every
+//! signed field crosses without its `/V`, the catalog without `/Perms`, and Table 225's bit 2 is
+//! cleared where no signature is left — what every whole-file verb of `pdf-transform` does.
+
+use std::collections::BTreeMap;
+
+use pdf_syntax::Document;
+use pdf_syntax::object::{Dictionary, Name, Object, ObjectId};
+use pdf_syntax::serialize::{SignedField, Unsigning};
+
+/// Assembles numbered objects into a file with a §7.5.4 cross-reference table.
+fn assemble(objects: &[&[u8]], trailer_entries: &str) -> Vec<u8> {
+    let mut out: Vec<u8> = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut offsets = Vec::with_capacity(objects.len());
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", index.saturating_add(1)).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let table_at = out.len();
+    let size = objects.len().saturating_add(1);
+    out.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+    for offset in &offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!("trailer\n<< /Size {size} {trailer_entries} >>\nstartxref\n{table_at}\n%%EOF\n")
+            .as_bytes(),
+    );
+    out
+}
+
+/// A one-page document certified by one signature field, `Approval`, whose signature dictionary
+/// the catalog's `/Perms` names as its §12.8.2.2 `/DocMDP`.
+fn signed_document() -> Vec<u8> {
+    assemble(
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R /Perms << /DocMDP 7 0 R >> >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [6 0 R] >>",
+            b"<< /Title (Signed) >>",
+            b"<< /Fields [6 0 R] /SigFlags 3 >>",
+            b"<< /FT /Sig /T (Approval) /V 7 0 R /Type /Annot /Subtype /Widget \
+              /Rect [0 0 0 0] /P 3 0 R >>",
+            b"<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
+              /ByteRange [0 10 20 30] /Contents <00000000> \
+              /Reference [<< /Type /SigRef /TransformMethod /DocMDP >>] >>",
+        ],
+        "/Root 1 0 R /Info 4 0 R",
+    )
+}
+
+/// Sixteen bytes counted up, for the copy's identifier: nothing here depends on their value.
+struct Counting(u8);
+
+impl pdf_syntax::Entropy for Counting {
+    fn fill(&mut self, out: &mut [u8]) -> bool {
+        for byte in out {
+            self.0 = self.0.wrapping_add(1);
+            *byte = self.0;
+        }
+        true
+    }
+}
+
+const fn id(number: u32) -> ObjectId {
+    ObjectId {
+        number,
+        generation: 0,
+    }
+}
+
+/// ADR 4236: the copy of a signed document states no signature that no longer covers it. The
+/// field crosses without its `/V`, the signature dictionary with nothing to reach it, the catalog
+/// without `/Perms` and with the reader's own edit to it kept, and `/SigFlags` 3 becomes 1:
+/// Table 225's bit 2 says "the document contains signatures", and none is left. The copy says
+/// which field it unsigned and that it removed `/Perms`.
+#[test]
+fn a_fresh_copy_of_a_signed_document_states_no_signature() {
+    let bytes = signed_document();
+    let document = Document::open(bytes.clone()).expect("the signed document opens");
+    let mut catalog = document.get(id(1)).as_dict().cloned().expect("a catalogue");
+    catalog.insert(
+        Name::new(&b"PageMode"[..]),
+        Object::Name(Name::new(&b"UseOutlines"[..])),
+    );
+    let edits = BTreeMap::from([(id(1), Object::Dictionary(catalog))]);
+    let copy =
+        pdf_syntax::write::fresh_copy(&document, &edits, &[], &Dictionary::new(), &mut Counting(0))
+            .expect("a whole copy is written");
+
+    let reopened = Document::open(copy.bytes.clone()).expect("the copy opens");
+    let catalog = reopened.catalog().expect("a catalogue");
+    assert_eq!(
+        reopened
+            .get_key(&catalog, "PageMode")
+            .as_name()
+            .map(Name::as_bytes),
+        Some(&b"UseOutlines"[..]),
+        "the reader's edit to the catalog crosses"
+    );
+    assert!(
+        reopened.get_key(&catalog, "Perms").is_null(),
+        "no /Perms names a signature computed over the source's bytes"
+    );
+    let form = reopened.get_key(&catalog, "AcroForm");
+    let form = form.as_dict().expect("the form crosses");
+    assert_eq!(
+        reopened.get_key(form, "SigFlags").as_integer(),
+        Some(1),
+        "bit 1 stays, as the field does; bit 2 goes with the last signature"
+    );
+    let fields = reopened.get_key(form, "Fields");
+    let field = reopened.resolve(
+        fields
+            .as_array()
+            .and_then(<[Object]>::first)
+            .expect("the field crosses"),
+    );
+    let field = field.as_dict().expect("a field dictionary");
+    assert_eq!(
+        reopened.get_key(field, "T").as_string(),
+        Some(&b"Approval"[..])
+    );
+    assert!(
+        reopened.get_key(field, "V").is_null(),
+        "the field is unsigned"
+    );
+    assert!(
+        !copy
+            .bytes
+            .windows(b"adbe.pkcs7.detached".len())
+            .any(|window| window == b"adbe.pkcs7.detached"),
+        "no signature dictionary is written"
+    );
+    assert_eq!(
+        copy.unsigning.signed(),
+        [SignedField {
+            name: b"Approval".to_vec(),
+            removed: true,
+        }],
+        "the copy says which field it unsigned"
+    );
+    assert!(copy.unsigning.removes_permissions(), "and that /Perms went");
+    assert!(!copy.unsigning.leaves_signatures());
+}
+
+/// An unsigned document's copy says it removed nothing.
+#[test]
+fn a_fresh_copy_of_an_unsigned_document_removes_nothing() {
+    let bytes = assemble(
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+        ],
+        "/Root 1 0 R",
+    );
+    let document = Document::open(bytes).expect("the document opens");
+    let copy = pdf_syntax::write::fresh_copy(
+        &document,
+        &BTreeMap::new(),
+        &[],
+        &Dictionary::new(),
+        &mut Counting(0),
+    )
+    .expect("a whole copy is written");
+    assert_eq!(copy.unsigning, Unsigning::default());
+}

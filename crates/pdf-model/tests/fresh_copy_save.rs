@@ -134,7 +134,11 @@ fn a_refused_update_offers_a_copy_and_the_copy_holds_the_edit() {
         .save_with(&document, Saving::FreshCopy(&mut Counting(0)))
         .expect("the copy is written");
     assert!(!written.unchanged, "a copy is a new file");
-    assert!(!written.signed_copy, "the fixture is signed by nobody");
+    assert_eq!(
+        written.unsigned_copy,
+        Some(pdf_syntax::serialize::Unsigning::default()),
+        "the fixture is signed by nobody, so the copy removes nothing"
+    );
     assert_eq!(document.bytes().whole().expect("held"), &source[..]);
 
     let copy = Document::open_with_password(written.bytes, Limits::DEFAULT, "")

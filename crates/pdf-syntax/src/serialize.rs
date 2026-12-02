@@ -62,11 +62,13 @@
 //! caller finds out that the question arises.
 
 mod closure;
+mod unsigning;
 
 pub use closure::{
     Edits, MAX_CLOSURE_DEPTH, Substitute, copy_closure, copy_closure_with, copy_references_of,
     in_output_numbering, place_edits,
 };
+pub use unsigning::{FormField, FormFields, MAX_FIELD_DEPTH, SignedField, Unsigning, form_fields};
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -610,6 +612,10 @@ pub struct Assembly<'a> {
     pub(crate) info: Option<ObjectId>,
     /// §14.4's permanent identifier, where the output is a source document rewritten.
     pub(crate) permanent: Option<Vec<u8>>,
+    /// The source whose own crypt filters the output's encryption dictionary defines under the
+    /// same names, where it is one (`crate::write::fresh_copy`, ADR 4235): a stream copied out of
+    /// it keeps its §7.4.10 `/Crypt` stage ([`carried_stream_dictionary`]).
+    crypt_filters_of: Option<usize>,
 }
 
 impl<'a> Assembly<'a> {
@@ -623,7 +629,15 @@ impl<'a> Assembly<'a> {
             root: None,
             info: None,
             permanent: None,
+            crypt_filters_of: None,
         }
+    }
+
+    /// States that the output's encryption dictionary defines source `from`'s crypt filters
+    /// under their own names, so that each stream copied out of it keeps the §7.4.10 `/Crypt`
+    /// stage its producer wrote (ADR 4235).
+    pub(crate) fn carry_crypt_filters_of(&mut self, from: usize) {
+        self.crypt_filters_of = Some(from);
     }
 
     /// How many objects the output will hold, not counting the free head.
@@ -859,7 +873,9 @@ impl<'a> Assembly<'a> {
             Slot::Copied { from, id } => {
                 let document = self.sources.get(*from)?;
                 let original = match document.get(*id) {
-                    Object::Stream(stream) if document.is_encrypted() => {
+                    Object::Stream(stream)
+                        if document.is_encrypted() && self.crypt_filters_of != Some(*from) =>
+                    {
                         Object::Stream(std::sync::Arc::new(Stream {
                             dict: carried_stream_dictionary(document, &stream.dict),
                             data: std::sync::Arc::clone(&stream.data),
@@ -2571,6 +2587,11 @@ impl std::fmt::Write for HexSink<'_> {
 /// the producer's statement that the stream stays in the clear, and it reads the same in any
 /// document. A document with no encryption dictionary decrypts nothing, so its dictionary passes
 /// unchanged.
+///
+/// The one copy that keeps the stage is the whole copy of a document under its own handler
+/// (`crate::write::fresh_copy`): its encryption dictionary is the source's, so a name in the
+/// source's `/CF` names the same filter in the copy's, and [`Assembly`] does not ask this there
+/// (ADR 4235).
 #[must_use]
 pub fn carried_stream_dictionary(source: &Document, dict: &Dictionary) -> Dictionary {
     if !source.is_encrypted() {

@@ -30,7 +30,9 @@ use std::fmt::Write as _;
 use pdf_syntax::Document;
 use pdf_syntax::object::{Object, ObjectId};
 
-use crate::merge::{MAX_FIELD_DEPTH, printable};
+use pdf_syntax::serialize::MAX_FIELD_DEPTH;
+
+use crate::merge::printable;
 
 /// What crosses of one source's interactive form.
 #[derive(Debug, Default)]

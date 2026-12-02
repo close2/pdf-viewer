@@ -225,7 +225,7 @@ impl Viewer {
                         ],
                     });
                 }
-                handed_to_the_host(id, written.bytes, written.signed_copy, fresh_copy, events);
+                handed_to_the_host(id, written.bytes, written.unsigned_copy, fresh_copy, events);
                 // What the update wrote is now in a file, so the log up to the cursor owes it
                 // nothing. Said out loud for the same reason an edit says it: `Event::Dirty` is
                 // the only thing a host has to go on, and a mark that never comes off tells a
@@ -1507,26 +1507,23 @@ fn written_with_scripts(
 }
 
 /// The written file handed to the host: §7.5.6's update as [`Event::Saved`], a whole copy as
-/// [`Event::FreshCopy`] (ADR 4220), with what a copy of a signed document owes its reader said first.
+/// [`Event::FreshCopy`] (ADR 4220), with what a copy of a signed document left out said first.
 fn handed_to_the_host(
     id: DocumentId,
     bytes: Vec<u8>,
-    signed_copy: bool,
+    unsigned: Option<pdf_syntax::serialize::Unsigning>,
     fresh_copy: bool,
     events: &mut Vec<Event>,
 ) {
     // §12.8.1's byte range covers the bytes a signature was computed over, and a whole copy holds
-    // none of the source's bytes where they were: every signature it carries reads as broken, and
-    // the person is told before anyone else finds out.
-    if signed_copy {
+    // none of the source's bytes where they were, so the copy states no signature (ADR 4236) and
+    // the person is told which ones it left out before anyone else finds out.
+    let notes = unsigned.map_or_else(Vec::new, |unsigning| unsigned_notes(&unsigning));
+    if !notes.is_empty() {
         events.push(Event::Reported {
             document: id,
             page: None,
-            notes: vec![
-                "the copy carries this document's signatures, and none of them covers the copy's \
-                 bytes, so each will read as altered (ISO 32000-2 §12.8.1)"
-                    .to_owned(),
-            ],
+            notes,
         });
     }
     events.push(if fresh_copy {
@@ -1540,6 +1537,39 @@ fn handed_to_the_host(
             bytes,
         }
     });
+}
+
+/// One sentence per signature a whole copy left out, and one where it could not leave one out.
+fn unsigned_notes(unsigning: &pdf_syntax::serialize::Unsigning) -> Vec<String> {
+    let mut notes: Vec<String> = unsigning
+        .signed()
+        .iter()
+        .filter(|field| field.removed)
+        .map(|field| {
+            format!(
+                "the copy states no signature on the field \"{}\": it was computed over this \
+                 document's bytes, which the copy does not hold where they were (ISO 32000-2 \
+                 §12.8.1)",
+                pdf_syntax::text_string::text_string(&field.name)
+            )
+        })
+        .collect();
+    if unsigning.removes_permissions() {
+        notes.push(
+            "the copy states no /Perms: its certification and usage-rights signatures were \
+             computed over this document's bytes (ISO 32000-2 §12.8.2.2, §12.8.2.3)"
+                .to_owned(),
+        );
+    }
+    if unsigning.leaves_signatures() {
+        notes.push(
+            "the copy carries a signature it could not remove — a field stated directly, or \
+             one deeper than the form is walked — and it will read as altered (ISO 32000-2 \
+             §12.8.1)"
+                .to_owned(),
+        );
+    }
+    notes
 }
 
 /// A save the reader's level did not write: XFA 3.3 page 400's cleanup fires the `postSave` its
@@ -1659,5 +1689,55 @@ fn with_fetched_store(open: &Open, saved: Vec<u8>) -> (Vec<u8>, Option<StoreSaid
             }),
         ),
         Err(refusal) => (saved, Some(unextended(refusal.to_string()))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unsigned_notes;
+    use pdf_syntax::serialize::Unsigning;
+
+    /// A certified document: one signature field, `Approval`, and the catalog's `/Perms`.
+    fn certified() -> pdf_syntax::Document {
+        let objects: [&[u8]; 5] = [
+            b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /SigFlags 3 >> \
+              /Perms << /DocMDP 5 0 R >> >>",
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+            b"<< /FT /Sig /T (Approval) /V 5 0 R >>",
+            b"<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 1 2 3] /Contents <00> >>",
+        ];
+        let mut out = b"%PDF-2.0\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", index.saturating_add(1)).as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+        for offset in offsets {
+            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        pdf_syntax::Document::open(out).expect("the fixture opens")
+    }
+
+    /// ADR 4236: the person is told which signature the copy left out, and that `/Perms` went.
+    #[test]
+    fn a_copy_of_a_certified_document_names_what_it_left_out() {
+        let notes = unsigned_notes(&Unsigning::of(&certified()));
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[0].contains("\"Approval\""), "{notes:?}");
+        assert!(notes[1].contains("/Perms"), "{notes:?}");
+    }
+
+    /// A copy that removed nothing says nothing.
+    #[test]
+    fn a_copy_of_an_unsigned_document_says_nothing() {
+        assert_eq!(unsigned_notes(&Unsigning::default()), Vec::<String>::new());
     }
 }

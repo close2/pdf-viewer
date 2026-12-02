@@ -1355,3 +1355,146 @@ fn a_file_keyed_on_no_identifier_is_saved_as_a_copy_encrypted_afresh() {
         }
     }
 }
+
+/// The third content stream of the named crypt filter fixture, before encryption.
+const UNDER_ITS_OWN_FILTER: &[u8] = b"0.5 g";
+
+/// The fixture of [`a_fresh_copy_keeps_each_streams_own_crypt_filter`], and its file key.
+fn own_filter_document() -> (Vec<u8>, Vec<u8>) {
+    let older = REVISION_4;
+    let owner_entry = owner_entry(OWNER, USER, older);
+    let key = file_key(USER, &owner_entry, older);
+    let dictionary = format!(
+        "<< /Filter /Standard /V 4 /R 4 /Length 128 \
+         /CF << /StdCF << /Type /CryptFilter /CFM /AESV2 /Length 16 /AuthEvent /DocOpen >> \
+         /Secret << /Type /CryptFilter /CFM /V2 /Length 16 /AuthEvent /DocOpen >> >> \
+         /StmF /StdCF /StrF /StdCF /O {} /U {} /P {} >>",
+        hex_string(&owner_entry),
+        hex_string(&user_entry(&key, older)),
+        older.flags,
+    );
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] \
+           /Resources << /Font << /F1 5 0 R >> >> /Contents [4 0 R 8 0 R 9 0 R] >>"
+            .to_vec(),
+        stream(&encrypt(Method::Aes128, &key, 4, CONTENT), ""),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        format!(
+            "<< /Title {} >>",
+            hex_string(&encrypt(Method::Aes128, &key, 6, TITLE))
+        )
+        .into_bytes(),
+        dictionary.into_bytes(),
+        stream(
+            &encrypt(Method::Rc4, &key, 8, UNDER_ITS_OWN_FILTER),
+            "/Filter [/Crypt] /DecodeParms [<< /Type /CryptFilterDecodeParms /Name /Secret >>]",
+        ),
+        stream(
+            IN_THE_CLEAR,
+            "/Filter [/Crypt] /DecodeParms [<< /Type /CryptFilterDecodeParms /Name /Identity >>]",
+        ),
+    ];
+    let bytes = assemble(
+        &objects,
+        &format!(
+            "/Root 1 0 R /Info 6 0 R /Encrypt 7 0 R /ID [{} {}]",
+            hex_string(&ID0),
+            hex_string(b"fixture-id-other")
+        ),
+    );
+    (bytes, key)
+}
+
+/// The `/Name` of the `/Crypt` stage that opens a stream's `/DecodeParms`, where one does.
+fn crypt_stage_name(document: &Document, stream: &Object) -> Option<Vec<u8>> {
+    let stream = document.resolve(stream);
+    let stream = stream.as_stream().expect("a stream");
+    let parms = document.get_key(&stream.dict, "DecodeParms");
+    let first = parms
+        .as_array()
+        .and_then(<[Object]>::first)
+        .map(|parms| document.resolve(parms));
+    let name = first
+        .as_ref()
+        .and_then(Object::as_dict)
+        .map(|parms| document.get_key(parms, "Name"));
+    name.and_then(|name| name.as_name().map(|name| name.as_bytes().to_vec()))
+}
+
+/// ADR 4235. A whole copy keeps the same handler, so a stream whose §7.4.10 `/Crypt` stage names
+/// a crypt filter of the source's `/CF` keeps that stage: §7.4.10 Table 14's `/Name` is "\[t]he
+/// name of the crypt filter that shall be used to decrypt this stream", and the copy's `/CF` is
+/// the source's, so the name still means what it meant. A revision 4 file holds one stream under
+/// the default `StdCF` (`AESV2`), one under its own `Secret` (`V2`, RC4 under Algorithm 1) and one
+/// under Table 26's `Identity`. In the copy, the second still names `Secret`, its bytes are RC4
+/// under its new number's object key, and the third is in the clear as the producer left it.
+#[test]
+fn a_fresh_copy_keeps_each_streams_own_crypt_filter() {
+    let (bytes, key) = own_filter_document();
+    let mut expected = CONTENT.to_vec();
+    for piece in [UNDER_ITS_OWN_FILTER, IN_THE_CLEAR] {
+        expected.push(b'\n');
+        expected.extend_from_slice(piece);
+    }
+    let document = open(&bytes, USER).expect("the user password opens the source");
+    assert_eq!(page_content(&document), expected, "the source reads");
+
+    let copy = pdf_syntax::write::fresh_copy(
+        &document,
+        &std::collections::BTreeMap::new(),
+        &[],
+        &pdf_syntax::Dictionary::new(),
+        &mut Counting(0),
+    )
+    .expect("a whole copy is written");
+    let reopened = open(&copy.bytes, USER).expect("the user password opens the copy");
+    assert_eq!(page_content(&reopened), expected, "the copy reads");
+
+    let handler = reopened.get_key(reopened.trailer(), "Encrypt");
+    let filters = reopened.get_key(handler.as_dict().expect("encrypted"), "CF");
+    assert!(
+        filters
+            .as_dict()
+            .is_some_and(|cf| cf.get("Secret").is_some()),
+        "the copy's /CF defines the filter its stream names"
+    );
+
+    let catalog = reopened.catalog().expect("a catalogue");
+    let pages = reopened.get_key(&catalog, "Pages");
+    let kids = reopened.get_key(pages.as_dict().expect("a page tree"), "Kids");
+    let page = reopened.resolve(kids.as_array().and_then(<[Object]>::first).expect("a kid"));
+    let contents = reopened.get_key(page.as_dict().expect("a page"), "Contents");
+    let contents = contents.as_array().expect("three content streams");
+    let named = |at: usize| crypt_stage_name(&reopened, &contents[at]);
+    assert_eq!(
+        named(1).as_deref(),
+        Some(&b"Secret"[..]),
+        "the stage is kept"
+    );
+    assert_eq!(
+        named(2).as_deref(),
+        Some(&b"Identity"[..]),
+        "the stage is kept"
+    );
+
+    let number = contents[1]
+        .as_reference()
+        .expect("the stream is an indirect object")
+        .number;
+    // The source states sixteen bytes of first identifier, so the copy keeps it and the key.
+    let ciphertext = encrypt(Method::Rc4, &key, number, UNDER_ITS_OWN_FILTER);
+    assert!(
+        copy.bytes
+            .windows(ciphertext.len())
+            .any(|window| window == ciphertext),
+        "the stream is encrypted under its own filter, RC4, at its new number"
+    );
+    assert!(
+        copy.bytes
+            .windows(IN_THE_CLEAR.len())
+            .any(|window| window == IN_THE_CLEAR),
+        "the Identity stream stays in the clear"
+    );
+}

@@ -287,14 +287,12 @@ use pdf_render::geom::Point;
 use pdf_syntax::Document;
 use pdf_syntax::lexer::{Lexer, Token};
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId, Stream};
-use pdf_syntax::serialize::{Assembly, Form, Options, flate_encode};
+use pdf_syntax::serialize::{Assembly, Form, Options, Unsigning, flate_encode};
 
 use crate::optimize::{
     catalog_of, copy_closure, refuse_a_source_a_copy_would_carry_broken, report_unsigning,
-    unsigned_objects,
 };
 use crate::pattern::{Fill, Pattern};
-use crate::signatures::Unsigning;
 use crate::{Declined, Departure, Origin, Output, Protect, Refusal, Report, Sinks, Warning};
 
 /// The deepest a reference chain is followed when carrying a replaced page's entries.
@@ -3804,7 +3802,8 @@ fn write_document(
     // every signed field crosses without its `/V` and the catalog without `/Perms`, as every
     // other whole-file verb writes them (`signatures`, ADR 3969, ADR 4036). An edited catalog is
     // replaced rather than copied, so `/Perms` is never walked.
-    let mut unsigned = unsigned_objects(document, root, unsigning);
+    let mut unsigned =
+        unsigning.unsigned_objects(document, root, &pdf_syntax::serialize::Edits::new());
     let unsigned_catalog = unsigned.remove(&root);
     let catalog = match &unsigned_catalog {
         Some(Object::Dictionary(edited)) => edited.clone(),

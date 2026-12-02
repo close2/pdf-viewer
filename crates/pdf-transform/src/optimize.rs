@@ -105,19 +105,20 @@ use std::collections::BTreeMap;
 
 use pdf_model::Pages;
 use pdf_syntax::Document;
-use pdf_syntax::object::{Name, Object, ObjectId};
-use pdf_syntax::serialize::{Assembly, Form, ObjectStreams, Options, Streams};
+use pdf_syntax::object::{Object, ObjectId};
+use pdf_syntax::serialize::{
+    Assembly, Edits, Form, ObjectStreams, Options, Streams, Unsigning, copy_closure_with,
+    place_edits,
+};
 use std::io::Write as _;
 
 use crate::optimize_images::{ImageRecompression, ImageRecompressor, ImageSavings};
 
 use crate::pattern::{Fill, Pattern};
-use crate::signatures::Unsigning;
 use crate::{Origin, Output, Protect, Refusal, Report, Sinks, Warning};
 /// The closure walk is `pdf-syntax`'s, shared with the fresh copy a reader's save writes (ADR
 /// 4219).
 pub(crate) use pdf_syntax::serialize::copy_closure;
-use pdf_syntax::serialize::{copy_closure_with, place_edits};
 
 /// The deepest an object's value tree is walked for references.
 ///
@@ -262,7 +263,7 @@ pub(crate) fn run(
     // the source's (ADR 3971).
     assembly.set_permanent_identifier(pdf_syntax::serialize::permanent_identifier(document));
     let unsigning = Unsigning::of(document);
-    let edits = unsigned_objects(document, root, &unsigning);
+    let edits = unsigning.unsigned_objects(document, root, &Edits::new());
     let mut images = plan
         .images
         .map(|asked| ImageRecompressor::new(asked, plan.streams));
@@ -577,53 +578,6 @@ pub(crate) fn refuse_a_document_only_recovery_reads(
     Ok(())
 }
 
-/// The source objects that cross edited because a signature does not survive the rewrite
-/// ([`crate::signatures`], ADR 3969), each as it crosses, in the *source's* numbering.
-///
-/// - Every signed field, without its `/V` (§12.8.1).
-/// - The catalog without `/Perms`, whose `/DocMDP` and `/UR3` are signature dictionaries
-///   (§12.8.2.2, §12.8.2.3, Table 263).
-/// - The interactive form dictionary with Table 225's bit 2 cleared where no signature is left —
-///   the catalog's own edit where the dictionary is direct in it.
-pub(crate) fn unsigned_objects(
-    document: &Document,
-    root: ObjectId,
-    unsigning: &Unsigning,
-) -> BTreeMap<ObjectId, Object> {
-    let mut edits = BTreeMap::new();
-    for id in &unsigning.fields {
-        if let Object::Dictionary(mut field) = document.get(*id) {
-            field.remove("V");
-            edits.insert(*id, Object::Dictionary(field));
-        }
-    }
-    let Object::Dictionary(mut catalog) = document.get(root) else {
-        return edits;
-    };
-    let mut catalog_edited = catalog.remove("Perms").is_some();
-    let form_entry = catalog.get("AcroForm").cloned();
-    let form = form_entry.as_ref().map(|entry| document.resolve(entry));
-    if let Some(Object::Dictionary(mut form)) = form
-        && let Some(stated) = document.get_key(&form, "SigFlags").as_integer()
-        && unsigning.flags(stated) != stated
-    {
-        form.insert(
-            Name::new(&b"SigFlags"[..]),
-            Object::Integer(unsigning.flags(stated)),
-        );
-        if let Some(id) = form_entry.as_ref().and_then(Object::as_reference) {
-            edits.insert(id, Object::Dictionary(form));
-        } else {
-            catalog.insert(Name::new(&b"AcroForm"[..]), Object::Dictionary(form));
-            catalog_edited = true;
-        }
-    }
-    if catalog_edited {
-        edits.insert(root, Object::Dictionary(catalog));
-    }
-    edits
-}
-
 /// The source's catalog and its information dictionary, and everything they reach, copied into
 /// the assembly with the edits in their slots.
 ///
@@ -674,7 +628,8 @@ fn copy_document(
     Ok(())
 }
 
-/// The warnings for every signature the rewritten file no longer states ([`unsigned_objects`]).
+/// The warnings for every signature the rewritten file no longer states
+/// ([`Unsigning::unsigned_objects`]).
 pub(crate) fn report_unsigning(
     document: &Document,
     root: ObjectId,
@@ -682,9 +637,11 @@ pub(crate) fn report_unsigning(
     source: usize,
     report: &mut Report,
 ) {
-    report
-        .warnings
-        .extend(unsigning.warnings(source, "the rewritten file"));
+    report.warnings.extend(crate::signatures::warnings(
+        unsigning,
+        source,
+        "the rewritten file",
+    ));
     if document
         .get_key_of(root, "Perms")
         .is_some_and(|perms| !perms.is_null())
