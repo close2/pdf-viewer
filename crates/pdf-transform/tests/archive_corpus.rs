@@ -954,12 +954,17 @@ fn sweep_under(
     press: Option<&std::sync::Arc<[u8]>>,
     kept: Option<Kept<'_>>,
 ) -> UnderProfile {
-    use rayon::prelude::*;
     let contribution = pdf_transform::profiles::Contribution::read(shipped.text, target)
         .expect("a shipped profile reads for every target");
-    let outcomes: Vec<Outcome> = paths
-        .par_iter()
-        .map(|path| {
+    // Each document on a thread of its own rather than as an item of the pool's `par_iter`: a pool
+    // thread waiting on a document's nested work (a JPEG decode, a render's strips) would run the
+    // next document on top of it, and the interpreter's depth bound counts one per stack (ADR 3941,
+    // ADR 4251).
+    let outcomes: Vec<Outcome> = pdf_model::own_threads::map(
+        paths,
+        rayon::current_num_threads(),
+        || (),
+        |(), _, path| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 convert_under(path, target, &contribution, press, kept)
             }))
@@ -971,8 +976,9 @@ fn sweep_under(
                     .unwrap_or_default();
                 Outcome::Failed(named(path), format!("PANICKED: {}", first_clause(&said)))
             })
-        })
-        .collect();
+        },
+    )
+    .expect("the walk's threads start");
     let mut census = UnderProfile::default();
     for outcome in outcomes {
         match outcome {

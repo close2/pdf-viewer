@@ -92,6 +92,13 @@ private:
     /*! Shows a commit's warnings, and frees the commit. */
     void speak(quorra_vfs_commit *commit);
 
+    /*!
+     * Tells the job what writing over the name would do, as the core answers it
+     * (`quorra_vfs_overwrite_meaning`), so a file manager's "replace?" question and the job's own
+     * progress say what an overwrite stages. Says nothing where the core refuses or answers no verb.
+     */
+    void sayWhatAnOverwriteDoes(const Located &located);
+
     /*! The paths of every directory whose listing a commit can change, from the core. */
     using Snapshot = QStringList;
     Snapshot directories();

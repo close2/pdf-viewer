@@ -624,9 +624,22 @@ KIO::WorkerResult PdfWorker::put(const QUrl &url, int permissions, KIO::JobFlags
      */
     quorra_vfs_refusal *refusal = nullptr;
     uint64_t token = 0;
-    const uint32_t replace = flags.testFlag(KIO::Overwrite) ? 1u : 0u;
-    if (quorra_vfs_create(m_mount, located.inside.constData(), replace, &token, &refusal)
+    const bool overwrite = flags.testFlag(KIO::Overwrite);
+    if (overwrite) {
+        sayWhatAnOverwriteDoes(located);
+    }
+    if (quorra_vfs_create(m_mount, located.inside.constData(), overwrite ? 1u : 0u, &token,
+                          &refusal)
         != QUORRA_VFS_OK) {
+        /*
+         * The name exists, and KIO's canned "already exists" is what makes a file manager ask
+         * "replace?": the job is told first what saying yes would stage (ADR 4241, ADR 4253).
+         */
+        int32_t code = 0;
+        if (!overwrite && refusal != nullptr
+            && quorra_vfs_refusal_errno(refusal, &code) == QUORRA_VFS_OK && code == 17 /* EEXIST */) {
+            sayWhatAnOverwriteDoes(located);
+        }
         return refused(refusal, url);
     }
     const Snapshot before = directories();
@@ -664,6 +677,38 @@ KIO::WorkerResult PdfWorker::put(const QUrl &url, int permissions, KIO::JobFlags
     speak(commit);
     announce(url, located, before, false);
     return KIO::WorkerResult::pass();
+}
+
+void PdfWorker::sayWhatAnOverwriteDoes(const Located &located)
+{
+    uint32_t meaning = QUORRA_VFS_MEANS_NOTHING;
+    quorra_vfs_refusal *refusal = nullptr;
+    if (quorra_vfs_overwrite_meaning(m_mount, located.inside.constData(), &meaning, &refusal)
+        != QUORRA_VFS_OK) {
+        /* The create that follows, or followed, gives this refusal itself, by name. */
+        quorra_vfs_refusal_free(refusal);
+        return;
+    }
+    const QString name = QString::fromUtf8(located.inside);
+    QString does;
+    switch (meaning) {
+    case QUORRA_VFS_MEANS_REPLACE_PAGE:
+        does = QStringLiteral("puts every page of the copied document in this page's place, "
+                              "as one update appended to the file");
+        break;
+    case QUORRA_VFS_MEANS_INSERT_PAGES:
+        does = QStringLiteral("inserts every page of the copied document at this position");
+        break;
+    case QUORRA_VFS_MEANS_EMBED_FILE:
+        does = QStringLiteral("embeds the copied file under this name");
+        break;
+    case QUORRA_VFS_MEANS_SET_INFORMATION:
+        does = QStringLiteral("sets the document's information from the copied JSON");
+        break;
+    default:
+        return;
+    }
+    infoMessage(QStringLiteral("Writing over %1 %2.").arg(name, does));
 }
 
 KIO::WorkerResult PdfWorker::del(const QUrl &url, bool isfile)

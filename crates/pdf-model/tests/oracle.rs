@@ -14207,10 +14207,17 @@ fn our_rendering_agrees_with_the_reference_consensus_across_the_corpus() {
     );
 
     let started = Instant::now();
-    let mut results: Vec<Examined> = items
-        .par_iter()
-        .map(|work| examine(work, &work_root, &available, &cache))
-        .collect();
+    // Each page on a thread of its own rather than as an item of the pool's `par_iter`: a pool
+    // thread waiting on a page's nested work (a JPEG decode, a render's strips) would run the next
+    // page on top of it, and the interpreter's depth bound counts one per stack (ADR 3941, ADR
+    // 4251).
+    let mut results: Vec<Examined> = pdf_model::own_threads::map(
+        &items,
+        rayon::current_num_threads(),
+        || (),
+        |(), _, work| examine(work, &work_root, &available, &cache),
+    )
+    .expect("the walk's threads start");
     results.sort_by(|a, b| a.name.cmp(&b.name));
     let elapsed = started.elapsed();
 
@@ -16365,10 +16372,17 @@ fn what_the_references_say_about_every_submodule_corpus() {
             paths.len()
         };
         let started = Instant::now();
-        let mut results: Vec<Examined> = items
-            .par_iter()
-            .map(|work| examine(work, &work_root, &available, &cache))
-            .collect();
+        // Each page on a thread of its own rather than as an item of the pool's `par_iter`: a pool
+        // thread waiting on a page's nested work (a JPEG decode, a render's strips) would run the
+        // next page on top of it, and the interpreter's depth bound counts one per stack (ADR 3941,
+        // ADR 4251).
+        let mut results: Vec<Examined> = pdf_model::own_threads::map(
+            &items,
+            rayon::current_num_threads(),
+            || (),
+            |(), _, work| examine(work, &work_root, &available, &cache),
+        )
+        .expect("the walk's threads start");
         results.sort_by(|a, b| a.name.cmp(&b.name));
         let elapsed = started.elapsed();
 
@@ -16514,10 +16528,17 @@ fn the_fixed_bounds_against_the_references_own_spread() {
     assert!(!items.is_empty(), "no pages selected");
 
     let started = Instant::now();
-    let measured: Vec<(Vec<Spread>, Vec<Substitution>)> = items
-        .par_iter()
-        .map(|work| spreads_of(work, &work_root, &voting, fourth, &cache))
-        .collect();
+    // Each page on a thread of its own rather than as an item of the pool's `par_iter`: a pool
+    // thread waiting on a page's nested work (a JPEG decode, a render's strips) would run the next
+    // page on top of it, and the interpreter's depth bound counts one per stack (ADR 3941, ADR
+    // 4251).
+    let measured: Vec<(Vec<Spread>, Vec<Substitution>)> = pdf_model::own_threads::map(
+        &items,
+        rayon::current_num_threads(),
+        || (),
+        |(), _, work| spreads_of(work, &work_root, &voting, fourth, &cache),
+    )
+    .expect("the walk's threads start");
     let spreads: Vec<Spread> = measured
         .iter()
         .flat_map(|(s, _)| s.iter().copied())

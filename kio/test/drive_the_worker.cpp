@@ -305,16 +305,25 @@ int main(int argc, char **argv)
      * Review 2395's F15: a put onto a page that exists. Without KIO's Overwrite flag it is
      * ERR_FILE_ALREADY_EXIST, which is what makes a file manager ask; with it, the page is
      * replaced by the copied document's pages (A1532, ADR 4233) — one page here, so the count
-     * stays where an insertion would have raised it.
+     * stays where an insertion would have raised it. Both jobs are told what the overwrite
+     * stages, in the core's answer to `quorra_vfs_overwrite_meaning` (ADR 4241, ADR 4253): the
+     * first so that the question a file manager asks next can be answered knowingly.
      */
+    const auto told = [](KJob *job, const QString &which) {
+        QObject::connect(job, &KJob::infoMessage, job, [which](KJob *, const QString &said) {
+            out() << "the job " << which << " was told: " << said << "\n";
+        });
+    };
     KIO::StoredTransferJob *onto =
         KIO::storedPut(page, at(scratch, QStringLiteral("/pages/0002.pdf")), -1, KIO::HideProgressInfo);
+    told(onto, QStringLiteral("without overwrite"));
     onto->exec();
     out() << "put onto 0002 without overwrite: already exists "
           << (onto->error() == KIO::ERR_FILE_ALREADY_EXIST ? 1 : 0) << "\n";
     KIO::StoredTransferJob *over =
         KIO::storedPut(page, at(scratch, QStringLiteral("/pages/0002.pdf")), -1,
                        KIO::Overwrite | KIO::HideProgressInfo);
+    told(over, QStringLiteral("with overwrite"));
     over->exec();
     out() << "put onto 0002 with overwrite: "
           << (over->error() == 0 ? QStringLiteral("replaced") : over->errorString()) << "\n";
