@@ -64,7 +64,8 @@ pub const MEANS_REMOVE_ATTACHMENT: u32 = 4;
 pub const MEANS_SET_INFORMATION: u32 = 5;
 /// Replacing this page with the copied document's pages: what an overwrite of a page that exists
 /// means (RFC 0003 section 5.2 as A1532 amended it). No layout row states it, so
-/// `quorra_vfs_write_meaning` never answers it; a commit can.
+/// `quorra_vfs_write_meaning` never answers it; `quorra_vfs_overwrite_meaning` and a commit can
+/// (ADR 4241).
 pub const MEANS_REPLACE_PAGE: u32 = 6;
 
 /// Reading a file out of the tree, or listing a directory that generates to list.
@@ -446,18 +447,7 @@ impl Mount {
                     format!("{path}: the tree holds this name already"),
                 ));
             }
-            if self.vfs.write_meaning(path).map(|mapping| mapping.on_write)
-                == Some(Write::EmbedFile)
-            {
-                return Err(Refusal::stated(
-                    Errno::OperationNotPermitted,
-                    format!(
-                        "{path}: the document files an embedded file under this name already, \
-                         and this tree has no verb that replaces one; delete it, then copy the \
-                         new file in"
-                    ),
-                ));
-            }
+            self.no_replaced_attachment(path)?;
             // A page is replaced, `meta/info.json` is a replacement by nature, and a row the
             // layout refuses is refused by the core in its own words.
             return self
@@ -470,6 +460,46 @@ impl Mount {
             .create(path)
             .map(pdf_vfs::StagedId::as_u64)
             .map_err(|error| Refusal::of(&error))
+    }
+
+    /// What [`Mount::create`] with `replace` would do with `path` now, as a `MEANS_*` number,
+    /// without staging anything (ADR 4241).
+    ///
+    /// [`Mount::write_meaning`] is the layout's answer, the same for every document; this is the
+    /// moment's, and the only one that can say [`MEANS_REPLACE_PAGE`], because whether a page
+    /// name holds a page is a fact about the document and the last listing. It asks the same
+    /// questions in the same order as the create it describes, so a face that offers what this
+    /// says has offered what the write does.
+    ///
+    /// # Errors
+    ///
+    /// Exactly the refusal [`Mount::create`] with `replace` would give, `EEXIST` aside: asked to
+    /// replace, there is no "already exists" to give.
+    pub fn overwrite_meaning(&self, path: &str) -> Result<u32, Refusal> {
+        if self.holds(path)? {
+            self.no_replaced_attachment(path)?;
+        }
+        self.vfs
+            .overwrite_meaning(path)
+            .map(meaning_of)
+            .map_err(|error| Refusal::of(&error))
+    }
+
+    /// The refusal for replacing an embedded file a name already files: replacing one is not one
+    /// of section 5.2's verbs, and a person who answered "replace" consented to a replacement
+    /// rather than to some other thing (ADR 4155).
+    fn no_replaced_attachment(&self, path: &str) -> Result<(), Refusal> {
+        if self.vfs.write_meaning(path).map(|mapping| mapping.on_write) == Some(Write::EmbedFile) {
+            return Err(Refusal::stated(
+                Errno::OperationNotPermitted,
+                format!(
+                    "{path}: the document files an embedded file under this name already, and \
+                     this tree has no verb that replaces one; delete it, then copy the new file \
+                     in"
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// Whether the tree holds `path` now.

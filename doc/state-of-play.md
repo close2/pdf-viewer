@@ -1355,8 +1355,12 @@ to** by all six of RFC 0003 §5.2's verbs — a page inserted, a page replaced b
 removed, `meta/info.json` overwritten — through §7.5.6's update edited in place, a staged write
 visible in the tree and absent from the document until its flush, the commit a synced `rename(2)`
 after the broker checks §7.5.6's prefix property against the disk, and §5.3's four refusals refused
-by design with a sentence and an `errno` each (ADRs 0854, 0855); the first five verbs are walked over the
-corpus with every surviving page held bit-identical to the page it was (ADR 0860). **It has two
+by design with a sentence and an `errno` each (ADRs 0854, 0855); all six verbs are walked over the
+corpus with every surviving page held bit-identical to the page it was, and fuzzed (ADRs 0860, 4239).
+Between listings a page name past the end is read in the last listing's names: a deleted name is
+`ENOENT` to a create as to every verb, and the name after the listing's last appends and answers to
+its page (ADR 4240); `quorra_vfs_overwrite_meaning` tells a face what an overwrite would do before
+it offers one (ADR 4241). **It has two
 faces**: `quorrafs <file.pdf> <mountpoint>` mounts a document on `fuser`'s pure-Rust path, an inode per
 *name* because an ordinal is a position, with RFC 0003 section 5.4's invalidation on a thread of its
 own (ADR 0861); and `kio/`'s C++ worker serves `pdf:/` to Dolphin and every KIO-aware program over

@@ -1,5 +1,5 @@
-//! Fuzzes `pdf_vfs`'s write side: RFC 0003 section 5.2's five verbs over a document held in
-//! memory, each committed as ISO 32000-2 §7.5.6's incremental update (ADRs 0874, 0802).
+//! Fuzzes `pdf_vfs`'s write side: RFC 0003 section 5.2's six verbs over a document held in
+//! memory, each committed as ISO 32000-2 §7.5.6's incremental update (ADRs 0874, 0802, 4231).
 //!
 //! Two inputs are untrusted at once: the document the tree is mounted over, and the bytes a
 //! program copies into it — a PDF dropped into `pages/`, a file into `attachments/`, a
@@ -7,7 +7,7 @@
 //! document's length as four bytes little-endian, the document, and then the bytes written.
 //! The worker is `InProcessWorkers`, which runs the very queries the confined one does.
 //!
-//! Beyond never panicking — overflow checks stay on in this profile — three properties are under
+//! Beyond never panicking — overflow checks stay on in this profile — four properties are under
 //! test:
 //!
 //! - **A commit appends.** §7.5.6: "changes shall be appended to the end of the file, leaving its
@@ -16,6 +16,10 @@
 //!   is the second reading of it at the one place a write reaches.
 //! - **A deleted page is one page.** A committed `DeletePage` leaves the document one page
 //!   shorter than its listing was.
+//! - **A replaced page is one update and the copied document's pages.** A committed
+//!   `ReplacePage` reached the backing as one commit, not a deletion and an insertion (ADR 4231),
+//!   and the document holds its listing's pages less one plus every page of the copied document,
+//!   where the tree can count those.
 //! - **The tree still reads after a commit**: the root lists, which is a worker opening the file
 //!   the commit wrote.
 
@@ -25,11 +29,13 @@
     reason = "a selector taken modulo a listing's length plus one, which is never zero"
 )]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use libfuzzer_sys::fuzz_target;
 use pdf_syntax::FileBytes;
 use pdf_vfs::generation::{Backing, Generation};
+use pdf_vfs::layout::Write;
 use pdf_vfs::{Config, InProcessWorkers, MemoryBacking, Vfs};
 
 /// A backing that holds the file it last committed and refuses, by failing the run, a commit
@@ -38,6 +44,7 @@ use pdf_vfs::{Config, InProcessWorkers, MemoryBacking, Vfs};
 struct Appending {
     inner: MemoryBacking,
     held: Mutex<Vec<u8>>,
+    commits: AtomicUsize,
 }
 
 impl Backing for Appending {
@@ -63,6 +70,7 @@ impl Backing for Appending {
         );
         held.clear();
         held.extend_from_slice(bytes);
+        self.commits.fetch_add(1, Ordering::Relaxed);
         self.inner.commit(bytes)
     }
 }
@@ -112,6 +120,7 @@ fuzz_target!(|data: &[u8]| {
     let backing = Arc::new(Appending {
         inner: MemoryBacking::new("fuzzed.pdf", document.to_vec()),
         held: Mutex::new(document.to_vec()),
+        commits: AtomicUsize::new(0),
     });
     let vfs = Vfs::new(
         Box::new(Shared(Arc::clone(&backing))),
@@ -122,7 +131,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
 
-    let committed = match verb % 6 {
+    let committed = match verb % 7 {
         0 => {
             let listed = names(&vfs, "/pages");
             let width = listed
@@ -157,7 +166,7 @@ fuzz_target!(|data: &[u8]| {
             vfs.remove(&format!("/attachments/{name}"))
         }
         4 => vfs.write("/meta/info.json", written),
-        _ => {
+        5 => {
             // The transaction as a file system drives it: a write at an offset, which leaves a
             // gap of zero bytes, and a truncation, before the flush that commits.
             let Ok(id) = vfs.create("/attachments/staged.bin") else {
@@ -170,6 +179,41 @@ fuzz_target!(|data: &[u8]| {
                 .and_then(|()| vfs.flush(id));
             vfs.release(id);
             staged
+        }
+        _ => {
+            // A copy onto a page by a caller who asked to replace it: KIO's `Overwrite`, FUSE's
+            // `O_TRUNC`. A name one past the listing is still an append, which is the core's
+            // answer to a replacement of nothing.
+            let listed = names(&vfs, "/pages");
+            let name = chosen(&listed, selector, || "0000.pdf".to_owned());
+            let Ok(id) = vfs.create_replacing(&format!("/pages/{name}")) else {
+                return;
+            };
+            let replaced = vfs.write_at(id, 0, written).and_then(|_| vfs.flush(id));
+            vfs.release(id);
+            if let Ok(committed) = &replaced
+                && committed.meaning == Write::ReplacePage
+            {
+                assert_eq!(
+                    backing.commits.load(Ordering::Relaxed),
+                    1,
+                    "ADR 4231: a replacement is one §7.5.6 update"
+                );
+                let carried = Vfs::new(
+                    Box::new(MemoryBacking::new("copied.pdf", written.to_vec())),
+                    Box::new(InProcessWorkers),
+                    Config::default(),
+                )
+                .pages();
+                if let Ok(carried) = carried {
+                    assert_eq!(
+                        committed.pages,
+                        pages.saturating_sub(1).saturating_add(carried),
+                        "a replaced page leaves the listing's pages less one plus the copy's"
+                    );
+                }
+            }
+            replaced
         }
     };
     if committed.is_ok() {

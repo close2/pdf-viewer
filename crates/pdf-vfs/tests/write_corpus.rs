@@ -1,4 +1,4 @@
-//! Every corpus document the suite can open, edited through the core's five write verbs.
+//! Every corpus document the suite can open, edited through the core's six write verbs.
 //!
 //! `doc/todo/58` §5 has owed this one since the write side landed: "[e]very read generator is
 //! measured against every corpus document by nothing, and so is every write" — `tests/a_write.rs`
@@ -16,7 +16,10 @@
 //! 2. **delete** — `rm pages/0001.pdf`, the incumbent second page becoming the first;
 //! 3. **attach** — a file copied into `attachments/`, read back byte for byte;
 //! 4. **detach** — the same file removed again, the document's own embedded files still listed;
-//! 5. **set information** — `meta/info.json` overwritten, read back, and written back once more.
+//! 5. **set information** — `meta/info.json` overwritten, read back, and written back once more;
+//! 6. **replace** — the same one-page document copied onto `pages/0001.pdf` by a caller who asked
+//!    to replace it, which RFC 0003 section 5.2 as the owner's A1532 amended it makes "replace that
+//!    page with the copied document's pages" in **one** §7.5.6 update (ADR 4231).
 //!
 //! # What each of them is held to
 //!
@@ -26,6 +29,9 @@
 //!   (`check_appended`, inside `Backing::commit_over`); the walk checks it *after*, against the
 //!   backing, which is a different claim — that what reached the file is what the check passed.
 //! - **The document re-opens**, and holds the page count the edit stated.
+//! - **A replacement is one update**: the bytes it appends end exactly one cross-reference
+//!   section, because a deletion followed by an insertion would be two, and a middle revision with
+//!   a page missing is not what a person who asked to replace a page asked for (ADR 4231).
 //! - **Every surviving page draws bit-identically to the page it was.** RFC 0002 section 9 calls
 //!   this the load-bearing layer, and it is derivable from the specification rather than from any
 //!   other tool: the same content stream, the same resources and the same boxes shall mark the
@@ -92,9 +98,9 @@ use pdf_transform::render::{ImageFormat, RenderPlan, Sizing};
 use pdf_transform::split::{Pieces, SplitPlan};
 use pdf_transform::{Budget, MemorySinks, Plan, Policy, Secret, Source, apply};
 use pdf_vfs::generation::{Backing, Generation};
+use pdf_vfs::layout::Write;
 use pdf_vfs::worker::{InProcess, Worker, WorkerError, Workers};
 use pdf_vfs::{Config, MemoryBacking, Vfs};
-use rayon::prelude::{IntoParallelRefIterator, ParallelIterator};
 
 /// The dots per inch every raster is drawn at.
 ///
@@ -105,7 +111,7 @@ const DPI: f32 = 48.0;
 
 /// How many pages of one document the walk draws.
 ///
-/// `pages_corpus.rs`'s bound, and this walk pays it five times over — a document is edited five
+/// `pages_corpus.rs`'s bound, and this walk pays it six times over — a document is edited six
 /// ways and every one of them is drawn beside the source. The first pages exercise the same
 /// interpreter as the last.
 const DRAWN: usize = 3;
@@ -151,18 +157,20 @@ const HELD: &[(&str, &str)] = &[];
 struct Tally {
     /// Documents the core could not open, by reason.
     refused_open: Vec<(String, String)>,
-    /// Documents with no page at all, which four of the five verbs still apply to.
+    /// Documents with no page at all, which four of the six verbs still apply to.
     pageless: usize,
     /// Per verb: the documents that verb refused by name, by reason.
-    refused: [Vec<(String, String)>; 5],
+    refused: [Vec<(String, String)>; 6],
     /// Per verb: the documents that verb committed.
-    committed: [usize; 5],
+    committed: [usize; 6],
     /// §7.5.6's prefix property did not hold of the file after a commit.
     prefix_failed: Vec<(String, String)>,
     /// The document did not re-open after a commit, or did not hold the pages the edit stated.
     reread_failed: Vec<(String, String)>,
     /// The page count or the renumbered listing is not what the layout says.
     renumbering_failed: Vec<(String, String)>,
+    /// A replacement appended other than exactly one cross-reference section.
+    not_one_update: Vec<(String, String)>,
     /// Pages that drew bit-identically to the page they had been.
     identical: usize,
     /// Pages that drew differently.
@@ -200,8 +208,15 @@ struct Tally {
     unexplained: Vec<(String, String)>,
 }
 
-/// The five verbs, in the order [`Tally::refused`] and [`Tally::committed`] count them.
-const VERBS: [&str; 5] = ["insert", "delete", "attach", "detach", "set information"];
+/// The six verbs, in the order [`Tally::refused`] and [`Tally::committed`] count them.
+const VERBS: [&str; 6] = [
+    "insert",
+    "delete",
+    "attach",
+    "detach",
+    "set information",
+    "replace",
+];
 
 /// Adds to the shared tally, ignoring a poisoned lock (another document's panic is already being
 /// reported; losing one entry to it changes nothing).
@@ -292,7 +307,7 @@ impl Workers for OneStripWorkers {
             }
             None => Source::new(bytes),
         };
-        // One strip: this walk runs a rayon thread per document already, and a worker that split
+        // One strip: this walk runs a thread per document already, and a worker that split
         // a render across the pool inside one of them would be measuring the scheduler.
         Ok(Box::new(InProcess::new(source, policy, budget, Some(1))))
     }
@@ -649,7 +664,7 @@ fn examine(path: &Path, insert: &Inserted, tally: &Mutex<Tally>) {
         record(tally, |t| t.pageless = t.pageless.saturating_add(1));
     }
 
-    // Drawn once and compared against five times.
+    // Drawn once and compared against six times.
     let source_rasters: Vec<Option<Vec<u8>>> = (1..=pages.min(DRAWN))
         .map(|page| draw(&name, &bytes, page))
         .collect();
@@ -679,6 +694,7 @@ fn examine(path: &Path, insert: &Inserted, tally: &Mutex<Tally>) {
     delete_verb(&name, &bytes, pages, &source_rasters, tally);
     attachment_verbs(&name, &bytes, pages, &source_rasters, tally);
     information_verb(&name, &bytes, pages, &source_rasters, tally);
+    replace_verb(&name, &bytes, pages, &source_rasters, insert, tally);
 }
 
 /// RFC 0003 section 5.2's first row: another document's pages inserted at the name's position.
@@ -946,6 +962,149 @@ fn delete_verb(
     }
 }
 
+/// RFC 0003 section 5.2's replacement (A1532, ADR 4231): the carried page copied onto
+/// `pages/0001.pdf` by a caller who asked to replace it, as KIO's `Overwrite` and FUSE's
+/// `O_TRUNC` both ask.
+///
+/// Held to what the other verbs are — §7.5.6's prefix, the document re-opening at the count the
+/// edit stated, the listing, the deletion's §7.5.6 sentence, every surviving page's raster — and
+/// to the one claim only this verb makes: **one** update.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one verb, one document, and every claim the round makes about it in the order the \
+              claims are made, as the other verbs are written"
+)]
+fn replace_verb(
+    name: &str,
+    bytes: &[u8],
+    pages: usize,
+    source_rasters: &[Option<Vec<u8>>],
+    insert: &Inserted,
+    tally: &Mutex<Tally>,
+) {
+    if pages == 0 {
+        return;
+    }
+    let (backing, vfs) = mounted(name, bytes);
+    let _cost = Cost {
+        vfs: &vfs,
+        tally,
+        what: format!("{name} (replace)"),
+    };
+    let path = format!("/pages/{}.pdf", page_stem(pages, 1));
+    let replaced = vfs.create_replacing(&path).and_then(|id| {
+        let flushed = vfs
+            .write_at(id, 0, &insert.bytes)
+            .and_then(|_| vfs.flush(id));
+        // A refused flush leaves the write staged; releasing it is what a closing face does.
+        vfs.release(id);
+        flushed
+    });
+    let committed = match replaced {
+        Ok(committed) => committed,
+        Err(error) => {
+            record(tally, |t| {
+                t.refused[5].push((name.to_owned(), error.to_string()));
+            });
+            return;
+        }
+    };
+    record(tally, |t| t.committed[5] = t.committed[5].saturating_add(1));
+    if committed.meaning != Write::ReplacePage {
+        record(tally, |t| {
+            t.renumbering_failed.push((
+                name.to_owned(),
+                format!(
+                    "replace: the overwrite of a page meant {:?}",
+                    committed.meaning
+                ),
+            ));
+        });
+    }
+
+    let after = match commit_holds(&backing, bytes, name, pages) {
+        Ok((after, _)) => after,
+        Err(faults) => {
+            record_faults(tally, name, "replace", faults);
+            return;
+        }
+    };
+    // §7.5.5: every update ends with `startxref` and the offset of its own cross-reference
+    // section, so the bytes one update appends name exactly one. The prefix held, so the tail is
+    // exactly what this commit added.
+    let sections = after
+        .get(bytes.len()..)
+        .unwrap_or_default()
+        .windows(b"startxref".len())
+        .filter(|window| *window == b"startxref")
+        .count();
+    if sections != 1 {
+        record(tally, |t| {
+            t.not_one_update.push((
+                name.to_owned(),
+                format!("replace: the commit appended {sections} cross-reference sections"),
+            ));
+        });
+    }
+    if committed.pages != pages {
+        record(tally, |t| {
+            t.renumbering_failed.push((
+                name.to_owned(),
+                format!("replace: the commit reported {} pages", committed.pages),
+            ));
+        });
+    }
+    match names(&vfs, "/pages") {
+        Ok(listed) if listed.len() == pages => {}
+        Ok(listed) => record(tally, |t| {
+            t.renumbering_failed.push((
+                name.to_owned(),
+                format!("replace: pages/ lists {} names, not {pages}", listed.len()),
+            ));
+        }),
+        Err(why) => record(tally, |t| {
+            t.renumbering_failed
+                .push((name.to_owned(), format!("replace: {why}")));
+        }),
+    }
+    // RFC 0003 section 5.3: the replaced page's bytes stay in the file, as a deleted page's do.
+    if !committed
+        .warnings
+        .iter()
+        .any(|detail| detail.contains("§7.5.6"))
+    {
+        record(tally, |t| {
+            t.renumbering_failed.push((
+                name.to_owned(),
+                String::from("replace: nothing said the page's bytes stay in the file"),
+            ));
+        });
+    }
+
+    // The carried page is page 1, and every page after it is where it was.
+    compare_page(
+        name,
+        "replace",
+        insert.raster.as_ref(),
+        draw(name, &after, 1).as_ref(),
+        1,
+        0,
+        tally,
+    );
+    for (index, before) in source_rasters.iter().enumerate().skip(1) {
+        let at = index.saturating_add(1);
+        compare_page(
+            name,
+            "replace",
+            before.as_ref(),
+            draw(name, &after, at).as_ref(),
+            at,
+            at,
+            tally,
+        );
+    }
+}
+
 /// RFC 0003 section 5.2's third and fourth rows, as one transaction of two commits.
 #[expect(
     clippy::too_many_lines,
@@ -1196,8 +1355,8 @@ fn print_list(what: &str, entries: &[(String, String)]) {
     reason = "the census: every column of the tally printed and then asserted on, in one place, \
               so that what the run says and what fails it cannot drift apart"
 )]
-#[ignore = "corpus-scale: every document edited five ways through the core, re-read and drawn; run explicitly under the gates profile"]
-fn every_corpus_document_survives_the_five_write_verbs() {
+#[ignore = "corpus-scale: every document edited six ways through the core, re-read and drawn; run explicitly under the gates profile"]
+fn every_corpus_document_survives_the_six_write_verbs() {
     require_the_sandbox();
     let Some(files) = corpus() else {
         println!("skipped: the doc/pdf.js submodule is not checked out");
@@ -1213,20 +1372,31 @@ fn every_corpus_document_survives_the_five_write_verbs() {
 
     let tally = Mutex::new(Tally::default());
     let started = Instant::now();
-    files.par_iter().for_each(|path| {
-        let name = path.display().to_string();
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            examine(path, &insert, &tally);
-        }));
-        if let Err(payload) = outcome {
-            let what = payload
-                .downcast_ref::<&str>()
-                .map(ToString::to_string)
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "non-string panic payload".to_owned());
-            record(&tally, |t| t.panicked.push((name, what)));
-        }
-    });
+    // Each document on a thread of its own rather than as an item of the pool's `par_iter`, as
+    // `read_corpus.rs` runs its own: a pool thread waiting in `draw` for a render's nested work
+    // runs the pool's next queued document on top of the waiting frame, and that one can do the
+    // same, so the stack grows with the documents queued. This walk overflowed a pool thread so,
+    // seventy documents deep (ADR 3941, ADR 4239).
+    pdf_model::own_threads::map(
+        &files,
+        rayon::current_num_threads(),
+        || (),
+        |(), _, path| {
+            let name = path.display().to_string();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                examine(path, &insert, &tally);
+            }));
+            if let Err(payload) = outcome {
+                let what = payload
+                    .downcast_ref::<&str>()
+                    .map(ToString::to_string)
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "non-string panic payload".to_owned());
+                record(&tally, |t| t.panicked.push((name, what)));
+            }
+        },
+    )
+    .expect("a thread for the walk's documents");
     let elapsed = started.elapsed();
     let tally = tally.into_inner().expect("reported through the tally");
 
@@ -1256,6 +1426,7 @@ fn every_corpus_document_survives_the_five_write_verbs() {
         "the renumbering is not the layout's",
         &tally.renumbering_failed,
     );
+    print_list("a replacement was not one update", &tally.not_one_update);
     print_list("a page drew differently", &tally.differ);
     print_list("§14.7.5.4's /StructParents", &tally.structure_failed);
     print_list("the embedded file", &tally.attachment_failed);
@@ -1309,6 +1480,10 @@ fn every_corpus_document_survives_the_five_write_verbs() {
         tally.renumbering_failed.is_empty(),
         "RFC 0003 section 5.2: an ordinal is a position, and the listing after a write is a \
          listing of the document as it now is"
+    );
+    assert!(
+        tally.not_one_update.is_empty(),
+        "ADR 4231: a replacement is one §7.5.6 update, not a deletion and an insertion"
     );
     assert!(
         tally.structure_failed.is_empty(),

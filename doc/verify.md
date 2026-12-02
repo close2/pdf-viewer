@@ -1096,8 +1096,9 @@ cd fuzz && cargo +nightly fuzz run meet         -- -max_total_time=600 -rss_limi
   # `raster_gpu::intersection`, against an exact piecewise integration in the target (ADR 1495).
   # Seeded by `fuzz/seed_meet.py` with the meet's own test shapes on a sixteenth-pixel grid.
 cd fuzz && cargo +nightly fuzz run vfs_write    -- -max_total_time=600 -rss_limit_mb=2048 -timeout=20
-  # RFC 0003 section 5.2's five write verbs over a document in memory through the in-process
-  # worker: every commit begins with the file it replaces (§7.5.6), a deleted page is one page.
+  # RFC 0003 section 5.2's six write verbs over a document in memory through the in-process
+  # worker: every commit begins with the file it replaces (§7.5.6), a deleted page is one page,
+  # and a replaced page is one commit leaving the copied document's pages in its place.
   # Seeded by `fuzz/seed_vfs_write.py` from the pdf.js documents under 32 KiB.
 cd fuzz && cargo +nightly fuzz run formcalc     -- -max_total_time=600 -rss_limit_mb=2048 -timeout=20 -max_len=4096
   # XFA 3.3 chapter 25's `FormCalc` lexed, parsed and evaluated over a small form under a budget

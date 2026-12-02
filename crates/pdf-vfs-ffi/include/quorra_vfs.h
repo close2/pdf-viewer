@@ -118,8 +118,9 @@ extern "C" {
 /*
  * What writing to or deleting a path means: RFC 0003 section 5.2's six verbs, and NOTHING for a
  * row that refuses. REPLACE_PAGE is what an overwrite of a page that exists means, and no row
- * states it, so quorra_vfs_write_meaning never answers it. Which refusal it is, is a sentence rather than a number — ask for the verb
- * and read the `quorra_vfs_refusal` the attempt produces.
+ * states it, so quorra_vfs_write_meaning never answers it; quorra_vfs_overwrite_meaning does.
+ * Which refusal it is, is a sentence rather than a number — ask for the verb and read the
+ * `quorra_vfs_refusal` the attempt produces.
  */
 #define QUORRA_VFS_MEANS_NOTHING             0u
 #define QUORRA_VFS_MEANS_INSERT_PAGES        1u
@@ -255,6 +256,16 @@ int32_t quorra_vfs_stat(quorra_vfs_mount *mount, const char *path,
  */
 int32_t quorra_vfs_write_meaning(quorra_vfs_mount *mount, const char *path,
                              uint32_t *on_write, uint32_t *on_delete);
+/*
+ * What a write to this path from a caller who asked to REPLACE it would mean now, as
+ * QUORRA_VFS_MEANS_: what quorra_vfs_create with replace set would stage, staging nothing. The one
+ * call that answers QUORRA_VFS_MEANS_REPLACE_PAGE, because whether a page name holds a page to
+ * replace is the document's and the last listing's, not the layout's. QUORRA_VFS_REFUSED with the
+ * refusal that create would give (EEXIST aside), so a file manager's "replace?" question can say
+ * what will happen.
+ */
+int32_t quorra_vfs_overwrite_meaning(quorra_vfs_mount *mount, const char *path,
+                                 uint32_t *out, quorra_vfs_refusal **why);
 /*
  * 1 where a file manager should show the path writable: writing or deleting it means something,
  * or, for a directory, writing or deleting a name in it does. QUORRA_VFS_NO_ANSWER for a path the

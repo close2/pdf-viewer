@@ -36,3 +36,5 @@ not collide. A replacement filed once and written to again is refused as an inse
 **Rejected.** A layout column `on_overwrite`: it would change `quorra_vfs_write_meaning`'s two
 answers for one value that only one row has. Rebasing a staged replacement across our own commit:
 the name is a position, as an insertion's is, so it stays `ESTALE`.
+
+ADR 4241 answers the question this column would have answered through a second call, leaving `quorra_vfs_write_meaning` as it is; ADR 4240 reads a name past the end in the last listing's names.

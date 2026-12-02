@@ -212,7 +212,11 @@ shift onto the next page; the pages after it keep their names; an **insertion is
 positional** — the core's `create` of `pages/0004.pdf` inserts before the page at position four
 now — after which the incumbent keeps its name too; and a **replacement is bound** like a
 deletion — an overwrite of `pages/0004.pdf` replaces the page the listing showed under that name,
-whose name the first copied page then answers to, and the names after it follow their pages. The next listing renumbers, and a file manager showing a
+whose name the first copied page then answers to, and the names after it follow their pages. **A
+name past the end is read in the same names** (ADR 4240): the deleted last page's name is a
+tombstone like any other, so a create of it is `ENOENT` rather than an append the name could not
+then read; the name after the last one the listing showed is the append, and it answers to the page
+it appended; a name further out is no name. The next listing renumbers, and a file manager showing a
 stale listing sees it refreshed by the change notification (§5.4). An edit by anybody else is a
 document no listing of this mount showed, so it ends the binding and the names are its positions
 again.

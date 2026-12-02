@@ -361,6 +361,19 @@ static int writing(const char *source, const char *scratch)
     }
     quorra_vfs_commit_free(commit);
 
+    /* A1404: a name this mount deleted answers ENOENT to every verb until the next listing, and a
+     * create of the deleted last page's name is one of them rather than an append (ADR 4240). */
+    {
+        uint64_t token = 0;
+        why = NULL;
+        if (quorra_vfs_create(mount, "/pages/0005.pdf", 0, &token, &why) == QUORRA_VFS_REFUSED) {
+            describe("create a deleted name", why);
+        } else {
+            printf("create a deleted name: staged\n");
+            quorra_vfs_release(mount, token);
+        }
+    }
+
     commit = NULL;
     why = NULL;
     if (quorra_vfs_write(mount, "/pages/0001.pdf", page, (size_t) length, &commit, &why)
@@ -420,6 +433,25 @@ static int writing(const char *source, const char *scratch)
         }
         quorra_vfs_commit_free(commit);
         quorra_vfs_release(mount, token);
+
+        /* What an overwrite would mean, asked before one is offered (ADR 4241): a page that exists
+         * is replaced, the name after the last page is an append, the information is set. */
+        {
+            static const char *const asked[] = {
+                "/pages/0001.pdf", "/pages/0006.pdf", "/meta/info.json",
+            };
+            size_t at = 0;
+            for (at = 0; at < sizeof asked / sizeof asked[0]; at++) {
+                uint32_t meaning = 0;
+                why = NULL;
+                if (quorra_vfs_overwrite_meaning(mount, asked[at], &meaning, &why) == QUORRA_VFS_OK) {
+                    printf("overwrite meaning of %s: %u\n", asked[at], meaning);
+                } else {
+                    describe("overwrite meaning", why);
+                }
+            }
+        }
+
         why = NULL;
         if (quorra_vfs_create(mount, "/attachments/streamed.txt", 0, &token, &why) != QUORRA_VFS_OK) {
             describe("create", why);

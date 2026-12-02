@@ -658,13 +658,13 @@ section_heavy() {
         walk small -- cargo run --release -q -p viewer-confined --example list_over_the_wire -- "$file"
 }
 
-# RFC 0003 section 5.2's five write verbs and section 4's whole layout, over every corpus document
+# RFC 0003 section 5.2's six write verbs and section 4's whole layout, over every corpus document
 # the core opens. `pdf-vfs-worker` is this package's own binary, so the test's build builds it
 # (trap 10 is about another package's). There is no third line here: `awkward_classes` is the read
 # walk's population (ADR 0878), and the walk of the *other* confined program that carries the name
 # is `section_confined` below, a `doc/todo/02` §2 line (ADR 1015).
 section_vfs() {
-    run "the five write verbs over the corpus, through the core (RFC 0003 section 5.2)" \
+    run "the six write verbs over the corpus, through the core (RFC 0003 section 5.2)" \
         '^vfs-write:' \
         walk small -- cargo test --profile gates -p pdf-vfs --test write_corpus -- --ignored --nocapture
     run "the whole layout listed, stat'd and read over the corpus (RFC 0003 section 4)" \

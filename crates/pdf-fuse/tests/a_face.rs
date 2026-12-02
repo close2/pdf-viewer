@@ -607,6 +607,51 @@ fn a_copy_onto_a_page_replaces_it_and_a_copy_to_a_new_name_appends() {
     assert_eq!(texts(&face), ["ONE", "NEWA", "NEWB", "THREE", "LAST"]);
 }
 
+/// `rm pages/0003.pdf` and then `cp new.pdf pages/0003.pdf`, before anything lists `pages/`
+/// again: the name is a tombstone, and the kernel's `create` of it is `ENOENT` as every verb on it
+/// is (A1404); the name after the listing's last is the one that appends, and it answers to its
+/// page (ADR 4240). Over documents this test builds.
+#[test]
+fn a_deleted_name_past_the_end_is_enoent_and_the_name_after_the_listing_appends() {
+    let backing = Arc::new(MemoryBacking::new(
+        "pages.pdf",
+        pages_showing(&["ONE", "TWO", "THREE"]),
+    ));
+    let face = Face::new(
+        Vfs::new(
+            Box::new(SharedBacking(Arc::clone(&backing))),
+            Box::new(InProcessWorkers),
+            Config::default(),
+        ),
+        Box::new(|_: &str| {}),
+    );
+    let directory = walk(&face, "/pages").expect("pages/").ino;
+    assert_eq!(names(&face, directory).len(), 3);
+    face.unlink(directory, "0003.pdf")
+        .expect("the last page deleted");
+
+    assert_eq!(face.lookup(directory, "0003.pdf"), Err(Errno::NoSuchFile));
+    assert_eq!(
+        face.create(directory, "0003.pdf").map(|_| ()),
+        Err(Errno::NoSuchFile),
+        "a create of a tombstone is ENOENT, not an append"
+    );
+
+    let (_node, handle) = face
+        .create(directory, "0004.pdf")
+        .expect("the name after the listing's last");
+    face.write(handle, 0, &pages_showing(&["LAST"]))
+        .expect("written");
+    let committed = face
+        .flush(handle)
+        .expect("committed")
+        .expect("a write was committed");
+    face.release(handle);
+    assert_eq!(committed.meaning, pdf_vfs::layout::Write::InsertPages);
+    walk(&face, "/pages/0004.pdf").expect("the appended page answers to its name");
+    assert_eq!(texts(&face), ["ONE", "TWO", "LAST"]);
+}
+
 /// A `close(2)` of a file nothing was ever written to is not a write.
 ///
 /// `touch(1)` opens `O_WRONLY|O_CREAT`, sets the times and closes without a byte. Committing that

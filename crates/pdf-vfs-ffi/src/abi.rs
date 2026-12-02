@@ -583,6 +583,43 @@ pub unsafe extern "C" fn quorra_vfs_write_meaning(
     Status::Ok.code()
 }
 
+/// What a write to this path from a caller who asked to **replace** it would mean now, as
+/// `QUORRA_VFS_MEANS_*` — what `quorra_vfs_create` with `replace` set would stage, staged by
+/// nobody (ADR 4241).
+///
+/// `quorra_vfs_write_meaning` is the layout's answer and never says
+/// `QUORRA_VFS_MEANS_REPLACE_PAGE`, because no row states it: a page name holds a page to replace
+/// or not according to the document and the last listing. This asks the document, so a file
+/// manager can word its "replace?" question as what will happen. `QUORRA_VFS_REFUSED` with the
+/// refusal the create would give, `EEXIST` aside.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_vfs_overwrite_meaning(
+    mount: *mut Mount,
+    path: *const c_char,
+    out: *mut u32,
+    why: *mut *mut Refusal,
+) -> c_int {
+    let inside = match owned_text(path) {
+        Ok(Some(inside)) => inside,
+        Ok(None) => return Status::NullArgument.code(),
+        Err(()) => return Status::NotUtf8.code(),
+    };
+    let (Some(mount), Some(out)) = (mount.as_ref(), out.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    match mount.overwrite_meaning(&inside) {
+        Ok(meaning) => {
+            *out = meaning;
+            Status::Ok.code()
+        }
+        Err(refusal) => refused(refusal, why),
+    }
+}
+
 /// Whether a file manager should show `path` as writable: 1 where writing or deleting it means
 /// something, and for a directory where writing or deleting a name *in* it does (ADR 4157).
 /// `QUORRA_VFS_NO_ANSWER` for a path the layout does not name.

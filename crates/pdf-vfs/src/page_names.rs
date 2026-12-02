@@ -9,6 +9,12 @@
 //! answers `ENOENT`, the pages after it keep their names, and the next listing renumbers.
 //! Insertion stays positional, as section 5.2 states it.
 //!
+//! **A name past the end is read in the listing's names too** (ADR 4240). A tombstone is one to a
+//! create as to every other verb, the deleted last page's name included — read as a position it
+//! would be one past the end, and an append its own name could not then read. The name after the
+//! last one the binding holds is the append, and it answers to the page it appended; one further
+//! out is no name.
+//!
 //! This is arithmetic on positions rather than a record of page objects, because the only edits
 //! that move a page are this mount's own, and each says exactly where it moved them. An edit by
 //! anybody else is a document this mount has not listed, so it ends the binding and the names
@@ -18,8 +24,19 @@ use std::sync::Arc;
 
 use crate::error::VfsError;
 use crate::inventory::width;
-use crate::layout::Generator;
+use crate::layout::{Generator, Route, Write};
 use crate::{Current, Serving, Vfs, path};
+
+/// What a create of a listed name means while the binding is in force.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Created {
+    /// A name bound to a page: an insertion is positional (RFC 0003 section 5.2).
+    Positional,
+    /// The name after the last one the binding holds: an append, which that name then answers to.
+    Appended,
+    /// A tombstone, or a name past the one after the last: nothing.
+    Nothing,
+}
 
 /// The pages a listing named, and where each is now.
 #[derive(Debug, Clone)]
@@ -56,9 +73,15 @@ impl PageNames {
         }
     }
 
-    /// This mount inserted `count` pages before `position`: every page from there on is `count`
-    /// positions later under the name it had.
-    fn inserted(&mut self, position: usize, count: usize) {
+    /// This mount inserted `count` pages before `position` of a document of `pages`: every page
+    /// from there on is `count` positions later under the name it had, and pages appended past
+    /// the last take the names after the last the binding holds, one each, in order.
+    fn inserted(&mut self, position: usize, count: usize, pages: usize) {
+        if position > pages {
+            self.positions
+                .extend((0..count).map(|offset| Some(position.saturating_add(offset))));
+            return;
+        }
         for slot in self.positions.iter_mut().flatten() {
             if *slot >= position {
                 *slot = slot.saturating_add(count);
@@ -66,19 +89,29 @@ impl PageNames {
         }
     }
 
-    /// The position the name listed as `listed` means now, where it means one.
-    ///
-    /// A name the listing did not show — a page appended since — is its position, unless that
-    /// position already has a listed name: a page never answers to two names, so the page the
-    /// incumbent's name follows is not reached by a second.
-    fn position(&self, listed: usize, pages: usize) -> Option<usize> {
+    /// What a create of the name listed as `listed` means (ADR 4240).
+    fn created(&self, listed: usize) -> Created {
         match listed
             .checked_sub(1)
             .and_then(|index| self.positions.get(index))
         {
-            Some(slot) => *slot,
-            None => (listed <= pages && !self.positions.contains(&Some(listed))).then_some(listed),
+            Some(Some(_)) => Created::Positional,
+            None if Some(listed) == self.positions.len().checked_add(1) => Created::Appended,
+            // A tombstone, and a name no listing showed and no append took.
+            Some(None) | None => Created::Nothing,
         }
+    }
+
+    /// The position the name listed as `listed` means now, where it means one.
+    ///
+    /// A page appended since the listing holds the name [`PageNames::inserted`] gave it, so a name
+    /// the binding does not hold is nothing: a page never answers to two names.
+    fn position(&self, listed: usize) -> Option<usize> {
+        listed
+            .checked_sub(1)
+            .and_then(|index| self.positions.get(index))
+            .copied()
+            .flatten()
     }
 }
 
@@ -118,7 +151,8 @@ impl Serving {
 
     /// This mount inserted `count` pages before `position` of `current`.
     pub(crate) fn pages_inserted(&mut self, current: &Current, position: usize, count: usize) {
-        self.page_names_to_move(current).inserted(position, count);
+        self.page_names_to_move(current)
+            .inserted(position, count, current.pages);
     }
 }
 
@@ -159,17 +193,59 @@ impl Vfs {
         {
             return Err(missing());
         }
-        let position = names.position(listed, current.pages).ok_or_else(missing)?;
+        let position = names.position(listed).ok_or_else(missing)?;
         Ok(format!(
             "/pages/{}",
             path::page_name(position, width(current), "pdf")
         ))
     }
+
+    /// The row `path` names for a **create**, and its captures: [`Vfs::locate_for_write`], with a
+    /// page name read through the binding where one is in force (ADR 4240).
+    ///
+    /// A name bound to a page is positional, as RFC 0003 section 5.2 makes an insertion; the
+    /// name after the last one the binding holds appends, at the position after the last page;
+    /// a tombstone and a name further out are [`VfsError::NoSuchPath`], because A1404 makes a
+    /// deleted name answer `ENOENT` to every verb and no listing showed the other.
+    pub(crate) fn locate_for_create(
+        held: &Serving,
+        current: &Current,
+        path: &str,
+    ) -> Result<(&'static Route, path::Captures), VfsError> {
+        let missing = || VfsError::NoSuchPath(path.to_owned());
+        let bound = held.page_names_in_force().and_then(|names| {
+            let (route, captures) = path::resolve(path)?;
+            let listed = captures
+                .page
+                .filter(|_| route.write.on_write == Write::InsertPages)?;
+            Some((names, route, captures, listed))
+        });
+        let Some((names, route, captures, listed)) = bound else {
+            return Self::locate_for_write(current, path);
+        };
+        match names.created(listed) {
+            Created::Positional => Self::locate_for_write(current, path),
+            Created::Nothing => Err(missing()),
+            Created::Appended => {
+                let spelled = path::page_name(listed, names.width, "pdf");
+                if path::components(path).and_then(|parts| parts.last().copied())
+                    != Some(spelled.as_str())
+                {
+                    return Err(missing());
+                }
+                let captures = path::Captures {
+                    page: Some(current.pages.saturating_add(1)),
+                    ..captures
+                };
+                Ok((route, captures))
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::PageNames;
+    use super::{Created, PageNames};
 
     fn six() -> PageNames {
         PageNames {
@@ -184,31 +260,51 @@ mod tests {
         let mut names = six();
         names.deleted(2);
         // `0005.pdf` is the fifth page the listing showed, now fourth.
-        assert_eq!(names.position(5, 5), Some(4));
+        assert_eq!(names.position(5), Some(4));
         names.deleted(4);
         assert_eq!(
             names.positions,
             [Some(1), None, Some(2), Some(3), None, Some(4)]
         );
-        assert_eq!(names.position(2, 4), None, "a tombstone");
-        assert_eq!(names.position(6, 4), Some(4));
+        assert_eq!(names.position(2), None, "a tombstone");
+        assert_eq!(names.position(6), Some(4));
     }
 
     #[test]
     fn an_insertion_moves_the_incumbent_and_its_name_follows() {
         let mut names = six();
-        names.inserted(3, 2);
-        assert_eq!(names.position(3, 8), Some(5));
-        assert_eq!(names.position(2, 8), Some(2));
+        names.inserted(3, 2, 6);
+        assert_eq!(names.position(3), Some(5));
+        assert_eq!(names.position(2), Some(2));
         // `0007.pdf` was never listed and position 7 is listed page 5's now.
-        assert_eq!(names.position(7, 8), None);
+        assert_eq!(names.position(7), None);
     }
 
     #[test]
     fn a_page_appended_after_the_listing_answers_to_its_position() {
         let mut names = six();
-        names.inserted(7, 1);
-        assert_eq!(names.position(7, 7), Some(7));
-        assert_eq!(names.position(8, 7), None);
+        names.inserted(7, 1, 6);
+        assert_eq!(names.position(7), Some(7));
+        assert_eq!(names.position(8), None);
+    }
+
+    #[test]
+    fn a_name_past_the_end_is_read_in_the_listings_names() {
+        let mut names = six();
+        names.deleted(6);
+        // The deleted last page's name is one past the five pages left, and a tombstone still.
+        assert_eq!(names.created(6), Created::Nothing);
+        assert_eq!(names.created(7), Created::Appended);
+        assert_eq!(names.created(8), Created::Nothing);
+        assert_eq!(names.created(0), Created::Nothing);
+        assert_eq!(names.created(5), Created::Positional);
+        names.inserted(6, 1, 5);
+        assert_eq!(
+            names.position(7),
+            Some(6),
+            "the appended page answers to its name"
+        );
+        assert_eq!(names.position(6), None);
+        assert_eq!(names.created(8), Created::Appended);
     }
 }
