@@ -13,10 +13,10 @@
 //! tested to answer what the same decode in place does. What stays in `pdf-model` is what a
 //! dictionary decides: the colour key, the matte, the colour space.
 //!
-//! **`pdf-model` still decodes in place, through [`decode_in_place`]**, because the crossing does
-//! not yet fit the page turn: whole in the worker and back over the pipe, a 20-megapixel photograph
-//! turned in 4.5 times its band's middle (ADR 4283). Which construction makes the worker's route
-//! pay nothing is the owner's question, `doc/questions/Q1609`.
+//! **`pdf-model` still decodes in place, through [`decode_in_place`]**, because the crossing has
+//! not been shown to fit the page turn (ADR 4283). The worker now decodes in the same bands on a
+//! pool of its own and answers through a sealed region (ADRs 4303, 4304); whether that route is
+//! taken is `doc/questions/Q1614` (ADR 4306).
 
 pub(crate) mod cut;
 pub(crate) mod restart;
@@ -31,7 +31,8 @@ pub(crate) const MAX_PIXELS: u64 = 1 << 28;
 /// Where a frame may be decoded in bands, which is a question about the thread it is decoded on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Bands {
-    /// Whole, by the one decoder: the confined worker, whose system-call filter admits no thread.
+    /// Whole, by the one decoder: what the bands are compared against.
+    #[cfg(test)]
     None,
     /// At its restart intervals ([`restart`]), and nowhere else: a frame decoded among others.
     AtRestarts,
@@ -988,6 +989,7 @@ pub(crate) fn luminance(data: &[u8], bands: Bands, admitted: u64) -> Result<Jpeg
     }
     within_bounds(grid, admitted)?;
     let banded = match bands {
+        #[cfg(test)]
         Bands::None => None,
         Bands::AtRestarts | Bands::AtRestartsOrRows => scan
             .as_ref()
@@ -1013,6 +1015,37 @@ pub(crate) fn luminance(data: &[u8], bands: Bands, admitted: u64) -> Result<Jpeg
     })
 }
 
+/// The grid `data`'s frame states: its header's width and lines, the lines from its `DNL` where the
+/// header defers them; `None` where no frame header can be read. What an answer is held to (audit
+/// 2466 B05) and what its region is sized from (ADR 4304).
+#[must_use]
+pub(crate) fn stated_grid(data: &[u8]) -> Option<(u32, u32)> {
+    let (width, mut lines) = frame_header(data)?;
+    if lines == 0 {
+        let defined = frame_as_defined(data, first_scan(data).as_ref());
+        lines = frame_header(&defined)?.1;
+    }
+    Some((width, lines))
+}
+
+/// The most bytes an answer for `data`'s frame can hold: four a pixel for a raster, one for a
+/// luminance plane, on [`stated_grid`]; `None` where no frame header can be read. It sizes the region
+/// the answer goes back in (ADR 4304).
+#[must_use]
+pub(crate) fn answer_bytes(data: &[u8], output: JpegOutput) -> Option<u64> {
+    let (width, lines) = stated_grid(data)?;
+    let per_pixel = match output {
+        JpegOutput::Raster => 4,
+        JpegOutput::Luminance => 1,
+    };
+    Some(
+        u64::from(width)
+            .saturating_mul(u64::from(lines))
+            .min(MAX_PIXELS)
+            .saturating_mul(per_pixel),
+    )
+}
+
 /// The samples, four to a pixel, of a worker sized for `data`'s frame, or `None` where the ordinary
 /// worker's ceiling holds it — and where no frame header can be read, which the ordinary worker
 /// refuses in a sentence.
@@ -1024,21 +1057,13 @@ pub(crate) fn luminance(data: &[u8], bands: Bands, admitted: u64) -> Result<Jpeg
 /// its first scan.
 #[must_use]
 pub(crate) fn worker_samples(data: &[u8]) -> Option<u64> {
-    let (width, mut lines) = frame_header(data)?;
-    if lines == 0 {
-        let defined = frame_as_defined(data, first_scan(data).as_ref());
-        lines = frame_header(&defined)?.1;
-    }
-    let samples = u64::from(width)
-        .saturating_mul(u64::from(lines))
-        .min(MAX_PIXELS)
-        .saturating_mul(4);
+    let samples = answer_bytes(data, JpegOutput::Raster)?;
     (samples > crate::decode::MAX_SAMPLES).then(|| samples.next_power_of_two())
 }
 
 /// Decodes `data` in this process under [`crate::REQUEST_TIMEOUT`] of a kept thread's processor
 /// time ([`crate::run_here_within`]), in bands where its markers admit them: the route `pdf-model`
-/// takes for every `DCTDecode` image until `doc/questions/Q1609` is answered (ADR 4283).
+/// takes for every `DCTDecode` image until `doc/questions/Q1614` is answered (ADRs 4283, 4306).
 ///
 /// The same decode the worker runs, with no copy of the codestream: the thread shares `data`. A
 /// caller that is one of `rayon`'s threads runs the pool's other work while it waits, because the
@@ -1104,6 +1129,7 @@ fn in_bands(
     bands: Bands,
 ) -> Option<Vec<u8>> {
     match bands {
+        #[cfg(test)]
         Bands::None => None,
         Bands::AtRestarts => restart::decode(data, scan, options, 4),
         Bands::AtRestartsOrRows => {

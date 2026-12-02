@@ -18,9 +18,9 @@ use crate::{Decoded, SandboxError};
 /// cheapest place to find that out is the first thing either says. The version counts the
 /// changes a peer from another build would misread: the greeting's byte saying whether the
 /// system-call filter is in force (ADR 0194), a raster response's codestream grid beside the
-/// raster's (ADR 0321), the greeting's [`BUILD`] (ADR 0458), and `DCTDecode`'s request and
-/// answer (ADR 4283).
-const MAGIC: &[u8; 8] = b"PDFSBX05";
+/// raster's (ADR 0321), the greeting's [`BUILD`] (ADR 0458), `DCTDecode`'s request and answer
+/// (ADR 4283), and the region a raster goes back in (ADR 4304).
+const MAGIC: &[u8; 8] = b"PDFSBX06";
 
 /// This build's identity, from `build.rs`: sixteen lowercase hex digits.
 ///
@@ -61,8 +61,14 @@ pub(crate) const HANDSHAKE_LEN: usize = MAGIC_LEN + 1 + 8 + 1 + BUILD_LEN;
 /// Length of a response header: the status byte and the payload length.
 pub(crate) const RESPONSE_HEADER_LEN: usize = 1 + 4;
 
-/// Length of a request header: the kind, the flags, and two payload lengths.
-const REQUEST_HEADER_LEN: usize = 1 + 1 + 4 + 4;
+/// Length of a request header: the kind, the flags, two payload lengths, and the length of the
+/// region sent beside the request, zero where none is (ADR 4304).
+const REQUEST_HEADER_LEN: usize = 1 + 1 + 4 + 4 + 8;
+
+/// The bit of a response's status saying that its bulk — a raster's samples, a bilevel image's
+/// rows, an encode's JPEG — is in the region the request was sent with, and that the payload ends
+/// with the bulk's length in eight bytes where the bulk would have been (ADR 4304).
+const IN_REGION: u8 = 0x80;
 
 /// Request kind: the `JBIG2Decode` filter.
 const KIND_JBIG2: u8 = 1;
@@ -664,6 +670,11 @@ pub(crate) fn parse_handshake(greeting: &[u8; HANDSHAKE_LEN]) -> Result<Confinem
 
 /// Encodes a request.
 pub(crate) fn encode_request(request: &Request<'_>) -> Vec<u8> {
+    encode_request_beside(request, 0)
+}
+
+/// [`encode_request`] for a request sent beside a region of `region` bytes (ADR 4304).
+pub(crate) fn encode_request_beside(request: &Request<'_>, region: u64) -> Vec<u8> {
     // Outlive the borrow the match arm takes of them, which is why they are declared here.
     let encoded_parameters;
     let encoded_samples;
@@ -732,6 +743,7 @@ pub(crate) fn encode_request(request: &Request<'_>) -> Vec<u8> {
     out.push(flags);
     out.extend_from_slice(&length(primary));
     out.extend_from_slice(&length(auxiliary));
+    out.extend_from_slice(&region.to_be_bytes());
     out.extend_from_slice(primary);
     out.extend_from_slice(auxiliary);
     out
@@ -761,6 +773,10 @@ pub(crate) fn read_request(input: &mut impl std::io::Read) -> std::io::Result<Op
     let flags = header.get(1).copied().unwrap_or(0);
     let primary_len = read_u32(&header, 2)?;
     let auxiliary_len = read_u32(&header, 6)?;
+    let region = header
+        .get(10..18)
+        .and_then(|slice| <[u8; 8]>::try_from(slice).ok())
+        .map_or(0, u64::from_be_bytes);
 
     let mut primary = vec![0u8; primary_len];
     input.read_exact(&mut primary)?;
@@ -771,6 +787,7 @@ pub(crate) fn read_request(input: &mut impl std::io::Read) -> std::io::Result<Op
         flags,
         primary,
         auxiliary,
+        region,
     }))
 }
 
@@ -787,6 +804,8 @@ pub(crate) struct Wire {
     /// Whatever the filter needs beside its data: JBIG2's globals stream,
     /// `CCITTFaxDecode`'s parameter block, or an encode's [`DctParameters`].
     pub(crate) auxiliary: Vec<u8>,
+    /// The length of the region the parent sent beside the request, or zero (ADR 4304).
+    pub(crate) region: u64,
 }
 
 /// Reads a big-endian length from `at`.
@@ -839,26 +858,59 @@ pub(crate) fn typed_request(wire: &Wire) -> Option<Request<'_>> {
     }
 }
 
-/// Encodes a successful decode.
+/// Encodes a successful decode, its bulk in the frame. A Linux worker writes through
+/// [`encode_response_into`], which falls back to this framing where no region came.
+#[cfg(any(test, not(target_os = "linux")))]
 pub(crate) fn encode_response(decoded: &Decoded) -> Vec<u8> {
-    let (status, payload) = match decoded {
+    let (status, mut head, bulk) = response_parts(decoded);
+    head.extend_from_slice(bulk);
+    frame(status, &head)
+}
+
+/// A successful decode framed, with the bulk written into `region` where it fits, and the frame then saying
+/// so ([`IN_REGION`]); where it does not fit, or there is no region, the frame carries it.
+///
+/// The copy into the region is shared among the worker's threads in slices of a mebibyte: an
+/// 80-megabyte raster is otherwise one core's memory bandwidth on the turn (ADR 4304).
+#[cfg(target_os = "linux")]
+pub(crate) fn encode_response_into(
+    decoded: &Decoded,
+    region: Option<&mut inherited_descriptors::shared_mapping::Writer>,
+) -> Vec<u8> {
+    use rayon::iter::{
+        IndexedParallelIterator as _, IntoParallelIterator as _, ParallelIterator as _,
+    };
+    use rayon::slice::{ParallelSlice as _, ParallelSliceMut as _};
+
+    const SLICE: usize = 1 << 20;
+    let (status, mut head, bulk) = response_parts(decoded);
+    let target = region.and_then(|region| region.region_mut(0, bulk.len()));
+    let Some(target) = target else {
+        head.extend_from_slice(bulk);
+        return frame(status, &head);
+    };
+    target
+        .par_chunks_mut(SLICE)
+        .zip(bulk.par_chunks(SLICE).into_par_iter())
+        .for_each(|(into, from)| into.copy_from_slice(from));
+    head.extend_from_slice(&u64::try_from(bulk.len()).unwrap_or(u64::MAX).to_be_bytes());
+    frame(status | IN_REGION, &head)
+}
+
+/// A response's status, the head of its payload, and its bulk: the one part of every answer that
+/// grows with the image, which [`encode_response_into`] may send through a region.
+fn response_parts(decoded: &Decoded) -> (u8, Vec<u8>, &[u8]) {
+    match decoded {
         Decoded::Bilevel(bilevel) => {
             let stopped_by = bilevel.stopped_by.as_deref().unwrap_or("").as_bytes();
-            let mut payload = Vec::with_capacity(
-                bilevel
-                    .rows
-                    .len()
-                    .saturating_add(stopped_by.len())
-                    .saturating_add(20),
-            );
+            let mut payload = Vec::with_capacity(stopped_by.len().saturating_add(28));
             payload.extend_from_slice(&bilevel.width.to_be_bytes());
             payload.extend_from_slice(&bilevel.height.to_be_bytes());
             payload.extend_from_slice(&bilevel.delivered.to_be_bytes());
             payload.extend_from_slice(&bilevel.concealed.to_be_bytes());
             payload.extend_from_slice(&length(stopped_by));
             payload.extend_from_slice(stopped_by);
-            payload.extend_from_slice(&bilevel.rows);
-            (STATUS_BILEVEL, payload)
+            (STATUS_BILEVEL, payload, bilevel.rows.as_slice())
         }
         Decoded::Raster(raster) => {
             let (tag, profile) = match &raster.colour {
@@ -869,11 +921,10 @@ pub(crate) fn encode_response(decoded: &Decoded) -> Vec<u8> {
                 Colour::Unknown => (4, [].as_slice()),
             };
             let mut payload = Vec::with_capacity(
-                raster
-                    .data
+                profile
                     .len()
-                    .saturating_add(profile.len())
-                    .saturating_add(24),
+                    .saturating_add(raster.depths.len())
+                    .saturating_add(32),
             );
             payload.extend_from_slice(&raster.width.to_be_bytes());
             payload.extend_from_slice(&raster.height.to_be_bytes());
@@ -888,21 +939,18 @@ pub(crate) fn encode_response(decoded: &Decoded) -> Vec<u8> {
             // The per-channel depths, counted by one byte: zero, or one a channel.
             payload.push(u8::try_from(raster.depths.len()).unwrap_or(u8::MAX));
             payload.extend_from_slice(&raster.depths);
-            payload.extend_from_slice(&raster.data);
-            (STATUS_RASTER, payload)
+            (STATUS_RASTER, payload, raster.data.as_slice())
         }
-        Decoded::Dct(jpeg) => (STATUS_DCT, jpeg.clone()),
+        Decoded::Dct(jpeg) => (STATUS_DCT, Vec::with_capacity(8), jpeg.as_slice()),
         Decoded::Jpeg(jpeg) => {
-            let mut payload = Vec::with_capacity(jpeg.samples.len().saturating_add(10));
+            let mut payload = Vec::with_capacity(18);
             payload.extend_from_slice(&jpeg.grid.0.to_be_bytes());
             payload.extend_from_slice(&jpeg.grid.1.to_be_bytes());
             payload.push(u8::try_from(jpeg.components).unwrap_or(u8::MAX));
             payload.push(u8::try_from(jpeg.stated_components).unwrap_or(u8::MAX));
-            payload.extend_from_slice(&jpeg.samples);
-            (STATUS_JPEG, payload)
+            (STATUS_JPEG, payload, jpeg.samples.as_slice())
         }
-    };
-    frame(status, &payload)
+    }
 }
 
 /// Encodes a refusal.
@@ -924,25 +972,45 @@ fn frame(status: u8, payload: &[u8]) -> Vec<u8> {
 pub(crate) struct ResponseShape {
     status: u8,
     pub(crate) payload_len: usize,
+    /// Whether the bulk is in the region sent with the request ([`IN_REGION`]).
+    pub(crate) in_region: bool,
+}
+
+impl ResponseShape {
+    /// Whether this is a `DCTDecode` answer's shape, read before its payload is.
+    pub(crate) fn is_jpeg(self) -> bool {
+        self.status == STATUS_JPEG
+    }
 }
 
 /// Reads a response header, on the parent's side.
 pub(crate) fn parse_response_header(header: [u8; RESPONSE_HEADER_LEN]) -> Option<ResponseShape> {
-    let status = *header.first()?;
-    if !matches!(
-        status,
-        STATUS_ERROR | STATUS_BILEVEL | STATUS_RASTER | STATUS_DCT | STATUS_JPEG
-    ) {
+    let byte = *header.first()?;
+    let in_region = byte & IN_REGION != 0;
+    let status = byte & !IN_REGION;
+    let known = if in_region {
+        matches!(
+            status,
+            STATUS_BILEVEL | STATUS_RASTER | STATUS_DCT | STATUS_JPEG
+        )
+    } else {
+        matches!(
+            status,
+            STATUS_ERROR | STATUS_BILEVEL | STATUS_RASTER | STATUS_DCT | STATUS_JPEG
+        )
+    };
+    if !known {
         return None;
     }
     let bytes: [u8; 4] = header.get(1..5)?.try_into().ok()?;
     Some(ResponseShape {
         status,
         payload_len: usize::try_from(u32::from_be_bytes(bytes)).ok()?,
+        in_region,
     })
 }
 
-/// A raster's colour, from the tag and the profile [`encode_response`] writes: a profile under
+/// A raster's colour, from the tag and the profile [`response_parts`] writes: a profile under
 /// tag 3 alone, and no tag past 4, since anything else is a reply this build did not send (review
 /// 2385's W08).
 fn colour_of(tag: u8, profile: &[u8]) -> Result<Colour, SandboxError> {
@@ -973,6 +1041,66 @@ pub(crate) fn parse_response(
     shape: ResponseShape,
     payload: &[u8],
 ) -> Result<Decoded, SandboxError> {
+    parse_response_with(shape, payload, None)
+}
+
+/// Splits a payload whose bulk is in the region ([`IN_REGION`]) into its head and the bulk's
+/// length, the eight bytes it ends with.
+pub(crate) fn region_length(payload: &[u8]) -> Result<(&[u8], u64), SandboxError> {
+    let Some((head, length)) = payload.split_last_chunk::<8>() else {
+        return Err(SandboxError::Malformed {
+            detail: "an answer in the region ends before the length of its samples".to_owned(),
+        });
+    };
+    Ok((head, u64::from_be_bytes(*length)))
+}
+
+/// The bulk of an answer: the bytes after its head, or the bytes the parent copied out of the
+/// region where the answer was sent through one (ADR 4304). Both are checked by the same
+/// arithmetic, so an answer through the region is held to exactly what the frame's would be.
+enum Tail<'a> {
+    Inline(&'a [u8]),
+    Region(Vec<u8>),
+}
+
+impl<'a> Tail<'a> {
+    /// `inline`, or `region` where one was given, in which case the frame must carry nothing after
+    /// its head.
+    fn of(inline: &'a [u8], region: Option<Vec<u8>>) -> Result<Self, SandboxError> {
+        match region {
+            None => Ok(Self::Inline(inline)),
+            Some(bulk) if inline.is_empty() => Ok(Self::Region(bulk)),
+            Some(_) => Err(SandboxError::Malformed {
+                detail: format!(
+                    "an answer in the region carries {} bytes after its head",
+                    inline.len()
+                ),
+            }),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Inline(bytes) => bytes.len(),
+            Self::Region(bytes) => bytes.len(),
+        }
+    }
+
+    fn into_vec(self) -> Vec<u8> {
+        match self {
+            Self::Inline(bytes) => bytes.to_vec(),
+            Self::Region(bytes) => bytes,
+        }
+    }
+}
+
+/// [`parse_response`] for an answer whose bulk the parent has already copied out of the region,
+/// `bulk`, or `None` where the frame carries it.
+pub(crate) fn parse_response_with(
+    shape: ResponseShape,
+    payload: &[u8],
+    bulk: Option<Vec<u8>>,
+) -> Result<Decoded, SandboxError> {
     let malformed = |detail: String| SandboxError::Malformed { detail };
 
     match shape.status {
@@ -980,7 +1108,7 @@ pub(crate) fn parse_response(
         STATUS_ERROR => Err(SandboxError::Undecodable {
             detail: crate::untrusted::sentence(payload, crate::untrusted::SENTENCE_BYTES),
         }),
-        STATUS_BILEVEL => parse_bilevel(payload),
+        STATUS_BILEVEL => parse_bilevel(payload, bulk),
         STATUS_RASTER => {
             let (width, height, rest) = dimensions(payload)?;
             let (stated_width, stated_height, rest) = dimensions(rest)?;
@@ -1028,9 +1156,11 @@ pub(crate) fn parse_response(
             let colour = colour_of(tag, profile)?;
             let channels = usize::from(components).saturating_add(usize::from(has_opacity));
             let (depths, after_depths) = channel_depths(rest, after_profile, channels, precision)?;
-            let samples = rest
-                .get(after_depths..)
-                .ok_or_else(|| malformed("truncated samples".to_owned()))?;
+            let samples = Tail::of(
+                rest.get(after_depths..)
+                    .ok_or_else(|| malformed("truncated samples".to_owned()))?,
+                bulk,
+            )?;
 
             let per_sample = Raster::field_bytes(precision);
             let expected = usize::try_from(width)
@@ -1060,38 +1190,53 @@ pub(crate) fn parse_response(
                 colour,
                 precision,
                 depths: depths.to_vec(),
-                data: samples.to_vec(),
+                data: samples.into_vec(),
             }))
         }
-        STATUS_DCT => {
-            // ISO/IEC 10918-1 B.2.1: an image opens with SOI and closes with EOI. Anything else is
-            // not an answer this worker's encoder writes, and it would be written into a file.
-            if payload.len() < 4
-                || payload.get(..2) != Some(&[0xFF, 0xD8][..])
-                || payload.get(payload.len().saturating_sub(2)..) != Some(&[0xFF, 0xD9][..])
-            {
-                return Err(malformed(format!(
-                    "a {}-byte answer to an encode is not a JPEG from SOI to EOI",
-                    payload.len()
-                )));
-            }
-            Ok(Decoded::Dct(payload.to_vec()))
-        }
-        STATUS_JPEG => parse_jpeg(payload),
+        STATUS_DCT => parse_dct(payload, bulk),
+        STATUS_JPEG => parse_jpeg(payload, bulk),
         _ => Err(malformed("unrecognised status".to_owned())),
     }
+}
+
+/// Reads an encode's answer: a JPEG from SOI to EOI.
+fn parse_dct(payload: &[u8], bulk: Option<Vec<u8>>) -> Result<Decoded, SandboxError> {
+    // ISO/IEC 10918-1 B.2.1: an image opens with SOI and closes with EOI. Anything else is
+    // not an answer this worker's encoder writes, and it would be written into a file.
+    let jpeg = Tail::of(payload, bulk)?.into_vec();
+    if jpeg.len() < 4
+        || jpeg.get(..2) != Some(&[0xFF, 0xD8][..])
+        || jpeg.get(jpeg.len().saturating_sub(2)..) != Some(&[0xFF, 0xD9][..])
+    {
+        return Err(SandboxError::Malformed {
+            detail: format!(
+                "a {}-byte answer to an encode is not a JPEG from SOI to EOI",
+                jpeg.len()
+            ),
+        });
+    }
+    Ok(Decoded::Dct(jpeg))
+}
+
+/// The grid and the component count a `DCTDecode` answer's head states, read before the parent
+/// copies its bulk out of a region (audit 2466 B05); `None` where the head is too short for them.
+pub(crate) fn jpeg_head(head: &[u8]) -> Option<((u32, u32), usize)> {
+    let width = u32::from_be_bytes(head.get(0..4)?.try_into().ok()?);
+    let height = u32::from_be_bytes(head.get(4..8)?.try_into().ok()?);
+    Some(((width, height), usize::from(*head.get(8)?)))
 }
 
 /// Reads a `DCTDecode` answer: the grid, the two component counts, and samples whose length is
 /// the grid's at four bytes a pixel, or one for a luminance plane — anything else is not an
 /// answer [`crate::jpeg`] gives.
-fn parse_jpeg(payload: &[u8]) -> Result<Decoded, SandboxError> {
+fn parse_jpeg(payload: &[u8], bulk: Option<Vec<u8>>) -> Result<Decoded, SandboxError> {
     let (width, height, rest) = dimensions(payload)?;
     let Some((&[components, stated_components], samples)) = rest.split_first_chunk::<2>() else {
         return Err(SandboxError::Malformed {
             detail: "a JPEG answer ends before its component counts".to_owned(),
         });
     };
+    let samples = Tail::of(samples, bulk)?;
     let pixels = u64::from(width).saturating_mul(u64::from(height));
     let length = u64::try_from(samples.len()).ok();
     let sized =
@@ -1105,7 +1250,7 @@ fn parse_jpeg(payload: &[u8]) -> Result<Decoded, SandboxError> {
         });
     }
     Ok(Decoded::Jpeg(Jpeg {
-        samples: samples.to_vec(),
+        samples: samples.into_vec(),
         components: usize::from(components),
         stated_components: usize::from(stated_components),
         grid: (width, height),
@@ -1149,7 +1294,7 @@ fn channel_depths(
 
 /// Reads a bilevel response's payload: the grid, the rows delivered and concealed, the sentence about the
 /// rest, and the packed samples, each length checked against the one before it.
-fn parse_bilevel(payload: &[u8]) -> Result<Decoded, SandboxError> {
+fn parse_bilevel(payload: &[u8], bulk: Option<Vec<u8>>) -> Result<Decoded, SandboxError> {
     let malformed = |detail: String| SandboxError::Malformed { detail };
     let (width, height, rest) = dimensions(payload)?;
     // The rows delivered and the sentence about the rest, ahead of the samples. Both
@@ -1181,9 +1326,11 @@ fn parse_bilevel(payload: &[u8]) -> Result<Decoded, SandboxError> {
         .ok_or_else(|| malformed("truncated shortfall".to_owned()))?;
     let stopped_by = (!stopped_by.is_empty())
         .then(|| crate::untrusted::sentence(stopped_by, crate::untrusted::SENTENCE_BYTES));
-    let rest = rest
-        .get(after_stopped_by..)
-        .ok_or_else(|| malformed("truncated samples".to_owned()))?;
+    let rest = Tail::of(
+        rest.get(after_stopped_by..)
+            .ok_or_else(|| malformed("truncated samples".to_owned()))?,
+        bulk,
+    )?;
     let row_bytes = usize::try_from(width)
         .ok()
         .and_then(|width| width.checked_add(7))
@@ -1204,7 +1351,7 @@ fn parse_bilevel(payload: &[u8]) -> Result<Decoded, SandboxError> {
         delivered,
         concealed,
         stopped_by,
-        rows: rest.to_vec(),
+        rows: rest.into_vec(),
     }))
 }
 
@@ -1256,6 +1403,7 @@ mod tests {
         let shape = ResponseShape {
             status: STATUS_ERROR,
             payload_len: payload.len(),
+            in_region: false,
         };
         match parse_response(shape, &payload) {
             Err(SandboxError::Undecodable { detail }) => {
@@ -1268,6 +1416,7 @@ mod tests {
         let shape = ResponseShape {
             status: STATUS_ERROR,
             payload_len: long.len(),
+            in_region: false,
         };
         match parse_response(shape, &long) {
             Err(SandboxError::Undecodable { detail }) => {
@@ -1376,6 +1525,7 @@ mod tests {
             flags: 0,
             primary: b"codestream".to_vec(),
             auxiliary: vec![0; 7],
+            region: 0,
         };
         assert_eq!(typed_request(&short), None);
     }
@@ -1474,6 +1624,7 @@ mod tests {
         let shape = ResponseShape {
             status: STATUS_RASTER,
             payload_len: payload.len(),
+            in_region: false,
         };
         assert!(matches!(
             parse_response(shape, &payload),
@@ -1662,6 +1813,7 @@ mod tests {
         let shape = ResponseShape {
             status: STATUS_RASTER,
             payload_len: payload.len(),
+            in_region: false,
         };
         assert!(matches!(
             parse_response(shape, &payload),
@@ -1682,6 +1834,7 @@ mod tests {
         let shape = ResponseShape {
             status: STATUS_RASTER,
             payload_len: payload.len(),
+            in_region: false,
         };
         assert!(matches!(
             parse_response(shape, &payload),
@@ -1744,5 +1897,101 @@ mod tests {
             parse_response(shape, payload),
             Err(SandboxError::Malformed { .. })
         ));
+    }
+
+    /// An answer through the region parses to exactly what the same answer through the frame does,
+    /// its head followed by the bulk's length (ADR 4304).
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn an_answer_through_the_region_is_the_answer_through_the_frame() {
+        let decoded = Decoded::Jpeg(Jpeg {
+            samples: (0..48u8).collect(),
+            components: 3,
+            stated_components: 3,
+            grid: (4, 3),
+        });
+        let object =
+            rustix::fs::memfd_create("test-region", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
+        rustix::fs::ftruncate(&object, 64).unwrap();
+        let mut writer = inherited_descriptors::shared_mapping::Writer::map(
+            std::os::fd::AsRawFd::as_raw_fd(&object),
+            64,
+        )
+        .unwrap();
+        let encoded = encode_response_into(&decoded, Some(&mut writer));
+        let (header, payload) = encoded.split_at(RESPONSE_HEADER_LEN);
+        let shape = parse_response_header(header.try_into().unwrap()).unwrap();
+        assert!(shape.in_region);
+        let (head, bulk) = region_length(payload).unwrap();
+        assert_eq!(bulk, 48);
+        let samples = writer.region_mut(0, 48).unwrap().to_vec();
+        assert_eq!(
+            parse_response_with(shape, head, Some(samples)).unwrap(),
+            decoded
+        );
+    }
+
+    /// A bulk that does not fit the region goes in the frame, and the frame says so.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_bulk_past_its_region_goes_in_the_frame() {
+        let decoded = Decoded::Jpeg(Jpeg {
+            samples: vec![7; 48],
+            components: 3,
+            stated_components: 3,
+            grid: (4, 3),
+        });
+        let object =
+            rustix::fs::memfd_create("test-region", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
+        rustix::fs::ftruncate(&object, 16).unwrap();
+        let mut writer = inherited_descriptors::shared_mapping::Writer::map(
+            std::os::fd::AsRawFd::as_raw_fd(&object),
+            16,
+        )
+        .unwrap();
+        let encoded = encode_response_into(&decoded, Some(&mut writer));
+        let (header, payload) = encoded.split_at(RESPONSE_HEADER_LEN);
+        let shape = parse_response_header(header.try_into().unwrap()).unwrap();
+        assert!(!shape.in_region);
+        assert_eq!(parse_response(shape, payload).unwrap(), decoded);
+    }
+
+    /// An answer that carries its bulk in the frame and claims the region too is refused, and so is
+    /// a refusal that claims the region: neither is an answer this worker writes.
+    #[test]
+    fn an_answer_in_both_places_is_refused() {
+        let decoded = Decoded::Jpeg(Jpeg {
+            samples: vec![7; 48],
+            components: 3,
+            stated_components: 3,
+            grid: (4, 3),
+        });
+        let encoded = encode_response(&decoded);
+        let (header, payload) = encoded.split_at(RESPONSE_HEADER_LEN);
+        let shape = parse_response_header(header.try_into().unwrap()).unwrap();
+        assert!(matches!(
+            parse_response_with(shape, payload, Some(vec![7; 48])),
+            Err(SandboxError::Malformed { .. })
+        ));
+        let mut refusal = encode_error("no");
+        refusal[0] |= IN_REGION;
+        assert!(
+            parse_response_header(refusal[..RESPONSE_HEADER_LEN].try_into().unwrap()).is_none()
+        );
+    }
+
+    /// A request states the length of the region sent beside it, and a worker reads it back.
+    #[test]
+    fn a_request_states_its_region() {
+        let request = Request::Jpeg {
+            data: b"codestream",
+            colour_transform: None,
+            output: JpegOutput::Raster,
+            alone: true,
+        };
+        let encoded = encode_request_beside(&request, 4096);
+        let wire = read_request(&mut encoded.as_slice()).unwrap().unwrap();
+        assert_eq!(wire.region, 4096);
+        assert_eq!(typed_request(&wire), Some(request));
     }
 }

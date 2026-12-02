@@ -28,8 +28,15 @@ const CALLERS: [&str; 7] = [
     "viewer-confined/src/bin/pdf-view-worker.rs",
 ];
 
-/// The one source that maps a stream's ring: the transport's (ADRs 3513, 3515).
-const MAPPERS: [&str; 1] = ["confined-transport/src/ring.rs"];
+/// The sources that map shared memory: the transport's ring (ADRs 3513, 3515), and the decoder's
+/// raster region, made and read by the parent's `region.rs`, written by the worker's loop through
+/// the protocol's encoder (ADR 4304).
+const MAPPERS: [&str; 4] = [
+    "confined-transport/src/ring.rs",
+    "pdf-sandbox/src/protocol.rs",
+    "pdf-sandbox/src/region.rs",
+    "pdf-sandbox/src/worker.rs",
+];
 
 /// The tree's crates directory.
 fn crates() -> PathBuf {
@@ -71,7 +78,7 @@ fn sources() -> Vec<String> {
 }
 
 #[test]
-fn the_crate_lifts_the_denial_once_and_its_one_unsafe_is_the_close() {
+fn the_crate_lifts_the_denial_twice_and_each_unsafe_is_a_close() {
     let path = crates().join("inherited-descriptors/src/lib.rs");
     let source = std::fs::read_to_string(&path).expect("the crate's root");
     assert_eq!(
@@ -91,18 +98,23 @@ fn the_crate_lifts_the_denial_once_and_its_one_unsafe_is_the_close() {
         })
         .map(|(at, _)| at)
         .collect();
-    let [lift] = lifts.as_slice() else {
-        panic!("the denial is lifted exactly once, not at {lifts:?}");
-    };
-    let lifted = lines
+    let lifted: Vec<&str> = lifts
         .iter()
-        .skip(lift.saturating_add(1))
-        .map(|line| line.trim())
-        .find(|line| line.starts_with("pub fn "));
+        .filter_map(|lift| {
+            lines
+                .iter()
+                .skip(lift.saturating_add(1))
+                .map(|line| line.trim())
+                .find(|line| line.starts_with("pub fn "))
+        })
+        .collect();
     assert_eq!(
         lifted,
-        Some("pub fn keep_only_the_standard_descriptors() -> std::io::Result<()> {"),
-        "and it is lifted on the close"
+        vec![
+            "pub fn keep_only_the_standard_descriptors() -> std::io::Result<()> {",
+            "pub fn give_back(descriptor: std::os::fd::OwnedFd) -> std::io::Result<()> {",
+        ],
+        "the denial is lifted on the two closes and nowhere else (ADRs 1945, 4304)"
     );
     let uses: Vec<String> = lines
         .iter()
@@ -112,8 +124,11 @@ fn the_crate_lifts_the_denial_once_and_its_one_unsafe_is_the_close() {
         .collect();
     assert_eq!(
         uses,
-        vec!["let closed = unsafe { libc::close_range(3, u32::MAX, 0) };".to_owned()],
-        "the one `unsafe` is the one call"
+        vec![
+            "let closed = unsafe { libc::close_range(3, u32::MAX, 0) };".to_owned(),
+            "if unsafe { libc::close(number) } == 0 {".to_owned(),
+        ],
+        "each `unsafe` is its one call"
     );
 }
 
@@ -132,8 +147,8 @@ fn every_caller_is_a_helper_whose_main_calls_it_first() {
     expected.sort_unstable();
     assert_eq!(
         naming, expected,
-        "the sources that name the crate are the seven helpers' programs and the ring's transport, \
-         and a new caller is a new helper to name here (ADRs 3361, 3515)"
+        "the sources that name the crate are the seven helpers' programs and the sources that map \
+         shared memory, and a new caller is a new helper to name here (ADRs 3361, 3515, 4304)"
     );
     for path in MAPPERS {
         let source = std::fs::read_to_string(root.join(path))
@@ -141,7 +156,7 @@ fn every_caller_is_a_helper_whose_main_calls_it_first() {
         assert!(
             source.contains("inherited_descriptors::shared_mapping")
                 && !source.contains("keep_only_the_standard_descriptors"),
-            "{path}: the transport maps the ring and never closes by number"
+            "{path}: it maps shared memory and never closes by number"
         );
     }
     for path in CALLERS {

@@ -19,8 +19,8 @@ thiserror.workspace = true
 # a document's codestream reaches it: decoded in the confined worker beside the other codecs
 # (`doc/questions/A1129`, option 2; ADR 4283).
 zune-jpeg.workspace = true
-# The bands a `DCTDecode` frame is decoded in where the decoding process may start threads — in
-# place, never in the worker, whose filter admits none (ADR 1433, ADR 4283).
+# The bands a `DCTDecode` frame is decoded in, in place and in the worker, whose filter admits a
+# thread and no process (ADRs 1433, 4303).
 rayon.workspace = true
 # The first statement of the program this crate builds closes the descriptors it inherited; the
 # close and its one `unsafe` are that crate's, so the program has none of its own (ADRs 1945, 3361).
@@ -35,6 +35,9 @@ inherited-descriptors.workspace = true
 landlock.workspace = true
 libc.workspace = true
 seccompiler.workspace = true
+# The region a raster goes back in: a sealed `memfd` sent beside a request over a socket pair
+# (ADR 4304).
+rustix = { workspace = true, features = ["net", "fs"] }
 
 # `poll` on the worker's pipe, which is what gives a request a deadline. POSIX, so every unix
 # has it; Windows reads on a thread instead and the reason is written in `lib.rs`.

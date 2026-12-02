@@ -1,7 +1,7 @@
 //! The confined side of the boundary.
 //!
-//! The whole of the worker's life: confine itself, say so, then answer decode requests
-//! until its input closes. It opens nothing, connects to nothing, and forks nothing —
+//! The whole of the worker's life: confine itself, build its pool, say so, then answer decode
+//! requests until its input closes. It opens nothing, connects to nothing, and forks nothing —
 //! after [`crate::lockdown::apply`] it could not do any of those if it tried, which is the
 //! point.
 //!
@@ -27,29 +27,62 @@ use crate::{Decoded, decode, protocol};
 /// failure returns *before* the greeting, so the parent sees a worker that never identified
 /// itself rather than one it can trust.
 pub fn serve() -> Result<(), std::io::Error> {
-    // The one argument a worker takes is read before lockdown, as everything the parent says
-    // at start is: it sizes the ceiling the lockdown installs (ADR 1333).
-    let whole = whole_samples(std::env::args().skip(1))?;
-    let confinement = match whole {
+    // The arguments are read before lockdown, as everything the parent says at start is: the
+    // budget sizes the ceiling the lockdown installs (ADR 1333), and the count sizes the pool.
+    let arguments = Arguments::read(std::env::args().skip(1))?;
+    let confinement = match arguments.whole {
         Some(samples) => {
             crate::lockdown::apply_for_decoder_within(decode::address_space_for(samples))
         }
         None => crate::lockdown::apply(),
     }
     .map_err(std::io::Error::other)?;
-    let admitted = whole.unwrap_or(decode::MAX_SAMPLES);
+    // After the confinement, so that every thread of the pool is inside its Landlock domain as well
+    // as its filter (`lockdown_linux.rs`), and of the size the parent passed: asking the machine
+    // would read files the confinement refuses. Unnamed, because naming a thread is `prctl`, which
+    // the filter does not admit (ADR 4303).
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(arguments.threads)
+        .build_global()
+        .map_err(std::io::Error::other)?;
+    let admitted = arguments.whole.unwrap_or(decode::MAX_SAMPLES);
 
-    let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    let mut input = stdin.lock();
     let mut output = stdout.lock();
 
     output.write_all(&protocol::encode_handshake(confinement))?;
     output.flush()?;
 
+    #[cfg(target_os = "linux")]
+    let mut input = received::Received::default();
+    #[cfg(not(target_os = "linux"))]
+    let stdin = std::io::stdin();
+    #[cfg(not(target_os = "linux"))]
+    let mut input = stdin.lock();
+
     while let Some(wire) = protocol::read_request(&mut input)? {
+        #[cfg(target_os = "linux")]
+        let response = {
+            let region = input.region(wire.region)?;
+            let response = match protocol::typed_request(&wire) {
+                Some(request) => answer_into(&request, admitted, region.as_ref()),
+                None => {
+                    protocol::encode_error(&format!("request kind {} is not defined", wire.kind))
+                }
+            };
+            // Given back before the answer, so that the parent's write seal finds no mapping and no
+            // descriptor of this process left on it (`crate::region`).
+            if let Some((object, _)) = region {
+                inherited_descriptors::give_back(object)?;
+            }
+            response
+        };
+        #[cfg(not(target_os = "linux"))]
         let response = match protocol::typed_request(&wire) {
-            Some(request) => answer(&request, admitted),
+            Some(request) => match answer(&request, admitted) {
+                Ok(decoded) => protocol::encode_response(&decoded),
+                Err(detail) => protocol::encode_error(&detail),
+            },
             None => protocol::encode_error(&format!("request kind {} is not defined", wire.kind)),
         };
         output.write_all(&response)?;
@@ -58,17 +91,32 @@ pub fn serve() -> Result<(), std::io::Error> {
     Ok(())
 }
 
-/// Decodes one request into an encoded response.
-///
-/// A refusal is a response, not an error: an image this cannot decode is an ordinary event
-/// that the page reports and draws around, and treating it as a transport failure would
-/// throw away a healthy worker on every malformed image in a corpus.
-///
-/// `admitted` is the most samples a full-resolution JPEG 2000 decode or a JPEG frame, four to a
-/// pixel, may produce here: what this
-/// worker's ceiling was sized for, whatever a request asks.
-fn answer(request: &protocol::Request<'_>, admitted: u64) -> Vec<u8> {
-    let decoded = match request {
+/// [`answer`], with its bulk written into the request's region where one came, and the region
+/// unmapped before this returns (ADR 4304).
+#[cfg(target_os = "linux")]
+fn answer_into(
+    request: &protocol::Request<'_>,
+    admitted: u64,
+    region: Option<&(std::os::fd::OwnedFd, usize)>,
+) -> Vec<u8> {
+    use std::os::fd::AsRawFd as _;
+
+    match answer(request, admitted) {
+        Ok(decoded) => {
+            let mut mapping = region.and_then(|(object, length)| {
+                inherited_descriptors::shared_mapping::Writer::map(object.as_raw_fd(), *length).ok()
+            });
+            let response = protocol::encode_response_into(&decoded, mapping.as_mut());
+            drop(mapping);
+            response
+        }
+        Err(detail) => protocol::encode_error(&detail),
+    }
+}
+
+/// Decodes one request, or says why not.
+fn answer(request: &protocol::Request<'_>, admitted: u64) -> Result<Decoded, String> {
+    match request {
         protocol::Request::Jbig2 { data, globals } => {
             decode::jbig2(data, globals).map(Decoded::Bilevel)
         }
@@ -87,54 +135,157 @@ fn answer(request: &protocol::Request<'_>, admitted: u64) -> Vec<u8> {
             samples,
             parameters,
         } => crate::encode::dct(samples, *parameters).map(Decoded::Dct),
-        // Whole, because this process's filter admits no thread to decode a band on; the frame is
-        // held to the samples this worker's ceiling was sized for (ADR 4283).
+        // In bands on the pool, as in place: at restart intervals, and at rows too where the frame
+        // is decoded alone (ADRs 1433, 1513, 4303). The frame is held to the samples this worker's
+        // ceiling was sized for (ADR 4283).
         protocol::Request::Jpeg {
             data,
             colour_transform,
             output,
-            ..
+            alone,
         } => crate::jpeg::answer(
             data,
             *colour_transform,
             *output,
-            crate::jpeg::Bands::None,
+            if *alone {
+                crate::jpeg::Bands::AtRestartsOrRows
+            } else {
+                crate::jpeg::Bands::AtRestarts
+            },
             admitted,
         )
         .map(Decoded::Jpeg),
-    };
-    match decoded {
-        Ok(decoded) => protocol::encode_response(&decoded),
-        Err(detail) => protocol::encode_error(&detail),
     }
 }
 
-/// The argument a worker for full-resolution decodes is started with: `--whole <samples>`, or
-/// nothing for the ordinary worker ([`crate::Sandbox::whole`], ADR 1333).
-///
-/// # Errors
-///
-/// An argument this program does not take, or a count that is not a number: a worker started
-/// wrongly stops before confining itself, so the parent sees one that never greeted it.
-fn whole_samples(mut arguments: impl Iterator<Item = String>) -> std::io::Result<Option<u64>> {
-    match (arguments.next(), arguments.next(), arguments.next()) {
-        (None, _, _) => Ok(None),
-        (Some(flag), Some(count), None) if flag == WHOLE_ARGUMENT => count
-            .parse()
-            .map(Some)
-            .map_err(|_| std::io::Error::other(format!("{WHOLE_ARGUMENT} {count}: not a count"))),
-        _ => Err(std::io::Error::other(
-            "the worker takes no argument but --whole <samples>",
-        )),
+/// What a worker is started with: `--whole <samples>` for full-resolution decodes
+/// ([`crate::Sandbox::whole`], ADR 1333), and `--threads <count>` for its pool (ADR 4303), each at
+/// most once, in either order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Arguments {
+    whole: Option<u64>,
+    threads: usize,
+}
+
+impl Arguments {
+    /// Reads the arguments.
+    ///
+    /// # Errors
+    ///
+    /// An argument this program does not take, one given twice, or a count that is not a number:
+    /// a worker started wrongly stops before confining itself, so the parent sees one that never
+    /// greeted it.
+    fn read(mut arguments: impl Iterator<Item = String>) -> std::io::Result<Self> {
+        let mut read = Self {
+            whole: None,
+            threads: 1,
+        };
+        let mut threads_given = false;
+        while let Some(flag) = arguments.next() {
+            let count = arguments
+                .next()
+                .ok_or_else(|| std::io::Error::other(format!("{flag}: no count follows")))?;
+            let not_a_count = || std::io::Error::other(format!("{flag} {count}: not a count"));
+            match flag.as_str() {
+                WHOLE_ARGUMENT if read.whole.is_none() => {
+                    read.whole = Some(count.parse().map_err(|_| not_a_count())?);
+                }
+                THREADS_ARGUMENT if !threads_given => {
+                    threads_given = true;
+                    read.threads = count
+                        .parse()
+                        .ok()
+                        .filter(|threads| *threads > 0)
+                        .ok_or_else(not_a_count)?;
+                }
+                _ => {
+                    return Err(std::io::Error::other(format!(
+                        "the worker takes no argument but {WHOLE_ARGUMENT} <samples> and \
+                         {THREADS_ARGUMENT} <count>"
+                    )));
+                }
+            }
+        }
+        Ok(read)
     }
 }
 
-/// The flag [`whole_samples`] reads, and [`crate::Sandbox::whole`] passes.
+/// The flag of a worker's full-resolution budget, which [`crate::Sandbox::whole`] passes.
 pub(crate) const WHOLE_ARGUMENT: &str = "--whole";
+
+/// The flag of a worker's pool size, which every parent passes (ADR 4303).
+pub(crate) const THREADS_ARGUMENT: &str = "--threads";
+
+/// Standard input read with `recvmsg`, so that the region a request is sent beside arrives with it
+/// (ADR 4304).
+#[cfg(target_os = "linux")]
+mod received {
+    use std::os::fd::{AsFd as _, OwnedFd};
+
+    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags};
+
+    /// The descriptors that arrived beside the bytes read so far.
+    #[derive(Debug, Default)]
+    pub(super) struct Received {
+        descriptors: Vec<OwnedFd>,
+    }
+
+    impl Received {
+        /// The region a request of `length` stated region bytes was sent beside, or `None` where
+        /// it stated none or none arrived; every other descriptor that arrived is given back.
+        ///
+        /// # Errors
+        ///
+        /// The kernel's, where a descriptor given back is refused.
+        pub(super) fn region(&mut self, length: u64) -> std::io::Result<Option<(OwnedFd, usize)>> {
+            let mut arrived = std::mem::take(&mut self.descriptors).into_iter();
+            let region = usize::try_from(length)
+                .ok()
+                .filter(|length| *length > 0)
+                .and_then(|length| arrived.next().map(|object| (object, length)));
+            for stray in arrived {
+                inherited_descriptors::give_back(stray)?;
+            }
+            Ok(region)
+        }
+    }
+
+    impl std::io::Read for Received {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let stdin = std::io::stdin();
+            let mut space =
+                [std::mem::MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(1))];
+            loop {
+                let mut ancillary = RecvAncillaryBuffer::new(&mut space);
+                match rustix::net::recvmsg(
+                    stdin.as_fd(),
+                    &mut [std::io::IoSliceMut::new(buffer)],
+                    &mut ancillary,
+                    RecvFlags::CMSG_CLOEXEC,
+                ) {
+                    Ok(received) => {
+                        for message in ancillary.drain() {
+                            if let RecvAncillaryMessage::ScmRights(arrived) = message {
+                                self.descriptors.extend(arrived);
+                            }
+                        }
+                        return Ok(received.bytes);
+                    }
+                    Err(rustix::io::Errno::INTR) => {}
+                    // A worker started on a pipe, as a test may start it, is sent no region.
+                    Err(rustix::io::Errno::NOTSOCK) => {
+                        return rustix::io::read(stdin.as_fd(), buffer).map_err(Into::into);
+                    }
+                    Err(errno) => return Err(errno.into()),
+                }
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
-    use super::{WHOLE_ARGUMENT, whole_samples};
+    use super::{Arguments, THREADS_ARGUMENT, WHOLE_ARGUMENT};
 
     fn arguments(words: &[&str]) -> impl Iterator<Item = String> {
         words
@@ -144,18 +295,36 @@ mod tests {
             .into_iter()
     }
 
-    /// No argument is the ordinary worker; the one flag with a count is a whole-resolution
-    /// worker; anything else stops the worker before it confines itself or greets its parent.
     #[test]
-    fn a_worker_takes_its_budget_or_nothing() {
-        assert_eq!(whole_samples(arguments(&[])).ok(), Some(None));
+    fn a_worker_takes_its_budget_and_its_pool_or_nothing() {
+        let read = |words: &[&str]| Arguments::read(arguments(words)).ok();
         assert_eq!(
-            whole_samples(arguments(&[WHOLE_ARGUMENT, "134217728"])).ok(),
-            Some(Some(1 << 27))
+            read(&[]),
+            Some(Arguments {
+                whole: None,
+                threads: 1
+            })
         );
-        assert!(whole_samples(arguments(&[WHOLE_ARGUMENT, "many"])).is_err());
-        assert!(whole_samples(arguments(&[WHOLE_ARGUMENT])).is_err());
-        assert!(whole_samples(arguments(&["--other", "1"])).is_err());
-        assert!(whole_samples(arguments(&[WHOLE_ARGUMENT, "1", "2"])).is_err());
+        assert_eq!(
+            read(&[WHOLE_ARGUMENT, "134217728"]),
+            Some(Arguments {
+                whole: Some(1 << 27),
+                threads: 1
+            })
+        );
+        assert_eq!(
+            read(&[THREADS_ARGUMENT, "8", WHOLE_ARGUMENT, "4"]),
+            Some(Arguments {
+                whole: Some(4),
+                threads: 8
+            })
+        );
+        assert!(read(&[WHOLE_ARGUMENT, "many"]).is_none());
+        assert!(read(&[WHOLE_ARGUMENT]).is_none());
+        assert!(read(&["--other", "1"]).is_none());
+        assert!(read(&[WHOLE_ARGUMENT, "1", "2"]).is_none());
+        assert!(read(&[THREADS_ARGUMENT, "0"]).is_none());
+        assert!(read(&[THREADS_ARGUMENT, "2", THREADS_ARGUMENT, "3"]).is_none());
+        assert!(read(&[WHOLE_ARGUMENT, "1", WHOLE_ARGUMENT, "2"]).is_none());
     }
 }
