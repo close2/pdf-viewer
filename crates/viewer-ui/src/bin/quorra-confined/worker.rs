@@ -57,15 +57,6 @@ impl Host {
             // `Command::Open`, and this side holds no byte of it (ADR 0812).
             let bytes = pdf_syntax::FileBytes::on_disk(&path)
                 .map_err(|problem| format!("cannot open {}: {problem}", path.display()))?;
-            // No viewport until the window has one: the worker's own starting size would have
-            // page one drawn at a size nobody asked for.
-            let mut events = confined
-                .handle(&Command::Resize {
-                    width: 0,
-                    height: 0,
-                    scale: 1.0,
-                })
-                .map_err(|e| e.to_string())?;
             // The reader's policy before the document, for `Command::Restrict`'s reason: a policy
             // applied halfway through is not a policy. Read here, on this side's filesystem, and
             // carried across the wire as bytes (ADR 1580).
@@ -73,19 +64,27 @@ impl Host {
             for refusal in &supply.refused {
                 eprintln!("note: {refusal}");
             }
-            for command in supply.commands.iter().chain([&restrict, &OVERSIZE]) {
-                events.extend(confined.handle(command).map_err(|e| e.to_string())?);
-            }
-            events.extend(
-                confined
-                    .handle(&Command::Open {
-                        id: DOCUMENT,
-                        bytes,
-                        password: None,
-                        fragment: None,
-                    })
-                    .map_err(|e| e.to_string())?,
-            );
+            // No viewport until the window has one, first: the worker's own starting size would
+            // have page one drawn at a size nobody asked for. Then the policies and the open, all
+            // sent before the first answer is read, so the worker goes from one to the next
+            // without waiting for this thread between them (ADR 4301).
+            let mut opening = vec![Command::Resize {
+                width: 0,
+                height: 0,
+                scale: 1.0,
+            }];
+            opening.extend(supply.commands);
+            opening.extend([
+                restrict,
+                OVERSIZE,
+                Command::Open {
+                    id: DOCUMENT,
+                    bytes,
+                    password: None,
+                    fragment: None,
+                },
+            ]);
+            let mut events = confined.handle_all(&opening).map_err(|e| e.to_string())?;
             trace.say(Topic::Launch, format_args!("document opened in the worker"));
             // Page one read while the device comes up, as `quorra` reads it on its opening thread
             // (ADR 1539): an exchange of its own, so the open above was answered without it (ADR

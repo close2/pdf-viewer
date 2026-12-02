@@ -707,3 +707,36 @@ fn a_restriction_at_ask_is_put_on_the_card() {
     assert!(!host.question.shown, "the card came down");
     assert!(host.asked.is_none(), "and nothing is still asked");
 }
+
+/// The worker's words reach the reader's terminal escaped and bounded, whichever event carries
+/// them (review 2466 B03; review 2385 W02, ADR 4040).
+///
+/// A compromised worker chooses an event's strings whole, and an honest one passes on a note the
+/// document wrote; either can carry an escape sequence (OSC 52 writes the clipboard, OSC 0 the
+/// title) or a bidirectional override. So no line this file's event arms print leaves unescaped:
+/// each goes through [`crate::events::said_of_the_worker`], and the source holds no other way out.
+#[test]
+fn the_workers_words_reach_the_terminal_escaped() {
+    use viewer_host::untrusted::{SENTENCE_BYTES, escaped};
+
+    let hostile = "\u{1b}]52;c;aGk=\u{7}\u{202e}x";
+    for line in [
+        format!("note: {hostile}; this window offers no copy"),
+        format!("refused by the document's restrictions: {hostile}"),
+        format!("page 2: {hostile}"),
+        format!("{hostile}{}", "x".repeat(2 * SENTENCE_BYTES)),
+    ] {
+        let printed = crate::events::said_of_the_worker(&line);
+        assert!(
+            !printed.chars().any(escaped),
+            "{printed:?} keeps a character the terminal acts on"
+        );
+        assert!(printed.len() <= SENTENCE_BYTES, "{} bytes", printed.len());
+    }
+    let source = include_str!("events.rs");
+    let printing = source.matches(concat!("eprint", "ln!(")).count();
+    assert_eq!(
+        printing, 1,
+        "every line the event arms print goes through `say!`, whose one `eprintln!` escapes it"
+    );
+}

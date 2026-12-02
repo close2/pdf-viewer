@@ -516,12 +516,16 @@ impl<T: ?Sized> Pool<T> {
             .find_map(|held| held.object.upgrade().filter(|object| same(held, object)))
     }
 
+    /// Keeps what one list read, each fingerprint holding at most [`MOST_UNDER_ONE_FINGERPRINT`]
+    /// entries: past it the oldest gives way, so the newest pages — the ones a turn comes back
+    /// to — stay findable.
     fn keep(&mut self, found: Vec<Found<T>>) {
         for Found { fingerprint, held } in found {
-            self.by_fingerprint
-                .entry(fingerprint)
-                .or_default()
-                .push(held);
+            let bucket = self.by_fingerprint.entry(fingerprint).or_default();
+            if bucket.len() >= MOST_UNDER_ONE_FINGERPRINT {
+                bucket.remove(0);
+            }
+            bucket.push(held);
         }
     }
 
@@ -531,7 +535,32 @@ impl<T: ?Sized> Pool<T> {
             !held.is_empty()
         });
     }
+
+    /// The most entries one fingerprint holds.
+    #[cfg(test)]
+    fn most_under_one_fingerprint(&self) -> usize {
+        self.by_fingerprint
+            .values()
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0)
+    }
 }
+
+/// The most entries one fingerprint of a [`Pool`] holds, which bounds what finding one object
+/// costs the host at that many comparisons (review 2466 B04, ADR 4299).
+///
+/// **The worker chooses the fingerprints**: images of one length that agree in both ends
+/// [`fingerprint`] reads share one, and without a bound a list of `K` of them, held, makes the
+/// next list's `K` compare `K × K` times, each nearly to its end — about 6 × 10¹⁰ bytes a turn
+/// for a thousand images of 64 KiB, well inside the message budget. With the bound, decoding a
+/// list compares at most this many times the bytes it carries. Honest pages rarely put two
+/// objects under one fingerprint — scanned pages of one size with blank margins are the case
+/// that does — and eight is the page on hand and several turns either side of it; past it, what
+/// gives way is the oldest, which is decoded afresh if a turn comes back to it. The same bound
+/// makes the fixed keys of the hash beneath short objects harmless: a collision a worker computed
+/// ahead buys it at most this many comparisons of a few kilobytes.
+const MOST_UNDER_ONE_FINGERPRINT: usize = 8;
 
 /// A fingerprint of `bytes`: their length and, past [`FINGERPRINT_ENDS`] at either end, only
 /// those ends.
@@ -3358,6 +3387,50 @@ mod tests {
                 "the samples arrived as separate allocations"
             );
         }
+    }
+
+    /// A worker cannot make the host's store of shared objects compare without bound (review
+    /// 2466 B04, ADR 4299).
+    ///
+    /// Samples of one length that agree in both ends [`fingerprint`] reads share one fingerprint,
+    /// and every one a list held is compared with every one the next list sends, nearly to its
+    /// end. Two lists of `K` such images cost `K × K` comparisons unless one fingerprint holds a
+    /// bounded number of entries, which is what this asserts: the work per object decoded is then
+    /// a constant number of comparisons, whatever the worker chose.
+    #[test]
+    fn colliding_samples_hold_a_bounded_number_of_entries_under_one_fingerprint() {
+        let colliding = |which: u32| -> Command {
+            let mut image = an_image(48);
+            // Past both of the ends a fingerprint reads, so every image shares one fingerprint.
+            let middle = 2 * FINGERPRINT_ENDS + 4 * (which as usize % 64);
+            let mut data = image.data.to_vec();
+            data[middle..middle + 4].copy_from_slice(&which.to_le_bytes());
+            image.data = data.into();
+            Command::Image {
+                image: ImageSource::Decoded(image),
+                transform: Transform::IDENTITY,
+                alpha: 1.0,
+                clip: None,
+                mask: None,
+                blend: BlendMode::Normal,
+            }
+        };
+        let list_of = |first: u32| {
+            let mut list = DisplayList::new(Size::new(10.0, 10.0));
+            for which in first..first + 64 {
+                list.push(colliding(which));
+            }
+            encode(&list).expect("a codable list")
+        };
+        let mut shared = Shared::default();
+        let held = decode_sharing(&list_of(0), &mut shared).expect("a valid message");
+        let again = decode_sharing(&list_of(1000), &mut shared).expect("a valid message");
+        assert!(
+            shared.samples.most_under_one_fingerprint() <= MOST_UNDER_ONE_FINGERPRINT,
+            "{} entries share one fingerprint",
+            shared.samples.most_under_one_fingerprint()
+        );
+        drop((held, again));
     }
 
     /// A path shared by many commands crosses once, and a shading kind shared by many shadings

@@ -203,16 +203,96 @@ impl Source for Link {
 /// and two of them may not interleave on one socket.
 #[cfg(unix)]
 mod resources {
-    use std::sync::Mutex;
+    use std::sync::{Condvar, Mutex, MutexGuard};
 
     use super::{Link, Source as _};
     use crate::frame;
 
-    /// The link a resource request is asked over, once a worker has armed one.
+    /// The link a resource request is asked over, once a worker has armed one, and whether the
+    /// host is waiting on an answer.
     ///
-    /// `None` until [`requests_go_to_the_host`] is called, which is what makes this port
-    /// something a worker opts into rather than something the transport does behind it.
-    static ASKING: Mutex<Option<Link>> = Mutex::new(None);
+    /// The link is `None` until [`requests_go_to_the_host`] is called, which is what makes this
+    /// port something a worker opts into rather than something the transport does behind it.
+    static ASKING: Mutex<Port> = Mutex::new(Port {
+        link: None,
+        exchange: Exchange::Unmarked,
+        at_the_gate: 0,
+    });
+
+    /// Wakes a thread waiting for an exchange to open, and an exchange waiting to close until the
+    /// threads that were waiting for it have asked.
+    static GATE: Condvar = Condvar::new();
+
+    /// What [`ASKING`] guards.
+    struct Port {
+        /// The link, once armed.
+        link: Option<Link>,
+        /// Whether the host is waiting on this process.
+        exchange: Exchange,
+        /// How many threads are waiting for an exchange to open.
+        at_the_gate: usize,
+    }
+
+    /// Whether the host is waiting on an answer from this process.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Exchange {
+        /// This process does not mark its exchanges ([`while_the_host_waits`] was never called):
+        /// every request it writes is one its host is waiting for, because every thread that
+        /// asks runs inside an answer.
+        Unmarked,
+        /// The host has sent a frame and waits for its answer, so a request is read and answered.
+        Open,
+        /// The host waits on nothing: a request written now would reach a host that reads
+        /// nothing, and its answer would race the next frame for the socket.
+        Closed,
+    }
+
+    /// [`ASKING`], once the host is waiting on this process.
+    ///
+    /// **A thread that asks while the host waits on nothing waits for the next exchange** (review
+    /// 2466 B01, ADR 4300). A worker that marks its exchanges ([`while_the_host_waits`]) can run
+    /// threads past the end of one — a page read ahead while the host rests — and such a thread
+    /// that wanted a face would otherwise write a request no host reads, then read the socket
+    /// beside the thread that serves the next frame. Waiting puts the question inside the next
+    /// exchange, where the host answers it as it answers every other, and the face is not
+    /// answered *nothing* in the meantime: a font loaded without it would be kept in the
+    /// document's caches and shown by the turn onto its page.
+    fn held() -> Option<MutexGuard<'static, Port>> {
+        let mut held = ASKING.lock().ok()?;
+        if held.exchange == Exchange::Closed {
+            held.at_the_gate = held.at_the_gate.saturating_add(1);
+            held = GATE
+                .wait_while(held, |port| port.exchange == Exchange::Closed)
+                .ok()?;
+            held.at_the_gate = held.at_the_gate.saturating_sub(1);
+            // The exchange that let this thread through may be waiting to close until it has.
+            GATE.notify_all();
+        }
+        Some(held)
+    }
+
+    /// Runs `answer` — the work of one frame, from its reading to the write of its answer — as
+    /// an exchange the host is waiting on: a resource request from any thread of this process is
+    /// asked only while one is open (ADR 4300).
+    ///
+    /// The exchange closes only once every thread that was waiting for it has asked, and once no
+    /// request is in flight — a request holds the port's lock for the whole of its own exchange — so
+    /// the answer `answer` returns is written after every request the host is to read before it.
+    /// Calling this at all is what makes a process's exchanges marked; a worker that never does
+    /// asks whenever it asks, as before.
+    pub fn while_the_host_waits<T>(answer: impl FnOnce() -> T) -> T {
+        if let Ok(mut held) = ASKING.lock() {
+            held.exchange = Exchange::Open;
+            GATE.notify_all();
+        }
+        let answered = answer();
+        if let Ok(held) = ASKING.lock()
+            && let Ok(mut held) = GATE.wait_while(held, |port| port.at_the_gate > 0)
+        {
+            held.exchange = Exchange::Closed;
+        }
+        answered
+    }
 
     /// Arms this process to ask its host for resources it cannot open itself.
     ///
@@ -220,9 +300,9 @@ mod resources {
     /// cannot reach. Arming twice keeps the first arming.
     pub fn requests_go_to_the_host(program: &'static str) {
         if let Ok(mut held) = ASKING.lock()
-            && held.is_none()
+            && held.link.is_none()
         {
-            *held = Some(Link::stdin(program));
+            held.link = Some(Link::stdin(program));
         }
     }
 
@@ -239,8 +319,8 @@ mod resources {
     pub fn ask_the_host(request: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
         use std::os::fd::AsFd as _;
 
-        let mut held = ASKING.lock().ok()?;
-        let link = held.as_mut()?;
+        let mut held = held()?;
+        let link = held.link.as_mut()?;
         if request.len() > frame::MAX_RESOURCE_REQUEST {
             return None;
         }
@@ -310,10 +390,9 @@ mod resources {
     pub fn send_to_the_host(kind: u8, payload: &[u8]) -> std::io::Result<()> {
         use std::os::fd::AsFd as _;
 
-        let held = ASKING
-            .lock()
-            .map_err(|_| std::io::Error::other("the link to the host was poisoned"))?;
-        if held.is_none() {
+        let held =
+            held().ok_or_else(|| std::io::Error::other("the link to the host was poisoned"))?;
+        if held.link.is_none() {
             return Err(std::io::Error::other(
                 "this process has not armed its link to the host",
             ));
@@ -340,10 +419,9 @@ mod resources {
     ) -> std::io::Result<(u8, Vec<u8>, Vec<super::ReceivedDescriptor>)> {
         use std::os::fd::AsFd as _;
 
-        let mut held = ASKING
-            .lock()
-            .map_err(|_| std::io::Error::other("the link to the host was poisoned"))?;
-        let Some(link) = held.as_mut() else {
+        let mut held =
+            held().ok_or_else(|| std::io::Error::other("the link to the host was poisoned"))?;
+        let Some(link) = held.link.as_mut() else {
             return Err(std::io::Error::other(
                 "this process has not armed its link to the host",
             ));
@@ -384,10 +462,10 @@ mod resources {
     pub fn tell_the_host(notice: &[u8]) -> bool {
         use std::os::fd::AsFd as _;
 
-        let Ok(held) = ASKING.lock() else {
+        let Some(held) = held() else {
             return false;
         };
-        if held.is_none() || notice.len() > frame::MAX_NOTICE {
+        if held.link.is_none() || notice.len() > frame::MAX_NOTICE {
             return false;
         }
         let stdout = std::io::stdout();
@@ -433,6 +511,11 @@ mod resources {
         false
     }
 
+    /// Runs `answer`: with no link there is no request to keep inside an exchange.
+    pub fn while_the_host_waits<T>(answer: impl FnOnce() -> T) -> T {
+        answer()
+    }
+
     /// Off Unix there is no link to the host to send on.
     ///
     /// # Errors
@@ -458,4 +541,5 @@ mod resources {
 
 pub use resources::{
     ask_the_host, exchange_with_the_host, requests_go_to_the_host, send_to_the_host, tell_the_host,
+    while_the_host_waits,
 };
