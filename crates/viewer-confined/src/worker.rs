@@ -254,7 +254,11 @@ pub fn serve() -> Result<(), std::io::Error> {
         // and a saved file is a document, so putting nine bytes in front of either by copying it
         // is a pass over megabytes that buys nothing. The host writes the same way (`write_frame`),
         // and ADR 0241 has what the two of them were costing.
-        let (kind, response) = match incoming {
+        //
+        // **Inside an exchange the host waits on, and only there, may any thread ask it** (ADR
+        // 4300): a read ahead outlives the frame that started it, and a face it wants is asked in
+        // the next exchange rather than of a host that reads nothing (review 2466 B01).
+        let (kind, response) = confined_transport::link::while_the_host_waits(|| match incoming {
             Incoming::Frame {
                 kind,
                 payload,
@@ -286,7 +290,7 @@ pub fn serve() -> Result<(), std::io::Error> {
                 }
             }
             Incoming::NoRoom { length } => refuse(&unaffordable(length, &limits)),
-        };
+        });
         output.write_all(&protocol::header(kind, response.len()))?;
         output.write_all(&response)?;
         output.flush()?;
@@ -968,6 +972,11 @@ fn events_frame(events: &[Event]) -> (u8, Vec<u8>) {
 /// it in [`Viewer::handle`], and its result is dropped when it is taken in. The thread reads
 /// under no [`pdf_model::progress::Progress`]: a reading relayed from it would arrive inside
 /// whatever exchange the host is in, as a figure for a page nobody asked for.
+///
+/// **A face the page wants is asked in the next exchange** (ADR 4300): the thread outlives the
+/// frame that started it, and [`confined_transport::link::while_the_host_waits`] holds its
+/// question until the host is waiting on this process again, rather than letting it reach a host
+/// that reads nothing.
 #[derive(Debug, Default)]
 struct ReadingAhead {
     /// The thread reading, until a frame finds it ended.

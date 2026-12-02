@@ -975,6 +975,60 @@ impl Confined {
         }
     }
 
+    /// Performs `commands` in the confined process, in order, and returns everything they caused:
+    /// [`Self::handle`] for each, with every command sent before the first answer is read.
+    ///
+    /// **One wait instead of one per command** (ADR 4301). The worker answers frames in the order
+    /// they arrive, so what it does is what `commands.len()` calls of [`Self::handle`] would have
+    /// it do; what is saved is the time each of those calls spends with the worker idle, waiting
+    /// for the host to read an answer and write the next command. The open's own split measured
+    /// that wait at 0.15 to 0.4 ms an exchange, and a window's open sends four or more.
+    ///
+    /// **For commands whose answers are small** — the viewport, the reader's policies, an open —
+    /// because nothing is read until everything is written: a run of commands whose answers
+    /// together filled the socket's buffer would have the worker wait to write while this side
+    /// waits to write too. A command that draws (one whose answer carries a page) goes through
+    /// [`Self::handle`].
+    ///
+    /// Every answer is read even where one is a refusal, so the conversation stays in step; the
+    /// first refusal or undecodable answer is the error, and the events the others caused are
+    /// then dropped with it.
+    ///
+    /// # Errors
+    ///
+    /// See [`Self::handle`]. A command that cannot be encoded is refused before any is sent.
+    pub fn handle_all(&mut self, commands: &[Command]) -> Result<Vec<Event>, ConfinedError> {
+        let encoded = commands
+            .iter()
+            .map(protocol::encode_command)
+            .collect::<Result<Vec<_>, _>>()?;
+        for (command, payload) in commands.iter().zip(&encoded) {
+            self.held.told(command);
+            self.host.send(
+                protocol::FRAME_COMMAND,
+                payload,
+                protocol::command_descriptor(command),
+            )?;
+        }
+        let mut events = Vec::new();
+        let mut first_error = None;
+        for _ in commands {
+            let (kind, payload) = self.host.receive()?;
+            let answered = match kind {
+                protocol::FRAME_EVENTS => protocol::decode_events(&payload).map_err(Into::into),
+                protocol::FRAME_REFUSAL => Err(refusal(&payload)),
+                _ => Err(ConfinedError::UnrecognisedFrame),
+            };
+            match answered {
+                Ok(caused) => events.extend(caused),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        first_error.map_or(Ok(events), Err)
+    }
+
     /// Asks the confined process to send `page` as `route` from now on: as its windows from the
     /// next command, or as its marks again from its next render (ADR 2017). It records the
     /// asking and draws nothing, so it answers at once whatever the page costs; a page that is

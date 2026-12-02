@@ -198,6 +198,58 @@ fn a_document_opens_in_the_confined_process_and_says_how_many_pages_it_has() {
     assert_eq!(pages, Some(5), "{events:?}");
 }
 
+/// A window's open sent as one run — the empty viewport, the viewport and the open, all written
+/// before the first answer is read — is answered as the same commands one at a time are, and
+/// leaves the conversation in step (ADR 4301).
+#[test]
+fn an_open_sent_with_the_commands_before_it_is_answered_as_they_are_one_at_a_time() {
+    let opening = || {
+        [
+            Command::Resize {
+                width: 0,
+                height: 0,
+                scale: 1.0,
+            },
+            Command::Resize {
+                width: VIEWPORT.0,
+                height: VIEWPORT.1,
+                scale: 1.0,
+            },
+            Command::Open {
+                id: DOCUMENT,
+                bytes: specification_bytes().into(),
+                password: None,
+                fragment: None,
+            },
+        ]
+    };
+    let mut one_at_a_time = Confined::start().expect("a confined viewer starts");
+    let mut each = Vec::new();
+    for command in opening() {
+        each.extend(one_at_a_time.handle(&command).expect("a command crosses"));
+    }
+    let mut together = Confined::start().expect("a confined viewer starts");
+    let all = together.handle_all(&opening()).expect("the run crosses");
+    assert_eq!(format!("{all:?}"), format!("{each:?}"));
+
+    // Two turns in one run, then one on its own: the turn after the run is answered by its own
+    // answer, not by one the run left unread.
+    let turned = together
+        .handle_all(&[
+            Command::GoTo(PageTarget::Next),
+            Command::GoTo(PageTarget::Next),
+        ])
+        .expect("two turns cross");
+    let back = together
+        .handle(&Command::GoTo(PageTarget::Previous))
+        .expect("the conversation is in step after the run");
+    assert!(
+        back.iter()
+            .any(|event| matches!(event, Event::PageChanged { index: 1, .. })),
+        "{turned:?} then {back:?}"
+    );
+}
+
 /// The worker reads §12.3.3's outline and §7.7.3's page tree on a thread of its own after an open,
 /// and the section it finds for page one comes back with the next events frame (ADR 1553).
 ///
@@ -3338,6 +3390,101 @@ fn the_worker_reads_the_next_page_ahead_and_keeps_it() {
         Ahead::Started,
         "page two is drawn, so page three is read"
     );
+    confined.cancel_read_ahead().expect("a cancel crosses");
+}
+
+/// Two pages, the second showing text in a face it does not embed and page one does not name, so
+/// that reading page two ahead wants a face from the host.
+fn a_second_page_wanting_a_face() -> Vec<u8> {
+    let text = b"BT /F1 24 Tf 20 100 Td (Read ahead) Tj ET";
+    let page_two = format!(
+        "<< /Length {} >>\nstream\n{}\nendstream",
+        text.len(),
+        String::from_utf8_lossy(text)
+    );
+    let objects: [&[u8]; 6] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 5 0 R \
+          /Resources << /Font << /F1 6 0 R >> >> >>",
+        page_two.as_bytes(),
+        // Not one of the standard fourteen, and no `/FontFile`: only the host can offer a face.
+        b"<< /Type /Font /Subtype /TrueType /BaseFont /Verdana /FirstChar 32 /LastChar 126 \
+          /Encoding /WinAnsiEncoding >>",
+    ];
+    let mut out = b"%PDF-2.0\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", index.saturating_add(1)).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(b"xref\n0 7\n0000000000 65535 f \n");
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!("trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+    );
+    out
+}
+
+/// **A page read ahead asks the host for a face only while the host waits on an answer** (review
+/// 2466 B01, ADR 4300).
+///
+/// The read ahead runs on a thread of the worker while the host rests, and a page it reads can
+/// name a face only the host can offer. Asked then, the request reaches a host waiting on nothing,
+/// and the reading thread and the serving one both read the one socket: the next command's bytes
+/// go to whichever is waiting, and the conversation is out of step. So the question waits for the
+/// next exchange, and every turn after it is answered in step.
+#[test]
+fn a_face_a_page_read_ahead_wants_is_asked_inside_an_exchange() {
+    use viewer_confined::Ahead;
+
+    let mut confined = Confined::start().expect("a confined viewer starts");
+    confined
+        .handle(&Command::Resize {
+            width: VIEWPORT.0,
+            height: VIEWPORT.1,
+            scale: 1.0,
+        })
+        .expect("a resize crosses");
+    confined
+        .handle(&Command::Open {
+            id: DOCUMENT,
+            bytes: a_second_page_wanting_a_face().into(),
+            password: None,
+            fragment: None,
+        })
+        .expect("an open crosses");
+    assert_eq!(
+        confined.read_ahead().expect("a read ahead crosses"),
+        Ahead::Started,
+        "page one is drawn, so page two is read"
+    );
+    // The host rests, as a window does between a reader's gestures.
+    std::thread::sleep(Duration::from_millis(200));
+    for turn in 0..20_usize {
+        let (target, index) = if turn % 2 == 0 {
+            (PageTarget::Next, 1)
+        } else {
+            (PageTarget::Previous, 0)
+        };
+        let events = confined
+            .handle(&Command::GoTo(target))
+            .unwrap_or_else(|error| panic!("turn {turn} is answered: {error}"));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::PageChanged { index: at, .. } if *at == index)),
+            "turn {turn}: {events:?}"
+        );
+        // The host rests again, and the worker reads whatever is left beside this page.
+        let _: Ahead = confined.read_ahead().expect("a read ahead crosses");
+    }
     confined.cancel_read_ahead().expect("a cancel crosses");
 }
 

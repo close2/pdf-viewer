@@ -20,7 +20,7 @@
 //!
 //! | figure | in process | confined |
 //! |---|---|---|
-//! | `cold_open_ms` | `FileBytes::on_disk`, `Viewer::new`, `Restrict`, `Open` | what the open waited for the worker past the device's bring-up, then the same three commands across it — the document crossing as its descriptor (ADR 0812) |
+//! | `cold_open_ms` | `FileBytes::on_disk`, `Viewer::new`, `Restrict`, `Open` | what the open waited for the worker past the device's bring-up, then the empty viewport and the same commands across it, sent together and answered in one wait (ADR 4301) — the document crossing as its descriptor (ADR 0812) |
 //! | `first_page_ms` | `cold_open_ms`, then `Resize`, page one interpreted and drawn on the device | the same, the page's marks crossing as a display list and drawn by the host |
 //! | `turn_ms` | the quickest of up to five turns forward, key to frame | the same, each turn a command, a frame query and the host's draw |
 //! | `turn_ahead_ms` | the quickest turn onto a page read ahead while the host rested | the worker told the host rests (`Confined::read_ahead`, ADR 4244) and asked until the read is taken in |
@@ -29,6 +29,12 @@
 //! | `worker_anon_kib` | — | the worker's `RssAnon` at its last frame: the anonymous memory the boundary adds, the launch gate's memory band's kind |
 //! | `worker_start_ms` | — | the worker's spawn, confinement and greeting, on the thread that started it beside the device's bring-up |
 //! | `worker_wait_ms` | — | what of that start was left once the device was up: the part of it on the open's clock |
+//! | `open_settle_ms` | `Viewer::new` and `Restrict` | — (sent with the open, inside `open_command_ms`) |
+//! | `open_file_ms` | `FileBytes::on_disk` | the same |
+//! | `open_command_ms` | `Open` | the empty viewport, `Restrict` and `Open` sent together and answered in one wait (`Confined::handle_all`): the descriptor, the worker's open, its events back |
+//! | `round_trip_ms` | — | one exchange that does nothing, after the open: what any crossing costs |
+//!
+//! `cold_open_ms` is the sum of the four `open_` figures and `worker_wait_ms` (ADR 4301).
 //!
 //! **The device is brought up before the clock, in both arms**, so that neither first page carries
 //! the driver's bring-up: `tests/launch_path.rs` overlaps the two and judges bring-up on its own,
@@ -84,7 +90,7 @@ const MARKER: &str = "figures ";
 const ARMS: [&str; 2] = ["in-process", "confined"];
 
 /// The figures, in the order the table prints them.
-const FIGURES: [&str; 17] = [
+const FIGURES: [&str; 21] = [
     "cold_open_ms",
     "first_page_ms",
     "turn_ms",
@@ -102,6 +108,10 @@ const FIGURES: [&str; 17] = [
     "worker_anon_kib",
     "worker_start_ms",
     "worker_wait_ms",
+    "open_settle_ms",
+    "open_file_ms",
+    "open_command_ms",
+    "round_trip_ms",
 ];
 
 /// The document every child opens.
@@ -340,12 +350,31 @@ fn print_figures(fields: &[(&str, f64)]) {
 }
 
 /// The in-process window: `tests/launch_path.rs`'s sequence, one process.
-fn child_in_process(path: &Path) {
-    let mut backend = device();
+/// The in-process open, its parts timed and printed: `Viewer::new` and `Restrict`, the file, the
+/// `Open`.
+fn open_in_process(path: &Path) -> (Viewer, Vec<Event>) {
     let began = Instant::now();
     let mut viewer = Viewer::new(0, 0, 1.0);
     viewer.handle(restrict()).for_each(drop);
-    let opened: Vec<Event> = viewer.handle(open(path)).collect();
+    let settle = ms(began);
+    let filing = Instant::now();
+    let command = open(path);
+    let file = ms(filing);
+    let commanding = Instant::now();
+    let opened: Vec<Event> = viewer.handle(command).collect();
+    let command = ms(commanding);
+    print_figures(&[
+        ("open_settle_ms", settle),
+        ("open_file_ms", file),
+        ("open_command_ms", command),
+    ]);
+    (viewer, opened)
+}
+
+fn child_in_process(path: &Path) {
+    let mut backend = device();
+    let began = Instant::now();
+    let (mut viewer, opened) = open_in_process(path);
     let cold_open = ms(began);
     let pages = pages_of(&opened);
     assert!(
@@ -587,6 +616,32 @@ fn draw_in_process(viewer: &mut Viewer, backend: &mut QuorraRasterizer, command:
     true
 }
 
+/// The confined open once the worker is up, its parts timed and printed, and `cold_open_ms` from
+/// `began`; then one exchange that changes nothing, off that clock.
+fn open_confined(confined: &mut Confined, path: &Path, began: Instant) -> (Vec<Event>, f64) {
+    let filing = Instant::now();
+    let command = open(path);
+    let file = ms(filing);
+    // The empty viewport, the reader's policy and the open sent together and answered in one wait,
+    // as `quorra-confined` sends them (ADR 4301), so the settling is inside `open_command_ms`.
+    let commanding = Instant::now();
+    let opened = confined
+        .handle_all(&[no_viewport(), restrict(), command])
+        .expect("an open crosses");
+    let command = ms(commanding);
+    let cold_open = ms(began);
+    // The empty viewport again, which the worker already has.
+    let crossing = Instant::now();
+    no_viewport_yet(confined);
+    let round_trip = ms(crossing);
+    print_figures(&[
+        ("open_file_ms", file),
+        ("open_command_ms", command),
+        ("round_trip_ms", round_trip),
+    ]);
+    (opened, cold_open)
+}
+
 /// The confined host: `quorra-confined`'s sequence, one process and its worker.
 fn child_confined(path: &Path) {
     let starting = std::thread::spawn(|| {
@@ -598,10 +653,7 @@ fn child_confined(path: &Path) {
     let began = Instant::now();
     let (mut confined, worker_start) = starting.join().expect("the worker's start ends");
     let worker_wait = ms(began);
-    no_viewport_yet(&mut confined);
-    confined.handle(&restrict()).expect("a restriction crosses");
-    let opened = confined.handle(&open(path)).expect("an open crosses");
-    let cold_open = ms(began);
+    let (opened, cold_open) = open_confined(&mut confined, path, began);
     let pages = pages_of(&opened);
     // Page one's interpretation, as `quorra-confined` asks for it after its open (ADR 4271): in
     // `first_page_ms`, where the in-process arm's interpretation of it is too.
@@ -700,13 +752,16 @@ fn child_confined(path: &Path) {
 /// size would have page one interpreted inside `Command::Open`, at a size nobody asked for, where
 /// the in-process window's `Viewer::new(0, 0, 1.0)` interprets nothing until its first `Resize`.
 fn no_viewport_yet(confined: &mut Confined) {
-    confined
-        .handle(&Command::Resize {
-            width: 0,
-            height: 0,
-            scale: 1.0,
-        })
-        .expect("a resize crosses");
+    confined.handle(&no_viewport()).expect("a resize crosses");
+}
+
+/// The command [`no_viewport_yet`] sends.
+fn no_viewport() -> Command {
+    Command::Resize {
+        width: 0,
+        height: 0,
+        scale: 1.0,
+    }
 }
 
 /// Tells the worker the host rests, as `quorra-confined` does, until the read it started has been

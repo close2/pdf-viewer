@@ -13,6 +13,27 @@ use crate::arguments::{brief, file_name};
 use crate::exchange::Held;
 use crate::{DOCUMENT, Host};
 
+/// A line this window prints of an event, as the reader's terminal is given it: escaped and
+/// bounded by [`viewer_host::untrusted::said`].
+///
+/// **Every line, not only the ones known to carry a worker's string**: an event's strings are the
+/// worker's whole — a refusal, a restriction's note, a file's name, a script's console line — and
+/// a note an honest worker passes on can be text the document wrote. A compromised worker that
+/// chose them could otherwise write an escape sequence (OSC 52 sets the clipboard) or a
+/// bidirectional override onto the reader's terminal (review 2466 B03, review 2385 W02, ADR 4040).
+/// The window's own words pass through unchanged, because they hold no character it escapes.
+pub(crate) fn said_of_the_worker(line: &str) -> String {
+    viewer_host::untrusted::said(line, viewer_host::untrusted::SENTENCE_BYTES)
+}
+
+/// Prints one line on the reader's terminal as [`said_of_the_worker`] gives it: the one way this
+/// file's event arms print.
+macro_rules! say {
+    ($($line:tt)*) => {
+        eprintln!("{}", said_of_the_worker(&format!($($line)*)))
+    };
+}
+
 impl Host {
     /// Sends one command, hands its events on, and pulls the frame the view now shows — or, while
     /// the worker is busy, holds it to be sent once the worker answers (ADR 1827).
@@ -65,7 +86,7 @@ impl Host {
             // preview: the worker interprets for paper and this window shows what it sends
             // (ADR 1180).
             Event::Printing { pages, .. } => {
-                eprintln!(
+                say!(
                     "note: the confined viewer granted a print operation over {pages} page(s), \
                      which this window never asked for"
                 );
@@ -74,16 +95,14 @@ impl Host {
             // being a choice of rows it does not offer and an editable one a text box, so it
             // sends no `Command::OpeningList` and the grant never arrives (ADR 2791).
             Event::ListOpens { field, .. } => {
-                eprintln!(
+                say!(
                     "note: the confined viewer granted the drop-down list of field {field:?}, \
                      which this window never asked for and does not draw"
                 );
             }
             // The same for a conversion's grant: `Command::Archive` never crosses (ADR 1954).
             Event::Archiving { .. } => {
-                eprintln!(
-                    "note: the confined viewer granted a conversion this window never asked for"
-                );
+                say!("note: the confined viewer granted a conversion this window never asked for");
             }
             Event::OpenFailed { reason, .. } => {
                 // The worker survives an open it refused; only this document is over.
@@ -142,7 +161,7 @@ impl Host {
             // (`viewer_confined`'s module documentation). Arriving here would mean the protocol
             // changed under this window, which is worth a sentence and not a crash.
             Event::NeedsRender(_) => {
-                eprintln!("note: a render request crossed the confined boundary; ignored");
+                say!("note: a render request crossed the confined boundary; ignored");
             }
             Event::Damage(_) => {
                 self.ask_frame();
@@ -186,7 +205,7 @@ impl Host {
                     "this window supplies no file a document names, and has no dialogue to ask \
                      you about one. The document asked for {name}"
                 );
-                eprintln!("{}", viewer_host::policy::supply_note(purpose, &why));
+                say!("{}", viewer_host::policy::supply_note(purpose, &why));
                 self.dispatch(Command::Supply {
                     purpose,
                     bytes: None,
@@ -197,7 +216,7 @@ impl Host {
             // named it, and this window holds one (ADRs 1738, 2076).
             Event::SignaturePoliciesPublished { policies, .. } => {
                 for policy in &policies {
-                    eprintln!(
+                    say!(
                         "{}",
                         viewer_host::policy::signature_policy_declined(
                             policy,
@@ -230,36 +249,36 @@ impl Host {
                         )
                     }
                 };
-                eprintln!("note: {why}");
+                say!("note: {why}");
             }
-            Event::Saved { bytes, .. } => eprintln!("{}", self.write_saved(&bytes)),
+            Event::Saved { bytes, .. } => say!("{}", self.write_saved(&bytes)),
             // ADR 4219's offer answers the save this window asked for, and is said: this window
             // has no dialogue to put the save chooser in.
             Event::FreshCopyOffered { refusal, .. } => {
                 self.saves_owed = self.saves_owed.saturating_sub(1);
-                eprintln!(
+                say!(
                     "note: {refusal}; this window offers no copy, and the GTK, Qt and Windows \
                      windows write one encrypted afresh"
                 );
             }
-            Event::FreshCopy { bytes, .. } => eprintln!(
+            Event::FreshCopy { bytes, .. } => say!(
                 "note: the confined viewer sent a copy of {} bytes that this window never asked \
                  for, and nothing was written",
                 bytes.len()
             ),
             Event::Extracted { .. } => {
-                eprintln!("note: the confined viewer sent bytes this window never asked for");
+                say!("note: the confined viewer sent bytes this window never asked for");
             }
             Event::Refused { notes, .. } => {
                 for note in notes {
-                    eprintln!("refused by the document's restrictions: {note}");
+                    say!("refused by the document's restrictions: {note}");
                 }
             }
             // The other two of `CLAUDE.md`'s four levels (ADR 0814), at the levels
             // `--restrictions=` set (ADR 3042): a refusal is said, and a warning is said after the
             // operation it was about.
             Event::Warned { notes, .. } => {
-                eprintln!("note: {}", viewer_host::warned(&notes));
+                say!("note: {}", viewer_host::warned(&notes));
             }
             // This window has no copy gesture, so nothing here sends `Command::Copy` and this
             // cannot arrive; the arm exists because `doc/ui-boundary.md`'s rule is that a message
@@ -270,7 +289,7 @@ impl Host {
                 ..
             } => {
                 if let Some(copied) = viewer_host::copied(logical, &page_order) {
-                    eprintln!(
+                    say!(
                         "note: copied {} characters in {}",
                         copied.text.chars().count(),
                         copied.order
@@ -297,7 +316,7 @@ impl Host {
             // hands its worker no runner. Answered `no` where it does, for the arm above's reason
             // (ADR 1616).
             Event::AskingToRunScripts { document, .. } => {
-                eprintln!(
+                say!(
                     "note: {SCRIPTS_PINNED}",
                     SCRIPTS_PINNED = viewer_host::SCRIPTS_PINNED
                 );
@@ -311,7 +330,7 @@ impl Host {
             // and answers as a closed dialogue does, rather than hold the script until its wait
             // runs out (ADR 1628).
             Event::ScriptAsking { document, .. } => {
-                eprintln!("note: {}", viewer_host::script_asks::UNANSWERABLE);
+                say!("note: {}", viewer_host::script_asks::UNANSWERABLE);
                 self.dispatch(Command::AnswerScript {
                     document,
                     answer: viewer_core::ScriptAnswer::Unanswerable,
@@ -323,7 +342,7 @@ impl Host {
             // Pinned to `off`, this window's worker runs no script that could ask for a sound; the
             // arm says so rather than receiving a newer worker's event in silence (ADR 1702).
             Event::Beep { document, sound } => {
-                eprintln!(
+                say!(
                     "note: {}",
                     viewer_host::script_timers::unplayed(
                         &format!("document {}", document.0),
@@ -348,7 +367,7 @@ impl Host {
                 document,
                 annotation,
                 operation,
-            } => eprintln!(
+            } => say!(
                 "note: document {}: {}",
                 document.0,
                 viewer_host::sound::unassociated(annotation, operation)
@@ -356,7 +375,7 @@ impl Host {
             // Pinned to `off` as for a sound; the arm says so rather than receiving a newer
             // worker's event in silence (ADR 1771).
             Event::Console { document, request } => {
-                eprintln!(
+                say!(
                     "note: {}",
                     viewer_host::script_timers::console(
                         &format!("document {}", document.0),
@@ -365,7 +384,7 @@ impl Host {
                 );
             }
             Event::ScriptQuestionWithdrawn { .. } => {
-                eprintln!(
+                say!(
                     "note: a script's question was withdrawn, and this window had answered it \
                      already: it has no dialogue for a document's script"
                 );
@@ -374,9 +393,9 @@ impl Host {
                 for note in notes {
                     match page {
                         Some(page) => {
-                            eprintln!("page {}: {note}", page.saturating_add(1));
+                            say!("page {}: {note}", page.saturating_add(1));
                         }
-                        None => eprintln!("document: {note}"),
+                        None => say!("document: {note}"),
                     }
                 }
             }
@@ -434,7 +453,7 @@ impl Host {
                 // Stop asking and leave the window open — `viewer_host::password`'s rule: no
                 // host may make `Exhausted` mean the window closes. A file a document named is
                 // declined to the worker that holds it, and the window's own stays.
-                eprintln!("note: {}", viewer_host::password::EXHAUSTED);
+                say!("note: {}", viewer_host::password::EXHAUSTED);
                 if self.decline_the_prompted() {
                     return;
                 }
