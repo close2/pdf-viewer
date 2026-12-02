@@ -1,0 +1,79 @@
+[
+ {
+  "id": "2472-T01",
+  "severity": "high",
+  "kind": "partial-output-committed",
+  "clauses": [],
+  "principle": "A1413 and ADR 3812/4131 (an output is put in place only whole, or not at all); CLAUDE.md principle 1 (no silent loss)",
+  "summary": "split writes each piece to its own sink. Where the sink opened and Protect::write then failed, the piece becomes Problem::Declined and is pushed to report.refused, and the other pieces go on. apply_protected therefore returns Ok, and convert calls sinks.commit(). FileSinks::commit renames every output staged in the pass, and Staged holds every name that was opened, the failed piece's among them. So the hidden file of a piece that stopped part-way through serialisation is renamed onto its name. It is truncated or empty, and it replaces whatever file the name held. The report says that piece was refused and the run exits 5, yet a broken PDF is left under the name. The confined route behaves the same: the worker sends SINKS_COMMIT after the same Ok, and the broker's OpenedSinks commits every sink it opened. Nothing in Sinks can take back a single output, so a verb that declines one output after opening its sink cannot keep it out of the commit.",
+  "code": "crates/pdf-transform/src/split.rs:793-827 (sink opened, then Protect::write fails -> Problem::Declined), :645 (Declined -> report.refused, run continues); crates/pdf-transform/src/bin/quorra-transform.rs:851-866 (Ok -> sinks.commit()); crates/pdf-transform/src/bin/quorra-transform/files.rs:209-236 (open stages), :251-291 (commit places every staged output); crates/pdf-transform/src/lib.rs:207-233 (Sinks has open and commit, no discard of one output); crates/pdf-transform/src/confined.rs:1069-1078 (broker commits on SINKS_COMMIT)",
+  "evidence": "Read only. Problem::Sink returns Err from the whole verb, so its sinks are dropped and nothing is placed. Problem::Declined after open is the one path that returns Ok while a staged file is incomplete. The serializer writes as it walks (files.rs module comment, lines 4-6), so a refusal raised inside Protect::write comes after bytes have been written.",
+  "first_test": "pdf-transform bin test, in files.rs or a split integration test through FileSinks: split a three-page document into single pages with -o out-%d.pdf, where piece 2 cannot be written (a page whose stream the serializer refuses, or a Protect that fails for one piece). Put a file reading 'keep' at out-2.pdf first. Assert that the run's report refuses piece 2, that out-2.pdf still reads 'keep', that out-1.pdf and out-3.pdf are whole, and that no .partial file is left. Today out-2.pdf holds the truncated piece.",
+  "fix_group": "cli-outputs-whole"
+ },
+ {
+  "id": "2472-T02",
+  "severity": "high",
+  "kind": "cut-short-copy-replaces-a-page",
+  "clauses": [
+   "ISO 32000-2 7.5.6",
+   "ISO 32000-2 C.4"
+  ],
+  "principle": "A1532 and RFC 0003 section 5.4 (flush is the commit point, validation is what stops a torn copy); brief priority: data loss; trap 5 (unsupported input stays loud)",
+  "summary": "commit.rs grounds the face's safety on one sentence: 'A truncated PDF copied into pages/ does not open, so the insertion is refused and the document is unchanged.' That premise does not hold. When pdf-syntax cannot use a file's table it rebuilds it from the objects' own headers (§C.4; Document::was_recovered). insert_pages and the new replace_page both accept such a document and only add a warning (report_recovered, update.rs:859). The FUSE face commits on every flush, and the kernel flushes a killed writer's descriptors. So a cp onto pages/0004.pdf that is interrupted after the catalog, the page tree and one page of the source have arrived now replaces page 4 with whatever the rebuild recovered. The person's real page leaves the tree: its bytes stay in the file, but only a rewrite can bring the page back. The warning reaches no cp. If a duplicate of the descriptor closes first (ADR 4136's case), the writer's own close, which carries the whole file, is refused InsertedAlready, because a ReplacePage that has been filed cannot be filed again. The page then stays replaced by the cut-short copy. There is a second way in. An open for writing that never truncates, such as dd conv=notrunc or a program that patches in place, stages an empty file. Its writes at a non-zero offset are zero-filled in front, and the result is read as a whole document, which again sends the reader to the rebuild. Before ADR 4231/4232 the same input was an insertion, which adds pages; a replacement removes the page the person saw.",
+  "code": "crates/pdf-vfs/src/commit.rs:29-35 (the premise); crates/pdf-transform/src/update.rs:859-871 (report_recovered: a warning), :880-990 (replace_page calls it at :983 and frees the victim); crates/pdf-vfs/src/writing.rs:308-430 (flush commits whatever is staged; :344-346 InsertedAlready for a filed ReplacePage), :196-235 (write_at zero-fills a gap); crates/pdf-fuse/src/lib.rs:416-428 (any open for writing of a listed page is create_replacing), :558 (flush); crates/pdf-syntax/tests/cross_references.rs:138-151 (the rebuild opens a file whose table is unusable)",
+  "evidence": "Read only. The worker's ReplacePage query opens the staged bytes with Source::new and runs update::Edit::ReplacePage (worker.rs:877-889). Nothing on the way refuses an incoming document that was_recovered. The KIO face is not affected: its put releases without flushing when readData fails (pdfworker.cpp:665-668).",
+  "first_test": "pdf-vfs test (a_face.rs style, MemoryBacking): build a five-page document and a two-page source. Truncate the source just after its second page object, before its xref and trailer, and confirm that Document::open of the cut bytes is Ok with was_recovered() true and at least one page. Through Vfs::create_replacing('/pages/0004.pdf'), write the cut bytes, then flush. Assert that the flush is refused and that the document's bytes are unchanged. Today it commits, and page 4 is the recovered page. A second case writes the whole source at offset 4096 of a fresh replacement handle, with no truncate, and asserts the same refusal.",
+  "fix_group": "vfs-replace-validation"
+ },
+ {
+  "id": "2472-T03",
+  "severity": "medium",
+  "kind": "panic-path-inert-in-release",
+  "clauses": [],
+  "principle": "A1412 / ADR 4048 (a panic is status 6); ADR 3812 (staged outputs are removed by Drop on failure); CLAUDE.md principle 1",
+  "summary": "main wraps route::route in std::panic::catch_unwind and maps a caught panic to Exit::CouldNotRun, so that a panic is status 6 and not 101. The workspace's [profile.release] sets panic = \"abort\", and the installed quorra-transform is a release build. Under abort, catch_unwind catches nothing. The process dies on SIGABRT: a shell sees 134, not 6, and no JSON failure report is printed. No destructor runs either, so FileSinks::drop does not remove the pass's .<name>.<pid>-<n>.partial files. A panic inside commit also leaves .kept files without the take-back running. ADR 4048's status and ADR 3812's cleanup are therefore true only of dev and test builds, which unwind, and those are the builds its tests run in.",
+  "code": "crates/pdf-transform/src/bin/quorra-transform.rs:668-673 (catch_unwind); Cargo.toml:762-765 ([profile.release] panic = \"abort\"); crates/pdf-transform/src/bin/quorra-transform/files.rs:375-388 (Drop removes staged files)",
+  "evidence": "Read only. No std::panic::set_hook in crates/pdf-transform/src/bin calls process::exit. [profile.fuzz] is the only profile that sets unwind.",
+  "first_test": "An integration test that runs the release-profile binary (or builds the bin with panic=abort) on a command line forced to panic, for example a debug-only hook that panics after the first sink write. Assert exit status 6 and that the output directory holds no .partial file. Today the status is 134 (signal 6) and the .partial file stays. Possible fixes are a panic hook that removes the staged names and calls process::exit(6), or panic = \"unwind\" for this binary's profile, priced by the size and speed of the binary.",
+  "fix_group": "cli-outputs-whole"
+ },
+ {
+  "id": "2472-T04",
+  "severity": "medium",
+  "kind": "input-not-guarded",
+  "clauses": [],
+  "principle": "A1413 ('Never replace an input file (matched by device and inode ...)'); brief priority: data loss",
+  "summary": "route::guard builds the Guard's inputs from the positional arguments only. Several flags also name files the run reads: --attach (whose payload is written into the document), --config, --output-intent-profile, --font, the pack files and a profile's press. None of them is in the Guard. 'attachments in.pdf --attach notes.odt -o notes.odt' therefore reads notes.odt, embeds it, and renames the output PDF over notes.odt without --replace-input. The person's file is gone and survives only as an embedded stream. The same holds for a --config or ICC profile named as -o. A1413's answer is about input files in general, not positional ones.",
+  "code": "crates/pdf-transform/src/bin/quorra-transform/route.rs:53-70 (guard: arguments.positional only); crates/pdf-transform/src/bin/quorra-transform.rs:2599-2616 (attach_action reads --attach FILE), :2120-2132 (--config), :2175-2186 (--output-intent-profile), :1490-1505 (--font), :1585-1615 (pack files), :1785-1795 (press)",
+  "evidence": "Read only. Guard::admits compares a name with self.inputs, and self.inputs is exactly what guard() passes in.",
+  "first_test": "quorra-transform bin test through FileSinks and the in-process route: write notes.txt reading 'mine', then run 'attachments in.pdf --attach notes.txt -o notes.txt'. Assert usage status 1 with the A1413 sentence, and that notes.txt still reads 'mine'. Repeat with --config c.toml -o c.toml. Today both are replaced.",
+  "fix_group": "cli-guard-inputs"
+ },
+ {
+  "id": "2472-T05",
+  "severity": "medium",
+  "kind": "rename-without-sync",
+  "clauses": [],
+  "principle": "A1413 / ADR 4131 (an input or an existing file is replaced whole or not at all); brief priority: data loss",
+  "summary": "FileSinks writes each output through a BufWriter on a plain File, and commit renames the hidden file onto its name. Nothing calls sync_all on the file before the rename or on the directory after it; the one sync is in place_without_replacing's copy fallback. A rename is atomic for a running system, but after a power loss or a kernel crash the name can hold a zero-length or partial file while the earlier file is already unlinked. ext4 with noauto_da_alloc and XFS both show this. The file at stake is the one the person named: the input itself under --replace-input, or a redacted or archived file over the earlier one. pdf-vfs's replace.rs makes exactly this argument and syncs both ('Synced before the rename, because a rename that published bytes not yet on the disk would have moved the window it exists to close'). So the tree holds two rules for one operation.",
+  "code": "crates/pdf-transform/src/bin/quorra-transform/files.rs:230-235 (File + BufWriter, never synced), :305-326 (place: keep, then rename), :282-288 (kept link removed after commit); compare crates/pdf-vfs/src/replace.rs:142-183",
+  "evidence": "Read only. grep for sync_all/sync_data in crates/pdf-transform/src/bin finds only files.rs:165 (the copy fallback).",
+  "first_test": "A unit test cannot simulate the crash, so the first test is structural: files.rs gets a test seam (a Sinks wrapper recording calls, or a cfg(test) hook) that asserts sync_all ran on each staged file before its rename and on the directory after it. A measurement goes beside it: the cost of the two syncs for split of a 1 000-page document on the NVMe build disk, written into the fix's ADR.",
+  "fix_group": "cli-outputs-whole"
+ },
+ {
+  "id": "2472-T06",
+  "severity": "low",
+  "kind": "fix-incomplete",
+  "clauses": [
+   "ISO 32000-2 7.9.6"
+  ],
+  "principle": "review 2395's F12 and ADR 4135 (a name the document spells exactly is claimed before a made one)",
+  "summary": "inventory::attachments sorts the claims so that exact spellings come first, but it gives out suffixed names while it walks that order. The suffix of an earlier duplicate can therefore take a later file's exact spelling. A document filing 'a', 'a' and 'a~2' lists the second 'a' as 'a~2' and the document's own 'a~2' as 'a~2~2'. A foreign update that removes the second 'a' moves the name 'a~2' back to the document's 'a~2' file. So a name moves between files after an unrelated edit, which is F12's harm, and ADR 4135 promised it could not happen for a name the document spells exactly.",
+  "code": "crates/pdf-vfs/src/inventory.rs:169-210 (one pass: claim or suffix in sorted order)",
+  "evidence": "Read only, traced by hand. All three spellings are exact, so the sort is by name: 'a' (0), 'a' (1), 'a~2' (2). The second 'a' takes next_suffix['a'] = 2, which gives 'a~2'. '~' passes sanitise, so 'a~2' is its own safe name and is already taken.",
+  "first_test": "pdf-vfs inventory test: an inventory of 'a', 'a', 'a~2'. Assert that the third file is listed as 'a~2' and the second as a suffix no exact spelling holds. Then drop the second 'a' and assert that 'a~2' still names the same file. Fix: claim every exact spelling in a first pass, then give suffixes in a second.",
+  "fix_group": "vfs-attachment-names"
+ }
+]
