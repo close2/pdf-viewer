@@ -1,0 +1,123 @@
+[
+ {
+  "id": "2482-I01",
+  "severity": "medium",
+  "kind": "instrument-passes-on-regression",
+  "clauses": [
+   "6.3.2.2"
+  ],
+  "principle": "CLAUDE.md principle 1 (no silent error swallowing); trap 5 (unsupported input must stay loud); ISO 32000-2 §6.3.2.2 (a rendering processor renders the page contents as defined)",
+  "summary": "quorra-draw keeps only `.display_list` of the page's Interpretation and drops `unsupported`, the list of what could not be drawn. A page whose interpretation reports a feature it could not draw is written as a PNG with exit 0 and no word on standard error, so the portable suite's `quorra-gpu` adapter judges an incomplete page as a complete drawing. The module comment says the command is `quorra-transform render`'s device half, with 'the same interpretation', and `quorra-transform render` carries every `unsupported` entry out as a per-page warning.",
+  "code": "crates/quorra-draw/src/main.rs:199-200 (`interpret_with_fonts(...).display_list`); crates/quorra-draw/src/main.rs:1-40 (the module comment: exits 0/1/2/4, 'the same interpretation'); crates/pdf-model/src/content/report.rs:767-768 (`unsupported`: 'What could not be drawn. Empty means the page is complete.'); crates/pdf-transform/src/render.rs:459-460, 747-757 (the transform's render keeps them as warnings)",
+  "evidence": "main.rs:199-200 reads `let list = pdf_model::content::interpret_with_fonts(&document, &page, &view, &FontCache::new()).display_list;` and nothing else of the Interpretation is read anywhere in the file (grep -n unsupported crates/quorra-draw/src/main.rs finds nothing). The exit statuses the module comment lists have no case for 'drawn, but incompletely'. The only device-side refusal reported is `rasterize`'s Err, which is the backend's, not the interpreter's.",
+  "first_test": "crates/quorra-draw/tests/draws.rs (new): an_incomplete_page_is_said_on_standard_error — the half-red fixture with one construct the interpreter reports in `Interpretation::unsupported` (an `Unsupported::Operator` or `Unsupported::Image` case reachable from a four-object file) appended to its content; assert the run's standard error names it (and, if the fix chooses a status for it, that status), where today it is silent with exit 0.",
+  "fix_group": "instrument-loudness"
+ },
+ {
+  "id": "2482-I02",
+  "severity": "medium",
+  "kind": "instrument-passes-on-regression",
+  "clauses": [],
+  "principle": "ADR 0004 ('The GPU tests fail rather than skip when no adapter is present'); habit: a number from an instrument that has never fired is not a finding",
+  "summary": "quorra-draw's one drawing test returns, and so passes, when the binary exits 1 with 'no graphics device' on standard error. That is exactly what `QuorraRasterizer::new_headless` failing produces, so a regression in render-raster's headless bring-up, the adapter selection or the lock hook turns the only end-to-end test of the device command green. The same shape in viewer-device was filed as 2479's finding; this is a separate instance in a crate 2479 did not read.",
+  "code": "crates/quorra-draw/tests/draws.rs:78-86 (`if done.status.code() == Some(1) && stderr.contains(\"no graphics device\") { println!(\"skipped: ...\"); return; }`); crates/quorra-draw/src/main.rs:205-206 (Failure::Device from new_headless)",
+  "evidence": "draws.rs:82-85 returns before any assertion. ADR 0004 line 28: 'A skipped GPU suite is worse than a failing one: it reports success while verifying nothing'. The server VM has a hardware adapter and lavapipe, so the skip is never the honest answer here.",
+  "first_test": "crates/quorra-draw/tests/draws.rs: a_page_is_drawn_at_its_size_in_dots_and_its_colour fails rather than returns when no device comes up; the planted check is to run it with `VK_ICD_FILENAMES` naming no file and `WGPU_BACKEND=vulkan` and see it fail (today it prints 'skipped' and passes).",
+  "fix_group": "device-tests-fail-not-skip"
+ },
+ {
+  "id": "2482-I03",
+  "severity": "low",
+  "kind": "instrument-passes-on-regression",
+  "clauses": [
+   "13.3"
+  ],
+  "principle": "trap 13 (an uncalibrated instrument's clean answer is a silence); A946 and RFC 0015 (sound tested on the loopback or a stand-in device, never the reader's hardware)",
+  "summary": "The one test that runs the real helper program passes on both outcomes: the device opened, or a non-empty sentence saying it did not. A helper whose `open` always fails, or a cpal or ALSA change that never finds a device, keeps it green. It also opens whatever default output the machine running `cargo test` has, the real card on a desktop, rather than a named stand-in. The instrument that does use a stand-in (`viewer-host/tests/audio_in_use.rs`, ALSA's `file` plugin or `snd-aloop`) is `#[ignore]` and runs only from `tools/audio-in-use.sh`.",
+  "code": "crates/quorra-sound/tests/pipe.rs:305-318 (the_helper_program_answers_over_its_pipes: `Ok(helper) => ..., Err(HelperError::NoDevice(why)) => assert!(why.chars().next().is_some())`); crates/quorra-sound/src/bin/quorra-sound.rs:46-59 (`open`: cpal's default host and default output device)",
+  "evidence": "pipe.rs's module comment says 'the build machine has none, so that run proves the program's protocol and its refusal, never a sound'. So the open branch has never been exercised by the test suite, and its assertion (`rate > 0 && channels > 0`) is not reached on the machine that runs it. Nothing selects the device: no ALSA_CONFIG_PATH or `pcm.!default` is set for the child.",
+  "first_test": "crates/quorra-sound/tests/pipe.rs (new): the_helper_program_opens_a_named_null_device — write an ALSA configuration whose `pcm.!default` is `type null` into a temporary directory, start the helper with `ALSA_CONFIG_PATH` naming it, and assert `Helper::spawn` returns Ok with a non-zero format. Plant: point the configuration at a PCM that does not exist and see it fail.",
+  "fix_group": "sound-helper-tests"
+ },
+ {
+  "id": "2482-I04",
+  "severity": "low",
+  "kind": "instrument-blind-spot",
+  "clauses": [],
+  "principle": "CLAUDE.md principle 4 (a comment states what is); trap 13",
+  "summary": "The structural similarity is computed on luminance multiplied by alpha, which is the pixel composited onto black. A dark mark on a transparent raster therefore has the same luminance as no mark (0 either way), and the two compare as structurally identical. The comment says the opposite in general: 'a region drawn in one rendering and left empty in the other registers as a structural difference'. That holds only for marks lighter than black. Today every page raster a gate compares is opaque (a backend imposes the page on §11.4.7's white), so this is latent. A transparent raster, such as a group or soft-mask target or a backend that stops imposing white, would lose SSIM's sensitivity to exactly the missing-glyph case it exists for. Only the mean and the worst tile, through the alpha channel, would still see it.",
+  "code": "crates/raster-compare/src/ssim.rs:297-319 (the comment and `luminance_into`: `(0.2126 r + 0.7152 g + 0.0722 b) * alpha`)",
+  "evidence": "With alpha 0 the product is 0 whatever the colour; with an opaque black pixel the luminance is 0 too. So an opaque black square over a transparent raster and the bare transparent raster give equal luminance planes, and `index_of` returns 1.0 at every pixel.",
+  "first_test": "crates/raster-compare/src/lib.rs tests (new): a_black_mark_on_a_transparent_raster_is_a_structural_difference — compare a 64 x 64 raster of [0,0,0,0] with the same raster carrying an opaque black 16 x 16 square; assert worst_tile_similarity < 0.5. Today it is 1.0.",
+  "fix_group": "raster-compare-fail-closed"
+ },
+ {
+  "id": "2482-I05",
+  "severity": "low",
+  "kind": "fail-open-default",
+  "clauses": [],
+  "principle": "CLAUDE.md principle 1 (every error typed and propagated; no panic outside proven-infallible cases)",
+  "summary": "compare_with_tile checks the two rasters' width, height and format, but not that `data` holds width x height x 4 bytes. A short buffer panics on an index inside the hot loop; it is not returned as a CompareError. A long one is compared only over its first width x height x 4 bytes. And where the banded similarity map yields no entry for a pixel, the pixel is counted as perfectly similar (`unwrap_or(1.0)`). A defect in `Bands::rows` that returned a short slice would make every affected tile read 1.0, which is the passing value. Neither is reached by today's producers. Both defaults sit on the passing side of a gate.",
+  "code": "crates/raster-compare/src/lib.rs:158-166 (the two checks), 197 (`band.get(in_band).copied().unwrap_or(1.0)`); crates/raster-compare/src/ssim.rs:118-133 (`rows` returns `&[]` where its slice is out of range); crates/pdf-render/src/backend.rs:175-184 (Raster's `data` is a public Vec with no constructor check)",
+  "evidence": "`Raster` has public fields and no invariant on `data.len()`. ssim.rs:132 returns `self.out.get(start..end).unwrap_or(&[])`, and lib.rs:197 turns each missing entry into 1.0.",
+  "first_test": "crates/raster-compare/src/lib.rs tests (new): a_raster_whose_data_does_not_fill_its_grid_is_an_error — width 2, height 2, 12 bytes on one side; assert a typed error (a new CompareError variant) where today the call panics. A second test drives the per-pixel accumulation with a short band (by a test-only seam) and asserts the tile is not counted as 1.0.",
+  "fix_group": "raster-compare-fail-closed"
+ },
+ {
+  "id": "2482-I06",
+  "severity": "low",
+  "kind": "wrong-derivation",
+  "clauses": [
+   "8.7.4.5.2",
+   "10.7.4"
+  ],
+  "principle": "CLAUDE.md principle 5 (a test's expected value derived, and its derivation stated correctly); trap 13 (plant the defect back)",
+  "summary": "sampled_shading's stated reason that its exact-value test can fail is off by a factor of two, and it puts the error in the wrong place. It says linear interpolation of the twelve-wave closed form between 128 samples is off by up to (1/127)^2/8 x (24 pi)^2 = 0.044 of full scale, eleven levels, 'at the waves' inflections'. But the wave is 0.5 + 0.5 sin(24 pi v), so its second derivative carries the 0.5. The bound is 0.022, about 5.6 levels, and interpolation error is largest at the extrema, where curvature peaks, and zero at the inflections. The render-cpu test that relies on it holds a tolerance of 3 levels. It does still fire on the old grid: a model of the 128-cell construction at the test's 20 sample points puts 15 of 20 over the tolerance at 1x and 14 of 20 at 4x. But the margin is about half what the comment states, and no test plants the 128-cell grid back to show the failure.",
+  "code": "crates/test-scenes/src/lib.rs:1452-1468 (sampled_colour_at's comment and closed form); crates/render-cpu/tests/all/sampled_shading.rs:10-15, 50-57 (the same 'eleven levels ... at the waves' inflections' and TOLERANCE = 3)",
+  "evidence": "python: h = 1/127; (h*h/8) * 0.5 * (24*pi)^2 = 0.02203 (5.62 levels). Interpolating cell centres (2i+1)/256 at the test's points (x = 30 + 17 s, y = 40 + 11 s, s = 0..19, scales 1 and 4) gives a worst error of 5 levels at 1x and 6 at 4x, and 15 and 14 points over 3.",
+  "first_test": "crates/render-cpu/tests/all/sampled_shading.rs (new): a_grid_fixed_at_128_cells_is_caught — a ColoursAtDeviceScale double that answers a 128 x 128 grid whatever is asked; render the scene with it and assert the existing comparison fails at the sample points (trap 13). Then correct both comments to 0.022 and 5.6 levels, at the extrema.",
+  "fix_group": "scene-derivations"
+ },
+ {
+  "id": "2482-I07",
+  "severity": "low",
+  "kind": "unguarded-escape",
+  "clauses": [],
+  "principle": "ADR 1075 and gate-ratchet's own crate comment ('Headroom is never the answer to \"the run is inconvenient\"... the reason goes beside the bound')",
+  "summary": "ceiling_with_headroom and floor_with_headroom are the two ways to hold a bound away from its population, and the reason is their contract. But they accept an empty `why` and any headroom, so the first use can loosen a ratchet with nothing printed beside it. Neither has a caller today (grep finds none outside the crate), so the first caller will be the one that meets the gap, and tools/conformance/tests/ratchets.rs checks only that a gate calls the crate, not what it passes.",
+  "code": "crates/gate-ratchet/src/lib.rs:174-216 (the two entry points), 122-146 (`hold`, which prints `why` but never reads it)",
+  "evidence": "`hold(..., headroom, Some(why))` prints 'slack s of h allowed - {why}' and asserts only `slack <= headroom`. A call `ceiling_with_headroom(\"x\", 0, 90, 90, \"\")` passes and prints a trailing dash.",
+  "first_test": "crates/gate-ratchet/src/lib.rs tests (new): #[should_panic] headroom_without_a_reason_is_refused — `ceiling_with_headroom(\"pages a reference declines\", 8, 10, 2, \"  \")`; today it passes.",
+  "fix_group": "ratchet-headroom"
+ },
+ {
+  "id": "2482-I08",
+  "severity": "low",
+  "kind": "wrong-comment",
+  "clauses": [
+   "8.7.4.3"
+  ],
+  "principle": "CLAUDE.md principle 4 (names say what things are; a comment states what is)",
+  "summary": "shading_background names its quadrants as if page y ran downward, and the page is y-up. Every backend flips it: ANTI_ALIAS_EDGES puts page y 100.5 on device row 99 of a 200-unit page. So the quadrant called 'Top left' (page y 10 to 95) is the bottom-left one on the raster, and 'Bottom left' is the top-left. BACKGROUND_STROKES pairs page y 52.5 with row 52, where the flip gives row 147; the pair is symmetric, so the constant is right and only the sentence is wrong. render-gpu's background test says its probe at device (15, 15) is 'inside the top-left quadrant's fill and left of the axial band's start'. It is page y 185: the mesh quadrant, in the sliver above the mesh. The assertions hold, because every probe still lands in a wash. But a round that plants a defect in 'the axial quadrant's wash', going by these comments, probes the mesh's, and trap 13's calibration then reads the wrong quadrant.",
+  "code": "crates/test-scenes/src/lib.rs:1655-1659 (BACKGROUND_STROKES), 1668, 1685, 1706, 1742 (the quadrant labels); crates/render-gpu/tests/headless_gpu.rs:975 (the probe's comment)",
+  "evidence": "lib.rs:1774-1775: 'Radial: the circle of radius 15 about (130.5, 100.5), on the row through its centre' is entry (145, 99), so device row = 200 - page y rounded down. Under that map (10..95) is device rows 105..190, the lower half. headless_gpu.rs:975 names (15, 15), which is page (15.5, 184.5), inside the square (10, 105, 95, 190) the scene calls 'Bottom left'. That square holds the mesh, whose extent leaves a sliver above it.",
+  "first_test": "crates/render-gpu/tests/headless_gpu.rs (amended): probe the axial quadrant's wash at device (15, 185), page y 15, and the mesh sliver separately, each named by the quadrant it is in. Then correct the four labels and BACKGROUND_STROKES' sentence.",
+  "fix_group": "scene-derivations"
+ },
+ {
+  "id": "2482-I09",
+  "severity": "low",
+  "kind": "derivation-unstated",
+  "clauses": [
+   "11.3.4",
+   "11.7.2",
+   "10.3.2"
+  ],
+  "principle": "CLAUDE.md principle 5 ('A test's expected value must be derivable from the specification, and its comment must say from where'; where the standard defines nothing, say so and document the choice as a choice)",
+  "summary": "four_component_page and the own-blending-space scenes are presented as checked 'against the clause's own arithmetic rather than against a golden file'. That is true of the blend and the averaging. But the absolute RGB the tests pin comes from PROCESS_INKS, a copy of the tree's chosen CMYK corner table (ADR 0484): (76, 66, 64), (35, 31, 32), (0, 173, 239) and (12, 88, 90). The test comments do not say that the numbers move if that choice moves. Separately, group_constructions.rs takes some expected values from `space.convert(...)`, the same pdf_render conversion the backend resolves through, so those assertions cannot disagree with the code they test. The half-ink pixel has an independent band (75..=77, ADR 0251), but the quarter-ink pixel at (80, 50) has none.",
+  "code": "crates/test-scenes/src/lib.rs:462-480 (PROCESS_INKS and its comment), 516-518 (the table of expected pixels); crates/render-cpu/tests/all/four_component_page.rs:4-5, 83-110; crates/render-cpu/tests/all/group_constructions.rs:372-394 (`space.convert` as the expectation, the independent band only on the half)",
+  "evidence": "Recomputed: the mean of PROCESS_INKS' 16 corners is (76.0, 66.1, 63.9); §11.3.5.3 Hue on the stated pair gives ink (0.9773, 0.2773, 0.5107) with K 0.4, which the table maps to (11.8, 87.7, 90.0). The arithmetic is right; its inputs are a choice under §10.3.2 rather than a clause.",
+  "first_test": "crates/render-cpu/tests/all/group_constructions.rs (amended): give the quarter-ink pixel at (80, 50) an independent figure computed from PROCESS_INKS by the test's own bilinear mean, as the half has ADR 0251's 76. In four_component_page.rs's module comment, name PROCESS_INKS and ADR 0484 as the source of the absolute values.",
+  "fix_group": "scene-derivations"
+ }
+]
