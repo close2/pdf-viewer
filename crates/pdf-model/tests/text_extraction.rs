@@ -54,8 +54,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use rayon::prelude::*;
-
 use pdf_syntax::{Document, Object};
 
 /// How the comparison scores one page.
@@ -554,17 +552,24 @@ fn the_text_we_draw_agrees_with_an_independent_extractor_across_the_pdfjs_corpus
     );
 
     let started = Instant::now();
-    let scored: Vec<(String, Option<(Score, bool)>)> = corpus
-        .par_iter()
-        .map(|path| {
+    // Each document on a thread of its own rather than as an item of the pool's `par_iter`: a pool
+    // thread waiting on a document's nested work (a JPEG decode, a render's strips) would run the
+    // next document on top of it, and the interpreter's depth bound counts one per stack (ADR 3941,
+    // ADR 4251).
+    let scored: Vec<(String, Option<(Score, bool)>)> = pdf_model::own_threads::map(
+        &corpus,
+        rayon::current_num_threads(),
+        || (),
+        |(), _, path| {
             let name = path
                 .file_name()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
             (name, score_and_completeness(path))
-        })
-        .collect();
+        },
+    )
+    .expect("the walk's threads start");
 
     let (mut skipped, mut incomplete) = (0usize, 0usize);
     let (mut total_matched, mut total_words) = (0usize, 0usize);
@@ -879,9 +884,15 @@ fn the_text_we_draw_agrees_with_pdfboxs_frozen_extraction() {
     }
 
     let started = Instant::now();
-    let scored: Vec<(String, Option<Scored>)> = corpus
-        .par_iter()
-        .map(|frozen| {
+    // Each document on a thread of its own rather than as an item of the pool's `par_iter`: a pool
+    // thread waiting on a document's nested work (a JPEG decode, a render's strips) would run the
+    // next document on top of it, and the interpreter's depth bound counts one per stack (ADR 3941,
+    // ADR 4251).
+    let scored: Vec<(String, Option<Scored>)> = pdf_model::own_threads::map(
+        &corpus,
+        rayon::current_num_threads(),
+        || (),
+        |(), _, frozen| {
             let name = frozen
                 .path
                 .file_name()
@@ -889,8 +900,9 @@ fn the_text_we_draw_agrees_with_pdfboxs_frozen_extraction() {
                 .to_string_lossy()
                 .into_owned();
             (name, score_frozen(frozen))
-        })
-        .collect();
+        },
+    )
+    .expect("the walk's threads start");
 
     let (mut skipped, mut incomplete) = (0usize, 0usize);
     let (mut total_matched, mut total_words) = (0usize, 0usize);
@@ -2396,10 +2408,17 @@ fn the_word_boxes_we_place_agree_with_the_references() {
     let work_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("extract");
 
     let started = Instant::now();
-    let contributions: Vec<Contribution> = corpus
-        .par_iter()
-        .map(|path| judge_against_poppler(path, &cache, &work_dir))
-        .collect();
+    // Each document on a thread of its own rather than as an item of the pool's `par_iter`: a pool
+    // thread waiting on a document's nested work (a JPEG decode, a render's strips) would run the
+    // next document on top of it, and the interpreter's depth bound counts one per stack (ADR 3941,
+    // ADR 4251).
+    let contributions: Vec<Contribution> = pdf_model::own_threads::map(
+        &corpus,
+        rayon::current_num_threads(),
+        || (),
+        |(), _, path| judge_against_poppler(path, &cache, &work_dir),
+    )
+    .expect("the walk's threads start");
 
     let mut refusals: BTreeMap<Refusal, usize> = BTreeMap::new();
     let mut judged = 0usize;
@@ -2756,7 +2775,17 @@ fn the_selection_bounds_against_the_references_own_spread() {
     };
 
     let started = Instant::now();
-    let spreads: Vec<Spread> = corpus.par_iter().map(|path| spread_of(path)).collect();
+    // Each document on a thread of its own rather than as an item of the pool's `par_iter`: a pool
+    // thread waiting on a document's nested work (a JPEG decode, a render's strips) would run the
+    // next document on top of it, and the interpreter's depth bound counts one per stack (ADR 3941,
+    // ADR 4251).
+    let spreads: Vec<Spread> = pdf_model::own_threads::map(
+        &corpus,
+        rayon::current_num_threads(),
+        || (),
+        |(), _, path| spread_of(path),
+    )
+    .expect("the walk's threads start");
 
     let mut refusals: BTreeMap<Refusal, usize> = BTreeMap::new();
     let mut judged = 0usize;

@@ -292,6 +292,14 @@ fn what_came_back(said: &str) {
         // would have made it five.
         "put onto 0002 without overwrite: already exists 1",
         "put onto 0002 with overwrite: replaced",
+        // Both jobs are told what the overwrite stages, in the core's answer to
+        // `quorra_vfs_overwrite_meaning` (ADR 4241, ADR 4253): the refused one before its
+        // "replace?" question, the replacing one as it runs. A replacement is one update
+        // (ADR 4239), which is what the sentence says.
+        "the job without overwrite was told: Writing over /pages/0002.pdf puts every page of the \
+         copied document in this page's place, as one update appended to the file.",
+        "the job with overwrite was told: Writing over /pages/0002.pdf puts every page of the \
+         copied document in this page's place, as one update appended to the file.",
         "after the overwrites: 4 page(s)",
         "after the insert: 5 page(s)",
         // Review 2395's F09: an upload past what one write may hold, refused by name.

@@ -73,7 +73,6 @@ use pdf_syntax::{Document, Limits, Object, SyntaxError};
 use pdf_transform::optimize::{OptimizePlan, Savings};
 use pdf_transform::render::{ImageFormat, RenderPlan, Sizing};
 use pdf_transform::{Budget, MemorySinks, Origin, Plan, Policy, Refusal, Secret, Source, apply};
-use rayon::prelude::{IntoParallelRefIterator, ParallelIterator};
 
 mod support;
 
@@ -880,6 +879,22 @@ fn census(tally: &Tally, files: usize, elapsed: std::time::Duration) {
     print_list("panicked", &tally.panicked);
 }
 
+/// [`examine`], with a panic recorded in the tally rather than ending the walk.
+fn examine_caught(path: &Path, tally: &Mutex<Tally>) {
+    let name = path.display().to_string();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        examine(path, tally);
+    }));
+    if let Err(payload) = outcome {
+        let what = payload
+            .downcast_ref::<&str>()
+            .map(ToString::to_string)
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "non-string panic payload".to_owned());
+        record(tally, |t| t.panicked.push((name, what)));
+    }
+}
+
 /// The walk.
 #[test]
 #[ignore = "corpus-scale: every document rewritten four ways, re-read, drawn twice and rewritten again; run explicitly under the gates profile"]
@@ -891,20 +906,17 @@ fn every_corpus_document_is_rewritten_smaller_and_says_the_same_thing() {
     };
     let tally = Mutex::new(Tally::default());
     let started = Instant::now();
-    files.par_iter().for_each(|path| {
-        let name = path.display().to_string();
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            examine(path, &tally);
-        }));
-        if let Err(payload) = outcome {
-            let what = payload
-                .downcast_ref::<&str>()
-                .map(ToString::to_string)
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "non-string panic payload".to_owned());
-            record(&tally, |t| t.panicked.push((name, what)));
-        }
-    });
+    // Each document on a thread of its own rather than as an item of the pool's `par_iter`: a pool
+    // thread waiting on a document's nested work (a JPEG decode, a render's strips) would run the
+    // next document on top of it, and the interpreter's depth bound counts one per stack (ADR 3941,
+    // ADR 4251).
+    pdf_model::own_threads::map(
+        &files,
+        rayon::current_num_threads(),
+        || (),
+        |(), _, path| examine_caught(path, &tally),
+    )
+    .expect("the walk's threads start");
     let elapsed = started.elapsed();
     let tally = tally.into_inner().expect("reported through the tally");
 

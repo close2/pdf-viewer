@@ -131,7 +131,6 @@ use std::time::Instant;
 use pdf_model::{Pages, interpret};
 use pdf_render::{Rasterizer as _, TargetSpec};
 use pdf_syntax::{Document, Limits, SyntaxError};
-use rayon::prelude::{IntoParallelRefIterator, ParallelIterator};
 use render_cpu::CpuRasterizer;
 use sha2::{Digest as _, Sha256};
 
@@ -541,10 +540,19 @@ fn the_first_page_of_every_tracked_document_draws_what_it_drew() {
     let held = held.unwrap_or_default();
 
     let started = Instant::now();
-    let measured: BTreeMap<String, Entry> = files
-        .par_iter()
-        .map(|path| (key_for(path), examine(path)))
-        .collect();
+    // Each document on a thread of its own rather than as an item of the pool's `par_iter`: a pool
+    // thread waiting on a document's nested work (a JPEG decode, a render's strips) would run the
+    // next document on top of it, and the interpreter's depth bound counts one per stack (ADR 3941,
+    // ADR 4251).
+    let measured: BTreeMap<String, Entry> = pdf_model::own_threads::map(
+        &files,
+        rayon::current_num_threads(),
+        || (),
+        |(), _, path| (key_for(path), examine(path)),
+    )
+    .expect("the walk's threads start")
+    .into_iter()
+    .collect();
     let seconds = started.elapsed().as_secs_f64();
     require_no_wall_clock_refusal();
 
@@ -743,10 +751,19 @@ fn every_first_page_drawn_in_strips_is_the_page_drawn_whole_within_the_bound() {
         return;
     };
     let started = Instant::now();
-    let measured: BTreeMap<String, Option<Division>> = files
-        .par_iter()
-        .map(|path| (key_for(path), divided(path)))
-        .collect();
+    // Each document on a thread of its own rather than as an item of the pool's `par_iter`: a pool
+    // thread waiting on a document's nested work (a JPEG decode, a render's strips) would run the
+    // next document on top of it, and the interpreter's depth bound counts one per stack (ADR 3941,
+    // ADR 4251).
+    let measured: BTreeMap<String, Option<Division>> = pdf_model::own_threads::map(
+        &files,
+        rayon::current_num_threads(),
+        || (),
+        |(), _, path| (key_for(path), divided(path)),
+    )
+    .expect("the walk's threads start")
+    .into_iter()
+    .collect();
     let seconds = started.elapsed().as_secs_f64();
     let past: BTreeMap<&str, (usize, u8)> = PAST_THE_BOUND
         .iter()

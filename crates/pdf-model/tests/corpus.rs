@@ -51,7 +51,6 @@ use pdf_model::Unsupported;
 use pdf_model::page::ContentIssue;
 use pdf_render::{Rasterizer, TargetSpec};
 use pdf_syntax::{Document, Limits, SyntaxError};
-use rayon::prelude::{IntoParallelRefIterator, ParallelIterator};
 
 #[path = "support/corpus_passwords.rs"]
 #[expect(
@@ -1703,7 +1702,17 @@ fn the_corpus_opens_interprets_and_rasterises() {
 
     let tally = Mutex::new(Tally::default());
     let started = Instant::now();
-    files.par_iter().for_each(|path| examine(path, &tally));
+    // Each document on a thread of its own rather than as an item of the pool's `par_iter`: a pool
+    // thread waiting on a document's nested work (a JPEG decode, a render's strips) would run the
+    // next document on top of it, and the interpreter's depth bound counts one per stack (ADR 3941,
+    // ADR 4251).
+    pdf_model::own_threads::map(
+        &files,
+        rayon::current_num_threads(),
+        || (),
+        |(), _, path| examine(path, &tally),
+    )
+    .expect("the walk's threads start");
     let elapsed = started.elapsed();
 
     let tally = tally.into_inner().expect("no examination panicked");

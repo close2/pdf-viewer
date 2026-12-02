@@ -89,7 +89,6 @@ use std::time::Instant;
 
 use pdf_syntax::{Document, Limits, SyntaxError};
 use pdfref::{ExtractionCache, ExtractionError, Extractor};
-use rayon::prelude::{IntoParallelRefIterator, ParallelIterator};
 use viewer_core::{
     Answer, Command, DocumentId, Find, FindDirection, PointerAction, Query, Selection, Viewer,
 };
@@ -930,27 +929,37 @@ fn what_a_drag_selects_agrees_with_poppler_and_with_the_page() {
     let census = Mutex::new(Census::default());
     let started = Instant::now();
 
-    files.par_iter().for_each(|path| {
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            examine(path, &cache, &work_dir)
-        }));
-        let mut one = match outcome {
-            Ok(one) => one,
-            Err(payload) => {
-                let what = payload
-                    .downcast_ref::<&str>()
-                    .map(ToString::to_string)
-                    .or_else(|| payload.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "non-string panic payload".to_owned());
-                let mut one = Census::default();
-                one.panicked.push((path.display().to_string(), what));
-                one
+    // Each document on a thread of its own rather than as an item of the pool's `par_iter`: a pool
+    // thread waiting on a document's nested work (a JPEG decode, a render's strips) would run the
+    // next document on top of it, and the interpreter's depth bound counts one per stack (ADR 3941,
+    // ADR 4251).
+    pdf_model::own_threads::map(
+        &files,
+        rayon::current_num_threads(),
+        || (),
+        |(), _, path| {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                examine(path, &cache, &work_dir)
+            }));
+            let mut one = match outcome {
+                Ok(one) => one,
+                Err(payload) => {
+                    let what = payload
+                        .downcast_ref::<&str>()
+                        .map(ToString::to_string)
+                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "non-string panic payload".to_owned());
+                    let mut one = Census::default();
+                    one.panicked.push((path.display().to_string(), what));
+                    one
+                }
+            };
+            if let Ok(mut census) = census.lock() {
+                census.absorb(std::mem::take(&mut one));
             }
-        };
-        if let Ok(mut census) = census.lock() {
-            census.absorb(std::mem::take(&mut one));
-        }
-    });
+        },
+    )
+    .expect("the walk's threads start");
 
     let elapsed = started.elapsed();
     let census = census.into_inner().expect("reported through the census");

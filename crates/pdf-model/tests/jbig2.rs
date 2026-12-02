@@ -72,7 +72,6 @@ use std::path::{Path, PathBuf};
 
 use pdf_render::{Rasterizer as _, TargetSpec};
 use pdf_syntax::Document;
-use rayon::prelude::{IntoParallelRefIterator, ParallelIterator};
 use render_cpu::CpuRasterizer;
 
 /// Pixel budget per page. These are all small.
@@ -158,15 +157,22 @@ fn every_jbig2_coding_mode_decodes_to_the_same_image() {
         return;
     };
 
-    let rendered: Vec<(String, Result<Rendered, String>)> = documents
-        .par_iter()
-        .map(|path| {
+    // Each document on a thread of its own rather than as an item of the pool's `par_iter`: a pool
+    // thread waiting on a document's nested work (a JPEG decode, a render's strips) would run the
+    // next document on top of it, and the interpreter's depth bound counts one per stack (ADR 3941,
+    // ADR 4251).
+    let rendered: Vec<(String, Result<Rendered, String>)> = pdf_model::own_threads::map(
+        &documents,
+        rayon::current_num_threads(),
+        || (),
+        |(), _, path| {
             let name = path
                 .file_stem()
                 .map_or_default(|stem| stem.to_string_lossy().into_owned());
             (name, render(path))
-        })
-        .collect();
+        },
+    )
+    .expect("the walk's threads start");
 
     let failed: Vec<String> = rendered
         .iter()
