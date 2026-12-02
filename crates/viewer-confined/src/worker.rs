@@ -247,6 +247,7 @@ pub fn serve() -> Result<(), std::io::Error> {
     let mut marks = protocol::Marks::default();
     let mut preparing = Preparing::default();
     let mut turning = Turning::default();
+    let mut reading_ahead = ReadingAhead::default();
 
     while let Some(incoming) = read_frame(&mut input, limits.message_budget)? {
         // Header and payload in two calls rather than one concatenated buffer: a raster is 4.1 MB
@@ -258,14 +259,26 @@ pub fn serve() -> Result<(), std::io::Error> {
                 kind,
                 payload,
                 descriptors,
-            } => progress.watch(|| {
-                answer(
-                    &mut viewer,
-                    &mut rasterizer,
-                    (&mut marks, &mut preparing, &mut turning),
-                    (kind, payload, descriptors),
-                )
-            }),
+            } => {
+                // A read ahead that has ended is taken in before the frame is answered, so the
+                // turn that comes next finds its page read (ADR 4244).
+                reading_ahead.look(&mut viewer);
+                match kind {
+                    protocol::FRAME_READ_AHEAD => reading_ahead.start(&mut viewer),
+                    protocol::FRAME_CANCEL_READ_AHEAD => {
+                        viewer.cancel_read_ahead();
+                        events_frame(&[])
+                    }
+                    _ => progress.watch(|| {
+                        answer(
+                            &mut viewer,
+                            &mut rasterizer,
+                            (&mut marks, &mut preparing, &mut turning),
+                            (kind, payload, descriptors),
+                        )
+                    }),
+                }
+            }
             Incoming::NoRoom { length } => refuse(&unaffordable(length, &limits)),
         };
         output.write_all(&protocol::header(kind, response.len()))?;
@@ -901,6 +914,67 @@ fn pixels(target: pdf_render::TargetSpec) -> u64 {
 /// asks this process for only because the window draws it from its marks (ADR 1944).
 fn past_the_bound(target: pdf_render::TargetSpec) -> bool {
     pixels(target) > viewer_core::MAX_PIXELS
+}
+
+/// An events frame of `events`, or the refusal that says why they cannot cross.
+fn events_frame(events: &[Event]) -> (u8, Vec<u8>) {
+    match protocol::encode_events(events) {
+        Ok(encoded) => (protocol::FRAME_EVENTS, encoded),
+        Err(uncarried) => refuse(&uncarried.to_string()),
+    }
+}
+
+/// The page after the screen's, read on a thread of this process while the host's loop rests
+/// (`doc/questions/A1203`, ADRs 4227 and 4244).
+///
+/// **The worker is the host of this core**, so the read ahead is its to run, on a thread as
+/// `quorra` runs it: the host says when it rests ([`protocol::FRAME_READ_AHEAD`]), and the read is
+/// taken in at the next frame of any kind that finds it ended. A command that comes first cancels
+/// it in [`Viewer::handle`], and its result is dropped when it is taken in. The thread reads
+/// under no [`pdf_model::progress::Progress`]: a reading relayed from it would arrive inside
+/// whatever exchange the host is in, as a figure for a page nobody asked for.
+#[derive(Debug, Default)]
+struct ReadingAhead {
+    /// The thread reading, until a frame finds it ended.
+    thread: Option<std::thread::JoinHandle<viewer_core::AheadRead>>,
+}
+
+impl ReadingAhead {
+    /// Takes the read in where its thread has ended. A thread that panicked keeps nothing; the
+    /// turn onto its page reads it again, where what it meets is told.
+    fn look(&mut self, viewer: &mut Viewer) {
+        if let Some(thread) = self.thread.take_if(|thread| thread.is_finished())
+            && let Ok(read) = thread.join()
+        {
+            viewer.read_ahead_done(read);
+        }
+    }
+
+    /// Starts the next read where nothing is out and the core hands one out; answers the frame
+    /// with where the read ahead stands.
+    fn start(&mut self, viewer: &mut Viewer) -> (u8, Vec<u8>) {
+        let ahead = if self.thread.is_some() {
+            crate::Ahead::Reading
+        } else if let Some(ahead) = viewer.read_ahead() {
+            // Unnamed: naming a thread is a `prctl` the confinement forbids, and the worker dies
+            // of it (`SIGSYS`).
+            match std::thread::Builder::new().spawn(move || ahead.read()) {
+                Ok(thread) => {
+                    self.thread = Some(thread);
+                    crate::Ahead::Started
+                }
+                // No thread for it: the read handed out stays out until the next command
+                // cancels it, and the turn reads its page as a turn always did.
+                Err(_) => crate::Ahead::Nothing,
+            }
+        } else {
+            crate::Ahead::Nothing
+        };
+        (
+            protocol::FRAME_READ_AHEAD,
+            protocol::encode_ahead_state(ahead),
+        )
+    }
 }
 
 /// A refusal frame carrying one sentence.

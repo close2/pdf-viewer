@@ -337,6 +337,14 @@ impl Window {
         self.settle();
     }
 
+    /// The caller's loop has nothing left to do: the page after the screen's is read on a thread
+    /// of its own, and [`Self::tick`] takes it in when [`Self::interval`] says (ADR 4243). The
+    /// toolkit windows do this at the end of their own pump; this window's pump is its caller's
+    /// loop, so the caller says when it rests.
+    pub fn idle(&mut self) {
+        self.read_ahead_at_rest();
+    }
+
     /// When the window wants [`Self::tick`] again, in milliseconds, or `None` while nothing beside
     /// it is running — so a window showing a drawn page wakes for it exactly never.
     #[must_use]

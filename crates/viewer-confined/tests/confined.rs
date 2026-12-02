@@ -3295,3 +3295,48 @@ fn a_document_closed_in_the_confined_process_leaves_a_worker_that_still_answers(
         "the worker answered a close and then died"
     );
 }
+
+/// The worker reads the next page ahead when the host says its loop rests, and keeps it: asked
+/// again until the read is in, the worker has nothing left to read, because the page is kept.
+/// After the turn onto it there is a next page to read again; a cancel crosses and answers
+/// (`doc/questions/A1203`, ADR 4244).
+#[test]
+fn the_worker_reads_the_next_page_ahead_and_keeps_it() {
+    use viewer_confined::Ahead;
+
+    let (mut confined, _events) = opened();
+    assert_eq!(
+        confined.read_ahead().expect("a read ahead crosses"),
+        Ahead::Started,
+        "page one is drawn, so page two is read"
+    );
+    let began = Instant::now();
+    let kept = loop {
+        match confined.read_ahead().expect("a read ahead crosses") {
+            Ahead::Reading if began.elapsed() < Duration::from_secs(120) => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            other => break other,
+        }
+    };
+    assert_eq!(
+        kept,
+        Ahead::Nothing,
+        "the read ended and page two is kept, so nothing is left to read"
+    );
+    let events = confined
+        .handle(&Command::GoTo(PageTarget::Next))
+        .expect("a page turn crosses");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::PageChanged { index: 1, .. })),
+        "{events:?}"
+    );
+    assert_eq!(
+        confined.read_ahead().expect("a read ahead crosses"),
+        Ahead::Started,
+        "page two is drawn, so page three is read"
+    );
+    confined.cancel_read_ahead().expect("a cancel crosses");
+}

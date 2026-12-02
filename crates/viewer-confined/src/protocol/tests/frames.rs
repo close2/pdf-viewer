@@ -517,3 +517,35 @@ fn a_frame_payload_this_build_does_not_define_is_refused() {
         }
     );
 }
+
+/// The read ahead's two frames are kinds this protocol defines, and its answer crosses each of
+/// its three states and refuses anything else (ADR 4244).
+#[test]
+fn a_read_ahead_and_its_cancel_cross_and_its_answer_round_trips() {
+    for kind in [FRAME_READ_AHEAD, FRAME_CANCEL_READ_AHEAD] {
+        let header = confined_transport::frame::header(kind, 0);
+        assert_eq!(parse_frame_header(header), Some((kind, 0)));
+    }
+    for ahead in [
+        crate::Ahead::Nothing,
+        crate::Ahead::Started,
+        crate::Ahead::Reading,
+    ] {
+        assert_eq!(
+            decode_ahead_state(&encode_ahead_state(ahead)).ok(),
+            Some(ahead)
+        );
+    }
+    assert!(matches!(
+        decode_ahead_state(&[]),
+        Err(ProtocolError::Truncated { .. })
+    ));
+    assert!(matches!(
+        decode_ahead_state(&[3]),
+        Err(ProtocolError::Unrecognised { value: 3, .. })
+    ));
+    assert!(matches!(
+        decode_ahead_state(&[0, 0]),
+        Err(ProtocolError::Trailing { .. })
+    ));
+}

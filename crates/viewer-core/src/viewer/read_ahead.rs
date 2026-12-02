@@ -137,10 +137,13 @@ impl Viewer {
     /// - a read ahead or a turn's read ([`Self::read_out`]) is already out;
     /// - the document memo's budget is zero (`Command::MemoBudget`): the host keeps nothing
     ///   across pages, and a page read ahead is a page kept;
-    /// - the arrangement shows the last page, or the next page is already kept and current.
+    /// - the arrangement shows the last page, or every page of the next spread is already kept and
+    ///   current.
     ///
-    /// **One page, the next.** Under Table 29's two-page arrangements that is the first page of
-    /// the next spread.
+    /// **One page at a time, of the next spread.** Under a one-page arrangement that is the next
+    /// page; under Table 29's two-page arrangements it is the first page of the next spread not
+    /// yet read, so a host that asks again once a read is in gets the spread's second page
+    /// (ADR 4245).
     pub fn read_ahead(&mut self) -> Option<ReadAhead> {
         if self.ahead.is_some() || self.out.is_some() {
             return None;
@@ -156,16 +159,9 @@ impl Viewer {
         if !presented || open.fonts.memo_budget() == 0 {
             return None;
         }
-        let page = open
-            .on_screen
-            .iter()
-            .map(|on_screen| on_screen.page)
-            .max()?
-            .checked_add(1)
-            .filter(|&next| next < open.page_count)?;
-        if open.kept.holds(page, open.ink, open.view.magnification()) {
-            return None;
-        }
+        let page = Self::next_spread(open)
+            .into_iter()
+            .find(|&page| !open.kept.holds(page, open.ink, open.view.magnification()))?;
         let object = open.page(page)?;
         let serial = self.next_out;
         let speculation = Speculation::new();
@@ -187,6 +183,14 @@ impl Viewer {
             speculation,
         });
         Some(read)
+    }
+
+    /// Stops the read ahead that is out, without a command, and says whether one was: what it
+    /// returns is then dropped by [`Self::read_ahead_done`]. For a host that has a reason to stop
+    /// it other than input — the confined worker's host, whose cancel crosses as a message of its
+    /// own (ADR 4244). Any command stops it as well ([`Self::handle`]).
+    pub fn cancel_read_ahead(&mut self) -> bool {
+        self.ahead.take().inspect(AheadOut::cancel).is_some()
     }
 
     /// Takes in what a [`ReadAhead`] read, and says whether the page is now kept.
@@ -217,10 +221,27 @@ impl Viewer {
             return false;
         }
         let budget = open.fonts.memo_budget();
+        let spread = Self::next_spread(open);
         open.kept.read_ahead(
             KeptPage::ahead(read.page, read.read, read.ink, read.magnification),
+            &spread,
             budget,
         )
+    }
+
+    /// The pages of the row after the last page on the screen: what a turn forward brings on.
+    fn next_spread(open: &Open) -> Vec<usize> {
+        open.on_screen
+            .iter()
+            .map(|on_screen| on_screen.page)
+            .max()
+            .map_or_default(|last| {
+                crate::layout::pages_in(
+                    open.layout,
+                    crate::layout::row_of(open.layout, last).saturating_add(1),
+                    open.page_count,
+                )
+            })
     }
 
     /// Puts back every page the arrangement brings on that is kept and still current: the page
@@ -273,25 +294,29 @@ impl Viewer {
         }
     }
 
-    /// Keeps the interpreted pages the arrangement let go of, the last of them in page order
-    /// standing as the page just left.
+    /// Keeps the interpreted pages the arrangement let go of, as many of the last of them in page
+    /// order as a row of the arrangement holds, standing as the spread just left (ADR 4245).
     pub(super) fn keep_what_left(open: &mut Open, left: Vec<OnScreen>) {
         let (ink, magnification) = (open.ink, open.view.magnification());
         let budget = open.fonts.memo_budget();
-        for on_screen in left {
-            let OnScreen {
-                page,
-                object,
-                interpreted,
-                replaceable,
-                ..
-            } = on_screen;
-            if let Some(interpreted) = interpreted {
-                open.kept.leave(
-                    KeptPage::left(page, (interpreted, replaceable, object), ink, magnification),
-                    budget,
-                );
-            }
+        let kept: Vec<KeptPage> = left
+            .into_iter()
+            .filter_map(|on_screen| {
+                let OnScreen {
+                    page,
+                    object,
+                    interpreted,
+                    replaceable,
+                    ..
+                } = on_screen;
+                interpreted.map(|interpreted| {
+                    KeptPage::left(page, (interpreted, replaceable, object), ink, magnification)
+                })
+            })
+            .collect();
+        if !kept.is_empty() {
+            open.kept
+                .leave(kept, crate::layout::columns(open.layout), budget);
         }
     }
 }

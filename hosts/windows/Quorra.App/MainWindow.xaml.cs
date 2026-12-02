@@ -242,6 +242,9 @@ public sealed partial class MainWindow : Window
             List<Owed> owed = window.TakeOwed();
             if (owed.Count == 0)
             {
+                // Nothing is owed: the loop rests, which is when the next page is read ahead, and
+                // the interval read below then includes the look that takes the read in (ADR 4243).
+                window.Idle();
                 timer.Stop();
                 int interval = window.Interval;
                 if (interval >= 0)

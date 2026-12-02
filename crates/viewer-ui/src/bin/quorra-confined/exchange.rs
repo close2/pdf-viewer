@@ -215,6 +215,33 @@ impl Host {
         self.mind_the_exchange();
     }
 
+    /// Tells the worker the loop rests, once per command answered, so that it reads the page
+    /// after the screen's on a thread of its own and has it kept for the turn
+    /// (`doc/questions/A1203`, ADR 4244). The worker answers at once; nothing is told while a
+    /// command is out or held, or while a worker is being started again.
+    pub(crate) fn tell_the_worker_it_rests(&mut self) {
+        if self.sent.is_none()
+            || self.told_resting == self.sent
+            || self.busy()
+            || !self.held.is_empty()
+            || self.resume.is_some()
+        {
+            return;
+        }
+        let Some(confined) = self.confined.as_mut() else {
+            return;
+        };
+        self.told_resting = self.sent;
+        match confined.read_ahead() {
+            Ok(ahead) => self.trace.say(
+                Topic::Frames,
+                format_args!("the worker was told the window rests: {ahead:?}"),
+            ),
+            // The next command finds the worker's state as the exchange does, and says it there.
+            Err(problem) => eprintln!("the worker did not read the next page ahead: {problem}"),
+        }
+    }
+
     /// Takes in what the worker answered: its events, then the frame the view now shows.
     pub(crate) fn answered(&mut self, exchanging: Exchanging) {
         if self.waiting.take().is_some() {

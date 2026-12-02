@@ -331,6 +331,15 @@ pub struct WindowState {
     /// The commands that came after a second turn while a turn's read was out, in the order they
     /// came, for the window to hand on once the read is in (ADR 2344).
     pub behind_the_turn: VecDeque<Command>,
+    /// The page after the screen's, read on a thread of its own while the window rests, until the
+    /// window takes it in (`doc/questions/A1203`, ADR 4243).
+    pub reading_ahead: Option<crate::loading::ReadingAhead>,
+    /// How many frames the window has answered the viewer for: the count a read ahead is asked
+    /// once per value of, so that a read input cancelled is not started again before the next
+    /// frame goes up (ADR 4243).
+    pub frames_answered: u64,
+    /// [`Self::frames_answered`] when a read ahead was last handed out.
+    pub read_ahead_at: Option<u64>,
     /// The latest viewport the window was given while the document was still opening, which the
     /// join tells the core rather than the first one.
     pub awaiting: Option<Command>,
@@ -537,6 +546,9 @@ impl WindowState {
             refused: None,
             turning: None,
             behind_the_turn: VecDeque::new(),
+            reading_ahead: None,
+            frames_answered: 0,
+            read_ahead_at: None,
             awaiting: None,
             sized: false,
             presented: false,
@@ -632,13 +644,18 @@ impl WindowState {
     /// When the window should look at its pages again: the drawing thread's interval or the
     /// lane's beside it, the sooner, and `None` while neither has anything out (ADR 2070) — and
     /// [`crate::drawing::POLL`] while a turn's read is out, which the same look takes in (ADR
-    /// 2344), and the time left of a held picture's refresh (ADR 2510).
+    /// 2344), [`crate::loading::READ_AHEAD_POLL`] while a read ahead is (ADR 4243), and the time
+    /// left of a held picture's refresh (ADR 2510).
     #[must_use]
     pub fn drawing_interval(&self) -> Option<std::time::Duration> {
         let lane = self.lane.as_ref().and_then(|lane| lane.interval());
         let turning = self.turning.as_ref().map(|_| crate::drawing::POLL);
+        let reading = self
+            .reading_ahead
+            .as_ref()
+            .map(|_| crate::loading::READ_AHEAD_POLL);
         let holding = self.hold.wait(std::time::Instant::now());
-        [self.drawing.interval(), lane, turning, holding]
+        [self.drawing.interval(), lane, turning, reading, holding]
             .into_iter()
             .flatten()
             .min()
@@ -1574,6 +1591,7 @@ pub trait NativeWindow {
     /// no input to lose, and `crate::drawing::SETTLE` bounds the whole of what it may spend.
     fn take_the_drawn(&mut self, queue: &mut VecDeque<Command>) {
         self.take_the_turn(queue);
+        self.take_the_read_ahead();
         let laned = self.take_the_lane();
         let drawn = if self.state().presented {
             self.state_mut().drawing.collect()
@@ -1632,6 +1650,8 @@ pub trait NativeWindow {
                 token: finished.request.token,
                 rendered,
             });
+            let state = self.state_mut();
+            state.frames_answered = state.frames_answered.wrapping_add(1);
             self.answered(&finished.request, queue);
         }
         self.take_the_windows(queue);
@@ -2397,6 +2417,87 @@ pub trait NativeWindow {
         events.extend(self.state_mut().viewer.read_the_rest());
         self.state_mut().drawing.draw_ahead(ahead);
         events
+    }
+
+    /// Reads the page after the screen's on a thread of its own while the window rests, the way
+    /// `quorra`'s loop does where it is about to wait with nothing owed (`doc/questions/A1203`,
+    /// ADRs 4227 and 4243).
+    ///
+    /// **Called by the toolkit once its pump has run dry and the window is repainted** — GTK's
+    /// `pump` and Qt's `drain` after their refresh, and the C ABI's caller through
+    /// `quorra_window_idle` from its own idle notice — so the frames in front are up before the
+    /// read starts. The core hands a read out only once every page on the screen has been
+    /// presented ([`Viewer::read_ahead`]), and this asks once per frame answered, so a read that a
+    /// command cancelled — any command cancels it — is not started again until the next frame;
+    /// a read kept lets the next start at once, which under a two-page arrangement is the next
+    /// spread's second page (ADR 4245). Nothing is started while a turn's read is out, while a
+    /// search is still reading pages, or while a command waits behind a turn.
+    fn read_ahead_at_rest(&mut self) {
+        let state = self.state();
+        if state.reading_ahead.is_some()
+            || state.turning.is_some()
+            || !state.behind_the_turn.is_empty()
+            || state.pages_left > 0
+            || state.read_ahead_at == Some(state.frames_answered)
+        {
+            return;
+        }
+        let Some(ahead) = self.state_mut().viewer.read_ahead() else {
+            return;
+        };
+        let page = ahead.page();
+        let state = self.state_mut();
+        state.read_ahead_at = Some(state.frames_answered);
+        // The toolkit windows look for the read's end on their drawing poll, which runs at
+        // `READ_AHEAD_POLL` while it is out, so nothing needs waking.
+        match crate::loading::ReadingAhead::spawn(ahead, || ()) {
+            Ok(reading) => {
+                state.reading_ahead = Some(reading);
+                state.trace.say(
+                    Topic::Frames,
+                    format_args!("page {} read ahead", page.saturating_add(1)),
+                );
+            }
+            Err(error) => state.trace.say(
+                Topic::Frames,
+                format_args!("no thread to read the next page ahead on: {error}"),
+            ),
+        }
+    }
+
+    /// Takes in a read ahead once it has ended, on the look the drawing already gets, and starts
+    /// the next where it was kept ([`Self::read_ahead_at_rest`]).
+    fn take_the_read_ahead(&mut self) {
+        if !self
+            .state()
+            .reading_ahead
+            .as_ref()
+            .is_some_and(crate::loading::ReadingAhead::ended)
+        {
+            return;
+        }
+        let Some(reading) = self.state_mut().reading_ahead.take() else {
+            return;
+        };
+        let (page, read) = (reading.page(), reading.since());
+        let state = self.state_mut();
+        let kept = reading.land(&mut state.viewer);
+        state.trace.say(
+            Topic::Frames,
+            format_args!(
+                "page {} read ahead in {read:?}, {}",
+                page.saturating_add(1),
+                match kept {
+                    Some(true) => "kept",
+                    Some(false) => "dropped",
+                    None => "its thread panicked; nothing is kept of it",
+                }
+            ),
+        );
+        if kept == Some(true) {
+            state.read_ahead_at = None;
+            self.read_ahead_at_rest();
+        }
     }
 
     /// Takes in a turn's read once it has ended — [`Self::turn`]'s second half, on the look the

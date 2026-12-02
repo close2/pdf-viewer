@@ -1923,6 +1923,10 @@ struct Row {
     cold_first_page_ms: Pin,
     /// The band on one page turn.
     turn_ms: Pin,
+    /// The band on one forward turn onto a page read ahead (ADRs 4229, 4246).
+    turn_ahead_ms: Pin,
+    /// The band on one turn back onto the page just left (ADRs 4229, 4246).
+    turn_back_ms: Pin,
     /// The band on starting the script worker at the open sequence's first trigger, through its
     /// greeting: the program's load and its confinement (`OpenCost::spawn`, ADR 1620).
     ///
@@ -2099,6 +2103,10 @@ struct Partial {
     cold_first_page_ms: Option<Pin>,
     /// See [`Row::turn_ms`]. `None` here is "the key was not stated at all".
     turn_ms: Option<Pin>,
+    /// See [`Row::turn_ahead_ms`]. `None` here is "the key was not stated at all".
+    turn_ahead_ms: Option<Pin>,
+    /// See [`Row::turn_back_ms`]. `None` here is "the key was not stated at all".
+    turn_back_ms: Option<Pin>,
     /// See [`Row::script_spawn_ms`]. `None` here is "the key was not stated at all".
     script_spawn_ms: Option<Pin>,
     /// See [`Row::script_first_run_ms`]. `None` here is "the key was not stated at all".
@@ -2131,6 +2139,8 @@ fn finish(partial: Partial, at: usize, into: &mut Vec<Row>) -> Result<(), String
         first_page_ms: Some(first_page_ms),
         cold_first_page_ms: Some(cold_first_page_ms),
         turn_ms: Some(turn_ms),
+        turn_ahead_ms: Some(turn_ahead_ms),
+        turn_back_ms: Some(turn_back_ms),
         script_spawn_ms: Some(script_spawn_ms),
         script_first_run_ms: Some(script_first_run_ms),
         peak_anon_mib: Some(peak_anon_mib),
@@ -2145,7 +2155,8 @@ fn finish(partial: Partial, at: usize, into: &mut Vec<Row>) -> Result<(), String
     else {
         return Err(format!(
             "the row ending at line {at} is missing one of path, pages, cold_open_ms, \
-             warm_open_ms, first_page_ms, cold_first_page_ms, turn_ms, script_spawn_ms, \
+             warm_open_ms, first_page_ms, cold_first_page_ms, turn_ms, turn_ahead_ms, \
+             turn_back_ms, script_spawn_ms, \
              script_first_run_ms, peak_anon_mib, open_anon_mib, read_kib, read_calls, \
              open_kinstructions, frame_kinstructions, script_first_run_kinstructions, why"
         ));
@@ -2158,6 +2169,8 @@ fn finish(partial: Partial, at: usize, into: &mut Vec<Row>) -> Result<(), String
         first_page_ms,
         cold_first_page_ms,
         turn_ms,
+        turn_ahead_ms,
+        turn_back_ms,
         script_spawn_ms,
         script_first_run_ms,
         peak_anon_mib,
@@ -2221,6 +2234,8 @@ fn parse(text: &str) -> Result<Check, String> {
                 "first_page_ms" => row.first_page_ms = Some(band(value, at)?),
                 "cold_first_page_ms" => row.cold_first_page_ms = Some(band(value, at)?),
                 "turn_ms" => row.turn_ms = Some(band(value, at)?),
+                "turn_ahead_ms" => row.turn_ahead_ms = Some(band(value, at)?),
+                "turn_back_ms" => row.turn_back_ms = Some(band(value, at)?),
                 "script_spawn_ms" => row.script_spawn_ms = Some(band(value, at)?),
                 "script_first_run_ms" => row.script_first_run_ms = Some(band(value, at)?),
                 "peak_anon_mib" => row.peak_anon_mib = Some(band(value, at)?),
@@ -4517,20 +4532,48 @@ fn the_launch_path_stays_inside_its_bands() {
                     waiting(&fields, "turn_runq_ms")
                 );
                 // The forward turn onto a page read ahead and the turn back onto the page just
-                // left, from the same child (ADR 4229): printed beside the turn and judged
-                // nowhere until this machine's bands are taken for them.
-                for (said, quickest, slowest) in [
-                    ("read ahead", "turn_ahead_ms", "slowest_turn_ahead_ms"),
-                    ("turned back", "turn_back_ms", "slowest_turn_back_ms"),
+                // left, from the same child (ADR 4229), each judged against its own band (ADR
+                // 4246). They are the child's whose `turn_ms` is the figure, so the three are one
+                // sitting's; they carry no scheduling of their own, so no wait corrects them.
+                for (said, quickest, slowest, pin) in [
+                    (
+                        "read ahead",
+                        "turn_ahead_ms",
+                        "slowest_turn_ahead_ms",
+                        row.turn_ahead_ms,
+                    ),
+                    (
+                        "turned back",
+                        "turn_back_ms",
+                        "slowest_turn_back_ms",
+                        row.turn_back_ms,
+                    ),
                 ] {
-                    if let (Some(quickest), Some(slowest)) =
+                    let (Some(figure), Some(slowest_figure)) =
                         (field(&fields, quickest), field(&fields, slowest))
-                    {
-                        println!(
-                            "launch-path:   page turn, {said}, {quickest:.1} ms (slowest of \
-                             {TURNS}: {slowest:.1})"
-                        );
-                    }
+                    else {
+                        complaints.push(format!(
+                            "{}: page turn: the child printed no {quickest}",
+                            row.path
+                        ));
+                        continue;
+                    };
+                    println!(
+                        "launch-path:   page turn, {said}, {figure:.1} ms (slowest of \
+                         {TURNS}: {slowest_figure:.1})"
+                    );
+                    band_it(
+                        &mut judged,
+                        format!("{}: a page turn, {said}", row.path),
+                        quickest,
+                        figure,
+                        pin,
+                        false,
+                        Sample {
+                            fields: &fields,
+                            waited: None,
+                        },
+                    );
                 }
                 band_it(
                     &mut judged,

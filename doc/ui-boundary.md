@@ -139,9 +139,12 @@ What follows is why each later addition passed the test.
   `PopupWindow::rich` and `Comment::rich` are Table 172's `/RC` read into runs, so no host parses
   the markup (ADRs 1642, 1654, 1655); `PopupWindow::note` names the note `Edit::SetNoteText`
   retypes (ADR 1726).
+- The read ahead crosses as two frame kinds of the confined wire's own, `FRAME_READ_AHEAD` and
+  `FRAME_CANCEL_READ_AHEAD`, rather than as commands: the core hands it out by a method, because
+  its thread is the host's, and in the confined pair that host is the worker (ADR 4244).
 
 Each of these crosses the confined window's wire, whose greeting moves whenever the wire's shape
-does: it is `PDFVCF18`, the `MAGIC` in `crates/viewer-confined/src/protocol.rs`, and
+does: it is `PDFVCF19`, the `MAGIC` in `crates/viewer-confined/src/protocol.rs`, and
 `tools/conformance/tests/greetings.rs` holds this sentence to it.
 
 #### Capabilities that added nothing

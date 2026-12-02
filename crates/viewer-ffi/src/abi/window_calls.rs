@@ -466,6 +466,23 @@ pub unsafe extern "C" fn quorra_window_tick(window: *mut Window) -> c_int {
     Status::Ok.code()
 }
 
+/// The caller's loop has nothing left to do — its platform's idle notice: the page after the
+/// screen's is read on a thread of its own, and [`quorra_window_tick`] takes it in when
+/// [`quorra_window_interval`] says (`doc/questions/A1203`, ADR 4243). Nothing is read before the
+/// pages on the screen are drawn, and the next call of any kind cancels the read.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_window_idle(window: *mut Window) -> c_int {
+    let Some(window) = window.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    window.idle();
+    Status::Ok.code()
+}
+
 /// The window was hidden (`shown` false: minimised, or no longer visible) or shown again: §12.4.4's
 /// presentation parks while nobody can see it, and the time it was hidden is not time its page
 /// was displayed (ADR 2300). Called from the platform's own visibility notice.
