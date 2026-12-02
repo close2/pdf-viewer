@@ -1,0 +1,158 @@
+[
+ {
+  "id": "2481-A01",
+  "kind": "spec-divergence",
+  "severity": "high",
+  "principle": "CLAUDE.md principle 5; trap 'text announced that is not the content'",
+  "clauses": [
+   "ISO 32000-2 Table 375 (§14.8.4.8.7)",
+   "§14.8.2.2.1"
+  ],
+  "summary": "The descendants of an `Artifact` structure element are published and spoken as real content. Table 375 says a processor of tagged PDF \"should normally ignore any content items and structure elements that are direct or indirect descendants of an Artifact structure element\", and §14.8.2.2.1 says artifacts included in the tree \"shall not be considered real content\". Only the `Artifact` node itself is silenced: `role::map` gives it `speaks: false` and `Role::GenericContainer`. `tree::elements` publishes a child whenever its parent is published and not `substituted`, so an `Artifact` > `P` (Table 375's own EXAMPLE is line numbers) puts the `P` on the bus with its label and runs. Because `common_filter` removes the `GenericContainer` and lifts its children into the parent, the line numbers are read in the flow of the real content they were tagged to stay out of. `viewer-core`'s walk withholds `Private`'s whole subtree (ADR 2028) and does nothing comparable for `Artifact`. `spoken_headers` also reads an `Artifact` descendant's text into a header cell's spoken name. The module comment says an artifact's text is dropped. That is true of the element's own content and false of everything under it.",
+  "code": "crates/viewer-accessibility/src/tree.rs:463-486 (publish rule), 1281-1300 (spoken_headers); crates/viewer-accessibility/src/role.rs:51-55, 284, 300; crates/viewer-core/src/accessibility.rs:1307-1324 (only Private withheld)",
+  "source": "Read here. doc/md/ISO_32000-2_sponsored_EC3.md line 17400 (Table 375) and 16919. 2325 says \"An Artifact element speaks nothing, and the filter removes it from the bus\" and did not follow its children. `grep -rn 'StandardType::Artifact' crates/viewer-core/src` finds the attribute read only.",
+  "failing_test": "viewer-accessibility `tests/tree.rs`: `an_artifact_elements_descendants_are_not_published`. It builds a `PageView` of `Document` > [`P` \"Body\", `Artifact` > `P` \"12\"] and asserts that no node of `tree::build`'s update has the label or value \"12\" and that no `TextRun` carries \"12\". A second test, `a_header_cells_spoken_name_leaves_out_an_artifact_below_it`, puts `Artifact` > `Span` \"*\" under a `TH` and asserts the `TD`'s description does not contain \"*\".",
+  "change": "Withhold an `Artifact` element's subtree as `Private`'s is withheld, in `viewer-core`'s walk (so places and readbacks agree), keeping the element itself with its Table 385 description. Or, in `tree::elements`, treat a parent whose mapping does not speak as `substituted`. The walk is the better home: one rule for both types.",
+  "fix_group": "G1-what-is-spoken-is-the-content",
+  "execution": "not run: round 2481 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2481-A02",
+  "kind": "robustness",
+  "severity": "high",
+  "principle": "CLAUDE.md principle 3 (untrusted input), principle 1",
+  "clauses": [
+   "ISO 32000-2 §7.9.2.2",
+   "D-Bus specification, basic types: a STRING must not contain a nul byte"
+  ],
+  "summary": "No string from the document is sanitised before it reaches the AT-SPI bus, and a NUL in any of them is a message the D-Bus specification calls invalid. `pdf_syntax::text_string` keeps U+0000 from the UTF-16BE and UTF-8 forms (only PDFDocEncoding's undefined codes become U+FFFD), and a `/ToUnicode` map can read a code back as U+0000. Those strings become structure element names (`/Alt`, `/E`, `/T`, `/ActualText`), field `/TU` and values, choice option labels, `/Summary` and `/Short`, page labels, the document title in the window name, and every run's value. `tree.rs` passes each one straight to `set_label`, `set_value` or `set_description`. `accesskit_atspi_common` 0.19.1 and `accesskit_unix` 0.22.1 contain no filter, and zvariant 5.13.1's `serialize_str` writes the bytes as they are (`dbus/ser.rs` 120-158). The bus daemons treat a string with an interior NUL as a corrupt message, and corrupt input ends the sender's connection. If so, one hostile string ends this window's whole accessibility connection, and the person loses every page and not one name. That last step is the daemon's behaviour. It was not run here, and it is what the bus test below proves or disproves.",
+  "code": "crates/viewer-accessibility/src/tree.rs:347, 383, 400 (page, document, window labels), 507 and 1414-1420 (say), 533-539 (description), 906 (run value), 1355, 1367, 1393 (field value, option labels); crates/pdf-syntax/src/text_string.rs:48-60",
+  "source": "Read here, with the vendored crates under the cargo registry: accesskit_atspi_common-0.19.1, accesskit_unix-0.22.1 and zvariant-5.13.1 (no grep hit for a NUL or control filter). Not run on a bus.",
+  "failing_test": "viewer-accessibility `tests/tree.rs`: `no_string_in_the_update_carries_a_nul`. It builds a page whose element is named \"a\\u{0}b\", whose summary, option label, page label, window and document names each hold a U+0000, and whose line text holds one. It asserts that no label, value or description of any node in `tree::build_drawn`'s update contains '\\0', and that each run's `character_lengths` still sum to its value's length. Then, on the bus harness ADR 0214 used, `a_nul_in_a_name_does_not_cost_the_connection`: publish that tree and read the page node's name back.",
+  "change": "One function at the crate's boundary (a `spoken(&str) -> Cow<str>` beside `say`), applied to every string the update carries. It replaces U+0000 with U+FFFD, keeping byte lengths consistent for runs by recomputing `character_lengths`. Name what it replaced in the page's status group, so the change is not silent.",
+  "fix_group": "G2-every-string-safe-for-the-bus",
+  "execution": "not run: round 2481 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2481-A03",
+  "kind": "behaviour",
+  "severity": "medium",
+  "principle": "CLAUDE.md principle 5; ADR 0425 (a declared action answers)",
+  "clauses": [
+   "ISO 32000-2 §12.5.1",
+   "Table 191 (QuadPoints), §12.5.6.5",
+   "Table 368 (Form, Link)"
+  ],
+  "summary": "An assistive technology's click is sent to the centre of the element's whole place, not of the annotation the element names, so it can miss the annotation. `Bridge::means` takes `Action::Click` to `centre(node.bounds())`. The node's bounds are `viewer_core::places`, which takes the element's own glyph quads and marked extent first and the annotation rectangle (`bounds`) only when those are empty. `AccessibilityNode::annotation` was made a single object because \"an action needs one object\". The bridge then throws that away and clicks the middle of the union. Three valid files lose the click. (1) A `Link` whose text wraps, with one annotation whose `/QuadPoints` cover the two line pieces. The centre of the union lies between the lines, outside both quadrilaterals, and `pdf-model`'s link region honours QuadPoints. (2) A `Link` naming two annotations, one per line. The centre falls in neither. (3) A `Form` enclosing \"associated content\" (Table 368), for example its caption text marked in the page content. Its place is the caption's glyphs alone, because `own.or(node.bounds)` never unions the widget's `/Rect`, so the click lands on the caption and not on the control. `viewer-host`'s test comment says \"a Form element's place is its annotation's /Rect\". That is true only where the element marks no content. This was not checked: whether a click outside the viewport is carried out at all, since the act does not scroll first.",
+  "code": "crates/viewer-accessibility/src/bridge.rs:502-505; crates/viewer-core/src/accessibility.rs:2106-2111 (places), 1945-1951 (annotation), 505-523 (its doc); crates/viewer-host/tests/host_mappings.rs:724-728",
+  "source": "Read here. crates/pdf-model/src/link.rs:340 (`quad_points_narrow_the_region_and_a_stray_one_is_ignored`) is the region the click must land in.",
+  "failing_test": "viewer-accessibility `bridge` unit test, `a_click_lands_inside_the_annotation_the_element_names`. A `Link` node has two quads on two lines, and its annotation's region is the two quads. Assert that `means(…, Action::Click, …)` returns a point inside one of them, where today it is the union's centre between the lines. Also `a_forms_click_lands_on_its_widget_not_its_caption`: a `Form` with caption glyph quads at the left and a widget `bounds` at the right. Assert the point lies inside `bounds`.",
+  "change": "Carry the named annotation's own region (its `/Rect`, narrowed by `/QuadPoints` where stated, in device pixels) on `AccessibilityNode` as the act's target. Have `means` click the centre of its first quadrilateral, keeping `places` for the magnifier.",
+  "fix_group": "G3-a-click-lands-on-the-annotation",
+  "execution": "not run: round 2481 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2481-A04",
+  "kind": "behaviour",
+  "severity": "medium",
+  "principle": "CLAUDE.md principle 1 (no silent loss); trap 5",
+  "clauses": [
+   "ISO 32000-2 §14.9.4"
+  ],
+  "summary": "A §14.9.4 `/ActualText` replacement longer than 255 bytes disappears from the page's text interface with no word said. ADR 2086 makes a replaced section one `Character` of its line, whose `bytes` is the whole replacement's length. `tree::chunked` leaves out every character whose text does not fit a `u8` length, because AccessKit's `character_lengths` are `u8`. The comment there says that \"takes a `/ToUnicode` mapping one code to more than 255 bytes, which no document does\". Since ADR 2086, the case is an `/ActualText` of more than about 250 Latin characters, or 85 CJK ones. An element-level `/ActualText` over a paragraph, or one over a formula or a figure's caption, is enough, and both are legal and ordinary. The caret, `GetText` and say-all on the page's `Document` node then skip the whole section, while the element's label still carries it. `Query::Readback`'s count does not include it, so the status group says nothing either.",
+  "code": "crates/viewer-accessibility/src/tree.rs:924-949 (chunked), 242-246 (MAX_RUN); crates/viewer-core/src/accessibility.rs:816-818 (one Character per replacement)",
+  "source": "Read here with doc/adr/2086-a-replacement-is-one-character-of-the-accessibility-tree-s-line.md §2.",
+  "failing_test": "viewer-accessibility `tests/tree.rs`: `a_replacement_longer_than_a_run_is_still_in_the_pages_text`. Give a node one `TextLine` with a single `Character` of 300 bytes (an ASCII replacement) and assert that the concatenated `value` of the page's `TextRun`s contains all 300 bytes.",
+  "change": "Split an over-long character into consecutive characters, each at most 255 bytes, at `char` boundaries. Each shares the section's box, split along the reading direction, so the sum invariant holds. Correct the comment to name `/ActualText` as the case.",
+  "fix_group": "G1-what-is-spoken-is-the-content",
+  "execution": "not run: round 2481 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2481-A05",
+  "kind": "coverage",
+  "severity": "medium",
+  "principle": "CLAUDE.md 'What done means' (a reader reads); A1193 by analogy",
+  "clauses": [
+   "ISO 32000-2 §14.7.2",
+   "§14.8.2.5.1",
+   "§14.8.2.2.1"
+  ],
+  "summary": "A page of a document that states a structure tree which does not reach the page gives a screen reader none of its text. `viewer-core` computes `drawn` only when `tagging == Untagged`, and `tree::unstructured` filters it to the same condition. A page answering `Unreached { marked }` therefore publishes one sentence and its widgets, and its text is reachable neither by name nor by caret. Common cases are a document tagged only in part, an appended untagged page, and a parent tree broken on one page. For `marked: false` (no `/MarkInfo` claim) nothing in §14.8.2.2.1 makes the unreached content an artifact. For `marked: true` the sentence itself says the content is the producer's omission. A1193 settled the untagged case with page content order and an explicit disclaimer, and did not reach this one. Q1675 asks whether it extends. The same question covers a `Reached` page's text that no element and no artifact marks, which is not published either.",
+  "code": "crates/viewer-accessibility/src/tree.rs:608-634 (unstructured, line 618); crates/viewer-core/src/viewer/accessibility.rs:39-58 (drawn only for Untagged)",
+  "source": "Read here against doc/questions/A1193 (whose Owes names untagged pages only) and ADR 1393.",
+  "failing_test": "After A1675: viewer-core `tests/accessibility.rs`, `an_unreached_page_of_a_tagged_document_offers_its_text`. A two-page tagged file has a `/StructParents` only on page 1. Assert that page 2's `PageStructure::drawn` is `Some` with its text in page content order, and that the viewer-accessibility sentence says the structure does not reach the page and the order is drawing order.",
+  "change": "Owner's decision first (Q1675). If yes, compute `drawn` for `Unreached` too, and for a `Reached` page the runs no element or artifact covers. Give `silence`/`in_drawing_order` a sentence for each.",
+  "fix_group": "G4-the-unreached-page",
+  "execution": "not run: round 2481 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2481-A06",
+  "kind": "spec-divergence",
+  "severity": "medium",
+  "principle": "CLAUDE.md principle 5",
+  "clauses": [
+   "ISO 32000-2 §14.9.2.3",
+   "§14.9.2.1"
+  ],
+  "summary": "An untagged page's text reaches the platform with no language, though the catalog states one. §14.9.2.3 makes the catalog's `/Lang` the default natural language for all text in the document. On a tagged page `viewer-core` seeds the walk with it (`readback.language`), so every element inherits it. The A1193 text is runs directly under the page node. `DrawnText` has no language field, and `build_drawn` never calls `set_language` on the page node or the runs. So a German untagged document is read by the screen reader's default voice and pronunciation rules. The same holds for the unreached widgets of an untagged page. This was not filed by 2325-Y09 (language changes inside an element) or 2388 (which verified the A1193 build).",
+  "code": "crates/viewer-accessibility/src/tree.rs:344-353 (page node), 632-634 (drawn runs); crates/viewer-core/src/accessibility.rs:775-783 (DrawnText); crates/viewer-core/src/viewer/accessibility.rs:83 (drawn_text)",
+  "source": "Read here; `grep -n set_language crates/viewer-accessibility/src/tree.rs` finds the one call on element nodes (line 542).",
+  "failing_test": "viewer-accessibility `tests/tree.rs`: `an_untagged_pages_text_carries_the_catalogs_language`. A `DrawnText` with a language `de` (new field) is published, and the test asserts that the page node, or every run, has `language() == Some(\"de\")`. A viewer-core test asserts `drawn.language` is the catalog's `/Lang` for an untagged file stating `/Lang (de)`.",
+  "change": "Add `language: Option<String>` to `DrawnText` from the readback's catalog language, and set it on the page node, which AccessKit inherits down to the runs. Language changes inside the text are 2325-Y09's subject and stay with it.",
+  "fix_group": "G1-what-is-spoken-is-the-content",
+  "execution": "not run: round 2481 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2481-A07",
+  "kind": "performance",
+  "severity": "medium",
+  "principle": "CLAUDE.md principle 2 (nothing eager; measured)",
+  "clauses": [],
+  "summary": "The whole accessibility answer is gathered and the AccessKit tree is built on every page change in all three windows, whether or not an assistive technology has ever attached. `attend` calls `speak` whenever `Showing` changes, and the first call comes on the first frame after launch. `speak` runs `Reading::of`: `Query::AccessibilityTree` walks the structure, reads the field tree for unreached widgets, and builds the untagged page's drawn text with its article beads, followed by per-page label and geometry queries. `Bridge::publish_drawn` then runs `tree::build_drawn` and clones the update into `current` before `update_if_active` decides there is nobody to tell. `Bridge::attended()` exists and gates only the drain timer. `publish`'s doc says \"`update_if_active` does nothing at all while no assistive technology is present, which is what makes calling this on every page turn free\". ADR 0214 says \"Publishing a page costs a lock and a clone when nobody is listening\". Both were measured before places, cell equalisation, drawn text and widgets joined the answer. 2388-Y04 named the untagged drawn-text part of this cost. This finding is the general case, and it includes the frame right after launch.",
+  "code": "crates/viewer-accessibility/src/bridge.rs:376-399; crates/viewer-accessibility/src/reading.rs:115-185; crates/viewer-gtk/src/access.rs:87-97, 125-147; crates/viewer-qt/src/access.rs:80-123; crates/viewer-ui/src/bin/quorra/access.rs:72-80, 263-295; doc/adr/0214-a-tree-a-screen-reader-can-read.md line 81",
+  "source": "Read here. Not measured: this round runs nothing.",
+  "failing_test": "Measurement first: `turn_path` on a tagged 1000-page document and an untagged one, with `PDF_VIEWER_TRACE` showing `speak`, compared against a build where `speak` returns early unless `Bridge::attended()`. Then viewer-accessibility: `a_bridge_nobody_attended_builds_no_tree`. Through a counter behind `cfg(test)` on `tree::build_drawn`, assert that `publish_drawn` on an unattended bridge does not build.",
+  "change": "Keep the owned `Reading` (or nothing) while unattended, and build the update in `request_initial_tree` from the stored `Reading`, which is plain data and `Send`. Have hosts skip `Reading::of` until `attended()`, republishing on the first attendance. Correct ADR 0214's sentence by a new ADR and `publish`'s comment.",
+  "fix_group": "G5-built-when-listened-to",
+  "execution": "not run: round 2481 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2481-A08",
+  "kind": "documentation",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 4 (comments say what is)",
+  "clauses": [
+   "ISO 32000-2 §14.9.4"
+  ],
+  "summary": "`AccessibilityNode::lines`'s documentation says the caret lines do not apply `/ActualText`: \"`Self::name` applies §14.9's substitutions: an `/ActualText` inside the element replaces what was drawn … This does **not**, deliberately … a substitution has no glyphs\". `TextLine::characters` in the same file says the opposite, and so do ADR 2086 and `pdf-model`'s `push_replacement`: a replaced section is one `Character` carrying the replacement. 2325 also read the caret as carrying it. A reader learning the crate from this comment would believe the caret reads `Druk-ker` where it reads `Drucker`. Only `/Alt` and `/E` are left out of the lines, and that is what the comment should say.",
+  "code": "crates/viewer-core/src/accessibility.rs:614-622 against 816-818",
+  "source": "Read here with ADR 2086.",
+  "failing_test": "None needed. The conformance `ledger_notes`-style gates do not see prose. A doc-only fix round re-reads the two comments together.",
+  "change": "Rewrite the `# Why this is the readback and not the speech` paragraph: the lines carry `/ActualText` (one character per section, ADR 2086) and leave out `/Alt` and `/E`, which substitute for a whole element and have no glyphs.",
+  "fix_group": "G6-comments-say-what-is",
+  "execution": "not run: round 2481 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2481-A09",
+  "kind": "documentation",
+  "severity": "low",
+  "principle": "CLAUDE.md 'Where knowledge lives' (a counted fact is a command)",
+  "clauses": [],
+  "summary": "Two module comments carry corpus counts as prose. `tree.rs` says \"885 of this project's 974 corpus documents state no structure tree at all\", and `role.rs` says \"All 272 of the corpus's `Form` elements name a widget whose field type is readable\". Both are derived facts that decay as the corpus changes. The rule is to write the command that counts them (`role.rs` names `element_bounds_census` and could stop there), or to move the number into `tools/state.sh`.",
+  "code": "crates/viewer-accessibility/src/tree.rs:86; crates/viewer-accessibility/src/role.rs:69-70",
+  "source": "Read here.",
+  "failing_test": "None. A wording change. Optionally extend `tools/conformance/tests/round_numbers` to flag `N of this project's M corpus` in comments.",
+  "change": "Replace each count with the command that produces it.",
+  "fix_group": "G6-comments-say-what-is",
+  "execution": "not run: round 2481 is read-only and builds nothing",
+  "remaining": ""
+ }
+]
