@@ -1,0 +1,201 @@
+[
+ {
+  "id": "2470-V01",
+  "severity": "medium",
+  "kind": "unsaved-mark-cleared-before-the-write",
+  "clauses": [
+   "ISO 32000-2 7.5.6"
+  ],
+  "principle": "CLAUDE.md principle 1 (no silent error swallowing); trap 5 as editing.rs itself cites it",
+  "summary": "The core clears the unsaved mark when it hands the bytes over, not when they are on disk. Viewer::write pushes Event::Saved (or Event::FreshCopy) and then calls open.saved() and pushes Event::Dirty { dirty: false }, under the comment 'What the update wrote is now in a file'. No file exists yet: the host writes it afterwards, and saving::saved / saving::fresh_copy can still fail (permission denied, a directory gone, CANDIDATES names taken, disk full). The window then says the refusal once on its status line, and the title loses its unsaved mark anyway. No command lets a host say that the write failed, so neither the toolkit windows, the C ABI window nor a quorra_viewer caller (quorra_dirty answers false) can put the mark back. A reader who closes the window after a failed save gets no prompt, and the edits are gone.",
+  "code": "crates/viewer-core/src/viewer/editing.rs:228-241 (Saved, then open.saved() and Dirty false); crates/viewer-host/src/native_window.rs:2156-2167 (write_saved / write_fresh_copy say the Err and change nothing); crates/viewer-host/src/native_window.rs:1340-1343 (dirtied, the only setter of showing.dirty); crates/viewer-core/src/command.rs (no command carries a failed write); crates/viewer-ffi/include/quorra.h:1622 (quorra_dirty)",
+  "evidence": "Read only. grep of Command variants finds no 'not written' or 'write failed' command. grep of showing.dirty over viewer-host, viewer-qt, viewer-gtk and viewer-ffi finds only the setter and the title marks. ADR 4220 says the fresh copy 'clears the mark as Saved does', so the order is shared by both paths.",
+  "first_test": "viewer-host native_window tests: open a document from a directory, make one edit, then remove write permission on the directory (or remove the directory) and dispatch Command::Save. saving::saved answers Err. Assert that state().showing.dirty is still true after the events are handled. Today it is false. Control: the same test with a writable directory ends false.",
+  "fix_group": "save-outcome"
+ },
+ {
+  "id": "2470-V02",
+  "severity": "medium",
+  "kind": "write-reported-before-it-is-durable",
+  "clauses": [
+   "ISO 32000-2 7.5.6"
+  ],
+  "principle": "CLAUDE.md principle 1 (no silent error swallowing)",
+  "summary": "write_new counts a save as written once write_all and flush return. File::flush is a no-op for a std::fs::File. The file is closed by Drop, which discards close's error. sync_all is never called. On a file system with delayed allocation, or on NFS or a quota that is checked at writeback, ENOSPC and EDQUOT are reported at fsync or close and not at write. The window then says 'saved N bytes to <path>' for a file that is short or empty. Because of 2470-V01 the unsaved mark is already off by then. The cleanup branch that removes a half-written file exists, but it only runs for errors that write_all reports.",
+  "code": "crates/viewer-host/src/saving.rs:213-240 (create_new, write_all + flush, no sync_all, close by Drop); saving.rs:306-317, 342-363 (saved and fresh_copy report success from write_new's Ok)",
+  "evidence": "Read only. grep -n sync_all over crates/viewer-host/src finds nothing.",
+  "first_test": "viewer-host saving.rs tests: put write_new's body behind a small trait over the file (write_all, sync_all) and give it a writer whose sync_all answers Err(StorageFull). Expected: write_new answers Err and the file it created is removed. Today write_new never calls sync_all, so the test fails because the call is never made. A Linux-only measurement alternative: a 64 KiB tmpfs mounted by the test harness, with a 1 MiB save, must answer Err.",
+  "fix_group": "save-outcome"
+ },
+ {
+  "id": "2470-V03",
+  "severity": "medium",
+  "kind": "confined-save-checked-against-the-wrong-file",
+  "clauses": [
+   "ISO 32000-2 7.5.6"
+  ],
+  "principle": "CLAUDE.md principle 1; review 2385 W01 / ADR 4039 (the check's purpose)",
+  "summary": "saved_update checks a confined worker's update against the document as it is on disk at save time. It reopens the path with FileBytes::on_disk(document). The worker read a different file: the one whose descriptor the host handed over at open. Editors, download managers and sync clients often replace a file by writing a new one and renaming it over the old. When that happens, the path names the new file while the worker's descriptor still reads the old one. Every save of the reader's work then fails the prefix check and is refused with '…; nothing was written'. No fresh copy or other route is offered, so the edits can only be lost. The check is meant to stop a worker from inventing bytes that are not the document's. The reference that answers that question is the file the worker was given, not whatever the path names now.",
+  "code": "crates/viewer-host/src/saving.rs:373-385 (saved_update reopens the path); crates/pdf-syntax/src/file.rs:141-148 (on_disk opens a new descriptor); crates/viewer-ui/src/bin/quorra-confined/typing.rs:223 (the one caller)",
+  "evidence": "Read only. The worker's descriptor and the host's re-open are two opens of a path, so after a rename they name different inodes.",
+  "first_test": "viewer-host saving.rs tests: write document A, build update = A + b\"\\n1 0 obj null endobj\\n\", write a different file B and rename it over A's path, then call saved_update(path, &update). Today it answers Err containing 'nothing was written'. Expected: the check runs against the handle the host opened A with (a new saved_update signature that takes the host's FileBytes), and the file is written. Control: an update that does not begin with A's bytes is still refused.",
+  "fix_group": "save-outcome"
+ },
+ {
+  "id": "2470-V04",
+  "severity": "medium",
+  "kind": "one-question-slot-overwritten",
+  "clauses": [
+   "ISO 32000-2 7.6.4.2 Table 22",
+   "XFA 3.3 page 400"
+  ],
+  "principle": "CLAUDE.md 'A document's restrictions are the reader's to set' (an ask must release what was asked about); principle 1",
+  "summary": "Open::asking holds one question. Every ask assigns to it without checking whether a question is already out: the save (editing.rs:107), and the three added in this range, Held::Save { fresh_copy }, Held::Extract and Held::Press. Command::Answer carries only (document, proceed), and answer() releases whatever is held at that moment. So when a save is held at the ask level and a press on a read-only annotation or an asked extraction arrives before the reader answers, the save is dropped without a word. Its preSave has already run and its postSave never fires (page 400's cleanup). The reader's 'yes' to the save question then releases the press or the extraction instead. The host-side asks already guard against this ('another question was already waiting for your answer', requests.rs:459). The core's slot has no such guard. Toolkit dialogues are modal, but the C ABI's quorra_viewer and the owed-record window are not.",
+  "code": "crates/viewer-core/src/viewer/editing.rs:107, 308, 430 (assignments); crates/viewer-core/src/viewer/pointer.rs:96 (Held::Press); crates/viewer-core/src/viewer/media.rs:109; crates/viewer-core/src/viewer/editing.rs:444-460 (answer takes the slot); crates/viewer-host/src/native_window/requests.rs:459-461 (the host's own guard)",
+  "evidence": "Read only. grep 'asking = Some' finds 14 assignments and grep 'asking.is_some()' finds none.",
+  "first_test": "viewer-core tests: set the reader's policy to ask for Save and for Extract on a document with one embedded file. Send Command::Save (expect Event::Asking for Save), then Command::Extract { name } (expect Asking for Extract), then Command::Answer { document, proceed: true }. Today the events are Extracted and no Saved, and the preSave's postSave never fires. Expected: the second ask is refused with a Reported sentence naming the waiting question, and the yes writes the save.",
+  "fix_group": "one-question-at-a-time"
+ },
+ {
+  "id": "2470-V05",
+  "severity": "medium",
+  "kind": "fresh-copy-answer-goes-to-the-focused-document",
+  "clauses": [
+   "ISO 32000-2 7.5.6"
+  ],
+  "principle": "CLAUDE.md principle 1; viewer-core's own rule in answer(): 'Addressed by document rather than to the focused one'",
+  "summary": "The fresh copy a refused update offers is made for whichever document is focused when the reader answers, not the document the offer named. Event::FreshCopyOffered carries its document. Owed::FreshCopy keeps only the words. Command::SaveFreshCopy has no DocumentId, and fresh_copy_chosen dispatches it as it stands. ADR 4220 names the C ABI's owed record and WinUI's ContentDialog as the question, and neither holds the window still. A reader who turns to another tab before answering 'Save a copy' gets a whole copy of that other document, re-encrypted and with a new identifier, written beside it. The refused document's edits stay unsaved. Command::Answer is addressed by document for exactly this reason.",
+  "code": "crates/viewer-core/src/command.rs:784 (SaveFreshCopy carries nothing); crates/viewer-core/src/viewer/editing.rs:64-110 (save reads self.focused); crates/viewer-host/src/native_window.rs:2837-2839 (fresh_copy_chosen); crates/viewer-ffi/src/window/owed.rs (Owed::FreshCopy(String)); crates/viewer-ffi/src/abi/window_calls.rs:944-951",
+  "evidence": "Read only.",
+  "first_test": "viewer-host native_window tests: open document A, whose update is refused (an encrypted fixture with no /ID, the one pdf-model/tests/fresh_copy_save.rs uses), and document B. Edit A and save it, and expect FreshCopyOffered { document: A }. Focus B, then call fresh_copy_chosen. Today the core answers FreshCopy for B, or Saved for B where B's update is not refused. Expected: FreshCopy for A, or a sentence that the offer was for A.",
+  "fix_group": "one-question-at-a-time"
+ },
+ {
+  "id": "2470-V06",
+  "severity": "low",
+  "kind": "declined-store-save-still-marks-the-store",
+  "clauses": [
+   "ISO 32000-2 12.8.4.3"
+  ],
+  "principle": "CLAUDE.md principle 1; the method's own contract",
+  "summary": "save_revocation sets open.revocation_stored = true and only then calls self.save. That save may be refused (level on), held and answered no, or fail. In each case the flag stays set. The method's doc says 'a later save is not changed by a press that wrote nothing', but it is. The next plain Ctrl+S runs store_after_the_save and appends a §12.8.4.3 store update that the reader declined. ADR 4215 makes the store sticky after a store save that was written, and this finding does not dispute that. It is about a press that wrote nothing.",
+  "code": "crates/viewer-core/src/viewer/editing.rs:20-51 (doc and flag set before save); editing.rs:444-460 (answer 'no' calls not_written only); editing.rs:1587-1606 (store_after_the_save reads the flag)",
+  "evidence": "Read only. revocation_stored is assigned only at editing.rs:49 and in Open's constructor.",
+  "first_test": "viewer-core tests: on a signed fixture with one FetchedRevocation held and the Save policy at ask, send Command::SaveRevocation and expect Asking. Answer proceed: false. Then set Save to proceed and send Command::Save. Today the Saved bytes end with a second update holding /DSS. Expected: one update, no /DSS added. Fix: carry the store request in Held::Save and set the flag in write().",
+  "fix_group": "save-outcome"
+ },
+ {
+  "id": "2470-V07",
+  "severity": "low",
+  "kind": "session-abi-cannot-reach-an-act-it-returns",
+  "clauses": [
+   "ISO 32000-2 12.8.4.3"
+  ],
+  "principle": "CLAUDE.md principle 4 (a host author can follow the header)",
+  "summary": "QUORRA_ACT_SAVE_REVOCATION (27) is in the act list that quorra_key_press returns. A quorra_viewer caller can fetch with quorra_revocation_locations and quorra_revocation_material, but the header declares no function that sends Command::SaveRevocation. Only quorra_window reaches it, through WindowAct. The header also says of quorra_revocation_material that the material is 'kept beside the document, never written into it', which the window's own act contradicts. QUORRA_ACT_PREFERENCES, _FETCH_REVOCATION and _SAVE_REVOCATION carry no comment, while every other act says what the caller does for it.",
+  "code": "crates/viewer-ffi/include/quorra.h:427-429 (acts 25-27, no comment); quorra.h:1367-1372 (quorra_revocation_material's 'never written into it'); crates/viewer-ffi/src/keyboard.rs:307, 345; crates/viewer-ffi/src/window.rs:979",
+  "evidence": "Read only. grep save_revocation over crates/viewer-ffi/src finds the window's act and nothing under abi/.",
+  "first_test": "viewer-ffi tests/header_and_library_agree.rs: for every QUORRA_ACT_* that names a core command, assert that a session function sending it is declared. Today SAVE_REVOCATION fails. Alternatively, a C test in crates/viewer-ffi/c that calls quorra_save_revocation(viewer, &events) and reads a SAVED.",
+  "fix_group": "header"
+ },
+ {
+  "id": "2470-V08",
+  "severity": "low",
+  "kind": "header-names-and-claims-that-do-not-hold",
+  "clauses": [],
+  "principle": "CLAUDE.md principle 4; review 2342 H07 (the agreement tests compare names and constants only)",
+  "summary": "Four header statements in this range do not match the library. (a) quorra_event_bytes lists 'a SAVED or an EXTRACTED, an embedded MEDIA clip, or a SUBMIT's body', but the Rust side (events.rs:431-447) also hands FRESH_COPY's bytes, which is the only way to get the copy. (b) QUORRA_EVENT_FRESH_COPY says 'quorra_events_bytes is the file'. No such function exists: it is quorra_event_bytes. The mistake was already at lines 96, 138 and 164 and is repeated here. (c) quorra_window_idle says 'the next call of any kind cancels the read'. Only a call that dispatches a core command cancels it. quorra_window_tick takes the read in, and quorra_window_interval reads only. (d) kinds.rs's ReaderKind doc says 'ReaderWord's nine' over ten values, 0 to 9.",
+  "code": "crates/viewer-ffi/include/quorra.h:1473-1479 (event_bytes doc); quorra.h:173-175 (FRESH_COPY); quorra.h:2355-2358 (quorra_window_idle); crates/viewer-ffi/src/kinds.rs:2613-2637",
+  "evidence": "Read only. grep '^int32_t quorra_events_bytes' finds nothing.",
+  "first_test": "viewer-ffi tests/header_and_library_agree.rs: every quorra_[a-z_]+ identifier in a header comment is a declared function or constant. Today quorra_events_bytes fails. For (a), the C example open_a_page.c reading a FRESH_COPY's bytes follows the header.",
+  "fix_group": "header"
+ },
+ {
+  "id": "2470-V09",
+  "severity": "low",
+  "kind": "abi-text-taken-lossily",
+  "clauses": [],
+  "principle": "CLAUDE.md principle 1; the ABI module's own contract (NotUtf8 for text that is not UTF-8)",
+  "summary": "quorra_revocation_material reads url with CStr::to_string_lossy. The other two text parameters added in this range go through owned_text and answer QUORRA_NOT_UTF8: quorra_annotation_author and quorra_window_preferences. host.rs's older functions are mixed: lines 524-773 take text lossily too. The module has no single rule, and this range added one more lossy site next to two strict ones. A URL that is not UTF-8 is silently rewritten with U+FFFD. The core then says no certificate names that location, which is a true sentence about a URL the caller never sent.",
+  "code": "crates/viewer-ffi/src/abi/host.rs:1201-1227 (quorra_revocation_material, to_string_lossy at 1223); compare quorra_annotation_author in the same file (owned_text, Status::NotUtf8); host.rs:524, 532, 598, 605, 679, 687, 759, 773 (older lossy sites)",
+  "evidence": "Read only.",
+  "first_test": "viewer-ffi abi tests: quorra_revocation_material(viewer, doc, \"http://ca.example/\\xff.crl\", NULL, 0, &events). Expected QUORRA_NOT_UTF8. Today Ok, with a Reported note.",
+  "fix_group": "header"
+ },
+ {
+  "id": "2470-V10",
+  "severity": "low",
+  "kind": "preference-text-carries-line-feeds",
+  "clauses": [
+   "ISO 32000-2 12.5.2 Table 172 (/T)"
+  ],
+  "principle": "CLAUDE.md principle 4 (the record's format is the header's)",
+  "summary": "QUORRA_OWED_PREFERENCES's text is 'the annotation author, a line feed, the memo budget in MiB'. Preferences::set only trims the ends of the author, so a name that contains a line feed or another control character is kept. offer_preferences then formats an ambiguous record: 'Ada\\nReader\\n64' parses as author 'Ada' and memo 'Reader'. The same name is written into every added annotation's /T. Table 172 calls /T a text label for a title bar, where a line feed has no place.",
+  "code": "crates/viewer-host/src/preferences.rs:85-92 (set: trim only); crates/viewer-ffi/src/window.rs:1179-1183 (offer_preferences); crates/viewer-ffi/include/quorra.h:2225-2226",
+  "evidence": "Read only.",
+  "first_test": "viewer-host preferences.rs tests: Preferences::set(\"Ada\\nReader\", \"8\"). Expected: refused with a sentence, or the control character replaced, and author_text() holds no line feed. Today author_text() is \"Ada\\nReader\".",
+  "fix_group": "header"
+ },
+ {
+  "id": "2470-V11",
+  "severity": "low",
+  "kind": "one-budget-bounds-two-stores-separately",
+  "clauses": [],
+  "principle": "CLAUDE.md principle 2 (memory high-water is a gate); ADR 4228",
+  "summary": "The pages kept off the screen are charged against the memo's budget (Kept::read_ahead, Kept::leave, Kept::fit). The charge counts only the kept pages, never what the memo already holds, and the memo enforces the same figure on its own. A host that states B bytes can therefore have up to 2B held per document: B of decoded images and profiles, plus B of display lists for the spread left and the spread ahead. The header's quorra_document_memo describes the figure as 'of the images it decoded and the colour profiles it parsed' and does not mention the kept pages.",
+  "code": "crates/viewer-core/src/open/kept.rs:124-127 (charged() over kept pages only), 168-199 (read_ahead, fit); crates/viewer-core/src/viewer/read_ahead.rs:222-229; crates/viewer-ffi/include/quorra.h:1386-1390 (quorra_document_memo)",
+  "evidence": "Read only.",
+  "first_test": "viewer-core tests: set MemoBudget(B). Open a two-page fixture whose page one decodes about B of images and whose list is about B/2, then turn to page two. Assert that fonts.memo_bytes() + kept's charge <= B. Today it is about 1.5B. Or, if the 2B is the decision, the fix is the header sentence and a figure in ADR 4228.",
+  "fix_group": "header"
+ },
+ {
+  "id": "2470-V12",
+  "severity": "low",
+  "kind": "a-yes-that-releases-nothing-says-nothing",
+  "clauses": [
+   "ISO 32000-2 7.6.4.2"
+  ],
+  "principle": "CLAUDE.md principle 1; trap 5",
+  "summary": "Two of the new held questions can be answered 'yes' and then do nothing without a word. Held::Extract looks its name up again in attachments_in_view. If the collection view has moved since the question, the name may not be found, and the answer returns silently. Held::Press returns silently when the document is no longer focused. The person was asked, said yes, and is told nothing.",
+  "code": "crates/viewer-core/src/viewer/editing.rs:545-553 (if let Some(file) … else nothing); crates/viewer-core/src/viewer/pointer.rs:525-527 (focused != document → return)",
+  "evidence": "Read only.",
+  "first_test": "viewer-core tests: hold an Extract at ask, focus another document (or move the collection folder), then send Answer { proceed: true }. Expected: one Event::Reported naming what the yes could not release. Today the events are empty. The same test for a held Press.",
+  "fix_group": "one-question-at-a-time"
+ },
+ {
+  "id": "2470-V13",
+  "severity": "low",
+  "kind": "read-ahead-panic-said-only-to-the-trace",
+  "clauses": [],
+  "principle": "CLAUDE.md principle 1; principle 4 (a comment says what is so)",
+  "summary": "ReadingAhead::land documents 'None where the reading thread panicked, which keeps nothing and which the window says'. take_the_read_ahead writes that case only to the Topic::Frames trace, so the reader is never told. The build a person runs is [profile.release] with panic = \"abort\", so the branch cannot occur there at all. In that build, a page whose interpretation panics now aborts the window when it is read ahead, while the reader is still on the page before it. The documented behaviour holds only in test builds.",
+  "code": "crates/viewer-host/src/loading.rs:730-742 (land's doc); crates/viewer-host/src/native_window.rs:2484-2496 (trace only); Cargo.toml:762-765 (release panic = abort)",
+  "evidence": "Read only.",
+  "first_test": "Measurement rather than test: release-build quorra on a fixture whose page two makes the interpreter panic (any crasher kept under fuzz/ regressions that reaches content interpretation). Open page one and wait. Today the process aborts without a turn. The fix is a decision written down: either read-ahead is skipped where a page is known to panic, or the doc states the abort. A debug test can assert that the None case reaches say(), not only the trace.",
+  "fix_group": "teaching"
+ },
+ {
+  "id": "2470-V14",
+  "severity": "low",
+  "kind": "a-doc-comment-on-the-wrong-function",
+  "clauses": [],
+  "principle": "CLAUDE.md principle 4",
+  "summary": "In pointer.rs, the line '/// §12.3.3: activates an object a host is showing outside the page.' now begins read_only_press's doc comment. The new function was inserted between that line and the function it described. rustdoc and a reader both see read_only_press open with a sentence about §12.3.3 activation, and `activate`, which it described, has no doc. missing_docs does not catch this because both are pub(super).",
+  "code": "crates/viewer-core/src/viewer/pointer.rs:483-495 (merged doc), 554 (activate undocumented)",
+  "evidence": "Read only.",
+  "first_test": "None as a test. The check is that read_only_press's doc begins with its own sentence and activate's doc carries the §12.3.3 line.",
+  "fix_group": "teaching"
+ },
+ {
+  "id": "2470-V15",
+  "severity": "low",
+  "kind": "a-dropped-file-whose-name-is-not-utf8-cannot-be-opened",
+  "clauses": [],
+  "principle": "CLAUDE.md principle 1; RFC 8089 section 2 / RFC 3986 section 2.1 (percent-encoded octets)",
+  "summary": "dropped() percent-decodes a file URI's path and then requires the octets to be UTF-8 (String::from_utf8). It refuses anything else with 'its path is not percent-encoded text'. On Unix a file name is any octets except NUL and '/', and a file manager sends a Latin-1 or Shift-JIS name as %XX octets. Such a file, which the chooser and the command line open, cannot be dropped, and the sentence blames the URI's encoding instead of the name.",
+  "code": "crates/viewer-host/src/dropping.rs:86-95 (percent_decoded then String); dropping.rs:138-151 (percent_decoded: String::from_utf8(decoded).ok())",
+  "evidence": "Read only.",
+  "first_test": "viewer-host dropping.rs tests (unix): dropped(\"file:///tmp/caf%E9.pdf\") answers Ok(PathBuf from OsStr::from_bytes(b\"/tmp/caf\\xe9.pdf\")). Today it answers Err.",
+  "fix_group": "teaching"
+ }
+]
