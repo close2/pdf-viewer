@@ -1,0 +1,154 @@
+[
+ {
+  "id": "2468-S01",
+  "severity": "high",
+  "kind": "silence-after-expiry-read-as-good",
+  "clauses": [
+   "RFC 5280 3.3",
+   "RFC 5280 5.1.2.6",
+   "RFC 6960 4.4.4",
+   "ETSI EN 319 102-1 5.2.6.4 NOTE 4",
+   "ETSI EN 319 102-1 5.6.2.2.4 NOTE 3"
+  ],
+  "principle": "CLAUDE.md principle 5; ADR 1067 section 2 (absence of evidence is Unknown, never Good)",
+  "summary": "A CRL or an OCSP response issued after the certificate expired, which does not name it, answers Good. RFC 5280 section 3.3 lets an issuer drop an entry once it has appeared on one regularly scheduled CRL issued beyond the revoked certificate's validity period, and section 5.1.2.6 (which entry_named quotes) says an absent list means the CA 'has not revoked any unexpired certificates'. So a list's silence speaks only for certificates unexpired at its thisUpdate. EN 319 102-1 5.6.2.2.4 NOTE 3 says revocation data is in scope only if 'the certificate is not expired at the issuance date of the revocation data, unless the issuing CA states that it provides revocation status information for expired certificates (for instance, using the CRL extension expiredCertOnCRL)', and 5.2.6.4 takes 'the latest issued instance that is known to contain revocation status information about the certificate'. RFC 6960 4.4.4's archive cutoff is the OCSP counterpart. from_list and the OCSP branch of answer never compare a list's thisUpdate or a response's thisUpdate with the certificate's notAfter. Subject does not carry notAfter. The archive cutoff is read only by stated_retention for the policy rules. The gap was already there for DSS material. Since ADR 4197/4216 it is routine: Shift+R fetches today's CRL for a signer whose signature a timestamp placed inside a validity that has since ended, and a revoked, expired certificate the CA has dropped from its list then reads Good.",
+  "code": "crates/pdf-signature/src/revocation.rs:2030-2152 (from_list: freshness and the not-listed answer, no notAfter); crates/pdf-signature/src/revocation.rs:690-700 (entry_named quoting section 5.1.2.6); crates/pdf-signature/src/revocation.rs Subject (no validity); crates/pdf-signature/src/trust.rs walk (Subject built from the certificate, validity not passed); crates/pdf-signature/src/revocation/wanted.rs:86-124 (fetch named for any not-good certificate, whatever its validity)",
+  "evidence": "Read only. grep -n not_after over revocation.rs, revocation/*.rs and trust.rs finds nothing; no test in revocation/tests.rs, scoped_tests.rs or trust/tests.rs places a list's thisUpdate after the certificate's notAfter.",
+  "first_test": "pdf-signature revocation/tests.rs: a leaf with notAfter T, a list from its issuer with thisUpdate T + 30 days, nextUpdate T + 60 days, no entry and no expiredCertsOnCRL (2.5.29.60); status_within at T - 1 day must be Unknown (a new Undetermined naming 'issued after the certificate expired'), not Good. Today it is Good. Controls: the same list with thisUpdate T - 1 day is Good; with expiredCertsOnCRL stating an instant at or before notAfter it is Good. OCSP twin: a good SingleResponse with thisUpdate after notAfter and no archiveCutoff is Unknown; with archiveCutoff at or before notAfter it is Good.",
+  "fix_group": "silence-in-scope"
+ },
+ {
+  "id": "2468-S02",
+  "severity": "medium",
+  "kind": "critical-crl-entry-extension-ignored",
+  "clauses": [
+   "RFC 5280 5.3"
+  ],
+  "principle": "RFC 5280 section 5.3 MUST; CLAUDE.md principle 5",
+  "summary": "A CRL with a critical CRL entry extension this reader does not process still answers Good for every certificate it does not list. Section 5.3: 'If a CRL contains a critical CRL entry extension that the application cannot process, then the application MUST NOT use that CRL to determine the status of any certificates.' entry_extensions walks each entry's extensions and recognises reasonCode, invalidityDate and certificateIssuer by identifier. It never reads extension.critical, so an unknown critical entry extension is passed over. from_list's unrecognised-critical refusal covers crlExtensions alone (crl_extensions). This range rewrote entry_extensions (certificateIssuer, ADR 4223) and moved the extension read in front of the serial match, so every entry's extensions are now walked and the check costs nothing extra. That makes the omission sharper.",
+  "code": "crates/pdf-signature/src/revocation.rs:1189-1230 (entry_extensions, no criticality check); crates/pdf-signature/src/revocation.rs:723-737 (entry_named reads every entry's extensions); crates/pdf-signature/src/revocation.rs from_list (only list.unrecognised_critical refused)",
+  "evidence": "Read only; the RFC text is section 5.3's third paragraph.",
+  "first_test": "pdf-signature revocation/tests.rs: a list from the leaf's issuer whose one entry (another serial) carries a critical entry extension with an unregistered identifier; asked about the leaf, which it does not list, the answer must be Unknown(UnrecognisedCriticalExtension); today Good. Control: the same extension marked non-critical gives Good, and the listed serial is still Revoked whatever the extension (the code's own 'a certificate the list does name is named' reading).",
+  "fix_group": "silence-in-scope"
+ },
+ {
+  "id": "2468-S03",
+  "severity": "medium",
+  "kind": "unverified-fetch-written-into-the-store",
+  "clauses": [
+   "ISO 32000-2 12.8.4.3 Table 261",
+   "ISO 32000-2 12.8.4.2"
+  ],
+  "principle": "CLAUDE.md principle 3 (a stranger's bytes); ADR 4215; ADR 4201 ('a location that answered with anything else changes no status')",
+  "summary": "The save writes every 2xx body a host fetched into the document security store, whether or not it reads as what Table 261 says the stream holds. revocation_material keeps any 2xx body under the kind its URL was named as. with_fetched_store hands every CertificateRevocationList and OcspResponse body to store_update::extended unchanged, and extended writes each one as a /CRLs or /OCSPs stream. Table 261 says each holds 'a DER-encoded' CRL or OCSP response. A captive portal's HTML page, a responder's malformedRequest or unauthorized answer, a truncated body, or a list forged by whoever sat on the plain-http path is written permanently into the reader's file. The report then says 'N CRL(s) ... fetched from ... were written', and ADR 4215 calls this 'validation material'. /Certs is the same: every certificate a caIssuers answer parsed into is written, including one that validated under no anchor, which ADR 4247 calls 'a candidate, never an answer'. ADR 4201's guarantee holds for the verdict, because nothing unverified changes a status. It does not hold for the file.",
+  "code": "crates/viewer-core/src/viewer/navigation.rs:93-140 (revocation_material keeps any body); crates/viewer-core/src/viewer/editing.rs:1621-1700 (with_fetched_store passes every fetched body); crates/pdf-signature/src/store_update.rs:98-200 (extended writes each encoding as a stream); crates/viewer-core/src/notes.rs:1086-1093 (fetched_certificates: parsed, not validated)",
+  "evidence": "Read only. ADR 4215 does not consider an answer that is not a CRL or a response.",
+  "first_test": "viewer-core tests/fetched_revocation.rs: hand Command::RevocationMaterial for the fixture's named CRL URL with the bytes b\"<html>captive portal</html>\", then SaveRevocation and Save. Reopen the written bytes: the store's /CRLs must be absent or unchanged, and the report must say the answer was not a CRL and was not written. Today one more /CRLs stream holds the HTML. Twin: a caIssuers answer holding a certificate that validates to no supplied anchor is not written into /Certs.",
+  "fix_group": "store-holds-what-was-read"
+ },
+ {
+  "id": "2468-S04",
+  "severity": "medium",
+  "kind": "fetch-count-unbounded",
+  "clauses": [
+   "RFC 5280 4.2.1.13",
+   "RFC 5280 5.2.7"
+  ],
+  "principle": "CLAUDE.md principle 3 ('explicit memory and time budgets'); ADR 4197 ('bounds the time and the answer')",
+  "summary": "Each fetch is bounded: 64 MiB, one minute overall, no redirect, host checked before TLS. The number of fetches is not bounded. revocation_locations flattens every Wanted of every signature, with no cap and no deduplication across certificates. merge_wanted drops only a Wanted equal in position, serial and every list, so two leaves under one CA that name the same distribution point fetch it twice, and a later answer replaces the earlier by URL. start_revocation_fetch spawns one thread per location at once. The document can inflate the list. crl_signers names the caIssuers locations of every indirect list in the material whose issuer the certificate's cRLIssuer names. The material is the document's /DSS, up to MAX_STORE_ENTRIES (1 024) lists per array and per VRI, and each AIA holds up to MAX_LOCATIONS (16). None of those lists is verified before its locations are named, since its signer is the unknown. So a document whose signer's validated certificate names an indirect point can make the question list thousands of URLs. At send or warn it starts that many threads, each allowed 64 MiB, which is unbounded memory in the host. At ask the person is shown a sentence of thousands of URLs.",
+  "code": "crates/viewer-host/src/revocation_fetch.rs:28-36 (revocation_locations, no cap, no dedupe); crates/viewer-ui/src/bin/quorra/dispatch.rs:598-621 (one thread per location); crates/viewer-host/src/submit.rs:72,80,862-890 (per-fetch bounds only); crates/viewer-core/src/notes.rs:1031-1040 (merge_wanted); crates/pdf-signature/src/revocation/wanted.rs:136-179 (crl_signers over every list in the material)",
+  "evidence": "Read only; the bounds read are TIMEOUT, RESPONSE_LIMIT and max_redirects(0).",
+  "first_test": "viewer-host revocation_fetch tests: (a) two Wanted naming the same CRL URL yield it once from revocation_locations; (b) a document whose material holds 200 indirect lists naming the leaf's cRLIssuer, each with a distinct caIssuers URL, yields no more locations than a stated constant (ADR to argue it, e.g. the count one path can need), and the excess is said rather than dropped silently. Both fail today: (a) twice, (b) 200.",
+  "fix_group": "fetch-count-and-provenance"
+ },
+ {
+  "id": "2468-S05",
+  "severity": "low",
+  "kind": "fetch-location-provenance-misstated",
+  "clauses": [
+   "RFC 5280 5.2.7",
+   "RFC 5280 6.3.3 (f)"
+  ],
+  "principle": "ADR 1728's question (a person is owed a server's name and why); ADR 4247",
+  "summary": "The question tells the person that 'The certificates of this document's signers name N location(s)'. Since ADR 4247, some of those locations come from a CRL's authorityInfoAccess and not from any certificate. That CRL may be one the document carries and nobody has verified, because its signer is what is being fetched. The sentence also says what comes back 'counts only where the authority that issued the certificate signed it', and an indirect list's signer is not that authority. The person is asked to contact a server named by unverified document bytes, under a description that says a certificate named it.",
+  "code": "crates/viewer-host/src/revocation_fetch.rs:76-100 (asked_to_fetch_revocation); crates/pdf-signature/src/revocation/wanted.rs:136-179 (crl_signers reads an unverified list's AIA); crates/viewer-core/src/notes.rs:1096-1106 (fetched_note: 'the revocation locations the certificates name')",
+  "evidence": "Read only.",
+  "first_test": "viewer-host revocation_fetch tests: for a Wanted whose certificates list is non-empty, asked_to_fetch_revocation's reasons must name those locations apart, as published by a revocation list the document carries whose signature cannot yet be checked. Today the one sentence attributes every location to the certificates.",
+  "fix_group": "fetch-count-and-provenance"
+ },
+ {
+  "id": "2468-S06",
+  "severity": "low",
+  "kind": "anchor-issuer-admitted-on-unverified-fields",
+  "clauses": [
+   "RFC 5280 6.3.3 (f)",
+   "RFC 5280 6.1.3 (a)(2)"
+  ],
+  "principle": "ADR 4160 (a construction argued by the signature binding the issuer's key to the anchor)",
+  "summary": "anchor_revocation takes the end-entity anchor's issuer from the certificates the document carries. The anchor's signature verifying under the candidate's key binds the key, and that is all ADR 4160 argues. The other admission tests read fields of a certificate nothing verified: version 3, cA, keyUsage permitting keyCertSign, and current at the instant. Its keyUsage then decides from_list's cRLSign check. A document can carry the real issuer key in a self-made wrapper, current, with no keyUsage, in place of an issuer certificate that has expired, is revoked, or forbids cRLSign. The issuer's own status is never asked. A path would ask it, because section 6.3.3 (f) validates the CRL issuer's path. A good answer then rests on a key whose own certificate may have been withdrawn, for instance after the compromise that would let it sign a fresh 'good' list. The sentence 'asked through the certificate that issued it' names the unverified certificate.",
+  "code": "crates/pdf-signature/src/trust.rs:615-690 (anchor_revocation: filters on candidate fields, verifies only the target under the candidate key)",
+  "evidence": "Read only; ADR 4160 Decision and Consequences read.",
+  "first_test": "pdf-signature revocation/tests.rs beside an_end_entity_anchors_revocation_is_asked_through_the_issuer_the_document_carries: the issuer certificate re-encoded with a later notAfter (its own signature now broken) and the original expired at the instant. Expected NotChecked, or Unknown with a reason naming the issuer, rather than Good. Today Good. Fix choice to argue in an ADR: verify the issuer certificate under an anchor, or say the construction's limit in the sentence.",
+  "fix_group": "anchor-issuer"
+ },
+ {
+  "id": "2468-S07",
+  "severity": "low",
+  "kind": "delta-crl-decline-unsaid",
+  "clauses": [
+   "RFC 5280 6.3.1 (b)",
+   "RFC 5280 5.2.4"
+  ],
+  "principle": "ADR 4249; the brief's question",
+  "summary": "The decline never makes a signature more valid. With use-deltas false, a delta's entries still revoke and holds stay holds, and the answer is the algorithm's own, as ADR 4249 argues. But the decline is said only when nothing else answers, and then as a bare identifier: 'a revocation list states the critical extension 2.5.29.27'. Where the complete list answers Good, answer() keeps the Good and drops the delta's note (best is used only when no answer is pushed). A reader whose store holds a newer delta is not told it was set aside. ADR 4249's first reopening trigger is 'a document whose verdict differs', and no report can show that.",
+  "code": "crates/pdf-signature/src/revocation.rs from_list (delta reaches UnrecognisedCriticalExtension); crates/pdf-signature/src/revocation.rs:336-341 (the message); crates/pdf-signature/src/revocation.rs answer (note discarded when coverage completes)",
+  "evidence": "Read only.",
+  "first_test": "viewer-core notes test: a store with the issuer's complete list (not naming the leaf) and a current delta (deltaCRLIndicator, not naming it). The report must say that a delta CRL was present and not applied (ADR 4249). Today it says Good and nothing about the delta. Twin: a delta alone gives Unknown with a reason naming the delta CRL, not the OID alone.",
+  "fix_group": "reporting"
+ },
+ {
+  "id": "2468-S08",
+  "severity": "low",
+  "kind": "revocation-times-miss-indirect-lists",
+  "clauses": [
+   "ETSI TS 119 172-4 REQ-4.5-01 d)",
+   "RFC 5280 5.3.3"
+  ],
+  "principle": "the report states what decided the verdict",
+  "summary": "revocation_times (REQ-4.5-01 d) ii)'s times) reads only lists whose issuer is the certificate's issuer, and asks entry_for with the distinguished name alone. A certificate revoked by an indirect list, which the verdict now reports as revoked (ADR 4223), therefore has no revocation time in the report. An entry that names the issuer by an issuerAltName (ADR 4248) is missed the same way. In the other direction, the times of a list from the issuer whose issuingDistributionPoint leaves the certificate out (ScopedByDistributionPoint) are reported as statements about it.",
+  "code": "crates/pdf-signature/src/verdict/applicability.rs:906-935 (revocation_times)",
+  "evidence": "Read only.",
+  "first_test": "pdf-signature verdict/applicability/tests.rs with the scoped_revocation fixtures: the report for LEAF_NAMED under ROOT with [CA, SIGNER] and [ROOT_CRL, INDIRECT_CRL] must hold a Revocation time from indirect.crl. Today none.",
+  "fix_group": "reporting"
+ },
+ {
+  "id": "2468-S09",
+  "severity": "low",
+  "kind": "reason-flags-padding-trusted",
+  "clauses": [
+   "X.690 11.2.1",
+   "RFC 5280 4.2.1.13",
+   "RFC 5280 5.2.5"
+  ],
+  "principle": "CLAUDE.md principle 3 (a parse that trusts its input)",
+  "summary": "ReasonFlags::read checks that the unused-bit count is at most 7 and then reads the first two octets whole. It does not clear the bits the count says are unused. X.690 11.2.1 requires those bits to be zero under DER, and this reader takes them as reasons. An onlySomeReasons of [0x07, 0x7F], which states bit 0 alone, is read as reasons 1 to 7. That widens a partition toward Coverage::complete and Good. The list is signed by its issuer, so only a non-conforming issuer can reach this, but it is the one direction that matters here. A string longer than two octets is also accepted without a word.",
+  "code": "crates/pdf-pki/src/x509/locations.rs:152-170 (ReasonFlags::read)",
+  "evidence": "Read only.",
+  "first_test": "pdf-pki x509/locations/tests.rs: ReasonFlags::read(&[7, 0x7F]) must be refused (MalformedLocations) or read as NONE. Today it reads keyCompromise to privilegeWithdrawn.",
+  "fix_group": "parsers-and-tests"
+ },
+ {
+  "id": "2468-S10",
+  "severity": "low",
+  "kind": "expected-value-from-openssl",
+  "clauses": [
+   "RFC 6960 4.1.1"
+  ],
+  "principle": "CLAUDE.md principle 5 ('A test's expected value must be derivable from the specification')",
+  "summary": "The OCSP request test asserts that the composed CertID's issuerNameHash, issuerKeyHash and serialNumber equal those in OpenSSL's request for the same certificate (the fixture ocsp-request.der). OpenSSL's output is the expected value. Section 4.1.1 states both hash inputs exactly: the DER of the issuer's name field in the certificate being checked, and the subjectPublicKey BIT STRING's value excluding tag and length in the issuer's certificate. The test can slice those bytes out of the fixtures and assert the digest of each, with SHA-1 itself anchored by a FIPS 180-4 known answer.",
+  "code": "crates/pdf-signature/src/revocation/wanted/tests.rs:10-11,91-104",
+  "evidence": "Read only; the fixture README says the request is OpenSSL's.",
+  "first_test": "Rewrite a_signer_nothing_answered_names_its_distribution_point_and_its_responder's CertID half so that its expected values are computed from section 4.1.1's named inputs. Keep OpenSSL's request, if at all, as evidence in a comment.",
+  "fix_group": "parsers-and-tests"
+ }
+]
