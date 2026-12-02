@@ -1,0 +1,138 @@
+[
+ {
+  "id": "2473-W01",
+  "severity": "high",
+  "kind": "gtk-print-hold-covers-keys-and-menus-only",
+  "clauses": [
+   "ISO 32000-2 8.11.4.5",
+   "ISO 32000-2 12.6.3 Table 200 (/DP)"
+  ],
+  "principle": "CLAUDE.md priority: a window that acts on the wrong document; ADR 4127's own hold",
+  "summary": "Since ADR 4127 the GTK window draws each printed page on a thread and turns its loop while the page draws (set_defer_drawing, and a timeout at viewer_host::printing::POLL that looks for the draw). It holds only two inputs while print_sheet is Some: a key (input.rs:65, 'a key that turned a page or closed a tab in the middle of it would act on that') and a menu entry (input.rs:148). It does not hold a press on the page, the header's page and zoom buttons, the tab strip's switch and close, a dropped file (annotating.rs:198-239) or the arrivals' idle open (tabs.rs:238-240), all of which the nested loop of operation.run (printing.rs:138) delivers. Printing::Finish and Query::PrintPage act on the focused document (viewer-core viewer/printing.rs:20-47; answers.rs:295), and an open focuses what it opens (viewer/opening.rs:271). So a file dropped, a second command-line document arriving, a tab chosen or a GoToR link pressed mid-job moves the focus: the remaining pages answer 'page N is not this document's to print' and print blank, and Finish ends nothing for the printed document, which keeps Purpose::Print and the job's paper for the rest of its life. §8.11.4.5's 'then all groups shall revert to their prior states' never happens for it, and Table 200's /DP and XFA's postPrint never run. The Qt window holds every input over the same loop with busy_ and a window-modal QProgressDialog (window.cpp:2596-2602).",
+  "code": "crates/viewer-gtk/src/host/input.rs:65 (keys held), :148 (menu held), :507-533 (pointer, no hold); crates/viewer-gtk/src/host/annotating.rs:198-239 (drop, no hold); crates/viewer-gtk/src/host/tabs.rs:238-240 (arrivals on idle); crates/viewer-gtk/src/host/printing.rs:138, 207-246; crates/viewer-core/src/viewer/printing.rs:20-47",
+  "evidence": "Read only. GTK4's synchronous gtk_print_operation_run runs a nested main loop and leaves the parent window sensitive once the dialogue closes; the deferred page keeps that loop turning for the whole draw.",
+  "first_test": "viewer-gtk host test: open two documents' worth (one queued as an arrival), start a print job on a page built from viewer_host::printing's costly list so print_sheet is Some, then call host.dropped(file URI) and host.pointer(...) on the tab of the other document; assert after Printing::Finish that the first document's Query::PrintPage answers None and its view draws under Purpose::View (an /OC group with /Usage /Print /PrintState /OFF is shown again), and that the drop was said as held. Today the focus moves and the first document stays in print intent.",
+  "fix_group": "toolkit print hold"
+ },
+ {
+  "id": "2473-W02",
+  "severity": "medium",
+  "kind": "dialogue-answers-into-the-document-focused-at-accept",
+  "clauses": [
+   "ISO 32000-2 12.5.6.6",
+   "ISO 32000-2 7.5.6"
+  ],
+  "principle": "CLAUDE.md priority: a window that acts on the wrong document; every question carries the document it names",
+  "summary": "Two dialogues added in this range hold no DocumentId and answer into whichever document is focused when the reader accepts. (a) The free text editor: GTK captures only the annotation's ObjectId in its OK closure (annotating.rs:180-186), and Qt keeps Host::free_text: Option<(ObjectId, String)> on the window, not in the parked Showing (host.rs:291; annotating.rs:138-141). (b) The fresh copy chooser, whose words come from fresh_copy_question and name no file: it says the copy goes 'beside the document as <name>.fresh-copy.pdf', with the placeholder printed as is (viewer-host saving.rs:322-328). The windows let the focus move under both. Qt runs QInputDialog::getMultiLineText and QMessageBox::exec before taking its Busy guard (window.cpp:3197-3201, 3213-3218), and arrive() is held only by busy_ (window.cpp:3245-3253), so a queued arrival opens and takes the focus inside the dialogue's loop. GTK's dialogues are modal to input, but its arrivals open from an idle source (tabs.rs:238-240), which a modal window does not stop. An editor accepted after that writes Edit::SetFreeText with one document's object number into another document: its log takes a Done::SetFreeText, it is marked dirty, and the text the reader typed never reaches the annotation they drew. The chooser's yes is 2470-V05's case, and the window adds a question that does not say which document it is about.",
+  "code": "crates/viewer-gtk/src/host/annotating.rs:159-193; crates/viewer-gtk/src/host/fresh_copy.rs:14-50; crates/viewer-qt/src/host.rs:291; crates/viewer-qt/src/host/annotating.rs:118-141, 176; crates/viewer-qt/cpp/window.cpp:3184-3221, 3245-3256; crates/viewer-host/src/saving.rs:322-328",
+  "evidence": "Read only. 2470-V05 is the core half (Owed::FreshCopy keeps only the words, Command::SaveFreshCopy names no document); not re-filed.",
+  "first_test": "viewer-qt host test: open a.pdf with b.pdf waiting in arrivals, draw a free text rectangle on a (Placed::FreeTextDrawn), call arrive() so b is focused, then set_free_text(\"typed\"); assert Query::FreeTextAt on a answers \"typed\" and b is not dirty. Today b takes the edit. And a viewer-host test that fresh_copy_question's text names the document's file name.",
+  "fix_group": "questions name their document"
+ },
+ {
+  "id": "2473-W03",
+  "severity": "medium",
+  "kind": "default-window-cannot-take-the-fresh-copy-offer",
+  "clauses": [
+   "ISO 32000-2 7.5.6",
+   "ISO 32000-2 14.4"
+  ],
+  "principle": "CLAUDE.md principle 1 (trap 5); every report the core makes shown; the confined and in-process windows alike",
+  "summary": "When a save is refused because the file is keyed on no identifier (ADR 4172), the core offers a whole copy encrypted afresh (Event::FreshCopyOffered, ADR 4219). quorra, the default window, and quorra-confined print the refusal to standard output or standard error with 'this window offers no copy' (dispatch.rs:993-997; events.rs:238-244). Nothing appears in the window. The reader's edits in that document can be saved in neither window. ADR 4220 gives the reason as 'the winit and confined windows have no dialogue' (line 19), but quorra has a yes/no question card: put_a_question with crate::app::Pending, which this same range uses for Shift+R's revocation question (dispatch.rs:584-596, 1394-1406). So the premise of the ADR does not hold for quorra. A reader who started quorra from a desktop sees only that the save did nothing.",
+  "code": "crates/viewer-ui/src/bin/quorra/dispatch.rs:993-1003; crates/viewer-ui/src/bin/quorra-confined/events.rs:238-249; crates/viewer-ui/src/bin/quorra/dispatch.rs:584-596 (the card used for revocation); doc/adr/4220-the-core-offers-the-fresh-copy-and-the-windows-ask.md:19",
+  "evidence": "Read only.",
+  "first_test": "viewer-ui window/headless.rs test: a form document with no /ID in its trailer, a field typed and Ctrl+S pressed; assert app.asked is Some (a Pending::FreshCopy card), and that pressing the card's yes writes <stem>.fresh-copy.pdf. Today nothing is asked and nothing is written.",
+  "fix_group": "questions name their document"
+ },
+ {
+  "id": "2473-W04",
+  "severity": "low",
+  "kind": "quorra-cannot-attach-or-detach",
+  "clauses": [
+   "ISO 32000-2 7.11.4",
+   "ISO 32000-2 12.5.6.15"
+  ],
+  "principle": "parity of the three windows for what changed; trap 5",
+  "summary": "ADR 4147 puts §7.11.4's three file commands in both toolkit windows' Edit menus, which closes 2392-Q08 for GTK and Qt. The fix stops there. The commands are viewer_host::menu entries of Does::Files with no chord (menu.rs:25-28, 113), and quorra has no menu, so the default window still cannot attach a file to the document or a page, or remove one. Unlike Preferences, which quorra answers with a sentence naming where the settings are made (window.rs:835-838), nothing in quorra says that this is missing.",
+  "code": "crates/viewer-host/src/menu.rs:22-28, 110-115; crates/viewer-ui/src/bin/quorra/window.rs:835-838 (Preferences answered with a sentence); no AttachHome or Edit::Attach in crates/viewer-ui/src/bin",
+  "evidence": "Read only: grep -rln 'AttachHome|Edit::Attach|Edit::Detach' crates/viewer-ui/src/bin finds nothing.",
+  "first_test": "viewer-ui window/headless.rs test: the table's attach-to-document gesture (a chord to be assigned, or the typed-path line's mode) reaches Edit::Attach with a chosen file, and the document's /EmbeddedFiles grows by one. Today no input of quorra's reaches it.",
+  "fix_group": "window parity"
+ },
+ {
+  "id": "2473-W05",
+  "severity": "low",
+  "kind": "confined-window-drops-a-dropped-file-silently",
+  "clauses": [],
+  "principle": "CLAUDE.md principle 1 (trap 5); the confined and in-process windows alike",
+  "summary": "ADR 4149 makes a dropped file open in quorra, GTK and Qt, and has a dropped web address refused by name. quorra-confined holds one document and does not answer the drop: WindowEvent::DroppedFile falls into the window_event catch-all (quorra-confined.rs:546), so a file dropped on it does nothing and nothing is said. Its arguments refuse a second path by name, and a drop deserves the same sentence.",
+  "code": "crates/viewer-ui/src/bin/quorra-confined.rs:546; crates/viewer-ui/src/bin/quorra/arrivals.rs:44-59 (quorra's arm)",
+  "evidence": "Read only.",
+  "first_test": "quorra-confined tests.rs: a DroppedFile event on a host holding a document says a sentence naming that this window holds one document (the shape not_carried's EMBEDDED_DOCUMENTS sentence has). Today nothing is said.",
+  "fix_group": "window parity"
+ },
+ {
+  "id": "2473-W06",
+  "severity": "low",
+  "kind": "gtk-command-menu-built-before-page-one",
+  "clauses": [],
+  "principle": "CLAUDE.md principle 2, Nothing eager; an optimisation or its absence decided by measurement",
+  "summary": "build_window builds the whole command menu bar before the first page: every viewer_host::menu::ENTRIES entry (about fifty) as a gio::SimpleAction and a gio::MenuItem with its accelerator name, then a PopoverMenuBar from the model (window.rs:492-495; commands.rs:43-85). The module says it is built once 'because what it holds is a fixed table'. The Qt window adds only the headings at construction and builds each menu's entries on aboutToShow (window.cpp buildCommandMenu). Its own restrictions menu follows the same lazy rule, citing principle 2. The cost on GTK's launch path is not measured: no launch-band figure separates it.",
+  "code": "crates/viewer-gtk/src/host/window.rs:489-495; crates/viewer-gtk/src/host/commands.rs:1-85; crates/viewer-qt/cpp/window.cpp:4288-4327 (lazy)",
+  "evidence": "Read only; nothing measured (the brief forbids cargo).",
+  "first_test": "Measurement first: quorra-gtk --trace=launch with a span around command_menus on the launch gate's documents, against the same window with the bar built on its first popover open; keep the eager build only where the span is within the launch band's noise, and say so in commands.rs.",
+  "fix_group": "launch path"
+ },
+ {
+  "id": "2473-W07",
+  "severity": "low",
+  "kind": "gtk-new-dialogue-controls-unnamed-for-assistive-technology",
+  "clauses": [
+   "ISO 32000-2 14.9"
+  ],
+  "principle": "accessibility parity between the windows for what changed",
+  "summary": "The preferences dialogue names each entry by its label (preferences.rs labelled_entry: Relation::LabelledBy). Two GTK dialogues added beside it do not. The free text editor appends a Label 'What the annotation says:' and a TextView with no relation (annotating.rs:172-178), and the remove-a-file dialogue appends 'The file to remove:' and a DropDown with no relation (annotating.rs:104-107). AT-SPI announces an unnamed text view and an unnamed combo box. Qt's QInputDialog::getMultiLineText and getItem give their editors the prompt as a buddy.",
+  "code": "crates/viewer-gtk/src/host/annotating.rs:104-107, 172-178; crates/viewer-gtk/src/host/preferences.rs (labelled_entry, the shape to copy)",
+  "evidence": "Read only.",
+  "first_test": "viewer-gtk chrome_tests.rs: put up the free text editor and the remove dialogue, and assert that each TextView and DropDown has an accessible label relation naming its prompt (the check chrome_tests already makes for the tool buttons' Property::Label).",
+  "fix_group": "window parity"
+ },
+ {
+  "id": "2473-W08",
+  "severity": "low",
+  "kind": "qt-unprinted-page-sentence-loses-its-reason",
+  "clauses": [
+   "ISO 32000-2 7.6.4.2"
+  ],
+  "principle": "CLAUDE.md principle 1 (trap 5); parity of the two toolkit windows",
+  "summary": "When the core answers no page for a print index (no grant, or a target the page's marks will not fit at the job's resolution), Qt's print_page_wait calls sheet_reported(page, None, &[]). The status line and the job's last word then say only 'page N did not print' (printing.rs:282, 319-323). GTK says 'page N is not this document's to print' for the same answer (printing.rs:216-221). The core leaves this refusal to the host by design ('silent in this crate and loud in the host', viewer-core printing.rs), so Qt is the place that drops the reason.",
+  "code": "crates/viewer-qt/src/host/printing.rs:269-283, 305-330; crates/viewer-gtk/src/host/printing.rs:216-222",
+  "evidence": "Read only.",
+  "first_test": "viewer-qt host test: print_page_start on an index past the document's pages during a granted job, then print_page_wait; assert the said sentence and print_finish's last word give the reason, as GTK's does. Today they say only 'page N did not print'.",
+  "fix_group": "toolkit print hold"
+ },
+ {
+  "id": "2473-W09",
+  "severity": "low",
+  "kind": "qt-drop-while-busy-is-lost-without-a-word",
+  "clauses": [],
+  "principle": "CLAUDE.md principle 1 (trap 5)",
+  "summary": "MainWindow::dropEvent returns at once while busy_ is set (window.cpp:3233). It does not accept or ignore the event and says nothing, so the dropped file is lost. arrive(), held by the same guard, puts its work back in line with a timer (window.cpp:3247-3251). The window is busy for the whole of a print job, and while the progress dialogue is still hidden (its first 400 ms, kPrintProgressAfter) the window still takes a drag.",
+  "code": "crates/viewer-qt/cpp/window.cpp:3224-3243, 3245-3256",
+  "evidence": "Read only.",
+  "first_test": "window_checks (window.cpp's C++ test): set busy_, send a QDropEvent of a local file, clear busy_ and turn the loop; assert the file opened or the status line names the drop as not taken. Today neither happens.",
+  "fix_group": "toolkit print hold"
+ },
+ {
+  "id": "2473-W10",
+  "severity": "low",
+  "kind": "instrument-holds-the-device-through-sleeps",
+  "clauses": [],
+  "principle": "CLAUDE.md GPU section: hold the device briefly, never around a wait",
+  "summary": "examples/confined_against_in_process installs the section hook in each child (line 116) and brings up the device before its clock. In the confined arm the device, and with it the shared card's lock, is then held through two deliberate 200 ms sleeps (lines 614 and 650). It is also held through a second worker's spawn and confinement, and through rest_until_read's 2 ms polling for each read ahead (line 719). None of these uses the device. Each child and each document adds about half a second of hold that another user of the RX 580 waits behind.",
+  "code": "crates/viewer-ui/examples/confined_against_in_process.rs:116, 591-660, 712-722",
+  "evidence": "Read only; ADR 2675 makes the hold the device's life, so the fix is to bring the device up later or drop it across the waits, not to release the lock under a live device.",
+  "first_test": "Measurement first: PDF_VIEWER_GPU_LOCK_LOG on one run of the instrument and tools/gpu-holds.sh on the log; the confined child's hold is to be no longer than its draws plus bring-up, and the sleeps to sit outside it.",
+  "fix_group": "launch path"
+ }
+]
