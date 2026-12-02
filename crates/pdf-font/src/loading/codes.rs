@@ -297,8 +297,42 @@ impl LoadedFont {
             // whose glyphs are not on the page: naming those codes would put selectable text
             // under blank paper. See [`Self::metrics_only`].
             None if self.is_metrics_only() => false,
-            None => Self::text_from_the_code(code, out),
+            None => {
+                self.text_from_an_unselected_name(code, out) || Self::text_from_the_code(code, out)
+            }
         }
+    }
+
+    /// The same permission's next choice, for a symbolic `TrueType` font: the name its ignored
+    /// `/Encoding` writes for the code, through the Adobe Glyph List.
+    ///
+    /// §9.6.5.4 ignores that entry, so no glyph was selected by the name and §9.10.2's second
+    /// method — "if the font is a simple font and the glyph selection algorithm (see 9.6.5) uses
+    /// a glyph name" — does not apply (ADR 3429). But the clause ends where its methods fail:
+    ///
+    /// > If these methods fail to produce a Unicode value, there is no way to determine what the
+    /// > character code represents in which case a PDF processor may choose a character code of
+    /// > their choosing.
+    ///
+    /// and this reader's choice is the character the producer named for the code, ahead of the
+    /// code itself and below anything the program says of the glyph it drew. `canvas.pdf`,
+    /// `issue8229.pdf` and `issue14497.pdf` in the pdf.js corpus are subsets flagged symbolic
+    /// whose (3, 0) subtable is the only `cmap` and whose `/Differences` names every code; the
+    /// code itself is a control character in all three (ADR 4263).
+    fn text_from_an_unselected_name(&self, code: Code, out: &mut String) -> bool {
+        // not a repair: a width conversion that declines where the value does not fit; nothing is
+        // substituted.
+        let Some(text) = usize::try_from(code.value())
+            .ok()
+            .zip(self.unselected_names.as_ref())
+            .and_then(|(index, names)| names.get(index))
+            .filter(|name| !name.is_empty())
+            .and_then(|name| encoding::text_for(name))
+        else {
+            return false;
+        };
+        out.push_str(&text);
+        true
     }
 
     /// What the embedded program calls each glyph it defines, built once.
@@ -469,5 +503,116 @@ impl LoadedFont {
             }
         }
         Some(map)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write as _;
+
+    use crate::cmap::Code;
+    use crate::loading::LoadedFont;
+    use crate::truetype::truetype_encoding_tests::sfnt;
+
+    /// A (3, 0) subtable in format 4, mapping `0xF001` and `0xF002` to glyphs 1 and 2.
+    ///
+    /// Format 4 because it is one `Charmap` selects; the code table's format 6 fixtures are not.
+    fn symbol_cmap() -> Vec<u8> {
+        let words: [u16; 16] = [
+            4, 32, 0, // format, length, language
+            4, 4, 1, 0, // segCountX2, searchRange, entrySelector, rangeShift
+            0xF002, 0xFFFF, // endCode
+            0,      // reservedPad
+            0xF001, 0xFFFF, // startCode
+            0x1000, 1, // idDelta: 0xF001 + 0x1000 wraps to glyph 1, and 0xFFFF to 0
+            0, 0, // idRangeOffset
+        ];
+        let mut subtable: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        let mut table = Vec::new();
+        for word in [0_u16, 1, 3, 0] {
+            table.extend_from_slice(&word.to_be_bytes());
+        }
+        table.extend_from_slice(&12_u32.to_be_bytes());
+        table.append(&mut subtable);
+        table
+    }
+
+    /// A shipped face with its `cmap` replaced by [`symbol_cmap`] and its `post` names dropped, so
+    /// that nothing the program states names glyphs 1 and 2.
+    fn symbol_only_program() -> Vec<u8> {
+        let face = include_bytes!("../../../../data/standard-fonts/LiberationSans-Regular.ttf");
+        let tables = crate::sfnt::sfnt_tables(face).expect("the face has a table directory");
+        let mut kept: Vec<([u8; 4], Vec<u8>)> = tables
+            .iter()
+            .filter(|(tag, _)| tag.as_slice() != b"cmap" && tag.as_slice() != b"post")
+            .map(|(tag, (offset, length))| {
+                let tag: [u8; 4] = tag.as_slice().try_into().expect("a four-byte tag");
+                let end = offset.saturating_add(*length);
+                (tag, face[*offset..end].to_vec())
+            })
+            .collect();
+        kept.push((*b"cmap", symbol_cmap()));
+        kept.sort_by_key(|(tag, _)| *tag);
+        sfnt(&kept)
+    }
+
+    /// A symbolic `TrueType` font whose `/Differences` names codes 1 and 2, with the program
+    /// above embedded as an `ASCIIHexDecode` stream.
+    fn symbolic_font_naming_h_and_i() -> LoadedFont {
+        let mut hex = String::new();
+        for byte in symbol_only_program() {
+            let _ = write!(hex, "{byte:02X}");
+        }
+        let objects = [
+            "1 0 obj\n<< /Type /Font /Subtype /TrueType /BaseFont /Fixture /FirstChar 1 \
+             /LastChar 2 /Widths [500 500] /Encoding << /Differences [1 /h /i] >> \
+             /FontDescriptor << /Flags 4 /FontFile2 2 0 R >> >>\nendobj\n"
+                .to_owned(),
+            format!(
+                "2 0 obj\n<< /Filter /ASCIIHexDecode /Length {} >>\nstream\n{hex}>\nendstream\n\
+                 endobj\n",
+                hex.len().saturating_add(1)
+            ),
+        ];
+        let mut out = String::from("%PDF-1.7\n");
+        let mut offsets = Vec::new();
+        for object in &objects {
+            offsets.push(out.len());
+            out.push_str(object);
+        }
+        let xref_at = out.len();
+        out.push_str("xref\n0 3\n0000000000 65535 f \n");
+        for offset in offsets {
+            let _ = writeln!(out, "{offset:010} 00000 n ");
+        }
+        let _ = write!(
+            out,
+            "trailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n"
+        );
+        let document = pdf_syntax::Document::open(out.into_bytes()).expect("a valid PDF");
+        let dict = document
+            .get(pdf_syntax::ObjectId {
+                number: 1,
+                generation: 0,
+            })
+            .as_dict()
+            .expect("object 1 is the font dictionary")
+            .clone();
+        LoadedFont::load(&document, &dict, "F1").expect("the fixture loads")
+    }
+
+    /// ISO 32000-2 §9.10.2's methods name neither code: no `/ToUnicode`, and §9.6.5.4 ignores a
+    /// symbolic font's `/Encoding`, so no glyph was selected by a name. The clause's closing
+    /// permission is this reader's, which takes the name the producer wrote for the code — and
+    /// never the (3, 0) subtable's key, which §9.6.5.4 makes a prefixed code rather than a
+    /// character (ADR 4263).
+    #[test]
+    fn a_symbolic_fonts_unselected_name_is_the_character_chosen_where_every_method_fails() {
+        let font = symbolic_font_naming_h_and_i();
+        for (code, wanted) in [(1, "h"), (2, "i")] {
+            let mut text = String::new();
+            assert!(font.text(Code::single_byte(code), &mut text));
+            assert_eq!(text, wanted, "code {code}");
+        }
     }
 }

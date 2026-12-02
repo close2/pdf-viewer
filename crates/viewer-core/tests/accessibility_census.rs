@@ -1793,28 +1793,34 @@ fn whole_population_floors(census: &Census, specifications: &[String]) {
         // read with `ITU-T-H.264-202606.pdf` — tagged, 854 pages, every one answering — and the
         // untagged `ISO-IEC-14496-12-2012.pdf` among the specifications (ADR 3634). The two
         // header floors count a cell once rather than once per page it is reached from (ADR 1151).
+        // Every floor below that rose with ADR 4265 was measured in one run of the
+        // tree that also carries ADR 4263's text: `IOGP-373-07-02-2026-07-v74.pdf`'s 211 answering
+        // pages, their elements, cells, lines and characters, and two of its pages that reach none
+        // of their content.
+        // 115 → 116 with ADR 4265: `IOGP-373-07-02-2026-07-v74.pdf` joined `doc/` on 2026-11-28
+        // carrying a `/StructTreeRoot`, and is named below so that a disk without it skips the tier.
         gate_ratchet::floor(
             "documents with structure, whole population",
             census.with_structure,
-            115,
+            116,
         );
         gate_ratchet::floor(
             "pages that answer at all, whole population",
             census.answered_pages,
-            3513,
+            3724,
         );
-        gate_ratchet::floor("elements reached, whole population", census.nodes, 348_582);
+        gate_ratchet::floor("elements reached, whole population", census.nodes, 382_993);
         gate_ratchet::floor(
             "§14.9.3's /Alt carried, whole population",
             census.substituted,
-            682,
+            688,
         );
-        gate_ratchet::floor("elements placed, whole population", census.placed, 19_037);
+        gate_ratchet::floor("elements placed, whole population", census.placed, 19_524);
         // ADR 2334: the same two elements of `issue17147.pdf`, counted here in the whole population.
         gate_ratchet::floor(
             "elements placed by their own marks, whole population",
             census.derived,
-            302_837,
+            330_274,
         );
         // ADR 2977: a header scoped to the other axis is stepped over by §14.8.4.8.3's search
         // (Errata Collection 3 Issue #200) rather than ending it, so the eligible headers beyond
@@ -1823,18 +1829,18 @@ fn whole_population_floors(census: &Census, specifications: &[String]) {
         gate_ratchet::floor(
             "cells with headers, whole population",
             census.header_cells,
-            27_824,
+            28_320,
         );
         gate_ratchet::floor(
             "header associations, whole population",
             census.header_associations,
-            40_703,
+            41_254,
         );
         gate_ratchet::floor("§12.7.5's controls, whole population", census.controls, 272);
         gate_ratchet::floor(
             "elements that are annotations, whole population",
             census.annotations,
-            18_024,
+            18_511,
         );
         // ADR 1490: the readback's word gaps measured in text space, A/B on one build, gave 269
         // more elements a line of their own text, 260 more lines and 5 more characters. ADR 1515:
@@ -1844,18 +1850,18 @@ fn whole_population_floors(census: &Census, specifications: &[String]) {
         gate_ratchet::floor(
             "elements a caret reaches, whole population",
             census.with_lines,
-            189_341,
+            207_695,
         );
         // ADR 3013's lines in `/K` order: 138 more over the population, the same characters; and
         // ADR 2976's structure element `/ActualText` placed once, at its first content item:
         // `Well-Tagged-PDF-WTPDF-1.0.pdf`, which states the entry 1 101 times, most of them a single
         // space, reads 56 fewer lines and 92 fewer characters. A/B'd per document against 7471eeff;
         // no other document's characters moved.
-        gate_ratchet::floor("lines, whole population", census.lines, 314_342);
+        gate_ratchet::floor("lines, whole population", census.lines, 348_214);
         // ADR 2086: a code whose span is the span of the line's last character is that character,
         // so §14.9.4's replacement is spoken once rather than once per code it covers — 126 fewer
         // characters over the population, the same lines and elements. ADR 2976, above: 92 fewer.
-        gate_ratchet::floor("characters, whole population", census.characters, 8_701_438);
+        gate_ratchet::floor("characters, whole population", census.characters, 9_193_396);
         // `issue21579.pdf` and `encrypted-attachment.pdf` open with the passwords
         // `corpus_passwords.rs` publishes (ADRs 1377 and 1534), so each one's untagged page is in
         // this population as it is in the tracked one.
@@ -1907,7 +1913,7 @@ fn whole_population_floors(census: &Census, specifications: &[String]) {
         gate_ratchet::floor(
             "tagged pages whose structure reaches none of their content, whole population",
             census.unreached_pages,
-            63,
+            65,
         );
         gate_ratchet::floor(
             "of those, in documents claiming /Marked true, whole population",
@@ -1942,6 +1948,7 @@ const RATCHETED_SPECIFICATIONS: &[&str] = &[
     "ICC-1_1998-09.pdf",
     "ICC.1-2022-05.pdf",
     "ICC.2-2023.pdf",
+    "IOGP-373-07-02-2026-07-v74.pdf",
     "ISO-14289-1-2014-sponsored.pdf",
     "ISO-14289-2-2024-sponsored.pdf",
     "ISO-15076-1-2010.pdf",
@@ -2050,6 +2057,11 @@ const NO_PARENT_KEY_SILENT: &[&str] = &[
     // The specifications under `doc/`, which `.gitignore` excludes: present on this
     // machine, absent in a fresh clone, and named here for the same reason (ADR 0962).
     "ISO-14289-2-2024-sponsored.pdf p50",
+    // `IOGP-373-07-02-2026-07-v74.pdf`'s first and last pages (ADR 4265): neither states
+    // /StructParents, and the fallback's tree of 33 992 elements is past the walk's bound, ADR
+    // 0325's residue, as `ISO_32000-2_sponsored_EC3.pdf`'s are.
+    "IOGP-373-07-02-2026-07-v74.pdf p1",
+    "IOGP-373-07-02-2026-07-v74.pdf p213",
     "ISO-TS-32004-2024_sponsored.pdf p24",
     "ISO-TS-32004-2024_sponsored.pdf p7",
     "ISO-TS-32005-2023-sponsored.pdf p48",
@@ -2131,10 +2143,12 @@ fn widget_floors(tracked_census: &Census) {
     // 1571 → 1588 with ADR 1653: the characters of a recovered root's fields are published too.
     // 1588 → 1592 with ADR 3097: `PDFBOX-3148-2-fuzzed.pdf`'s four digits, whose `/DA` font's
     // program will not read, are laid out in its substitute, so every filled field has places.
+    // 1592 → 1614 with ADR 4263: a symbolic `TrueType` font's codes read back as the names its
+    // ignored `/Encoding` writes, where they read as (3, 0) keys in the Private Use Area before.
     gate_ratchet::floor(
         "field characters with extents",
         tracked_census.field_characters,
-        1592,
+        1614,
     );
 }
 

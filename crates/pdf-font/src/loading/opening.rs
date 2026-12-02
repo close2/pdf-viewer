@@ -22,7 +22,7 @@ use crate::substitute;
 use crate::substituted::{
     substitute_code_table, substitute_encoding_names, substitute_face, symbolic_set,
 };
-use crate::truetype::truetype_code_table;
+use crate::truetype::{ignored_encoding_names, truetype_code_table};
 use crate::vertical::Downward;
 use pdf_syntax::{Dictionary, Document, Object};
 use std::collections::BTreeMap;
@@ -79,6 +79,8 @@ impl LoadedFont {
         // Empty unless the route below is a simple sfnt one, which is the only route §9.6.5.4
         // governs.
         let mut reader_chosen = CodeSet::default();
+        // The names a symbolic sfnt font's ignored `/Encoding` states, for the same route only.
+        let mut unselected_names = None;
         // Read once: the TrueType route below asks it which character a code stands for, and
         // text extraction keeps it.
         let stated = to_unicode(document, dict);
@@ -108,6 +110,7 @@ impl LoadedFont {
                 let (table, resolved, chosen) =
                     truetype_code_table(document, dict, descriptor, &data, &stated, name)?;
                 names = Some(resolved);
+                unselected_names = ignored_encoding_names(document, dict, descriptor, name);
                 reader_chosen = chosen;
                 CodeMapping::Named(Box::new(table))
             }
@@ -173,6 +176,7 @@ impl LoadedFont {
             collection: None,
             symbolic_set: requested.and_then(|request| symbolic_set(request.family)),
             glyph_names: names,
+            unselected_names,
             notdef,
             symbolic_flags_conflict: both_symbol_flags(document, descriptor),
             descriptor_absent: descriptor.is_none() && !within_the_fourteen(document, dict),
@@ -396,6 +400,7 @@ impl LoadedFont {
             // a composite font has none of them.
             symbolic_set: None,
             glyph_names: None,
+            unselected_names: None,
             // A composite font's substitute is §9.7.6.3's CID 0, applied in `glyph_for`.
             notdef: None,
             // §9.6.5.4 is a *simple* font's subclause: a composite font's codes reach glyphs
