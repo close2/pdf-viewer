@@ -110,7 +110,8 @@
 //! carried, the signature dictionary it named is not, and the output states no signature rather
 //! than one it knows cannot verify. Warned by name, per field. `/SigFlags` bit 1 stays set,
 //! correctly — the document does still contain a signature field — and bit 2 is cleared where
-//! every signature went. `crate::signatures` holds the rule for every whole-file verb (ADR 3969).
+//! every signature went. `pdf_syntax::serialize::Unsigning` holds the rule for every whole-file
+//! writer (ADRs 3969, 4236).
 //!
 //! That also settles §12.8.2.2 by construction. "A document can contain only one signature field
 //! that contains a `DocMDP` transform method", and merging two certified documents would produce
@@ -233,13 +234,14 @@ use pdf_model::Pages;
 use pdf_model::attachment::filing;
 use pdf_model::page_label::PageLabels;
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId, Stream};
-use pdf_syntax::serialize::{Assembly, AssemblyError, Form, Options};
+use pdf_syntax::serialize::{
+    Assembly, AssemblyError, Edits, Form, FormField, Options, Unsigning, form_fields,
+};
 use pdf_syntax::{Document, Version};
 
 use crate::form_subset::FormSubset;
 use crate::pattern::{Fill, Pattern};
 use crate::range::Selection;
-use crate::signatures::Unsigning;
 use crate::structure::{CarriedPage, Carry, Host};
 use crate::update::InfoEntry;
 use crate::{Origin, Output, Protect, Refusal, Report, Sinks, Warning, structure};
@@ -527,7 +529,7 @@ impl Merge<'_> {
         if self
             .unsigned
             .get(from)
-            .is_some_and(|set| set.fields.contains(&id))
+            .is_some_and(|set| set.fields().contains(&id))
         {
             return true;
         }
@@ -649,7 +651,7 @@ impl Merge<'_> {
                 if self
                     .unsigned
                     .get(from)
-                    .is_some_and(|set| set.fields.contains(&id))
+                    .is_some_and(|set| set.fields().contains(&id))
                 {
                     out.remove("V");
                 }
@@ -2030,164 +2032,6 @@ fn plan_intents(documents: &[Document], contributing: &[usize]) -> Intents {
     }
 }
 
-/// One field of §12.7.4.1's hierarchy, with the three entries §12.7.4.2 makes a merge's business.
-pub(crate) struct FieldEntry {
-    /// §12.7.4.2's fully qualified field name.
-    pub(crate) name: Vec<u8>,
-    /// The object it is, where it is one (§12.7.4.1: "shall be an indirect object").
-    pub(crate) id: Option<ObjectId>,
-    /// Table 226's `/FT`, inherited where the field omits it.
-    kind: Option<Vec<u8>>,
-    /// Table 226's `/V`, inherited where the field omits it.
-    value: Object,
-    /// Table 226's `/DV`, inherited where the field omits it.
-    default: Object,
-    /// Whether this dictionary itself states the `/V` of a signature field (§12.8.1).
-    pub(crate) signed: bool,
-}
-
-/// How deep §12.7.4.1's field hierarchy is walked.
-///
-/// The clause says "\[a]n interactive PDF processor shall not limit the range of inheritance for
-/// field dictionaries", which is a statement about *inheritance* rather than a licence to walk a
-/// cycle; the visited set is what stops one and this is the belt beside it. The number is eight
-/// times the deepest chain on this disk (ADR 1198), and
-/// a hierarchy that reaches it is reported by [`claim_field_names`] rather than cut in silence,
-/// because the fields below the cut are neither tested for a collision nor have a signature's
-/// `/V` withheld (ADR 2154).
-pub(crate) const MAX_FIELD_DEPTH: usize = 256;
-
-/// What one walk of a form's field hierarchy found, and where it stopped.
-pub(crate) struct Fields {
-    /// Every field reached, with its fully qualified name.
-    pub(crate) entries: Vec<FieldEntry>,
-    /// The fully qualified names whose children lie past [`MAX_FIELD_DEPTH`] links.
-    pub(crate) cut: BTreeSet<Vec<u8>>,
-    /// The field objects already walked, which is what stops a cycle.
-    seen: BTreeSet<ObjectId>,
-}
-
-/// Every field of a document's interactive form, with its fully qualified name.
-///
-/// §12.7.4.2:
-///
-/// > A field dictionary that does not have a partial field name ( T entry) of its own shall not
-/// > be considered a field but simply a Widget annotation.
-///
-/// so a `/Kids` entry with no `/T` contributes no name and is not descended into as a field.
-pub(crate) fn fields_of(document: &Document) -> Fields {
-    let mut fields = Fields {
-        entries: Vec::new(),
-        cut: BTreeSet::new(),
-        seen: BTreeSet::new(),
-    };
-    let Ok(catalog) = document.catalog() else {
-        return fields;
-    };
-    let form = document.get_key(&catalog, "AcroForm");
-    let Some(form) = form.as_dict() else {
-        return fields;
-    };
-    let roots = document.get_key(form, "Fields");
-    let Some(roots) = roots.as_array() else {
-        return fields;
-    };
-    for root in roots {
-        walk_field(document, root, &[], &Inherited::default(), 0, &mut fields);
-    }
-    fields
-}
-
-/// The three inheritable entries §12.7.4.2's collision rule is about, as an ancestor stated them.
-#[derive(Clone)]
-struct Inherited {
-    /// Table 226's `/FT`.
-    kind: Option<Vec<u8>>,
-    /// Table 226's `/V`.
-    value: Object,
-    /// Table 226's `/DV`.
-    default: Object,
-}
-
-impl Default for Inherited {
-    /// Nothing inherited. §7.3.9 makes an absent entry and a null one the same — "equivalent to
-    /// omitting the entry" — which is what a root field's ancestors state.
-    fn default() -> Self {
-        Self {
-            kind: None,
-            value: Object::Null,
-            default: Object::Null,
-        }
-    }
-}
-
-/// One field and its descendants.
-fn walk_field(
-    document: &Document,
-    entry: &Object,
-    prefix: &[u8],
-    inherited: &Inherited,
-    depth: usize,
-    fields: &mut Fields,
-) {
-    let id = entry.as_reference();
-    if let Some(id) = id
-        && !fields.seen.insert(id)
-    {
-        return;
-    }
-    let resolved = document.resolve(entry);
-    let Some(dict) = resolved.as_dict() else {
-        return;
-    };
-    let Some(partial) = dict.get("T").and_then(Object::as_string) else {
-        // A widget annotation, not a field: it contributes no name and no children of its own.
-        return;
-    };
-    // Tested once the entry is known to be a field, so that a terminal field at the bound whose
-    // widgets are its kids is not reported as cut.
-    if depth >= MAX_FIELD_DEPTH {
-        fields.cut.insert(prefix.to_vec());
-        return;
-    }
-    let mut name = prefix.to_vec();
-    if !name.is_empty() {
-        name.push(b'.');
-    }
-    name.extend_from_slice(partial);
-
-    let mine = Inherited {
-        kind: dict
-            .get("FT")
-            .and_then(Object::as_name)
-            .map(|name| name.as_bytes().to_vec())
-            .or_else(|| inherited.kind.clone()),
-        value: match dict.get("V") {
-            Some(value) => document.resolve(value),
-            None => inherited.value.clone(),
-        },
-        default: match dict.get("DV") {
-            Some(value) => document.resolve(value),
-            None => inherited.default.clone(),
-        },
-    };
-    fields.entries.push(FieldEntry {
-        name: name.clone(),
-        id,
-        kind: mine.kind.clone(),
-        value: mine.value.clone(),
-        default: mine.default.clone(),
-        signed: mine.kind.as_deref() == Some(b"Sig".as_slice()) && dict.get("V").is_some(),
-    });
-
-    let kids = document.get_key(dict, "Kids");
-    if let Some(kids) = kids.as_array() {
-        for kid in kids {
-            walk_field(document, kid, &name, &mine, depth.saturating_add(1), fields);
-        }
-    }
-}
-
 /// How deep two field values are compared.
 const MAX_VALUE_DEPTH: usize = 32;
 
@@ -2577,7 +2421,7 @@ struct Gathered {
     /// Table 224's `/DA` and `/Q`, and the source each was taken from.
     singles: BTreeMap<&'static str, (usize, Object)>,
     /// Every fully qualified field name already claimed, and the document that claimed it.
-    claimed: BTreeMap<Vec<u8>, (usize, FieldEntry)>,
+    claimed: BTreeMap<Vec<u8>, (usize, FormField)>,
     /// §12.7.4.2's collisions, worded.
     collisions: Vec<String>,
 }
@@ -2724,7 +2568,7 @@ fn read_form(
         .unwrap_or(0);
     form.signature_flags |= unsigning.map_or(flags, |unsigning| unsigning.flags(flags));
     if let Some(unsigning) = unsigning {
-        warnings.extend(unsigning.warnings(source, merge.output));
+        warnings.extend(crate::signatures::warnings(unsigning, source, merge.output));
     }
     if stated.get("XFA").is_some() {
         warnings.push(Warning {
@@ -2775,7 +2619,7 @@ fn claim_field_names(
         return;
     };
     // The cut and the signatures were reported by `read_form`, out of `crate::signatures`.
-    let fields = fields_of(document);
+    let fields = form_fields(document, &Edits::new());
     // Only the fields the merge holds can collide in it (ADR 4023).
     let held = fields.entries.into_iter().filter(|field| {
         !field

@@ -584,9 +584,11 @@ pub struct FreshCopy {
     pub bytes: Vec<u8>,
     /// What the whole-file writer counted while writing it.
     pub written: crate::Written,
-    /// Whether the copy's catalog states Table 225's `SignaturesExist`, whose signatures were
-    /// computed over the source's bytes and cover none of the copy's (§12.8.1).
-    pub signed: bool,
+    /// The signatures the copy does not state, because each was computed over the source's bytes
+    /// and covers none of the copy's (§12.8.1, ADR 4236): every signed field crosses without its
+    /// `/V` and the catalog without `/Perms`. [`crate::serialize::Unsigning::leaves_signatures`]
+    /// says where one could not be removed.
+    pub unsigning: crate::serialize::Unsigning,
 }
 
 /// The document and its edits written whole: the copy §7.5.6's update cannot be (ADR 4219).
@@ -607,7 +609,14 @@ pub struct FreshCopy {
 /// object number it is written at, the vectors from `entropy`.
 ///
 /// Every producer stream crosses as the bytes the source holds after decryption, still encoded by
-/// whatever filter its producer chose.
+/// whatever filter its producer chose, and a §7.4.10 `/Crypt` stage that names one of the source's
+/// crypt filters still names it: the copy's `/CF` is the source's, and the stream is encrypted
+/// under that filter again, or left in the clear under `Identity` (ADR 4235).
+///
+/// **A signed document's copy states no signature** ([`crate::serialize::Unsigning`], ADR 4236):
+/// §12.8.1's byte range cannot cover a file written whole, so every signed field crosses without
+/// its `/V`, the catalog without `/Perms`, and Table 225's bit 2 is cleared where none is left.
+/// [`FreshCopy::unsigning`] says what went.
 ///
 /// # Errors
 ///
@@ -619,7 +628,9 @@ pub fn fresh_copy(
     additions: &Dictionary,
     entropy: &mut dyn crate::Entropy,
 ) -> Result<FreshCopy, FreshCopyError> {
-    use crate::serialize::{Assembly, Form, Options, Protected, copy_closure_with, place_edits};
+    use crate::serialize::{
+        Assembly, Form, Options, Protected, Unsigning, copy_closure_with, place_edits,
+    };
 
     let root = document
         .trailer()
@@ -630,8 +641,17 @@ pub fn fresh_copy(
     for id in freed {
         edits.insert(*id, Object::Null);
     }
+    // §12.8.1: no signature covers a file written whole, so the copy states none (ADR 4236).
+    // Read through the edits, so that a reader's edit to the catalog or a field is kept under
+    // the removal.
+    let unsigning = Unsigning::of_edited(document, &edits);
+    let unsigned = unsigning.unsigned_objects(document, root, &edits);
+    edits.extend(unsigned);
 
     let mut assembly = Assembly::new(vec![document]);
+    // The copy's encryption dictionary is the source's, so every crypt filter a stream names
+    // is defined there under the same name (ADR 4235).
+    assembly.carry_crypt_filters_of(0);
     let catalog = copy_closure_with(&mut assembly, document, root, true, None, &edits)?;
     assembly.set_root(catalog);
     // §14.3.3's information dictionary is the trailer's second root, which nothing in the
@@ -670,19 +690,6 @@ pub fn fresh_copy(
     };
     assembly.set_permanent_identifier(Some(first.clone()));
 
-    let signed = edits
-        .get(&root)
-        .cloned()
-        .unwrap_or_else(|| document.get(root))
-        .as_dict()
-        .map(|catalog| document.get_key(catalog, "AcroForm"))
-        .and_then(|form| {
-            form.as_dict()
-                .map(|form| document.get_key(form, "SigFlags"))
-        })
-        .and_then(|flags| flags.as_integer())
-        .is_some_and(|flags| flags & 1 == 1);
-
     let version = document
         .version()
         .unwrap_or(crate::Version { major: 1, minor: 7 });
@@ -700,7 +707,7 @@ pub fn fresh_copy(
     Ok(FreshCopy {
         bytes,
         written,
-        signed,
+        unsigning,
     })
 }
 

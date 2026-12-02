@@ -1391,10 +1391,11 @@ pub struct Written {
     /// so rather than reporting a save that wrote nothing (ADR 4021). Never set for a whole copy
     /// ([`Saving::FreshCopy`]), which is a new file whatever it holds.
     pub unchanged: bool,
-    /// Whether a whole copy carries signatures, all computed over the source's bytes and none
-    /// covering the copy's (§12.8.1's byte range). Never set for §7.5.6's update, which keeps the
-    /// bytes a signature covers.
-    pub signed_copy: bool,
+    /// For a whole copy ([`Saving::FreshCopy`]), the signatures it does not state: each was
+    /// computed over the source's bytes and §12.8.1's byte range covers none of the copy's, so the
+    /// copy crosses every signed field without its `/V` and the catalog without `/Perms` (ADR
+    /// 4236). `None` for §7.5.6's update, which keeps the bytes a signature covers.
+    pub unsigned_copy: Option<pdf_syntax::serialize::Unsigning>,
 }
 
 /// What a field says now, and whether saying it was Table 231 bit 14's substitution.

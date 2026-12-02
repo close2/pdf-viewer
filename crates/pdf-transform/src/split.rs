@@ -69,7 +69,7 @@
 //!
 //! A piece is a file no signature was computed over, so every signature field crosses without
 //! its `/V`, named in a warning, and Table 225's bit 2 is cleared where none is left —
-//! `crate::signatures`, which every whole-file verb shares (ADR 3969).
+//! `pdf_syntax::serialize::Unsigning`, which every whole-file writer shares (ADRs 3969, 4236).
 //!
 //! # Encryption
 //!
@@ -96,14 +96,13 @@ use pdf_model::outline::{Item, Outline};
 use pdf_model::page_label::PageLabels;
 use pdf_model::retrieval::sections;
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId, Stream};
-use pdf_syntax::serialize::{Assembly, AssemblyError, Form, Options};
+use pdf_syntax::serialize::{Assembly, AssemblyError, Form, Options, Unsigning};
 use pdf_syntax::{Document, Version};
 use rayon::prelude::{IndexedParallelIterator, IntoParallelRefIterator, ParallelIterator};
 
 use crate::form_subset::FormSubset;
 use crate::pattern::{Fill, Pattern};
 use crate::range::Selection;
-use crate::signatures::Unsigning;
 use crate::structure::{CarriedPage, Carry, Host};
 use crate::{Declined, Origin, Output, Protect, Refusal, Report, Sinks, Warning, structure};
 
@@ -867,7 +866,7 @@ fn assemble<'a>(
         blocked: BTreeSet::new(),
         tagged: structure::states_a_tree(Some(job.document)),
         structure: None,
-        unsigned: &job.unsigning.fields,
+        unsigned: job.unsigning.fields(),
         form: FormSubset::default(),
     };
 
@@ -925,7 +924,11 @@ fn assemble<'a>(
     carry_navigation(&mut piece, job, &mut root, name, warnings);
     piece.drain();
     name_what_was_left(job, &root, name, warnings);
-    warnings.extend(job.unsigning.warnings(job.plan.source, name));
+    warnings.extend(crate::signatures::warnings(
+        job.unsigning,
+        job.plan.source,
+        name,
+    ));
 
     let kids: Vec<Object> = piece
         .mine
