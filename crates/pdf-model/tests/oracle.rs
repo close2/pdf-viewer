@@ -802,13 +802,18 @@ const CONTRADICTED_CALIBRATED_COLOUR: [&str; 0] = [];
 /// `mupdf`'s or in `ghostscript`'s, so the choice is the one four independent readers of the clause
 /// make. `cargo run --release -p pdf-model --example black_point_census` counts how many corpus
 /// spaces state one at all.
-const CONTRADICTED_CALRGB_TO_SCREEN: [&str; 5] = [
-    "calrgb.pdf page 1",
-    "calrgb.pdf page 5",
-    "calrgb.pdf page 11",
-    "calrgb.pdf page 12",
-    "issue9940.pdf page 1",
-];
+///
+/// # Empty on the references the walk runs against, and why (ADR 4273)
+///
+/// The consensus that convicted these five pages was `mupdf` and `ghostscript` carrying out the
+/// ICC route. The `mupdf` [`READ_AGAINST`] names is Debian's 1.25.1, which is built without
+/// colour management — every `mutool draw` says "ICC support is not available" — so it reads
+/// §8.6.5.3's `CalRGB` components as device values and stands 39% of channels from every other
+/// renderer on `calrgb.pdf` page 1. No pair of references meets the bound, the five pages are
+/// ambiguous, and they are in [`AMBIGUOUS_CALRGB_TO_SCREEN`] under the same §10.3.1 reading. A
+/// `mupdf` with colour management convicts them again, and the walk's version line says which
+/// one it ran.
+const CONTRADICTED_CALRGB_TO_SCREEN: [&str; 0] = [];
 
 /// Contradicted, where the references space the glyphs by no width the document states.
 ///
@@ -1421,15 +1426,17 @@ const CONTRADICTED_NEGATIVE_LINE_WIDTH: [&str; 1] = ["issue19633.pdf page 1"];
 /// [`Whose::Choice`] under that clause. The defect this group would hide is ours using
 /// §10.4.2.5's formula while the references took the ICC route, and the sampled bottle above is
 /// what excludes it: the formula draws it black, and we draw (28, 32, 40).
-const CONTRADICTED_DEVICE_CMYK_CONVERSION: [&str; 5] = [
-    "function_based_shading_cmyk.pdf page 1",
-    // Contradicted rather than in [`AMBIGUOUS_DEVICE_CMYK_CONVERSION`], on the reading above: a
-    // run that calls it ambiguous is judging it on two references instead of three (ADR 0542).
-    "function_based_shading_cmyk.pdf page 2",
-    "postscript_type4_many_outputs.pdf page 1",
-    "transparent.pdf page 1",
-    "type4psfunc.pdf page 1",
-];
+///
+/// # Four of the five are ambiguous on the references the walk runs against (ADR 4273)
+///
+/// The `mupdf` [`READ_AGAINST`] names is Debian's 1.25.1, built without colour management, so it
+/// no longer reads the Artifex press `ghostscript` reads and the pair that convicted
+/// `function_based_shading_cmyk.pdf` pages 1 and 2, `postscript_type4_many_outputs.pdf` and
+/// `transparent.pdf` is three readings apart: `mupdf` against `ghostscript` is 28.9%, 57.3%,
+/// 66.5% and 8.6% of channels, all three references rendered (not ADR 0542's two-reading run).
+/// They are in [`AMBIGUOUS_DEVICE_CMYK_CONVERSION`] under the same §10.3.2 NOTE.
+/// `type4psfunc.pdf` stays here.
+const CONTRADICTED_DEVICE_CMYK_CONVERSION: [&str; 1] = ["type4psfunc.pdf page 1"];
 
 /// Contradicted, where an image is thinner than a device pixel.
 ///
@@ -1974,7 +1981,15 @@ const CONTRADICTED_MASK_QUANTISATION: [&str; 0] = [];
 /// The page stays listed and nothing about our rendering should change: we carry out
 /// §8.11.2.2 where three renderers do not, and the colour is the documented choice ADRs 0009
 /// and 0042 argue. What is no longer claimed is that `/VE` is what the gate measures.
-const CONTRADICTED_VISIBILITY_EXPRESSION: [&str; 1] = ["visibility_expressions.pdf page 1"];
+///
+/// # Empty on the references the walk runs against (ADR 4273)
+///
+/// The pair that convicted the page was `mupdf` and `ghostscript`, which both ignore `/VE` and
+/// both read the Artifex press. The `mupdf` [`READ_AGAINST`] names draws without colour
+/// management, so that pair parts on the press, `poppler` stands apart on `/VE`, and the page is
+/// ambiguous — in [`AMBIGUOUS_DEVICE_CMYK_CONVERSION`], because the press is what leaves every
+/// pair apart. A `mupdf` with colour management convicts it again.
+const CONTRADICTED_VISIBILITY_EXPRESSION: [&str; 0] = [];
 
 /// Contradicted, where a tiling cell inside a Type 3 glyph description starts from the state that
 /// description began with — rendering mode 2 and a red stroke 20 units wide — and the references
@@ -2175,7 +2190,24 @@ const CONTRADICTED_REFERENCES_DREW_NOTHING: [&str; 0] = [];
 /// clauses above each speak to a conforming file, and §7.4.8's is the one that lets a decoder take
 /// the codestream's own dimensions. [`Whose::Choice`] in [`WHOSE_DEPARTURE`], and the report beside
 /// the picture is what makes the choice visible rather than silent.
-const CONTRADICTED_ON_A_PAGE_WE_REPORT: [&str; 1] = ["xobject-image.pdf page 1"];
+///
+/// # `issue6069.pdf` and `issue6108.pdf` page 1 — a substituted face, laid out without widths
+///
+/// Each is one line of `/Arial` with no `/Widths`, which Table 109 makes "Required; optional in
+/// PDF 1.0-1.7 for the standard 14 fonts" for a font outside the fourteen. This tree lays the line
+/// out by the resembling standard font's published metrics and then `/MissingWidth`, and says so,
+/// which puts both pages on `corpus.rs`'s list (ADR 2898, `doc/questions/A859`). They are
+/// convicted, as they were in [`CONTRADICTED_SUBSTITUTED_FONT`], by `poppler` and `mupdf` alone
+/// on the differing fraction — 6.96% against 6.55% and 6.55% against 5.75% — with `ghostscript`
+/// outside the same bound against both, which is [`CONTRADICTED_GLYPH_EDGES`]' population and
+/// ADR 0717's measurement. The face is §9.5 NOTE 5's choice and the widths are this reader's
+/// choice on the file's defect; neither is a sentence the references carry out and we do not
+/// (ADR 4273).
+const CONTRADICTED_ON_A_PAGE_WE_REPORT: [&str; 3] = [
+    "xobject-image.pdf page 1",
+    "issue6069.pdf page 1",
+    "issue6108.pdf page 1",
+];
 
 /// Contradicted for drawing a link's border, where the two references that agree agree for two
 /// unrelated reasons — and neither of them is a reading of the clause.
@@ -3041,6 +3073,11 @@ const CONTRADICTED_SYMBOLIC_FONT_FLAGS: [&str; 0] = [];
 /// substitution is this group's mechanism; the *bound* those four verdicts rest on is that
 /// section's, and ADR 0717 is the measurement.
 ///
+/// `issue6069.pdf` and `issue6108.pdf` are held in [`CONTRADICTED_ON_A_PAGE_WE_REPORT`] rather
+/// than here: each draws `/Arial` with no `/Widths`, which this tree lays out by the resembling
+/// standard font's metrics and reports (ADR 2898), so the page is on `corpus.rs`'s list and the
+/// ratchet this group feeds does not see it (ADR 4273).
+///
 /// # `bug847420.pdf` page 1 is in the pool's population where a reference outside the consensus
 /// meets the bound, and on it the three references are **one face**
 ///
@@ -3094,6 +3131,12 @@ const CONTRADICTED_SYMBOLIC_FONT_FLAGS: [&str; 0] = [];
 /// cap-height deficit §9.8's row prices.
 /// # A twelfth, and it is the *first* page this group has where the references are **two**
 /// foundries rather than one
+///
+/// **It agrees on the references [`READ_AGAINST`] names, and is not on the list** (ADR 4273): its
+/// convicting pair is `mupdf` and `ghostscript`, which are 16.01 apart on the worst tile at 72
+/// dpi with the gate's arguments, and our worst tile is inside the bound the gate sets from them.
+/// What follows is the reading for a run in which it is contradicted again, and the mechanism is
+/// unchanged.
 ///
 /// **`ICC.1-2022-05.pdf` page 1** arrived in the pool without a pixel moving: `doc/*.pdf` is
 /// gitignored and the gate walks it for page one of every specification this project holds
@@ -3150,13 +3193,10 @@ const CONTRADICTED_SYMBOLIC_FONT_FLAGS: [&str; 0] = [];
 /// standard 14, so `pdf_font::standard` answers it before any ranking is asked, and the page is
 /// still contradicted on the run after that ADR at 3.10x on the structural similarity — the same
 /// outline difference the closed form above prices.
-const CONTRADICTED_SUBSTITUTED_FONT: [&str; 12] = [
-    "ICC.1-2022-05.pdf page 1",
+const CONTRADICTED_SUBSTITUTED_FONT: [&str; 9] = [
     "bug847420.pdf page 1",
     "bug850854.pdf page 1",
     "issue15716.pdf page 1",
-    "issue6069.pdf page 1",
-    "issue6108.pdf page 1",
     "issue7580.pdf page 1",
     "issue9243.pdf page 1",
     "pdfbox/PDFBOX-2984-rotations.pdf page 1",
@@ -3557,7 +3597,7 @@ const CONTRADICTED_SUBSTITUTED_FONT: [&str; 12] = [
 /// on the differing fraction alone, which is this group's shape. The same page's figures are
 /// identical at b01e7576f, 1f31c23d9 and main (ADR 4264): no commit moved it, the references'
 /// versions did.
-const CONTRADICTED_GLYPH_EDGES: [&str; 11] = [
+const CONTRADICTED_GLYPH_EDGES: [&str; 10] = [
     "pdfbox/unencrypted.pdf page 2",
     "freeculture.pdf page 2",
     "issue8088.pdf page 1",
@@ -3566,7 +3606,6 @@ const CONTRADICTED_GLYPH_EDGES: [&str; 11] = [
     "bug1175962.pdf page 1",
     "bug1200096.pdf page 1",
     "bug1252420.pdf page 1",
-    "issue3694_reduced.pdf page 1",
     "issue7492.pdf page 1",
     "issue7901.pdf page 1",
 ];
@@ -5549,13 +5588,26 @@ const AMBIGUOUS_IMAGE_REDUCTION: [&str; 19] = [
 /// on the geometry to the byte while a third is uniformly darker is a colour result wearing an
 /// ink measurement's clothes.
 ///
-const AMBIGUOUS_DEVICE_CMYK_CONVERSION: [&str; 2] = [
+/// # Five pages that are contradicted where `mupdf` manages colour (ADR 4273)
+///
+/// `function_based_shading_cmyk.pdf` pages 1 and 2, `postscript_type4_many_outputs.pdf`,
+/// `transparent.pdf` and `visibility_expressions.pdf` are convicted by `mupdf` and `ghostscript`
+/// reading the same Artifex press, which is [`CONTRADICTED_DEVICE_CMYK_CONVERSION`]'s and
+/// [`CONTRADICTED_VISIBILITY_EXPRESSION`]'s note. The `mupdf` [`READ_AGAINST`] names is Debian's
+/// 1.25.1, built without colour management, and the pair parts: `mupdf` against `ghostscript` is
+/// 28.9%, 57.3%, 66.5% and 8.6% of channels on the first four, while ours and `poppler` stay
+/// within 0.6% of each other. On `visibility_expressions.pdf` `poppler` is the third camp, because
+/// it carries out §8.11.2.2's `/VE` where `mupdf` and `ghostscript` do not, so no two references
+/// draw one page there either. What leaves every pair apart is the press, and §10.3.2's NOTE is
+/// the clause that leaves it open.
+const AMBIGUOUS_DEVICE_CMYK_CONVERSION: [&str; 7] = [
     "cmykjpeg.pdf page 1",
     "issue269_1.pdf page 1",
-    // `function_based_shading_cmyk.pdf` page 2 is not here but in
-    // [`CONTRADICTED_DEVICE_CMYK_CONVERSION`], which is where it belongs: the
-    // consensus it was said to have lost is `mupdf` and `ghostscript` 0.192% of channels apart,
-    // and the run that could not see it had rendered no `ghostscript` for this page. ADR 0542.
+    "function_based_shading_cmyk.pdf page 1",
+    "function_based_shading_cmyk.pdf page 2",
+    "postscript_type4_many_outputs.pdf page 1",
+    "transparent.pdf page 1",
+    "visibility_expressions.pdf page 1",
 ];
 
 /// Ambiguous, and settled outright by §10.7.5's last sentence.
@@ -7935,12 +7987,21 @@ const AMBIGUOUS_DEVICE_N_ALTERNATE: [&str; 1] = ["issue17065.pdf page 1"];
 /// open part is one sentence narrower than this note claimed: the clause is closed about the
 /// conversion, closed about §8.6.5.3's arithmetic, and open only about which space the pixels are.
 ///
-/// **Four more of this document's pages carry the same reading one verdict over.**
-/// [`CONTRADICTED_CALRGB_TO_SCREEN`] holds pages 1, 5, 11 and 12, which differ from each other only
-/// in `/BlackPoint` and are contradicted rather than ambiguous for one reason: on them the two
-/// references that share a camp agree to 4.41%, so the bound derived from them is tight enough to
-/// exclude us. Same document, same clause, same open half — a different bound.
-const AMBIGUOUS_CALRGB_TO_SCREEN: [&str; 8] = [
+/// **Pages 1, 5, 11 and 12, and `issue9940.pdf` page 1, are here on the references
+/// [`READ_AGAINST`] names, and contradicted on a `mupdf` with colour management** (ADR 4273). The
+/// four pages differ from each other only in `/BlackPoint`; where `mupdf` and `ghostscript` both
+/// carry out the ICC route they agree to 4.41% and the bound derived from them excludes us, which
+/// is [`CONTRADICTED_CALRGB_TO_SCREEN`]'s note. Debian's `mupdf` 1.25.1 draws without colour
+/// management, so on page 1 ours and `poppler` are 1.60% of channels apart, `ghostscript` 11.39%
+/// from ours and 11.65% from `poppler`, and `mupdf` 39.2% from all three: no pair of references
+/// meets the bound. On `issue9940.pdf` every pair of the four sits between 2.8% and 7.8% against
+/// 5%. Same document, same clause, same open half — a reference that no longer takes the route.
+const AMBIGUOUS_CALRGB_TO_SCREEN: [&str; 13] = [
+    "calrgb.pdf page 1",
+    "calrgb.pdf page 5",
+    "calrgb.pdf page 11",
+    "calrgb.pdf page 12",
+    "issue9940.pdf page 1",
     "calrgb.pdf page 3",
     "calrgb.pdf page 6",
     "calrgb.pdf page 8",
@@ -10740,7 +10801,19 @@ const AMBIGUOUS_A_REFERENCE_DECODED_THE_IMAGE_WRONG: [&str; 2] = [
 /// 10.15% differing, ssim 0.8321 — are what a dense text page costs when one voter is heavy, and
 /// the nearest reference is 0.72 away while the furthest is 1.80: we are inside the spread, not
 /// outside it. §10.7.4's last sentence again.
-const AMBIGUOUS_GLYPH_SCAN_CONVERSION: [&str; 27] = [
+///
+/// # `issue3694_reduced.pdf` page 1, contradicted where `poppler` and `mupdf` agreed (ADR 4273)
+///
+/// Hairline-outlined display type at seventeen pixels on a 272.595 × 56.122 crop box, which
+/// [`CONTRADICTED_GLYPH_EDGES`] held on the differing fraction alone while the pair sharing
+/// `FreeType` agreed. On the references [`READ_AGAINST`] names they do not: `poppler` against
+/// `mupdf` is 9.75% of channels at mean 1.82, and both draw 57 rows where ours and
+/// `ghostscript` draw 56, the page's own height rounded (ADR 0064). Ours is 10.07% from
+/// `ghostscript` and 11.27% at worst. No pair of references meets the 5% bound, and where each
+/// places a hairline's edge is §10.7.1's NOTE: "The specifics of the scan conversion algorithm are
+/// not defined as part of PDF."
+const AMBIGUOUS_GLYPH_SCAN_CONVERSION: [&str; 28] = [
+    "issue3694_reduced.pdf page 1",
     "ICC-White-Paper-40-BPC.pdf page 1",
     "issue4665.pdf page 1",
     "bug911034.pdf page 1",
@@ -14216,14 +14289,22 @@ fn our_rendering_agrees_with_the_reference_consensus_across_the_corpus() {
             .collect::<Vec<_>>()
             .join(", ")
     );
-    // Versions belong in the record: these renderers change their output between releases,
-    // so a disagreement appearing tomorrow may be an upstream change rather than ours.
-    for reference in &available {
-        println!(
-            "{}: {}",
-            reference.name(),
-            reference.version().unwrap_or_default()
-        );
+    // Versions belong in the record: these renderers change their output between releases and
+    // builds, so a disagreement appearing tomorrow may be an upstream change rather than ours.
+    // Each is printed beside the one the held lists were read against, and a ratchet that fails
+    // on a run whose references differ says so in its own message (ADR 4273).
+    let identified: Vec<(Reference, String)> = available
+        .iter()
+        .map(|reference| (*reference, identify(*reference)))
+        .collect();
+    for (reference, identity) in &identified {
+        println!("{}: {identity}", reference.name());
+    }
+    let references = references_unlike_the_lists(&identified);
+    if references.is_empty() {
+        println!("the held lists were read against these references (READ_AGAINST)");
+    } else {
+        println!("{references}");
     }
 
     let work_root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("oracle");
@@ -14270,7 +14351,79 @@ fn our_rendering_agrees_with_the_reference_consensus_across_the_corpus() {
         return;
     }
 
-    check_the_ratchets(&results);
+    check_the_ratchets(&results, &references);
+}
+
+/// The reference programs the held lists in this file were last read against, each as
+/// [`identify`] names it: its own version line, and for `mupdf` whether it manages colour.
+///
+/// The lists are hypotheses about pages, and a reference's release or build moves the verdicts
+/// they hold with no commit of ours (ADR 4264). The build matters as much as the release: Debian's
+/// `mupdf` 1.25.1 is made without colour management, and that alone took nine pages from
+/// contradicted to ambiguous, because the consensus that convicted them was `mupdf` and
+/// `ghostscript` both carrying out §10.3's ICC route (ADR 4273). So the walk prints each
+/// reference beside this table, and a ratchet that fails on a run whose references are not these
+/// says so in its own message. The table is read against, never pinned: a reference is evidence
+/// about our reading at whatever version is installed, and installing one is the owner's.
+const READ_AGAINST: &[(Reference, &str)] = &[
+    (Reference::Poppler, "pdftoppm version 25.03.0"),
+    (
+        Reference::MuPdf,
+        "mutool version 1.25.1, without ICC support",
+    ),
+    (Reference::Ghostscript, "10.05.1"),
+];
+
+/// What `reference` says it is: its version line, and for `mupdf` whether it was built without
+/// colour management, which its version line does not say.
+fn identify(reference: Reference) -> String {
+    let version = reference.version().unwrap_or_default();
+    if reference == Reference::MuPdf && mupdf_lacks_colour_management() {
+        format!("{version}, without ICC support")
+    } else {
+        version
+    }
+}
+
+/// Whether `mutool` prints the warning a build without colour management prints on every
+/// `draw`. Asked of no document, because the warning is printed as the context is made, before
+/// any file is opened.
+fn mupdf_lacks_colour_management() -> bool {
+    std::process::Command::new(Reference::MuPdf.program())
+        .args(["draw", "-o", "/dev/null", "/dev/null"])
+        .output()
+        .is_ok_and(|output| {
+            String::from_utf8_lossy(&output.stderr).contains("ICC support is not available")
+        })
+}
+
+/// A paragraph naming every reference this run identified differently from [`READ_AGAINST`], or
+/// nothing when each is the one the lists were read against.
+fn references_unlike_the_lists(identified: &[(Reference, String)]) -> String {
+    let unlike: Vec<String> = identified
+        .iter()
+        .filter_map(|(reference, identity)| {
+            let held = READ_AGAINST
+                .iter()
+                .find(|(listed, _)| listed == reference)
+                .map_or("nothing", |(_, held)| *held);
+            (identity != held).then(|| {
+                format!(
+                    "{}: {identity}, where the lists read {held}",
+                    reference.name()
+                )
+            })
+        })
+        .collect();
+    if unlike.is_empty() {
+        return String::new();
+    }
+    format!(
+        "this run's references are not the ones the held lists were read against (READ_AGAINST): \
+         {}. A page a ratchet names may have moved with the reference rather than with this \
+         tree; read it against the clause, and restate READ_AGAINST with the lists (ADR 4273).",
+        unlike.join("; ")
+    )
 }
 
 /// Every `CONTRADICTED_*` group the ratchet holds, by name, in the order the file declares them.
@@ -14469,7 +14622,8 @@ impl Whose {
 /// The clause is the one whose sentence settles the verdict the group holds, which is not always
 /// the group's subject: [`CONTRADICTED_VISIBILITY_EXPRESSION`] is about `/VE`, and its note
 /// measures that the `DeviceCMYK` press owns the differing fraction it fails on, but the sentence
-/// the references depart from is §8.11.2.2's and that is the claim the group makes. No row is
+/// the references depart from is §8.11.2.2's, and that is the row it carries on a run where it
+/// holds its page (empty on [`READ_AGAINST`]'s references, ADR 4273). No row is
 /// [`Whose::Ours`]. §10.7.4 row's departure (1) — a partly covered pixel painted partly — is on two
 /// held pages, and neither verdict is the departure's: at a clip's edge on
 /// [`CONTRADICTED_TIGHT_CONSENSUS`]'s page the verdict is a tile the departure does not reach
@@ -14481,7 +14635,6 @@ const WHOSE_DEPARTURE: &[(&str, Whose, &str)] = &[
         Whose::References,
         "§10.7.4",
     ),
-    ("CONTRADICTED_CALRGB_TO_SCREEN", Whose::Choice, "§10.3.1"),
     (
         "CONTRADICTED_REFERENCE_GLYPH_WIDTHS",
         Whose::References,
@@ -14502,11 +14655,6 @@ const WHOSE_DEPARTURE: &[(&str, Whose, &str)] = &[
         "CONTRADICTED_SHARED_JBIG2_DECODER",
         Whose::References,
         "§7.4.7",
-    ),
-    (
-        "CONTRADICTED_VISIBILITY_EXPRESSION",
-        Whose::References,
-        "§8.11.2.2",
     ),
     (
         "CONTRADICTED_PATTERN_CELL_STATE",
@@ -14614,7 +14762,7 @@ fn every_held_page_names_whose_departure_it_is() {
 /// different claim: the contradicted groups are diagnoses of defects, `GEOMETRY` is a class
 /// of defect that is empty (ADR 0038), and the ambiguous pair is a population nothing else
 /// watches.
-fn check_the_ratchets(results: &[Examined]) {
+fn check_the_ratchets(results: &[Examined], references: &str) {
     // Only pages we claim to draw completely are gated: see the module documentation.
     let named = |predicate: &dyn Fn(&Examined) -> bool| -> Vec<&str> {
         results
@@ -14637,6 +14785,7 @@ fn check_the_ratchets(results: &[Examined]) {
         "Each is a page two independent implementations agree about and we do not. Read \
          the artefacts named above, then take the disagreement to the specification — \
          never to what the references produce.",
+        references,
     );
     assert_ratchet(
         "disagreeing with the references about page geometry",
@@ -14644,10 +14793,11 @@ fn check_the_ratchets(results: &[Examined]) {
         &GEOMETRY,
         "A page box, /Rotate or /UserUnit is being read differently from every reference, \
          so the comparison cannot even proceed.",
+        references,
     );
 
-    check_the_no_render_bucket(results);
-    check_the_buckets_reached_without_a_consensus(results);
+    check_the_no_render_bucket(results, references);
+    check_the_buckets_reached_without_a_consensus(results, references);
 
     // The two verdicts the groups above hold only on complete pages, held on the pages this tree
     // reports as well, so that the run's totals and the held pages are one count (ADR 1522).
@@ -14665,12 +14815,14 @@ fn check_the_ratchets(results: &[Examined]) {
         "Each is a page on corpus.rs's INCOMPLETE list that no two references settle. A page \
          that joins is one whose picture changed while its report stood; read both, and put it \
          on that list first if it is not there.",
+        references,
     );
     assert_ratchet(
         "disagreeing about page geometry on a page this tree reports",
         &reported(&|e| matches!(e.verdict, Verdict::OurGeometry(_))),
         &GEOMETRY_ON_A_PAGE_WE_REPORT,
         "A page box read differently on a page whose report already names its geometry.",
+        references,
     );
 
     // A page this tree reports cannot fail the ratchet above — `named` filters on `complete`,
@@ -14693,7 +14845,7 @@ fn check_the_ratchets(results: &[Examined]) {
         stale_reported.is_empty(),
         "{} page(s) in CONTRADICTED_ON_A_PAGE_WE_REPORT are no longer contradicted: \
          {stale_reported:?}\nDelete them from the group: a diagnosis that outlives what it \
-         diagnosed is the staleness this file's own history is made of.",
+         diagnosed is the staleness this file's own history is made of.\n{references}",
         stale_reported.len()
     );
 
@@ -14712,7 +14864,7 @@ fn check_the_ratchets(results: &[Examined]) {
         stale.is_empty(),
         "{} page(s) named in an AMBIGUOUS_* group are no longer ambiguous: {stale:?}\n\
          Delete them from the group: a diagnosis that outlives what it diagnosed is the \
-         staleness this file's own history is made of.",
+         staleness this file's own history is made of.\n{references}",
         stale.len()
     );
     let undiagnosed: Vec<&str> = ambiguous
@@ -14727,6 +14879,7 @@ fn check_the_ratchets(results: &[Examined]) {
         "Each is a page the references used to settle and no longer do — or one this gate \
          has never judged. Read the artefacts, then either fix the page or write down what \
          is going on with it in an AMBIGUOUS_* group.",
+        references,
     );
 }
 
@@ -14740,7 +14893,7 @@ fn check_the_ratchets(results: &[Examined]) {
 /// It is a function of its own for the reason the ratchet exists — the population it reads is not
 /// the population every other assertion in that function reads, and a filter that differs by one
 /// word is the kind of difference a reader skims past.
-fn check_the_no_render_bucket(results: &[Examined]) {
+fn check_the_no_render_bucket(results: &[Examined], references: &str) {
     let no_render: Vec<&str> = results
         .iter()
         .filter(|e| matches!(e.verdict, Verdict::NoRender(_)))
@@ -14755,6 +14908,7 @@ fn check_the_no_render_bucket(results: &[Examined]) {
          down rather than measured. Put the page in the NO_RENDER_* group whose argument \
          covers it, or ask the three renderers what they make of it: \
          doc/oracle-and-corpus.md §3d has the recipe.",
+        references,
     );
 }
 
@@ -14768,7 +14922,7 @@ fn check_the_no_render_bucket(results: &[Examined]) {
 /// one bucket over: what these two verdicts are about is what the *references* did, so our own
 /// completeness is the wrong filter — it would hold seven of the thirteen and watch the rest not
 /// at all.
-fn check_the_buckets_reached_without_a_consensus(results: &[Examined]) {
+fn check_the_buckets_reached_without_a_consensus(results: &[Examined], references: &str) {
     let named = |predicate: &dyn Fn(&Examined) -> bool| -> Vec<&str> {
         results
             .iter()
@@ -14785,6 +14939,7 @@ fn check_the_buckets_reached_without_a_consensus(results: &[Examined]) {
          anybody. Ask the three renderers what they make of it and put the page in the \
          NOT_COMPARABLE_* group whose argument covers it: doc/oracle-and-corpus.md §3e has \
          the recipe and what the last whole run of it found.",
+        references,
     );
     assert_ratchet(
         "unreconcilable with the references' page size",
@@ -14794,6 +14949,7 @@ fn check_the_buckets_reached_without_a_consensus(results: &[Examined]) {
          before believing the label: a 1x1 raster from `pdftoppm` is a refusal that exits 0, \
          not an opinion about the page, and both pages this list held when it was written \
          were that. doc/oracle-and-corpus.md §3e.",
+        references,
     );
 }
 
@@ -16204,8 +16360,15 @@ fn rank_the_undiagnosed(results: &[Examined]) {
 ///
 /// Both directions fail. A new name is a regression; a missing one means the list is stale
 /// and the entry must be deleted, which is what keeps a fixed page from silently coming
-/// back.
-fn assert_ratchet(what: &str, actual: &[&str], expected: &[&str], guidance: &str) {
+/// back. `references` is [`references_unlike_the_lists`]' paragraph, printed under either
+/// failure so that a page which moved with a reference is not read as one this tree moved.
+fn assert_ratchet(
+    what: &str,
+    actual: &[&str],
+    expected: &[&str],
+    guidance: &str,
+    references: &str,
+) {
     let new: Vec<&str> = actual
         .iter()
         .copied()
@@ -16219,13 +16382,13 @@ fn assert_ratchet(what: &str, actual: &[&str], expected: &[&str], guidance: &str
 
     assert!(
         new.is_empty(),
-        "{} page(s) newly {what}: {new:?}\n{guidance}",
+        "{} page(s) newly {what}: {new:?}\n{guidance}\n{references}",
         new.len()
     );
     assert!(
         gone.is_empty(),
         "{} page(s) no longer {what}: {gone:?}\n\
-         Delete them from the list: a fixed page must not be able to come back.",
+         Delete them from the list: a fixed page must not be able to come back.\n{references}",
         gone.len()
     );
 }
