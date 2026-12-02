@@ -73,6 +73,10 @@ impl Host {
             self.build_panels();
         }
         self.refresh();
+        // The window has run dry and its update is flagged: the next page is read while it
+        // rests, and the drawing timer, which `drawing_wait` keeps running while the read is out,
+        // takes it in (ADR 4243).
+        self.read_ahead_at_rest();
     }
 
     /// One command through the viewer, with what it produced put back on the queue.

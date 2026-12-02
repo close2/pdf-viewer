@@ -237,3 +237,104 @@ fn a_memo_budget_of_zero_reads_nothing_ahead_and_keeps_nothing() {
     assert!(operators > 0);
     assert!(!Arc::ptr_eq(&asked(&events).list, &first.list));
 }
+
+/// Every render request among `events`.
+fn all_asked(events: &[Event]) -> Vec<RenderRequest> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::NeedsRender(request) => Some(request.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Says every frame `events` asked for went up, and every frame that asked for in turn.
+fn present_all(viewer: &mut Viewer, events: &[Event]) {
+    let mut owed = all_asked(events);
+    while let Some(request) = owed.pop() {
+        let answered: Vec<Event> = viewer
+            .handle(Command::RenderReady {
+                token: request.token,
+                rendered: Rendered::Presented,
+            })
+            .collect();
+        owed.extend(all_asked(&answered));
+    }
+}
+
+/// A viewer showing Table 29's `TwoPageLeft` spread of pages one and two, both presented.
+fn presenting_a_spread() -> Viewer {
+    let mut viewer = Viewer::new(1200, 800, 1.0);
+    let opened: Vec<Event> = viewer
+        .handle(Command::Open {
+            id: DOCUMENT,
+            bytes: four_pages().into(),
+            password: None,
+            fragment: None,
+        })
+        .collect();
+    present_all(&mut viewer, &opened);
+    let arranged: Vec<Event> = viewer
+        .handle(Command::Layout(
+            pdf_model::viewer_preferences::PageLayout::TwoPageLeft,
+        ))
+        .collect();
+    present_all(&mut viewer, &arranged);
+    viewer
+}
+
+/// Under a two-page arrangement both pages of the next spread are read ahead, one read after the
+/// other, and the turn onto that spread interprets neither (ADR 4245). The control is the same
+/// turn with nothing read ahead.
+#[test]
+fn a_spread_reads_both_pages_of_the_next_spread_ahead() {
+    let mut cold = presenting_a_spread();
+    let (_, operators) = watched(&mut cold, Command::GoTo(PageTarget::Index(2)));
+    assert!(operators > 0, "a turn with nothing read ahead interprets");
+
+    let mut viewer = presenting_a_spread();
+    let mut read = Vec::new();
+    while let Some(ahead) = viewer.read_ahead() {
+        read.push(ahead.page());
+        assert!(viewer.read_ahead_done(ahead.read()), "kept");
+    }
+    assert_eq!(read, [2, 3], "the next spread's two pages, in order");
+    let (events, operators) = watched(&mut viewer, Command::GoTo(PageTarget::Index(2)));
+    assert_eq!(
+        operators, 0,
+        "the turn interpreted a page of the spread read ahead"
+    );
+    let mut turned: Vec<usize> = all_asked(&events).iter().map(|asked| asked.page).collect();
+    turned.sort_unstable();
+    assert_eq!(turned, [2, 3]);
+}
+
+/// A turn back onto a spread finds both its pages kept, not only the last of them (ADR 4245).
+#[test]
+fn a_turn_back_onto_a_spread_finds_both_pages_just_left() {
+    let mut viewer = presenting_a_spread();
+    let turned: Vec<Event> = viewer.handle(Command::GoTo(PageTarget::Index(2))).collect();
+    present_all(&mut viewer, &turned);
+    let (events, operators) = watched(&mut viewer, Command::GoTo(PageTarget::Index(0)));
+    assert_eq!(
+        operators, 0,
+        "the turn back interpreted a page of the spread just left"
+    );
+    let mut back: Vec<usize> = all_asked(&events).iter().map(|asked| asked.page).collect();
+    back.sort_unstable();
+    assert_eq!(back, [0, 1]);
+}
+
+/// The host can stop a read ahead without sending a command — the confined worker's cancel
+/// message (ADR 4244) — and what the read returns is then dropped.
+#[test]
+fn a_cancelled_read_ahead_is_dropped() {
+    let (mut viewer, _) = presenting();
+    let ahead = viewer.read_ahead().expect("page two");
+    assert!(viewer.cancel_read_ahead(), "a read was out");
+    assert!(!viewer.cancel_read_ahead(), "and is out no longer");
+    let read = ahead.read();
+    assert!(read.cancelled());
+    assert!(!viewer.read_ahead_done(read));
+}

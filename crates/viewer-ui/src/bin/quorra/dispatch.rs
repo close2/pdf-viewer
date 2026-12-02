@@ -130,7 +130,8 @@ impl App {
     /// Called where the loop is about to wait with nothing owed. The core hands a read out only
     /// once every page on the screen has gone up ([`viewer_core::Viewer::read_ahead`]), and this
     /// asks once per frame presented, so a read a command cancelled — any command cancels it — is
-    /// not started again until the next frame is up. The thread wakes the loop when it ends, and
+    /// not started again until the next frame is up; a read kept lets the next one start, which
+    /// under a two-page arrangement is the next spread's second page. The thread wakes the loop when it ends, and
     /// the next rest takes the read in; a read cancelled meanwhile is dropped by the core.
     pub(crate) fn read_ahead_while_idle(&mut self) {
         if let Some(reading) = self.reading_ahead.take_if(|reading| reading.is_finished()) {
@@ -138,6 +139,11 @@ impl App {
                 Ok(read) => {
                     let page = read.page();
                     let kept = self.viewer.read_ahead_done(read);
+                    // A page kept leaves the frame's one read spent on something, so the next
+                    // spread's second page may follow it at once (ADR 4245).
+                    if kept {
+                        self.read_ahead_at = None;
+                    }
                     self.trace.say(
                         Topic::Frames,
                         format_args!(

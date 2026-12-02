@@ -84,7 +84,7 @@ pub(crate) use wire::{Reader, Writer};
 /// question — and a host would discover that at the worst moment there is, in the middle of putting
 /// a reader back after a death, as a refusal of something the reader never asked for. The greeting
 /// is the cheap place to find it out instead.
-pub(crate) const MAGIC: &[u8; 8] = b"PDFVCF18";
+pub(crate) const MAGIC: &[u8; 8] = b"PDFVCF19";
 
 /// This protocol as its greeting names it: [`MAGIC`], and the build stamp of the sources on both
 /// ends, which refuses a worker built from another tree (ADR 4123).
@@ -132,6 +132,61 @@ pub(crate) const FRAME_REFUSAL: u8 = 5;
 /// viewer asks for a page and is answered `Listed` either way, and which of the two forms crosses
 /// is a question between this process and its host alone.
 pub(crate) const FRAME_ROUTE: u8 = 6;
+/// Frame kind: the host's loop rests, so the worker may read the page after the screen's on a
+/// thread of its own (`doc/questions/A1203`, ADR 4244); and the worker's answer, one byte of
+/// [`ahead_state`]. No payload from the host.
+///
+/// A frame of its own rather than a command for the reason [`FRAME_ROUTE`] is one: it is not
+/// `viewer-core`'s vocabulary. The core hands a read ahead out by a method, because the thread
+/// it runs on is a host's (rule 4), and in this pair of processes that host is the worker.
+pub(crate) const FRAME_READ_AHEAD: u8 = 7;
+/// Frame kind: stop the read ahead the worker has out without a command — a host about to hide
+/// its window, or one that wants the processor back — answered by an events frame with nothing
+/// in it (ADR 4244). Any command stops it as well. No payload.
+pub(crate) const FRAME_CANCEL_READ_AHEAD: u8 = 8;
+
+/// Writes a [`FRAME_READ_AHEAD`]'s answer: one byte of [`ahead_state`].
+pub(crate) fn encode_ahead_state(ahead: crate::Ahead) -> Vec<u8> {
+    vec![match ahead {
+        crate::Ahead::Nothing => ahead_state::NOTHING,
+        crate::Ahead::Started => ahead_state::STARTED,
+        crate::Ahead::Reading => ahead_state::READING,
+    }]
+}
+
+/// Reads a [`FRAME_READ_AHEAD`]'s answer: its one byte of [`ahead_state`].
+///
+/// # Errors
+///
+/// [`ProtocolError`] where the byte is missing, is not one of the three, or has bytes after it.
+pub(crate) fn decode_ahead_state(bytes: &[u8]) -> Result<crate::Ahead, ProtocolError> {
+    let what = "a read ahead's state";
+    let mut reader = Reader::new(bytes);
+    let ahead = match reader.u8(what)? {
+        ahead_state::NOTHING => crate::Ahead::Nothing,
+        ahead_state::STARTED => crate::Ahead::Started,
+        ahead_state::READING => crate::Ahead::Reading,
+        other => {
+            return Err(ProtocolError::Unrecognised {
+                what,
+                value: other.into(),
+            });
+        }
+    };
+    reader.end(what)?;
+    Ok(ahead)
+}
+
+/// The one byte a [`FRAME_READ_AHEAD`] is answered with: where the worker's read ahead stands.
+pub(crate) mod ahead_state {
+    /// Nothing to read: the pages on the screen are not all drawn, the next spread is already
+    /// read and kept, or there is no next page.
+    pub(crate) const NOTHING: u8 = 0;
+    /// A read was started by this frame.
+    pub(crate) const STARTED: u8 = 1;
+    /// A read started earlier is still running.
+    pub(crate) const READING: u8 = 2;
+}
 
 /// Frame payload: the pixels the confined process drew.
 const PAYLOAD_RASTER: u8 = 0;

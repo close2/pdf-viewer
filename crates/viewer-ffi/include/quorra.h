@@ -2151,6 +2151,7 @@ int32_t quorra_collection_folder_of(const char *key, uint32_t *id, char *out, si
  *                      quorra_window_scroll(window, dx, dy)), and with Control held
  *                      quorra_window_zoom_wheel(window, travel, QUORRA_WHEEL_*, x, y, &steps);
  *   on the timer:      quorra_window_tick(window);
+ *   when the loop is idle: quorra_window_idle(window);
  *   on hiding, showing: quorra_window_shown(window, shown);
  *   on a resize and a move to another display: quorra_window_refresh(window, millihertz);
  *   after each of those: quorra_window_take_owed(window, &owed), act on each record,
@@ -2351,6 +2352,10 @@ int32_t quorra_window_refresh(quorra_window *window, uint32_t millihertz);
 int32_t quorra_window_tick(quorra_window *window);
 /* Milliseconds until the window wants quorra_window_tick, or -1 while nothing runs beside it. */
 int32_t quorra_window_interval(const quorra_window *window);
+/* The caller's loop has nothing left to do: the page after the screen's is read on a thread of its
+ * own, and quorra_window_tick takes it in when quorra_window_interval says. Nothing is read before
+ * the pages on the screen are drawn, and the next call of any kind cancels the read. */
+int32_t quorra_window_idle(quorra_window *window);
 /* The window was hidden (`shown` false) or shown again: a presentation parks while it is hidden,
  * and the time it was hidden is not time its page was displayed (ISO 32000-2 12.4.4.1). */
 int32_t quorra_window_shown(quorra_window *window, bool shown);

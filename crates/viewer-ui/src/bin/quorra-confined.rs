@@ -209,6 +209,9 @@ struct Host {
     held_for: Option<Duration>,
     /// When the last command went to the worker, which times the frame it causes (ADR 2017).
     sent: Option<Instant>,
+    /// [`Self::sent`] when the worker was last told the loop rests, so that it is told once per
+    /// command rather than at every wake (ADR 4244).
+    told_resting: Option<Instant>,
     /// What this window has measured of a page past the bound's two routes (ADR 2017).
     pricing: pricing::Pricing,
     /// The pages the worker's window draws because the device's prediction is past `WARN`, which
@@ -372,6 +375,7 @@ impl Host {
             waiting: None,
             held_for: None,
             sent: None,
+            told_resting: None,
             pricing: pricing::Pricing::default(),
             spoken: pricing::Spoken::default(),
             function_refusals: Vec::new(),
@@ -655,13 +659,15 @@ impl ApplicationHandler for Host {
         if self.chrome.as_ref().is_some_and(Chrome::take_arrivals) {
             self.redraw();
         }
-        match self
+        let next = self
             .next_look()
-            .and_then(|after| Instant::now().checked_add(after))
-        {
-            Some(at) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
-            None => event_loop.set_control_flow(ControlFlow::Wait),
+            .and_then(|after| Instant::now().checked_add(after));
+        // Nothing owed a look: the loop rests, which is when the worker reads the next page ahead
+        // (ADR 4244).
+        if next.is_none() {
+            self.tell_the_worker_it_rests();
         }
+        event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
 

@@ -656,6 +656,90 @@ impl<F: FnOnce()> Drop for Ends<F> {
     }
 }
 
+/// How often a window looks for a read ahead's end while one is out (ADR 4243).
+///
+/// **Four milliseconds, a quarter of a 60 Hz frame**, rather than [`crate::drawing::POLL`]'s one:
+/// nobody waits on this read, so taking it in a few milliseconds late costs nothing a reader sees,
+/// while a window looking every millisecond through a read of a hundred and more would wake its
+/// toolkit a hundred times for it. A turn that comes before the look finds the page unread and
+/// reads it, as it always did — the turn's command cancels the read.
+pub const READ_AHEAD_POLL: Duration = Duration::from_millis(4);
+
+/// The page after the screen's, read on a thread of its own while the window rests, until the
+/// window takes it in (`doc/questions/A1203`, ADRs 4227 and 4243) — [`Self::spawn`]'s answer.
+#[derive(Debug)]
+pub struct ReadingAhead {
+    /// The thread reading, until the window joins it.
+    thread: JoinHandle<viewer_core::AheadRead>,
+    /// Set by the reading thread once its read has ended, before the window is told so.
+    done: Arc<AtomicBool>,
+    /// Which page is being read, counted from zero.
+    page: usize,
+    /// When the read was handed out.
+    began: Instant,
+}
+
+impl ReadingAhead {
+    /// Reads `ahead` on a thread of its own, `ended` said on that thread once the read has
+    /// ended, however it ended — for a window whose loop waits to be woken (ADR 2360's reason).
+    ///
+    /// # Errors
+    ///
+    /// Where the operating system refuses a thread: the window then reads nothing ahead, which
+    /// costs a turn only what a turn always cost.
+    pub fn spawn(
+        ahead: viewer_core::ReadAhead,
+        ended: impl FnOnce() + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let page = ahead.page();
+        let done = Arc::new(AtomicBool::new(false));
+        let ends = Ends(Arc::clone(&done), Some(ended));
+        let thread = std::thread::Builder::new()
+            .name("read-ahead".to_owned())
+            .spawn(move || {
+                let _ends = ends;
+                ahead.read()
+            })?;
+        Ok(Self {
+            thread,
+            done,
+            page,
+            began: Instant::now(),
+        })
+    }
+
+    /// Whether the read has ended — one look, which blocks on nothing; [`Turning::ended`]'s
+    /// reason for the flag.
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        self.done.load(Ordering::Acquire) || self.thread.is_finished()
+    }
+
+    /// Which page is being read, counted from zero.
+    #[must_use]
+    pub const fn page(&self) -> usize {
+        self.page
+    }
+
+    /// How long ago the read was handed out.
+    #[must_use]
+    pub fn since(&self) -> Duration {
+        self.began.elapsed()
+    }
+
+    /// Takes the read into `viewer` ([`Viewer::read_ahead_done`]) and says whether the page is
+    /// now kept — `None` where the reading thread panicked, which keeps nothing and which the
+    /// window says, as `quorra` says it: the read was nobody's request, and the turn onto the page
+    /// reads it where the reader can be told what it met. Joins the thread, so it is asked once
+    /// [`Self::ended`] says the join waits for nothing.
+    pub fn land(self, viewer: &mut Viewer) -> Option<bool> {
+        self.thread
+            .join()
+            .ok()
+            .map(|read| viewer.read_ahead_done(read))
+    }
+}
+
 /// Whether a command may bring a page on whose read [`Viewer::read_out`] hands out: a turn, and a
 /// tick, inside which §12.4.4.1's `/Dur` and §12.4.4.2's navigation node advance the page (ADR
 /// 2360). A window handles one with its read left to it ([`Viewer::handle_unread`]) and waits a

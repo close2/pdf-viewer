@@ -1627,15 +1627,21 @@ fn the_wrappers_last_line_names_the_seconds_gates_reads() {
     let seconds = last
         .strip_prefix("bounded: ")
         .and_then(|rest| rest.rsplit_once(" after "))
-        .map(|(_, after)| {
-            after
+        .and_then(|(_, after)| {
+            let digits = after
                 .chars()
                 .take_while(char::is_ascii_digit)
-                .collect::<String>()
-        })
-        .filter(|digits| !digits.is_empty());
+                .collect::<String>();
+            after
+                .get(digits.len()..)
+                .is_some_and(|unit| unit.starts_with('s'))
+                .then(|| digits.parse::<u64>().ok())
+                .flatten()
+        });
+    // Whole seconds, and at least the one second the command slept: no upper bound, because a
+    // loaded machine can make a one-second sleep take three and that is not what this holds.
     assert!(
-        output.status.success() && seconds.is_some_and(|digits| digits == "1" || digits == "2"),
+        output.status.success() && seconds.is_some_and(|seconds| seconds >= 1),
         "the wrapper's last line does not name the seconds `run` reads (`bounded: … after <n>s`): {stderr}"
     );
     let source = std::fs::read_to_string(repository_root().join("tools/batch.sh"))

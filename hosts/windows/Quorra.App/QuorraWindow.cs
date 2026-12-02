@@ -238,6 +238,9 @@ internal sealed unsafe partial class QuorraWindow : IDisposable
     /// <summary>One look at what runs beside the window.</summary>
     internal void Tick() => Library.Check("quorra_window_tick", Native.quorra_window_tick(handle));
 
+    /// <summary>The loop has nothing left to do: the next page is read on a thread of its own, and <see cref="Tick"/> takes it in (ADR 4243).</summary>
+    internal void Idle() => Library.Check("quorra_window_idle", Native.quorra_window_idle(handle));
+
     /// <summary>Milliseconds until the window wants <see cref="Tick"/>, or -1 while nothing runs beside it.</summary>
     internal int Interval => Native.quorra_window_interval(handle);
 

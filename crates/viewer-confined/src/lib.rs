@@ -499,6 +499,19 @@ pub enum Route {
     Window,
 }
 
+/// Where the worker's read ahead stands, as [`Confined::read_ahead`] answers it
+/// (`doc/questions/A1203`, ADR 4244).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ahead {
+    /// Nothing to read: the pages on the screen are not all drawn, the next spread is already
+    /// read and kept, or there is no next page.
+    Nothing,
+    /// A read was started by this asking.
+    Started,
+    /// A read started earlier is still running.
+    Reading,
+}
+
 /// One page's sentences about what it could not draw, as they crossed the confinement.
 ///
 /// [`viewer_core::PageReports`] with the notes owned, for the reason [`Reply`] gives: there is no
@@ -973,6 +986,45 @@ impl Confined {
     pub fn route(&mut self, page: usize, route: Route) -> Result<(), ConfinedError> {
         let payload = protocol::encode_route(page, route);
         let (kind, payload) = self.host.exchange(protocol::FRAME_ROUTE, &payload, None)?;
+        match kind {
+            protocol::FRAME_EVENTS => protocol::decode_events(&payload)
+                .map(drop)
+                .map_err(Into::into),
+            protocol::FRAME_REFUSAL => Err(refusal(&payload)),
+            _ => Err(ConfinedError::UnrecognisedFrame),
+        }
+    }
+
+    /// Says the host's loop rests, so the worker reads the page after the screen's on a thread of
+    /// its own (`doc/questions/A1203`, ADR 4244), and answers where that read stands. A read that
+    /// has ended is taken in by the worker at the next frame of any kind, so the turn after it
+    /// finds its page read; any command cancels a read still running.
+    ///
+    /// A host calls it where `quorra` asks [`viewer_core::Viewer::read_ahead`]: once its frames are
+    /// up and nothing is owed. It answers at once — the read runs beside the worker's loop.
+    ///
+    /// # Errors
+    ///
+    /// See [`ConfinedError`].
+    pub fn read_ahead(&mut self) -> Result<Ahead, ConfinedError> {
+        let (kind, payload) = self.host.exchange(protocol::FRAME_READ_AHEAD, &[], None)?;
+        match kind {
+            protocol::FRAME_READ_AHEAD => Ok(protocol::decode_ahead_state(&payload)?),
+            protocol::FRAME_REFUSAL => Err(refusal(&payload)),
+            _ => Err(ConfinedError::UnrecognisedFrame),
+        }
+    }
+
+    /// Stops the worker's read ahead without a command (ADR 4244). A read that was not out, or
+    /// had ended, is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// See [`ConfinedError`].
+    pub fn cancel_read_ahead(&mut self) -> Result<(), ConfinedError> {
+        let (kind, payload) = self
+            .host
+            .exchange(protocol::FRAME_CANCEL_READ_AHEAD, &[], None)?;
         match kind {
             protocol::FRAME_EVENTS => protocol::decode_events(&payload)
                 .map(drop)

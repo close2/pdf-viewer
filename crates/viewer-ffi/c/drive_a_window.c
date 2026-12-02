@@ -299,11 +299,19 @@ static int act_on_what_is_owed(quorra_window *window, struct seen *seen)
 }
 
 /* The window's timer: ticked at the interval it asks for, until it asks for none — bounded, so a
- * window that never settles fails the program rather than hanging it. */
+ * window that never settles fails the program rather than hanging it. A window that asks for none
+ * is idle, which is when a platform's idle notice calls quorra_window_idle: the next page is read
+ * ahead and the timer runs on until the read is in. */
 static int run_the_timer(quorra_window *window, struct seen *seen)
 {
     for (int ticks = 0; ticks < 20000; ++ticks) {
         int32_t interval = quorra_window_interval(window);
+        if (interval < 0) {
+            if (!check("quorra_window_idle", quorra_window_idle(window))) {
+                return 0;
+            }
+            interval = quorra_window_interval(window);
+        }
         if (interval < 0) {
             return 1;
         }

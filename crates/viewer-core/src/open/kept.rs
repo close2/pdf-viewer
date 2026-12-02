@@ -1,10 +1,12 @@
-//! The pages an open document keeps off the screen: the one the reader has just left, and the one
-//! read ahead of the reader while the screen was still (`doc/questions/A1203`, ADRs 4227, 4228).
+//! The pages an open document keeps off the screen: those the reader has just left, and those
+//! read ahead of the reader while the screen was still (`doc/questions/A1203`, ADRs 4227, 4228,
+//! 4245).
 //!
-//! **Why only these two.** The owner's answer to Q1203 names them: the next page read in idle time
+//! **Why only these.** The owner's answer to Q1203 names them: the next page read in idle time
 //! so that a turn forward finds it read, and "the page just left as well, so that a turn back is
-//! free". Every other page is read when it arrives, as before; a person who jumps elsewhere pays
-//! what a jump always cost.
+//! free". Under Table 29's two-page arrangements a turn brings a spread, so both are a spread:
+//! up to two pages each, and one under every other arrangement (ADR 4245). Every other page is
+//! read when it arrives, as before; a person who jumps elsewhere pays what a jump always cost.
 //!
 //! **What keeps one valid is what keeps a page on the screen valid.** An interpretation on the
 //! screen is dropped by [`super::Open::stale`] — the ink moved: an edit, a layer, a field, a
@@ -12,12 +14,13 @@
 //! function of the magnification. A kept page carries the ink and the magnification it was read
 //! under and is used only where neither has moved for it; `stale` empties this outright.
 //!
-//! **What they may hold is the memo's budget, and the page left comes first.** Both are charged
+//! **What they may hold is the memo's budget, and the pages left come first.** All are charged
 //! what their interpretation charged its list and readback (`Interpretation::list_bytes`) against
 //! the budget the host set for the document's memo (`Command::MemoBudget`, ADR 4171): the one
 //! number a host already states for memory kept across pages, so a host that turns the memo off
-//! turns these off with it. The page left is kept first and the page read ahead only into what
-//! it leaves, so a speculation never displaces what a turn back would find (ADR 4228).
+//! turns these off with it. The pages left are kept first and the pages read ahead only into what
+//! they leave, so a speculation never displaces what a turn back would find (ADR 4228); a spread
+//! is charged as one, the second page of each inside the same figure (ADR 4245).
 
 use pdf_model::Page;
 use pdf_model::content::Replacement;
@@ -107,13 +110,20 @@ impl KeptPage {
     }
 }
 
-/// The page left and the page read ahead.
+/// The spread left and the spread read ahead: one page each under a one-page arrangement, up to
+/// two under Table 29's two-page ones (ADR 4245).
 #[derive(Debug, Default)]
 pub(crate) struct Kept {
-    /// The page the arrangement let go of last.
-    behind: Option<KeptPage>,
-    /// The page read ahead.
-    ahead: Option<KeptPage>,
+    /// The pages the arrangement let go of last, in page order.
+    behind: Vec<KeptPage>,
+    /// The pages of the next spread read ahead, in the order they were read.
+    ahead: Vec<KeptPage>,
+}
+
+/// What `kept` is charged, together.
+fn charged(kept: &[KeptPage]) -> usize {
+    kept.iter()
+        .fold(0, |sum, kept| sum.saturating_add(kept.bytes))
 }
 
 impl Kept {
@@ -125,9 +135,9 @@ impl Kept {
         ink: u64,
         magnification: Option<f32>,
     ) -> Option<KeptPage> {
-        for slot in [&mut self.behind, &mut self.ahead] {
-            if slot.as_ref().is_some_and(|kept| kept.page == page) {
-                return slot.take().filter(|kept| kept.answers(ink, magnification));
+        for kept in [&mut self.behind, &mut self.ahead] {
+            if let Some(at) = kept.iter().position(|kept| kept.page == page) {
+                return Some(kept.remove(at)).filter(|kept| kept.answers(ink, magnification));
             }
         }
         None
@@ -136,56 +146,63 @@ impl Kept {
     /// Whether page `page` is kept and answers for `ink` and `magnification`, so that reading it
     /// ahead would be reading it twice.
     pub(crate) fn holds(&self, page: usize, ink: u64, magnification: Option<f32>) -> bool {
-        [&self.behind, &self.ahead]
-            .into_iter()
-            .flatten()
+        self.behind
+            .iter()
+            .chain(&self.ahead)
             .any(|kept| kept.page == page && kept.answers(ink, magnification))
     }
 
-    /// Keeps the page just left in place of the one left before, where it fits `budget` alone,
-    /// and lets the page read ahead go where the two no longer fit together.
-    pub(crate) fn leave(&mut self, left: KeptPage, budget: usize) {
-        if self
-            .ahead
-            .as_ref()
-            .is_some_and(|ahead| ahead.page == left.page)
-        {
-            self.ahead = None;
-        }
-        self.behind = (left.bytes <= budget).then_some(left);
+    /// Keeps the pages just left — the last `width` of them in page order, `width` being the
+    /// arrangement's pages to a row — in place of those left before, as many as fit `budget`
+    /// alone, and lets the pages read ahead go where they no longer fit beside them.
+    pub(crate) fn leave(&mut self, mut left: Vec<KeptPage>, width: usize, budget: usize) {
+        left.sort_by_key(|kept| kept.page);
+        let surplus = left.len().saturating_sub(width.max(1));
+        left.drain(..surplus);
+        self.ahead
+            .retain(|ahead| left.iter().all(|left| left.page != ahead.page));
+        let mut charge = 0_usize;
+        left.retain(|kept| {
+            charge = charge.saturating_add(kept.bytes);
+            charge <= budget
+        });
+        self.behind = left;
         self.fit(budget);
     }
 
-    /// Keeps a page read ahead in place of the one read before, where it fits beside the page
-    /// left; says whether it was kept.
-    pub(crate) fn read_ahead(&mut self, ahead: KeptPage, budget: usize) -> bool {
-        let beside = self.behind.as_ref().map_or(0, |behind| behind.bytes);
-        if self
-            .behind
-            .as_ref()
-            .is_some_and(|behind| behind.page == ahead.page)
-            || beside.saturating_add(ahead.bytes) > budget
+    /// Keeps a page read ahead beside those of `spread` already read, where it fits beside them
+    /// and the pages left; a page read ahead of another spread is let go. Says whether it was
+    /// kept.
+    pub(crate) fn read_ahead(&mut self, ahead: KeptPage, spread: &[usize], budget: usize) -> bool {
+        self.ahead.retain(|kept| spread.contains(&kept.page));
+        if self.behind.iter().any(|behind| behind.page == ahead.page)
+            || charged(&self.behind)
+                .saturating_add(charged(&self.ahead))
+                .saturating_add(ahead.bytes)
+                > budget
         {
             return false;
         }
-        self.ahead = Some(ahead);
+        self.ahead.retain(|kept| kept.page != ahead.page);
+        self.ahead.push(ahead);
         true
     }
 
-    /// Lets go of what no longer fits `budget`: the page read ahead first, then the page left.
+    /// Lets go of what no longer fits `budget`: the pages read ahead first, the last read first,
+    /// then the pages left, the first in page order first.
     pub(crate) fn fit(&mut self, budget: usize) {
-        let held = |kept: &Option<KeptPage>| kept.as_ref().map_or(0, |kept| kept.bytes);
-        if held(&self.behind).saturating_add(held(&self.ahead)) > budget {
-            self.ahead = None;
-        }
-        if held(&self.behind) > budget {
-            self.behind = None;
+        while charged(&self.behind).saturating_add(charged(&self.ahead)) > budget
+            && self.ahead.pop().is_some()
+        {}
+        while charged(&self.behind) > budget && !self.behind.is_empty() {
+            self.behind.remove(0);
         }
     }
 
-    /// Lets go of both: what the screen's own interpretations were dropped for drops these.
+    /// Lets go of every page kept: what the screen's own interpretations were dropped for drops
+    /// these.
     pub(crate) fn clear(&mut self) {
-        self.behind = None;
-        self.ahead = None;
+        self.behind.clear();
+        self.ahead.clear();
     }
 }

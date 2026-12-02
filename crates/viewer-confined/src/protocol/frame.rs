@@ -5,8 +5,8 @@
 use pdf_sandbox::lockdown::Confinement;
 
 use super::{
-    FRAME_ANSWER, FRAME_COMMAND, FRAME_EVENTS, FRAME_HEADER_LEN, FRAME_QUERY, FRAME_REFUSAL,
-    FRAME_ROUTE, HANDSHAKE_LEN, IDENTITY,
+    FRAME_ANSWER, FRAME_CANCEL_READ_AHEAD, FRAME_COMMAND, FRAME_EVENTS, FRAME_HEADER_LEN,
+    FRAME_QUERY, FRAME_READ_AHEAD, FRAME_REFUSAL, FRAME_ROUTE, HANDSHAKE_LEN, IDENTITY,
 };
 
 /// A payload's kind and length, to be written in front of it.
@@ -47,14 +47,21 @@ pub(super) fn as_u64(value: usize) -> u64 {
 ///
 /// **The kind is checked here rather than in the transport**, which is the line ADR 0846 draws: a
 /// wire two protocols share cannot hold either one's discriminants, so it answers a length and
-/// this says whether the byte in front of it is one of the five frames *this* protocol defines.
+/// this says whether the byte in front of it is one of the frames *this* protocol defines.
 ///
 /// [`MAX_MESSAGE`]: confined_transport::frame::MAX_MESSAGE
 pub(crate) fn parse_frame_header(header: [u8; FRAME_HEADER_LEN]) -> Option<(u8, usize)> {
     let (kind, length) = confined_transport::frame::parse_header(header)?;
     if !matches!(
         kind,
-        FRAME_COMMAND | FRAME_QUERY | FRAME_EVENTS | FRAME_ANSWER | FRAME_REFUSAL | FRAME_ROUTE
+        FRAME_COMMAND
+            | FRAME_QUERY
+            | FRAME_EVENTS
+            | FRAME_ANSWER
+            | FRAME_REFUSAL
+            | FRAME_ROUTE
+            | FRAME_READ_AHEAD
+            | FRAME_CANCEL_READ_AHEAD
     ) {
         return None;
     }

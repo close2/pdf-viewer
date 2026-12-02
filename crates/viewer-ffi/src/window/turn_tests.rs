@@ -110,3 +110,47 @@ fn a_turn_returns_with_its_read_out_and_a_second_turn_waits_for_it() {
     );
     std::fs::remove_file(&path).ok();
 }
+
+/// The caller's idle notice reads the next page on a thread of its own, the tick takes it in, and
+/// the turn onto it then hands no read out — the page is the one read ahead (ADR 4243). Before the
+/// idle notice the same turn hands its read out, which is the control.
+#[test]
+fn an_idle_window_reads_the_next_page_ahead_and_the_turn_finds_it() {
+    let path = std::env::temp_dir().join(format!("quorra-ahead-{}.pdf", std::process::id()));
+    document(&path);
+    let mut cold = Window::open(&path, None, viewer_host::policy::Words::default()).expect("open");
+    cold.resize(400, 400, 1.0).expect("resize");
+    rest(&mut cold);
+    cold.holding = true;
+    cold.dispatch(Command::GoTo(PageTarget::Next));
+    assert!(
+        cold.state.turning.is_some(),
+        "a turn with nothing read ahead reads its page off the window's thread"
+    );
+    cold.holding = false;
+    rest(&mut cold);
+
+    let mut window =
+        Window::open(&path, None, viewer_host::policy::Words::default()).expect("open");
+    window.resize(400, 400, 1.0).expect("resize");
+    rest(&mut window);
+    window.idle();
+    assert!(
+        window.state.reading_ahead.is_some(),
+        "the idle window reads page two on a thread of its own"
+    );
+    assert!(window.interval().is_some(), "and looks for the read's end");
+    rest(&mut window);
+    assert!(
+        window.state.reading_ahead.is_none(),
+        "the tick took the read in"
+    );
+    window.dispatch(Command::GoTo(PageTarget::Next));
+    assert!(
+        window.state.turning.is_none(),
+        "the turn onto the page read ahead read it again"
+    );
+    rest(&mut window);
+    assert_eq!(framed(&window), [1], "page two's frame landed");
+    std::fs::remove_file(&path).ok();
+}
