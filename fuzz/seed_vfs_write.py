@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Seed the `vfs_write` fuzz target with small documents and each of the five write verbs.
+"""Seed the `vfs_write` fuzz target with small documents and each of the six write verbs.
 
     find -L doc/pdf.js/test/pdfs -name '*.pdf' -size -32k -print0 \\
       | xargs -0 python3 fuzz/seed_vfs_write.py fuzz/corpus/vfs_write
 
 The target's framing: a verb byte, a selector byte, the document's length as four bytes little
 endian, the document, and the bytes written. Every document past 32 KiB is skipped — each
-execution mounts it, and a write re-reads it — and each kept one is framed six ways: a PDF
+execution mounts it, and a write re-reads it — and each kept one is framed seven ways: a PDF
 inserted into `pages/` (the next document on the list), a page deleted, a file embedded and one
-removed, a `meta/info.json` stating a title and an author, and the staged transaction of a write
-at an offset and a truncation.
+removed, a `meta/info.json` stating a title and an author, the staged transaction of a write at an
+offset and a truncation, and a page replaced by the next document's pages.
 """
 
 import hashlib
@@ -45,6 +45,7 @@ def main(argv):
             (3, 0, b""),
             (4, 0, INFO),
             (5, 7, b"staged bytes"),
+            (6, index % 3, other),
         ):
             seed = bytes([verb, selector]) + struct.pack("<I", len(document)) + document + payload
             name = os.path.join(directory, hashlib.sha256(seed).hexdigest())

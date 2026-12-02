@@ -54,7 +54,7 @@ impl Vfs {
         let mut held = self.held();
         let current = self.current_in(&mut held)?;
         let canonical = canonical_path(path)?;
-        let (route, captures) = Self::locate_for_write(&current, &canonical)?;
+        let (route, captures) = Self::locate_for_create(&held, &current, &canonical)?;
         Ok(Self::stage(
             &mut held,
             &current,
@@ -72,52 +72,19 @@ impl Vfs {
     /// replaces that page with the copied document's pages, [`Write::ReplacePage`] (ADR 4231).
     /// The name is read through the last listing's binding, exactly as a deletion's is (A1404),
     /// because the page being replaced is the one the person saw under it, and a name this mount
-    /// deleted since is [`VfsError::NoSuchPath`]. **Every other path means what [`Vfs::create`]
-    /// makes it mean** — a page name one past the end, where there is no page to replace, is an
-    /// append, and `meta/info.json` is a replacement by nature.
+    /// deleted since is no page. **Every other path means what [`Vfs::create`] makes it mean** —
+    /// a tombstone is [`VfsError::NoSuchPath`] there too, the name after the listing's last, where
+    /// there is no page to replace, is an append, and `meta/info.json` is a replacement by nature.
     ///
     /// # Errors
     ///
-    /// As [`Vfs::create`], and [`VfsError::NoSuchPath`] for a page name the last listing showed
-    /// and this mount has deleted since.
+    /// As [`Vfs::create`].
     pub fn create_replacing(&self, path: &str) -> Result<StagedId, VfsError> {
         let mut held = self.held();
         let current = self.current_in(&mut held)?;
-        let canonical = canonical_path(path)?;
-        let Some((route, captures)) = path::resolve(&canonical) else {
+        let Some((canonical, captures)) = Self::replacement(&held, &current, path)? else {
             drop(held);
             return self.create(path);
-        };
-        let Some(named) = captures
-            .page
-            .filter(|_| route.write.on_write == Write::InsertPages)
-        else {
-            drop(held);
-            return self.create(path);
-        };
-        let positional = match Self::as_listed(&held, &current, &canonical) {
-            Ok(positional) => positional,
-            // A name past every page the listing showed is a new name, and a new name in
-            // `pages/` is an insertion; a name inside the listing that answers nothing is a page
-            // this mount deleted, and there is nothing left there to replace.
-            Err(_) if named > current.pages => {
-                drop(held);
-                return self.create(path);
-            }
-            Err(error) => return Err(error),
-        };
-        let held_page = path::resolve(&positional)
-            .and_then(|(_, at)| at.page)
-            .filter(|page| {
-                (1..=current.pages).contains(page) && spells(&current, &positional, *page)
-            });
-        let Some(page) = held_page else {
-            drop(held);
-            return self.create(path);
-        };
-        let captures = path::Captures {
-            page: Some(page),
-            ..captures
         };
         Ok(Self::stage(
             &mut held,
@@ -126,6 +93,66 @@ impl Vfs {
             captures,
             Write::ReplacePage,
         ))
+    }
+
+    /// What a write to `path` from a caller who asked to replace it would mean now: the meaning
+    /// [`Vfs::create_replacing`] would stage, without staging anything.
+    ///
+    /// [`Vfs::write_meaning`] is the layout's answer and holds for every document; this one is
+    /// the moment's, because whether a page name holds a page to replace is a fact about the
+    /// document and the last listing rather than about the row (ADR 4241). A face asks it before
+    /// it offers a replacement, so that what it says it will do and what the write then does are
+    /// one decision.
+    ///
+    /// # Errors
+    ///
+    /// As [`Vfs::create_replacing`]: what it would refuse the write with is what this answers.
+    pub fn overwrite_meaning(&self, path: &str) -> Result<Write, VfsError> {
+        let mut held = self.held();
+        let current = self.current_in(&mut held)?;
+        if Self::replacement(&held, &current, path)?.is_some() {
+            return Ok(Write::ReplacePage);
+        }
+        let canonical = canonical_path(path)?;
+        Self::locate_for_create(&held, &current, &canonical).map(|(route, _)| route.write.on_write)
+    }
+
+    /// The page an overwrite of `path` replaces, as the path and captures to stage it under, or
+    /// `None` where the write is not a replacement and means what [`Vfs::create`] makes it mean.
+    ///
+    /// The name is read through the last listing's binding, as a deletion's is (A1404), and only
+    /// a name that answers a page that exists is a replacement. A tombstone and a name past the
+    /// binding's answer nothing here, and [`Vfs::create`] reads them in the listing's names too
+    /// (ADR 4240), so both routes give one answer for each.
+    fn replacement(
+        held: &Serving,
+        current: &Current,
+        path: &str,
+    ) -> Result<Option<(String, path::Captures)>, VfsError> {
+        let canonical = canonical_path(path)?;
+        let Some((route, captures)) = path::resolve(&canonical) else {
+            return Ok(None);
+        };
+        if captures.page.is_none() || route.write.on_write != Write::InsertPages {
+            return Ok(None);
+        }
+        let Ok(positional) = Self::as_listed(held, current, &canonical) else {
+            return Ok(None);
+        };
+        let held_page = path::resolve(&positional)
+            .and_then(|(_, at)| at.page)
+            .filter(|page| {
+                (1..=current.pages).contains(page) && spells(current, &positional, *page)
+            });
+        Ok(held_page.map(|page| {
+            (
+                canonical,
+                path::Captures {
+                    page: Some(page),
+                    ..captures
+                },
+            )
+        }))
     }
 
     /// A write staged under the next token, empty, against `current`.

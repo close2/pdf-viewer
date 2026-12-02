@@ -178,11 +178,18 @@ fn what_it_printed(said: &str) {
         "a shortfall that is not there is refused rather than answered",
         // Section 5.2's verbs, over a scratch copy, from C.
         "deleted a page: 4 page(s) now,",
+        // A1404 and ADR 4240: the deleted last page's name is a tombstone to a create as well.
+        "create a deleted name: ENOENT — /pages/0005.pdf: no such file or directory",
         "inserted a page at 0001: 5 page(s) now",
         // ADR 4155: a name the tree holds is EEXIST unless replacing it was asked for; and ADR
         // 4233: asked, a page is replaced by the copied pages, so one in place of one keeps five.
         "create onto a page: EEXIST — /pages/0001.pdf: the tree holds this name already",
         "replaced a page at 0001: 5 page(s) now",
+        // ADR 4241: what an overwrite would mean, the one answer that can say REPLACE_PAGE (6),
+        // while `quorra_vfs_write_meaning` above still says what the layout row says.
+        "overwrite meaning of /pages/0001.pdf: 6",
+        "overwrite meaning of /pages/0006.pdf: 1",
+        "overwrite meaning of /meta/info.json: 5",
         // ADR 4156: the transaction a block at a time, committed whole.
         "/attachments: 1 entries: streamed.txt",
         // ADR 4157: a directory is writable where a name in it is.

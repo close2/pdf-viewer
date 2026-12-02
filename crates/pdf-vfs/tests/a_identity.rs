@@ -170,6 +170,63 @@ fn two_names_deleted_from_one_listing_delete_the_two_pages_it_showed() {
     assert!(no_such_path(&vfs.stat("/pages/0005.pdf")));
 }
 
+/// A1404 and RFC 0003 section 5.2: a name this mount deleted is a tombstone that answers
+/// `ENOENT` to every verb until the next listing — a create among them, past the last page as
+/// well as before it (ADR 4240). Read as a position instead, `0006.pdf` after the sixth page went
+/// is one past the end and appends a page its own name then cannot read.
+#[test]
+fn a_deleted_name_is_a_tombstone_to_a_create_as_well() {
+    let vfs = mounted(six_pages());
+    assert_eq!(names(&vfs, "/pages").len(), 6);
+    let sixth = read(&vfs, "/pages/0006.pdf");
+    // One deletion at a time, so that the last page's name is exactly one past the pages left.
+    for name in ["/pages/0006.pdf", "/pages/0002.pdf"] {
+        vfs.remove(name).expect("a listed page deleted");
+        assert!(no_such_path(&vfs.create(name)), "{name}: create");
+        assert!(
+            no_such_path(&vfs.create_replacing(name)),
+            "{name}: create_replacing"
+        );
+        assert!(no_such_path(&vfs.write(name, &sixth)), "{name}: write");
+        assert!(
+            no_such_path(&vfs.consult(name, pdf_vfs::Verb::Write)),
+            "{name}: consult"
+        );
+    }
+    assert_eq!(words(&vfs), ["one", "three", "four", "five"]);
+}
+
+/// The other half of what a name past the end means while a listing's names are bound: the name
+/// after the last one the listing showed is the append, and it answers to the page it appended
+/// until the next listing; a name further out is no name at all (ADR 4240).
+#[test]
+fn the_name_after_the_listings_last_appends_and_answers_to_its_page() {
+    let vfs = mounted(six_pages());
+    assert_eq!(names(&vfs, "/pages").len(), 6);
+    let second = read(&vfs, "/pages/0002.pdf");
+    let sixth = read(&vfs, "/pages/0006.pdf");
+    vfs.remove("/pages/0002.pdf")
+        .expect("the second page deleted");
+
+    assert!(no_such_path(&vfs.create("/pages/0008.pdf")));
+    vfs.consult("/pages/0007.pdf", pdf_vfs::Verb::Write)
+        .expect("the next name can be asked about");
+    let committed = vfs
+        .write("/pages/0007.pdf", &second)
+        .expect("appended under the name after the listing's last");
+    assert_eq!(committed.meaning, pdf_vfs::layout::Write::InsertPages);
+    assert_eq!(committed.pages, 6);
+    assert!(
+        read(&vfs, "/pages/0006.pdf") == sixth,
+        "the listed name still reads the page it showed"
+    );
+    let appended = read(&vfs, "/pages/0007.pdf");
+
+    assert_eq!(words(&vfs), ["one", "three", "four", "five", "six", "two"]);
+    // The listing renumbered, and the appended page is the sixth position's.
+    assert!(read(&vfs, "/pages/0006.pdf") == appended);
+}
+
 /// F03's other half: an insertion is positional (RFC 0003 section 5.2), and the listed names
 /// follow the pages it moved.
 #[test]

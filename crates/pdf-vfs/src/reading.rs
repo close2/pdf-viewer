@@ -39,15 +39,22 @@ impl Vfs {
     /// [`VfsError::NoSuchPath`] for a path the layout does not name, and the worker's own where
     /// the document cannot be opened at all.
     pub fn consult(&self, path: &str, verb: Verb) -> Result<Consulted, VfsError> {
-        let (current, listed) = self.listed_now(path)?;
         // A write is asked about *before* the file exists — `cp new.pdf pages/0004.pdf` names a
         // position rather than an entry — so the write side is located the way `Vfs::create`
         // locates it and the other two the way a read does. Getting this wrong would make every
         // insertion's consultation a `NoSuchPath`, which is the shape of a face that cannot ask.
-        let (route, _) = match verb {
-            Verb::Write => Self::locate_for_write(&current, &canonical_path(path)?)?,
+        let (current, route) = match verb {
+            Verb::Write => {
+                let mut held = self.held();
+                let current = self.current_in(&mut held)?;
+                let (route, _) = Self::locate_for_create(&held, &current, &canonical_path(path)?)?;
+                (current, route)
+            }
             Verb::Read | Verb::Delete => {
-                locate_in(&current, &listed, &self.config.resolutions, &self.cache)?
+                let (current, listed) = self.listed_now(path)?;
+                let (route, _) =
+                    locate_in(&current, &listed, &self.config.resolutions, &self.cache)?;
+                (current, route)
             }
         };
         // The layout table is what says which operation a path's verb performs, because it is
