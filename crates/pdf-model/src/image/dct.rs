@@ -170,10 +170,10 @@ fn jpeg_colour_key(rgba: &[u8], ranges: &[(u32, u32)]) -> Vec<bool> {
 /// process, under the sandbox's processor-time budget, in bands where the frame admits them.
 ///
 /// **In place rather than in the confined worker the owner chose** (`doc/questions/A1129`, option
-/// 2), because the worker's route does not yet fit the page turn — a 20-megapixel photograph turned
-/// in 450.8 ms against a band of 78.1 to 152.4 — and a regression fails the gate. The worker
-/// answers the same request ([`pdf_sandbox::Request::Jpeg`]); which construction lets this call it
-/// is `doc/questions/Q1609` (ADR 4283).
+/// 2), because the worker's route has not been shown to fit the page turn, and a regression fails
+/// the gate (ADR 4283). The worker answers the same request ([`pdf_sandbox::Request::Jpeg`]), in
+/// bands on threads and through a region (ADRs 4303, 4304); whether this calls it is
+/// `doc/questions/Q1614` (ADR 4306).
 ///
 /// `stated` is Table 13's `/ColorTransform` as the filter's parameter dictionary writes it, and
 /// the decoder ranks it against the codestream's own Adobe marker ([`pdf_sandbox::jpeg`] quotes

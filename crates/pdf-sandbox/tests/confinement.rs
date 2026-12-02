@@ -434,6 +434,55 @@ fn a_confined_interpreter_starts_threads_and_no_process() {
     );
 }
 
+/// **A confined decoder makes threads and no process, and names none** (`doc/questions/A1609`
+/// construction 1, ADR 4303). Its filter admits `clone` only with `CLONE_THREAD` set, as the
+/// interpreter's does (ADR 4060), so every other flag set — `fork`'s bare exit signal, and the same
+/// with a descriptor table or a parent shared — is the filter's kill, and a thread still starts and
+/// joins. The thread is the control: a filter that refused every `clone` would pass the kills.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_confined_decoder_starts_threads_and_no_process() {
+    for probe in [
+        "decoder-fork",
+        "decoder-clone-files",
+        "decoder-clone-parent",
+    ] {
+        assert_the_filter_kills(probe);
+    }
+    let status = run_probe("decoder-thread");
+    assert_eq!(
+        status.code(),
+        Some(ALLOWED),
+        "a thread was refused: {status:?}"
+    );
+}
+
+/// **Neither a confined decoder nor a confined interpreter makes memory executable** (audit 2466
+/// B02): an anonymous mapping asked for `PROT_EXEC`, and a written one made executable by
+/// `mprotect`, are each the filter's kill, as they are the script worker's (ADR 1608). Both run
+/// codecs with `unsafe` of their own, `zune-jpeg` among them (ADR 4305).
+#[test]
+#[cfg(target_os = "linux")]
+fn neither_a_decoder_nor_an_interpreter_makes_memory_executable() {
+    for probe in [
+        "decoder-exec-map",
+        "decoder-exec-protect",
+        "interpreter-exec-map",
+        "interpreter-exec-protect",
+    ] {
+        assert_the_filter_kills(probe);
+    }
+}
+
+/// A confined decoder's thread has no name: naming one is `prctl(PR_SET_NAME)`, which its filter
+/// does not admit, so a named thread is the filter's kill (ADR 4303). The pool the worker builds
+/// for its bands names none, which is why it lives.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_confined_decoder_names_no_thread() {
+    assert_the_filter_kills("decoder-named-thread");
+}
+
 /// None of what a script worker is denied is reachable: a file, a socket, a descriptor's flags, a
 /// thread, or memory made executable after it was written (ADR 1608).
 ///
@@ -567,6 +616,9 @@ fn confined_probe() {
     if let Some(probe) = probe.strip_prefix("interpreter-") {
         interpreter_probe(probe);
     }
+    if let Some(probe) = probe.strip_prefix("decoder-") {
+        decoder_probe(probe);
+    }
 
     pdf_sandbox::lockdown::apply().expect("a probe that cannot confine itself proves nothing");
 
@@ -602,32 +654,88 @@ fn interpreter_probe(probe: &str) -> ! {
         "thread" => std::thread::Builder::new()
             .spawn(|| ())
             .is_ok_and(|thread| thread.join().is_ok()),
-        // `fork` as the kernel sees it: `clone` with no flag but the exit signal. No safe call
-        // asks for exactly this — `std::process::Command` opens and pipes before it clones, and
-        // the filter would kill one of those first — so this probe holds the second `unsafe` of
-        // this file.
-        "fork" => {
-            let none: libc::c_long = 0;
-            // SAFETY: a `clone` without `CLONE_VM` gives the child its own copy of the address
-            // space, as `fork` does; the child does nothing but exit.
-            let child = unsafe {
-                libc::syscall(
-                    libc::SYS_clone,
-                    libc::c_long::from(libc::SIGCHLD),
-                    none,
-                    none,
-                    none,
-                    none,
-                )
-            };
-            if child == 0 {
-                std::process::exit(ALLOWED);
-            }
-            child > 0
-        }
+        // `fork` as the kernel sees it: `clone` with no flag but the exit signal.
+        "fork" => clone_with(libc::c_long::from(libc::SIGCHLD)),
+        "exec-map" => executable_mapping(),
+        "exec-protect" => memmap2::MmapMut::map_anon(4096)
+            .and_then(memmap2::MmapMut::make_exec)
+            .map(std::mem::forget)
+            .is_ok(),
         other => panic!("no interpreter probe named {other}"),
     };
     std::process::exit(if permitted { ALLOWED } else { REFUSED });
+}
+
+/// The decoder's thread and process-creation probes: confine with `Profile::Decoder`, then start a
+/// thread, a named thread, or a process by one of three flag sets, and say how it went in the exit
+/// code (ADR 4303).
+#[cfg(target_os = "linux")]
+#[expect(
+    clippy::panic,
+    reason = "the child half of a test, called only from `confined_probe`: a probe it does not \
+              have should fail as loudly as the test that started it"
+)]
+fn decoder_probe(probe: &str) -> ! {
+    if pdf_sandbox::lockdown::apply().is_err() {
+        std::process::exit(UNEXPECTED);
+    }
+    let signal = libc::c_long::from(libc::SIGCHLD);
+    let permitted = match probe {
+        "thread" => std::thread::Builder::new()
+            .spawn(|| ())
+            .is_ok_and(|thread| thread.join().is_ok()),
+        "named-thread" => std::thread::Builder::new()
+            .name("named".to_owned())
+            .spawn(|| ())
+            .is_ok_and(|thread| thread.join().is_ok()),
+        "fork" => clone_with(signal),
+        "clone-files" => clone_with(signal | libc::c_long::from(libc::CLONE_FILES)),
+        "clone-parent" => clone_with(signal | libc::c_long::from(libc::CLONE_PARENT)),
+        "exec-map" => executable_mapping(),
+        "exec-protect" => memmap2::MmapMut::map_anon(4096)
+            .and_then(memmap2::MmapMut::make_exec)
+            .map(std::mem::forget)
+            .is_ok(),
+        other => panic!("no decoder probe named {other}"),
+    };
+    std::process::exit(if permitted { ALLOWED } else { REFUSED });
+}
+
+/// An anonymous mapping asked for executable from the start: `mmap` with `PROT_EXEC`, which no safe
+/// call asks for, so this holds the third `unsafe` of this file. The mapping is never touched.
+#[cfg(target_os = "linux")]
+fn executable_mapping() -> bool {
+    // SAFETY: a fresh anonymous mapping at an address the kernel chooses overlaps nothing this
+    // process holds, and nothing reads, writes or runs it.
+    let mapped = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            4096,
+            libc::PROT_READ | libc::PROT_EXEC,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+    };
+    mapped != libc::MAP_FAILED
+}
+
+/// `clone` with `flags` and nothing else, as the kernel sees it, answering whether a child began.
+///
+/// No safe call asks for exactly this — `std::process::Command` opens and pipes before it clones,
+/// and the filter would kill one of those first — so this holds the second `unsafe` of this file.
+/// Every flag set a probe passes leaves out `CLONE_VM`, so a child that a wrong filter let through
+/// has its own copy of the address space and does nothing in it but exit.
+#[cfg(target_os = "linux")]
+fn clone_with(flags: libc::c_long) -> bool {
+    let none: libc::c_long = 0;
+    // SAFETY: without `CLONE_VM` the child gets its own copy of the address space, as `fork` does;
+    // the child does nothing but exit.
+    let child = unsafe { libc::syscall(libc::SYS_clone, flags, none, none, none, none) };
+    if child == 0 {
+        std::process::exit(ALLOWED);
+    }
+    child > 0
 }
 
 /// The script and media workers' probes: confine with `profile` — `Profile::Script`, or

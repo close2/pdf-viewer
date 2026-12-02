@@ -11,7 +11,7 @@
 //!
 //! - No codec: the bytes *are* samples, and `unpack` reads them at the declared depth.
 //! - `DCTDecode`: [`pdf_sandbox::jpeg`], in this process under the sandbox's budget until
-//!   `doc/questions/Q1609` is answered (ADR 4283).
+//!   `doc/questions/Q1614` is answered (ADRs 4283, 4306).
 //! - `JBIG2Decode` and `JPXDecode`: [`pdf_sandbox`], which by default decodes them in a
 //!   confined worker process. The samples come back in the form the filter is defined to
 //!   deliver — packed bits for JBIG2, eight-bit components for JPEG 2000 — and everything

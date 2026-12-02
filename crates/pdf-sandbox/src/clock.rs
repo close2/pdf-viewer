@@ -89,6 +89,9 @@ pub struct Allowance {
     wall: Duration,
     /// When the wait ends whatever the worker has spent.
     wall_deadline: Instant,
+    /// How many threads the worker may spend its processor time on at once: one, unless it decodes
+    /// in bands on a pool of its own (ADR 4303).
+    threads: u32,
 }
 
 impl Allowance {
@@ -96,9 +99,19 @@ impl Allowance {
     /// `processor` of processor time on it.
     #[must_use]
     pub fn start(pid: u32, processor: Duration) -> Self {
+        Self::start_on(pid, processor, 1)
+    }
+
+    /// [`Allowance::start`] for a worker that may spend its processor time on `threads` threads at
+    /// once, so that a wait is cut to what is left divided among them ([`Allowance::next_wait`]).
+    #[must_use]
+    pub fn start_on(pid: u32, processor: Duration, threads: u32) -> Self {
         let whose = Whose::Process(pid);
         let reading = processor_time(whose).map(|at_start| (whose, at_start));
-        Self::since(reading, processor, Instant::now())
+        Self {
+            threads: threads.max(1),
+            ..Self::since(reading, processor, Instant::now())
+        }
     }
 
     /// The allowance of a request that `began` at that instant, whose decoder and its processor
@@ -118,6 +131,7 @@ impl Allowance {
             reading,
             processor,
             wall,
+            threads: 1,
             // `checked_add` because an `Instant` that cannot represent the ceiling is not
             // reachable on a real clock; if it were, the safe reading is "already out of time",
             // not "never".
@@ -128,11 +142,11 @@ impl Allowance {
     /// How long the parent may wait for the worker's next bytes before it looks again, or the
     /// refusal that ends the request.
     ///
-    /// **The wait is the processor time left, not a polling interval.** The worker is one thread
-    /// — its filter refuses `clone` (`lockdown_linux.rs`) — so it cannot spend more processor time
-    /// than the wall time that passes, and a wait as long as what is left of its budget cannot
-    /// overshoot it; an idle parent wakes once per budget it could have been spent in, not on a
-    /// timer. The floor is one tick of the clock `/proc` counts in, below which a reading cannot
+    /// **The wait is the processor time left, not a polling interval.** A worker on one thread
+    /// cannot spend more processor time than the wall time that passes, so a wait as long as what
+    /// is left of its budget cannot overshoot it; an idle parent wakes once per budget it could
+    /// have been spent in, not on a timer. A worker on `threads` threads can spend that many times
+    /// the wall time (ADR 4303), so the wait is what is left divided among them. The floor is one tick of the clock `/proc` counts in, below which a reading cannot
     /// have moved and a shorter wait would only spin.
     ///
     /// # Errors
@@ -155,7 +169,12 @@ impl Allowance {
         if spent >= self.processor {
             return Err(Ended::Spent);
         }
-        let processor_left = self.processor.saturating_sub(spent).max(TICK);
+        let processor_left = self
+            .processor
+            .saturating_sub(spent)
+            .checked_div(self.threads)
+            .unwrap_or(TICK)
+            .max(TICK);
         Ok(processor_left.min(wall_left))
     }
 }

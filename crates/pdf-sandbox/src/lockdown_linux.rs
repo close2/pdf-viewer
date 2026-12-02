@@ -46,11 +46,12 @@
 //! caller is the same one: **[`apply`] runs before any thread is made**, and a thread made
 //! afterwards inherits both.
 //!
-//! The decoder worker and the script worker keep that trivially by being single-threaded — the
-//! script worker's filter does not even admit a thread. The interpreter worker
-//! ([`Profile::Interpreter`]) does make threads — `render-cpu` draws a page on every core — and
-//! keeps it because `rayon`'s pool is built on its first use, which is inside a render, which is
-//! after the confinement. A caller that warmed a thread pool first would have threads outside
+//! The script worker keeps that trivially by being single-threaded — its filter does not even
+//! admit a thread. The interpreter worker ([`Profile::Interpreter`]) does make threads —
+//! `render-cpu` draws a page on every core — and keeps it because `rayon`'s pool is built on its
+//! first use, which is inside a render, which is after the confinement. The decoder worker
+//! ([`Profile::Decoder`]) makes threads for a `DCTDecode` frame's bands, and keeps it by building
+//! its pool after [`apply`] returns (ADR 4303). A caller that warmed a thread pool first would have threads outside
 //! the Landlock domain and inside the seccomp filter, which is the weaker of the two arrangements
 //! and not one this crate offers.
 
@@ -281,10 +282,12 @@ fn deny_filesystem_and_network() -> LandlockLevel {
 /// - `clock_gettime` — usually served from the vDSO without a system call at all, but not
 ///   on every machine, and a decoder that measures its own progress must not die for it.
 ///
-/// Notably absent: `openat`, `socket`, `connect`, `execve`, `clone`, `ptrace`, `prctl`,
-/// `ioctl`, `fcntl`. There is no path from decoding an image to any of them — the last of those
-/// because a decoder is handed no descriptor and so never gives one back, which is what
-/// [`PERMITTED_INTERPRETER_NARROWED`] is about and why it is not on this list.
+/// Notably absent: `openat`, `socket`, `connect`, `execve`, `ptrace`, `prctl`, `ioctl`, `fcntl`.
+/// There is no path from decoding an image to any of them. `fcntl` is the closest: a decoder is
+/// handed one descriptor a request, the region its raster goes back in, and gives it back through
+/// `inherited-descriptors`' `give_back`, which closes without the standard library's `F_GETFD`
+/// question — so [`PERMITTED_INTERPRETER_NARROWED`] is still not on this list. A decoder's threads
+/// and that region are [`PERMITTED_DECODER_EXTRA`]'s and [`insert_decoder_rules`]' (ADR 4303).
 /// The type is `i64` because that is what `seccompiler` keys a filter by. On a 32-bit
 /// target `libc::SYS_*` is an `i32` and this will not compile — which is the right outcome,
 /// because the rest of the list would need reviewing for that architecture anyway.
@@ -363,6 +366,29 @@ const PERMITTED_INTERPRETER_EXTRA: &[i64] = &[
     libc::SYS_sched_getaffinity,
     libc::SYS_recvmsg,
     libc::SYS_pread64,
+];
+
+/// What a decoder is permitted beyond [`PERMITTED`]: what a new thread asks before it runs anything
+/// of ours (`doc/questions/A1609` construction 1, ADR 4303).
+///
+/// The bands a `DCTDecode` frame is decoded in run on a `rayon` pool in the worker, as they do in
+/// place (ADRs 1433, 1513). The thread itself is [`INTERPRETER_CLONE`]'s rule and
+/// [`INTERPRETER_CLONE3`]'s `ENOSYS`, shared with the interpreter (ADR 4060), so a decoder starts
+/// threads and no process. Found by `strace -f` over `a_confined_decoder_starts_threads_and_no_process`'s
+/// thread probe:
+///
+/// - `rseq`, `set_robust_list` — per-thread registrations `glibc` performs inside a new thread.
+/// - `sched_getaffinity` — `pthread_getattr_np`, which the standard library asks of every thread it
+///   starts to find the stack it guards; without it the thread dies by this filter before its
+///   closure runs. It reads which processors the thread may run on and changes nothing.
+///
+/// The pool's size is still a count the parent passes at start rather than
+/// `available_parallelism`, which would read cgroup files the confinement refuses. `prctl` stays
+/// off, so a thread that asked for a name dies by the filter, and the pool names none.
+const PERMITTED_DECODER_EXTRA: &[i64] = &[
+    libc::SYS_rseq,
+    libc::SYS_set_robust_list,
+    libc::SYS_sched_getaffinity,
 ];
 
 /// The interpreter's `clone`, admitted only where its flags hold `CLONE_THREAD`.
@@ -502,9 +528,16 @@ const PERMITTED_SCRIPT: &[i64] = &[
 /// 1608).
 const PERMITTED_SCRIPT_UNLESS_EXECUTABLE: i64 = libc::SYS_mmap;
 
-/// Which argument of [`PERMITTED_SCRIPT_UNLESS_EXECUTABLE`] holds the protection.
+/// The two calls a decoder and an interpreter may make only where the protection leaves out
+/// `PROT_EXEC`: [`PERMITTED`] lists both, and this narrows them for the two profiles that use that
+/// list (audit 2466 B02, ADR 4305). `mprotect(addr, length, prot)` holds its protection in the same
+/// argument as `mmap`.
+const UNLESS_EXECUTABLE: [i64; 2] = [libc::SYS_mmap, libc::SYS_mprotect];
+
+/// Which argument of [`PERMITTED_SCRIPT_UNLESS_EXECUTABLE`] and [`UNLESS_EXECUTABLE`] holds the
+/// protection.
 ///
-/// `mmap(addr, length, prot, flags, fd, offset)`.
+/// `mmap(addr, length, prot, flags, fd, offset)`, `mprotect(addr, length, prot)`.
 const PROTECTION_ARGUMENT: u8 = 2;
 
 /// `PROT_EXEC`, the bit [`PERMITTED_SCRIPT_UNLESS_EXECUTABLE`] refuses.
@@ -578,7 +611,7 @@ fn restrict_system_calls(profile: Profile) -> Result<(), LockdownError> {
         .map_err(|_| LockdownError::UnknownArchitecture(std::env::consts::ARCH.to_owned()))?;
 
     let (base, extra): (&[i64], &[i64]) = match profile {
-        Profile::Decoder => (PERMITTED, &[]),
+        Profile::Decoder => (PERMITTED, PERMITTED_DECODER_EXTRA),
         Profile::Interpreter => (PERMITTED, PERMITTED_INTERPRETER_EXTRA),
         // The media worker reads frames, allocates on one thread and writes frames, which is the
         // script list's whole shape (ADR 3297); the ring's two narrowed calls are added below
@@ -608,7 +641,24 @@ fn restrict_system_calls(profile: Profile) -> Result<(), LockdownError> {
             )?])?],
         );
     }
-    if profile == Profile::Interpreter {
+    let makes_threads = matches!(profile, Profile::Interpreter | Profile::Decoder);
+    if makes_threads {
+        // Neither a decoder nor an interpreter maps memory executable, or makes a written mapping
+        // so: both run codecs with `unsafe` of their own, and a corrupted heap's route to code of
+        // the attacker's choosing is exactly these two calls (audit 2466 B02, ADR 4305). Both keep
+        // `mmap` and `mprotect` for every protection that leaves `PROT_EXEC` clear, which is what
+        // the allocator and a thread's stack guard ask for.
+        for call in UNLESS_EXECUTABLE {
+            rules.insert(
+                call,
+                vec![SeccompRule::new(vec![SeccompCondition::new(
+                    PROTECTION_ARGUMENT,
+                    SeccompCmpArgLen::Dword,
+                    SeccompCmpOp::MaskedEq(PROT_EXEC_BIT),
+                    0,
+                )?])?],
+            );
+        }
         rules.insert(
             INTERPRETER_CLONE,
             vec![SeccompRule::new(vec![SeccompCondition::new(
@@ -622,6 +672,11 @@ fn restrict_system_calls(profile: Profile) -> Result<(), LockdownError> {
         // kernel takes the most restrictive answer of every installed filter, so the second
         // filter's `ENOSYS` below is what `clone3` gets.
         rules.insert(INTERPRETER_CLONE3, Vec::new());
+    }
+    if profile == Profile::Decoder {
+        insert_decoder_rules(&mut rules)?;
+    }
+    if profile == Profile::Interpreter {
         // The one exception, and [`PERMITTED_INTERPRETER_NARROWED`] is why. A non-empty rule
         // vector matches only where its conditions hold, so `fcntl` reaches the match action —
         // `Allow` — for `F_GETFD` and falls to the mismatch action — `KillProcess` — for every
@@ -656,7 +711,7 @@ fn restrict_system_calls(profile: Profile) -> Result<(), LockdownError> {
     // thread that asked. The worker has none; a future caller that confines itself later
     // would, and the surprising version of this function is the one that quietly protects a
     // single thread.
-    if profile == Profile::Interpreter {
+    if makes_threads {
         // [`INTERPRETER_CLONE3`]'s answer, as a filter of its own because `seccompiler` gives a
         // filter one match action: every other call is allowed by this one and decided by the
         // allow-list. **It is installed first** because installing a filter is itself the
@@ -671,6 +726,30 @@ fn restrict_system_calls(profile: Profile) -> Result<(), LockdownError> {
         seccompiler::apply_filter_all_threads(&errno)?;
     }
     seccompiler::apply_filter_all_threads(&program)?;
+    Ok(())
+}
+
+/// The decoder's `recvmsg`, on standard input alone: how the region a raster goes back in arrives
+/// beside a request (`doc/questions/A1609` construction 2, ADR 4304).
+///
+/// The parent makes the socket pair and gives the worker one end as its standard input, so the
+/// worker receives from a socket it did not create and cannot create; `socket`, `socketpair`,
+/// `connect`, `bind` and `accept` stay off the list. What `recvmsg` admits over `read` is the
+/// ancillary data, a descriptor the parent chose to send, on that one socket. Mapping the region is
+/// the allocator's `mmap`, which [`PERMITTED`] already admits for every argument, and giving it back
+/// is `close`.
+fn insert_decoder_rules(
+    rules: &mut std::collections::BTreeMap<i64, Vec<SeccompRule>>,
+) -> Result<(), LockdownError> {
+    rules.insert(
+        libc::SYS_recvmsg,
+        vec![SeccompRule::new(vec![SeccompCondition::new(
+            RECVMSG_DESCRIPTOR_ARGUMENT,
+            SeccompCmpArgLen::Dword,
+            SeccompCmpOp::Eq,
+            0,
+        )?])?],
+    );
     Ok(())
 }
 

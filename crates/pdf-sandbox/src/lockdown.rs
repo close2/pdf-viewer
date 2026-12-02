@@ -43,12 +43,13 @@
 /// second profile being handed **a descriptor** and being asked to draw a page with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Profile {
-    /// One image, decoded on one thread: `pdf-sandbox-worker`.
+    /// One image at a time, a `DCTDecode` frame in bands on threads: `pdf-sandbox-worker`.
     ///
     /// The narrower of the two profiles that decode or draw — [`Profile::Script`] is narrower
     /// still, sized against the one engine it confines — and the default because a caller who has
-    /// not thought about it should get the list that permits less. It creates no thread, so
-    /// `clone` is absent.
+    /// not thought about it should get the list that permits less. It starts threads and no
+    /// process, by the interpreter's `clone` rule, and receives on standard input the region a
+    /// raster goes back in (`doc/questions/A1609`, ADRs 4303 and 4304).
     #[default]
     Decoder,
     /// A document, its interpretation and its rasterisation: `pdf-view-worker`.

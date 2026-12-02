@@ -42,7 +42,7 @@
 //! only through `pdf-sandbox`, so a row that claims the worker for a package the document process
 //! links some other way fails. The converse is not the lock's to say: `pdf-sandbox` may run a
 //! codec in place as well as in its worker, and `zune-jpeg` is that case — reached only through
-//! `pdf-sandbox` and run in this process until `doc/questions/Q1609` is answered, which its row
+//! `pdf-sandbox` and run in this process until `doc/questions/Q1614` is answered, which its row
 //! says in words.
 
 #![expect(

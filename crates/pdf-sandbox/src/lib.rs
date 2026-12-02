@@ -69,7 +69,8 @@
 //! dependencies carry it (ADR 2138), and `zune-jpeg`, which decodes `DCTDecode`, carries `unsafe`
 //! of its own — so a process that turns the worker off runs that code over a document's bytes in
 //! itself. `pdf-model` runs `zune-jpeg` in place whatever the flag says, through
-//! [`jpeg::decode_in_place`], until `doc/questions/Q1609` is answered (ADR 4283).
+//! [`jpeg::decode_in_place`]: the worker decodes in bands on threads and answers through a region
+//! (ADRs 4303, 4304), and whether that route fits the page turn is `doc/questions/Q1614` (ADR 4306).
 //!
 //! # The one encoder
 //!
@@ -99,6 +100,8 @@ pub mod lockdown;
 #[cfg(target_os = "linux")]
 mod lockdown_linux;
 mod protocol;
+#[cfg(target_os = "linux")]
+mod region;
 pub mod untrusted;
 mod worker;
 
@@ -115,9 +118,11 @@ pub use worker::serve;
 use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "linux"))]
+use std::process::ChildStdin;
 #[cfg(unix)]
 use std::process::ChildStdout;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -461,11 +466,20 @@ impl SandboxError {
     }
 }
 
+/// What a request is written to: on Linux one end of a socket pair, so that a region can be sent
+/// beside a request (ADR 4304); elsewhere the worker's standard input as a pipe.
+#[cfg(target_os = "linux")]
+type ToWorker = std::os::unix::net::UnixStream;
+#[cfg(not(target_os = "linux"))]
+type ToWorker = ChildStdin;
+
 /// A worker process and the pipes to it.
 #[derive(Debug)]
 struct Connection {
     child: Child,
-    to_worker: ChildStdin,
+    to_worker: ToWorker,
+    /// The size of the worker's pool, which its processor time may be spent on at once (ADR 4303).
+    threads: u32,
     /// The worker's output. A pipe on unix, where `poll` bounds a read directly; a channel
     /// fed by a reader thread on Windows, where nothing else can — see `read_exactly`.
     #[cfg(unix)]
@@ -706,8 +720,38 @@ impl Connection {
         if let Some(samples) = whole {
             command.arg(worker::WHOLE_ARGUMENT).arg(samples.to_string());
         }
+        // The worker decodes a `DCTDecode` frame's bands on as many threads as this process would
+        // in place, and cannot ask the machine itself (ADR 4303). One allocator arena, because
+        // `glibc` reserves 64 MiB of address space for each further one, and a pool's worth of them
+        // would spend the worker's whole ceiling before it allocated a raster.
+        let threads = u32::try_from(rayon::current_num_threads())
+            .unwrap_or(u32::MAX)
+            .max(1);
+        command
+            .arg(worker::THREADS_ARGUMENT)
+            .arg(threads.to_string())
+            .env("MALLOC_ARENA_MAX", "1");
+        // A socket pair rather than a pipe on Linux, so that a region can travel beside a request
+        // (ADR 4304); the worker's end becomes its standard input, and it can make no socket itself.
+        #[cfg(target_os = "linux")]
+        let (to_worker, worker_input) = {
+            use rustix::net::{AddressFamily, SocketFlags, SocketType};
+            let (ours, theirs) = rustix::net::socketpair(
+                AddressFamily::UNIX,
+                SocketType::STREAM,
+                SocketFlags::CLOEXEC,
+                None,
+            )
+            .map_err(|error| SandboxError::Spawn(error.into()))?;
+            (
+                std::os::unix::net::UnixStream::from(ours),
+                Stdio::from(theirs),
+            )
+        };
+        #[cfg(not(target_os = "linux"))]
+        let worker_input = Stdio::piped();
         let mut child = command
-            .stdin(Stdio::piped())
+            .stdin(worker_input)
             .stdout(Stdio::piped())
             // Inherited, so that a worker that dies says so where the operator can see it.
             // It is the one descriptor it keeps that points outside itself, and it is
@@ -716,7 +760,11 @@ impl Connection {
             .spawn()
             .map_err(SandboxError::Spawn)?;
 
-        let (Some(to_worker), Some(from_worker)) = (child.stdin.take(), child.stdout.take()) else {
+        #[cfg(not(target_os = "linux"))]
+        let to_worker = child.stdin.take();
+        #[cfg(target_os = "linux")]
+        let to_worker = Some(to_worker);
+        let (Some(to_worker), Some(from_worker)) = (to_worker, child.stdout.take()) else {
             let _ = child.kill();
             let _ = child.wait();
             return Err(SandboxError::Spawn(std::io::Error::other(
@@ -728,6 +776,7 @@ impl Connection {
         let mut connection = Self {
             child,
             to_worker,
+            threads,
             from_worker,
             confinement: Confinement::NONE,
         };
@@ -767,6 +816,7 @@ impl Connection {
             Self {
                 child,
                 to_worker,
+                threads,
                 from_worker: receiver,
                 pending: Vec::new(),
                 confinement: Confinement::NONE,
@@ -818,13 +868,27 @@ impl Connection {
     fn exchange(&mut self, request: &Request<'_>, bounds: Bounds) -> Result<Decoded, SandboxError> {
         // Started before the write, so that a worker that stops reading mid-request is held to
         // the same allowance as one that stops answering.
-        let allowance = Allowance::start(self.child.id(), bounds.processor);
+        let allowance = Allowance::start_on(self.child.id(), bounds.processor, self.threads);
 
+        #[cfg(target_os = "linux")]
+        let region = Self::region_for(request, bounds)?;
+        #[cfg(target_os = "linux")]
+        let encoded = protocol::encode_request_beside(
+            request,
+            region.as_ref().map_or(0, |region| {
+                u64::try_from(region.length()).unwrap_or(u64::MAX)
+            }),
+        );
+        #[cfg(not(target_os = "linux"))]
         let encoded = protocol::encode_request(request);
-        self.to_worker
+        #[cfg(target_os = "linux")]
+        let sent = self.send(&encoded, region.as_ref());
+        #[cfg(not(target_os = "linux"))]
+        let sent = self
+            .to_worker
             .write_all(&encoded)
-            .and_then(|()| self.to_worker.flush())
-            .map_err(|error| self.explain(error))?;
+            .and_then(|()| self.to_worker.flush());
+        sent.map_err(|error| self.explain(error))?;
 
         let mut header = [0u8; protocol::RESPONSE_HEADER_LEN];
         self.read_exactly(&mut header, &allowance)?;
@@ -843,7 +907,83 @@ impl Connection {
 
         let mut payload = vec![0u8; shape.payload_len];
         self.read_exactly(&mut payload, &allowance)?;
-        protocol::parse_response(shape, &payload)
+        let expected = JpegAnswer::of(request);
+        if !shape.in_region {
+            let decoded = protocol::parse_response(shape, &payload)?;
+            if let Some(expected) = expected {
+                expected.holds_decoded(&decoded)?;
+            }
+            return Ok(decoded);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(region) = region {
+            let (head, bulk) = protocol::region_length(&payload)?;
+            // Held to the request before the region is mapped or a byte of it read.
+            if let Some(expected) = expected {
+                let Some((grid, components)) =
+                    protocol::jpeg_head(head).filter(|_| shape.is_jpeg())
+                else {
+                    return Err(SandboxError::Malformed {
+                        detail: "a DCTDecode request was answered with another kind of image"
+                            .to_owned(),
+                    });
+                };
+                expected.holds(grid, components, bulk)?;
+            }
+            return protocol::parse_response_with(shape, head, Some(region.take(bulk)?));
+        }
+        Err(SandboxError::Malformed {
+            detail: "an answer in a region to a request sent with none".to_owned(),
+        })
+    }
+
+    /// The region a request's raster goes back in, or `None` where it is answered through the
+    /// pipe (ADR 4304): a `DCTDecode` frame's, sized from its header to what the parent will
+    /// accept, the most a raster of that grid can take. JBIG2 and JPEG 2000 answers stay on the
+    /// pipe, the measurement having asked nothing of them yet; the protocol carries the bulk of
+    /// any answer, so moving one is this function's alone.
+    #[cfg(target_os = "linux")]
+    fn region_for(
+        request: &Request<'_>,
+        bounds: Bounds,
+    ) -> Result<Option<region::Region>, SandboxError> {
+        let Request::Jpeg { data, output, .. } = request else {
+            return Ok(None);
+        };
+        let Some(length) = jpeg::answer_bytes(data, *output)
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .map(|bytes| bytes.min(bounds.response))
+            .filter(|bytes| *bytes > 0)
+        else {
+            return Ok(None);
+        };
+        region::Region::create(length).map(Some)
+    }
+
+    /// Writes a request, the region's descriptor beside its first bytes where there is one.
+    #[cfg(target_os = "linux")]
+    fn send(&mut self, encoded: &[u8], region: Option<&region::Region>) -> std::io::Result<()> {
+        use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+
+        let Some(region) = region else {
+            return self.to_worker.write_all(encoded);
+        };
+        let rights = [region.descriptor()];
+        let mut space = [std::mem::MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut ancillary = SendAncillaryBuffer::new(&mut space);
+        if !ancillary.push(SendAncillaryMessage::ScmRights(&rights)) {
+            return Err(std::io::Error::other(
+                "the ancillary buffer for one descriptor would not take one",
+            ));
+        }
+        let sent = rustix::net::sendmsg(
+            &self.to_worker,
+            &[std::io::IoSlice::new(encoded)],
+            &mut ancillary,
+            SendFlags::empty(),
+        )?;
+        self.to_worker
+            .write_all(encoded.get(sent..).unwrap_or_default())
     }
 
     /// Fills `buffer`, giving up when `allowance` is spent.
@@ -986,6 +1126,65 @@ impl Connection {
 }
 
 /// What the parent holds one worker's answers to: how long, and how large.
+/// What the answer to a `DCTDecode` request must be, from the frame the parent sent (audit 2466
+/// B05): the width its header states, and four bytes a pixel for a raster, or one component at one
+/// byte a pixel for a luminance plane. The lines are not held: a `DNL` segment defines them, or
+/// redefines a placeholder, and reading it is the decoder's work, not the parent's. The parser holds an answer to being *some* answer the worker
+/// gives; this holds it to being the answer to *this* request.
+#[derive(Debug, Clone, Copy)]
+struct JpegAnswer {
+    /// `None` where the parent could read no frame header, and the worker refuses the frame.
+    width: Option<u32>,
+    output: JpegOutput,
+}
+
+impl JpegAnswer {
+    fn of(request: &Request<'_>) -> Option<Self> {
+        let Request::Jpeg { data, output, .. } = request else {
+            return None;
+        };
+        Some(Self {
+            width: jpeg::frame_header(data).map(|(width, _)| width),
+            output: *output,
+        })
+    }
+
+    /// Whether an answer of `grid`, `components` and `bytes` of samples is this request's.
+    fn holds(self, grid: (u32, u32), components: usize, bytes: u64) -> Result<(), SandboxError> {
+        let pixels = u64::from(grid.0).saturating_mul(u64::from(grid.1));
+        let sized = match self.output {
+            JpegOutput::Raster => bytes == pixels.saturating_mul(4),
+            JpegOutput::Luminance => components == 1 && bytes == pixels,
+        };
+        if self.width == Some(grid.0) && sized {
+            return Ok(());
+        }
+        Err(SandboxError::Malformed {
+            detail: format!(
+                "a {:?} answer of {bytes} bytes on a {}x{} grid of {components} components to a \
+                 frame stating a width of {:?}",
+                self.output, grid.0, grid.1, self.width
+            ),
+        })
+    }
+
+    fn holds_decoded(self, decoded: &Decoded) -> Result<(), SandboxError> {
+        match decoded {
+            Decoded::Jpeg(jpeg) => self.holds(
+                jpeg.grid,
+                jpeg.components,
+                u64::try_from(jpeg.samples.len()).unwrap_or(u64::MAX),
+            ),
+            Decoded::Bilevel(_) | Decoded::Raster(_) | Decoded::Dct(_) => {
+                Err(SandboxError::Malformed {
+                    detail: "a DCTDecode request was answered with another kind of image"
+                        .to_owned(),
+                })
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Bounds {
     /// The largest response accepted, in bytes.
@@ -1045,4 +1244,63 @@ fn worker_program() -> Result<PathBuf, SandboxError> {
         return Ok(found);
     }
     Err(SandboxError::WorkerMissing { executable })
+}
+
+#[cfg(test)]
+mod jpeg_answer_tests {
+    use super::{Decoded, Jpeg, JpegAnswer, JpegOutput, Request, SandboxError};
+
+    /// A baseline frame header of 4 × 3 and one component, and nothing after it: enough for the
+    /// parent's reading of the grid.
+    const FOUR_BY_THREE: &[u8] = &[
+        0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x03, 0x00, 0x04, 0x01, 0x01, 0x11, 0x00,
+    ];
+
+    fn answer(output: JpegOutput) -> JpegAnswer {
+        JpegAnswer::of(&Request::Jpeg {
+            data: FOUR_BY_THREE,
+            colour_transform: None,
+            output,
+            alone: true,
+        })
+        .expect("a DCTDecode request")
+    }
+
+    fn jpeg(grid: (u32, u32), components: usize, samples: usize) -> Decoded {
+        Decoded::Jpeg(Jpeg {
+            samples: vec![0; samples],
+            components,
+            stated_components: components,
+            grid,
+        })
+    }
+
+    /// Audit 2466 B05: an answer is held to the request it answers — its kind, the grid the frame
+    /// states, and the bytes the output asked for — and not only to being an answer the worker
+    /// could give.
+    #[test]
+    fn a_dct_answer_is_held_to_its_request() {
+        let raster = answer(JpegOutput::Raster);
+        let luminance = answer(JpegOutput::Luminance);
+        assert!(raster.holds_decoded(&jpeg((4, 3), 1, 48)).is_ok());
+        assert!(luminance.holds_decoded(&jpeg((4, 3), 1, 12)).is_ok());
+        for (expected, decoded) in [
+            // A luminance plane to a raster request, which the parser alone takes.
+            (raster, jpeg((4, 3), 1, 12)),
+            // A raster to a luminance request.
+            (luminance, jpeg((4, 3), 3, 48)),
+            // A width the frame does not state.
+            (raster, jpeg((2, 6), 3, 48)),
+            // Another kind of image.
+            (raster, Decoded::Dct(vec![0xFF, 0xD8, 0xFF, 0xD9])),
+        ] {
+            assert!(
+                matches!(
+                    expected.holds_decoded(&decoded),
+                    Err(SandboxError::Malformed { .. })
+                ),
+                "{decoded:?}"
+            );
+        }
+    }
 }

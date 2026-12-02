@@ -78,3 +78,33 @@ pub fn keep_only_the_standard_descriptors() -> std::io::Result<()> {
 pub fn keep_only_the_standard_descriptors() -> std::io::Result<()> {
     Ok(())
 }
+
+/// Closes a descriptor this process owns without asking the kernel first whether it is open.
+///
+/// `OwnedFd`'s own drop asks `fcntl(fd, F_GETFD)` before `close` where the standard library's
+/// precondition checks are compiled in, to catch a double close. A decoder worker is handed one
+/// descriptor a request, the region its raster goes back in, and its system-call filter admits
+/// `close` and no `fcntl` (ADR 4304): dropping the descriptor would be the filter's kill. Taking the
+/// descriptor by value is what makes the check redundant here, because nothing else can own it.
+///
+/// # Errors
+///
+/// The kernel's, where `close` reports one; the descriptor is released either way, as `close(2)`
+/// says it is.
+#[cfg(target_os = "linux")]
+#[expect(
+    unsafe_code,
+    reason = "closes a descriptor taken by value, so no other owner exists (ADR 4304)"
+)]
+pub fn give_back(descriptor: std::os::fd::OwnedFd) -> std::io::Result<()> {
+    use std::os::fd::IntoRawFd as _;
+    let number = descriptor.into_raw_fd();
+    // SAFETY: `into_raw_fd` ended the only ownership of `number`, which `descriptor` held by value,
+    // so no object in this process uses or closes it after this; `close` reads and writes none of
+    // this process's memory.
+    if unsafe { libc::close(number) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
