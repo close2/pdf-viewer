@@ -582,8 +582,10 @@ pub(crate) fn decode_answer_reusing(
             // and a page that crossed as pixels — or left the frame — is forgotten with the
             // frame that says so.
             let mut listed = Vec::new();
+            let mut shown = Vec::new();
             for _ in 0..count {
                 let page = reader.usize("a page index")?;
+                shown.push(page);
                 let before = reader.remaining();
                 let payload = match reader.u8("a frame payload")? {
                     PAYLOAD_RASTER => crate::Payload::Raster(decode_raster_payload(&mut reader)?),
@@ -609,7 +611,7 @@ pub(crate) fn decode_answer_reusing(
                     declined: reader.bool("whether a draw of the page declined a mark")?,
                 });
             }
-            held.retain(&listed);
+            held.retain(&listed, &shown);
             Reply::Frame(frames)
         }
         k::REPORTS => Reply::Reports(reader.list("a page's reports", |reader| {

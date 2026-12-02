@@ -3340,3 +3340,158 @@ fn the_worker_reads_the_next_page_ahead_and_keeps_it() {
     );
     confined.cancel_read_ahead().expect("a cancel crosses");
 }
+
+/// The list a frame carries for its one page.
+fn the_list_crossed(confined: &mut Confined) -> Arc<pdf_render::DisplayList> {
+    let Reply::Frame(frames) = confined.query(Query::Frame).expect("a frame crosses") else {
+        panic!("a frame query is answered by a frame");
+    };
+    let [shown] = frames.as_slice() else {
+        panic!("one page is on the screen: {}", frames.len())
+    };
+    let viewer_confined::Payload::List { list, .. } = &shown.payload else {
+        panic!("the specification's pages cross as marks")
+    };
+    Arc::clone(list)
+}
+
+/// A turn back onto the page just left hands the host the list it drew before, the same `Arc`, so
+/// nothing a device keyed by `Arc` holds for that page is uploaded again (ADR 4269).
+///
+/// Against the real worker rather than hand-built bytes, because the promise rests on the worker:
+/// it keeps the page a reader left (ADR 4228) and must send that page's bytes unchanged.
+#[test]
+fn a_turn_back_onto_the_page_just_left_hands_back_the_list_drawn_before() {
+    let (mut confined, _events) = opened();
+    let first = the_list_crossed(&mut confined);
+    confined
+        .handle(&Command::GoTo(PageTarget::Next))
+        .expect("a page turn crosses");
+    let second = the_list_crossed(&mut confined);
+    assert!(!Arc::ptr_eq(&first, &second), "two pages are two lists");
+    confined
+        .handle(&Command::GoTo(PageTarget::Previous))
+        .expect("a page turn crosses");
+    let back = the_list_crossed(&mut confined);
+    assert!(
+        Arc::ptr_eq(&first, &back),
+        "the page just left comes back as the list the host already drew"
+    );
+}
+
+/// An open made before the window has a viewport is answered before page one is interpreted
+/// (ADR 4271): the interpretation is an exchange of its own, which the host asks for while its
+/// device comes up.
+///
+/// The page is one that never finishes, so an open that still interpreted page one before its
+/// answer would never answer. The open of `bug1815476.pdf` carried 40 ms of its page one this way
+/// (ADR 4256), where the in-process window's open carries none.
+#[test]
+fn an_open_before_the_viewport_answers_before_page_one_is_interpreted() {
+    let bytes = amplification::document_with_leaf(40, 2, "f");
+    let canceller = Canceller::new();
+    let mut confined = Confined::start_with(&canceller).expect("a confined viewer starts");
+    confined
+        .handle(&Command::Resize {
+            width: 0,
+            height: 0,
+            scale: 1.0,
+        })
+        .expect("a resize crosses");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let opening = std::thread::spawn(move || {
+        let opened = confined.handle(&Command::Open {
+            id: DOCUMENT,
+            bytes: bytes.into(),
+            password: None,
+            fragment: None,
+        });
+        // The receiver outlives this thread, on the stack of the test that spawned it.
+        let _ = sender.send(opened.map(|events| events.len()).map_err(|e| e.to_string()));
+        confined
+    });
+    let answered = receiver.recv_timeout(AFTER_CANCEL);
+    canceller.cancel();
+    drop(opening.join().expect("the opening thread ends"));
+    assert!(
+        matches!(answered, Ok(Ok(_))),
+        "the open's answer waited on page one: {answered:?}"
+    );
+}
+
+/// The anticipation a host asks for after its open reads page one, and the first viewport finds it
+/// read (ADRs 1539, 4271): the frame that follows the resize carries the page.
+#[test]
+fn an_anticipation_after_the_open_reads_page_one_for_the_first_viewport() {
+    let mut confined = Confined::start().expect("a confined viewer starts");
+    confined
+        .handle(&Command::Resize {
+            width: 0,
+            height: 0,
+            scale: 1.0,
+        })
+        .expect("a resize crosses");
+    confined
+        .handle(&Command::Open {
+            id: DOCUMENT,
+            bytes: specification_bytes().into(),
+            password: None,
+            fragment: None,
+        })
+        .expect("an open crosses");
+    confined.anticipate().expect("an anticipation crosses");
+    assert!(
+        confined.anticipate().expect("a second crosses").is_empty(),
+        "page one is read once"
+    );
+    confined
+        .handle(&Command::Resize {
+            width: VIEWPORT.0,
+            height: VIEWPORT.1,
+            scale: 1.0,
+        })
+        .expect("a resize crosses");
+    let _page_one = the_list_crossed(&mut confined);
+}
+
+/// A page one that asks its host for something while it is anticipated is asked inside the
+/// anticipation's exchange, where the host is reading (ADR 4271).
+///
+/// `bug1815476.pdf`'s page one has CCITT images, which the worker decodes through its host. An
+/// anticipation run unasked after the open's answer read the host's next frame as that decode's
+/// answer, and the worker died of it on the first resize.
+#[test]
+fn a_page_one_that_asks_its_host_is_anticipated_inside_an_exchange() {
+    let Some(bytes) = corpus_bytes("bug1815476.pdf") else {
+        eprintln!("skipped: doc/pdf.js is not checked out");
+        return;
+    };
+    let mut confined = Confined::start().expect("a confined viewer starts");
+    confined
+        .handle(&Command::Resize {
+            width: 0,
+            height: 0,
+            scale: 1.0,
+        })
+        .expect("a resize crosses");
+    confined
+        .handle(&Command::Open {
+            id: DOCUMENT,
+            bytes: bytes.into(),
+            password: None,
+            fragment: None,
+        })
+        .expect("an open crosses");
+    confined.anticipate().expect("an anticipation crosses");
+    confined
+        .handle(&Command::Resize {
+            width: VIEWPORT.0,
+            height: VIEWPORT.1,
+            scale: 1.0,
+        })
+        .expect("the worker is alive for the first viewport");
+    let Reply::Frame(frames) = confined.query(Query::Frame).expect("a frame crosses") else {
+        panic!("a frame query is answered by a frame");
+    };
+    assert!(!frames.is_empty(), "page one is on the screen");
+}

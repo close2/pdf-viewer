@@ -9,6 +9,11 @@ use super::*;
 /// *choosing* half is tested end to end, against the real worker, in `tests/confined.rs`.
 /// What is under test here is the half a hostile worker controls: the bytes.
 fn a_list_frame(width: u32, height: u32) -> Vec<u8> {
+    a_list_frame_of(0, width, height)
+}
+
+/// [`a_list_frame`] for the page `page`.
+fn a_list_frame_of(page: usize, width: u32, height: u32) -> Vec<u8> {
     use pdf_render::{
         BlendMode, Color, Command as Mark, DisplayList, FillRule, Paint, Path, Transform,
     };
@@ -26,7 +31,7 @@ fn a_list_frame(width: u32, height: u32) -> Vec<u8> {
 
     let mut writer = Writer::new();
     writer.u8(answer_kind::FRAME).usize(1);
-    writer.usize(0).u8(PAYLOAD_LIST).u32(width).u32(height);
+    writer.usize(page).u8(PAYLOAD_LIST).u32(width).u32(height);
     display_list::write_transform(&mut writer, Transform::IDENTITY);
     writer.bytes(&display_list::encode(&list).expect("a one-command page encodes"));
     writer.point((1.5, -2.5)).bool(false);
@@ -133,6 +138,53 @@ fn a_page_that_stops_crossing_as_marks_is_forgotten() {
         !std::sync::Arc::ptr_eq(&the_list_of(&first), &the_list_of(&third)),
         "the pixels arm evicted the held list, so the same bytes decode afresh"
     );
+}
+
+/// A turn back onto the page just left finds the list it left as the same `Arc` (ADR 4269).
+///
+/// The worker keeps the page a reader just left (`viewer-core`'s `open/kept.rs`, ADR 4228) and
+/// re-sends its unchanged bytes on the turn back; a host that had forgotten the page with the frame
+/// it left decoded those bytes into new `Arc`s, so every `Arc`-keyed device cache uploaded the page
+/// whole again (ADR 4256, section 3). Two pages back is not kept, as the worker keeps one.
+#[test]
+fn a_turn_back_onto_the_page_just_left_finds_the_same_arc() {
+    let mut held = HeldLists::default();
+    let one = decode_answer_reusing(&a_list_frame_of(0, 100, 200), &mut held).expect("a frame");
+    let two = decode_answer_reusing(&a_list_frame_of(1, 100, 200), &mut held).expect("a frame");
+    let back = decode_answer_reusing(&a_list_frame_of(0, 100, 200), &mut held).expect("a frame");
+    assert!(
+        std::sync::Arc::ptr_eq(&the_list_of(&one), &the_list_of(&back)),
+        "the page just left is held, so its unchanged bytes are its list"
+    );
+
+    // Page two was left by the turn back, and page three leaves page two behind it in turn:
+    // page one is two pages back, which neither side keeps.
+    let again = decode_answer_reusing(&a_list_frame_of(1, 100, 200), &mut held).expect("a frame");
+    assert!(std::sync::Arc::ptr_eq(
+        &the_list_of(&two),
+        &the_list_of(&again)
+    ));
+    decode_answer_reusing(&a_list_frame_of(2, 100, 200), &mut held).expect("a frame");
+    let far = decode_answer_reusing(&a_list_frame_of(0, 100, 200), &mut held).expect("a frame");
+    assert!(
+        !std::sync::Arc::ptr_eq(&the_list_of(&back), &the_list_of(&far)),
+        "a page two turns back is not held"
+    );
+}
+
+/// A host that set the memo's budget to nothing keeps no page it left, as the worker keeps none
+/// (`Command::MemoBudget`, ADR 4171): the frame on hand is all that is held.
+#[test]
+fn a_memo_budget_of_nothing_keeps_no_page_left() {
+    let mut held = HeldLists::default();
+    held.told(&Command::MemoBudget(0));
+    let one = decode_answer_reusing(&a_list_frame_of(0, 100, 200), &mut held).expect("a frame");
+    decode_answer_reusing(&a_list_frame_of(1, 100, 200), &mut held).expect("a frame");
+    let back = decode_answer_reusing(&a_list_frame_of(0, 100, 200), &mut held).expect("a frame");
+    assert!(!std::sync::Arc::ptr_eq(
+        &the_list_of(&one),
+        &the_list_of(&back)
+    ));
 }
 
 /// A page the worker drew as pixels says whether its draw declined a mark, after its origin, so
@@ -522,7 +574,7 @@ fn a_frame_payload_this_build_does_not_define_is_refused() {
 /// its three states and refuses anything else (ADR 4244).
 #[test]
 fn a_read_ahead_and_its_cancel_cross_and_its_answer_round_trips() {
-    for kind in [FRAME_READ_AHEAD, FRAME_CANCEL_READ_AHEAD] {
+    for kind in [FRAME_READ_AHEAD, FRAME_CANCEL_READ_AHEAD, FRAME_ANTICIPATE] {
         let header = confined_transport::frame::header(kind, 0);
         assert_eq!(parse_frame_header(header), Some((kind, 0)));
     }
