@@ -34,7 +34,8 @@ impl TextMetrics for Pitch {
 fn laid_with(root: &str, body: &str, data: &str) -> (Template, Layout) {
     let xdp = format!(
         "<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template><subform name=\"A\" {root}>\
-         <pageSet><pageArea name=\"X\"><contentArea name=\"Y\" w=\"8in\" h=\"10in\"/></pageArea>\
+         <pageSet><pageArea name=\"X\"><medium short=\"8.5in\" long=\"11in\"/>\
+         <contentArea name=\"Y\" w=\"8in\" h=\"10in\"/></pageArea>\
          </pageSet>{body}</subform></template><xfa:datasets \
          xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data>{data}</xfa:data>\
          </xfa:datasets></xdp:xdp>"
@@ -362,4 +363,69 @@ fn a_layout_past_its_budget_stops() {
         Err(LayoutError::TooLarge)
     );
     assert!(lay_out_within(&template, &form, &Pitch, 5).is_ok());
+}
+
+/// Pages 780–781: the page is the page area's `medium`, the long edge across in `landscape`; a
+/// medium stating no size is declined by name, its stock being a key into an XDC file.
+#[test]
+fn the_page_is_its_page_area_s_medium() {
+    let (_, layout) = laid("");
+    let page = &layout.pages[0].nodes[0];
+    assert!(matches!(page.source, super::Source::PageArea(_)));
+    assert_eq!((page.extent.w, page.extent.h), (8.5 * IN, 11.0 * IN));
+    assert!(layout.declined.is_empty(), "{:?}", layout.declined);
+
+    let sized = |medium: &str| {
+        laid_xdp(&format!(
+            "<template><subform name=\"A\"><pageSet><pageArea name=\"X\">{medium}\
+             <contentArea w=\"1in\" h=\"1in\"/></pageArea></pageSet></subform></template>"
+        ))
+        .1
+    };
+    let landscape = sized("<medium short=\"21cm\" long=\"29.7cm\" orientation=\"landscape\"/>");
+    let extent = landscape.pages[0].nodes[0].extent;
+    assert!(near(extent.w, 29.7 * CM) && near(extent.h, 21.0 * CM));
+    let stock = sized("<medium stock=\"letter\"/>");
+    assert_eq!(stock.pages[0].nodes[0].extent.w, 0.0);
+    assert_eq!(
+        stock
+            .declined
+            .iter()
+            .map(|remark| remark.object.as_str())
+            .collect::<Vec<_>>(),
+        ["X"]
+    );
+}
+
+/// The host is asked for a font only where text is set in it: an empty field and a subform set
+/// nothing, and asking would load a face for nothing (ADR 4294).
+#[test]
+fn a_font_is_asked_for_only_where_text_is_set_in_it() {
+    struct Asked(std::cell::RefCell<Vec<String>>);
+    impl TextMetrics for Asked {
+        fn advance(&self, font: &Font, text: &str) -> f64 {
+            self.0.borrow_mut().push(font.typeface.clone());
+            Pitch.advance(font, text)
+        }
+        fn line(&self, font: &Font) -> LineMetrics {
+            self.0.borrow_mut().push(font.typeface.clone());
+            Pitch.line(font)
+        }
+    }
+    let xdp = "<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template><subform name=\"A\">\
+               <pageSet><pageArea><medium short=\"8.5in\" long=\"11in\"/>\
+               <contentArea w=\"8in\" h=\"10in\"/></pageArea></pageSet>\
+               <field name=\"F\" w=\"1in\" h=\"1in\"/>\
+               <draw><font typeface=\"Arial\"/><value><text>a</text></value></draw>\
+               </subform></template></xdp:xdp>";
+    let tree = parse(xdp.as_bytes()).expect("well formed");
+    let template = Template::read(&tree, tree.first("template").expect("a template"));
+    let form = FormDom::from_xdp(xdp.as_bytes()).expect("merges");
+    let asked = Asked(std::cell::RefCell::new(Vec::new()));
+    lay_out(&template, &form, &asked).expect("lays out");
+    let asked = asked.0.into_inner();
+    assert!(
+        !asked.is_empty() && asked.iter().all(|typeface| typeface == "Arial"),
+        "{asked:?}"
+    );
 }

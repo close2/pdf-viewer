@@ -281,11 +281,30 @@ impl Run<'_> {
         let Some(area_template) = self.form.get(page_area).map(|node| node.template) else {
             return Ok(());
         };
+        // Pages 780–781: the page is the size of the page area's `medium`. A medium that states
+        // no size names its stock only as a key into an XDC file, which no resource carries, so
+        // the page keeps no size and says so rather than taking one from a file it does not hold.
+        let medium = self
+            .template
+            .get(area_template)
+            .and_then(|area| area.medium);
+        if medium.is_none() {
+            self.decline(
+                page_area,
+                "states no medium size; page 781 keys its stock to an XDC file",
+            );
+        }
+        let sheet = medium.map_or_default(|medium| Rect {
+            x: 0.0,
+            y: 0.0,
+            w: medium.width,
+            h: medium.height,
+        });
         let page = self.push(Node {
             source: Source::PageArea(area_template),
             parent: None,
-            extent: Rect::default(),
-            content: Rect::default(),
+            extent: sheet,
+            content: sheet,
             visible: true,
             text: Vec::new(),
         })?;
@@ -487,7 +506,13 @@ impl Run<'_> {
                         .map(|line| (line, self.metrics.advance(object.font, line)))
                         .collect()
                 });
-        let metrics = self.metrics.line(object.font);
+        // The host is asked for a font only where text is set in it: a face is a load, and a
+        // container that holds no text has none to measure (ADR 4294).
+        let metrics = if lines.is_empty() {
+            LineMetrics::default()
+        } else {
+            self.metrics.line(object.font)
+        };
         let text_w = lines.iter().map(|&(_, w)| w).fold(0.0, f64::max);
         let text_h = lines.iter().map(|_| metrics.height()).sum::<f64>();
         // Pages 264 and 277: a positioned container's content is what its members' nominal

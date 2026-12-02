@@ -218,20 +218,26 @@ and as tall as their line heights (52, 278); a figure's minimum (276); `presence
 content area's absent size from its minimum (265); a subform set's members in its parent (851).
 Flowed containers and lines wider than a fixed container are declined by name.
 
+**Built (ADRs 4293, 4294)**, the conversion and its launch cost: `pdf_model::xfa::form_fonts` is the
+host's `TextMetrics`, each typeface the `/DR` font Table 120 names it by, a typeface `/DR` lacks set in a
+stand-in and named (page 58); `pdf_model::xfa::generated` converts the tree into the display list — the
+page the `pageArea`'s `medium` (pages 780–781), each text run its glyphs in its font's colour (page 734),
+`invisible` objects placed and not drawn — and `page_one` reads, merges, lays out and converts. Nothing on
+the launch path calls it; ADR 4294 says what switches it on and prices page one: the conversion is about
+0.12 µs a glyph, the layout's first run is its faces' loads, and the read and merge are still what does
+not fit.
+
 **The next slices, in order**:
-1. **The conversion and its launch cost**: the tree into `pdf-render`'s display list in
-   `pdf_model::xfa`, a host `TextMetrics` over `pdf-font` and `/AcroForm /DR`, and the merge, layout
-   and conversion measured on page one of the sample's smallest and largest forms (A1607's "page one
-   pays") — before the layout grows, so that the cost is read while it can still change the design.
-2. **`para` and text**: `hAlign`, `vAlign`, margins and line height, and page 56's line breaking, so
+1. **`para` and text**: `hAlign`, `vAlign`, margins and line height, and page 56's line breaking, so
    that a fixed-width field's value wraps.
-3. **Flowed layout**: `tb`, `lr-tb` and `rl-tb` (pages 279–286), which every sampled dynamic form's
+2. **Flowed layout**: `tb`, `lr-tb` and `rl-tb` (pages 279–286), which every sampled dynamic form's
    root uses.
-4. **Content-area filling and pagination**: overflow into the next content area and page,
+3. **Content-area filling and pagination**: overflow into the next content area and page,
    `breakBefore` and `breakAfter`, `pagePosition` and `oddOrEven`, leaders and trailers, `keep`
    (pages 290–332).
-5. **Drawing**: borders, fills, captions, each `ui`, the figures and images, barcodes.
-6. **Scripts through data** (A1607): the SOM interface that changes data and relayouts, where
+4. **Drawing**: borders, fills, captions, each `ui`, the figures and images, barcodes — each
+   construction not drawn declined by name, which is what lets ADR 4294's switch be wired.
+5. **Scripts through data** (A1607): the SOM interface that changes data and relayouts, where
    `pdf_model::xfa::calculate` and `validate` decide their crate.
 
 ## 5. The order, and the first requirement

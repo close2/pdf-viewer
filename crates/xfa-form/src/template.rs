@@ -22,7 +22,7 @@ mod geometry;
 
 pub use event::{Content, Execute, Submit};
 pub use geometry::{
-    Anchor, BoxModel, ContentArea, Draw, Fixed, Font, Margin, Member, Strategy, measurement,
+    Anchor, BoxModel, ContentArea, Draw, Fixed, Font, Margin, Medium, Member, Strategy, measurement,
 };
 
 use crate::xml::{Element, Tree};
@@ -559,6 +559,9 @@ pub struct Container {
     pub box_model: BoxModel,
     /// The font its text is set in (page 741).
     pub font: Font,
+    /// A `pageArea`'s `medium`, where it states a size (pages 780–781); `None` for every other
+    /// container.
+    pub medium: Option<Medium>,
     /// What it holds that the layout places, in document order: its containers, its `draw`s and,
     /// for a `pageArea`, its `contentArea`s.
     pub members: Vec<Member>,
@@ -711,6 +714,11 @@ impl Template {
                 element: index,
                 box_model: BoxModel::read(tree, index, element, &mut noted),
                 font: Font::read(tree, index, &mut noted),
+                medium: if class == Class::PageArea {
+                    Medium::read(tree, index, &mut noted)
+                } else {
+                    None
+                },
                 members: Vec::new(),
             };
             read_properties(&mut container, tree, element, &mut noted);
