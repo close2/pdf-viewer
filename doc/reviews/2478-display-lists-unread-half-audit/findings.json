@@ -1,0 +1,122 @@
+[
+ {
+  "id": "2478-E01",
+  "severity": "medium",
+  "kind": "a-rule-drawn-wrong-from-a-valid-file",
+  "clauses": [
+   "8.7.3.1",
+   "8.7.3.3"
+  ],
+  "principle": "CLAUDE.md principle 5 (every valid file drawn as its producer specified)",
+  "summary": "`repeated_subpaths` folds two statements of one mark into one unclipped mark, and its proof rests on 'B + L covers the plane once' (repeat.rs:121-129): the cell box tiles the plane exactly under the lattice. Nothing checks that. Table 74's /BBox row says 'These boundaries shall be used to clip the pattern cell', and its NOTE 2 says 'XStep and YStep can differ from the dimensions of the pattern cell implied by the BBox entry'. Where the box is narrower than a step there are gaps between cells, and the clip keeps ink out of them. The fold takes the box clip off, so ink can land in a gap. Example: /XStep 20 /YStep 20 /BBox [0 0 20 10], with the cell stroking `0 0 m 10 0 l 0 20 m 10 20 l S` at 2 w. The clipped tiling paints only y in [0, 1] of each rule, because the rule at y = 20 is wholly outside the box. The fold keeps the y = 0 rule. No lattice copy of its reach enters the box, so `neighbours_are_stated` passes, and the bounds and reachability checks (repeat.rs:202-221) pass as well. The rule is then drawn whole and unclipped: twice its stated ink, half of it in the gap. Under round caps the same happens along x when the box is narrower than /XStep. `plan_repeated_marks` (pdf-model content/pattern/repeat.rs:60-95) passes the box and the step and checks nothing between them.",
+  "code": "crates/pdf-render/src/repeat.rs:117-130, 164-237, 643-687; crates/pdf-model/src/content/pattern/repeat.rs:60-95",
+  "evidence": "Read, and the counterexample traced through `keep_one_of_each`, `mark_bounds`, the reachability test and `neighbours_are_stated` by hand. Not built or run (brief section 1). Table 74's BBox row and NOTE 2 were read in doc/md/ISO_32000-2_sponsored_EC3.md.",
+  "first_test": "A pdf-render unit test in repeat.rs: `Tiles { step: (20.0, 20.0), cell: Rect from (0,0) to (20,10) }`, and a stroke of `0 0 m 10 0 l 0 20 m 10 20 l` at width 2 with butt caps. Assert `repeated_subpaths` returns None. It returns Some today, dropping subpath 1. A second test is the round-cap x case with /BBox [0 0 10 20].",
+  "fix_group": "A - drawn wrong from a valid file"
+ },
+ {
+  "id": "2478-E02",
+  "severity": "medium",
+  "kind": "an-unbounded-cost-a-page-can-drive",
+  "clauses": [
+   "8.7.4.5.5",
+   "10.7.3"
+  ],
+  "principle": "CLAUDE.md principle 3 (explicit memory and time budgets against pathological content)",
+  "summary": "A mesh shading's paint costs the sum, over its triangles, of each triangle's pixel box. `Triangle::paint` (shading.rs:2838-2914) tests every pixel centre in the triangle's clamped bounding box. `rasterise` and `Painter::paint` call it for every triangle (shading.rs:1318-1371, 1997-2018). The triangle count is bounded (`pdf_colour::mesh::MAX_TRIANGLES` = 2^18, and `MAX_PATCH_TRIANGLES` = 2^18 after tessellation) but the area each one covers is not, and nothing bounds the product. 2^18 triangles, each covering a 1000 x 1000 target, is 2.6 x 10^11 point tests in one command. A type 4 stream that repeats one large triangle compresses to a few kilobytes. Every lane takes this path: the CPU lane draws `MeshRaster`, and the device lanes upload it as an image. backend.rs:204-211 says one command's own scan conversion is 'O(target area)', bounded by MAX_PIXELS and MAX_EXTENT, and is the one thing an `Interrupt` cannot cut short. For a mesh it is O(triangles x area), so the interrupt does not bound it either. The `/AntiAlias` route (`filtered`, shading.rs:2032-2071) multiplies it by FILTER_SAMPLES^2 = 16.",
+  "code": "crates/pdf-render/src/shading.rs:1318-1371, 1419-1504, 1997-2018, 2032-2071, 2838-2914; crates/pdf-render/src/backend.rs:204-211",
+  "evidence": "Read. The bound on the count was confirmed at crates/pdf-colour/src/mesh.rs:111. No time was measured, because the brief forbids building. The figure is arithmetic on the loop's structure.",
+  "first_test": "A pdf-render measurement first, then a test. Build 2^18 copies of the triangle (0,0) (2000,0) (0,2000) and run `MeshRaster::build` into a 1000 x 1000 target, timing it (minutes expected). The test the fix makes pass: a mesh whose summed clamped triangle area passes a stated budget is answered by a typed refusal, or by a coarser draw that is reported. It asserts the build returns within the budget, together with the report.",
+  "fix_group": "B - work a page can drive"
+ },
+ {
+  "id": "2478-E03",
+  "severity": "medium",
+  "kind": "an-unbounded-cost-a-page-can-drive",
+  "clauses": [
+   "10.7.4",
+   "8.5.4"
+  ],
+  "principle": "CLAUDE.md principle 3 (explicit time budgets against pathological content)",
+  "summary": "`clip_region` decides whether a clipping path's collapsed marks can be appended to its area-enclosing subpaths. Under the even-odd rule it compares every mark against every mark kept so far, and under either rule against every area subpath (collapsed.rs:1009-1024). Both loops are quadratic in the subpath count, and no bound on subpaths applies: the only cap in the crate is repeat.rs's MAX_SUBPATHS, which is local to folding. `100000 x 0 m 100 0 re` spellings of a ruled grid used as `W* n` is 5 x 10^9 rectangle comparisons when no two marks overlap. Every backend asks it per clip per draw: render-cpu mask_cache.rs:1165, render-gpu scene.rs:1519 and render-raster scene/clips.rs:311. A grid of hairline rules as a clip is uncommon but valid. The content stream is about 1.5 MB uncompressed and far smaller deflated.",
+  "code": "crates/pdf-render/src/collapsed.rs:991-1036",
+  "evidence": "Read, with the three call sites found by grep. Not built or run.",
+  "first_test": "A pdf-render unit test. Build a path of 50 000 disjoint zero-height `re` subpaths, one every 2 units in y, and call `clip_region(.., FillRule::EvenOdd, IDENTITY)`. Assert it answers in under 50 ms, or count the comparisons through a test hook and assert they are at most n log n. It runs about 1.25 x 10^9 comparisons today. The fix sorts the rectangles and sweeps them, or caps the search and answers `ClipRegion::Union`, which is exact on the backends that compose it.",
+  "fix_group": "B - work a page can drive"
+ },
+ {
+  "id": "2478-E04",
+  "severity": "low",
+  "kind": "a-rule-drawn-wrong-from-a-valid-file",
+  "clauses": [
+   "10.7.3",
+   "7.10.4",
+   "8.7.4.5.3"
+  ],
+  "principle": "CLAUDE.md principle 5; §10.7.3's smoothness tolerance",
+  "summary": "`Ramp::sample_across_at` splits its samples equally between the intervals a stitching function's /Bounds make: `per_interval = resolution / intervals`, with a floor of 3 (shading.rs:1099-1102). It ignores how wide each interval is. A function with many bounds packed at one end and one wide interval gives that wide interval as few as three samples. With 99 bounds in [0, 0.01] and a nonlinear subfunction such as /N 2 over [0.01, 1], the ramp is two straight segments there, and the error at their middles is about 0.06, some 16 eight-bit levels. §10.7.3 asks for 1/256 by default (ADR 0068's resolution), or the file's /SM. `simplify` cannot restore detail the sampling never took. Linear subfunctions, which is what most exporters write, are unaffected, which is why this is low.",
+  "code": "crates/pdf-render/src/shading.rs:1067-1069, 1099-1102",
+  "evidence": "Read. The error figure is the linear-interpolation bound h^2/4 for t^2 with h = 0.495. Not built or run.",
+  "first_test": "A pdf-render unit test. Call `Ramp::sample_across_at(256, &breaks, |t| grey(t*t))`, where `breaks` holds 99 evenly spaced positions in (0, 0.01). Assert that `colour_at(t)` stays within 1/256 of t^2 for t in [0.01, 1]. It is about 0.061 off at t = 0.2575 today. The fix gives each interval samples in proportion to its width, keeping the floor of 3.",
+  "fix_group": "A - drawn wrong from a valid file"
+ },
+ {
+  "id": "2478-E05",
+  "severity": "low",
+  "kind": "a-claim-the-code-does-not-keep",
+  "clauses": [
+   "8.7.4.4",
+   "8.7.4.5.7",
+   "10.7.3"
+  ],
+  "principle": "CLAUDE.md principle 4 (a comment states what is true); principle 5",
+  "summary": "`MAX_PATCH_GRID_CELLS` (shading.rs:2314-2321) and `SurfacePatch::steps` (2595-2611) both say that a device drawing a `PatchCorners::Grid` patch places a whole number of steps in every lattice cell. That is the condition under which each drawn cell takes its colours from one lattice cell. `axis` rounds up to a multiple of `cells` and then applies `.min(cap)`, the budget's cap, last. The cap is not a multiple of `cells`, and can be smaller than it. A mesh of more than 128 patches, each a 32 x 32 lattice, gets a cap of 25 (2^18 / 200 patches = 1310 triangles, sqrt(655) = 25). It is then drawn at 25 steps across 32 lattice cells. The tessellation vertices sample the lattice, but each drawn cell spans lattice boundaries and is linear across them. That is the error ADR 2546's lattice exists to remove, and nothing reports it.",
+  "code": "crates/pdf-render/src/shading.rs:2314-2321, 2587-2611",
+  "evidence": "Read. The arithmetic was traced by hand. Not built or run.",
+  "first_test": "A pdf-render unit test. Take a `SurfacePatch` with `PatchCorners::Grid` of 32 x 32 cells and call `steps(IDENTITY, 0.01, 1310)`. Assert each axis is a multiple of 32, or that the shortfall is reported. It returns 25 today. The fix rounds the cap down to a multiple of the cells, keeps at least one step per cell (2 x 32^2 = 2048 triangles, past the share), and states the resulting coarsening as §10.7.3's internal limit.",
+  "fix_group": "A - drawn wrong from a valid file"
+ },
+ {
+  "id": "2478-E06",
+  "severity": "low",
+  "kind": "a-lane-divergence-the-contract-allows",
+  "clauses": [
+   "8.7.4.5.3",
+   "8.7.4.5.4"
+  ],
+  "principle": "trap 2 (a decision either backend can make alone); CLAUDE.md principle 5",
+  "summary": "`Shading::paints_nothing` states two of the standard's 'nothing shall be painted': coincident axial /Coords (Table 79), and two zero radii (Table 80). Its comment says it is 'asked here once so that the three backends answer it alike'. Only render-cpu asks it (fill.rs:73, stroke.rs:112). raster-gpu's shader answers both cases on its own: shading.wgsl:120-123 for the axis, and a cone routed to `RadialRaster` for the radii. render-gpu's `brush` (render-gpu/src/shading.rs:60-107) hands peniko a linear gradient from a point to itself, or a two-point radial with both radii zero, and asks nothing. Whether Vello then paints a pad colour was not checked, so this is a hypothesis. Either way the `Rasterizer` contract (backend.rs:252-279) leaves the answer to each backend, which is what the function exists to prevent.",
+  "code": "crates/pdf-render/src/shading.rs:127-154; crates/render-gpu/src/shading.rs:60-107; crates/pdf-render/src/backend.rs:252-279",
+  "evidence": "Read the three lanes' entry points. Vello's handling of a degenerate gradient was not read.",
+  "first_test": "A render-gpu test. Fill a page rectangle with an axial shading whose /Coords are [50 50 50 50] and whose /Extend is [true true], and assert every pixel is the backdrop. A second test does the same for a radial with both radii 0 and different centres. If both pass today, the finding is closed. If either fails, `brush` returns a transparent paint when `paints_nothing()` holds.",
+  "fix_group": "C - the contract and the crate as a lesson"
+ },
+ {
+  "id": "2478-E07",
+  "severity": "low",
+  "kind": "a-claim-the-code-does-not-keep",
+  "clauses": [
+   "10.7.4"
+  ],
+  "principle": "CLAUDE.md principle 4 (a comment states what is true)",
+  "summary": "`MAX_EXTENT` is 2^24 'because' an f32 'still resolves a fraction of a pixel' up to there (backend.rs:53-61). Four cast-reason comments in shading.rs repeat that f32 holds every coordinate below MAX_EXTENT (shading.rs:566-569, 1413-1418, 1666-1674, 2185-2189). An f32 holds every integer up to 2^24, but its spacing is 1.0 from 2^23 on. So `left + column as f32 + 0.5`, the pixel centre that §10.7.4's half-open pixel and every raster here sample at, rounds to a whole number for columns in [2^23, 2^24). Sampling there is at pixel edges, with ties between neighbours. Targets that wide are rare, a tile far down a very long continuous page being the likeliest, so this is low. The comment states a guarantee the arithmetic does not give.",
+  "code": "crates/pdf-render/src/backend.rs:53-61; crates/pdf-render/src/shading.rs:566-569, 1698-1704, 2200-2205",
+  "evidence": "Arithmetic. f32 has a 24-bit significand, so ulp(2^23) = 1. Not built or run.",
+  "first_test": "A pdf-render unit test. Call `RadialRaster::build` with `within = (2^23 + 10, 0, 2^23 + 12, 1)` and a radial whose colour changes across those two columns. Assert the two pixels are sampled half a pixel apart in shading space. They are not today. The fix lowers MAX_EXTENT to 2^23, or computes centres in f64, and corrects the comments.",
+  "fix_group": "C - the contract and the crate as a lesson"
+ },
+ {
+  "id": "2478-E08",
+  "severity": "low",
+  "kind": "an-allocation-bound-only-by-the-list",
+  "clauses": [
+   "10.7"
+  ],
+  "principle": "CLAUDE.md principle 3 (explicit memory budgets)",
+  "summary": "`Piece::read` builds `reaching`, one key list per band of rows (strips.rs:944-967). A command's key goes into every band its extent spans, and there are 4 x threads bands (`SHARES_PER_THREAD`, strips.rs:615 and 864-865). A page-spanning command therefore costs 4 bytes x 128 on 32 threads, 512 bytes, against a few hundred bytes for the command itself. A list of page-covering fills holds its `reaching` index at about 2 to 5 times its own size. The list's 2 GiB `MAX_LIST_BYTES` is the only bound, so the index can pass that budget several times over. `PIECE_ROWS_BUDGET` (strips.rs:621) bounds the per-row vectors and not this. ADR 1940's 28.6 MiB measured a page whose marks are small.",
+  "code": "crates/pdf-render/src/strips.rs:609-621, 854-892, 944-967",
+  "evidence": "Read. The multiplier is arithmetic. Not measured, because the brief forbids building.",
+  "first_test": "A pdf-render measurement. Build a list of 1 000 000 page-covering rectangle fills and a 1000 x 1300 target, run `strip_inputs` on a 32-thread pool, and sum the `reaching` lengths (expected about 128 000 000 keys, 512 MB). The test the fix makes pass asserts the keys are at most a stated multiple of the command count. Past that multiple, the existing `past_the_keys` fallback, where every band reads every extent, is taken.",
+  "fix_group": "B - work a page can drive"
+ }
+]
