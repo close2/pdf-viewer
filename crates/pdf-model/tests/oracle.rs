@@ -3547,8 +3547,19 @@ const CONTRADICTED_SUBSTITUTED_FONT: [&str; 12] = [
 ///
 /// That sentence is a NOTE, and it is the clause's own statement of what its `shall`s do not
 /// reach; [`Whose::Choice`] in [`WHOSE_DEPARTURE`].
-const CONTRADICTED_GLYPH_EDGES: [&str; 10] = [
+///
+/// # `freeculture.pdf` page 2, which came here from the book's ambiguous pages
+///
+/// The book's other pages are [`AMBIGUOUS_DENSE_TEXT_AT_BOOK_SIZE`]'s, because their references
+/// fail to agree with each other under ADR 0243's bound. Under this machine's `poppler` 25.03 and
+/// `mupdf` 1.25.1 page 2's two do agree, at a bound of 5.04% differing, and ours is 5.63% from
+/// them at mean 3.07 and worst tile 29.05 — inside both of those bounds, so the page is convicted
+/// on the differing fraction alone, which is this group's shape. The same page's figures are
+/// identical at b01e7576f, 1f31c23d9 and main (ADR 4264): no commit moved it, the references'
+/// versions did.
+const CONTRADICTED_GLYPH_EDGES: [&str; 11] = [
     "pdfbox/unencrypted.pdf page 2",
+    "freeculture.pdf page 2",
     "issue8088.pdf page 1",
     "issue8088.pdf page 2",
     "issue8088.pdf page 3",
@@ -4123,6 +4134,56 @@ const CONTRADICTED_UNEXPLAINED: [&str; 0] = [];
 /// [`WHOSE_DEPARTURE`].
 const CONTRADICTED_TIGHT_CONSENSUS: [&str; 1] = ["issue7891_bc1.pdf page 1"];
 
+/// Contradicted where a knockout group's later element covers an earlier one, and the convicting
+/// pair composites the later element over the earlier.
+///
+/// `knockout_smask.pdf` page 1 is one `/K true`, `/I true` group: a red rectangle filled, then a
+/// blue one overlapping it under a `/Luminosity` soft mask whose group paints `0.5 g`, so the blue
+/// has shape 1 and opacity one half. §11.4.6 says what the overlap is:
+///
+/// > In a knockout group, each individual element shall be composited with the group's initial
+/// > backdrop rather than with the stack of preceding elements in the group.
+///
+/// and "only the topmost object enclosing the point shall contribute to the result colour and
+/// opacity of the group as a whole". So the overlap is blue at one half over the group's
+/// transparent initial backdrop, which the page's white shows as (127, 127, 255), and no red is
+/// left in it. Sampled at device (95, 90) at 72 dpi: `ghostscript` 10.05.1 draws **(128, 128,
+/// 255)**, as this tree does; `poppler` 25.03 draws **(127, 0, 128)** and `mupdf` 1.25.1 **(128,
+/// 0, 126)** — the blue composited over the red, which is §11.4.4's non-knockout stack. This tree's
+/// raster of the page has not moved since ADR 0234 made a knockout element's shape its area; the
+/// page was `agrees` against the references this oracle was written with, and the identical
+/// figures at b01e7576f, 1f31c23d9 and main put the change in this machine's references (ADR
+/// 4264). [`Whose::References`] in [`WHOSE_DEPARTURE`].
+const CONTRADICTED_KNOCKOUT_UNDER_A_SOFT_MASK: [&str; 1] = ["knockout_smask.pdf page 1"];
+
+/// Contradicted where a form's `/NeedAppearances` regeneration leaves a widget empty and two
+/// references draw the stored appearance it replaced.
+///
+/// `text_field_own_canvas_calc.pdf` page 3: 612 × 792, one read-only `/Tx` widget named *Mirror*
+/// with **no `/V`**, under an `/AcroForm` stating `/NeedAppearances true`. Table 224 makes that flag
+/// "[a] flag specifying whether to construct appearance streams and appearance dictionaries for all
+/// widget annotations in the document (see 12.7.4.3, "Variable text")", and §12.7.4.3's closing
+/// paragraph says what constructing one over an existing stream *is*:
+///
+/// > The interactive PDF processor shall then replace the existing contents of the appearance
+/// > stream from / Tx BMC to the matching EMC with the corresponding new contents
+///
+/// The whole of this widget's stored appearance is `/Tx BMC q 0.85 0.85 0.85 rg 0 0 200 20 re f
+/// Q EMC` — every mark of it *inside* the pair — so the splice replaces the lot with what a
+/// field holding no value shows, which is nothing. ADR 0032 is where that reading was made and
+/// `tests/variable_text.rs` pins both sides of it, including the same clause's opposite answer
+/// for a stream whose marks sit outside the pair.
+///
+/// **The other readers draw the pre-regeneration artwork.** `0.85` at eight bits is 217, the
+/// rectangle is 200 × 20 of 612 × 792, and `(255 − 217) × 4000 ÷ 484 704` is **0.313591 of 255**;
+/// `ghostscript` and `hayro` measure **0.313593** with a minimum channel of exactly 217, and this
+/// machine's `mupdf` 1.25.1 draws the same 4000 pixels at 216. `poppler` and this tree return white.
+/// With one reference drawing the mark the page was `NOT_COMPARABLE_A_MARK_ONE_REFERENCE_DRAWS`';
+/// with two it is convicted, and the clause states that the regeneration runs (ADR 4264).
+/// [`Whose::References`] in [`WHOSE_DEPARTURE`].
+const CONTRADICTED_NEED_APPEARANCES_REGENERATION: [&str; 1] =
+    ["text_field_own_canvas_calc.pdf page 3"];
+
 /// Contradicted where a mask group's `/CS` is CIE-based and its luminosity is §11.5.3's
 /// colorimetric `Y` while the references weigh the components by the device branch.
 ///
@@ -4649,37 +4710,12 @@ const NOT_COMPARABLE_THE_OBJECT_TWO_REFERENCES_THREW_AWAY: [&str; 1] =
 /// rather than approximately: the `cm` puts the unit square of §8.9.5.1 on 100 × 100 of a
 /// 400 × 400 page, so a black fill is `255 ÷ 16` = **15.9375 of 255**, and 15.9375 is what the
 /// panel measures. `poppler`, `ghostscript`, `hayro` and this tree return white.
-///
-/// # `text_field_own_canvas_calc.pdf` page 3 — §12.7.4.3's regeneration is a splice
-///
-/// 612 × 792, one read-only `/Tx` widget named *Mirror* with **no `/V`**, under an `/AcroForm`
-/// stating `/NeedAppearances true`. Table 224 makes that flag "[a] flag specifying whether to
-/// construct appearance streams and appearance dictionaries for all widget annotations in the
-/// document (see 12.7.4.3, "Variable text")", and §12.7.4.3's closing paragraph says what
-/// constructing one over an existing stream *is*:
-///
-/// > The interactive PDF processor shall then replace the existing contents of the appearance
-/// > stream from / Tx BMC to the matching EMC with the corresponding new contents
-///
-/// The whole of this widget's stored appearance is `/Tx BMC q 0.85 0.85 0.85 rg 0 0 200 20 re f
-/// Q EMC` — every mark of it *inside* the pair — so the splice replaces the lot with what a
-/// field holding no value shows, which is nothing. ADR 0032 is where that reading was made and
-/// `tests/variable_text.rs` pins both sides of it, including the same clause's opposite answer
-/// for a stream whose marks sit outside the pair.
-///
-/// **The closed form says the other two draw the pre-regeneration artwork and nothing else.**
-/// `0.85` at eight bits is 217, the rectangle is 200 × 20 of 612 × 792, and
-/// `(255 − 217) × 4000 ÷ 484 704` is **0.313591 of 255**; `ghostscript` and `hayro` both measure
-/// **0.313593** with a minimum channel of exactly 217. `poppler`, `mupdf` and this tree return
-/// white. So the disagreement is about whether the regeneration runs, and the clause states that
-/// it does — a documented departure rather than a page anybody is owed.
-const NOT_COMPARABLE_A_MARK_ONE_REFERENCE_DRAWS: [&str; 6] = [
+const NOT_COMPARABLE_A_MARK_ONE_REFERENCE_DRAWS: [&str; 5] = [
     "issue17333.pdf page 1",
     "issue18042.pdf page 1",
     "issue18042.pdf page 2",
     "issue18042.pdf page 3",
     "issue18042.pdf page 4",
-    "text_field_own_canvas_calc.pdf page 3",
 ];
 
 /// The page where a flat sheet **is** the right answer, which is the limit of ADR 0513's rule
@@ -7446,8 +7482,7 @@ const AMBIGUOUS_TILED_STROKES: [&str; 1] = ["issue2177.pdf page 1"];
 /// without the fraction would conclude about us is ADR 0776's counterfactual, which convicts 272
 /// of these pages, nearly all on the similarity and mostly through a pair that is not the page's
 /// closest reading. The clause is §10.7.4's last sentence, for the references as for us.
-const AMBIGUOUS_DENSE_TEXT_AT_BOOK_SIZE: [&str; 369] = [
-    "freeculture.pdf page 2",
+const AMBIGUOUS_DENSE_TEXT_AT_BOOK_SIZE: [&str; 368] = [
     "freeculture.pdf page 7",
     "freeculture.pdf page 10",
     "freeculture.pdf page 12",
@@ -14328,6 +14363,14 @@ const CONTRADICTED_GROUPS: &[(&str, &[&str])] = &[
         &CONTRADICTED_TIGHT_CONSENSUS,
     ),
     (
+        "CONTRADICTED_KNOCKOUT_UNDER_A_SOFT_MASK",
+        &CONTRADICTED_KNOCKOUT_UNDER_A_SOFT_MASK,
+    ),
+    (
+        "CONTRADICTED_NEED_APPEARANCES_REGENERATION",
+        &CONTRADICTED_NEED_APPEARANCES_REGENERATION,
+    ),
+    (
         "CONTRADICTED_LUMINOSITY_OF_A_CIE_BASED_MASK",
         &CONTRADICTED_LUMINOSITY_OF_A_CIE_BASED_MASK,
     ),
@@ -14475,6 +14518,16 @@ const WHOSE_DEPARTURE: &[(&str, Whose, &str)] = &[
     ("CONTRADICTED_GLYPH_EDGES", Whose::Choice, "§10.7.1"),
     ("CONTRADICTED_SUBSTITUTED_FONT", Whose::Choice, "§9.5"),
     ("CONTRADICTED_TIGHT_CONSENSUS", Whose::References, "§10.7.4"),
+    (
+        "CONTRADICTED_KNOCKOUT_UNDER_A_SOFT_MASK",
+        Whose::References,
+        "§11.4.6",
+    ),
+    (
+        "CONTRADICTED_NEED_APPEARANCES_REGENERATION",
+        Whose::References,
+        "§12.7.4.3",
+    ),
 ];
 
 /// The [`Whose`] and the deciding clause of the group named `group`.

@@ -258,9 +258,7 @@ pub(crate) fn truetype_code_table(
     let (mut names, ignored_names) = if symbolic {
         (
             no_names(),
-            // not a repair: the one error is a permitted name without a table, which no name
-            // has (the paragraph above); `None` only takes this processor's recovery away.
-            encoding_names(document, dict, name, None, false).ok(),
+            ignored_encoding_names(document, dict, descriptor, name),
         )
     } else {
         // §9.6.5.4 fills undefined entries from StandardEncoding, which `encoding_names` does
@@ -365,14 +363,45 @@ pub(crate) fn truetype_code_table(
     Ok((table, names, reader_chosen))
 }
 
+/// The glyph names a symbolic font's `/Encoding` gives its codes, which §9.6.5.4 ignores.
+///
+/// `None` for a font that is not symbolic, whose entry the clause reads rather than ignores. For
+/// a symbolic one these names serve two choices the standard leaves to the processor and no step
+/// of either clause: [`truetype_code_table`]'s recovery below the code as a character (ADR
+/// 3429), and the character a code reads back as where §9.10.2's methods named none (ADR 4263).
+pub(crate) fn ignored_encoding_names(
+    document: &Document,
+    dict: &Dictionary,
+    descriptor: Option<&Dictionary>,
+    name: &str,
+) -> Option<GlyphNames> {
+    if !descriptor.is_some_and(|d| is_symbolic(document, d)) {
+        return None;
+    }
+    // not a repair: the one error is a permitted name without a table, which no name has (see
+    // `truetype_code_table`); `None` only takes this processor's two choices away.
+    encoding_names(document, dict, name, None, false).ok()
+}
+
 /// Every glyph a font's Unicode subtable names, keyed by glyph.
 ///
 /// The first character wins where several map to one glyph, which happens in every subset that
 /// unifies a letter with its presentation form. Deterministic because `Charmap::mappings`
 /// walks the subtable in code order.
+///
+/// **A (3, 0) subtable is no Unicode subtable, and inverts to nothing.** ISO 32000-2 §9.6.5.4
+/// describes what such a subtable's keys are: it "should map from character codes in the range
+/// 0xF000 to 0xF0FF by prepending the single-byte codes in the (1, 0) subtable with 0xF0" — a
+/// code with a high byte prepended, not a character. `Charmap` falls back to that subtable when
+/// a font has no Unicode one, and reading its keys as characters handed every such font's text
+/// to the Private Use Area (ADR 4263).
 pub(crate) fn invert_charmap(font: &FontRef<'_>) -> BTreeMap<u16, char> {
     let mut out = BTreeMap::new();
-    for (code, glyph) in font.charmap().mappings() {
+    let charmap = font.charmap();
+    if charmap.is_symbol() {
+        return out;
+    }
+    for (code, glyph) in charmap.mappings() {
         let (Some(character), Ok(glyph)) = (char::from_u32(code), u16::try_from(glyph.to_u32()))
         else {
             continue;

@@ -899,6 +899,13 @@ pub struct LoadedFont {
     /// a character through the Adobe Glyph List, and it is what actually selected the
     /// glyph, so it describes what was drawn rather than what the producer claimed.
     glyph_names: Option<GlyphNames>,
+    /// The glyph names a symbolic `TrueType` font's ignored `/Encoding` gives its codes.
+    ///
+    /// §9.6.5.4 ignores the entry for such a font, so no name here selected a glyph unless
+    /// [`Self::glyph_names`] holds it too, and §9.10.2's second method does not read it. It is
+    /// read only by [`Self::text_from_program`]'s choice where every method has failed: the name
+    /// the producer wrote for the code, before the code itself (ADR 4263).
+    unselected_names: Option<GlyphNames>,
     /// The codes whose glyph was reached only by a mapping ISO 32000-2 §9.6.5.4 leaves open.
     ///
     /// That subclause's last sentence — "if a character cannot be mapped in any of the ways
@@ -1203,6 +1210,7 @@ impl LoadedFont {
             collection: None,
             symbolic_set: None,
             glyph_names: None,
+            unselected_names: None,
             notdef: None,
             symbolic_flags_conflict: false,
             descriptor_absent: false,

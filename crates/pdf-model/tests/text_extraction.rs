@@ -1187,11 +1187,21 @@ const VERTICAL_CENTRE_BOUND: f64 = 0.5;
 /// `/C2_2` began where the `Td` left the pen. The displacement was the file's: §9.7.4.3 puts it in
 /// the `CIDFont` dictionary, whose `/W` states 250 for CID 3. A refused program now keeps the
 /// widths the document states, and `refused_font_metrics.rs` holds both halves of the rule.
-const SELECTION_BELOW_FLOOR: [&str; 9] = [
+///
+/// **A code its encoding assigns no character advances by `.notdef`'s width** — `issue18059.pdf`,
+/// 94.96 pt *past the horizontal bound alone*. Its one `Tj` is a hex string of 52 single-byte codes
+/// under `/Helvetica /WinAnsiEncoding`, every other one `00`, which `WinAnsiEncoding` assigns no
+/// character. ADR 2948 reads §9.6.5.1 and the Adobe Type 1 Font Format, a normative reference,
+/// as filling that slot with `/.notdef`, so §9.2.4 advances the pen by `.notdef`'s width at each:
+/// 26 × 3.652 pt puts `D` at 53.65 pt where `pdftotext`, which advances an unassigned code by
+/// nothing, puts the word's left edge at 50. The page left the judged set's bounds with that
+/// decision (ce6bc1d8c); the walk's judged-set floor, failing first, hid it until ADR 4263.
+const SELECTION_BELOW_FLOOR: [&str; 10] = [
     "TrueType_without_cmap.pdf",
     "bug1771477.pdf",
     "issue11555.pdf",
     "issue14497.pdf",
+    "issue18059.pdf",
     "issue18099_reduced.pdf",
     "issue1905.pdf",
     "issue20232.pdf",
@@ -1221,7 +1231,12 @@ const SELECTION_BELOW_FLOOR: [&str; 9] = [
 /// **It rose from 509 to 510** when the word gap's share of a space moved from 0.6 to a half
 /// (ADR 1502): a document whose words had no unique match now has one, measured against the
 /// old share on the same build.
-const JUDGED_FLOOR: usize = 510;
+///
+/// **It rose from 510 to 514** when a symbolic `TrueType` font's codes came to read back as the
+/// names its ignored `/Encoding` writes, where §9.10.2's methods name none (ADR 4263): main had
+/// fallen to 509 since 2ae60ea3e read every such code as a (3, 0) subtable's Private Use Area key,
+/// and main at f4697c4a7 judged 509.
+const JUDGED_FLOOR: usize = 514;
 
 /// The smallest cross-axis population [`VERTICAL_CENTRE_BOUND`] may be applied to.
 ///
@@ -1262,7 +1277,10 @@ const JUDGED_FLOOR: usize = 510;
 /// **It rose from 9650 to 9708** with each font's own word gap (ADR 1515), A/B'd on one build: a
 /// font whose producer set its word gaps below half its space now parts the words it ran
 /// together, and the matched pairs rose from 12 573 to 12 631.
-const CROSS_AXIS_FLOOR: usize = 9708;
+///
+/// **It rose from 9708 to 9718** with ADR 4263's choice for a symbolic `TrueType` font's codes, and
+/// the matched pairs from 12 631 to 12 643.
+const CROSS_AXIS_FLOOR: usize = 9718;
 
 /// One point per axis before two statements of the page's frame count as the same frame.
 ///

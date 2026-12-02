@@ -174,11 +174,25 @@ const READERS: [Reference; 2] = [Reference::Poppler, Reference::MuPdf];
 /// zlib stream reaches its own end inside them. Where the derived file states the length, or
 /// mupdf repairs the whole file, it reads all of them, which is why the source and the derived
 /// page differ only to this one reader.
+///
+/// **`checkbox_no_appearance.pdf` is poppler 25.03 building a check box's appearance from a
+/// variable-text default** (ADR 4266). The source's two `/Btn` widgets state no `/AP` under
+/// `/NeedAppearances true` and its `/AcroForm` no `/DA`; `merge` carries the second source's
+/// `/DA (/Helv 0 Tf 0 g )` as the merged form's, which Table 224 makes "\[a] document-wide default
+/// value for the DA attribute of variable text fields" — §12.7.4.3's fields, whose text is not
+/// known until viewing time, which a check box is not — so the check boxes mean what they meant. Deleting that one entry from the merged file
+/// makes poppler's page identical to the source's; nothing else in the file moves it.
 const HELD: &[(&str, &str)] = &[
     (
         "bug854315.pdf",
         "§12.8.1: /Sig field Signature1 crosses without its /V (ADR 0821 section 2) and mupdf draws the \
          unsigned widget as a grey placeholder over its /Rect; poppler draws it identically",
+    ),
+    (
+        "checkbox_no_appearance.pdf",
+        "Table 224: the merged /AcroForm's /DA is a default for variable text fields, and poppler \
+         25.03 constructs the source's two unappearanced check boxes from it under \
+         /NeedAppearances; without that entry it draws the merged page as it draws the source's",
     ),
     (
         "issue16553.pdf",
