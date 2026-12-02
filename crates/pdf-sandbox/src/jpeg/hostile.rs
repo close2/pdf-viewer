@@ -78,7 +78,7 @@ fn restart_markers_past_the_frames_intervals_are_not_recorded() {
 /// **2313 S06 does not reproduce, and this is its input.** A codestream with two `SOF0` segments,
 /// 1 x 1 then 65535 x 65535, a `DRI` and an `SOS`: the band layout reads the second frame header,
 /// but `zune-jpeg` refuses a second start-of-frame marker at its header ("Two Start of Frame
-/// Markers"), and both public routes ask its header first — `decode_jpeg_here` answers its error,
+/// Markers"), and both public routes ask its header first — `decode` answers its error,
 /// and `banded_decodes` offers no band — so the two readings never disagree on a decode.
 #[test]
 fn two_frame_headers_offer_no_band_and_no_decode() {
@@ -100,10 +100,15 @@ fn two_frame_headers_offer_no_band_and_no_decode() {
 
     let decodes = super::banded_decodes(&data, 8);
     assert!(decodes.whole.is_none() && decodes.at_restarts.is_none() && decodes.at_rows.is_none());
-    assert!(matches!(
-        super::decode_jpeg_here(&data, None, super::InFlight::Alone),
-        Err(super::ImageError::Malformed { .. })
-    ));
+    assert!(
+        super::decode(
+            &data,
+            None,
+            super::Bands::AtRestartsOrRows,
+            super::MAX_PIXELS * 4
+        )
+        .is_err()
+    );
 }
 
 /// **2313 S07: the cut's pass stops where its data does.** A 64 x 16 384-line frame of 16 384

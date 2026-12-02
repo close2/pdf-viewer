@@ -39,6 +39,25 @@ pub(crate) fn here(request: &Request<'_>) -> Result<Decoded, SandboxError> {
             samples,
             parameters,
         } => crate::encode::dct(samples, *parameters).map(Decoded::Dct),
+        Request::Jpeg {
+            data,
+            colour_transform,
+            output,
+            alone,
+        } => crate::jpeg::answer(
+            data,
+            *colour_transform,
+            *output,
+            // This process may start threads, so a frame is decoded in bands where its own
+            // markers admit them (ADRs 1433, 1481).
+            if *alone {
+                crate::jpeg::Bands::AtRestartsOrRows
+            } else {
+                crate::jpeg::Bands::AtRestarts
+            },
+            crate::jpeg::MAX_PIXELS.saturating_mul(4),
+        )
+        .map(Decoded::Jpeg),
     };
     decoded.map_err(|detail| SandboxError::Undecodable { detail })
 }

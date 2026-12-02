@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use pdf_render::Image;
+use pdf_sandbox::JpegOutput;
 use pdf_syntax::{Dictionary, Document, ImageStream, Object, Site, Stream};
 
 use crate::colour::Conversion;
@@ -13,13 +14,13 @@ use super::ImageError;
 use super::combine::{
     MaskSamples, alpha_on_grid, combine_on_the_finer_grid, opacity_multiplied_in_place,
 };
-use super::dct::{first_scan, frame_as_defined, jpeg_options, restart};
+use super::dct::jpeg_of;
 use super::device_scale::SoftMaskAtDeviceScale;
 use super::dispatch::{EagerMask, positive_integer};
 use super::mask::{PREFER_DEVICE_SCALE_ABOVE, combined_grid, image_codec, worth_combining};
 use super::space::{ColourSpace, Decode, colour_space, mask_colour_space};
 use super::unpack::{Samples, eight_bit_device_tables};
-use super::{Flattened, MAX_SAMPLES, decode};
+use super::{Flattened, InFlight, MAX_SAMPLES, decode};
 
 /// What an image's `/SMask` entry holds, once read.
 ///
@@ -587,64 +588,42 @@ fn grey_plane_of_samples(document: &Document, mask: &Stream) -> Option<MaskPlane
 /// of which is all a mask is read for — or `None` for any mask outside [`grey_mask`]'s shape, behind
 /// another codec, or whose frame is not one `Luma` component.
 ///
-/// **The same bytes as [`decode`]'s.** That route asks `zune-jpeg` for the frame's luminance
+/// **The same bytes as [`decode`]'s.** That route asks the decoder for the frame's luminance
 /// written to the three colour channels of each pixel, and `apply_decode_to_channels` maps each
 /// by the first `/Decode` pair, which is [`grey_mask`]'s table; this asks for the luminance once and
 /// maps it by the same table. The grid is the frame's, as [`decode`]'s raster is (§7.4.8), and a
-/// `DNL` is honoured and a frame cut at its restart intervals as [`decode_jpeg`] does both.
+/// `DNL` is honoured and a frame cut at its restart intervals as [`decode_jpeg`] does both, in the
+/// worker beside it ([`pdf_sandbox::jpeg`], ADR 4283).
 /// `a_grey_mask_plane_is_its_decoded_first_channel` holds the two routes to one answer. On
 /// `22060_A1_01_Plans.pdf` it leaves four 2 480 × 2 630 masks a byte a sample where each was
 /// 26 MB of raster (ADR 1481).
 ///
 /// [`decode_jpeg`]: super::dct::decode_jpeg
 fn grey_plane_of_frame(document: &Document, mask: &Stream) -> Option<MaskPlane> {
-    use zune_jpeg::zune_core::colorspace::ColorSpace;
-
     let (_, _, source, table) = grey_mask(document, mask)?;
     if !matches!(source.codec.as_deref(), Some(b"DCTDecode" | b"DCT")) {
         return None;
     }
-    let walked = first_scan(&source.data);
-    let data = frame_as_defined(&source.data, walked.as_ref());
-    let scan = match &data {
-        std::borrow::Cow::Borrowed(_) => walked,
-        std::borrow::Cow::Owned(defined) => first_scan(defined),
-    };
-    let options = jpeg_options().jpeg_set_out_colorspace(ColorSpace::Luma);
-    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(
-        zune_jpeg::zune_core::bytestream::ZCursor::new(&*data),
-        options,
+    // Cut at its restart intervals only, where a process decoding in place cuts it at all: the
+    // mask is decoded beside its image.
+    let decoded = jpeg_of(
+        &source.data,
+        None,
+        JpegOutput::Luminance,
+        InFlight::AmongOthers,
     );
-    // not a repair: a failed read declines this fast path and the general path reads the entry; no
-    // value is substituted.
-    decoder.decode_headers().ok()?;
-    let info = decoder.info()?;
-    if info.components != 1 || decoder.input_colorspace() != Some(ColorSpace::Luma) {
-        return None;
-    }
-    let (width, height) = (u32::from(info.width), u32::from(info.height));
-    let count = usize::from(info.width).saturating_mul(usize::from(info.height));
-    // not a repair: a usize converts to u64 without loss, so the conversion cannot fail; a None
-    // here declines this fast path and the general path reads the entry.
-    if count == 0 || u64::try_from(count).ok()? > MAX_SAMPLES {
-        return None;
-    }
-    let mut luma = scan
-        .as_ref()
-        .and_then(|scan| restart::decode(&data, scan, options, 1))
-        // not a repair: a failed read declines this fast path and the general path reads the entry;
-        // no value is substituted.
-        .map_or_else(|| decoder.decode().ok(), Some)?;
-    if luma.len() != count {
-        return None;
-    }
-    for sample in &mut luma {
+    // not a repair: a frame that is not one luminance component, or one the decoder refuses,
+    // declines this fast path and the general path decodes and reports it; no value is
+    // substituted.
+    let mut jpeg = decoded.ok()?;
+    let (width, height) = jpeg.grid;
+    for sample in &mut jpeg.samples {
         *sample = table[usize::from(*sample)];
     }
     Some(MaskPlane {
         width,
         height,
-        opacity: Arc::from(luma),
+        opacity: Arc::from(jpeg.samples),
         shortfall: None,
     })
 }

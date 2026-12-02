@@ -358,68 +358,6 @@ pub(super) fn channel(value: f32) -> u8 {
     }
 }
 
-/// `count` four-byte pixels built from `channels` channels each, with alpha set.
-///
-/// The frames that reach this are the ones [`decode_jpeg`] could not have the decoder write
-/// directly: its components, widened into the raster a display list carries.
-///
-/// Filled with 255 so that alpha is already set and the loops below touch three bytes per pixel
-/// instead of four.
-///
-/// This is written for speed, and the benchmark that says it had to be is worth recording: on
-/// `22060_A1_01_Plans.pdf`, `callgrind` put an earlier version of it at 6.89 G instructions, 38%
-/// of the whole run and nearly twice what `zune-jpeg` spent actually decoding the JPEG. The cost
-/// was per pixel and structural — a `match` on the component count inside the loop, three
-/// bounds-checked `get`s with `unwrap_or`, saturating index arithmetic, and an
-/// `extend_from_slice` that re-checks capacity every time. Pairing two `chunks_exact` iterators
-/// removes all four: the component count is decided once, the chunk lengths are known to the
-/// compiler, and nothing is indexed.
-///
-/// [`decode_jpeg`]: super::dct::decode_jpeg
-pub(super) fn widened(pixels: &[u8], count: usize, channels: usize) -> Result<Vec<u8>, ImageError> {
-    let mut out = vec![255u8; count.saturating_mul(4)];
-    match channels {
-        1 => {
-            for (destination, source) in out.as_chunks_mut::<4>().0.iter_mut().zip(pixels.iter()) {
-                if let Some(rgb) = destination.get_mut(..3) {
-                    rgb.fill(*source);
-                }
-            }
-        }
-        3 => {
-            for (destination, source) in out
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(pixels.as_chunks::<3>().0)
-            {
-                if let Some(rgb) = destination.get_mut(..3) {
-                    rgb.copy_from_slice(source);
-                }
-            }
-        }
-        // Four components stay four: they are `/ColorSpace`'s to interpret, and
-        // `convert_channels` is where they become pixels. The alpha byte carries `k` until
-        // then, which is why that conversion restores it rather than leaving it alone.
-        4 => {
-            for (destination, source) in out
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(pixels.as_chunks::<4>().0)
-            {
-                destination.copy_from_slice(source);
-            }
-        }
-        _ => {
-            return Err(ImageError::UnsupportedColourSpace {
-                space: format!("{channels}-component JPEG"),
-            });
-        }
-    }
-    Ok(out)
-}
-
 /// Applies §8.9.5.2's map to a raster that is already eight-bit RGB.
 ///
 /// The `DCTDecode` route reaches this rather than [`unpack`], because `zune-jpeg` delivers
