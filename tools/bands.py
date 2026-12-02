@@ -4,10 +4,11 @@
     tools/bands.py --logs <dir> --template <machine dir> --out <machine dir>
 
 `<dir>` holds `launch-<n>.log`, `turn-<n>.log` and `toolkit-<n>.log`, each one run of the gate under
-`PDFVIEWER_BANDS_RETAKE=1`, which prints every clock figure and judges none. The template is any
-machine's directory: it says which rows and which keys a machine file states, in the order the
-band files ask for them (`tools/conformance/test-support/machine_bands.rs`). Every band is ADR
-1969's rule over every kept run — the smallest x 0.85 to the largest x 1.20, rounded outward — save
+`PDFVIEWER_BANDS_RETAKE=1`, which prints every clock figure and judges none. The template is the
+measuring machine's own directory where it has one (`tools/bands.sh template`, ADR 4255): it says
+which rows and which keys a machine file states, in the order the band files ask for them
+(`tools/conformance/test-support/machine_bands.rs`), and a key it states as `none` stays `none`.
+Every band is ADR 1969's rule over every kept run — the smallest x 0.85 to the largest x 1.20, rounded outward — save
 the disk probes, which are ADR 2660's shape over every cold sample, and a cold first page, which
 takes its row's warm band (ADR 2158). A kept reading is one the gate would judge: a figure its
 run printed as "not judged", for whatever reason, keeps nothing (ADR 2741). A figure no run kept is

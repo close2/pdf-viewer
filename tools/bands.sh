@@ -19,6 +19,9 @@
 #                                   and the GPU lock is the harness's own, taken around each device
 #                                   section and never by this script (ADR 2664)
 #   tools/bands.sh write <logdir>   write the bands from a retake's logs (what `retake` ends with)
+#   tools/bands.sh template <print> print the machine directory whose rows a retake under that
+#                                   fingerprint writes: its own, or for a machine with none the one
+#                                   stating the fewest `none` (ADR 4255)
 #
 # **The fingerprint** is the processor's model, how many processors this process may run on, and the
 # adapter the gate draws on as its own bring-up names it — name, type and backend. Each moves the
@@ -71,6 +74,29 @@ which_dir() {
     done
     printf 'bands: no band directory for %s\n' "$print" >&2
     return 1
+}
+
+# The directory whose rows and keys a retake under fingerprint $1 writes. **The machine's own, where
+# it has one**: a key a template states as `none` stays `none` (`tools/bands.py`'s `render`), so a
+# retake taking another machine's rows drops every band that machine never took — the first
+# directory in the listing was the software adapter's, which states `none` for the two turns ADR
+# 4246 banded on the RX 580 (ADR 4255). A machine with no directory yet takes the one stating the
+# fewest `none`, so it is asked for every figure some machine has a band for.
+template_dir() {
+    local print=$1 dir count best="" fewest=""
+    if dir=$(which_dir "$print" 2>/dev/null); then
+        printf '%s\n' "$dir"
+        return 0
+    fi
+    for dir in "$machines"/*/; do
+        [ -f "$dir/fingerprint" ] || continue
+        count=$(cat "$dir"/*.toml | grep -c '= none$' || true)
+        if [ -z "$fewest" ] || [ "$count" -lt "$fewest" ]; then
+            fewest=$count best=${dir%/}
+        fi
+    done
+    [ -n "$best" ] || { echo "bands: no machine directory to take rows from" >&2; return 1; }
+    printf '%s\n' "$best"
 }
 
 # The cargo arguments of one gate, as `tools/batch.sh gates` runs it, into `args`; the workers it
@@ -184,7 +210,7 @@ write() {
             tr 'A-Z' 'a-z' | sed -E 's/[^a-z0-9]+/-/g; s/^-//' | cut -c1-56)
         dir="$machines/${name%-}-$(printf '%s' "$print" | sha256sum | cut -c1-8)"
     fi
-    PYTHONDONTWRITEBYTECODE=1 python3 "$here/tools/bands.py" --logs "$logs" --template "$(ls -d "$machines"/*/ | head -1)" \
+    PYTHONDONTWRITEBYTECODE=1 python3 "$here/tools/bands.py" --logs "$logs" --template "$(template_dir "$print")" \
         --out "$dir"
     printf '%s\n' "$print" > "$dir/fingerprint"
     echo "bands: wrote $dir"
@@ -195,5 +221,6 @@ case ${1:-} in
     which) which_dir ;;
     retake) shift; retake "$@" ;;
     write) shift; write "$@" ;;
+    template) shift; template_dir "${1:?bands: template needs a fingerprint}" ;;
     *) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 2 ;;
 esac
