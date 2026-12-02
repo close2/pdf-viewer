@@ -52,7 +52,7 @@ pub(super) fn decode_raster_payload(reader: &mut Reader<'_>) -> Result<Raster, P
 }
 
 /// The decoded lists a host was last handed, one per page, so the same bytes come back as the
-/// same `Arc` (ADR 0725).
+/// same `Arc` (ADR 0725), and the pages the last turn left, so a turn back does too (ADR 4269).
 ///
 /// **This is what makes [`crate::Payload::List`]'s sharing promise true across two frames.** The
 /// worker holds one *encoded* list per page and re-sends those same bytes on every
@@ -64,15 +64,31 @@ pub(super) fn decode_raster_payload(reader: &mut Reader<'_>) -> Result<Raster, P
 ///
 /// The key is the page and the test is the encoded bytes themselves, compared whole: the worker
 /// is the untrusted side, so nothing short of byte equality may stand in for "the same list", and
-/// a hit skips the decode as well as the allocation. What is held is bounded by the pages of the
-/// frame on hand — a page that leaves the frame, or crosses as pixels, is forgotten — and it
-/// lives on the *host* side of the pipe, outside the worker's address-space ceiling.
-#[derive(Debug, Default)]
+/// a hit skips the decode as well as the allocation. It lives on the *host* side of the pipe,
+/// outside the worker's address-space ceiling.
+///
+/// **What is held is the frame on hand and the pages the worker keeps of those it left.** The
+/// worker keeps the page a reader just left — one spread, inside the budget the host set for the
+/// document's memo (`viewer-core`'s `open/kept.rs`, ADR 4228) — and re-sends its unchanged bytes on
+/// the turn back. A host that forgot the page with the frame that left it decoded those bytes into
+/// new `Arc`s, and every device cache keyed by them uploaded the page whole again: 8 to 19 ms of a
+/// turn back the in-process window does not pay (ADR 4256). So the pages that left the last frame
+/// they were in are held as the worker holds them: the most recent spread only, and only while
+/// their bytes fit the same budget, which a host that turned the memo off has set to nothing. A
+/// page that crosses as pixels is forgotten outright, as before.
+#[derive(Debug)]
 pub(crate) struct HeldLists {
-    /// Per page: the encoded bytes as they crossed, and what they decoded to. The target is
-    /// deliberately not held — a zoom re-encodes the *same* marks under a new target, and the
+    /// Per page on hand: the encoded bytes as they crossed, and what they decoded to. The target
+    /// is deliberately not held — a zoom re-encodes the *same* marks under a new target, and the
     /// target's own decode is a few fields where the list's is the page.
-    by_page: std::collections::BTreeMap<usize, (Vec<u8>, std::sync::Arc<pdf_render::DisplayList>)>,
+    by_page: Pages,
+    /// The pages the last frame to leave any left, held as [`Self::by_page`] holds them.
+    left: Pages,
+    /// What [`Command::MemoBudget`] last said, [`pdf_model::content::MEMO_BUDGET`] until one does:
+    /// the bound on [`Self::left`]'s bytes. **Charged the encoded bytes**, which is what this side
+    /// can count without a second statement of the format's size; the decoded list is larger, and
+    /// what keeps it bounded is that no more pages are held than the worker keeps, one spread.
+    memo_budget: usize,
     /// Whether the host this is held for said it draws a page past [`viewer_core::MAX_PIXELS`] from
     /// its marks, at the size of its window ([`Command::Oversize`]), which is what admits a list
     /// whose target is past the bound ([`decode_list_payload`], ADR 1944) and a window the worker
@@ -80,32 +96,76 @@ pub(crate) struct HeldLists {
     past_the_bound: bool,
 }
 
+/// Per page, the encoded bytes as they crossed and what they decoded to.
+type Pages = std::collections::BTreeMap<usize, (Vec<u8>, std::sync::Arc<pdf_render::DisplayList>)>;
+
+impl Default for HeldLists {
+    fn default() -> Self {
+        Self {
+            by_page: Pages::new(),
+            left: Pages::new(),
+            memo_budget: pdf_model::content::MEMO_BUDGET,
+            past_the_bound: false,
+        }
+    }
+}
+
 impl HeldLists {
-    /// Takes in what a command the host sends says about the targets it draws: a
-    /// [`Command::Oversize`] decides whether a list's target may be past the bound.
+    /// Takes in what a command the host sends says about the targets it draws and the pages it
+    /// keeps: a [`Command::Oversize`] decides whether a list's target may be past the bound, and a
+    /// [`Command::MemoBudget`] what the pages left may hold.
     pub(crate) fn told(&mut self, command: &Command) {
-        if let Command::Oversize(oversize) = command {
-            self.past_the_bound = matches!(oversize, viewer_core::Oversize::Listed);
+        match command {
+            Command::Oversize(oversize) => {
+                self.past_the_bound = matches!(oversize, viewer_core::Oversize::Listed);
+            }
+            Command::MemoBudget(bytes) => {
+                self.memo_budget = *bytes;
+                self.left.clear();
+            }
+            _ => {}
         }
     }
 
-    /// The held list for `page`, if `bytes` are exactly what it decoded from.
+    /// The held list for `page`, on hand or left, if `bytes` are exactly what it decoded from.
     fn same(&self, page: usize, bytes: &[u8]) -> Option<std::sync::Arc<pdf_render::DisplayList>> {
         self.by_page
             .get(&page)
+            .or_else(|| self.left.get(&page))
             .filter(|(held, _)| held == bytes)
             .map(|(_, list)| std::sync::Arc::clone(list))
     }
 
-    /// Records what `page` decoded from and to, replacing whatever was held.
+    /// Records what `page` decoded from and to, replacing whatever was held for it.
     fn keep(&mut self, page: usize, bytes: &[u8], list: &std::sync::Arc<pdf_render::DisplayList>) {
+        self.left.remove(&page);
         self.by_page
             .insert(page, (bytes.to_vec(), std::sync::Arc::clone(list)));
     }
 
-    /// Forgets every page not in `kept` — the frame on hand is the bound on what is held.
-    pub(super) fn retain(&mut self, kept: &[usize]) {
-        self.by_page.retain(|page, _| kept.contains(page));
+    /// Closes a frame: `listed` are the pages whose marks it carried and `shown` every page it
+    /// carried. A page that crossed as pixels or a window is forgotten; the pages that left the
+    /// frame replace the pages left before them, where their bytes fit the memo's budget.
+    pub(super) fn retain(&mut self, listed: &[usize], shown: &[usize]) {
+        let (kept, gone): (Pages, Pages) = std::mem::take(&mut self.by_page)
+            .into_iter()
+            .partition(|(page, _)| listed.contains(page));
+        self.by_page = kept;
+        let gone: Pages = gone
+            .into_iter()
+            .filter(|(page, _)| !shown.contains(page))
+            .collect();
+        self.left.retain(|page, _| !shown.contains(page));
+        if !gone.is_empty() {
+            let charged = gone
+                .values()
+                .fold(0_usize, |sum, (bytes, _)| sum.saturating_add(bytes.len()));
+            self.left = if charged <= self.memo_budget {
+                gone
+            } else {
+                Pages::new()
+            };
+        }
     }
 }
 

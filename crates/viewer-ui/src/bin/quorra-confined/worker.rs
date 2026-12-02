@@ -87,6 +87,11 @@ impl Host {
                     .map_err(|e| e.to_string())?,
             );
             trace.say(Topic::Launch, format_args!("document opened in the worker"));
+            // Page one read while the device comes up, as `quorra` reads it on its opening thread
+            // (ADR 1539): an exchange of its own, so the open above was answered without it (ADR
+            // 4271).
+            events.extend(confined.anticipate().map_err(|e| e.to_string())?);
+            trace.say(Topic::Launch, format_args!("page one read in the worker"));
             Ok(Opened { confined, events })
         }));
     }

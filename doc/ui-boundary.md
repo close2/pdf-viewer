@@ -142,9 +142,12 @@ What follows is why each later addition passed the test.
 - The read ahead crosses as two frame kinds of the confined wire's own, `FRAME_READ_AHEAD` and
   `FRAME_CANCEL_READ_AHEAD`, rather than as commands: the core hands it out by a method, because
   its thread is the host's, and in the confined pair that host is the worker (ADR 4244).
+- Page one's interpretation before a viewport, `Viewer::anticipate`, crosses as a frame kind of the
+  same sort, `FRAME_ANTICIPATE`, asked for after the open so that the open's answer does not wait
+  for the page and the page asks its host for anything inside an exchange (ADR 4271).
 
 Each of these crosses the confined window's wire, whose greeting moves whenever the wire's shape
-does: it is `PDFVCF19`, the `MAGIC` in `crates/viewer-confined/src/protocol.rs`, and
+does: it is `PDFVCF20`, the `MAGIC` in `crates/viewer-confined/src/protocol.rs`, and
 `tools/conformance/tests/greetings.rs` holds this sentence to it.
 
 #### Capabilities that added nothing

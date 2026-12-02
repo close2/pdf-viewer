@@ -263,7 +263,13 @@ pub fn serve() -> Result<(), std::io::Error> {
                 // A read ahead that has ended is taken in before the frame is answered, so the
                 // turn that comes next finds its page read (ADR 4244).
                 reading_ahead.look(&mut viewer);
+                if kind != protocol::FRAME_ANTICIPATE {
+                    preparing.not_anticipated(&viewer);
+                }
                 match kind {
+                    protocol::FRAME_ANTICIPATE => {
+                        progress.watch(|| events_frame(&preparing.anticipate(&mut viewer)))
+                    }
                     protocol::FRAME_READ_AHEAD => reading_ahead.start(&mut viewer),
                     protocol::FRAME_CANCEL_READ_AHEAD => {
                         viewer.cancel_read_ahead();
@@ -474,11 +480,8 @@ fn perform(
     // What the preparation said since the last events frame goes first: it is about the page as
     // it stood before this command.
     let mut outgoing = std::mem::take(&mut preparing.owed);
-    // **An open is followed by page one's interpretation, viewport or not** (ADR 1539). A host
-    // that opens before its window exists tells this process there is no viewport yet, so nothing
-    // is arranged and nothing drawn; `Viewer::anticipate` interprets the page the document stands
-    // at all the same, while the host's device comes up, and the first `Resize` finds it done.
-    // Behind a viewport the arrangement has already interpreted it, and the call does nothing.
+    // **An open is answered before page one is interpreted** (ADR 4271): see
+    // [`Preparing::anticipating`].
     let opens = matches!(command, Command::Open { .. });
     turning.told(&command);
     let mut pending: Vec<Command> = vec![command];
@@ -562,8 +565,7 @@ fn perform(
     }
 
     if opens {
-        outgoing.extend(viewer.anticipate());
-        preparing.start(viewer);
+        preparing.anticipating = true;
     }
 
     // **Where the pages this store holds sit now, and which of them are still on the screen** —
@@ -849,6 +851,20 @@ struct Preparing {
     answer: Option<std::sync::mpsc::Receiver<viewer_core::Prepared>>,
     /// What taking it raised, waiting for the next events frame.
     owed: Vec<Event>,
+    /// Whether an open has been answered and its host may still ask for page one's
+    /// interpretation ([`protocol::FRAME_ANTICIPATE`]).
+    ///
+    /// **In an exchange of its own, not inside the open's** (ADR 4271). A host that opens before
+    /// its window exists tells this process there is no viewport yet, so nothing is arranged and
+    /// nothing drawn; `Viewer::anticipate` interprets the page the document stands at all the same,
+    /// while the host's device comes up, and the first `Resize` finds it done (ADR 1539). Inside
+    /// the open's answer it held back what the open says — the page count, the title — for as long
+    /// as page one takes, 40 ms on `bug1815476.pdf` (ADR 4256), which the in-process window's open
+    /// never carries. It cannot simply follow the answer unasked: a page that asks its host for a
+    /// face asks on the pipe, and only inside an exchange is the host reading it. The thread that
+    /// reads the rest of the document starts after the anticipation, or at the first other frame
+    /// where the host asks for none.
+    anticipating: bool,
 }
 
 impl Preparing {
@@ -865,6 +881,25 @@ impl Preparing {
             });
             answer
         });
+    }
+
+    /// Interprets the page an open stands at, once, and starts the thread that reads the rest: what
+    /// the interpretation said, for the anticipation's own answer.
+    fn anticipate(&mut self, viewer: &mut Viewer) -> Vec<Event> {
+        if !std::mem::take(&mut self.anticipating) {
+            return Vec::new();
+        }
+        let said = viewer.anticipate().collect();
+        self.start(viewer);
+        said
+    }
+
+    /// Starts the thread that reads the rest where an open's host went on without asking for the
+    /// anticipation.
+    fn not_anticipated(&mut self, viewer: &Viewer) {
+        if std::mem::take(&mut self.anticipating) {
+            self.start(viewer);
+        }
     }
 
     /// Takes the answer if it has arrived.

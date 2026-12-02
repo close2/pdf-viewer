@@ -1015,6 +1015,27 @@ impl Confined {
         }
     }
 
+    /// Interprets the page the document just opened stands at, before this host has a viewport,
+    /// and returns what the interpretation said — [`viewer_core::Viewer::anticipate`] across the
+    /// boundary (ADRs 1539, 4271).
+    ///
+    /// A host calls it where `quorra` calls `anticipate`: on the thread that opened the document,
+    /// after [`Command::Open`] and while its device comes up, so that the first
+    /// [`Command::Resize`] finds page one read. The open's own answer does not wait for the page.
+    /// A host that never calls it loses only that overlap: the first `Resize` reads the page.
+    ///
+    /// # Errors
+    ///
+    /// See [`ConfinedError`].
+    pub fn anticipate(&mut self) -> Result<Vec<Event>, ConfinedError> {
+        let (kind, payload) = self.host.exchange(protocol::FRAME_ANTICIPATE, &[], None)?;
+        match kind {
+            protocol::FRAME_EVENTS => Ok(protocol::decode_events(&payload)?),
+            protocol::FRAME_REFUSAL => Err(refusal(&payload)),
+            _ => Err(ConfinedError::UnrecognisedFrame),
+        }
+    }
+
     /// Stops the worker's read ahead without a command (ADR 4244). A read that was not out, or
     /// had ended, is left as it is.
     ///

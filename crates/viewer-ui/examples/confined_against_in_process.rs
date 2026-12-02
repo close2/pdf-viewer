@@ -20,17 +20,21 @@
 //!
 //! | figure | in process | confined |
 //! |---|---|---|
-//! | `cold_open_ms` | `FileBytes::on_disk`, `Viewer::new`, `Restrict`, `Open` | the worker spawned and confined, then the same three commands across it — the document crossing as its descriptor (ADR 0812) |
+//! | `cold_open_ms` | `FileBytes::on_disk`, `Viewer::new`, `Restrict`, `Open` | what the open waited for the worker past the device's bring-up, then the same three commands across it — the document crossing as its descriptor (ADR 0812) |
 //! | `first_page_ms` | `cold_open_ms`, then `Resize`, page one interpreted and drawn on the device | the same, the page's marks crossing as a display list and drawn by the host |
 //! | `turn_ms` | the quickest of up to five turns forward, key to frame | the same, each turn a command, a frame query and the host's draw |
 //! | `turn_ahead_ms` | the quickest turn onto a page read ahead while the host rested | the worker told the host rests (`Confined::read_ahead`, ADR 4244) and asked until the read is taken in |
 //! | `turn_back_ms` | the quickest turn back onto the page just left | the same |
 //! | `peak_kib` | the process's `VmHWM` | the host's `VmHWM` plus the worker's, read before it is ended |
 //! | `worker_anon_kib` | — | the worker's `RssAnon` at its last frame: the anonymous memory the boundary adds, the launch gate's memory band's kind |
+//! | `worker_start_ms` | — | the worker's spawn, confinement and greeting, on the thread that started it beside the device's bring-up |
+//! | `worker_wait_ms` | — | what of that start was left once the device was up: the part of it on the open's clock |
 //!
 //! **The device is brought up before the clock, in both arms**, so that neither first page carries
 //! the driver's bring-up: `tests/launch_path.rs` overlaps the two and judges bring-up on its own,
-//! and the boundary is in neither. The device is held through the code's own lock — the section
+//! and the boundary is in neither. **The worker starts beside that bring-up**, as `quorra-confined`
+//! starts it from `main` beside its instance thread (`Host::anticipate`), so the open's clock carries
+//! only what of its start the bring-up did not cover, `worker_wait_ms` (ADR 4270). The device is held through the code's own lock — the section
 //! hook `tools/conformance/test-support/gpu_lock_hook.rs` installs — from bring-up to drop (ADRs
 //! 2664, 2675), and never by the shell.
 //!
@@ -80,7 +84,7 @@ const MARKER: &str = "figures ";
 const ARMS: [&str; 2] = ["in-process", "confined"];
 
 /// The figures, in the order the table prints them.
-const FIGURES: [&str; 7] = [
+const FIGURES: [&str; 9] = [
     "cold_open_ms",
     "first_page_ms",
     "turn_ms",
@@ -88,6 +92,8 @@ const FIGURES: [&str; 7] = [
     "turn_back_ms",
     "peak_kib",
     "worker_anon_kib",
+    "worker_start_ms",
+    "worker_wait_ms",
 ];
 
 /// The document every child opens.
@@ -446,14 +452,23 @@ fn draw_in_process(viewer: &mut Viewer, backend: &mut QuorraRasterizer, command:
 
 /// The confined host: `quorra-confined`'s sequence, one process and its worker.
 fn child_confined(path: &Path) {
+    let starting = std::thread::spawn(|| {
+        let began = Instant::now();
+        let confined = Confined::start().expect("a confined viewer starts");
+        (confined, ms(began))
+    });
     let mut backend = device();
     let began = Instant::now();
-    let mut confined = Confined::start().expect("a confined viewer starts");
+    let (mut confined, worker_start) = starting.join().expect("the worker's start ends");
+    let worker_wait = ms(began);
     no_viewport_yet(&mut confined);
     confined.handle(&restrict()).expect("a restriction crosses");
     let opened = confined.handle(&open(path)).expect("an open crosses");
     let cold_open = ms(began);
     let pages = pages_of(&opened);
+    // Page one's interpretation, as `quorra-confined` asks for it after its open (ADR 4271): in
+    // `first_page_ms`, where the in-process arm's interpretation of it is too.
+    confined.anticipate().expect("an anticipation crosses");
     confined.handle(&resize()).expect("a resize crosses");
     assert!(draw_confined(&mut confined, &mut backend), "page one drew");
     let first_page = ms(began);
@@ -521,7 +536,11 @@ fn child_confined(path: &Path) {
         clippy::cast_precision_loss,
         reason = "a kibibyte count below 2^52, printed"
     )]
-    print_figures(&[("worker_anon_kib", worker_anon as f64)]);
+    print_figures(&[
+        ("worker_anon_kib", worker_anon as f64),
+        ("worker_start_ms", worker_start),
+        ("worker_wait_ms", worker_wait),
+    ]);
 }
 
 /// A viewport of nothing before the open, as `quorra-confined` sends it: the worker's own starting

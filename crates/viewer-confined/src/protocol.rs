@@ -84,7 +84,7 @@ pub(crate) use wire::{Reader, Writer};
 /// question — and a host would discover that at the worst moment there is, in the middle of putting
 /// a reader back after a death, as a refusal of something the reader never asked for. The greeting
 /// is the cheap place to find it out instead.
-pub(crate) const MAGIC: &[u8; 8] = b"PDFVCF19";
+pub(crate) const MAGIC: &[u8; 8] = b"PDFVCF20";
 
 /// This protocol as its greeting names it: [`MAGIC`], and the build stamp of the sources on both
 /// ends, which refuses a worker built from another tree (ADR 4123).
@@ -144,6 +144,16 @@ pub(crate) const FRAME_READ_AHEAD: u8 = 7;
 /// its window, or one that wants the processor back — answered by an events frame with nothing
 /// in it (ADR 4244). Any command stops it as well. No payload.
 pub(crate) const FRAME_CANCEL_READ_AHEAD: u8 = 8;
+/// Frame kind: interpret the page the document just opened stands at, before the host has a
+/// viewport — `viewer_core::Viewer::anticipate` across the boundary (ADRs 1539, 4271) — answered
+/// by an events frame with what the interpretation said. No payload.
+///
+/// A frame of its own rather than a command for the reason [`FRAME_READ_AHEAD`] is one: the core
+/// offers it as a method its host calls, and here that host is the worker. It is its own
+/// exchange rather than the tail of the open's, so that the open is answered as soon as the
+/// document is, and so that a face the page asks the host for is asked inside an exchange the
+/// host is waiting on.
+pub(crate) const FRAME_ANTICIPATE: u8 = 9;
 
 /// Writes a [`FRAME_READ_AHEAD`]'s answer: one byte of [`ahead_state`].
 pub(crate) fn encode_ahead_state(ahead: crate::Ahead) -> Vec<u8> {
