@@ -4123,6 +4123,7 @@ dependencies = [
  "sha2",
  "test-scenes",
  "thiserror 2.0.21",
+ "xfa-form",
  "xmlparser",
 ]
 
@@ -7461,6 +7462,14 @@ name = "xfa-barcode"
 version = "0.1.0"
 dependencies = [
  "rxing",
+]
+
+[[package]]
+name = "xfa-form"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+ "xmlparser",
 ]
 
 [[package]]

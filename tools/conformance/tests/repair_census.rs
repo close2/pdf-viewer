@@ -5,8 +5,8 @@
 //!
 //! A **site** is a line of code that calls `unwrap_or…`, `.ok()` or `.clamp(` — the three shapes
 //! ADR 3477 names, the ones by which a value the file stated, or failed to state, becomes one the
-//! reader chose. The population is every Rust source of `pdf-syntax`, `pdf-model` and `pdf-font`
-//! but their test code (a file named `…_tests.rs`, `…_audit.rs`, `tests.rs` or `fixture.rs`, a
+//! reader chose. The population is every Rust source of `pdf-syntax`, `pdf-model`, `pdf-font` and
+//! `xfa-form` (ADR 4277) but their test code (a file named `…_tests.rs`, `…_audit.rs`, `tests.rs` or `fixture.rs`, a
 //! `tests/` directory, and everything from a file's first top-level `#[cfg(test)]` module on) and
 //! their writers (`WRITERS`: what this program emits is not a file it was given). A site is
 //! **accounted for** when, within `WINDOW` lines of it,
@@ -48,8 +48,14 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The three reader crates.
+/// The three reader crates, whose `repair.rs` declares the classes.
 const CRATES: [&str; 3] = ["pdf-syntax", "pdf-model", "pdf-font"];
+
+/// The crates the census reads: the three, and `xfa-form`, which holds the XFA packets' readers
+/// that were `pdf-model`'s (ADR 4277). It declares no class of its own — its reading notes a
+/// `template::Noted`, which `pdf-model` records as its class — so a site of it is accounted for by
+/// a note (`noted`) or a marker.
+const CENSUSED: [&str; 4] = ["pdf-syntax", "pdf-model", "pdf-font", "xfa-form"];
 
 /// The writers, by path under `crates/`: ADR 3505's and review 2194's list, the code that emits a
 /// file rather than reading one.
@@ -74,8 +80,15 @@ const MARKER_REACH: usize = 6;
 /// The marker that says a default is the specification's, or the value not the file's.
 const MARKER: &str = "// not a repair:";
 
-/// The calls that record a class on the channel.
-const RECORDERS: [&str; 4] = ["record_repair", "note_repair", "noted(", "record_repairs"];
+/// The calls that record a class on the channel, and `xfa-form`'s `Noted::`, the note its reading
+/// hands `pdf-model` to record as a class (ADR 4277).
+const RECORDERS: [&str; 5] = [
+    "record_repair",
+    "note_repair",
+    "noted(",
+    "record_repairs",
+    "Noted::",
+];
 
 /// Whether `relative` (under `crates/`) is test code or a writer.
 fn outside_the_population(relative: &str) -> bool {
@@ -182,7 +195,7 @@ fn accounted_for(lines: &[&str], at: usize, items: &BTreeSet<String>) -> bool {
 fn census(root: &Path, items: &BTreeSet<String>) -> (Vec<String>, usize) {
     let mut silent = Vec::new();
     let mut population: usize = 0;
-    for krate in CRATES {
+    for krate in CENSUSED {
         let mut files = Vec::new();
         sources(&root.join(format!("crates/{krate}/src")), &mut files);
         files.sort();
@@ -227,7 +240,7 @@ fn every_default_is_beside_a_class_or_says_why_it_is_none() {
     );
     let (silent, population) = census(&root, &items);
     println!(
-        "{population} sites in the three reader crates, {} accounted for",
+        "{population} sites in the reader crates, {} accounted for",
         population.saturating_sub(silent.len())
     );
     assert!(

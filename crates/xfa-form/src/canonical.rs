@@ -129,7 +129,8 @@ fn digits(text: &str, count: usize) -> Option<u16> {
 
 /// Whether `text` is one of page 1045's date forms, `YYYY[MM[DD]]` or `YYYY[-MM[-DD]]`, naming a
 /// month and a day that exist.
-pub(crate) fn is_date(text: &str) -> bool {
+#[must_use]
+pub fn is_date(text: &str) -> bool {
     date(text).is_some()
 }
 
@@ -185,7 +186,8 @@ pub(crate) fn date(text: &str) -> Option<Date> {
 
 /// Whether `text` is one of page 1046's time forms: `HH[MM[SS[.FFF][zone]]]` or the same with
 /// colons, the zone `Z`, `+HH[MM]` or `-HH[MM]` (colons again in the colon form).
-pub(crate) fn is_time(text: &str) -> bool {
+#[must_use]
+pub fn is_time(text: &str) -> bool {
     time(text).is_some()
 }
 
@@ -260,7 +262,8 @@ pub(crate) fn time(text: &str) -> Option<(Time, Option<&str>)> {
 }
 
 /// Whether `text` is page 1047's date-time: a date, `T`, a time.
-pub(crate) fn is_date_time(text: &str) -> bool {
+#[must_use]
+pub fn is_date_time(text: &str) -> bool {
     text.split_once('T')
         .is_some_and(|(date, time)| is_date(date) && is_time(time))
 }

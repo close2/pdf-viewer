@@ -254,7 +254,7 @@ impl Event {
     /// page 403 defines them: `allowRichText` where the field supports rich text, `plainTextOnly`
     /// where it does not.
     #[must_use]
-    pub(crate) fn with_content_type(mut self, entry: crate::xfa::template::Entry) -> Self {
+    pub(crate) fn with_content_type(mut self, entry: xfa_form::template::Entry) -> Self {
         self.content = Some(entry.word());
         self
     }

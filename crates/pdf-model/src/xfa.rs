@@ -32,6 +32,14 @@
 //! the data value that field binds: in its canonical form, written out by its `bind` picture and
 //! passed by its `validate` picture's format test (RFC 0011 section 5's steps 1 to 3 and step 4's
 //! format test; ADRs 2396, 2414, 2434).
+//!
+//! **What reads the packets is `xfa-form`'s, and names no PDF type** (`doc/questions/A1607`, ADR
+//! 4277): the XML tree, the template, the `datasets`, `config` and `localeSet` packets, the picture
+//! clauses and the merge live there, below this crate. What stays here is what a PDF decides —
+//! where the packets are in the document (§K.2's stream or array), the decoding of their streams,
+//! the recording of what their reading noted as repair classes at the stream it read, and the
+//! submission, the scripts and the redaction that act on the document — and the types a caller
+//! names are re-exported here unchanged.
 
 use pdf_syntax::{Document, Object, ObjectId};
 
@@ -81,69 +89,29 @@ pub fn stated(document: &Document) -> Option<Stated> {
 }
 
 mod calculate;
-mod canonical;
-mod config;
-mod datasets;
-mod locale;
-mod merge;
 mod package;
-mod picture;
 mod redaction;
 mod submit;
-mod template;
 mod validate;
-mod xml;
 
 pub use calculate::{
     Activation, Calculation, Ended, Event, Exited, Form, FormLanguage, FormSubmit, Invalid, Level,
     Limits, MAX_SUBMITS, Occurrence, Overridden, Ran, Replaced, Runner, Scalar, Step, Stimulus,
     Test, Typing, Validity,
 };
-pub use config::Config;
-pub use datasets::{Change, Datasets, Kept};
-pub use locale::LocaleSet;
-pub use merge::{Declined, FormDom, MAX_FORM_NODES, Matched, MergeError};
-pub use package::{Content, Packaged, Packaging};
+pub use package::{Packaged, Packaging};
 pub use redaction::{Redacted, Rewritten, redacted};
 pub use submit::FormBody;
-pub use template::{Language, Override, Presence, Template};
-pub use xml::XmlError;
+pub use xfa_form::config::Config;
+pub use xfa_form::datasets::{Change, Datasets, Kept};
+pub use xfa_form::locale::LocaleSet;
+pub use xfa_form::merge::{Declined, FormDom, MAX_FORM_NODES, Matched, MergeError};
+pub use xfa_form::template::{Content, Language, Override, Presence, Template};
+pub use xfa_form::xml::XmlError;
+pub use xfa_form::{MAX_PACKET_BYTES, PacketError};
 
-/// The largest XFA packet this module decodes.
-///
-/// §K.2 states no limit and a packet is a stream, so this is a decompression-bomb bound rather
-/// than a reading (principle 3). The largest packet of RFC 0011 section 4's census is a
-/// government form's template of 1.6 MB, so 32 MiB is twenty times past it.
-pub const MAX_PACKET_BYTES: usize = 32 << 20;
-
-/// Why an XFA resource could not be read into its template and its data.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ResourceError {
-    /// §K.2 lists the packets a resource holds, and this one lacks one a reader needs.
-    #[error("the XFA resource has no {0} packet")]
-    Missing(&'static str),
-    /// A packet's stream would not decode: a filter this tree refuses, or a missing key.
-    #[error("the XFA {0} packet would not decode")]
-    Undecodable(&'static str),
-    /// A packet decodes past [`MAX_PACKET_BYTES`].
-    #[error(
-        "the XFA {packet} packet is {bytes} bytes, past this reader's {MAX_PACKET_BYTES}-byte bound"
-    )]
-    TooLarge {
-        /// Which packet.
-        packet: &'static str,
-        /// Its decoded length.
-        bytes: usize,
-    },
-    /// A packet is not XML this module reads.
-    #[error("the XFA {packet} packet: {error}")]
-    Xml {
-        /// Which packet.
-        packet: &'static str,
-        /// What the reader said.
-        error: XmlError,
-    },
-}
+use xfa_form::template::Noted;
+use xfa_form::xml;
 
 /// §K.2's XFA resource, read into the template and the data — RFC 0011 section 5's first step,
 /// as far as its second needs (ADR 2396).
@@ -209,8 +177,8 @@ impl Resource {
     ///
     /// # Errors
     ///
-    /// [`ResourceError`], whose variants are the reasons.
-    pub fn read(document: &Document) -> Option<Result<Self, ResourceError>> {
+    /// [`PacketError`], whose variants are the reasons.
+    pub fn read(document: &Document) -> Option<Result<Self, PacketError>> {
         // not a repair: an unreadable catalog declines (None), the answer for a document with no
         //   `/AcroForm`; nothing is read in its place, and the catalog's own failure is recorded
         //   where the page tree reads it (CATALOG_UNREADABLE).
@@ -228,7 +196,7 @@ impl Resource {
         })
     }
 
-    fn from_stream(document: &Document, id: ObjectId) -> Result<Self, ResourceError> {
+    fn from_stream(document: &Document, id: ObjectId) -> Result<Self, PacketError> {
         let (text, tree) = packet(document, id, "XDP")?;
         // The `template` packet is a child of the `xdp:xdp` root. A `config` packet before it
         // holds a `template` element of its own, the configuration's (XFA 3.3 page 1335), which
@@ -238,10 +206,10 @@ impl Resource {
             // Only a stream whose root has no `template` child falls back to any depth: it is
             // not the shape §K.2 gives, and a configuration's `template` can be picked there.
             .or_else(|| tree.first("template"))
-            .ok_or(ResourceError::Missing("template"))?;
+            .ok_or(PacketError::Missing("template"))?;
         let datasets = tree
             .first("datasets")
-            .ok_or(ResourceError::Missing("datasets"))?;
+            .ok_or(PacketError::Missing("datasets"))?;
         let locale_set = tree.first("localeSet").map(|at| (&tree, at));
         let config = tree.first("config").is_some().then_some(&tree);
         let locales = noted(document, id, LocaleSet::read(locale_set, config));
@@ -257,7 +225,7 @@ impl Resource {
 
     /// §K.2's array: "an array specifying individual packets", each a name and a stream, which
     /// its EXAMPLE 1 writes as a text string followed by a reference.
-    fn from_packets(document: &Document, packets: &[Object]) -> Result<Self, ResourceError> {
+    fn from_packets(document: &Document, packets: &[Object]) -> Result<Self, PacketError> {
         let named = |wanted: &str| {
             packets
                 .as_chunks::<2>()
@@ -272,8 +240,8 @@ impl Resource {
                     _ => None,
                 })
         };
-        let template_id = named("template").ok_or(ResourceError::Missing("template"))?;
-        let datasets_id = named("datasets").ok_or(ResourceError::Missing("datasets"))?;
+        let template_id = named("template").ok_or(PacketError::Missing("template"))?;
+        let datasets_id = named("datasets").ok_or(PacketError::Missing("datasets"))?;
         // The template's tree is dropped once its containers are read, before the `datasets`
         // packet is parsed (ADR 4107). Its repairs are recorded, and a template element it lacks
         // refused, only after the datasets packet has parsed, the order in which they were when
@@ -284,10 +252,10 @@ impl Resource {
                 .map(|root| Template::read_noting(&tree, root))
         };
         let (text, tree) = packet(document, datasets_id, "datasets")?;
-        let (template, noted) = read.ok_or(ResourceError::Missing("template"))?;
+        let (template, noted) = read.ok_or(PacketError::Missing("template"))?;
         let datasets = tree
             .first("datasets")
-            .ok_or(ResourceError::Missing("datasets"))?;
+            .ok_or(PacketError::Missing("datasets"))?;
         record_template_repairs(document, template_id, noted);
         // A `config` packet that is stated and does not read leaves the form without its
         // configured locale and with page 509's and page 1340's defaults, rather than refusing
@@ -360,7 +328,7 @@ fn merged_stream(document: &Document, id: ObjectId) -> Result<FormDom, MergeErro
     let template = tree
         .child(0, "template")
         .or_else(|| tree.first("template"))
-        .ok_or(ResourceError::Missing("template"))?;
+        .ok_or(PacketError::Missing("template"))?;
     let template = read_template(document, id, &tree, template);
     let datasets = tree
         .first("datasets")
@@ -383,14 +351,14 @@ fn merged_packets(document: &Document, packets: &[Object]) -> Result<FormDom, Me
                 _ => None,
             })
     };
-    let template_id = named("template").ok_or(ResourceError::Missing("template"))?;
+    let template_id = named("template").ok_or(PacketError::Missing("template"))?;
     // The template's tree is dropped once its containers are read, before the `datasets` packet
     // is parsed, so that the two trees are never held together (ADR 4107).
     let template = {
         let tree = packet_tree(document, template_id, "template")?;
         let root = tree
             .first("template")
-            .ok_or(ResourceError::Missing("template"))?;
+            .ok_or(PacketError::Missing("template"))?;
         read_template(document, template_id, &tree, root)
     };
     let datasets = match named("datasets") {
@@ -425,7 +393,7 @@ fn noted(document: &Document, id: ObjectId, locales: LocaleSet) -> LocaleSet {
 /// root page 1041 of XFA 3.3 names, declared as its page 1035 asks — a reading of a file §K.2's
 /// sentence does not describe, so that its form is still submitted whole. `None` where the form
 /// dictionary states no resource. The whole is held to [`MAX_PACKET_BYTES`].
-fn resource_text(document: &Document) -> Option<Result<(String, xml::Tree), ResourceError>> {
+fn resource_text(document: &Document) -> Option<Result<(String, xml::Tree), PacketError>> {
     // not a repair: an unreadable catalog declines (None), the answer for a document with no
     //   `/AcroForm`; nothing is read in its place, and the catalog's own failure is recorded
     //   where the page tree reads it (CATALOG_UNREADABLE).
@@ -453,10 +421,10 @@ fn resource_text(document: &Document) -> Option<Result<(String, xml::Tree), Reso
             .as_stream()
             .and_then(|stream| document.decoded_stream_data(stream))
         else {
-            return Some(Err(ResourceError::Undecodable("XDP")));
+            return Some(Err(PacketError::Undecodable("XDP")));
         };
         if whole.len().saturating_add(bytes.len()) > MAX_PACKET_BYTES {
-            return Some(Err(ResourceError::TooLarge {
+            return Some(Err(PacketError::TooLarge {
                 packet: "XDP",
                 bytes: whole.len().saturating_add(bytes.len()),
             }));
@@ -478,7 +446,7 @@ fn resource_text(document: &Document) -> Option<Result<(String, xml::Tree), Reso
                 }
             })
             .map(|tree| (String::from_utf8_lossy(&whole).into_owned(), tree))
-            .map_err(|error| ResourceError::Xml {
+            .map_err(|error| PacketError::Xml {
                 packet: "XDP",
                 error,
             }),
@@ -506,13 +474,12 @@ fn read_template(document: &Document, id: ObjectId, tree: &xml::Tree, root: usiz
     template
 }
 
-/// Records at the packet stream `id` every repair reading its template made.
-fn record_template_repairs(
-    document: &Document,
-    id: ObjectId,
-    noted: Vec<&'static pdf_syntax::RepairClass>,
-) {
-    for class in noted {
+/// Records at the packet stream `id` every repair reading its template made, each as its class.
+fn record_template_repairs(document: &Document, id: ObjectId, noted: Vec<Noted>) {
+    for noted in noted {
+        let class = match noted {
+            Noted::AttributeUnusable => &crate::repair::XFA_TEMPLATE_ATTRIBUTE_UNUSABLE,
+        };
         document.record_repair(class, pdf_syntax::Site::Object(id));
     }
 }
@@ -523,7 +490,7 @@ fn packet(
     document: &Document,
     id: ObjectId,
     name: &'static str,
-) -> Result<(String, xml::Tree), ResourceError> {
+) -> Result<(String, xml::Tree), PacketError> {
     let (bytes, tree) = decoded_packet(document, id, name)?;
     // `parse` has already refused bytes that are not UTF-8.
     let text = String::from_utf8_lossy(&bytes).into_owned();
@@ -540,7 +507,7 @@ fn packet_tree(
     document: &Document,
     id: ObjectId,
     name: &'static str,
-) -> Result<xml::Tree, ResourceError> {
+) -> Result<xml::Tree, PacketError> {
     decoded_packet(document, id, name).map(|(_, tree)| tree)
 }
 
@@ -549,19 +516,19 @@ fn decoded_packet(
     document: &Document,
     id: ObjectId,
     name: &'static str,
-) -> Result<(std::sync::Arc<[u8]>, xml::Tree), ResourceError> {
+) -> Result<(std::sync::Arc<[u8]>, xml::Tree), PacketError> {
     let object = document.get(id);
-    let stream = object.as_stream().ok_or(ResourceError::Undecodable(name))?;
+    let stream = object.as_stream().ok_or(PacketError::Undecodable(name))?;
     let bytes = document
         .decoded_stream_data(stream)
-        .ok_or(ResourceError::Undecodable(name))?;
+        .ok_or(PacketError::Undecodable(name))?;
     if bytes.len() > MAX_PACKET_BYTES {
-        return Err(ResourceError::TooLarge {
+        return Err(PacketError::TooLarge {
             packet: name,
             bytes: bytes.len(),
         });
     }
-    let tree = xml::parse(&bytes).map_err(|error| ResourceError::Xml {
+    let tree = xml::parse(&bytes).map_err(|error| PacketError::Xml {
         packet: name,
         error,
     })?;

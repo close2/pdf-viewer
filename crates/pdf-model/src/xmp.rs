@@ -3480,59 +3480,12 @@ fn trimmed(text: &str) -> String {
 }
 
 /// Expands the entity references XML defines, appending to `out`, and answers whether one was
-/// kept as written.
+/// kept as written; for XMP, keeping one is the repair `model/xmp-reference-undefined`.
 ///
-/// Five predefined general entities and numeric character references, which is everything a
-/// packet may use: the tokenizer resolves nothing, and a *declared* entity is dropped with its
-/// declaration (see the module comment). An undefined reference is kept verbatim, because
-/// dropping it would silently delete text a producer wrote and erroring would refuse a whole
-/// packet over one ampersand. It is not XML: XML 1.0's well-formedness constraints Entity
-/// Declared and Legal Character each refuse it. So keeping it is a repair, and `true` is
-/// the answer that lets a reader holding the document log it
-/// (`model/xmp-reference-undefined`).
-pub(crate) fn unescape_noting(text: &str, out: &mut String) -> bool {
-    let mut kept = false;
-    let mut rest = text;
-    while let Some(at) = rest.find('&') {
-        out.push_str(&rest[..at]);
-        rest = &rest[at..];
-        let Some(end) = rest.find(';') else {
-            out.push_str(rest);
-            return true;
-        };
-        let reference = &rest[1..end];
-        match reference {
-            "amp" => out.push('&'),
-            "lt" => out.push('<'),
-            "gt" => out.push('>'),
-            "quot" => out.push('"'),
-            "apos" => out.push('\''),
-            _ => {
-                if let Some(character) = numeric(reference) {
-                    out.push(character);
-                } else {
-                    kept = true;
-                    out.push_str(&rest[..=end]);
-                }
-            }
-        }
-        rest = &rest[end.saturating_add(1)..];
-    }
-    out.push_str(rest);
-    kept
-}
-
-/// `#x41` or `#65`, where it names a character.
-fn numeric(reference: &str) -> Option<char> {
-    // not a repair: a reference that names no character is `None`, which
-    // `unescape_noting` keeps as written and answers for (XMP_REFERENCE_UNDEFINED).
-    let digits = reference.strip_prefix('#')?;
-    let value = match digits.strip_prefix(['x', 'X']) {
-        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-        None => digits.parse::<u32>().ok()?,
-    };
-    char::from_u32(value)
-}
+/// XML 1.0's reference expansion is written once, in the XML reader of `xfa-form`, the crate
+/// below this one that the XFA packets' reader lives in (ADR 4277): the XMP, XFDF and rich-text
+/// readers here and the XFA packets there read the same five entities and character references.
+pub(crate) use xfa_form::xml::unescape_noting;
 
 #[cfg(test)]
 mod tests {

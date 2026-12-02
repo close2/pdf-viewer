@@ -19,7 +19,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::xfa::template::{Class, Template};
+use xfa_form::template::{Class, Template};
 
 /// One of the tests of page 381's table a container's content can fail, which page 396 calls the
 /// reason for invalidity.
@@ -139,7 +139,7 @@ fn announces(class: Class) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xfa::xml::parse;
+    use xfa_form::xml::parse;
 
     fn template() -> Template {
         let text = "<template><subform name=\"outer\"><field name=\"one\"/>\
