@@ -89,6 +89,8 @@ pub fn stated(document: &Document) -> Option<Stated> {
 }
 
 mod calculate;
+pub mod form_fonts;
+pub mod generated;
 mod package;
 mod redaction;
 mod submit;
@@ -308,6 +310,18 @@ impl Resource {
 ///
 /// [`MergeError`]: a template packet that will not read, or a merge that refuses.
 pub fn merged(document: &Document) -> Option<Result<FormDom, MergeError>> {
+    merged_with_template(document).map(|merged| merged.map(|(_, form)| form))
+}
+
+/// [`merged`], with the template the Form DOM was merged from, which the layout reads beside it
+/// ([`generated::page_one`]).
+///
+/// # Errors
+///
+/// As [`merged`].
+pub fn merged_with_template(
+    document: &Document,
+) -> Option<Result<(Template, FormDom), MergeError>> {
     // not a repair: an unreadable catalog declines (None), as `Resource::read` does.
     let catalog = document.catalog().ok()?;
     let form = document.get_key(&catalog, "AcroForm");
@@ -323,7 +337,7 @@ pub fn merged(document: &Document) -> Option<Result<FormDom, MergeError>> {
     })
 }
 
-fn merged_stream(document: &Document, id: ObjectId) -> Result<FormDom, MergeError> {
+fn merged_stream(document: &Document, id: ObjectId) -> Result<(Template, FormDom), MergeError> {
     let (text, tree) = packet(document, id, "XDP")?;
     let template = tree
         .child(0, "template")
@@ -333,10 +347,14 @@ fn merged_stream(document: &Document, id: ObjectId) -> Result<FormDom, MergeErro
     let datasets = tree
         .first("datasets")
         .map(|at| Datasets::new(text, tree, at));
-    FormDom::merge(&template, datasets.as_ref())
+    let form = FormDom::merge(&template, datasets.as_ref())?;
+    Ok((template, form))
 }
 
-fn merged_packets(document: &Document, packets: &[Object]) -> Result<FormDom, MergeError> {
+fn merged_packets(
+    document: &Document,
+    packets: &[Object],
+) -> Result<(Template, FormDom), MergeError> {
     let named = |wanted: &str| {
         packets
             .as_chunks::<2>()
@@ -369,7 +387,8 @@ fn merged_packets(document: &Document, packets: &[Object]) -> Result<FormDom, Me
         }
         None => None,
     };
-    FormDom::merge(&template, datasets.as_ref())
+    let form = FormDom::merge(&template, datasets.as_ref())?;
+    Ok((template, form))
 }
 
 /// Logs what reading the `localeSet` packet in stream `id` read past: a `locale` with no `name`,
@@ -541,13 +560,13 @@ fn decoded_packet(
     Ok((bytes, tree))
 }
 
+/// What the tests of this module and its submodules build documents with.
 #[cfg(test)]
-mod tests {
-    use super::{Stated, stated};
+pub(crate) mod tests_support {
     use pdf_syntax::Document;
 
     /// Builds a document from object bodies numbered from 1; object 1 is the catalog.
-    fn document(objects: &[&str]) -> Document {
+    pub(crate) fn document(objects: &[&str]) -> Document {
         use std::fmt::Write as _;
         let mut out = String::from("%PDF-1.7\n");
         let mut offsets = Vec::new();
@@ -571,6 +590,12 @@ mod tests {
         );
         Document::open(out.into_bytes()).expect("a valid file")
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tests_support::document;
+    use super::{Stated, stated};
 
     const PAGES: &str = "<< /Type /Pages /Kids [] /Count 0 >>";
     const PACKET: &str = "<< /Length 9 >>\nstream\n<xdp:xdp>\nendstream";

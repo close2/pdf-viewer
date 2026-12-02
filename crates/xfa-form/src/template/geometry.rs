@@ -229,6 +229,9 @@ pub struct Font {
     pub bold: bool,
     /// Whether `posture` is `italic`.
     pub italic: bool,
+    /// The colour of its `fill`, red, green and blue from 0 to 255: solid black where the font
+    /// states no `fill` (page 734).
+    pub colour: [u8; 3],
 }
 
 impl Default for Font {
@@ -238,6 +241,7 @@ impl Default for Font {
             size: 10.0,
             bold: false,
             italic: false,
+            colour: [0, 0, 0],
         }
     }
 }
@@ -267,7 +271,91 @@ impl Font {
             size,
             bold: font.attribute("weight").map(str::trim) == Some("bold"),
             italic: font.attribute("posture").map(str::trim) == Some("italic"),
+            colour: Self::colour(tree, tree.child(at, "font"), noted),
         }
+    }
+
+    /// The colour of the `fill` under the `font` at `font`. Page 734: "In the absence of a fill
+    /// element the object is drawn without any fill, except for text which is drawn with a solid
+    /// black fill", and "If a fill element is provided but it has no child color element the
+    /// color defaults to white". The `color`'s `value` is page 656's comma separated components,
+    /// `r,g,b` in sRGB, the only colour space page 655 allows.
+    ///
+    /// **A choice where the reference states nothing**: a `color` whose `value` is absent or does
+    /// not read as three integers of 0 to 255 is noted, and the text keeps the black page 734
+    /// gives text with no `fill`. The fill's type (`solid`, `linear`, …) is the drawing slice's
+    /// (`doc/todo/78` section 4b); its first colour is the one read here.
+    fn colour(tree: &Tree, font: Option<usize>, noted: &mut Vec<Noted>) -> [u8; 3] {
+        const BLACK: [u8; 3] = [0, 0, 0];
+        let Some(fill) = font.and_then(|font| tree.child(font, "fill")) else {
+            return BLACK;
+        };
+        let Some(color) = tree.child(fill, "color").and_then(|color| tree.get(color)) else {
+            return [255, 255, 255];
+        };
+        let components: Option<Vec<u8>> = color.attribute("value").and_then(|value| {
+            value
+                .split(',')
+                .map(|component| component.trim().parse::<u8>().ok())
+                .collect()
+        });
+        if let Some(&[red, green, blue]) = components.as_deref() {
+            [red, green, blue]
+        } else {
+            note(noted, Noted::AttributeUnusable);
+            BLACK
+        }
+    }
+}
+
+/// A `pageArea`'s `medium`: the size of the page it describes (pages 780–781), in points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Medium {
+    /// The page's width: its `short` edge in `portrait`, its `long` edge in `landscape`.
+    pub width: f64,
+    /// The page's height: the other edge.
+    pub height: f64,
+}
+
+impl Medium {
+    /// Reads the `medium` under the `pageArea` at `at`, where it states a size.
+    ///
+    /// Page 780: `long` and `short` are the medium's two edges, each `0in` by default, and
+    /// `orientation` "portrait" places "the short edge at the top" and "landscape" "the long
+    /// edge at the top". A medium whose edges are both zero states no size: `stock` names "a
+    /// standard paper size", but only as "the key used to find the appropriate section in the
+    /// XDC file" (page 781), a file the resource does not carry, so no size is read from it and
+    /// the layout says so by name.
+    pub(crate) fn read(tree: &Tree, at: usize, noted: &mut Vec<Noted>) -> Option<Self> {
+        let medium = tree
+            .child(at, "medium")
+            .and_then(|medium| tree.get(medium))?;
+        let mut edge = |name: &str| match medium.attribute(name).map(str::trim) {
+            // not a repair: page 780 gives each absent edge `0in`.
+            None | Some("") => 0.0,
+            Some(value) => measurement(value)
+                .filter(|&points| points >= 0.0)
+                .unwrap_or_else(|| {
+                    note(noted, Noted::AttributeUnusable);
+                    0.0
+                }),
+        };
+        let (short, long) = (edge("short"), edge("long"));
+        if short == 0.0 && long == 0.0 {
+            return None;
+        }
+        let landscape = medium.attribute("orientation").map(str::trim) == Some("landscape");
+        Some(if landscape {
+            Self {
+                width: long,
+                height: short,
+            }
+        } else {
+            Self {
+                width: short,
+                height: long,
+            }
+        })
     }
 }
 
@@ -398,7 +486,7 @@ pub fn measurement(text: &str) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Anchor, Font, POINTS_PER_INCH, Strategy, measurement};
+    use super::{Anchor, Font, Medium, POINTS_PER_INCH, Strategy, measurement};
     use crate::template::{Member, Noted, Template};
     use crate::xml::parse;
 
@@ -460,5 +548,64 @@ mod tests {
             (draw.font.typeface.as_str(), draw.font.size, draw.font.bold),
             ("Myriad Pro", 9.0, true)
         );
+    }
+
+    /// Page 734: text with no `fill` is drawn in solid black, a `fill` with no `color` is white,
+    /// and page 656's `value` is the colour's three components, red, green and blue.
+    #[test]
+    fn a_font_s_colour_is_its_fill_s_and_black_where_it_states_none() {
+        let tree = parse(
+            "<template><subform><draw name=\"a\"><font typeface=\"Arial\"/></draw>\
+             <draw name=\"b\"><font><fill><color value=\"255,0,128\"/></fill></font></draw>\
+             <draw name=\"c\"><font><fill/></font></draw>\
+             <draw name=\"d\"><font><fill><color value=\"red\"/></fill></font></draw>\
+             </subform></template>"
+                .as_bytes(),
+        )
+        .expect("well formed");
+        let (template, noted) = Template::read_noting(&tree, 0);
+        let colour = |at: usize| template.draw(at).expect("a draw").font.colour;
+        assert_eq!(colour(0), [0, 0, 0]);
+        assert_eq!(colour(1), [255, 0, 128]);
+        assert_eq!(colour(2), [255, 255, 255]);
+        assert_eq!(colour(3), [0, 0, 0]);
+        assert_eq!(noted, [Noted::AttributeUnusable]);
+    }
+
+    /// Pages 780–781: a `medium`'s `short` and `long` edges, the short edge at the top in
+    /// `portrait` (the default) and the long edge in `landscape`; neither stated is no size, which
+    /// `stock` names only by a key into an XDC file.
+    #[test]
+    fn a_page_area_s_medium_is_its_size_turned_by_its_orientation() {
+        let tree = parse(
+            "<template><subform><pageSet>\
+             <pageArea name=\"p\"><medium stock=\"letter\" short=\"8.5in\" long=\"11in\"/></pageArea>\
+             <pageArea name=\"l\"><medium short=\"210mm\" long=\"297mm\" orientation=\"landscape\"/></pageArea>\
+             <pageArea name=\"s\"><medium stock=\"letter\"/></pageArea>\
+             <pageArea name=\"n\"/>\
+             </pageSet></subform></template>"
+                .as_bytes(),
+        )
+        .expect("well formed");
+        let template = Template::read(&tree, 0);
+        let medium = |name: &str| {
+            (0..template.container_count())
+                .filter_map(|at| template.get(at))
+                .find(|c| c.name.as_deref() == Some(name))
+                .expect("the page area is read")
+                .medium
+        };
+        assert_eq!(
+            medium("p"),
+            Some(Medium {
+                width: 612.0,
+                height: 792.0
+            })
+        );
+        let landscape = medium("l").expect("a size");
+        assert!((landscape.width - 297.0 * 72.0 / 25.4).abs() < 1e-9);
+        assert!((landscape.height - 210.0 * 72.0 / 25.4).abs() < 1e-9);
+        assert_eq!(medium("s"), None);
+        assert_eq!(medium("n"), None);
     }
 }

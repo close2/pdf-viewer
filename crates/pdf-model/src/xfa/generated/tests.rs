@@ -1,0 +1,144 @@
+//! The conversion, each expected position derived from the XFA 3.3 page that places it and the
+//! width §9.2.4 gives the glyph: a `draw` at `x="1in" y="1in"` (pages 266 and 662) on a letter
+//! medium (pages 780–781), its one line's baseline the line's ascent below the top of its content
+//! region (page 52), each glyph after the last by its width at the font's size, and every
+//! position turned from XFA's y-down page into user space's y-up (page 267, §8.3.2.3).
+//!
+//! The face is §9.6.2.2's Helvetica, stated by name in `/DR`: `H` is 722 wide and `i` 222, and a
+//! font with no descriptor reaches one em above the baseline and none below (§9.2.2's nominal
+//! line, `pdf_font::LoadedFont::extent`), so a 10-point line's baseline is 10 points below its top.
+
+use super::{Unconverted, page_one};
+use crate::xfa::tests_support::document;
+use pdf_render::{Color, Command, Paint};
+
+/// Points in an inch (page 37).
+const IN: f32 = 72.0;
+
+/// A document whose XFA stream holds a template with `page_area`'s medium and `body` in its root
+/// subform, and whose `/DR` holds Helvetica as `/Helv`.
+fn form(medium: &str, body: &str) -> pdf_syntax::Document {
+    let xdp = format!(
+        "<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template><subform name=\"A\">\
+         <pageSet><pageArea name=\"P\">{medium}<contentArea w=\"8in\" h=\"10in\"/></pageArea>\
+         </pageSet>{body}</subform></template></xdp:xdp>"
+    );
+    let stream = format!("<< /Length {} >>\nstream\n{xdp}\nendstream", xdp.len());
+    document(&[
+        "<< /Type /Catalog /Pages 2 0 R /NeedsRendering true /AcroForm << /Fields [] /XFA 3 0 R \
+         /DR << /Font << /Helv 4 0 R >> >> >> >>",
+        "<< /Type /Pages /Kids [] /Count 0 >>",
+        &stream,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ])
+}
+
+const LETTER: &str = "<medium short=\"8.5in\" long=\"11in\"/>";
+
+/// Each glyph's fill: where its origin lies, at what size, in what colour.
+fn glyphs(list: &pdf_render::DisplayList) -> Vec<(f32, f32, f32, Color)> {
+    list.commands()
+        .iter()
+        .filter_map(|command| match command {
+            Command::Fill {
+                transform,
+                paint: Paint::Solid(colour),
+                ..
+            } => Some((transform.e, transform.f, transform.a, *colour)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-3
+}
+
+/// Pages 266, 52 and 734, and §9.2.4: "Hi" in 10-point Helvetica at one inch from the top-left
+/// corner of an 8.5 × 11 inch page is an `H` at (72, 792 − 82) and an `i` 7.22 points after it,
+/// both black, on a page the medium's size.
+#[test]
+fn a_draw_s_text_is_its_glyphs_where_the_layout_placed_them() {
+    let document = form(
+        LETTER,
+        "<draw name=\"D\" x=\"1in\" y=\"1in\"><font typeface=\"Helvetica\" size=\"10pt\"/>\
+         <value><text>Hi</text></value></draw>",
+    );
+    let generated = page_one(&document)
+        .expect("an XFA resource")
+        .expect("page one");
+    assert_eq!(
+        (
+            generated.list.page_size.width,
+            generated.list.page_size.height
+        ),
+        (8.5 * IN, 11.0 * IN)
+    );
+    let glyphs = glyphs(&generated.list);
+    assert_eq!(glyphs.len(), 2, "{glyphs:?}");
+    let baseline = 11.0 * IN - (IN + 10.0);
+    assert!(
+        near(glyphs[0].0, IN) && near(glyphs[0].1, baseline),
+        "{glyphs:?}"
+    );
+    assert!(
+        near(glyphs[1].0, IN + 7.22) && near(glyphs[1].1, baseline),
+        "{glyphs:?}"
+    );
+    assert!(near(glyphs[0].2, 10.0));
+    assert_eq!(glyphs[0].3, Color::BLACK);
+    assert_eq!(generated.unsupplied, []);
+    assert_eq!(generated.declined, []);
+}
+
+/// Page 732: an `invisible` object takes its space and is not drawn; page 734: a font's `fill`
+/// colours its text; page 58: a typeface `/DR` does not hold is set in a stand-in, named.
+#[test]
+fn an_invisible_draw_is_not_drawn_and_a_stand_in_is_named() {
+    let document = form(
+        LETTER,
+        "<draw x=\"1in\" y=\"1in\" presence=\"invisible\"><font typeface=\"Helvetica\"/>\
+         <value><text>Hidden</text></value></draw>\
+         <draw x=\"1in\" y=\"2in\"><font typeface=\"Helvetica\" weight=\"bold\">\
+         <fill><color value=\"255,0,0\"/></fill></font><value><text>R</text></value></draw>",
+    );
+    let generated = page_one(&document)
+        .expect("an XFA resource")
+        .expect("page one");
+    let glyphs = glyphs(&generated.list);
+    assert_eq!(glyphs.len(), 1, "{glyphs:?}");
+    assert!(near(glyphs[0].0, IN));
+    assert_eq!(
+        glyphs[0].3,
+        Color {
+            r: 1.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0
+        }
+    );
+    let unsupplied: Vec<_> = generated
+        .unsupplied
+        .iter()
+        .map(|unsupplied| (unsupplied.font.typeface.as_str(), unsupplied.font.bold))
+        .collect();
+    assert_eq!(unsupplied, [("Helvetica", true)]);
+}
+
+/// Page 781: a medium naming only its stock states no size, and the page is not converted.
+#[test]
+fn a_page_with_no_medium_size_is_not_converted() {
+    let document = form("<medium stock=\"letter\"/>", "");
+    let refused = page_one(&document).expect("an XFA resource").map(|_| ());
+    assert_eq!(refused, Err(Unconverted::NoSize.into()));
+}
+
+/// A document stating no XFA resource has no generated page.
+#[test]
+fn a_document_without_a_resource_generates_nothing() {
+    let document = document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [] /Count 0 >>",
+    ]);
+    assert!(page_one(&document).is_none());
+}
