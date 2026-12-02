@@ -21,10 +21,19 @@
 //!   LDAP or HTTP URI"; one naming LDAP alone is a point this program cannot reach.
 //! - **An OCSP request is composed for each `id-ad-ocsp` location** as RFC 6960 Appendix A.1's
 //!   GET, which needs no method the host does not already send.
+//! - **An indirect list's signer is named where nothing validated it** ([`crl_signers`]): section
+//!   6.3.3 (f) verifies such a list only under a certificate of its issuer validated to the
+//!   certificate's own anchor, and section 5.2.7 lets the list say where that certificate is
+//!   published — its `authorityInfoAccess`' `id-ad-caIssuers`, which section 4.2.2.1 says "MUST
+//!   point to either a single DER encoded certificate as specified in \[RFC2585] or a collection of
+//!   certificates in a BER or DER encoded "certs-only" CMS message". What comes back is one more
+//!   candidate for that validation and decides nothing by itself (ADR 4247).
 
-use crate::x509::{AccessMethod, Certificate, access_descriptions, distribution_points};
+use crate::x509::{
+    AccessMethod, Certificate, GeneralName, access_descriptions, distribution_points,
+};
 
-use super::Subject;
+use super::{Material, Subject};
 use crate::cms::Digest;
 
 /// RFC 6960 Appendix A.1: "small requests (that after encoding are less than 255 bytes) MAY be
@@ -47,18 +56,25 @@ pub struct Wanted {
     pub crls: Vec<String>,
     /// RFC 6960 Appendix A.1's GET URL for each `id-ad-ocsp` responder it names, each once.
     pub ocsp: Vec<String>,
+    /// The `http` and `https` `id-ad-caIssuers` locations of the indirect lists the material holds
+    /// for it whose signer nothing validated, each once ([`crl_signers`]).
+    pub certificates: Vec<String>,
 }
 
 impl Wanted {
     /// Whether the certificate names nowhere this program can fetch from.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.crls.is_empty() && self.ocsp.is_empty()
+        self.crls.is_empty() && self.ocsp.is_empty() && self.certificates.is_empty()
     }
 
-    /// Every URL, the CRLs first.
+    /// Every URL, the CRLs first and the certificates last.
     pub fn urls(&self) -> impl Iterator<Item = &str> {
-        self.crls.iter().chain(&self.ocsp).map(String::as_str)
+        self.crls
+            .iter()
+            .chain(&self.ocsp)
+            .chain(&self.certificates)
+            .map(String::as_str)
     }
 }
 
@@ -103,7 +119,85 @@ pub fn of(subject: &Subject<'_>, certificate: &Certificate<'_>) -> Wanted {
         serial_number: subject.serial_number.to_vec(),
         crls,
         ocsp,
+        certificates: Vec::new(),
     }
+}
+
+/// Where the signer of each indirect list in `material` that could answer for `subject` publishes
+/// its certificate, where nothing validated that signer.
+///
+/// A list counts where section 6.3.3 (b)(1) would take it for one of the certificate's
+/// distribution points — "If the DP includes cRLIssuer, then verify that the issuer field in the
+/// complete CRL matches cRLIssuer in the DP and that the complete CRL contains an issuing
+/// distribution point extension with the indirectCRL boolean asserted" — and its issuer is none of
+/// [`super::Scope::crl_signers`]. Its `authorityInfoAccess` (section 5.2.7) names the locations;
+/// an extension that will not read names none.
+#[must_use]
+pub fn crl_signers(subject: &Subject<'_>, material: &Material<'_>) -> Vec<String> {
+    let points = subject
+        .scope
+        .distribution_points
+        .and_then(|encoded| distribution_points(encoded).ok())
+        .unwrap_or_default();
+    let mut found = Vec::new();
+    for list in &material.lists {
+        let indirect = list
+            .scope()
+            .ok()
+            .flatten()
+            .is_some_and(|scope| scope.indirect);
+        let named = points.iter().any(|point| {
+            point
+                .crl_issuer
+                .as_ref()
+                .is_some_and(|names| names.contains(&GeneralName::Directory(list.issuer)))
+        });
+        let validated = subject
+            .scope
+            .crl_signers
+            .iter()
+            .any(|signer| signer.name == list.issuer);
+        if !indirect || !named || validated {
+            continue;
+        }
+        let Some(access) = list
+            .authority_info_access
+            .and_then(|encoded| access_descriptions(encoded).ok())
+        else {
+            continue;
+        };
+        for uri in access
+            .iter()
+            .filter(|entry| entry.method == AccessMethod::CaIssuers)
+            .filter_map(|entry| entry.uri)
+            .filter(|uri| is_http(uri))
+        {
+            push_once(&mut found, uri.to_owned());
+        }
+    }
+    found
+}
+
+/// The certificates an `id-ad-caIssuers` location answered with, each as its DER encoding, or none
+/// where the answer is neither form section 4.2.2.1 gives it: "either a single DER encoded
+/// certificate as specified in \[RFC2585] or a collection of certificates in a BER or DER encoded
+/// "certs-only" CMS message".
+///
+/// Nothing here is trusted: each is one more candidate for the validation section 6.3.3 (f) asks
+/// of an indirect list's issuer, under the same anchor as the certificate whose status is asked,
+/// exactly as a certificate the document stores is (ADR 4247).
+#[must_use]
+pub fn published_certificates(octets: &[u8]) -> Vec<&[u8]> {
+    if crate::x509::parse(octets).is_ok() {
+        return vec![octets];
+    }
+    let Ok(certificates) = crate::cms::certificates_only(octets) else {
+        return Vec::new();
+    };
+    certificates
+        .iter()
+        .map(crate::der::Value::encoding)
+        .collect()
 }
 
 /// RFC 6960 section 4.1.1's `OCSPRequest` for one certificate, unsigned and without extensions.

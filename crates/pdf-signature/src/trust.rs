@@ -1310,7 +1310,7 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
             if self.material.is_empty() {
                 // Nothing answered, so this certificate's status is wanted wherever it names one
                 // (ADR 4197).
-                wanted.extend(named(&subject, certificate));
+                wanted.extend(named(&subject, certificate, self.material));
             } else {
                 let (answer, issued) = revocation::status_within_issued(
                     &subject,
@@ -1322,7 +1322,7 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
                     target_issued = issued;
                 }
                 if !matches!(answer, Revocation::Good { .. }) {
-                    wanted.extend(named(&subject, certificate));
+                    wanted.extend(named(&subject, certificate, self.material));
                 }
                 revocation = revocation::worst(revocation, answer);
                 // ETSI TS 119 312 clause 9.5's responder keys. The authorisation is checked a
@@ -1370,12 +1370,16 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
     }
 }
 
-/// Where a certificate whose status is not good names more of it, where it names anywhere.
+/// Where a certificate whose status is not good names more of it, and where the signers of the
+/// indirect lists `material` holds for it publish their certificates, where anything does.
 fn named(
     subject: &Subject<'_>,
     certificate: &Certificate<'_>,
+    material: &Material<'_>,
 ) -> Option<revocation::wanted::Wanted> {
-    Some(revocation::wanted::of(subject, certificate)).filter(|wanted| !wanted.is_empty())
+    let mut wanted = revocation::wanted::of(subject, certificate);
+    wanted.certificates = revocation::wanted::crl_signers(subject, material);
+    Some(wanted).filter(|wanted| !wanted.is_empty())
 }
 
 /// RFC 5280 section 6.1.3 (a) for one certificate, plus section 4.2's rule about critical

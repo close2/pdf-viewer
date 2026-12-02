@@ -80,7 +80,7 @@ pub(super) mod answer_kind {
     pub(in crate::protocol) const SCREEN: u8 = 42;
     pub(in crate::protocol) const SIGNATURES: u8 = 43;
     // `query_kind::REVOCATION_LOCATIONS`'s answer: each certificate's position, serial number and
-    // two lists of locations (ADR 4201).
+    // three lists of locations — CRLs, OCSP GETs, list signers' certificates (ADRs 4201, 4247).
     pub(in crate::protocol) const REVOCATION_LOCATIONS: u8 = 44;
 }
 
@@ -365,7 +365,8 @@ pub(crate) fn encode_answer(answer: &Answer<'_>, marks: &Marks) -> Result<Vec<u8
                     .usize(certificate.position)
                     .bytes(&certificate.serial_number)
                     .strings(&certificate.crls)
-                    .strings(&certificate.ocsp);
+                    .strings(&certificate.ocsp)
+                    .strings(&certificate.certificates);
             }
         }
         Answer::Text(pages) => {
@@ -655,6 +656,7 @@ pub(crate) fn decode_answer_reusing(
                         .to_vec(),
                     crls: reader.strings("a distribution point")?,
                     ocsp: reader.strings("an OCSP request's location")?,
+                    certificates: reader.strings("a list signer's certificate's location")?,
                 })
             },
         )?),

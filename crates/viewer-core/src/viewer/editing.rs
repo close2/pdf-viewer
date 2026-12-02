@@ -1630,8 +1630,11 @@ fn with_fetched_store(open: &Open, saved: Vec<u8>) -> (Vec<u8>, Option<StoreSaid
     };
     let revocation_lists = of(RevocationKind::CertificateRevocationList);
     let ocsp_responses = of(RevocationKind::OcspResponse);
+    // Table 261's `/Certs`: "An array of indirect reference to streams, each containing one
+    // DER-encoded X.509 certificate", so a certs-only message is written as its certificates.
+    let certificates = crate::notes::fetched_certificates(&open.revocation_fetched);
     let supplied = Supplied {
-        certificates: &[],
+        certificates: &certificates,
         revocation_lists: &revocation_lists,
         ocsp_responses: &ocsp_responses,
     };
@@ -1667,10 +1670,11 @@ fn with_fetched_store(open: &Open, saved: Vec<u8>) -> (Vec<u8>, Option<StoreSaid
                 Some(StoreSaid {
                     extended: true,
                     sentence: format!(
-                        "{} CRL(s) and {} OCSP response(s) fetched from {} were written into this \
-                         document's document security store by an incremental update after the \
+                        "{} certificate(s), {} CRL(s) and {} OCSP response(s) fetched from {} were \
+                         written into this document's document security store by an incremental update after the \
                          save's own, leaving the producer's bytes as they were (ISO 32000-2 \
                          §12.8.4.3, §7.5.6)",
+                        added.certificates,
                         added.revocation_lists,
                         added.ocsp_responses,
                         urls.join(", ")

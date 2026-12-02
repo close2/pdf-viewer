@@ -60,8 +60,13 @@
 //! - (g) is the arithmetic, (j) the search by issuer and serial under section 5.3.3's
 //!   `certificateIssuer`, and (k) turns `removeFromCRL` back into unrevoked.
 //!
-//! **Delta CRLs are out** — `use-deltas` is an input (section 6.3.1 (b)) and this module sets it
-//! false, so (a)(2), (c), (h) and (i) are not taken, and a delta CRL's critical
+//! "The certificate issuer" is every name the certificate gives its issuer — the `issuer` field and
+//! section 4.2.1.7's `issuerAltName` — both in the assumed point's `fullName` and in (j)'s
+//! attribution (ADR 4248).
+//!
+//! **Delta CRLs are not applied, and that is a choice** (ADR 4249): `use-deltas` is an input the
+//! relying party sets (section 6.3.1 (b)), nothing this program reads sets it, and this module sets
+//! it false, so (a)(2), (c), (h) and (i) are not taken, and a delta CRL's critical
 //! `deltaCRLIndicator` is an unrecognised critical extension like any other.
 //!
 //! **Every other unrecognised critical CRL extension is refused rather than processed, on section
@@ -475,6 +480,12 @@ pub struct CertificateList<'a> {
     /// The `issuingDistributionPoint` extension's value (section 5.2.5), however it is marked:
     /// decoded by [`Self::scope`] where a status is asked.
     pub issuing_distribution_point: Option<&'a [u8]>,
+    /// The `authorityInfoAccess` extension's value (section 5.2.7), undecoded: its
+    /// `id-ad-caIssuers` locations are where "certificates for the CRL issuer" are published, which
+    /// is what an indirect list's signer is fetched from ([`wanted`]). It decides nothing about the
+    /// list's own reading, and section 5.2.7 says "Conforming CRL issuers MUST mark this extension
+    /// as non-critical", so a critical one is still [`Self::unrecognised_critical`].
+    pub authority_info_access: Option<&'a [u8]>,
 }
 
 /// One entry of `revokedCertificates` — section 5.1.2.6's inner `SEQUENCE`.
@@ -588,6 +599,7 @@ pub fn certificate_list(bytes: &[u8]) -> Result<CertificateList<'_>, MaterialRef
         signature,
         unrecognised_critical: None,
         issuing_distribution_point: None,
+        authority_info_access: None,
     };
     // The three optional members come in the grammar's order and each at most once: `nextUpdate`,
     // then `revokedCertificates`, then `crlExtensions`. A member out of that order, or a second of
@@ -598,8 +610,10 @@ pub fn certificate_list(bytes: &[u8]) -> Result<CertificateList<'_>, MaterialRef
     for member in std::iter::from_fn(|| members.next_value().transpose()) {
         let member = member?;
         if member.is_context(0) && stage <= Optional::Extensions {
-            (list.unrecognised_critical, list.issuing_distribution_point) =
-                crl_extensions(&member)?;
+            let read = crl_extensions(&member)?;
+            list.unrecognised_critical = read.unrecognised_critical;
+            list.issuing_distribution_point = read.issuing_distribution_point;
+            list.authority_info_access = read.authority_info_access;
             stage = Optional::Nothing;
         } else if member.identifier == SEQUENCE && stage <= Optional::Revoked {
             list.revoked = Some(member);
@@ -642,16 +656,41 @@ impl<'a> CertificateList<'a> {
     /// the preceding entry." The `directoryName` is compared, which the clause makes the one name a
     /// conforming issuer always writes: "Conforming CRL issuers MUST include in this extension the
     /// distinguished name (DN) from the issuer field of the certificate that corresponds to this
-    /// CRL entry."
+    /// CRL entry." [`Self::entry_named`] compares the issuer's alternative names too.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::entry_named`].
+    pub fn entry_for(
+        &self,
+        issuer: &[u8],
+        serial: &[u8],
+    ) -> Result<Option<RevokedCertificate<'a>>, MaterialRefusal> {
+        self.entry_named(issuer, &[], serial)
+    }
+
+    /// [`Self::entry_for`], where the certificate's issuer has `alternative` names besides its
+    /// distinguished name `issuer` — section 4.2.1.7's `issuerAltName`, as
+    /// [`Scope::alternative_names`] reads it.
+    ///
+    /// Section 5.3.3 says what a `certificateIssuer` holds: "one or more names from the issuer
+    /// field and/or issuer alternative name extension of the certificate that corresponds to the
+    /// CRL entry". So an entry is the certificate issuer's where any name it states is one of
+    /// those, each compared by encoding as section 5.3.3 asks of the distinguished name ("The
+    /// encoding of the DN MUST be identical to the encoding used in the certificate"). An entry
+    /// that names its issuer by an alternative name alone was written without the distinguished
+    /// name a conforming issuer must include, and it still says whose certificate it revokes:
+    /// reading it as nobody's would make a revoked certificate good.
     ///
     /// # Errors
     ///
     /// [`MaterialRefusal`] where the entries will not read, and [`MaterialRefusal::Unreadable`]
     /// wrapping [`DerError::TooLarge`] where there are more than [`MAX_REVOKED_ENTRIES`] of them:
     /// a search that stopped early may not report "not listed".
-    pub fn entry_for(
+    pub fn entry_named(
         &self,
         issuer: &[u8],
+        alternative: &[x509::GeneralName<'_>],
         serial: &[u8],
     ) -> Result<Option<RevokedCertificate<'a>>, MaterialRefusal> {
         let Some(revoked) = self.revoked else {
@@ -694,7 +733,9 @@ impl<'a> CertificateList<'a> {
                     );
                 }
                 let theirs = attributed.as_ref().map_or(self.issuer == issuer, |names| {
-                    names.contains(&x509::GeneralName::Directory(issuer))
+                    names.iter().any(|name| {
+                        *name == x509::GeneralName::Directory(issuer) || alternative.contains(name)
+                    })
                 });
                 if !theirs {
                     continue;
@@ -1189,11 +1230,18 @@ fn entry_extensions<'a>(extensions: &Value<'a>) -> Result<EntryExtensions<'a>, M
 /// `id-ce-issuingDistributionPoint`, `{ id-ce 28 }` — 2.5.29.28 (RFC 5280 section 5.2.5).
 const ISSUING_DISTRIBUTION_POINT: &[u8] = &[0x55, 0x1D, 0x1C];
 
-/// A CRL's first unrecognised critical extension, and its issuing distribution point's value.
-type CrlExtensions<'a> = (Option<&'a [u8]>, Option<&'a [u8]>);
+/// What [`crl_extensions`] reads of a CRL's extensions, each as [`CertificateList`]'s field of
+/// the same name says.
+#[derive(Default)]
+struct CrlExtensions<'a> {
+    unrecognised_critical: Option<&'a [u8]>,
+    issuing_distribution_point: Option<&'a [u8]>,
+    authority_info_access: Option<&'a [u8]>,
+}
 
-/// The first critical `crlExtensions` entry this reader does not recognise, and the issuing
-/// distribution point's value whether or not it is marked critical.
+/// The first critical `crlExtensions` entry this reader does not recognise, the issuing
+/// distribution point's value whether or not it is marked critical, and section 5.2.7's
+/// `authorityInfoAccess` read beside them.
 ///
 /// Three are recognised. `cRLNumber` (section 5.2.3) and `authorityKeyIdentifier` (section 5.2.1)
 /// change no scope; `issuingDistributionPoint` (section 5.2.5) is the scope, read whatever its
@@ -1206,33 +1254,39 @@ fn crl_extensions<'a>(container: &Value<'a>) -> Result<CrlExtensions<'a>, Materi
     const CRL_NUMBER: &[u8] = &[0x55, 0x1D, 0x14];
     /// `id-ce-authorityKeyIdentifier`, `{ id-ce 35 }` — 2.5.29.35.
     const AUTHORITY_KEY_IDENTIFIER: &[u8] = &[0x55, 0x1D, 0x23];
+    /// `id-pe-authorityInfoAccess`, `{ id-pe 1 }` — 1.3.6.1.5.5.7.1.1.
+    const AUTHORITY_INFO_ACCESS: &[u8] = &[0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x01];
+    let mut read = CrlExtensions::default();
     let Some(list) = container.children()?.next_value()? else {
-        return Ok((None, None));
+        return Ok(read);
     };
     let mut entries = list.children()?;
     let mut seen = 0usize;
-    let mut scope = None;
     while let Some(entry) = entries.next_value()? {
         seen = seen.saturating_add(1);
         if seen > MAX_EXTENSIONS {
             // A walk that stopped early cannot claim there was no critical extension it did not
             // recognise, so it reports one — with the identifier of the extension list itself,
             // which is the only name there is for "one of these, unread".
-            return Ok((Some(&[]), scope));
+            read.unrecognised_critical = Some(&[]);
+            return Ok(read);
         }
         let Some(extension) = extension_parts(&entry)? else {
             continue;
         };
         if extension.id == ISSUING_DISTRIBUTION_POINT {
-            scope = Some(extension.value);
+            read.issuing_distribution_point = Some(extension.value);
         } else if extension.critical
             && extension.id != CRL_NUMBER
             && extension.id != AUTHORITY_KEY_IDENTIFIER
         {
-            return Ok((Some(extension.id), scope));
+            read.unrecognised_critical = Some(extension.id);
+            return Ok(read);
+        } else if extension.id == AUTHORITY_INFO_ACCESS {
+            read.authority_info_access = Some(extension.value);
         }
     }
-    Ok((None, scope))
+    Ok(read)
 }
 
 /// `Extension ::= SEQUENCE { extnID OBJECT IDENTIFIER, critical BOOLEAN DEFAULT FALSE, extnValue
@@ -1547,6 +1601,10 @@ pub struct Scope<'c> {
     /// The issuers of indirect CRLs whose certification paths were validated to the anchor the
     /// certificate's own path ends at — step (f) for a list the certificate issuer did not sign.
     pub crl_signers: &'c [CrlSigner<'c>],
+    /// The certificate's `issuerAltName` value (section 4.2.1.7), undecoded: the issuer's names
+    /// besides its distinguished name, which the assumed distribution point and section 5.3.3's
+    /// `certificateIssuer` are compared with ([`Self::alternative_names`], ADR 4248).
+    pub issuer_alternative_names: Option<&'c [u8]>,
 }
 
 impl<'c> Scope<'c> {
@@ -1561,7 +1619,23 @@ impl<'c> Scope<'c> {
                 .is_some_and(|constraints| constraints.ca),
             attribute: false,
             crl_signers: &[],
+            issuer_alternative_names: certificate.extensions.issuer_alt_name,
         }
+    }
+
+    /// The names of the certificate's issuer other than `issuer`, its distinguished name: what
+    /// [`Self::issuer_alternative_names`] states, or none where it states nothing or will not read.
+    ///
+    /// An `issuerAltName` that will not read names nobody, which leaves the distinguished name
+    /// alone — the one name section 5.3.3 makes every conforming `certificateIssuer` carry
+    /// ("Conforming CRL issuers MUST include in this extension the distinguished name (DN) from the
+    /// issuer field of the certificate"), and the one the assumed distribution point is generated
+    /// from first.
+    #[must_use]
+    pub fn alternative_names(&self) -> Vec<x509::GeneralName<'c>> {
+        self.issuer_alternative_names
+            .and_then(|encoded| x509::general_names(encoded).ok())
+            .unwrap_or_default()
     }
 
     /// The scope of an attribute certificate, which names no distribution point this reader reads.
@@ -2007,7 +2081,11 @@ fn from_list(
     // Section 6.3.3 (j), before the freshness test: a revocation is a statement its issuer made,
     // and the window on the *list* does not withdraw it. ADR 1067 section 3.
     let entry = list
-        .entry_for(subject.issuer, subject.serial_number)
+        .entry_named(
+            subject.issuer,
+            &subject.scope.alternative_names(),
+            subject.serial_number,
+        )
         .map_err(|refusal| match refusal {
             MaterialRefusal::Unreadable(DerError::TooLarge) => Undetermined::TooLarge,
             other => Undetermined::Unreadable(other),
@@ -2081,10 +2159,9 @@ fn from_list(
 /// paragraph assumes for "any available CRLs not specified in a distribution point but issued by
 /// the certificate issuer": "assume a DP with both the reasons and the cRLIssuer fields omitted and
 /// a distribution point name of the certificate issuer". A document security store says of no list
-/// which point it came from, so every point is tried against every list. That assumed name is the
-/// issuer's distinguished name alone; the algorithm adds the names of the certificate's
-/// `issuerAltName`, which this reader does not carry, so a list whose issuing distribution point
-/// names its issuer by an alternative name alone is taken by no point and says nothing.
+/// which point it came from, so every point is tried against every list. The assumed point's name
+/// is every name of the issuer: "the sequence of names in fullName is generated from the
+/// certificate issuer field as well as the certificate issuerAltName extension".
 /// A `cRLDistributionPoints` that will not read leaves the assumed point.
 fn interim_reasons(
     subject: &Subject<'_>,
@@ -2096,10 +2173,10 @@ fn interim_reasons(
         .distribution_points
         .and_then(|encoded| x509::distribution_points(encoded).ok())
         .unwrap_or_default();
+    let mut issuer_names = vec![x509::GeneralName::Directory(subject.issuer)];
+    issuer_names.extend(subject.scope.alternative_names());
     let assumed = x509::DistributionPoint {
-        name: Some(x509::PointName::Full(vec![x509::GeneralName::Directory(
-            subject.issuer,
-        )])),
+        name: Some(x509::PointName::Full(issuer_names)),
         ..x509::DistributionPoint::default()
     };
     let reasons = named
@@ -2521,3 +2598,6 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 mod scoped_tests;
+
+#[cfg(test)]
+mod alternative_tests;
