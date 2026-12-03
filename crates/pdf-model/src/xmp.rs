@@ -107,6 +107,12 @@ pub const EXTENSION_TYPE: &str = "http://www.aiim.org/pdfa/ns/type#";
 /// The Field value type's field namespace, whose required prefix is `pdfaField`.
 pub const EXTENSION_FIELD: &str = "http://www.aiim.org/pdfa/ns/field#";
 
+/// The PDF/UA identification schema's namespace, ISO 14289-1 clause 5 and ISO 14289-2 clause 5.
+///
+/// One URI for both parts: part 2 keeps part 1's "for compatibility reasons", and its required
+/// prefix is `pdfuaid`. [`crate::pdfua`] reads and removes it.
+pub const PDFUAID: &str = "http://www.aiim.org/pdfua/ns/id/";
+
 /// The largest metadata stream this module will look at, decoded.
 ///
 /// The clause states no limit and a stream is arbitrary compressed data, so this is a

@@ -1,0 +1,588 @@
+//! ISO 14289's identification: which part of PDF/UA a document claims, and the one place every
+//! writer of ours settles whether its output still claims it.
+//!
+//! # The identification
+//!
+//! ISO 14289-1 section 5 says that "The PDF/UA version and conformance of a file shall be specified
+//! in the metadata stream that is the value of the Metadata key in the Catalog using the PDF/UA
+//! Identification extension schema defined in Table 1", and ISO 14289-2 section 5 states the same
+//! for part 2, under the same namespace ([`crate::xmp::PDFUAID`]), with `pdfuaid:rev` beside
+//! `pdfuaid:part`. Both parts say what the identification is not, part 1 in these words: "The
+//! values of the pdfuaid:part, pdfuaid:amd and pdfuaid:corr properties do not by themselves
+//! determine conformance with any part of this International Standard".
+//!
+//! So the identification is a *claim*, and [`Claim`] is the reading of it.
+//!
+//! # The one decision every writer asks
+//!
+//! A writer of ours that is given a document claiming PDF/UA may write a file that no longer meets
+//! the part — an annotation added outside the structure tree, a page carried in untagged, the
+//! title removed. `doc/todo/81` rules out the third outcome: the output keeps the identification
+//! only while it meets the part, and otherwise loses it with the loss named. So every writer
+//! states what it did that it cannot show keeps the part, as a list of [`Unshown`], and asks
+//! here: [`settle_update`] for a writer that appends §7.5.6's update, [`settle_packet`] for one
+//! that edits the packet's bytes, [`not_carried`] for one that writes no packet at all, and
+//! [`carried`] for one that keeps the packet and changes nothing the part reads. Each answers a
+//! [`Settlement`], which is [`Settlement::Kept`], [`Settlement::Removed`] or — for a document that
+//! claims nothing — [`Settlement::Unclaimed`]; there is no answer that keeps a claim the writer
+//! said it could not keep (ADR 4346).
+//!
+//! # What this module's own check reads
+//!
+//! [`check`] is the part of each part's requirements a reading of the document's own
+//! dictionaries can decide: the identification itself, §14.7's structure tree root and
+//! `/MarkInfo`, `dc:title` and `/DisplayDocTitle`, the annotations of part 1's section 7.18.1 and the
+//! tab order of section 7.18.3 and part 2's section 8.9.3.3, and the file specifications of part 1's section 7.11 and
+//! part 2's section 8.14.1. It does **not** read content streams, so it cannot say that all real content
+//! is tagged (part 1 section 7.1, part 2 section 8.2.2); a writer that moves content says so as an [`Unshown`]
+//! rather than leaving that to this check.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use pdf_syntax::{Dictionary, Document, Name as PdfName, Object, ObjectId, Stream, tree};
+
+use crate::xmp::{self, PDFUAID, Xmp};
+
+/// The four properties of ISO 14289-1's Table 1 and ISO 14289-2's Table 1 together.
+const PROPERTIES: [&str; 4] = ["part", "rev", "amd", "corr"];
+
+/// What a document's packet says it is: ISO 14289's identification, read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Claim {
+    /// `pdfuaid:part`, as written: "Open Choice of Integer", so a value that is not a number is
+    /// still the claim the packet states.
+    pub part: String,
+    /// `pdfuaid:rev`, which part 2 makes required.
+    pub revision: Option<String>,
+    /// `pdfuaid:amd`, part 1's optional amendment identifier.
+    pub amendment: Option<String>,
+    /// `pdfuaid:corr`, part 1's optional corrigenda identifier.
+    pub corrigenda: Option<String>,
+}
+
+impl Claim {
+    /// The claim the document's catalog `/Metadata` states, if any.
+    ///
+    /// `None` for a document with no packet, one whose packet states no `pdfuaid:part`, and one
+    /// whose packet this tree cannot read: an unparsable packet states nothing a reader of
+    /// ISO 16684-1's grammar can call an identification.
+    #[must_use]
+    pub fn of(document: &Document) -> Option<Self> {
+        // not a repair: a packet that does not parse states no identification, and `None` is
+        // that answer rather than a value read in its place.
+        Self::in_packet(&Xmp::document(document)?.ok()?)
+    }
+
+    /// The claim `packet` states, if any.
+    #[must_use]
+    pub fn in_packet(packet: &Xmp) -> Option<Self> {
+        let read = |local: &str| {
+            packet
+                .text(PDFUAID, local)
+                .map(|text| text.trim().to_owned())
+        };
+        Some(Self {
+            part: read("part")?,
+            revision: read("rev"),
+            amendment: read("amd"),
+            corrigenda: read("corr"),
+        })
+    }
+
+    /// The claim's part, where it is the integer Table 1 makes it.
+    #[must_use]
+    pub fn part_number(&self) -> Option<u32> {
+        // not a repair: a part that is no integer is reported as itself by [`Self::part`].
+        self.part.parse().ok()
+    }
+
+    /// The claim by the name a person knows it: `PDF/UA-1`, or `PDF/UA-2 (2024)`.
+    #[must_use]
+    pub fn name(&self) -> String {
+        match &self.revision {
+            Some(revision) => format!("PDF/UA-{} ({revision})", self.part),
+            None => format!("PDF/UA-{}", self.part),
+        }
+    }
+}
+
+/// Something a writer did that it cannot show keeps the part the input claimed.
+///
+/// Each is named by the requirement it may break, so the loss a person is told is a sentence
+/// about the standard and not about this program's source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unshown {
+    /// An annotation was added that the structure tree does not hold (part 1 section 7.18.1, part 2
+    /// section 8.9.2.1), on a page whose `/Tabs` is not written for it (part 1 section 7.18.3).
+    #[error(
+        "an annotation was added outside the structure tree (ISO 14289-1 7.18.1, ISO 14289-2 \
+         8.9.2.1)"
+    )]
+    AnnotationsOutsideTree,
+    /// Pages were carried in whose marked content the structure tree does not hold (part 1 section 7.1,
+    /// part 2 section 8.2.2).
+    #[error(
+        "pages were carried in whose content the structure tree does not hold (ISO 14289-1 7.1, \
+         ISO 14289-2 8.2.2)"
+    )]
+    PagesCarriedUntagged,
+    /// A page was deleted and the structure elements naming its content were not pruned
+    /// (ISO 32000-2 §14.7.5.4).
+    #[error(
+        "a page was deleted and the structure elements naming its content stay (ISO 32000-2 \
+         14.7.5.4)"
+    )]
+    DeletedContentStillTagged,
+    /// `dc:title` was removed or emptied (part 1 section 7.1, part 2 section 8.11.1).
+    #[error("dc:title was removed (ISO 14289-1 7.1, ISO 14289-2 8.11.1)")]
+    TitleRemoved,
+    /// The writer writes no metadata packet, so the identification has no home in its output
+    /// (part 1 and part 2 clause 5).
+    #[error("this operation writes no metadata stream, which clause 5 makes the claim's home")]
+    MetadataNotCarried,
+    /// Content was removed from a tagged page, or a mark drawn on one, and the structure tree was
+    /// not brought into line with it (part 1 section 7.1, part 2 section 8.2.2).
+    #[error(
+        "content was removed from or drawn onto a tagged page without the structure tree being \
+         brought into line (ISO 14289-1 7.1, ISO 14289-2 8.2.2)"
+    )]
+    RedactedContentUnreconciled,
+    /// An archival conversion rewrote the document, and this program does not yet show that its
+    /// rewrites — pages photographed, annotations removed, marks relocated — keep the part
+    /// (review 2505's P09 and P10).
+    #[error(
+        "an archival conversion rewrote the document, and its rewrites are not yet shown to keep \
+         the part (pages photographed and annotations removed are not reconciled with the \
+         structure tree)"
+    )]
+    ArchivalConversion,
+}
+
+/// How a removed identification left the output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum How {
+    /// The `pdfuaid` properties were cut from the packet and every other byte of it kept.
+    Identification,
+    /// The packet could not be edited, so a packet stating nothing took its place: the whole of
+    /// the document's metadata went with the claim.
+    WholePacket(xmp::WriteError),
+    /// The writer carries no packet into its output, so the identification went with it.
+    NotCarried,
+}
+
+/// What became of a claim, as one writer settled it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Settlement {
+    /// The input claimed no part of PDF/UA.
+    Unclaimed,
+    /// The output claims what the input did, and the writer did nothing it cannot show keeps it.
+    Kept(Claim),
+    /// The output claims nothing, and this says what it lost and why.
+    Removed {
+        /// What the input claimed.
+        claim: Claim,
+        /// Why the writer could not keep it. Never empty.
+        because: Vec<Unshown>,
+        /// How the identification left the output.
+        how: How,
+    },
+}
+
+impl Settlement {
+    /// The named loss a person is told of, where the claim was removed.
+    #[must_use]
+    pub fn loss(&self) -> Option<String> {
+        let Self::Removed {
+            claim,
+            because,
+            how,
+        } = self
+        else {
+            return None;
+        };
+        let reasons: Vec<String> = because.iter().map(ToString::to_string).collect();
+        let whole = match how {
+            How::WholePacket(error) => format!(
+                "; the packet could not be edited ({error}), so it was replaced by one stating \
+                 nothing"
+            ),
+            How::Identification | How::NotCarried => String::new(),
+        };
+        Some(format!(
+            "{} identification removed: {}{whole}",
+            claim.name(),
+            reasons.join("; ")
+        ))
+    }
+}
+
+/// The settlement of a writer that keeps the packet and changes nothing the part reads.
+#[must_use]
+pub fn carried(document: &Document) -> Settlement {
+    Claim::of(document).map_or(Settlement::Unclaimed, Settlement::Kept)
+}
+
+/// The settlement of a writer whose output carries no metadata packet.
+#[must_use]
+pub fn not_carried(claim: Option<Claim>) -> Settlement {
+    match claim {
+        None => Settlement::Unclaimed,
+        Some(claim) => Settlement::Removed {
+            claim,
+            because: vec![Unshown::MetadataNotCarried],
+            how: How::NotCarried,
+        },
+    }
+}
+
+/// `packet` settled: the bytes to write, and what became of its claim.
+///
+/// For a writer that edits the packet itself — the archive's conversion. Where `because` is empty
+/// or the packet claims nothing, the bytes are `packet`'s.
+#[must_use]
+pub fn settle_packet(packet: &[u8], because: &[Unshown]) -> (Vec<u8>, Settlement) {
+    // not a repair: a packet that does not parse claims nothing, and is written as it was.
+    let Some(claim) = Xmp::parse(packet).ok().as_ref().and_then(Claim::in_packet) else {
+        return (packet.to_vec(), Settlement::Unclaimed);
+    };
+    if because.is_empty() {
+        return (packet.to_vec(), Settlement::Kept(claim));
+    }
+    let (bytes, how) = match xmp::remove(packet, &identification()) {
+        Ok(bytes) => (bytes, How::Identification),
+        Err(error) => (xmp::empty_packet(), How::WholePacket(error)),
+    };
+    (
+        bytes,
+        Settlement::Removed {
+            claim,
+            because: because.to_vec(),
+            how,
+        },
+    )
+}
+
+/// Settles the claim of a document a §7.5.6 update is about to be appended to.
+///
+/// `replacements` is the update as the writer built it. The claim read is the one the *output*
+/// will state — the packet the update replaces where it replaces one, else the document's own —
+/// and where `because` is not empty and there is a claim, the update gains the packet with the
+/// claim cut from it, at the object the catalog names. ISO 32000-2 §7.3.8.1 makes every stream an
+/// indirect object, so a catalog's `/Metadata` stream always has an object number to write.
+#[must_use]
+pub fn settle_update(
+    document: &Document,
+    because: &[Unshown],
+    replacements: &mut BTreeMap<ObjectId, Object>,
+) -> Settlement {
+    let Some((id, base, packet)) = output_packet(document, replacements) else {
+        return Settlement::Unclaimed;
+    };
+    let (bytes, settlement) = settle_packet(&packet, because);
+    if matches!(settlement, Settlement::Removed { .. }) {
+        replacements.insert(id, metadata_stream(&base, bytes));
+    }
+    settlement
+}
+
+/// The catalog's metadata stream as the update will leave it: its object, its dictionary and its
+/// decoded packet.
+fn output_packet(
+    document: &Document,
+    replacements: &BTreeMap<ObjectId, Object>,
+) -> Option<(ObjectId, Dictionary, Vec<u8>)> {
+    let root = document
+        .trailer()
+        .get("Root")
+        .and_then(Object::as_reference);
+    let catalog = root
+        .and_then(|root| replacements.get(&root))
+        .and_then(Object::as_dict)
+        .cloned()
+        // not a repair: an unreadable catalog has no packet to settle.
+        .or_else(|| document.catalog().ok())?;
+    let id = catalog.get("Metadata").and_then(Object::as_reference)?;
+    let stream = match replacements.get(&id) {
+        Some(Object::Stream(stream)) => Arc::clone(stream),
+        Some(_) => return None,
+        None => document.get(id).as_stream().cloned()?,
+    };
+    let packet = document.decoded_stream_data(&stream)?;
+    Some((id, stream.dict.clone(), packet.to_vec()))
+}
+
+/// `packet` with the identification's properties cut from it and every other byte kept.
+///
+/// For a writer that edits the packet in steps of its own and settles the claim afterwards from
+/// what it wrote — the archive's conversion.
+///
+/// # Errors
+///
+/// [`xmp::WriteError`], as [`xmp::remove`] answers it, with the packet untouched.
+pub fn without_identification(packet: &[u8]) -> Result<Vec<u8>, xmp::WriteError> {
+    xmp::remove(packet, &identification())
+}
+
+/// The four identification properties, by namespace and local name.
+fn identification() -> Vec<xmp::Name> {
+    PROPERTIES
+        .iter()
+        .map(|local| xmp::Name {
+            namespace: PDFUAID.to_owned(),
+            local: (*local).to_owned(),
+        })
+        .collect()
+}
+
+/// ISO 32000-2 §14.3.2's metadata stream holding `packet`, keeping `base`'s other entries.
+///
+/// Written unfiltered, as the packet it replaces need not have been: a filter would have to be
+/// applied again, and a packet is text a person may want to read.
+#[must_use]
+pub fn metadata_stream(base: &Dictionary, packet: Vec<u8>) -> Object {
+    let mut dict = Dictionary::new();
+    for (key, value) in base.iter() {
+        if !matches!(
+            key.as_bytes(),
+            b"Filter" | b"DecodeParms" | b"DL" | b"Length"
+        ) {
+            dict.insert(key.clone(), value.clone());
+        }
+    }
+    dict.insert(
+        PdfName::new(&b"Type"[..]),
+        Object::Name(PdfName::new(&b"Metadata"[..])),
+    );
+    dict.insert(
+        PdfName::new(&b"Subtype"[..]),
+        Object::Name(PdfName::new(&b"XML"[..])),
+    );
+    // not a repair: `xmp`'s writers refuse a packet past its `MAX_BYTES`, far below `i64::MAX`.
+    let length = i64::try_from(packet.len()).unwrap_or(i64::MAX);
+    dict.insert(PdfName::new(&b"Length"[..]), Object::Integer(length));
+    Object::Stream(Arc::new(Stream {
+        dict,
+        data: packet.into(),
+        decryption_failed: false,
+    }))
+}
+
+/// One requirement of the claimed part this module's reading finds unmet.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unmet {
+    /// `pdfuaid:part` is not 1 or 2 (part 1 and part 2 clause 5).
+    #[error("pdfuaid:part is {0:?}, which names no part this reading knows")]
+    UnknownPart(String),
+    /// Part 2's `pdfuaid:rev` is absent or not four digits (ISO 14289-2 clause 5).
+    #[error("pdfuaid:rev is not the four digits of a year (ISO 14289-2 clause 5)")]
+    Revision,
+    /// The catalog has no `/StructTreeRoot` (ISO 32000-2 §14.7.2).
+    #[error("the catalog states no /StructTreeRoot")]
+    NoStructureTree,
+    /// `/MarkInfo /Marked` is not true (ISO 32000-2 §14.7.1, Table 353).
+    #[error("/MarkInfo /Marked is not true")]
+    NotMarked,
+    /// The packet states no `dc:title`, or an empty one (part 1 section 7.1, part 2 section 8.11.1).
+    #[error("the metadata states no dc:title")]
+    NoTitle,
+    /// `/ViewerPreferences /DisplayDocTitle` is not true (part 1 section 7.1, part 2 section 8.11.2).
+    #[error("/ViewerPreferences /DisplayDocTitle is not true")]
+    TitleNotDisplayed,
+    /// An annotation part 1 section 7.18.1 binds has no `/StructParent`.
+    #[error("page {page}: an annotation is outside the structure tree (ISO 14289-1 7.18.1)")]
+    AnnotationUntagged {
+        /// The page, counted from 1.
+        page: usize,
+    },
+    /// A page with annotations states no `/Tabs` the part allows (part 1 section 7.18.3, part 2
+    /// section 8.9.3.3).
+    #[error("page {page}: annotations with no /Tabs the part allows")]
+    TabOrder {
+        /// The page, counted from 1.
+        page: usize,
+    },
+    /// A file specification in `/EmbeddedFiles` lacks an entry the part requires (part 1 section 7.11's
+    /// `/F` and `/UF`, part 2 section 8.14.1's `/Desc`).
+    #[error("the embedded file {name:?} states no /{entry}")]
+    FileSpecification {
+        /// The name tree's key.
+        name: String,
+        /// The entry it lacks.
+        entry: &'static str,
+    },
+}
+
+/// What of `claim`'s part this module's reading finds unmet in `document`; empty where it finds
+/// nothing. See the module documentation for what the reading covers and what it does not.
+#[must_use]
+pub fn check(document: &Document, claim: &Claim) -> Vec<Unmet> {
+    let mut unmet = Vec::new();
+    let Some(part @ (1 | 2)) = claim.part_number() else {
+        unmet.push(Unmet::UnknownPart(claim.part.clone()));
+        return unmet;
+    };
+    if part == 2
+        && !claim
+            .revision
+            .as_deref()
+            .is_some_and(|rev| rev.len() == 4 && rev.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        unmet.push(Unmet::Revision);
+    }
+    let Ok(catalog) = document.catalog() else {
+        unmet.push(Unmet::NoStructureTree);
+        return unmet;
+    };
+    if document
+        .get_key(&catalog, "StructTreeRoot")
+        .as_dict()
+        .is_none()
+    {
+        unmet.push(Unmet::NoStructureTree);
+    }
+    let marked = document.get_key(&catalog, "MarkInfo");
+    let marked = marked
+        .as_dict()
+        .map(|info| document.get_key(info, "Marked"));
+    if !matches!(marked, Some(Object::Boolean(true))) {
+        unmet.push(Unmet::NotMarked);
+    }
+    let title = Xmp::document(document)
+        .and_then(Result::ok)
+        .and_then(|packet| packet.title().map(str::to_owned));
+    if title.is_none_or(|title| title.trim().is_empty()) {
+        unmet.push(Unmet::NoTitle);
+    }
+    let preferences = document.get_key(&catalog, "ViewerPreferences");
+    let displayed = preferences
+        .as_dict()
+        .map(|preferences| document.get_key(preferences, "DisplayDocTitle"));
+    if !matches!(displayed, Some(Object::Boolean(true))) {
+        unmet.push(Unmet::TitleNotDisplayed);
+    }
+    annotations(document, part, &mut unmet);
+    file_specifications(document, &catalog, part, &mut unmet);
+    unmet
+}
+
+/// Table 167's bits that part 1 section 7.18.1 and part 2 section 8.9.2.2 read.
+const HIDDEN: i64 = 1 << 1;
+
+/// Part 1 section 7.18.1 and section 7.18.3, and part 2 section 8.9.3.3, page by page.
+fn annotations(document: &Document, part: u32, unmet: &mut Vec<Unmet>) {
+    for (index, page) in crate::Pages::new(document).every().into_iter().enumerate() {
+        let Some(page) = page else { continue };
+        let page_number = index.saturating_add(1);
+        let annots = document.get_key(&page.dict, "Annots");
+        let Some(annots) = annots.as_array() else {
+            continue;
+        };
+        if annots.is_empty() {
+            continue;
+        }
+        let tabs = document.get_key(&page.dict, "Tabs");
+        let tabs = tabs.as_name().map(PdfName::as_bytes);
+        let allowed = if part == 1 {
+            matches!(tabs, Some(b"S"))
+        } else {
+            matches!(tabs, Some(b"A" | b"W" | b"S"))
+        };
+        if !allowed {
+            unmet.push(Unmet::TabOrder { page: page_number });
+        }
+        if part != 1 {
+            // Part 2 section 8.9.2.2 lets any annotation be an artifact outside the tree, so its absence
+            // from the tree is not, by itself, a reading this check can make.
+            continue;
+        }
+        let untagged = annots.iter().any(|annot| {
+            let annot = document.resolve(annot);
+            let Some(annot) = annot.as_dict() else {
+                return false;
+            };
+            let popup = document
+                .get_key(annot, "Subtype")
+                .as_name()
+                .is_some_and(|subtype| subtype.as_bytes() == b"Popup");
+            let hidden = document
+                .get_key(annot, "F")
+                .as_integer()
+                .is_some_and(|flags| flags & HIDDEN != 0);
+            let outside = rect(document, annot).is_some_and(|[x0, y0, x1, y1]| {
+                let [c0, d0, c1, d1] = page.crop_box;
+                x1 < c0 || x0 > c1 || y1 < d0 || y0 > d1
+            });
+            !popup
+                && !hidden
+                && !outside
+                && document
+                    .get_key(annot, "StructParent")
+                    .as_integer()
+                    .is_none()
+        });
+        if untagged {
+            unmet.push(Unmet::AnnotationUntagged { page: page_number });
+        }
+    }
+}
+
+/// An annotation's `/Rect`, normalised to `[x0, y0, x1, y1]`.
+fn rect(document: &Document, annot: &Dictionary) -> Option<[f32; 4]> {
+    let rect = document.get_key(annot, "Rect");
+    let values: Vec<f32> = rect
+        .as_array()?
+        .iter()
+        .filter_map(Object::as_number)
+        .map(|value| {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "a rectangle's coordinates compared with a page box held as f32"
+            )]
+            let value = value as f32;
+            value
+        })
+        .collect();
+    let [a, b, c, d] = values.as_slice() else {
+        return None;
+    };
+    Some([a.min(*c), b.min(*d), a.max(*c), b.max(*d)])
+}
+
+/// Part 1 section 7.11's `/F` and `/UF`, and part 2 section 8.14.1's `/Desc`, on each specification of the
+/// `/EmbeddedFiles` tree.
+fn file_specifications(
+    document: &Document,
+    catalog: &Dictionary,
+    part: u32,
+    unmet: &mut Vec<Unmet>,
+) {
+    let names = document.get_key(catalog, "Names");
+    let Some(names) = names.as_dict() else {
+        return;
+    };
+    let embedded = document.get_key(names, "EmbeddedFiles");
+    let Some(embedded) = embedded.as_dict() else {
+        return;
+    };
+    let required: &[&'static str] = if part == 1 { &["F", "UF"] } else { &["Desc"] };
+    for (key, value) in tree::name_pairs(embedded, &|object| document.resolve(object)) {
+        let specification = document.resolve(&value);
+        let Some(specification) = specification.as_dict() else {
+            continue;
+        };
+        for entry in required {
+            if specification.get(entry).is_none() {
+                unmet.push(Unmet::FileSpecification {
+                    name: pdf_syntax::text_string(&key),
+                    entry,
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

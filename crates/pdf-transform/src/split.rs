@@ -94,6 +94,7 @@ use pdf_model::attachment::filing;
 use pdf_model::destination::Destination;
 use pdf_model::outline::{Item, Outline};
 use pdf_model::page_label::PageLabels;
+use pdf_model::pdfua;
 use pdf_model::retrieval::sections;
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId, Stream};
 use pdf_syntax::serialize::{Assembly, AssemblyError, Form, Options, Unsigning};
@@ -638,10 +639,16 @@ pub(crate) fn run(
         })
         .collect();
 
+    // `/Metadata` is in `NOT_CARRIED`, so the PDF/UA claim stays behind with the packet in every
+    // piece, and each piece names the loss (2505-P11).
+    let claim = pdfua::Claim::of(document);
     for Done { outcome, warnings } in done {
         report.warnings.extend(warnings);
         match outcome {
-            Ok(output) => report.outputs.push(output),
+            Ok(output) => {
+                report.settled(plan.source, &output.name, pdfua::not_carried(claim.clone()));
+                report.outputs.push(output);
+            }
             Err(Problem::Declined(declined)) => report.refused.push(declined),
             Err(Problem::Sink(name, error)) => return Err(Refusal::Sink { name, error }),
         }

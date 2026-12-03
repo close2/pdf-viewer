@@ -76,6 +76,7 @@ use std::sync::Arc;
 use pdf_model::Pages;
 use pdf_model::attachment::filing::{self, Holder, Tree};
 use pdf_model::attachment::{Attachment, attachments, of_annotation};
+use pdf_model::pdfua::{self, Unshown};
 use pdf_syntax::{Date, Document, FilterRefusal, MalformedChain, Object, ObjectId, StreamRefusal};
 
 use crate::json::Value;
@@ -472,6 +473,33 @@ struct Attaching<'a> {
     on_page: Option<&'a OnPage>,
 }
 
+/// The `/Desc` the new file specification states.
+///
+/// ISO 32000-2 Table 43 requires `/Desc` of a file specification the `EmbeddedFiles` name tree
+/// references, so a file filed in the tree takes the name where no description was given, as the
+/// viewer's filing does (ADR 2812, 2505-P04). One filed on a page is named by its
+/// annotation, which Table 187 gives `/Contents` for, and states what it was given.
+fn specification_description<'a>(attaching: &Attaching<'a>) -> Option<&'a str> {
+    if attaching.on_page.is_some() {
+        attaching.description
+    } else {
+        Some(filing::tree_description(
+            attaching.description,
+            attaching.name,
+        ))
+    }
+}
+
+/// What filing `attaching` does that it cannot show keeps a PDF/UA claim: an annotation filed on
+/// a page is outside the structure tree, and a file filed in the tree touches no content.
+fn unshown(attaching: &Attaching<'_>) -> &'static [Unshown] {
+    if attaching.on_page.is_some() {
+        &[Unshown::AnnotationsOutsideTree]
+    } else {
+        &[]
+    }
+}
+
 /// Appends §7.5.6's update carrying one new embedded file, and writes the whole file.
 fn attach(
     plan: &AttachmentsPlan,
@@ -515,7 +543,7 @@ fn attach(
     );
     replacements.insert(
         specification_id,
-        filing::file_specification(&key, stream_id, attaching.description),
+        filing::file_specification(&key, stream_id, specification_description(attaching)),
     );
 
     if let Some(on_page) = attaching.on_page {
@@ -559,6 +587,8 @@ fn attach(
         );
     }
 
+    // An annotation filed on a page is not filed into the structure tree (2505-P03).
+    let settlement = pdfua::settle_update(document, unshown(attaching), &mut replacements);
     let bytes = pdf_syntax::write::incremental_update(document, &replacements)
         .map_err(|error| Refusal::Update { at, error })?;
 
@@ -576,6 +606,7 @@ fn attach(
             name: expanded.name.clone(),
             error,
         })?;
+    report.settled(at, &expanded.name, settlement);
     report.outputs.push(Output {
         name: expanded.name,
         bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
@@ -687,6 +718,9 @@ fn remove(
     // never both replaced and freed; a specification the tree held inline is not an object.
     freed.retain(|id| !replacements.contains_key(id));
 
+    // An entry leaves the tree and nothing a structure element or a page reaches is freed
+    // (`filing::freed_by_removing` keeps what another home still reaches), so the claim stands.
+    let settlement = pdfua::settle_update(document, &[], &mut replacements);
     let bytes = pdf_syntax::write::incremental_update_freeing(document, &replacements, &freed)
         .map_err(|error| Refusal::Update { at, error })?;
 
@@ -704,6 +738,7 @@ fn remove(
             name: expanded.name.clone(),
             error,
         })?;
+    report.settled(at, &expanded.name, settlement);
     report.outputs.push(Output {
         name: expanded.name,
         bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),

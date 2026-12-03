@@ -68,6 +68,7 @@ pub mod output_intent;
 pub mod own_threads;
 pub mod page;
 pub mod page_label;
+pub mod pdfua;
 pub mod popup;
 pub mod progress;
 pub mod reference;

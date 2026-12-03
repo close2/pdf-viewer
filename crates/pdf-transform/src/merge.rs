@@ -233,6 +233,7 @@ use std::sync::Arc;
 use pdf_model::Pages;
 use pdf_model::attachment::filing;
 use pdf_model::page_label::PageLabels;
+use pdf_model::pdfua::{self, Claim};
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId, Stream};
 use pdf_syntax::serialize::{
     Assembly, AssemblyError, Edits, Form, FormField, Options, Unsigning, form_fields,
@@ -962,6 +963,12 @@ pub(crate) fn run(
         protect,
         report,
     )?;
+    // `/Metadata` is in `NOT_CARRIED`, so each source's PDF/UA claim stays behind with its
+    // packet, and is named as a loss rather than left to a warning about catalog keys (2505-P11).
+    for input in &resolved {
+        let claim = documents.get(input.at).and_then(Claim::of);
+        report.settled(input.source, &assembled.name, pdfua::not_carried(claim));
+    }
     report.outputs.push(Output {
         name: assembled.name,
         bytes: assembled.bytes,

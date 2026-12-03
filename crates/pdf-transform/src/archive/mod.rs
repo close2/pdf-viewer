@@ -660,6 +660,12 @@ fn run_pass(
             checked: input.checked(),
         });
         let output = copy_the_source(plan, document, sinks)?;
+        // The source's own bytes, so whatever it claimed it still claims, and still meets.
+        report.settled(
+            plan.source,
+            &output.name,
+            pdf_model::pdfua::carried(document),
+        );
         report.outputs.push(output);
         report.archive = Some(conversion);
         return Ok(());
@@ -748,7 +754,10 @@ fn run_pass(
     };
     match written {
         Written::Refused(declined) => report.refused.push(declined),
-        Written::File(output) => report.outputs.push(output),
+        Written::File(output, settlement) => {
+            report.settled(plan.source, &output.name, *settlement);
+            report.outputs.push(output);
+        }
     }
     report.archive = Some(conversion);
     Ok(())
@@ -1664,10 +1673,49 @@ fn signature_decision(plan: &ArchivePlan, prepared: &Prepared) -> Option<Signatu
 
 /// What stage 3 produced: a file, or a refusal to write one.
 enum Written {
-    /// The converted document, written to the sink.
-    File(Output),
+    /// The converted document, written to the sink, and what became of its PDF/UA claim.
+    ///
+    /// The settlement is boxed so that the refusal, which carries none, is not the size of both.
+    File(Output, Box<pdf_model::pdfua::Settlement>),
     /// The conversion was carried out and its result would not stand. Nothing was written.
     Refused(Declined),
+}
+
+/// What became of the source's PDF/UA claim in the converted file, settled from the file itself.
+///
+/// The packet's writer cuts ISO 14289's identification wherever it edits the packet
+/// (`prepare::metadata`), so a converted file claims PDF/UA only where its packet was carried as
+/// the source wrote it. That is the claim kept where the conversion changed nothing, and the
+/// third outcome where it changed something, which is refused rather than written (ADR 4346).
+fn settle_claim(
+    document: &Document,
+    bytes: &[u8],
+    conversion: &Conversion,
+) -> Result<pdf_model::pdfua::Settlement, Refusal> {
+    use pdf_model::pdfua::{Claim, How, Settlement, Unshown};
+    let Some(claim) = Claim::of(document) else {
+        return Ok(Settlement::Unclaimed);
+    };
+    let output = Document::open(bytes.to_vec()).map_err(|error| {
+        Refusal::Assembly(format!(
+            "the converted file could not be read back for its PDF/UA identification: {error}"
+        ))
+    })?;
+    let changed = conversion.decided.iter().any(|decided| decided.changed > 0);
+    match Claim::of(&output) {
+        None => Ok(Settlement::Removed {
+            claim,
+            because: vec![Unshown::ArchivalConversion],
+            how: How::Identification,
+        }),
+        Some(kept) if !changed => Ok(Settlement::Kept(kept)),
+        Some(kept) => Err(Refusal::Assembly(format!(
+            "the converted file would still claim {} after this conversion rewrote it, and the \
+             rewrites are not shown to keep the part; the claim could not be removed because the \
+             conversion did not edit the metadata packet",
+            kept.name()
+        ))),
+    }
 }
 
 /// Stage 3: the rewrites, the output's own verdict, and the sink.
@@ -2149,6 +2197,8 @@ fn apply_the_decisions(
         return Ok(Written::Refused(declined));
     }
 
+    let settlement = settle_claim(document, &bytes, conversion)?;
+
     let expanded = plan.names.expand(&Fill {
         ordinal: 1,
         count: 1,
@@ -2168,21 +2218,24 @@ fn apply_the_decisions(
     writer.flush().map_err(sank)?;
     drop(writer);
 
-    Ok(Written::File(Output {
-        name: expanded.name,
-        bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-        sanitised: expanded.sanitised,
-        origin: Origin::Archived {
-            source: plan.source,
-            target: plan.target.to_string(),
-            pages: Pages::new(document).len(),
-            changed: conversion
-                .decided
-                .iter()
-                .filter(|decided| decided.decision.rewrite().is_some())
-                .count(),
+    Ok(Written::File(
+        Output {
+            name: expanded.name,
+            bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            sanitised: expanded.sanitised,
+            origin: Origin::Archived {
+                source: plan.source,
+                target: plan.target.to_string(),
+                pages: Pages::new(document).len(),
+                changed: conversion
+                    .decided
+                    .iter()
+                    .filter(|decided| decided.decision.rewrite().is_some())
+                    .count(),
+            },
         },
-    }))
+        Box::new(settlement),
+    ))
 }
 
 /// Every rewrite the decisions call for: one per proceeding requirement, and the signature

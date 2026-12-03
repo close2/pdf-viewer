@@ -134,6 +134,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pdf_model::Pages;
 use pdf_model::page_label::PageLabels;
+use pdf_model::pdfua::{self, Unshown};
 use pdf_model::xmp;
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId, Stream};
 use pdf_syntax::{Document, Version, text_string};
@@ -252,7 +253,7 @@ pub(crate) fn run(
 ) -> Result<(), Refusal> {
     let at = plan.source;
     let document = opened(plan.source, sources, documents)?;
-    let (bytes, pages, detail) = match &plan.edit {
+    let (bytes, pages, detail, settlement) = match &plan.edit {
         Edit::DeletePage { page } => delete_page(document, at, *page, report)?,
         Edit::InsertPages { from, at: position } => {
             let incoming = opened(*from, sources, documents)?;
@@ -279,6 +280,7 @@ pub(crate) fn run(
             name: expanded.name.clone(),
             error,
         })?;
+    report.settled(at, &expanded.name, settlement);
     report.outputs.push(Output {
         name: expanded.name,
         bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
@@ -291,6 +293,18 @@ pub(crate) fn run(
     });
     Ok(())
 }
+
+/// What a replaced page does that it cannot show keeps a PDF/UA claim: the carried pages' marked
+/// content is outside the holder's tree (2505-P06), and the replaced page's elements stay
+/// (2370-T06).
+const REPLACED: [Unshown; 2] = [
+    Unshown::PagesCarriedUntagged,
+    Unshown::DeletedContentStillTagged,
+];
+
+/// What one edit wrote: the file, its page count, the sentence naming the edit, and what became
+/// of the document's PDF/UA claim.
+type Amended = (Vec<u8>, usize, String, pdfua::Settlement);
 
 /// The opened document a plan's source index names.
 fn opened<'a>(
@@ -547,7 +561,7 @@ fn delete_page(
     at: usize,
     page: usize,
     report: &mut Report,
-) -> Result<(Vec<u8>, usize, String), Refusal> {
+) -> Result<Amended, Refusal> {
     let (root_id, catalog) = root_of(document, at)?;
     let count = Pages::new(document).len();
     if count <= 1 {
@@ -631,9 +645,14 @@ fn delete_page(
         &mut replacements,
     );
     report.warnings.push(left_in_the_file(at, page));
+    let settlement = pdfua::settle_update(
+        document,
+        &[Unshown::DeletedContentStillTagged],
+        &mut replacements,
+    );
     let bytes = pdf_syntax::write::incremental_update_freeing(document, &replacements, &freed)
         .map_err(|error| Refusal::Update { at, error })?;
-    Ok((bytes, after, format!("page {page} deleted")))
+    Ok((bytes, after, format!("page {page} deleted"), settlement))
 }
 
 /// Where one page of the edited list gets its §12.4.2 label from.
@@ -730,7 +749,7 @@ fn insert_pages(
     from: usize,
     position: usize,
     report: &mut Report,
-) -> Result<(Vec<u8>, usize, String), Refusal> {
+) -> Result<Amended, Refusal> {
     let (root_id, catalog) = root_of(document, at)?;
     let here = Pages::new(document);
     let there = Pages::new(incoming);
@@ -831,12 +850,18 @@ fn insert_pages(
     // declined a file it can read would be deciding for the person holding it).
     report_recovered(incoming, from, carried_count, report);
 
+    let settlement = pdfua::settle_update(
+        document,
+        &[Unshown::PagesCarriedUntagged],
+        &mut replacements,
+    );
     let bytes = pdf_syntax::write::incremental_update(document, &replacements)
         .map_err(|error| Refusal::Update { at, error })?;
     Ok((
         bytes,
         count.saturating_add(carried_count),
         format!("{carried_count} page(s) of source {from} inserted at position {position}"),
+        settlement,
     ))
 }
 
@@ -884,7 +909,7 @@ fn replace_page(
     from: usize,
     page: usize,
     report: &mut Report,
-) -> Result<(Vec<u8>, usize, String), Refusal> {
+) -> Result<Amended, Refusal> {
     let (root_id, catalog) = root_of(document, at)?;
     let count = Pages::new(document).len();
     let there = Pages::new(incoming);
@@ -983,12 +1008,14 @@ fn replace_page(
     report_recovered(incoming, from, carried_count, report);
     report.warnings.push(left_in_the_file(at, page));
 
+    let settlement = pdfua::settle_update(document, &REPLACED, &mut replacements);
     let bytes = pdf_syntax::write::incremental_update_freeing(document, &replacements, &[victim])
         .map_err(|error| Refusal::Update { at, error })?;
     Ok((
         bytes,
         count.saturating_sub(1).saturating_add(carried_count),
         format!("page {page} replaced by the {carried_count} page(s) of source {from}"),
+        settlement,
     ))
 }
 
@@ -1260,7 +1287,7 @@ fn set_information(
     at: usize,
     entries: &[InfoEntry],
     report: &mut Report,
-) -> Result<(Vec<u8>, usize, String), Refusal> {
+) -> Result<Amended, Refusal> {
     for entry in entries {
         validate(entry)?;
     }
@@ -1343,6 +1370,23 @@ fn set_information(
         additions.insert(Name::new(&b"Info"[..]), Object::Reference(id));
     }
 
+    // ISO 14289-1 section 7.1 and ISO 14289-2 section 8.11.1 require `dc:title`, and an entry
+    // that states no title, or an empty one, removes it from the packet (`restated_packet`). The
+    // title stays the person's to remove; the claim that needs it goes with it (2505-P05).
+    let title_removed = packet_written
+        && changes.iter().any(|entry| {
+            entry.key == "Title"
+                && entry
+                    .value
+                    .as_deref()
+                    .is_none_or(|title| title.trim().is_empty())
+        });
+    let because: &[Unshown] = if title_removed {
+        &[Unshown::TitleRemoved]
+    } else {
+        &[]
+    };
+    let settlement = pdfua::settle_update(document, because, &mut replacements);
     let bytes =
         pdf_syntax::write::incremental_update_extending(document, &replacements, &[], &additions)
             .map_err(|error| Refusal::Update { at, error })?;
@@ -1351,6 +1395,7 @@ fn set_information(
         bytes,
         pages,
         format!("{} §14.3.3 entr(y|ies) set", changes.len()),
+        settlement,
     ))
 }
 

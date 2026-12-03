@@ -808,6 +808,12 @@ fn run(io: &mut dyn World, given: Vec<String>) -> Result<Exit, Failure> {
     for declined in &report.refused {
         errln!(io, "refused: {}: {}", declined.subject, declined.detail);
     }
+    // A removed PDF/UA identification is a loss the output embodies, said where a warning is.
+    for settled in &report.accessibility {
+        if let Some(loss) = settled.settlement.loss() {
+            errln!(io, "accessibility: {}: {loss}", settled.output);
+        }
+    }
     if json {
         out!(io, "{}", report.to_json().render());
     } else {
