@@ -1,6 +1,6 @@
 # 81 — Every operation of ours keeps a PDF/UA document PDF/UA, or says what it could not keep
 
-Status: **not started**. Asked by the owner on 2026-12-03: "verify that all our operations (file
+Status: **section 4 step 1 done** — the audit is `doc/reviews/2505-pdf-ua-through-our-operations-audit.md`, whose fix groups order the rest. Asked by the owner on 2026-12-03: "verify that all our operations (file
 merge, split,...) correctly handle pdf-ua".
 Priority: the 30 band's capability work, taken by the next free building lane after the work owed
 by owner answers; questions never block it.
