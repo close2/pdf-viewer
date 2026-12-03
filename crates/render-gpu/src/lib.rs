@@ -91,6 +91,14 @@ pub fn evaluate_soft_masks(
     list: &DisplayList,
     target: TargetSpec,
 ) -> Result<SoftMaskRasters, GpuRasterError> {
+    // **The bound before the work it bounds** (review 2479, K06; ADR 4404): a mask is a render of
+    // its own on the shared device, and a page past `MAX_GROUP_BLIT_PIXELS` — its cost in its masks
+    // or anywhere else — was drawn mask by mask before `scene::build` refused it. A list with no
+    // mask pays one walk here, which `scene::build` repeats for the callers that come straight
+    // to it.
+    if list.soft_mask_count() > 0 {
+        pdf_render::check_group_blit(list, target)?;
+    }
     let mut bands = Bands::default();
     soft_mask::evaluate(list, target, &mut |scene| {
         let texture = render_to_texture(device, queue, renderer, scene, target, &mut bands)?;
@@ -245,6 +253,7 @@ pub fn render_checked(
     params: &vello::RenderParams,
     bands: &mut Bands,
 ) -> Result<(), GpuRasterError> {
+    fits_the_image_atlas(scene)?;
     keep_the_line_soup_non_empty(scene);
     let size = (params.width, params.height);
     let mut count = bands.start(size);
@@ -1033,6 +1042,54 @@ fn demultiply(data: &mut [u8]) {
     }
 }
 
+/// The side of vello 0.9's image atlas at its largest, in texels (`vello_encoding`'s
+/// `MAX_ATLAS_SIZE`): the atlas starts smaller and doubles up to this, and no further.
+const IMAGE_ATLAS_SIDE: u32 = 8192;
+
+/// Refuses a scene whose images vello's image atlas cannot hold (review 2479, K05; ADR 4405).
+///
+/// **vello places every image a scene draws in one atlas, and draws an image it cannot place as
+/// nothing**: `vello_encoding` 0.9's `resolve_pending_images` sets the image's position to `None`
+/// "so this image isn't rendered and then carry on", and nothing reaches the caller. This
+/// backend sends two kinds of large image there — a page image at its own grid, area-averaged
+/// only where it is reduced, and each soft mask as a target-sized image — so a target wider than
+/// the atlas, or a page whose masks and images together pass its area, rendered `Ok` with marks
+/// missing: ADR 0127's silence, in a second buffer.
+///
+/// What is checked is what no packing can beat: every image's sides against the atlas's, and the
+/// images' total area against the atlas's. Each image is counted once, as vello counts it — by
+/// its blob's identity, which a soft mask reused by many objects shares and an image drawn twice
+/// by [`scene::build`] does not. A scene inside both bounds can still fail to pack, or meet an
+/// atlas still holding the frame before's images; that residue is ADR 4405's, stated there.
+fn fits_the_image_atlas(scene: &vello::Scene) -> Result<(), GpuRasterError> {
+    let mut seen = std::collections::HashSet::new();
+    let mut texels: u64 = 0;
+    for patch in &scene.encoding().resources.patches {
+        let vello_encoding::Patch::Image { image, .. } = patch else {
+            continue;
+        };
+        if !seen.insert(image.data.id()) {
+            continue;
+        }
+        if image.width > IMAGE_ATLAS_SIDE || image.height > IMAGE_ATLAS_SIDE {
+            return Err(GpuRasterError::ImageAtlas {
+                needed: format!("an image of {}x{} texels", image.width, image.height),
+                capacity: format!("{IMAGE_ATLAS_SIDE} texels a side"),
+            });
+        }
+        texels =
+            texels.saturating_add(u64::from(image.width).saturating_mul(u64::from(image.height)));
+    }
+    let capacity = u64::from(IMAGE_ATLAS_SIDE).saturating_mul(u64::from(IMAGE_ATLAS_SIDE));
+    if texels > capacity {
+        return Err(GpuRasterError::ImageAtlas {
+            needed: format!("{texels} texels"),
+            capacity: format!("{capacity} texels"),
+        });
+    }
+    Ok(())
+}
+
 /// Failures specific to the GPU backend.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -1072,6 +1129,19 @@ pub enum GpuRasterError {
         height: u32,
         /// Which of Vello's buffers wanted the most room.
         wanted: &'static str,
+    },
+    /// The scene's images need more of vello's image atlas than it has, so vello would draw the
+    /// ones it could not place as nothing and say nothing (ADR 4405). Refused before the render,
+    /// which sends the page to the CPU backend.
+    #[error(
+        "could not draw the scene: its images need {needed} of the image atlas's {capacity}, \
+         and vello draws an image the atlas cannot hold as nothing"
+    )]
+    ImageAtlas {
+        /// What the scene needs, as the largest side or the texel count, whichever overflowed.
+        needed: String,
+        /// The atlas's limit on the same measure.
+        capacity: String,
     },
     /// A command variant this backend does not implement yet.
     #[error("command not supported by the GPU backend: {0}")]

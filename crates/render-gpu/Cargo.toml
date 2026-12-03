@@ -12,6 +12,7 @@ pdf-render.workspace = true
 pollster.workspace = true
 thiserror.workspace = true
 vello.workspace = true
+vello_encoding.workspace = true
 
 # `pdf-model` and `pdf-syntax` are here for `tests/real_pages.rs` alone, and the direction is
 # safe: neither depends on this crate, so a *dev*-dependency on them closes no cycle. What it

@@ -498,6 +498,18 @@ impl ResourceStore {
         &self.budget
     }
 
+    /// Whether `id` names a resource this store still holds — not yet released (viewer ADR
+    /// 4406's question, asked of every id a retained encode drew from).
+    pub(crate) fn holds(&self, id: ResourceId) -> bool {
+        match id {
+            ResourceId::Outline(OutlineId(raw)) => self.outlines.contains_key(&raw),
+            ResourceId::Image(ImageId(raw)) => self.images.contains_key(&raw),
+            ResourceId::Ramp(RampId(raw)) => self.ramps.contains_key(&raw),
+            ResourceId::Mesh(MeshId(raw)) => self.meshes.contains_key(&raw),
+            ResourceId::Function(FunctionId(raw)) => self.functions.contains_key(&raw),
+        }
+    }
+
     /// The resident outline behind an id, for the encoder.
     pub(crate) fn outline(&self, id: OutlineId) -> Option<&StoredOutline> {
         self.outlines.get(&id.0)

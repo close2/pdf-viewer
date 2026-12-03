@@ -452,6 +452,10 @@ impl Landed {
             Some(Kept::Lane(_)) => {
                 "the device was not asked: this adapter refused the pipelines of its coverage lane"
             }
+            Some(Kept::Device) => {
+                "the device was not asked: it was lost, and this window cannot draw again until it \
+                 is restarted"
+            }
             Some(Kept::Frame) | None => {
                 "the device was not asked: it refused these pages at this magnification before"
             }

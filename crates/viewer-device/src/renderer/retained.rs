@@ -8,7 +8,7 @@ use pdf_render::Interrupt;
 use raster_gpu::wgpu;
 use render_raster::{PresentFrame, QuorraRasterError, QuorraWindowRenderer, WindowTextures};
 
-use super::lanes::{RefusedLanes, remembered};
+use super::lanes::{Kept, RefusedLanes, device_gone, remembered};
 use super::thread::Idle;
 use super::{Finished, Job};
 
@@ -190,7 +190,11 @@ fn retain(
                 Some(Ok(retained)) => return Drawn::Picture(retained),
                 Some(Err(problem)) => {
                     let said = problem.to_string();
-                    if lanes.learn(remembered(&problem, LANE), &said) {
+                    // A lost device is asked of the device and kept for the frames, which carry
+                    // it to the window themselves (ADR 4402).
+                    if let Some(lost) = renderer.device_lost() {
+                        lanes.learn(Some(Kept::Device), &device_gone(lost));
+                    } else if lanes.learn(remembered(&problem, LANE), &said) {
                         // A send that fails is an event thread that has gone; the picture's own
                         // send, or the loop's next wait, ends this thread on the same answer.
                         drop(done.send(Finished::Lane { lane: LANE, said }));

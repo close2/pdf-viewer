@@ -93,7 +93,7 @@ by the program's content hash and dropped with the last resident program naming 
 | `a_replayed_function_page_is_the_page_that_was_encoded` | immediate, retained-and-encoded and retained-and-replayed frames of one page are the same bytes, and the frame after that too | the page draws the rect-hinted **and** the coverage-tile placement, so a replay that dropped the scratch sheet fails half of it |
 | `a_replayed_frame_compiles_no_shader` | the first frame names one `"function shader compile (first use)"` phase for two placements of one program; the replay names none | the pipeline belongs to the device, not to the encode |
 | `a_second_distinct_program_compiles_a_second_shader` | three placements, two distinct programs and a **third id over the first's instructions**, compile exactly **two** shaders | the cache keys on the program's content, not on the id; a test using only distinct programs could not see a key that was too coarse |
-| `an_unrelated_upload_replays_and_an_unrelated_release_re_encodes` | uploading a program the scene never names **replays**; releasing that same program **re-encodes** | this is `EncodeKey::resource_generation` measured in both directions, on a program neither frame draws — so what is observed is the counter and not the scene |
+| `an_unrelated_upload_or_release_replays` | uploading a program the scene never names **replays**; releasing that same program **replays** too | the counter moves on the release, and `RetainedScene::carry_over_releases` finds that no id the encode names was released (viewer ADR 4406) |
 | `a_released_program_re_encodes_and_the_refusal_stands` | after releasing the program the encode names, the frame is `Err(UnknownFunction)` on every attempt and the handle holds nothing | principle 6: the replay must not mask the refusal |
 | `a_re_uploaded_program_is_a_new_id_and_draws_the_same_page` | the same instructions re-uploaded get a **new** id, the old handle is still refused, a scene naming the new id draws the same page — and pays for the shader again | the release reached the pipeline store (`forget_program`); a leaked pipeline would report zero compiles here |
 
@@ -106,6 +106,11 @@ construction — but "by construction" is what the atlas generation was believed
 `ResourceId::Function` only, **`an_unrelated_upload_replays_and_an_unrelated_release_re_encodes`
 and `a_released_program_re_encodes_and_the_refusal_stands` both fail**, and the other four
 tests pass. The counter moves, and two tests now say so.
+
+Since viewer ADR 4406 the counter is no longer the whole answer: where it moved, the held encode is
+carried across when every id its scene names is still held. So the first of those tests is now
+`an_unrelated_upload_or_release_replays`, and the counter's move is held by the second, whose
+released program is one the scene names.
 
 Note the second-line defence the experiment also exposed, because it is worth a reader's
 attention: even a stale replay does not *draw* a released program, because

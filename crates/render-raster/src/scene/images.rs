@@ -135,12 +135,14 @@ impl Encoder<'_> {
     }
 
     fn cached_image(&mut self, image: &Image) -> Result<raster_scene::ImageId, QuorraRasterError> {
-        if let Some(id) = self.caches.image(&image.data, WHOLE) {
+        // The grid is the key's as much as the samples are (ADR 4401): `spec` uploads both.
+        let grid = (image.width, image.height);
+        if let Some(id) = self.caches.image(&image.data, grid, WHOLE) {
             return Ok(id);
         }
         let whole = spec(image);
         let id = self.handing_over(|device| device.upload_image(&whole))?;
-        self.caches.store_image(&image.data, WHOLE, id);
+        self.caches.store_image(&image.data, grid, WHOLE, id);
         Ok(id)
     }
 }

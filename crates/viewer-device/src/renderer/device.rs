@@ -8,7 +8,7 @@ use std::time::Instant;
 use pdf_render::{DisplayList, TargetSpec};
 use render_raster::{FrameCost, PresentFrame, QuorraWindowRenderer, WindowTextures};
 
-use super::lanes::{Kept, remembered, upload_lane};
+use super::lanes::{Kept, device_gone, remembered, upload_lane};
 use super::processor::processor_half;
 use super::{Done, Finished, Job, Pair, Prepared};
 
@@ -107,6 +107,9 @@ pub(super) fn draw(
     let known = known_refusal.as_ref().map(|known| known.of);
     let (fell_back, refused_now) = if let Some(known) = known_refusal {
         (Some(known.said), None)
+    } else if let Some(lost) = renderer.device_lost() {
+        // Heard by the device's own callback before anything asked it (ADR 4402).
+        (Some(device_gone(lost)), Some(Kept::Device))
     } else if cheaper.is_some() || drawn_ahead {
         (None, None)
     } else {
@@ -123,10 +126,26 @@ pub(super) fn draw(
             }
             Err(problem) => {
                 device_tried = Some(asked.elapsed());
-                (Some(problem.to_string()), remembered(&problem, coverage))
+                // **Asked of the device, not read from the error** (ADR 4402): the call that meets
+                // a loss returns whatever it was doing — a readback that did not map — and only the
+                // device's callback says that the device itself is gone.
+                match (renderer.device_lost(), remembered(&problem, coverage)) {
+                    (Some(lost), _) => (Some(device_gone(lost)), Some(Kept::Device)),
+                    (None, Some(Kept::Device)) => {
+                        (Some(device_gone(&problem.to_string())), Some(Kept::Device))
+                    }
+                    (None, kept) => (Some(problem.to_string()), kept),
+                }
             }
         }
     };
+    // **A lost device shows nothing drawn anywhere** (ADR 4402): the processor's picture goes to
+    // the window through the same device, which refuses it, so the processor is not asked to draw
+    // one. The frame carries the loss as its refusal and the window asks for no frame after it.
+    let lost = known.or(refused_now) == Some(Kept::Device);
+    if lost {
+        refused.clone_from(&fell_back);
+    }
     // **The processor's picture goes back through the device under a lane the adapter did not
     // refuse** (ADR 1968). It is one image and the window's chrome, and under the refused lane the
     // chrome is refused with it: the window's chrome missing, and the page said to be undrawable
@@ -134,7 +153,7 @@ pub(super) fn draw(
     if let Some(Kept::Lane(refused)) = known.or(refused_now) {
         renderer.set_coverage(upload_lane(refused));
     }
-    if fell_back.is_some() || cheaper.is_some() || drawn_ahead {
+    if !lost && (fell_back.is_some() || cheaper.is_some() || drawn_ahead) {
         let drawn = processor_half(
             renderer,
             (width, height),
