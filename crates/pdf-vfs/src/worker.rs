@@ -581,6 +581,28 @@ impl InProcess {
         Ok((report, files))
     }
 
+    /// Refuses a copied document that opens only by §C.4's rebuild (2472-T02, ADR 4376).
+    ///
+    /// A write into `pages/` is committed on `flush`, and the kernel flushes a killed writer's
+    /// descriptors too, so a `cp` cut short arrives here as a document whose cross-reference
+    /// table and trailer never came. `pdf-syntax` opens such a file by rebuilding the table from
+    /// the objects' own headers, and finds whatever pages had arrived; a replacement would then
+    /// take the person's page out of the tree for them. So the face does not decide from a rebuilt
+    /// document: the copy is refused, `close(2)` says why, and the document is unchanged. The
+    /// command line's `--insert` keeps its warning, because there a person named a file they
+    /// hold rather than a copy that may have stopped part-way.
+    fn stated_whole(&self, beside: &Source) -> Result<(), WorkerError> {
+        if beside.document(self.budget.limits)?.was_recovered() {
+            return Err(WorkerError::Refused(String::from(
+                "the copied document opens only by rebuilding its cross-reference table from \
+                 its objects (ISO 32000-2 §C.4), which is what a copy cut short or written past a \
+                 gap looks like; no page is inserted or replaced from it, and the document is \
+                 unchanged",
+            )));
+        }
+        Ok(())
+    }
+
     /// One in-place edit, as the whole updated document and what was said on the way.
     ///
     /// The output is §7.5.6's: "the contents of a PDF file can be updated incrementally without
@@ -865,6 +887,7 @@ impl InProcess {
                 // The incoming document is opened for this one operation and let go of again:
                 // a mount holds the document it is over, and a `cp` names its second file once.
                 let beside = Source::new(document.clone());
+                self.stated_whole(&beside)?;
                 self.amend(
                     update::Edit::InsertPages { from: 1, at: *at },
                     Some(&beside),
@@ -877,6 +900,7 @@ impl InProcess {
             Query::ReplacePage { page, document } => {
                 // Opened for this one operation, as an insertion's incoming document is.
                 let beside = Source::new(document.clone());
+                self.stated_whole(&beside)?;
                 self.amend(
                     update::Edit::ReplacePage {
                         from: 1,

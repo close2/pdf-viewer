@@ -827,6 +827,24 @@ fn write_piece(job: &Job<'_>) -> Done {
     ) {
         Ok(written) => written,
         Err(error) => {
+            // The serializer writes as it walks, so part of the piece is in the sink already.
+            // The piece is declined and the others are still written, so this one is taken back
+            // here: the commit that follows a run which answered puts in place only what is whole
+            // (2472-T01, ADR 4375). Sinks that cannot take it back fail the run instead, since a
+            // part under the name is what nothing may leave.
+            drop(writer);
+            if let Err(kept) = job.sinks.discard(&expanded.name) {
+                return Done {
+                    outcome: Err(Problem::Sink(
+                        expanded.name,
+                        std::io::Error::new(
+                            kept.kind(),
+                            format!("the piece could not be written ({error}), and {kept}"),
+                        ),
+                    )),
+                    warnings,
+                };
+            }
             return Done {
                 outcome: Err(Problem::Declined(Declined {
                     source: job.plan.source,

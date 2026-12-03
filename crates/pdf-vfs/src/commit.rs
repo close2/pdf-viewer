@@ -30,8 +30,13 @@
 //! rather than discovered. A writer that was killed mid-copy is the case this is really about,
 //! and it has the second half of its answer below: the kernel calls `flush` on a killed
 //! process's descriptors too, so what stops a torn copy from becoming a torn document is
-//! **validation**, not the absence of a flush. A truncated PDF copied into `pages/` does not
-//! open, so the insertion is refused and the document is unchanged. A truncated file copied into
+//! **validation**, not the absence of a flush. A truncated PDF copied into `pages/` may still
+//! open, because a reader rebuilds a table it cannot use from the objects' own headers (ISO 32000-2
+//! §C.4) and finds whatever pages arrived; so the worker refuses a copied document that opened
+//! only that way, the insertion or the replacement is refused, and the document is unchanged
+//! (ADR 4376). A write past a gap, which an open that never truncates makes, is zero-filled in
+//! front: a cut-short copy there reaches the same rebuild and the same refusal, and a whole one is
+//! read whole, since §7.5.2's NOTE 1 allows bytes before the header. A truncated file copied into
 //! `attachments/` is embedded truncated — exactly as `cp` to a real file system leaves a
 //! truncated file, because nothing anywhere knows how long the copy was meant to be.
 //!

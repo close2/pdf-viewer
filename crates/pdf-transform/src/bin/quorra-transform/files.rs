@@ -27,6 +27,66 @@ use std::sync::Mutex;
 
 use pdf_transform::Sinks;
 
+/// Every hidden file this process has staged and not yet put in place or removed, for
+/// [`exit_after_a_panic`]: under `panic = "abort"` no [`FileSinks`] is dropped, so the
+/// panic hook is the one place left to remove them (2472-T03, ADR 4378).
+static STAGED_HERE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Changes [`STAGED_HERE`]. Nothing that can panic runs while it is held, so the hook's wait for it
+/// ends once the thread holding it finishes these few lines.
+fn staged_here<T>(change: impl FnOnce(&mut Vec<PathBuf>) -> T) -> T {
+    change(
+        &mut STAGED_HERE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
+
+/// Creates the hidden file `hidden` and lists it, in one step under [`STAGED_HERE`]: the hook holds
+/// the list from its first removal to the exit, so a file another thread is creating is either
+/// listed and removed or not yet created when the process ends.
+fn create_staged(hidden: &Path) -> std::io::Result<std::fs::File> {
+    staged_here(|here| {
+        // `create_new`: a file already at the hidden name is another writer's, never this one's
+        // to truncate.
+        let file = std::fs::File::options()
+            .write(true)
+            .create_new(true)
+            .open(hidden)?;
+        here.push(hidden.to_path_buf());
+        Ok(file)
+    })
+}
+
+/// Removes every hidden file a pass of this process has staged and ends the process with `code`,
+/// from the panic hook: a pass that panicked failed, and what it staged is removed as
+/// [`FileSinks`]' drop removes it. Each file is tried once and an error is not reported, as in the
+/// drop. The list stays held until the exit, so no other thread stages a file after the removal.
+pub(super) fn exit_after_a_panic(code: u8) -> ! {
+    let held = STAGED_HERE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for hidden in held.iter() {
+        let _ = std::fs::remove_file(hidden);
+    }
+    std::process::exit(i32::from(code))
+}
+
+/// Panics once an output is staged, where a debug build's environment names
+/// `QUORRA_TRANSFORM_PANIC_AFTER_OPEN`: the seam `tests/panics.rs` drives the panic path through,
+/// since no input makes this program panic on purpose. A release build has no such variable.
+#[cfg(debug_assertions)]
+fn panic_if_a_test_asks() {
+    assert!(
+        std::env::var_os("QUORRA_TRANSFORM_PANIC_AFTER_OPEN").is_none(),
+        "QUORRA_TRANSFORM_PANIC_AFTER_OPEN: a panic after an output was staged"
+    );
+}
+
+/// A release build never panics on request.
+#[cfg(not(debug_assertions))]
+fn panic_if_a_test_asks() {}
+
 /// One output staged: the hidden file written, and the name it is renamed onto.
 #[derive(Debug)]
 struct Staged {
@@ -34,6 +94,10 @@ struct Staged {
     hidden: PathBuf,
     /// The name the plan expanded.
     name: PathBuf,
+    /// Whether the verb took it back ([`Sinks::discard`]): its hidden file is gone, and it stays
+    /// in the list so that its name is still one this pass used and its position is not given to
+    /// another output's hidden file.
+    taken_back: bool,
 }
 
 /// A file as the file system knows it, whatever path named it: its device and inode where the
@@ -183,6 +247,10 @@ pub(super) struct FileSinks {
     staged: Mutex<Vec<Staged>>,
     /// What the outputs may replace.
     guard: Guard,
+    /// Every step that makes a commit durable, in order, for a test to read: a crash cannot be
+    /// staged in a unit test, so the order of the syncs and the renames is what one asserts.
+    #[cfg(test)]
+    steps: Mutex<Vec<String>>,
 }
 
 impl FileSinks {
@@ -191,7 +259,54 @@ impl FileSinks {
         Self {
             staged: Mutex::default(),
             guard,
+            #[cfg(test)]
+            steps: Mutex::default(),
         }
+    }
+
+    /// Records one step of a commit where a test reads them; nothing otherwise.
+    #[cfg_attr(
+        not(test),
+        expect(clippy::unused_self, reason = "a test's journal is the self")
+    )]
+    fn note(&self, step: impl FnOnce() -> String) {
+        #[cfg(test)]
+        self.steps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(step());
+        #[cfg(not(test))]
+        let _ = step;
+    }
+
+    /// Puts `hidden`'s bytes on the disk before anything names them (2472-T05, ADR 4377).
+    ///
+    /// A rename is atomic for a running system and says nothing about the disk: after a power
+    /// loss the name can be found holding an empty or a partial file while the file it held is
+    /// already unlinked, which is the one outcome staging exists to prevent. Opened for writing
+    /// because some platforms flush only a handle that may write; nothing is written through it.
+    fn sync_file(&self, hidden: &Path) -> std::io::Result<()> {
+        std::fs::File::options()
+            .write(true)
+            .open(hidden)?
+            .sync_all()?;
+        self.note(|| format!("sync {}", hidden.display()));
+        Ok(())
+    }
+
+    /// Puts the directory entry a rename or a link made on the disk, so that the name that now
+    /// holds the output survives a crash as the file's bytes do (POSIX `fsync(2)` on the
+    /// directory). Platforms whose standard library opens no directory have their file system's
+    /// own journal and nothing here to call.
+    fn sync_directory(&self, name: &Path) -> std::io::Result<()> {
+        let directory = match name.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        #[cfg(unix)]
+        std::fs::File::open(directory)?.sync_all()?;
+        self.note(|| format!("sync {}/", directory.display()));
+        Ok(())
     }
 }
 
@@ -225,14 +340,38 @@ impl Sinks for FileSinks {
         }
         self.guard.admits(&name)?;
         let hidden = hidden_beside(&name, staged.len());
-        // `create_new`: a file already at the hidden name is another writer's, never this one's
-        // to truncate.
-        let file = std::fs::File::options()
-            .write(true)
-            .create_new(true)
-            .open(&hidden)?;
-        staged.push(Staged { hidden, name });
+        let file = create_staged(&hidden)?;
+        staged.push(Staged {
+            hidden,
+            name,
+            taken_back: false,
+        });
+        drop(staged);
+        panic_if_a_test_asks();
         Ok(Box::new(std::io::BufWriter::new(file)))
+    }
+
+    /// Removes the hidden file of an output the verb declined after writing part of it, so that
+    /// the commit leaves its name holding what it held (2472-T01, ADR 4375).
+    fn discard(&self, name: &str) -> std::io::Result<()> {
+        let name = PathBuf::from(name);
+        let mut staged = self
+            .staged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(output) = staged
+            .iter_mut()
+            .find(|output| output.name == name && !output.taken_back)
+        else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("{} was not opened by this pass", name.display()),
+            ));
+        };
+        std::fs::remove_file(&output.hidden)?;
+        output.taken_back = true;
+        staged_here(|here| here.retain(|hidden| *hidden != output.hidden));
+        Ok(())
     }
 
     /// Puts every staged output in place, or none of them (2397-C09).
@@ -255,7 +394,13 @@ impl Sinks for FileSinks {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut placed: Vec<Placed> = Vec::with_capacity(staged.len());
         for (position, output) in staged.iter().enumerate() {
-            match self.place(output, position) {
+            if output.taken_back {
+                continue;
+            }
+            match self
+                .sync_file(&output.hidden)
+                .and_then(|()| self.place(output, position))
+            {
                 Ok(done) => placed.push(done),
                 Err(error) => {
                     let unrestored = take_back(placed);
@@ -279,6 +424,38 @@ impl Sinks for FileSinks {
                 }
             }
         }
+        // Every name now holds its output; the directories' entries go to the disk before the
+        // earlier files are let go of, so a crash leaves each name the new file or the old one.
+        let mut directories: Vec<PathBuf> = Vec::new();
+        for done in &placed {
+            if !directories
+                .iter()
+                .any(|seen| seen.parent() == done.name.parent())
+            {
+                directories.push(done.name.clone());
+            }
+        }
+        if let Some((name, error)) = directories
+            .iter()
+            .find_map(|name| self.sync_directory(name).err().map(|error| (name, error)))
+        {
+            let unrestored = take_back(placed);
+            let after = if unrestored.is_empty() {
+                String::from("every output was taken back")
+            } else {
+                format!(
+                    "the outputs were taken back except: {}",
+                    unrestored.join("; ")
+                )
+            };
+            return Err(std::io::Error::new(
+                error.kind(),
+                format!(
+                    "the directory of {} could not be written to the disk ({error}); {after}",
+                    name.display()
+                ),
+            ));
+        }
         for done in placed {
             if let Some(kept) = done.kept {
                 // The earlier file was replaced as the operator asked; its kept link is this
@@ -286,6 +463,9 @@ impl Sinks for FileSinks {
                 let _ = std::fs::remove_file(kept);
             }
         }
+        staged_here(|here| {
+            here.retain(|hidden| staged.iter().all(|output| output.hidden != *hidden));
+        });
         staged.clear();
         Ok(())
     }
@@ -306,6 +486,7 @@ impl FileSinks {
         // Asked again: the names were checked when opened, and the pass ran in between.
         self.guard.admits(&output.name)?;
         if self.guard.document_chooses {
+            self.note(|| format!("link {}", output.name.display()));
             place_without_replacing(&output.hidden, &output.name)?;
             return Ok(Placed {
                 name: output.name.clone(),
@@ -313,6 +494,7 @@ impl FileSinks {
             });
         }
         let kept = keep(&output.name, position)?;
+        self.note(|| format!("rename {}", output.name.display()));
         if let Err(error) = std::fs::rename(&output.hidden, &output.name) {
             if let Some(kept) = &kept {
                 let _ = std::fs::remove_file(kept);
@@ -378,7 +560,10 @@ impl Drop for FileSinks {
             .staged
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for output in staged.drain(..) {
+        staged_here(|here| {
+            here.retain(|hidden| staged.iter().all(|output| output.hidden != *hidden));
+        });
+        for output in staged.drain(..).filter(|output| !output.taken_back) {
             // A pass that was not committed failed, and its report says how; a hidden file that
             // cannot be removed is left for the person to see beside the name, which is still
             // the file it was before the pass (or absent).
@@ -531,6 +716,215 @@ mod tests {
             listed(&at),
             ["a.pdf", "c.pdf"],
             "a staged or a kept file was left behind"
+        );
+        let _ = std::fs::remove_dir_all(&at);
+    }
+
+    /// 2472-T05: each staged file is synced before the rename that names it, and the directory
+    /// after the renames and before the commit answers, so that a crash after the commit finds
+    /// every name holding its new file (ADR 4377).
+    #[test]
+    fn a_commit_syncs_each_file_before_its_rename_and_the_directory_after() {
+        let at = directory("durable");
+        let names = [at.join("a.pdf"), at.join("b.pdf")];
+        std::fs::write(&names[0], b"the file the person had").expect("the earlier file");
+        let sinks = FileSinks::default();
+        for name in &names {
+            let mut writer = sinks.open(&name.to_string_lossy()).expect("it opens");
+            writer.write_all(b"this run's").expect("written");
+            writer.flush().expect("flushed");
+        }
+        sinks.commit().expect("the pass commits");
+        let steps = sinks
+            .steps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let position = |step: &str| {
+            steps
+                .iter()
+                .position(|taken| taken == step)
+                .unwrap_or_else(|| panic!("{step:?} was not taken: {steps:?}"))
+        };
+        for (index, name) in names.iter().enumerate() {
+            let hidden = hidden_beside(name, index);
+            assert!(
+                position(&format!("sync {}", hidden.display()))
+                    < position(&format!("rename {}", name.display())),
+                "{} is synced before its rename: {steps:?}",
+                name.display()
+            );
+        }
+        let directory = position(&format!("sync {}/", at.display()));
+        assert!(
+            directory > position(&format!("rename {}", names[1].display())),
+            "the directory is synced after the last rename: {steps:?}"
+        );
+        assert_eq!(
+            steps.iter().filter(|step| step.ends_with('/')).count(),
+            1,
+            "one directory, synced once: {steps:?}"
+        );
+        drop(sinks);
+        assert_eq!(
+            listed(&at),
+            ["a.pdf", "b.pdf"],
+            "no kept or staged file is left"
+        );
+        let _ = std::fs::remove_dir_all(&at);
+    }
+
+    /// A document of `count` empty pages, its cross-reference table at the offsets it states.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "a fixture's object numbers are sums of a handful of small counts"
+    )]
+    fn pages_document(count: usize) -> Vec<u8> {
+        let kids: Vec<String> = (0..count).map(|at| format!("{} 0 R", at + 3)).collect();
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            format!(
+                "<< /Type /Pages /Kids [{}] /Count {count} /MediaBox [0 0 200 200] >>",
+                kids.join(" ")
+            ),
+        ];
+        objects.extend((0..count).map(|_| "<< /Type /Page /Parent 2 0 R >>".to_owned()));
+        let mut file = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (at, object) in objects.iter().enumerate() {
+            offsets.push(file.len());
+            file.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", at + 1).as_bytes());
+        }
+        let table = file.len();
+        file.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+        );
+        for offset in offsets {
+            file.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        file.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        file
+    }
+
+    /// A writer that takes `room` bytes and then fails, as a disk that fills part-way does.
+    struct FillsUp<W> {
+        /// Where the bytes it takes go.
+        inner: W,
+        /// How many more it takes.
+        room: usize,
+    }
+
+    impl<W: Write> Write for FillsUp<W> {
+        #[expect(
+            clippy::arithmetic_side_effects,
+            reason = "`taken` is at most `room`, so the subtraction cannot pass zero"
+        )]
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            if self.room == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "the disk filled",
+                ));
+            }
+            let taken = data.len().min(self.room);
+            self.room -= taken;
+            self.inner.write(&data[..taken])
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.inner.flush()
+        }
+    }
+
+    /// [`FileSinks`] whose output `failing` stops after its first bytes.
+    struct OneFails {
+        /// The sinks.
+        inner: FileSinks,
+        /// The output whose writing fails.
+        failing: String,
+    }
+
+    impl Sinks for OneFails {
+        fn open(&self, name: &str) -> std::io::Result<Box<dyn Write + Send + '_>> {
+            let writer = self.inner.open(name)?;
+            if name == self.failing {
+                return Ok(Box::new(FillsUp {
+                    inner: writer,
+                    room: 40,
+                }));
+            }
+            Ok(writer)
+        }
+
+        fn discard(&self, name: &str) -> std::io::Result<()> {
+            self.inner.discard(name)
+        }
+
+        fn commit(&self) -> std::io::Result<()> {
+            self.inner.commit()
+        }
+    }
+
+    /// 2472-T01: a split piece whose writing failed after its file was opened is declined by name,
+    /// and the commit that `convert` makes after the verb answers puts the other pieces in place
+    /// and leaves that piece's name holding what it held — never the part that was written.
+    #[test]
+    fn a_piece_declined_after_its_file_opened_is_not_put_in_place() {
+        use pdf_transform::split::{Pieces, SplitPlan};
+        use pdf_transform::{Budget, Plan, Policy, Source, apply};
+
+        let at = directory("declined-piece");
+        let pattern = at.join("out-%d.pdf");
+        let second = at.join("out-2.pdf");
+        std::fs::write(&second, b"keep").expect("the earlier file");
+        let sinks = OneFails {
+            inner: FileSinks::default(),
+            failing: second.to_string_lossy().into_owned(),
+        };
+        let report = apply(
+            &Plan::Split(SplitPlan {
+                source: 0,
+                pages: "1-3".parse().expect("a selection"),
+                pieces: Pieces::EachPage,
+                names: pattern.to_string_lossy().parse().expect("a pattern"),
+            }),
+            &[Source::new(pages_document(3))],
+            &sinks,
+            &Policy::default(),
+            &Budget::default(),
+        )
+        .expect("the split answers, declining one piece");
+        assert_eq!(
+            report
+                .refused
+                .iter()
+                .map(|declined| declined.subject.clone())
+                .collect::<Vec<_>>(),
+            [second.to_string_lossy().into_owned()],
+            "the report declines the piece whose writing failed"
+        );
+        sinks.commit().expect("the other pieces are put in place");
+        drop(sinks);
+        assert_eq!(
+            std::fs::read(&second).expect("the name still reads"),
+            b"keep",
+            "the declined piece's part was put in place over the file the name held"
+        );
+        for whole in ["out-1.pdf", "out-3.pdf"] {
+            let bytes = std::fs::read(at.join(whole)).expect("the piece was put in place");
+            let document = pdf_syntax::Document::open(bytes).expect("the piece opens");
+            assert!(!document.was_recovered(), "{whole} is whole");
+        }
+        assert_eq!(
+            listed(&at),
+            ["out-1.pdf", "out-2.pdf", "out-3.pdf"],
+            "a staged file was left behind"
         );
         let _ = std::fs::remove_dir_all(&at);
     }

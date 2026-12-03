@@ -8,6 +8,7 @@ mod launch_refusals;
 mod menus_and_keys;
 mod played_here;
 mod print_defaults_spec_audit;
+mod print_holds_the_tabs;
 mod reaches_every_edit;
 mod shown_here;
 mod trusted_lists_shift_t;
