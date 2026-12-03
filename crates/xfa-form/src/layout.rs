@@ -40,6 +40,8 @@
 //! Every length is in points from the page's top-left corner, the `pageArea`'s origin (page 267),
 //! x to the right and y down.
 
+use std::collections::BTreeMap;
+
 use crate::merge::{FormDom, FormNode};
 use crate::template::{
     BoxModel, Class, Container, Draw, Fixed, Font, Member, Presence, Strategy, Template,
@@ -218,6 +220,17 @@ fn lay_out_within(
     metrics: &dyn TextMetrics,
     budget: usize,
 ) -> Result<Layout, LayoutError> {
+    lay_out_counting(template, form, metrics, budget).map(|(layout, _)| layout)
+}
+
+/// [`lay_out_within`], answering as well how many nodes the layout looked at to find what it
+/// places, so that a test can hold the work to the page's size (2489-Z01).
+fn lay_out_counting(
+    template: &Template,
+    form: &FormDom,
+    metrics: &dyn TextMetrics,
+    budget: usize,
+) -> Result<(Layout, usize), LayoutError> {
     let mut run = Run {
         template,
         form: form.nodes(),
@@ -225,10 +238,12 @@ fn lay_out_within(
         budget,
         placed: 0,
         nodes: Vec::new(),
+        reach: Vec::new(),
         layout: Layout::default(),
+        looked_at: 0,
     };
     run.first_page()?;
-    Ok(run.layout)
+    Ok((run.layout, run.looked_at))
 }
 
 /// What one object brings to its parent's layout: its box model, its font, its presence and
@@ -254,7 +269,14 @@ struct Run<'a> {
     /// How many nodes every page so far holds, the one being built included.
     placed: usize,
     nodes: Vec<Node>,
+    /// Beside each node of `nodes`, the right and bottom edges its members' extents reach so far,
+    /// in its content region: a member adds its extent as it closes, so a node's content is known
+    /// when it closes without a look at any other node (2489-Z01).
+    reach: Vec<(f64, f64)>,
     layout: Layout,
+    /// How many Form DOM nodes were looked at to find a node's members, which a test holds to the
+    /// page's size.
+    looked_at: usize,
 }
 
 impl Run<'_> {
@@ -365,14 +387,21 @@ impl Run<'_> {
         else {
             return Ok(());
         };
+        // The Form DOM children grouped by their template container, each group in document order,
+        // so that each template member finds its instances without a look at every child.
+        let mut instances: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for child in self.form_children(form) {
+            if let Some(node) = self.form.get(child) {
+                instances.entry(node.template).or_default().push(child);
+            }
+        }
+        self.looked_at = self
+            .looked_at
+            .saturating_add(instances.values().map(Vec::len).sum());
         for member in &container.members {
             match *member {
                 Member::Container(child) => {
-                    let instances: Vec<usize> = self
-                        .form_children(form)
-                        .filter(|&node| self.form.get(node).is_some_and(|n| n.template == child))
-                        .collect();
-                    for instance in instances {
+                    for &instance in instances.get(&child).map_or_default(Vec::as_slice) {
                         self.lay_container(instance, parent)?;
                     }
                 }
@@ -517,13 +546,9 @@ impl Run<'_> {
         let text_h = lines.iter().map(|_| metrics.height()).sum::<f64>();
         // Pages 264 and 277: a positioned container's content is what its members' nominal
         // extents fill, from its content region's top-left corner.
-        let (members_w, members_h) = self
-            .nodes
-            .iter()
-            .filter(|node| node.parent == Some(at))
-            .fold((0.0_f64, 0.0_f64), |(w, h), node| {
-                (w.max(node.extent.right()), h.max(node.extent.bottom()))
-            });
+        // not a repair: `push` gave the node `at` its reach as it opened it, so the default is
+        //   never taken.
+        let (members_w, members_h) = self.reach.get(at).copied().unwrap_or_default();
         let natural_w = text_w.max(members_w) + margin.left + margin.right;
         let natural_h = text_h.max(members_h) + margin.top + margin.bottom;
         let w = self.axis(
@@ -580,10 +605,15 @@ impl Run<'_> {
             .collect();
         // Members were placed relative to this node's content region; they move with it in
         // `finish_page`, which adds each parent's content origin to its children.
-        if let Some(node) = self.nodes.get_mut(at) {
+        let parent = self.nodes.get_mut(at).and_then(|node| {
             node.extent = extent;
             node.content = content;
             node.text = text;
+            node.parent
+        });
+        if let Some((right, bottom)) = parent.and_then(|parent| self.reach.get_mut(parent)) {
+            *right = right.max(extent.right());
+            *bottom = bottom.max(extent.bottom());
         }
     }
 
@@ -621,6 +651,7 @@ impl Run<'_> {
     /// to the page, parents first, and the page added to the layout.
     fn finish_page(&mut self) {
         let mut nodes = std::mem::take(&mut self.nodes);
+        self.reach.clear();
         for at in 0..nodes.len() {
             let Some(origin) = nodes[at]
                 .parent
@@ -651,6 +682,7 @@ impl Run<'_> {
         self.placed = self.placed.saturating_add(1);
         let at = self.nodes.len();
         self.nodes.push(node);
+        self.reach.push((0.0, 0.0));
         Ok(at)
     }
 

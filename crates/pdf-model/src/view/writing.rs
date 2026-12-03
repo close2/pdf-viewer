@@ -2005,6 +2005,12 @@ fn inherited_value(document: &Document, update: Option<&Update>, widget: ObjectI
 
 /// A `/V` in the terms an XFA data value needs; `None` for a value of a type no field states.
 ///
+/// This is where a field's PDF value meets the XFA crate, which names no PDF object (A1607,
+/// review 2489-Z07): a text string is [`Change::Text`](crate::xfa::Change::Text), an array of
+/// them a multiple selection, §12.7.5.2.3's `Off` is [`Change::Off`](crate::xfa::Change::Off),
+/// any other name a button turned on with the export value below, and a `/V` removed — §12.7.6.3's
+/// reset where there is no `/DV` — is [`Change::Cleared`](crate::xfa::Change::Cleared).
+///
 /// The data value is the value a submission exports, by the same two mappings
 /// (`crate::submission`'s `button_export` and `choice_export`, ADR 3312): a button's name becomes
 /// Table 230's `/Opt` element for the widget whose `/AP` `/N` holds the state, and a choice's

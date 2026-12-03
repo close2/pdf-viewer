@@ -3,7 +3,9 @@
 //! half the font's size, and a line reaches 0.8 of it above the baseline and 0.2 below, so a line
 //! is one size tall.
 
-use super::{Layout, LayoutError, LineMetrics, Node, TextMetrics, lay_out, lay_out_within};
+use super::{
+    Layout, LayoutError, LineMetrics, Node, TextMetrics, lay_out, lay_out_counting, lay_out_within,
+};
 use crate::merge::FormDom;
 use crate::template::{Font, Template};
 use crate::xml::parse;
@@ -427,5 +429,48 @@ fn a_font_is_asked_for_only_where_text_is_set_in_it() {
     assert!(
         !asked.is_empty() && asked.iter().all(|typeface| typeface == "Arial"),
         "{asked:?}"
+    );
+}
+
+/// A positioned page of `count` `draw`s and `count` subforms of distinct templates, each with
+/// one instance, in a root subform; laid out, it answers how many nodes the layout looked at.
+fn looked_at_on_a_wide_page(count: usize) -> usize {
+    use std::fmt::Write as _;
+    let mut body = String::new();
+    for at in 0..count {
+        body.push_str("<draw w=\"1pt\" h=\"1pt\"/>");
+        let _ = write!(body, "<subform name=\"S{at}\" w=\"1pt\" h=\"1pt\"/>");
+    }
+    let xdp = format!(
+        "<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template><subform name=\"A\">\
+         <pageSet><pageArea name=\"X\"><medium short=\"8.5in\" long=\"11in\"/>\
+         <contentArea name=\"Y\" w=\"8in\" h=\"10in\"/></pageArea></pageSet>{body}\
+         </subform></template></xdp:xdp>"
+    );
+    let tree = parse(xdp.as_bytes()).expect("well formed");
+    let template = Template::read(&tree, tree.first("template").expect("a template"));
+    let form = FormDom::from_xdp(xdp.as_bytes()).expect("merges");
+    let (layout, looked_at) =
+        lay_out_counting(&template, &form, &Pitch, super::MAX_LAYOUT_NODES).expect("lays out");
+    // The page area, its content area, the root subform, and the draws and subforms.
+    assert_eq!(
+        layout.pages[0].nodes.len(),
+        count.saturating_mul(2).saturating_add(3)
+    );
+    looked_at
+}
+
+/// XFA 3.3 states no limit on a page's objects (pages 264 and 277), so the layout's work is a
+/// resource question (principle 3): finding a node's members may not cost a look at every node
+/// placed before it, nor a look at every child of the Form DOM node once per template member, or
+/// a page within [`super::MAX_LAYOUT_NODES`] costs its square (2489-Z01). Doubling the page at
+/// most doubles the nodes looked at.
+#[test]
+fn a_wide_positioned_subform_lays_out_in_linear_work() {
+    let small = looked_at_on_a_wide_page(1 << 11);
+    let large = looked_at_on_a_wide_page(1 << 12);
+    assert!(
+        large <= 2 * small + 16,
+        "{small} nodes looked at for 2^11 members a kind, {large} for 2^12"
     );
 }

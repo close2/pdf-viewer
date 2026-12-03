@@ -2020,6 +2020,7 @@ dependencies = [
  "viewer-confined",
  "viewer-core",
  "xfa-barcode",
+ "xfa-form",
 ]
 
 [[package]]

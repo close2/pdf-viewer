@@ -137,15 +137,22 @@ impl FormDom {
         Merge::new(template, data).run()
     }
 
-    /// Merges the template and the data of one XDP document's bytes — §K.2's whole resource in
-    /// its stream form — the entry point for bytes nobody has checked (`fuzz/`'s `xfa_merge`).
+    /// Merges the template and the data of one XDP document's bytes — a form's whole resource
+    /// as one document — the entry point for bytes nobody has checked (`fuzz/`'s `xfa_merge`).
     /// A `datasets` element is optional: without one the merge is empty.
     ///
     /// # Errors
     ///
-    /// [`MergeError`]: bytes that are not XML this module reads, no `template` element, or a
-    /// merge [`FormDom::merge`] refuses.
+    /// [`MergeError`]: bytes past [`crate::MAX_PACKET_BYTES`], bytes that are not XML this
+    /// module reads, no `template` element, or a merge [`FormDom::merge`] refuses.
     pub fn from_xdp(bytes: &[u8]) -> Result<Self, MergeError> {
+        if bytes.len() > crate::MAX_PACKET_BYTES {
+            return Err(PacketError::TooLarge {
+                packet: "XDP",
+                bytes: bytes.len(),
+            }
+            .into());
+        }
         let tree = xml::parse(bytes).map_err(|error| PacketError::Xml {
             packet: "XDP",
             error,
@@ -1338,6 +1345,20 @@ mod tests {
         assert!(matches!(
             FormDom::from_xdp(b"<form/>"),
             Err(MergeError::Unread(_))
+        ));
+    }
+
+    /// `from_xdp` is the entry for bytes nobody has checked, so it holds the packet bound itself
+    /// and refuses by name before reading (2489-Z08).
+    #[test]
+    fn an_xdp_past_the_bound_is_refused_before_it_is_read() {
+        let bytes = vec![b' '; crate::MAX_PACKET_BYTES + 1];
+        assert!(matches!(
+            FormDom::from_xdp(&bytes),
+            Err(MergeError::Unread(crate::PacketError::TooLarge {
+                packet: "XDP",
+                bytes: _,
+            }))
         ));
     }
 }

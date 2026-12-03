@@ -244,6 +244,9 @@ pub static MAPPING: &[Mapped] = &[
     // An XFA packet's undefined reference: the packet crosses as written, as an XMP packet's
     // does, and the output's own check refuses by the class's name (ADR 3795).
     base("model/xfa-reference-undefined"),
+    // An XFA `config` packet that did not read: the packet crosses as written, and the output's
+    // own check refuses by the class's name, as for the reference above (ADR 4384).
+    base("model/xfa-config-unreadable"),
     base("model/measurement-entry-unusable"),
     // A localeSet's unnamed locale, a collection's split or folder entry, a structure element's
     // span or writing mode, a page's `/BoxColorInfo`: each outside content, so the whole-file

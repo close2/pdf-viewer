@@ -261,11 +261,17 @@ impl Resource {
         record_template_repairs(document, template_id, noted);
         // A `config` packet that is stated and does not read leaves the form without its
         // configured locale and with page 509's and page 1340's defaults, rather than refusing
-        // the fields that need neither.
-        let config = match named("config").map(|id| packet_tree(document, id, "config")) {
-            Some(Ok(tree)) => Some(tree),
-            _ => None,
-        };
+        // the fields that need neither, and is recorded at its stream (review 2489-Z11).
+        let config = named("config").and_then(|id| {
+            packet_tree(document, id, "config")
+                .inspect_err(|_| {
+                    document.record_repair(
+                        &crate::repair::XFA_CONFIG_UNREADABLE,
+                        pdf_syntax::Site::Object(id),
+                    );
+                })
+                .ok()
+        });
         Ok(Self {
             template,
             datasets: Datasets::new(text, tree, datasets),

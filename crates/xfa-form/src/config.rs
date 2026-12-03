@@ -12,7 +12,7 @@
 //! - **Page 1340's `validate`**: the activities before which validations run; `preSave` is the
 //!   one that makes a save a moment the null test is run at, and the default is `preSubmit` alone.
 //!   Page 1340's note has the Acrobat family look under `acrobat` and fall back to `present`, and
-//!   this program, a PDF viewer reading the PDF form, does the same.
+//!   this crate does the same, for a host that presents the form as the Acrobat family does.
 //! - **Page 386's `validationMessaging`**: how the messages of a validation are presented.
 //!
 //! **Every `common` element's `data` is read.** XFA 3.3 places `common` under each application's

@@ -1,7 +1,7 @@
 //! XFA 3.3's template, read as far as binding a field to its data and writing that data needs.
 //!
-//! The template is §K.2's "form template, which describes the characteristics of the form,
-//! including its fields, calculations, validations, and formatting". This module reads its
+//! The template is the packet that describes the form's characteristics — its fields, its
+//! calculations, its validations and its formatting (XFA 3.3 chapter 2). This module reads its
 //! containers — `subform`, `subformSet`, `field`, `exclGroup`, `area`, `pageSet`, `pageArea` —
 //! with each one's name, its `scope`, its `bind`, its `ui`, its `items`, its `occur`, its
 //! `value`'s type, its `locale`, the pictures of its `ui`, `bind` and `validate` and its

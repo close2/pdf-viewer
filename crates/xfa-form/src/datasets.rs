@@ -1,17 +1,18 @@
-//! The `datasets` packet: §K.2's data, "which represents the state of the form", read and kept
-//! consistent with the `/V` entries a save writes.
+//! The `datasets` packet: the form's data, read, and written back where a host changes a field's
+//! value.
 //!
-//! §K.2's first writer rule binds this program the moment it saves a hybrid file:
+//! A host that holds a form's field values outside the packet — a viewer's widgets, a document
+//! format's own field objects — and keeps the packet consistent with them hands each changed
+//! value to [`Datasets::keep`] as a [`Change`], named by the field's SOM expression. What
+//! obliges a host to keep the two consistent is its own format's rule, and it is stated where
+//! that format is read (for this workspace, `pdf_model::xfa`). Here the obligation is XFA 3.3's
+//! data binding run backwards: a value written to a field is written to the data value that
+//! field binds (chapter 4).
 //!
-//! > PDF interactive form field objects shall be present for each field specified in the XFA
-//! > resource. The XFA field values shall be consistent with the corresponding V entries of the
-//! > PDF field objects.
-//!
-//! So a value written to a field's `/V` is written to the data value that field binds as well
-//! (RFC 0011 section 5, step 2; ADR 2396). The packet is spliced, not re-serialised: the data
-//! values a person changed get new content, a data value the binding needs and the packet lacks
-//! is appended to its data group — which is where chapter 4's re-normalisation puts one (page
-//! 210) — and every other byte is the producer's.
+//! The packet is spliced, not re-serialised: the data values a person changed get new content, a
+//! data value the binding needs and the packet lacks is appended to its data group — which is
+//! where chapter 4's re-normalisation puts one (page 210) — and every other byte is the
+//! producer's.
 
 use std::fmt::Write as _;
 
@@ -22,19 +23,24 @@ use super::picture::{self, Category};
 use super::template::{Binding, Class, Container, FormatTest, Template};
 use super::xml::{self, Tree};
 
-/// A value a save writes to a field's `/V`, in the terms its data value needs.
+/// A field's new value, in the terms of the data value it binds (XFA 3.3 chapter 4).
+///
+/// Which of these a host's own representation of a value is — and so what a button's on value
+/// is called in the host's format — is the host's to decide; this crate reads only the XFA side.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
-    /// A text string: a text field's value, or a single choice's export value.
+    /// Text: a text, numeric or date-and-time field's value as a person typed it, or the one
+    /// value of a choice list.
     Text(String),
-    /// An array of text strings: a choice field with several items selected (Table 233).
+    /// Several values: a `choiceList` with `open="multiSelect"`, one per selected item (page 198).
     Choices(Vec<String>),
-    /// A button turned on, with the export value of the widget that is on — Table 230's `/Opt`
-    /// entry for it where the field states one, its appearance state's name where it does not.
+    /// A button turned on, with its on value: a `checkButton`'s first `items` value, or the on
+    /// value of the exclusion group's button that is on (pages 195–197 and 759).
     On(String),
-    /// A button turned off: §12.7.5.2.3's `Off`.
+    /// A button turned off: a `checkButton`'s second `items` value, or an exclusion group with no
+    /// button on.
     Off,
-    /// No value: the `/V` removed, as §12.7.6.3's reset does where there is no `/DV`.
+    /// No value: the field emptied.
     Cleared,
 }
 
@@ -53,7 +59,8 @@ pub struct Datasets {
 pub struct Kept {
     /// The whole packet (or the whole resource stream it is inside), spliced.
     pub text: Option<String>,
-    /// The PDF field name and the sentence saying why its data value was not written.
+    /// The field as the change named it, and the sentence saying why its data value was not
+    /// written.
     pub unkept: Vec<(String, String)>,
 }
 
@@ -190,8 +197,8 @@ impl Datasets {
 
     /// Writes each changed field's value into the data value it binds.
     ///
-    /// `changes` are PDF field names — §12.7.4.2's qualified names, which an XFAF form makes SOM
-    /// expressions (XFA 3.3 page 72) — with what the save writes to each `/V`; `locales` are the
+    /// `changes` name each field by a SOM expression — an XFAF form's field names are SOM
+    /// expressions (XFA 3.3 chapter 2, *Field Names*, page 72) — with its new value; `locales` are the
     /// form's, which a numeric, date or time field's value is canonicalised in (ADR 2414);
     /// `config` is the form's `config` packet, whose default bind pictures a field with none of
     /// its own is written by, and whose extended mapping rules this program does not carry out
@@ -466,7 +473,7 @@ enum Content {
     Values(Vec<String>),
 }
 
-/// What a container's data value holds for a `/V`, by the container's `ui`.
+/// What a container's data value holds for a [`Change`], by the container's `ui`.
 ///
 /// - A check button's value is the first of its `items` when on and the second when off, an
 ///   absent one being empty (XFA 3.3's `checkButton`, page 759).
@@ -483,7 +490,7 @@ fn content(
     container: &Container,
     entered: &Change,
 ) -> Result<Content, String> {
-    let mismatch = || "its /V is not the kind of value its XFA field holds".to_owned();
+    let mismatch = || "its value is not the kind of value its XFA field holds".to_owned();
     if container.class == Class::ExclGroup {
         return match entered {
             Change::On(export) => {
@@ -546,7 +553,7 @@ fn content(
             _,
         ) => Err(mismatch()),
         (other, _) => Err(format!(
-            "its XFA {other} holds a value no /V of this program's writes"
+            "its XFA {other} holds a value no change of this crate's writes"
         )),
     }
 }
@@ -732,8 +739,8 @@ pub fn format_test(container: &Container, locales: &LocaleSet, canonical: &Canon
 ///   and accepted as typed where it is already canonical. Page 166 adds that a number is
 ///   localised only where the `ui` is `numericEdit`, so a `float` or `decimal` elsewhere is not.
 /// - **Page 156's exception**: in a `numericEdit` field, text that is not a number counts as
-///   zero. Writing zero beside a `/V` that says otherwise is not §K.2's consistency, so such
-///   a field is named and not written.
+///   zero. Writing zero beside a host's value that says otherwise would not keep the two
+///   consistent, so such a field is named and not written.
 /// - A `dateTime` with no picture is written where it is already canonical and named otherwise:
 ///   Rule 4 (page 165) joins the default date and time pictures with a `T` and page 1156 with a
 ///   space, and this program does not choose between them for a person's input.
@@ -751,8 +758,9 @@ fn canonicalized(
         if numeric && !canonical::is_number(value) {
             return Err(Cannot {
                 reason: format!(
-                    "its /V {value:?} is not a number, which XFA 3.3 page 156 evaluates as zero \
-                     in a numeric field, and a zero beside that /V would not be consistent with it"
+                    "its value {value:?} is not a number, which XFA 3.3 page 156 evaluates as zero \
+                     in a numeric field, and a zero beside that value would not be consistent \
+                     with it"
                 ),
                 not_a_number: true,
             });
@@ -773,7 +781,7 @@ fn canonicalized(
         Some("dateTime") if canonical::is_date_time(value) => return Ok(value.to_owned()),
         Some("dateTime") => {
             return Err(format!(
-                "its /V {value:?} is a date-time typed with no edit picture, which XFA 3.3 reads \
+                "its value {value:?} is a date-time typed with no edit picture, which XFA 3.3 reads \
                  by a default page 165 joins with a T and page 1156 with a space"
             )
             .into());
