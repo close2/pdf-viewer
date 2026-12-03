@@ -1,0 +1,264 @@
+[
+ {
+  "id": "2489-Z01",
+  "kind": "resource-bound",
+  "severity": "high",
+  "principle": "CLAUDE.md principles 2 and 3 (a budget that bounds time, not only count)",
+  "clauses": [
+   "XFA 3.3 p. 264",
+   "XFA 3.3 p. 277"
+  ],
+  "summary": "The positioned layout is quadratic in the nodes of a page. `close` finds a node's members by scanning every node placed so far (`self.nodes.iter().filter(|node| node.parent == Some(at))`), once per node closed, and `lay_members` collects each template member's instances by scanning every Form DOM child of the node, once per member. `MAX_LAYOUT_NODES` (2^20) bounds the count, not the work: a positioned root holding the merge's own bound of 2^18 fields, or 2^20 draws from a template within `xml::MAX_ELEMENTS`, costs on the order of 10^10 to 5*10^11 comparisons. ADR 4278 calls the budget the principle-3 guard. No fuzz target reaches `lay_out` (`fuzz/fuzz_targets` has `xfa_merge` and `xfa_barcode` only). Nothing calls `lay_out` outside its tests today; the conversion slice (todo/78 section 4b, slice 1) puts it on page one's path.",
+  "code": "crates/xfa-form/src/layout.rs:495-501 (members' extents by a scan of every node), 349-358 (instances by a scan of every child per member), 48-54 (MAX_LAYOUT_NODES), 621-630 (push)",
+  "source": "Read here. The two scans are the only way a node's children are found; no child list is kept on `Node`.",
+  "failing_test": "xfa-form `layout::tests`: `a_wide_positioned_subform_lays_out_in_linear_work`: a root subform with 2^14 and then 2^15 sibling `draw`s, each `w=\"1pt\" h=\"1pt\"`, laid out under a `TextMetrics` that counts nothing; assert the count of node visits (an instrumented counter under cfg(test)) at most doubles. Today it quadruples.",
+  "change": "Keep each layout node's children as it is opened (a `Vec<usize>` per node, or a running max of right and bottom on the parent updated in `close`), and group a node's Form DOM children by template once per `lay_members` call. Add a `xfa_layout` fuzz target over `from_xdp` plus `lay_out` with a fixed-pitch `TextMetrics`.",
+  "execution": "not run: round 2489 is read-only and builds nothing",
+  "remaining": "",
+  "fix_group": "G1-layout-bounds"
+ },
+ {
+  "id": "2489-Z02",
+  "kind": "spec-divergence",
+  "severity": "medium",
+  "principle": "CLAUDE.md principle 5; layout.rs's own 'what it does not place yet is said, never guessed'",
+  "clauses": [
+   "XFA 3.3 p. 275",
+   "XFA 3.3 pp. 1512 and 1515-1517 (Appendix B)",
+   "XFA 3.3 p. 164 (Rule 3)"
+  ],
+  "summary": "A field's content is laid out as its raw bound value whatever its `ui`. Appendix B gives a field containing a check box or radio button the natural size 'content + caption + margins' where the content is the check button's `size` (default 10pt, p. 1512), a button field 'caption + margins' (p. 1515), an image field its image (p. 1516), and a barcode a size set by its symbology (p. 1512). `lay_container` takes `node.value` as text for every `Class::Field`, so a growable check box bound to `1` is one character wide, a growable button field's value is set as text, and an image field's base64 data becomes text runs as wide as the data. Rule 3 (p. 164) displays a field through its output picture clause; the layout sizes the canonical value (a date field's `2024-01-31` rather than its `MM/DD/YYYY` display). None of these is declined.",
+  "code": "crates/xfa-form/src/layout.rs:390-392 (text = the value for every field), 479-492 (the text measured); crates/xfa-form/src/template.rs:519-521 (`ui` is read and not consulted by the layout)",
+  "source": "Read here against Appendix B pp. 1511-1517 and p. 164.",
+  "failing_test": "xfa-form `layout::tests`: `a_check_box_field_takes_its_check_button_size_not_its_value_s_text`: `<field name=\"C\" x=\"1in\" y=\"1in\"><ui><checkButton size=\"12pt\"/></ui></field>` with data `<A><C>1</C></A>`; expect an extent of 12 by 12 points and no text run (p. 1512). And `an_image_field_s_value_is_no_text_run`: `<ui><imageEdit/></ui>` with base64 data; expect no text run, or a decline naming the image.",
+  "change": "Until each `ui` is laid out, decline a field whose `ui` is not `textEdit`/`numericEdit`/`dateTimeEdit`/`choiceList` (or absent) by name; size a `checkButton` from its `size`; and format a field's text through its format picture (`picture::format` exists) before it is measured, declining where the picture refuses.",
+  "execution": "not run: round 2489 is read-only and builds nothing",
+  "remaining": "",
+  "fix_group": "G2-layout-content"
+ },
+ {
+  "id": "2489-Z03",
+  "kind": "spec-divergence",
+  "severity": "medium",
+  "principle": "CLAUDE.md principle 5",
+  "clauses": [
+   "XFA 3.3 p. 276",
+   "XFA 3.3 pp. 1513-1514 (Appendix B)",
+   "XFA 3.3 p. 265"
+  ],
+  "summary": "`Fixed::Other` lumps every draw content but `text` with the geometric figures: `exData` (rich text), `image`, and the typed values a draw may hold (`integer`, `decimal`, `float`, `date`, `time`, `dateTime`, `boolean`). The layout gives all of them `grows: false`, so a draw with no `w` or `h` takes its minimum and shows no text. Page 276 names arcs and rectangles as what does not grow; Appendix B gives a 'draw containing image' and a 'draw containing text' 'growable? Yes' with natural size 'content + caption + margins' (pp. 1513-1514). A Designer-style `<draw w=\"100mm\" minH=\"5mm\"><value><exData contentType=\"text/html\">...` is laid out 5 mm tall whatever its text, and nothing is declined. (Page 265 makes `w` and `h` mandatory for images and figures and lets an absent one be inferred, so the image case is the spec's own tension; the rich-text and typed-value cases are not.)",
+  "code": "crates/xfa-form/src/template/geometry.rs:274-284 (Fixed), 304-311 (every non-`text` content is Other); crates/xfa-form/src/layout.rs:428-434 (Other does not grow), 578-580 (minimum taken)",
+  "source": "Read here against p. 276 and Appendix B.",
+  "failing_test": "xfa-form `layout::tests`: `a_typed_value_draw_grows_like_text`: `<draw name=\"D\"><value><integer>12345</integer></value></draw>` under the fixed-pitch metrics; expect the extent of the text `12345` (p. 1514), not 0 by 0. And `a_rich_text_draw_is_declined_until_rich_text_is_read`: an `exData` draw with no `h`; expect a decline naming it.",
+  "change": "Split `Fixed` into figure (`arc`, `line`, `rectangle`), image, rich text and typed text; lay typed values as text, and decline rich text and images by name until their slices land.",
+  "execution": "not run: round 2489 is read-only and builds nothing",
+  "remaining": "",
+  "fix_group": "G2-layout-content"
+ },
+ {
+  "id": "2489-Z04",
+  "kind": "spec-divergence",
+  "severity": "medium",
+  "principle": "layout.rs's own contract ('what it does not place yet is said, never guessed'); CLAUDE.md principle 5",
+  "clauses": [
+   "XFA 3.3 p. 278 (Example 8.6)",
+   "XFA 3.3 p. 800 (para)",
+   "XFA 3.3 pp. 1514-1517"
+  ],
+  "summary": "A stated `caption` or `para` is laid out as if absent, and said nowhere. Appendix B's natural size of a field or a text draw is 'content + caption + margins', and Example 8.6 (p. 278) places a growable field's text above a caption region reserved by `caption reserve=\"1cm\"`, aligned by `para vAlign=\"bottom\"`. The layout reads neither: a captioned growable field is sized to its value alone and its text placed at the content region's top-left; a `para hAlign=\"center\"` or `right` (p. 800's values) puts the text at the left; `para marginLeft`, `spaceAbove` and `lineHeight` are dropped. ADR 4278 says `para` is the text slice's and todo/78 section 4b lists captions under drawing, but the module comment promises a decline for what it does not place, and these change the geometry of a valid template, not only what is drawn.",
+  "code": "crates/xfa-form/src/layout.rs:30-34 (the contract), 479-563 (`close`: text at content.x and content.y, no caption reserve); crates/xfa-form/src/template/geometry.rs (no `caption` or `para` read)",
+  "source": "Read here against Example 8.6 and the para reference.",
+  "failing_test": "xfa-form `layout::tests`: `example_8_6_places_the_text_above_the_caption_region`: Example 8.6's field (`x=\"2cm\" y=\"2cm\" w=\"15cm\"`, `para vAlign=\"bottom\"`, `caption placement=\"bottom\" reserve=\"1cm\"`) with five lines of data; expect the field's height to be the lines' height plus 1 cm and the last baseline above the caption region, or, until captions are read, a decline naming `FieldA`.",
+  "change": "Read `caption`'s `placement` and `reserve` and `para`'s alignments into the template now, and decline a container stating a non-default one until the text slice lays it out.",
+  "execution": "not run: round 2489 is read-only and builds nothing",
+  "remaining": "",
+  "fix_group": "G2-layout-content"
+ },
+ {
+  "id": "2489-Z05",
+  "kind": "spec-divergence",
+  "severity": "medium",
+  "principle": "CLAUDE.md principle 5",
+  "clauses": [
+   "XFA 3.3 p. 182",
+   "XFA 3.3 p. 172 (empty merge)"
+  ],
+  "summary": "A field's default value never reaches the Form DOM. Page 182: the template may give any field a default value, which initialises the field whenever the data does not fill it. `Container` holds no default (it reads the `value`'s content type, `value_type`, and not its content), and `make` gives a node a value only from a bound data value. So an unbound field, and every field of an empty merge, carries no value, and the layout draws an empty, zero-content field where the template states text. `outline()`, which tests compare to the specification's figures, cannot show a default either.",
+  "code": "crates/xfa-form/src/merge.rs:822-825 (value only from data); crates/xfa-form/src/template.rs:531-533 (value_type read, content not)",
+  "source": "Read here against p. 182.",
+  "failing_test": "xfa-form `merge::tests`: `an_unbound_field_takes_its_template_default`: `<subform name=\"A\"><field name=\"F\"><value><text>none given</text></value></field></subform>` merged with data `<A/>`; expect `F[0] = \"none given\"` in `outline()` (p. 182). The same template in an empty merge gives the same.",
+  "change": "Read the field's `value` content as its default in `Template::read` and use it in `make` where no data value is bound.",
+  "execution": "not run: round 2489 is read-only and builds nothing",
+  "remaining": "",
+  "fix_group": "G3-template-reading"
+ },
+ {
+  "id": "2489-Z06",
+  "kind": "spec-divergence",
+  "severity": "medium",
+  "principle": "CLAUDE.md principle 5; trap 5 (a construction not followed is named)",
+  "clauses": [
+   "XFA 3.3 pp. 225-227 (Prototypes, Example 6.4)"
+  ],
+  "summary": "Prototype references are not resolved, noted or declined anywhere. Pages 225-227 let any template element take its properties from a prototype by `use` (`#ID` or a SOM expression) or `usehref`, resolved when the Template DOM loads. `xfa-form` reads neither attribute: a field whose `font` is Example 6.4's `use=\"#HELV-RED\"` is laid out in Courier 10; a container whose `occur`, `margin`, `w`/`h` or `presence` comes from a prototype is merged and laid out with the defaults. `Template::dynamic` reads `occur` from the element alone, so a template whose varying `occur` is a prototype's is classed static, which the redaction (`redaction.rs:105`) and the static half rely on. todo/78 has no slice for prototypes.",
+  "code": "crates/xfa-form/src/template.rs:652-734 (read: no `use`/`usehref`), 842-850 (`dynamic`); crates/xfa-form/src/template/geometry.rs:149-217, 247-271 (box model and font from the element alone)",
+  "source": "Read here; `grep -rn proto crates/xfa-form crates/pdf-model/src/xfa doc/todo/78*` finds nothing.",
+  "failing_test": "xfa-form `template` tests: `example_6_4_a_font_prototype_is_used`: Example 6.4's `proto` font and a field `<font use=\"#HELV-RED\"/>`; expect the field's `Font` typeface Helvetica (p. 227). And `a_prototype_s_varying_occur_makes_the_template_dynamic`: `<subform use=\"#P\">` with `<proto><subform id=\"P\"><occur max=\"-1\"/></subform></proto>`; expect `dynamic()` to be `Some`.",
+  "change": "Until prototypes are resolved, note a non-empty `use` or `usehref` and have `dynamic()` (and the layout) decline such a template by name; then resolve internal `use` references at read, under a depth bound.",
+  "execution": "not run: round 2489 is read-only and builds nothing",
+  "remaining": "",
+  "fix_group": "G3-template-reading"
+ },
+ {
+  "id": "2489-Z07",
+  "kind": "architecture",
+  "severity": "medium",
+  "principle": "doc/questions/A1607 ('names no PDF object'; good code ranks above the shape); ADR 4277",
+  "clauses": [
+   "ISO 32000-2 §K.2"
+  ],
+  "summary": "PDF semantics live in the crate A1607 gives no PDF type. `datasets::Change` is written in ISO 32000-2's terms (a `/V`, Table 230's `/Opt`, §12.7.5.2.3's `Off`, §12.7.6.3's reset), `Kept.unkept` is keyed by 'the PDF field name', `Datasets` exists to keep §K.2's writer rule (its module comment quotes §K.2), `template::event::Submit` carries `embed_pdf` and a `pdf` packet default, and `config`'s module comment decides for 'this program, a PDF viewer'. The boundary gate reads only the dependency graph, so it passes. Another viewer taking the crate (A1607's reason for it) gets an API whose vocabulary is another program's file format.",
+  "code": "crates/xfa-form/src/datasets.rs:1-14, 24-38 (Change), 51-57 (Kept), 193; crates/xfa-form/src/template/event.rs:25-27, 69-81; crates/xfa-form/src/config.rs:13-15; tools/conformance/tests/xfa_form_boundary.rs:64-79",
+  "source": "Read here.",
+  "failing_test": "tools/conformance `xfa_form_boundary`: `the_xfa_crate_s_documentation_cites_no_iso_32000_clause`: no `§` followed by a digit and no `/V` in `crates/xfa-form/src` outside `lib.rs`'s statement of the boundary. It fails today on datasets.rs and xml.rs:586.",
+  "change": "State `Change` in XFA's terms (a data value's text, a list of values, an item's on and off values, null) and keep the mapping from a field's `/V` and the §K.2 rule in `pdf_model::xfa`; name `unkept` by SOM expression. Where that costs clarity, A1607 asks for a Q file rather than a bend.",
+  "execution": "not run: round 2489 is read-only and builds nothing",
+  "remaining": "",
+  "fix_group": "G4-crate-boundary"
+ },
+ {
+  "id": "2489-Z08",
+  "kind": "resource-bound",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 3",
+  "clauses": [
+   "XML 1.0 section 3.1"
+  ],
+  "summary": "The crate's own entry points for unchecked bytes hold no size bound. `FormDom::from_xdp` is documented as 'the entry point for bytes nobody has checked' and `xml::parse` is public, yet neither compares its input with `MAX_PACKET_BYTES`, and no code in the crate constructs `PacketError::TooLarge`: the bound is a sentence telling the host to hold it. Within one packet the number of attributes of one element is bounded only by the bytes (`attribute()` is a linear search). Review 2318-X02 is about where `pdf-model` compares the bound; this is about the crate A1607 wants other viewers, and a C ABI, to call.",
+  "code": "crates/xfa-form/src/merge.rs:140-152; crates/xfa-form/src/xml.rs:320-323, 357-375; crates/xfa-form/src/packet.rs:5-11, 23-30",
+  "source": "Read here; `grep -rn TooLarge crates/xfa-form/src` finds only the variant.",
+  "failing_test": "xfa-form `xml` tests: `a_packet_past_the_bound_is_refused_before_it_is_read`: `parse(&vec![b' '; MAX_PACKET_BYTES + 1])` returns a too-large error; and `from_xdp` of the same returns `MergeError::Unread(PacketError::TooLarge { .. })`.",
+  "change": "Check `bytes.len()` against `MAX_PACKET_BYTES` at the top of `xml::parse`, and bound attributes per element.",
+  "execution": "not run: round 2489 is read-only and builds nothing",
+  "remaining": "",
+  "fix_group": "G1-layout-bounds"
+ },
+ {
+  "id": "2489-Z09",
+  "kind": "silent-repair",
+  "severity": "low",
+  "principle": "ADR 3477 (every repair reaches the validator); XML 1.0 well-formedness",
+  "clauses": [
+   "XML 1.0 section 3.1 (WFC Unique Att Spec)",
+   "XML 1.0 section 4.1 (CharRef, WFC Legal Character)"
+  ],
+  "summary": "Three well-formedness violations are accepted without a note. (a) Duplicate attributes are kept and `attribute()` answers the first, so `presence=\"visible\" presence=\"hidden\"` reads visible where another reader may take the last; tokens.rs says they are 'left to the reader', and the reader does nothing. (b) `numeric` accepts any `char::from_u32`, so `&#0;`, `&#1;` and `&#xFFFE;`, which the Legal Character constraint refuses, are expanded silently, although `unescape_noting`'s comment says a reference that breaks Legal Character is kept and answered for. (c) `u32::from_str` and `from_str_radix` accept a leading `+`, so `&#+65;` (no CharRef production) becomes `A`.",
+  "code": "crates/xfa-form/src/xml.rs:227-232 (first attribute wins), 515-569 (unescape_noting, numeric); crates/xfa-form/src/xml/tokens.rs:18-20",
+  "source": "Read here.",
+  "failing_test": "xfa-form `xml` tests: `a_reference_to_no_legal_character_is_kept_and_answered_for`: `parse(b\"<a>&#0;&#+65;</a>\")` gives text `&#0;&#+65;` and `kept_reference` true; `a_duplicate_attribute_is_refused_or_noted`.",
+  "change": "Check the digits (`[0-9]+` or `x[0-9a-fA-F]+`) and XML's `Char` in `numeric`; refuse or note a repeated attribute name in `parse`.",
+  "execution": "not run: round 2489 is read-only and builds nothing",
+  "remaining": "",
+  "fix_group": "G5-xml-reader"
+ },
+ {
+  "id": "2489-Z10",
+  "kind": "silent-repair",
+  "severity": "low",
+  "principle": "ADR 3477; CLAUDE.md principle 4 (a doc that says what is)",
+  "clauses": [
+   "XFA 3.3 p. 265"
+  ],
+  "summary": "A `contentArea` without its mandatory `w` or `h` (p. 265) is read with its minimum or zero under a 'not a repair' comment, and nothing is noted, although it is a recovery from a template that breaks a 'mandatory'. `Noted`'s documentation still names only `occur`, `fracDigits` and `leadDigits` while `geometry` notes measurements, anchors and font sizes under the same class.",
+  "code": "crates/xfa-form/src/template/geometry.rs:339-343; crates/xfa-form/src/template.rs:35-39",
+  "source": "Read here.",
+  "failing_test": "xfa-form `template` tests: `a_content_area_without_a_size_is_noted`: `Template::read_noting` of a page area whose `contentArea` states no `h`; expect a `Noted` class in the list.",
+  "change": "Add `Noted::MandatoryAbsent` (or reuse `AttributeUnusable`) at the inference, and rewrite `Noted`'s documentation to list what it covers.",
+  "execution": "not run: round 2489 is read-only and builds nothing",
+  "remaining": "",
+  "fix_group": "G5-xml-reader"
+ },
+ {
+  "id": "2489-Z11",
+  "kind": "security",
+  "severity": "medium",
+  "principle": "doc/questions/A834 (removed, never covered); ISO 32000-2 §12.5.6.23; redaction.rs's own 'an uncertain splice is never written'",
+  "clauses": [
+   "ISO 32000-2 §12.5.6.23",
+   "ISO 32000-2 §K.2"
+  ],
+  "summary": "Two uncertainties pass the redaction's certainty rule. (a) In the array form, packets are found by the first entry of each name; a second `datasets` (or `form`, or `template`) entry is never read, so a value it holds survives a redaction that reports `Spliced`. The stream form takes `first(\"datasets\")` the same way. (b) A `config` packet that is stated and does not decode or parse is dropped silently (`_ => None`), the default `Config` follows, and `config.unfollowed()` then cannot see mapping rules the packet states, so the redaction proceeds as if there were none instead of going whole.",
+  "code": "crates/pdf-model/src/xfa.rs:229-242 (named: first match), 263-266 (config dropped); crates/pdf-model/src/xfa/redaction.rs:108-110, 155-168, 178-190",
+  "source": "Read here.",
+  "failing_test": "pdf-model `xfa::redaction` tests: `a_second_datasets_packet_sends_the_resource_whole`: an array `[(datasets) 5 0 R (template) 6 0 R (datasets) 7 0 R]` where 7 holds the redacted field's value; expect `Redacted::Whole`. And `an_unreadable_config_sends_the_resource_whole`: a `config` packet of malformed XML; expect `Whole` naming it.",
+  "change": "In `redacted`, go whole where a packet name repeats or a stated `config` does not read; record the dropped config at its stream as a repair.",
+  "execution": "not run: round 2489 is read-only and builds nothing",
+  "remaining": "",
+  "fix_group": "G6-pdf-side"
+ },
+ {
+  "id": "2489-Z12",
+  "kind": "documentation",
+  "severity": "low",
+  "principle": "ADR 2877 and xfa-form's lib.rs ('cited by page and paraphrased, never quoted'); doc/third-party-data.md",
+  "clauses": [
+   "XFA 3.3 pp. 859, 861, 149, 954"
+  ],
+  "summary": "XFA 3.3's prose is quoted verbatim in code comments: package.rs quotes page 859 ('the data is packaged in XDP format, as described in XDP Specification', checked against doc/md line 34879), page 149 and page 861 ('all data elements ...'); template/event.rs:60 quotes page 861's 'All data elements are submitted to the host'; locale.rs:52 quotes page 954. ADR 2877 says XFA 3.3's notice permits no reproduction of its prose and that it is never quoted; `xfa_citations` checks only blockquotes, so inline quotation marks pass.",
+  "code": "crates/pdf-model/src/xfa/package.rs:10-11, 22-24, 30-31; crates/xfa-form/src/template/event.rs:60; crates/xfa-form/src/locale.rs:52-53",
+  "source": "Read here; the sentences are verbatim in doc/md/XFA-3_3.md.",
+  "failing_test": "tools/conformance `xfa_citations`: `no_xfa_sentence_is_quoted_inline`: a quoted run of eight or more words in a comment that cites an XFA page and appears verbatim in XFA-3_3.md fails. It fails today on the five sites.",
+  "change": "Paraphrase the five sentences; extend the gate.",
+  "execution": "not run: round 2489 is read-only and builds nothing",
+  "remaining": "",
+  "fix_group": "G7-docs"
+ },
+ {
+  "id": "2489-Z13",
+  "kind": "architecture",
+  "severity": "low",
+  "principle": "doc/questions/A1607 (a layout another viewer can take; scripts change data through an interface)",
+  "clauses": [],
+  "summary": "The layout tree names Form DOM nodes a host cannot read. `Source::Container { template, form }` carries a Form DOM index, but `FormNode` and `FormDom::nodes` are `pub(crate)`, and `FormDom` exposes only counts, `declined`, and `outline()`. A host drawing a check box's state, a choice list's selection or a widget it must hit-test, or the 'scripts through data' interface A1607 asks for, has no way from the tree to the node's value, data or instance. The page area's node also has a zero extent: `medium` (p. 780, the page's `short`, `long` and `orientation`) is not read, so the tree's page has no size.",
+  "code": "crates/xfa-form/src/merge.rs:98-117, 170-173; crates/xfa-form/src/layout.rs:124-138, 284-291",
+  "source": "Read here.",
+  "failing_test": "xfa-form `layout::tests`: `a_page_takes_its_medium_s_size`: a page area with `<medium short=\"8.5in\" long=\"11in\"/>`; expect the page node's extent 612 by 792 points (p. 780).",
+  "change": "Give `FormDom` a public read-only node view (value, instance, matched, presence, parent) indexed as the layout's `Source` is; read `medium` into the page node.",
+  "execution": "not run: round 2489 is read-only and builds nothing",
+  "remaining": "",
+  "fix_group": "G4-crate-boundary"
+ },
+ {
+  "id": "2489-Z14",
+  "kind": "spec-divergence",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 5",
+  "clauses": [
+   "XFA 3.3 p. 1046 (time zone)",
+   "XFA 3.3 p. 1185 (Example 26.37)"
+  ],
+  "summary": "Two departures in the canonical and picture readers, found by a Sonnet subagent and checked here. (a) `canonical::time` takes the zone from the first `Z`, `+` or `-` and, where it is not exactly `Z`, drops its first character without checking it is a sign, so `192045.321Z0100` and `19:20:45Z01` read as times with a zone; page 1046's zone is `Z`, `+HH[MM]` or `-HH[MM]`. (b) `format` writes a `null{}` clause for any empty value, so a non-null empty text gets the null clause's output (Example 26.37's `n/a`), because the data model holds null as the empty string; the comment says so but no decline or note marks the difference.",
+  "code": "crates/xfa-form/src/canonical.rs:195-200, 241-260; crates/xfa-form/src/picture/format.rs:56-65",
+  "source": "Subagent's reading, both verified here by reading the lines.",
+  "failing_test": "xfa-form `canonical` tests: `a_zone_that_is_neither_z_nor_signed_is_refused`: `time(\"192045.321Z0100\")` is `None` (p. 1046).",
+  "change": "Match the zone as `Z` exactly or a sign followed by digits; carry null distinctly from the empty string in the picture formatter's input.",
+  "execution": "not run: round 2489 is read-only and builds nothing",
+  "remaining": "",
+  "fix_group": "G5-xml-reader"
+ },
+ {
+  "id": "2489-Z15",
+  "kind": "documentation",
+  "severity": "low",
+  "principle": "CLAUDE.md 'Where knowledge lives' (navigational documents say what is)",
+  "clauses": [],
+  "summary": "doc/todo/78 section 3 still says `xfa_form` reads 'no `draw`, no geometry, no `para`, `font`, `border` or `margin`'; `template::geometry` now reads draws, the box model, `margin` and `font` (ADR 4278), and section 4b says so, so the file contradicts itself.",
+  "code": "doc/todo/78-xfa-dynamic-half-page-one-priced.md:116-120",
+  "source": "Read here.",
+  "failing_test": "none: a documentation fix. `grep -n \"no \\`draw\\`\" doc/todo/78*` returns nothing after it.",
+  "change": "Rewrite the sentence to name what is read and what is not (`para`, `border`, `caption`, `fill`, prototypes).",
+  "execution": "not run: round 2489 is read-only and builds nothing",
+  "remaining": "",
+  "fix_group": "G7-docs"
+ }
+]
