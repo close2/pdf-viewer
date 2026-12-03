@@ -277,7 +277,7 @@ impl ViewState {
             .iter()
             .map(|widget| field_name_of(document, *widget))
             .collect();
-        let accessibility = self.settle_claim(document, &mut update);
+        let accessibility = Self::settle_claim(document, &mut update);
         let unchanged = update.replacements.is_empty() && freed.is_empty();
         let (bytes, unsigned_copy) = write(&update.replacements, &freed)?;
         withheld.sort_unstable();
@@ -386,16 +386,12 @@ impl ViewState {
         (unkept, resource.before_save(&fields))
     }
 
-    /// ISO 14289's claim, settled once for this save (ADR 4346): an annotation a person added is
-    /// not filed into the structure tree (review 2505's P02), so a save that adds one writes the
-    /// catalog's packet without the identification.
-    fn settle_claim(&self, document: &Document, update: &mut Update) -> crate::pdfua::Settlement {
-        let because: &[crate::pdfua::Unshown] = if self.added.is_empty() {
-            &[]
-        } else {
-            &[crate::pdfua::Unshown::AnnotationsOutsideTree]
-        };
-        crate::pdfua::settle_update(document, because, &mut update.replacements)
+    /// ISO 14289's claim, settled once for this save (ADR 4346), from what
+    /// [`Self::write_additions`] could not show keeps it: an annotation it could not file into the
+    /// structure tree, or one a person left without `/Contents` (ADR 4358).
+    fn settle_claim(document: &Document, update: &mut Update) -> crate::pdfua::Settlement {
+        let because = std::mem::take(&mut update.unshown);
+        crate::pdfua::settle_update(document, &because, &mut update.replacements)
     }
 
     /// Table 258's `/Annots` operations a save of this log carries out: `Create` where a person
@@ -1042,7 +1038,37 @@ impl ViewState {
                 }
             }
         }
+        self.file_additions(document, update);
         unappeared
+    }
+
+    /// Files every added annotation into the structure tree of a document that claims PDF/UA, in
+    /// this same update ([`crate::pdfua::file_annotation`], ADR 4358).
+    ///
+    /// Only where the document claims a part: the parts are what ask for every annotation in the
+    /// tree (ISO 14289-1 section 7.18.1, ISO 14289-2 section 8.9.2.1), and a tagged document that
+    /// claims nothing is left as its producer structured it. An annotation that cannot be filed,
+    /// or that a person left without `/Contents` — part 1 section 7.18.1's description, which is
+    /// theirs to write — is recorded for [`Self::settle_claim`].
+    fn file_additions(&self, document: &Document, update: &mut Update) {
+        if self.added.is_empty() || crate::pdfua::Claim::of(document).is_none() {
+            return;
+        }
+        for added in &self.added {
+            let filed = crate::pdfua::file_annotation(
+                document,
+                &mut update.replacements,
+                &mut update.next,
+                added.page,
+                added.id,
+            );
+            if filed.is_err() {
+                update.unshown(crate::pdfua::Unshown::AnnotationsOutsideTree);
+            }
+            if added.dict.get("Contents").is_none() {
+                update.unshown(crate::pdfua::Unshown::AnnotationUndescribed);
+            }
+        }
     }
 }
 
@@ -1072,6 +1098,9 @@ pub(super) struct Update {
     /// one record for the whole save, since §9.9.2's tags are distinct "in the same PDF file"
     /// and not only within one appearance stream (ADR 2832).
     subset_names: crate::variable_text::SubsetNames,
+    /// What the update did that it cannot show keeps a PDF/UA claim, for [`ViewState`]'s
+    /// settlement of it (ADR 4346).
+    unshown: Vec<crate::pdfua::Unshown>,
 }
 
 impl Update {
@@ -1085,6 +1114,14 @@ impl Update {
             owed: Vec::new(),
             modified,
             subset_names: crate::variable_text::SubsetNames::default(),
+            unshown: Vec::new(),
+        }
+    }
+
+    /// Records one thing the update cannot show keeps a PDF/UA claim, once.
+    fn unshown(&mut self, unshown: crate::pdfua::Unshown) {
+        if !self.unshown.contains(&unshown) {
+            self.unshown.push(unshown);
         }
     }
 

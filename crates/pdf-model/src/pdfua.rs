@@ -32,10 +32,17 @@
 //! [`check`] is the part of each part's requirements a reading of the document's own
 //! dictionaries can decide: the identification itself, §14.7's structure tree root and
 //! `/MarkInfo`, `dc:title` and `/DisplayDocTitle`, the annotations of part 1's section 7.18.1 and the
-//! tab order of section 7.18.3 and part 2's section 8.9.3.3, and the file specifications of part 1's section 7.11 and
+//! tab order of section 7.18.3 and part 2's section 8.9.3.3, part 2 section 8.2.5.2's one `Document`
+//! under the structure tree root, and the file specifications of part 1's section 7.11 and
 //! part 2's section 8.14.1. It does **not** read content streams, so it cannot say that all real content
 //! is tagged (part 1 section 7.1, part 2 section 8.2.2); a writer that moves content says so as an [`Unshown`]
 //! rather than leaving that to this check.
+//!
+//! # Filing what a writer adds
+//!
+//! [`file_annotation`] files an annotation a writer adds into the structure tree in the same
+//! update, so the viewer's save and `attachments --to-page` keep the claim (ADR 4358); [`check`]
+//! reads that an annotation's `/StructParent` names an element referencing it.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -43,6 +50,10 @@ use std::sync::Arc;
 use pdf_syntax::{Dictionary, Document, Name as PdfName, Object, ObjectId, Stream, tree};
 
 use crate::xmp::{self, PDFUAID, Xmp};
+
+mod filing;
+
+pub use filing::{Unfiled, file_annotation};
 
 /// The four properties of ISO 14289-1's Table 1 and ISO 14289-2's Table 1 together.
 const PROPERTIES: [&str; 4] = ["part", "rev", "amd", "corr"];
@@ -121,6 +132,14 @@ pub enum Unshown {
          8.9.2.1)"
     )]
     AnnotationsOutsideTree,
+    /// An annotation was added with no `/Contents`, and part 1 section 7.18.1 says "Any annotation
+    /// that does not have a Contents key in its dictionary shall have an alternative description";
+    /// the description is the person's to write, not this program's to compose.
+    #[error(
+        "an annotation was added with no /Contents and no alternative description (ISO 14289-1 \
+         7.18.1)"
+    )]
+    AnnotationUndescribed,
     /// Pages were carried in whose marked content the structure tree does not hold (part 1 section 7.1,
     /// part 2 section 8.2.2).
     #[error(
@@ -142,6 +161,21 @@ pub enum Unshown {
     /// (part 1 and part 2 clause 5).
     #[error("this operation writes no metadata stream, which clause 5 makes the claim's home")]
     MetadataNotCarried,
+    /// Documents were joined that do not all state the same identification, so the output can
+    /// claim no part every one of them was made to meet (part 1 and part 2 clause 5).
+    #[error(
+        "the joined documents do not all claim the same part of PDF/UA (ISO 14289-1 and ISO \
+         14289-2 clause 5), so the output claims none"
+    )]
+    SourcesClaimDifferently,
+    /// A document using the generic heading `H` was joined to one using only numbered headings,
+    /// and part 1 section 7.4.4 says "All documents shall be either strongly or weakly
+    /// structured, but not both".
+    #[error(
+        "a document using the generic heading H was joined to one using only numbered headings \
+         (ISO 14289-1 7.4.4: strongly or weakly structured, but not both)"
+    )]
+    HeadingsMixed,
     /// Content was removed from a tagged page, or a mark drawn on one, and the structure tree was
     /// not brought into line with it (part 1 section 7.1, part 2 section 8.2.2).
     #[error(
@@ -325,6 +359,67 @@ pub fn without_identification(packet: &[u8]) -> Result<Vec<u8>, xmp::WriteError>
     xmp::remove(packet, &identification())
 }
 
+/// The decoded packet of `document`'s catalog `/Metadata`, for a writer that carries it into a file
+/// of its own — `split`, `pages` and `merge` — and settles it there with [`settle_packet`].
+///
+/// `None` where the catalog names no metadata stream or its data cannot be decoded: a packet that
+/// cannot be read states no claim ([`Claim::of`]), so there is nothing of the part to carry.
+#[must_use]
+pub fn catalog_packet(document: &Document) -> Option<Vec<u8>> {
+    // not a repair: an unreadable catalog has no packet, which is the answer `None` gives.
+    let catalog = document.catalog().ok()?;
+    let stream = document.get_key(&catalog, "Metadata");
+    let stream = stream.as_stream()?;
+    Some(document.decoded_stream_data(stream)?.to_vec())
+}
+
+/// Which of part 1 section 7.4's two kinds of heading a document's structure tree uses.
+///
+/// Part 1 section 7.4.4 says "All documents shall be either strongly or weakly structured, but not
+/// both", and lets a strongly structured document use numbered headings too, so the census a
+/// writer joining documents needs is which of them use the generic `H` and which use numbered
+/// headings alone: a strongly structured document joined to one that may be weakly structured is
+/// a document this program cannot show is either.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Headings {
+    /// An element whose standard type, after §14.7.3's role map, is the generic `H`.
+    pub generic: bool,
+    /// An element whose standard type is a numbered heading, `H1` and up.
+    pub numbered: bool,
+}
+
+impl Headings {
+    /// The census of `document`'s structure tree; nothing used where it states none.
+    #[must_use]
+    pub fn of(document: &Document) -> Self {
+        let mut headings = Self::default();
+        let Some(tree) = crate::structure::Tree::of(document) else {
+            return headings;
+        };
+        for (_, child) in tree.walk(document).items {
+            let crate::structure::Child::Element(element) = child else {
+                continue;
+            };
+            match tree.standard_role(document, &element) {
+                Some(crate::structure::StandardType::UnnumberedHeading) => headings.generic = true,
+                Some(crate::structure::StandardType::Heading(_)) => headings.numbered = true,
+                _ => {}
+            }
+        }
+        headings
+    }
+
+    /// Whether documents of these censuses, joined, use the generic heading in one and numbered
+    /// headings alone in another — [`Unshown::HeadingsMixed`].
+    #[must_use]
+    pub fn mixed(censuses: &[Self]) -> bool {
+        censuses.iter().any(|census| census.generic)
+            && censuses
+                .iter()
+                .any(|census| census.numbered && !census.generic)
+    }
+}
+
 /// The four identification properties, by namespace and local name.
 fn identification() -> Vec<xmp::Name> {
     PROPERTIES
@@ -382,6 +477,13 @@ pub enum Unmet {
     /// The catalog has no `/StructTreeRoot` (ISO 32000-2 §14.7.2).
     #[error("the catalog states no /StructTreeRoot")]
     NoStructureTree,
+    /// Part 2's structure tree root does not hold one `Document` in the PDF 2.0 namespace as its
+    /// only child (ISO 14289-2 section 8.2.5.2).
+    #[error(
+        "the structure tree root's only child is not one Document in the PDF 2.0 namespace (ISO \
+         14289-2 8.2.5.2)"
+    )]
+    DocumentRoot,
     /// `/MarkInfo /Marked` is not true (ISO 32000-2 §14.7.1, Table 353).
     #[error("/MarkInfo /Marked is not true")]
     NotMarked,
@@ -397,6 +499,23 @@ pub enum Unmet {
         /// The page, counted from 1.
         page: usize,
     },
+    /// An annotation's `/StructParent` names no parent-tree entry whose element holds an object
+    /// reference to it (ISO 32000-2 §14.7.5.4, Table 358).
+    #[error(
+        "page {page}: an annotation's /StructParent names no element that references it \
+         (ISO 32000-2 14.7.5.4)"
+    )]
+    AnnotationMisfiled {
+        /// The page, counted from 1.
+        page: usize,
+    },
+    /// An annotation part 1 section 7.18.1 binds has neither `/Contents` nor an `/Alt` on its
+    /// element.
+    #[error("page {page}: an annotation has no /Contents and no /Alt (ISO 14289-1 7.18.1)")]
+    AnnotationUndescribed {
+        /// The page, counted from 1.
+        page: usize,
+    },
     /// A page with annotations states no `/Tabs` the part allows (part 1 section 7.18.3, part 2
     /// section 8.9.3.3).
     #[error("page {page}: annotations with no /Tabs the part allows")]
@@ -405,7 +524,8 @@ pub enum Unmet {
         page: usize,
     },
     /// A file specification in `/EmbeddedFiles` lacks an entry the part requires (part 1 section 7.11's
-    /// `/F` and `/UF`, part 2 section 8.14.1's `/Desc`).
+    /// `/F` and `/UF`, part 2 section 8.14.1's `/Desc`), or one a file attachment annotation names
+    /// lacks part 2 section 8.9.2.4.10's `/AFRelationship`.
     #[error("the embedded file {name:?} states no /{entry}")]
     FileSpecification {
         /// The name tree's key.
@@ -442,6 +562,8 @@ pub fn check(document: &Document, claim: &Claim) -> Vec<Unmet> {
         .is_none()
     {
         unmet.push(Unmet::NoStructureTree);
+    } else if part == 2 && !single_document_root(document) {
+        unmet.push(Unmet::DocumentRoot);
     }
     let marked = document.get_key(&catalog, "MarkInfo");
     let marked = marked
@@ -466,6 +588,24 @@ pub fn check(document: &Document, claim: &Claim) -> Vec<Unmet> {
     annotations(document, part, &mut unmet);
     file_specifications(document, &catalog, part, &mut unmet);
     unmet
+}
+
+/// ISO 14289-2 section 8.2.5.2: "The structure tree root (defined in ISO 32000-2:2020, 14.7.2) shall
+/// contain a single Document structure element as its only child, as specified in ISO
+/// 32000-2:2020, Annex L and ISO/TS 32005. The namespace for that element shall be specified as
+/// the PDF 2.0 namespace, in accordance with ISO 32000-2:2020, 14.8.6."
+///
+/// The type is read after §14.8.6.2's role mapping, which is how Annex L reads it too.
+fn single_document_root(document: &Document) -> bool {
+    let Some(tree) = crate::structure::Tree::of(document) else {
+        return false;
+    };
+    let children = tree.children(document, None);
+    let [crate::structure::Child::Element(element)] = children.as_slice() else {
+        return false;
+    };
+    tree.standard_role(document, element) == Some(crate::structure::StandardType::Document)
+        && tree.in_pdf_2_0_namespace(document, element)
 }
 
 /// Table 167's bits that part 1 section 7.18.1 and part 2 section 8.9.2.2 read.
@@ -493,15 +633,11 @@ fn annotations(document: &Document, part: u32, unmet: &mut Vec<Unmet>) {
         if !allowed {
             unmet.push(Unmet::TabOrder { page: page_number });
         }
-        if part != 1 {
-            // Part 2 section 8.9.2.2 lets any annotation be an artifact outside the tree, so its absence
-            // from the tree is not, by itself, a reading this check can make.
-            continue;
-        }
-        let untagged = annots.iter().any(|annot| {
-            let annot = document.resolve(annot);
+        let (mut untagged, mut misfiled, mut undescribed) = (false, false, false);
+        for entry in annots {
+            let annot = document.resolve(entry);
             let Some(annot) = annot.as_dict() else {
-                return false;
+                continue;
             };
             let popup = document
                 .get_key(annot, "Subtype")
@@ -515,18 +651,95 @@ fn annotations(document: &Document, part: u32, unmet: &mut Vec<Unmet>) {
                 let [c0, d0, c1, d1] = page.crop_box;
                 x1 < c0 || x0 > c1 || y1 < d0 || y0 > d1
             });
-            !popup
-                && !hidden
-                && !outside
-                && document
-                    .get_key(annot, "StructParent")
-                    .as_integer()
-                    .is_none()
-        });
+            if popup || hidden || outside {
+                continue;
+            }
+            let element = match document.get_key(annot, "StructParent").as_integer() {
+                // Part 2 section 8.9.2.2 lets any annotation be an artifact outside the tree, so its
+                // absence from the tree is not, by itself, a reading this check can make.
+                None => {
+                    untagged |= part == 1;
+                    None
+                }
+                Some(key) => {
+                    let element = entry
+                        .as_reference()
+                        .and_then(|id| filed_element(document, key, id));
+                    misfiled |= entry.as_reference().is_some() && element.is_none();
+                    element
+                }
+            };
+            relationship(document, annot, part, page_number, unmet);
+            let described = annot.get("Contents").is_some()
+                || element.is_some_and(|element| element.get("Alt").is_some());
+            undescribed |= part == 1 && !described;
+        }
         if untagged {
             unmet.push(Unmet::AnnotationUntagged { page: page_number });
         }
+        if misfiled {
+            unmet.push(Unmet::AnnotationMisfiled { page: page_number });
+        }
+        if undescribed {
+            unmet.push(Unmet::AnnotationUndescribed { page: page_number });
+        }
     }
+}
+
+/// Part 2 section 8.9.2.4.10, which requires the file specification dictionary a file attachment
+/// annotation references to include an `/AFRelationship` entry.
+fn relationship(
+    document: &Document,
+    annot: &Dictionary,
+    part: u32,
+    page: usize,
+    unmet: &mut Vec<Unmet>,
+) {
+    let attachment = document
+        .get_key(annot, "Subtype")
+        .as_name()
+        .is_some_and(|subtype| subtype.as_bytes() == b"FileAttachment");
+    if part != 2 || !attachment {
+        return;
+    }
+    let specification = document.get_key(annot, "FS");
+    if specification
+        .as_dict()
+        .is_some_and(|specification| specification.get("AFRelationship").is_none())
+    {
+        unmet.push(Unmet::FileSpecification {
+            name: format!("the file attachment annotation on page {page}"),
+            entry: "AFRelationship",
+        });
+    }
+}
+
+/// The element §14.7.5.4's parent tree gives for an object's `/StructParent` `key`, where that
+/// element's `/K` holds Table 358's object reference to `annotation`.
+fn filed_element(document: &Document, key: i64, annotation: ObjectId) -> Option<Dictionary> {
+    // not a repair: an unreadable catalog has no parent tree to name an element.
+    let catalog = document.catalog().ok()?;
+    let root = document.get_key(&catalog, "StructTreeRoot");
+    let parent_tree = document.get_key(root.as_dict()?, "ParentTree");
+    let resolve = |object: &Object| document.resolve(object);
+    let element = tree::lookup(
+        parent_tree.as_dict()?,
+        &tree::TreeKey::Number(key),
+        &resolve,
+    )?;
+    let element = element.as_dict()?.clone();
+    let kids = match document.get_key(&element, "K") {
+        Object::Array(items) => items,
+        other => vec![other],
+    };
+    kids.iter()
+        .any(|kid| {
+            let kid = document.resolve(kid);
+            kid.as_dict().is_some_and(|reference| {
+                reference.get("Obj").and_then(Object::as_reference) == Some(annotation)
+            })
+        })
+        .then_some(element)
 }
 
 /// An annotation's `/Rect`, normalised to `[x0, y0, x1, y1]`.

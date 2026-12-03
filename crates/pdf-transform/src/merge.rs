@@ -233,7 +233,7 @@ use std::sync::Arc;
 use pdf_model::Pages;
 use pdf_model::attachment::filing;
 use pdf_model::page_label::PageLabels;
-use pdf_model::pdfua::{self, Claim};
+use pdf_model::pdfua::{self, Claim, Settlement, Unshown};
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId, Stream};
 use pdf_syntax::serialize::{
     Assembly, AssemblyError, Edits, Form, FormField, Options, Unsigning, form_fields,
@@ -355,8 +355,7 @@ const FIRST_WINS: [&str; 6] = [
 /// `/OutputIntents`, `/StructTreeRoot` and `/MarkInfo` are **not** here: each has its own
 /// reconciliation, the last two in [`crate::structure`] (ADR 0834) — [`RECONCILED`]. `/Info`'s
 /// reason is in the module comment.
-const NOT_CARRIED: [&str; 14] = [
-    "Metadata",
+const NOT_CARRIED: [&str; 13] = [
     "Threads",
     "SpiderInfo",
     "Collection",
@@ -373,8 +372,10 @@ const NOT_CARRIED: [&str; 14] = [
 ];
 
 /// The catalog entries a merge synthesises or reconciles on its own, each reporting its own
-/// losses: `/Version` goes into the header ([`output_version`]).
-const RECONCILED: [&str; 12] = [
+/// losses: `/Version` goes into the header ([`output_version`]), and `/Metadata` is the packet
+/// [`Identity::packet_source`] names, every other source's named by [`name_packets_left`].
+const RECONCILED: [&str; 13] = [
+    "Metadata",
     "Type",
     "Pages",
     "Version",
@@ -963,11 +964,9 @@ pub(crate) fn run(
         protect,
         report,
     )?;
-    // `/Metadata` is in `NOT_CARRIED`, so each source's PDF/UA claim stays behind with its
-    // packet, and is named as a loss rather than left to a warning about catalog keys (2505-P11).
     for input in &resolved {
-        let claim = documents.get(input.at).and_then(Claim::of);
-        report.settled(input.source, &assembled.name, pdfua::not_carried(claim));
+        let settlement = settle_source(documents.get(input.at), &assembled.settlement);
+        report.settled(input.source, &assembled.name, settlement);
     }
     report.outputs.push(Output {
         name: assembled.name,
@@ -1009,6 +1008,31 @@ pub(crate) enum Identity<'a> {
 }
 
 impl<'a> Identity<'a> {
+    /// The source whose §14.3.2 packet the written document carries, by position among the
+    /// opened ones (ADR 4357).
+    ///
+    /// - `pages` rewrites one document, whose packet is its own: carried, as its permanent
+    ///   identifier is.
+    /// - `merge` makes a new document, and carries the first contributing source's packet only
+    ///   where every contributing source claims the same part of PDF/UA: ISO 14289-1 and ISO
+    ///   14289-2 clause 5 make that packet the claim's home and section 7.1 and section 8.11.1
+    ///   require its `dc:title`, so carrying it is what keeps a promise every source made.
+    ///   Otherwise a merge carries no packet, as §14.3.3's `/Info` is not carried, and states only
+    ///   what the caller states ([`write_information`]).
+    fn packet_source(self, documents: &[Document], contributing: &[usize]) -> Option<usize> {
+        match self {
+            Identity::SameDocument(at) => Some(at),
+            Identity::NewDocument(_) => {
+                let first = *contributing.first()?;
+                let claim = documents.get(first).and_then(Claim::of)?;
+                contributing
+                    .iter()
+                    .all(|at| documents.get(*at).and_then(Claim::of).as_ref() == Some(&claim))
+                    .then_some(first)
+            }
+        }
+    }
+
     /// The §14.3.3 entries the engine writes, what the warnings call the file, and §14.4's
     /// permanent identifier the file keeps.
     fn of(self, documents: &[Document]) -> (&'a [InfoEntry], &'static str, Option<Vec<u8>>) {
@@ -1070,7 +1094,7 @@ pub(crate) fn write(
         title: None,
     });
     let mut warnings = Vec::new();
-    let assembly = assemble(
+    let (assembly, settlement) = assemble(
         order,
         documents,
         sources,
@@ -1100,6 +1124,7 @@ pub(crate) fn write(
         bytes: written.bytes,
         sanitised: expanded.sanitised,
         objects: written.objects,
+        settlement,
     })
 }
 
@@ -1113,6 +1138,9 @@ pub(crate) struct Assembled {
     pub(crate) sanitised: bool,
     /// How many indirect objects it took.
     pub(crate) objects: u32,
+    /// What became of the PDF/UA claim of the packet it carries ([`Identity::packet_source`]);
+    /// [`Settlement::Unclaimed`] where it carries none.
+    pub(crate) settlement: Settlement,
 }
 
 /// The output's pages, in the order they are written.
@@ -1164,7 +1192,7 @@ fn assemble<'a>(
     identity: Identity<'_>,
     protect: Option<&Protect>,
     warnings: &mut Vec<Warning>,
-) -> Result<Assembly<'a>, Refusal> {
+) -> Result<(Assembly<'a>, Settlement), Refusal> {
     /// The one sentence every numbering failure gets, since they all mean the same thing.
     const TOO_MANY: &str = "the merge needs more objects than one file can number";
 
@@ -1252,7 +1280,13 @@ fn assemble<'a>(
     splice_outline(&mut merge, &placed_tops, outlines)?;
 
     let reconciled = reconcile(&mut merge, &scope, outlines, intents, &reported, warnings)?;
-    let mut root = build_catalog(&mut merge, tree, &reconciled, &scope, warnings);
+    // §14.3.3's entries are the caller's statement about the merged document, and §14.3.2's
+    // packet goes in beside them, carried from the source `Identity::packet_source` names — before
+    // the catalog is built, so that the catalog names it and the warning by difference does not.
+    let packet_from = identity.packet_source(documents, &contributing);
+    let (metadata, settlement) = write_packet(&mut merge, packet_from, &contributing, information)?;
+    let root = build_catalog(&mut merge, tree, &reconciled, &scope, metadata, warnings);
+    name_packets_left(documents, &scope, packet_from, metadata, warnings);
     merge.drain();
     // The elements, the parent tree and the structure tree root, built last because the object
     // keys above are assigned by the walk that has just finished — and drained again, because
@@ -1270,16 +1304,6 @@ fn assemble<'a>(
             .map_err(|error| Refusal::Assembly(error.to_string()))?;
     }
 
-    // §14.3.3's entries are the caller's statement about the merged document, and §14.3.4's
-    // packet goes in beside them: both after the catalog is built, because the packet is an
-    // object of its own and the `/Metadata` entry naming it is the catalog's.
-    write_information(
-        &mut merge.assembly,
-        &mut root,
-        information,
-        output_version(documents),
-    )?;
-
     merge
         .assembly
         .place(tree, page_tree(&pages))
@@ -1288,7 +1312,111 @@ fn assemble<'a>(
     merge.assembly.set_root(catalog);
 
     report_losses(&merge, &scope, protect, warnings);
-    Ok(merge.assembly)
+    Ok((merge.assembly, settlement))
+}
+
+/// §14.3.3's entries and §14.3.2's packet, carried from `packet_from` and settled for what the
+/// written document did ([`unshown`]); the packet's object, and what became of its claim.
+///
+/// # Errors
+///
+/// As [`write_information`].
+fn write_packet(
+    merge: &mut Merge<'_>,
+    packet_from: Option<usize>,
+    contributing: &[usize],
+    information: &[InfoEntry],
+) -> Result<(Option<ObjectId>, Settlement), Refusal> {
+    let because = packet_from.map_or_else(Vec::new, |_| unshown(merge, contributing));
+    let packet = packet_from
+        .and_then(|at| merge.documents.get(at))
+        .and_then(pdfua::catalog_packet);
+    let version = output_version(merge.documents);
+    write_information(&mut merge.assembly, information, version, packet, &because)
+}
+
+/// What the written document did that it cannot show keeps the part of PDF/UA its sources claim
+/// ([`pdfua::Unshown`], ADR 4346), read from the plan the structure carry has just made.
+///
+/// - A page placed twice has marked content the tree cannot hold a second time (ISO 32000-2
+///   §14.7.5.4: Table 355 gives a structure element one `/Pg`), and a source with no structure
+///   tree joined to one with a tree brings pages no element reaches.
+/// - Sources of which one uses the generic heading and another numbered headings alone make a
+///   document ISO 14289-1 section 7.4.4 forbids, in its words "All documents shall be either
+///   strongly or weakly structured, but not both" ([`pdfua::Headings`]).
+fn unshown(merge: &Merge<'_>, contributing: &[usize]) -> Vec<Unshown> {
+    let mut because = Vec::new();
+    if let Some(carry) = &merge.structure {
+        let untagged = contributing
+            .iter()
+            .any(|at| !structure::states_a_tree(merge.documents.get(*at)));
+        if carry.duplicated_pages() > 0 || untagged {
+            because.push(Unshown::PagesCarriedUntagged);
+        }
+    }
+    let censuses: Vec<pdfua::Headings> = contributing
+        .iter()
+        .filter_map(|at| merge.documents.get(*at))
+        .map(pdfua::Headings::of)
+        .collect();
+    if pdfua::Headings::mixed(&censuses) {
+        because.push(Unshown::HeadingsMixed);
+    }
+    because
+}
+
+/// One source's PDF/UA claim, as the written document settled it ([`pdfua::Settlement`]).
+///
+/// `output` is the settlement of the packet the document carries. A source whose claim is the
+/// one the output keeps keeps it; a source whose claim went with the packet went for the
+/// packet's reasons; and a source whose packet was not the one carried — the sources did not all
+/// claim one part, so no packet carried a claim — names that.
+pub(crate) fn settle_source(document: Option<&Document>, output: &Settlement) -> Settlement {
+    let Some(claim) = document.and_then(Claim::of) else {
+        return Settlement::Unclaimed;
+    };
+    match output {
+        Settlement::Kept(kept) if *kept == claim => Settlement::Kept(claim),
+        Settlement::Removed { because, how, .. } => Settlement::Removed {
+            claim,
+            because: because.clone(),
+            how: how.clone(),
+        },
+        Settlement::Kept(_) | Settlement::Unclaimed => Settlement::Removed {
+            claim,
+            because: vec![Unshown::SourcesClaimDifferently],
+            how: pdfua::How::NotCarried,
+        },
+    }
+}
+
+/// The warning for each contributing source whose §14.3.2 packet the written document does not
+/// carry — every one but [`Identity::packet_source`]'s — because `/Metadata` is a reconciled
+/// entry ([`RECONCILED`]) and so is not named by difference.
+fn name_packets_left(
+    documents: &[Document],
+    scope: &Scope<'_>,
+    packet_from: Option<usize>,
+    metadata: Option<ObjectId>,
+    warnings: &mut Vec<Warning>,
+) {
+    for at in scope.contributing {
+        let states_one = documents
+            .get(*at)
+            .and_then(|document| document.catalog().ok())
+            .is_some_and(|catalog| catalog.get("Metadata").is_some());
+        if !states_one || (packet_from == Some(*at) && metadata.is_some()) {
+            continue;
+        }
+        warnings.push(Warning {
+            source: scope.source(*at),
+            page: None,
+            detail: "this source's /Metadata packet is not carried: a merged document carries \
+                     one packet, its first source's, and that only where every source claims the \
+                     same part of PDF/UA, whose home the packet is (ADR 4357)"
+                .to_owned(),
+        });
+    }
 }
 
 /// §14.3.3's entries the operator stated, written as the merged document's own.
@@ -1316,13 +1444,11 @@ fn assemble<'a>(
 /// type the table gives it; [`Refusal::Assembly`] where the file cannot number another object.
 fn write_information(
     assembly: &mut Assembly<'_>,
-    root: &mut Dictionary,
     entries: &[InfoEntry],
     version: Version,
-) -> Result<(), Refusal> {
-    if entries.is_empty() {
-        return Ok(());
-    }
+    carried: Option<Vec<u8>>,
+    because: &[Unshown],
+) -> Result<(Option<ObjectId>, Settlement), Refusal> {
     for entry in entries {
         crate::update::validate(entry)?;
     }
@@ -1339,17 +1465,24 @@ fn write_information(
         assembly.set_info(Some(info));
     }
 
-    if entries.iter().all(|entry| entry.value.is_none()) {
-        return Ok(());
-    }
-    let packet = crate::update::restated_packet(&pdf_model::xmp::empty_packet(), entries)
-        .map_err(|error| Refusal::Assembly(format!("a fresh XMP packet: {error}")))?;
+    let states_a_value = entries.iter().any(|entry| entry.value.is_some());
+    let packet = match carried {
+        None if !states_a_value => return Ok((None, Settlement::Unclaimed)),
+        None => pdf_model::xmp::empty_packet(),
+        Some(packet) => packet,
+    };
+    let packet = if entries.is_empty() {
+        packet
+    } else {
+        crate::update::restated_packet(&packet, entries)
+            .map_err(|error| Refusal::Assembly(format!("the XMP packet: {error}")))?
+    };
+    let (packet, settlement) = pdfua::settle_packet(&packet, because);
     let stream = crate::update::metadata_stream(&Dictionary::new(), packet)?;
     let metadata = assembly
         .add(stream)
         .map_err(|error| Refusal::Assembly(error.to_string()))?;
-    root.insert(Name::new(&b"Metadata"[..]), Object::Reference(metadata));
-    Ok(())
+    Ok((Some(metadata), settlement))
 }
 
 /// The version the merged file states: the highest any source claims.
@@ -3047,6 +3180,7 @@ fn build_catalog(
     tree: ObjectId,
     reconciled: &Reconciled,
     scope: &Scope<'_>,
+    metadata: Option<ObjectId>,
     warnings: &mut Vec<Warning>,
 ) -> Dictionary {
     let documents = merge.documents;
@@ -3096,6 +3230,11 @@ fn build_catalog(
         }
     }
 
+    // §14.3.2: the metadata stream is "the value of the Metadata entry in the document's
+    // catalog".
+    if let Some(metadata) = metadata {
+        root.insert(Name::new(&b"Metadata"[..]), Object::Reference(metadata));
+    }
     name_what_was_left(documents, scope, &root, warnings);
     root
 }

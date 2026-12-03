@@ -279,7 +279,7 @@ fn what_a_piece_does_not_carry_is_named() {
     let bytes = std::fs::read(committed("PDF20_AN001-BPC.pdf")).expect("a committed document");
     let source = Document::open_with_limits(bytes.clone(), Limits::DEFAULT).expect("it opens");
     let catalog = source.catalog().expect("a catalog");
-    let stated: Vec<&str> = ["Metadata", "Threads", "Collection", "Perms"]
+    let stated: Vec<&str> = ["Threads", "Collection", "Perms"]
         .into_iter()
         .filter(|key| catalog.get(key).is_some())
         .collect();

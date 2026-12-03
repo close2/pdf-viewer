@@ -490,13 +490,50 @@ fn specification_description<'a>(attaching: &Attaching<'a>) -> Option<&'a str> {
     }
 }
 
-/// What filing `attaching` does that it cannot show keeps a PDF/UA claim: an annotation filed on
-/// a page is outside the structure tree, and a file filed in the tree touches no content.
-fn unshown(attaching: &Attaching<'_>) -> &'static [Unshown] {
-    if attaching.on_page.is_some() {
-        &[Unshown::AnnotationsOutsideTree]
-    } else {
+/// §7.11.3's file specification for the file being attached.
+///
+/// ISO 14289-2 section 8.9.2.4.10 requires the file specification dictionary a file attachment
+/// annotation references to include `/AFRelationship`, and Table 43 says "Unspecified shall be
+/// used when the relationship is not known", which is all this program knows of it.
+fn specification(attaching: &Attaching<'_>, key: &[u8], stream: ObjectId) -> Object {
+    let mut specification =
+        filing::file_specification(key, stream, specification_description(attaching));
+    if attaching.on_page.is_some()
+        && let Object::Dictionary(dict) = &mut specification
+    {
+        dict.insert(
+            pdf_syntax::Name::new(&b"AFRelationship"[..]),
+            Object::Name(pdf_syntax::Name::new(&b"Unspecified"[..])),
+        );
+    }
+    specification
+}
+
+/// The next free object number, taken.
+fn take(next: &mut u32) -> ObjectId {
+    let number = *next;
+    *next = next.saturating_add(1);
+    ObjectId {
+        number,
+        generation: 0,
+    }
+}
+
+/// ISO 14289's annotations in the tree: where the document claims a part, the annotation is filed
+/// into the structure tree in this same update (ADR 4358), and what could not be is answered.
+fn file_in_tree(
+    document: &Document,
+    replacements: &mut BTreeMap<ObjectId, Object>,
+    next: &mut u32,
+    page: ObjectId,
+    annotation: ObjectId,
+) -> &'static [Unshown] {
+    if pdfua::Claim::of(document).is_none()
+        || pdfua::file_annotation(document, replacements, next, page, annotation).is_ok()
+    {
         &[]
+    } else {
+        &[Unshown::AnnotationsOutsideTree]
     }
 }
 
@@ -525,38 +562,34 @@ fn attach(
     let key = pdf_syntax::text_string::encode_text_string(attaching.name);
 
     let mut next = document.xref().next_object_number();
-    let mut fresh = || {
-        let id = ObjectId {
-            number: next,
-            generation: 0,
-        };
-        next = next.saturating_add(1);
-        id
-    };
-    let stream_id = fresh();
-    let specification_id = fresh();
+    let stream_id = take(&mut next);
+    let specification_id = take(&mut next);
 
     let mut replacements: BTreeMap<ObjectId, Object> = BTreeMap::new();
     replacements.insert(
         stream_id,
         filing::embedded_file_stream(attaching.payload.bytes(), None, attaching.date),
     );
-    replacements.insert(
-        specification_id,
-        filing::file_specification(&key, stream_id, specification_description(attaching)),
-    );
+    replacements.insert(specification_id, specification(attaching, &key, stream_id));
 
-    if let Some(on_page) = attaching.on_page {
-        let annotation_id = fresh();
-        file_on_page(
+    let because = if let Some(on_page) = attaching.on_page {
+        let annotation_id = take(&mut next);
+        let page_id = file_on_page(
             document,
             at,
+            attaching,
             on_page,
             annotation_id,
             specification_id,
-            attaching.description,
             &mut replacements,
         )?;
+        file_in_tree(
+            document,
+            &mut replacements,
+            &mut next,
+            page_id,
+            annotation_id,
+        )
     } else {
         let Tree {
             names_entry,
@@ -572,7 +605,7 @@ fn attach(
         }
         // §7.9.6's order is `tree_root`'s to keep.
         entries.push((key, Object::Reference(specification_id)));
-        let tree_id = fresh();
+        let tree_id = take(&mut next);
         replacements.insert(tree_id, filing::tree_root(entries));
         filing::point_holder_at_tree(
             &mut replacements,
@@ -585,10 +618,10 @@ fn attach(
                 tree_entry,
             },
         );
-    }
+        &[]
+    };
 
-    // An annotation filed on a page is not filed into the structure tree (2505-P03).
-    let settlement = pdfua::settle_update(document, unshown(attaching), &mut replacements);
+    let settlement = pdfua::settle_update(document, because, &mut replacements);
     let bytes = pdf_syntax::write::incremental_update(document, &replacements)
         .map_err(|error| Refusal::Update { at, error })?;
 
@@ -755,18 +788,19 @@ fn remove(
 ///
 /// Table 187's three entries — `/Subtype /FileAttachment`, the required `/FS`, and `/Name` —
 /// with Table 166's `/Rect`, `/P` ("an indirect reference to the page object with which this
-/// annotation is associated") and `/Contents` where there is a description. `/Annots` is
-/// appended to, because §12.5.2 makes the array's order the drawing order and a file added last
-/// belongs on top of what was there.
+/// annotation is associated") and `/Contents`, the caller's description or the file's name.
+/// `/Annots` is appended to, because §12.5.2 makes the array's order the drawing order and a file
+/// added last belongs on top of what was there. Answers the page's object, for the structure
+/// tree's filing.
 fn file_on_page(
     document: &Document,
     at: usize,
+    attaching: &Attaching<'_>,
     on_page: &OnPage,
     annotation_id: ObjectId,
     specification_id: ObjectId,
-    description: Option<&str>,
     replacements: &mut BTreeMap<ObjectId, Object>,
-) -> Result<(), Refusal> {
+) -> Result<ObjectId, Refusal> {
     let pages = Pages::new(document);
     let page = on_page
         .page
@@ -792,8 +826,17 @@ fn file_on_page(
     let rect = on_page
         .rect
         .unwrap_or_else(|| filing::default_rect(page.crop_box));
-    let annotation =
-        filing::file_attachment_annotation(page_id, rect, specification_id, icon, description);
+    // Table 187's `/Contents` is "an alternate description" where the annotation is not displayed
+    // as text, and ISO 14289-1 section 7.18.1 asks one of every annotation in the tree: the
+    // caller's description, else the file's name, as the tree's `/Desc` is chosen (2505-P03).
+    let description = filing::tree_description(attaching.description, attaching.name);
+    let annotation = filing::file_attachment_annotation(
+        page_id,
+        rect,
+        specification_id,
+        icon,
+        Some(description),
+    );
     replacements.insert(annotation_id, Object::Dictionary(annotation));
 
     match page.dict.get("Annots").cloned() {
@@ -819,7 +862,7 @@ fn file_on_page(
             replacements.insert(page_id, Object::Dictionary(dict));
         }
     }
-    Ok(())
+    Ok(page_id)
 }
 
 /// Reads a date a caller typed, in ISO 8601's `YYYY-MM-DDTHH:MM:SS` with an optional `Z` or

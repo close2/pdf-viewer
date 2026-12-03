@@ -59,8 +59,9 @@
 //! It also carries RFC 0002 section 6.1's three document-level constructs (ADR 0862), and
 //! `carry_navigation` holds the derivation of each: §12.3.3's outline pruned to the items that
 //! reach the piece, §12.4.2's labels recomputed one entry per page, and §12.3.2.4's named
-//! destinations subsetted to the ones that resolve inside it. Everything else the source catalog
-//! states — `/Metadata`, `/Threads`, `/Collection`, `/AF` and the rest of `NOT_CARRIED`, and any
+//! destinations subsetted to the ones that resolve inside it. §14.3.2's `/Metadata` packet crosses
+//! with §14.3.3's `/Info`, and with it the PDF/UA claim the packet holds (ADR 4357). Everything
+//! else the source catalog states — `/Threads`, `/Collection`, `/AF` and the rest of `NOT_CARRIED`, and any
 //! key no table lists — is **not carried, and every one of them is named in a warning**, found by
 //! difference against the piece's own catalog so that a construct nobody thought about is named
 //! too.
@@ -212,7 +213,7 @@ const CARRIED: [&str; 11] = [
 /// difference, so an entry nobody listed — a later edition's, a producer's private key — is
 /// named too rather than dropped in silence (ADR 3970). Table 29's closed list is the test's.
 ///
-/// - `/Metadata`, `/Threads`, `/SpiderInfo`, `/Collection`, `/Legal`, `/Requirements` and
+/// - `/Threads`, `/SpiderInfo`, `/Collection`, `/Legal`, `/Requirements` and
 ///   `/DPartRoot` are document-level constructs whose *subsetting* is a decision RFC 0002 §6.1
 ///   describes and this verb has not taken (doc/todo/57).
 /// - `/Perms` and `/DSS` are §12.8's: a certification or usage-rights signature, and the
@@ -229,8 +230,7 @@ const CARRIED: [&str; 11] = [
 /// `/Outlines`, `/Names`, `/Dests` and `/PageLabels` are not on this list: they are carried by
 /// [`carry_navigation`] (ADR 0862), which is where the three clauses that decide them are read,
 /// and `/StructTreeRoot` and `/MarkInfo` are [`crate::structure`]'s.
-const NOT_CARRIED: [&str; 13] = [
-    "Metadata",
+const NOT_CARRIED: [&str; 12] = [
     "Threads",
     "SpiderInfo",
     "Collection",
@@ -247,7 +247,8 @@ const NOT_CARRIED: [&str; 13] = [
 
 /// The catalog entries some other part of this verb reconciles and reports on its own: an entry
 /// among them that a piece does not state was found to have nothing to carry, and said so there.
-const RECONCILED: [&str; 8] = [
+const RECONCILED: [&str; 9] = [
+    "Metadata",
     "Type",
     "Pages",
     "Outlines",
@@ -613,6 +614,17 @@ pub(crate) fn run(
     let form = Form::of(document);
     let count = cuts.len();
     let unsigning = Unsigning::of(document);
+    // §14.3.2's packet crosses into every piece, as §14.3.3's `/Info` does ([`carry_info`]): a piece
+    // is the source's own content under the source's own description, and the packet is where
+    // ISO 14289-1 and ISO 14289-2 clause 5 put the PDF/UA claim and section 7.1 its `dc:title`.
+    // A piece does nothing the part reads that the source did not (ADR 4357): the structure carry
+    // keeps every element that reaches a page of it and drops what reaches none, and a page is
+    // never in a piece twice.
+    let (packet, settlement) =
+        pdfua::catalog_packet(document).map_or((None, pdfua::Settlement::Unclaimed), |packet| {
+            let (packet, settlement) = pdfua::settle_packet(&packet, &[]);
+            (Some(packet), settlement)
+        });
 
     let done: Vec<Done> = cuts
         .par_iter()
@@ -635,18 +647,16 @@ pub(crate) fn run(
                 piece: &piece.pages,
                 title: piece.title.as_deref(),
                 unsigning: &unsigning,
+                packet: packet.as_deref(),
             })
         })
         .collect();
 
-    // `/Metadata` is in `NOT_CARRIED`, so the PDF/UA claim stays behind with the packet in every
-    // piece, and each piece names the loss (2505-P11).
-    let claim = pdfua::Claim::of(document);
     for Done { outcome, warnings } in done {
         report.warnings.extend(warnings);
         match outcome {
             Ok(output) => {
-                report.settled(plan.source, &output.name, pdfua::not_carried(claim.clone()));
+                report.settled(plan.source, &output.name, settlement.clone());
                 report.outputs.push(output);
             }
             Err(Problem::Declined(declined)) => report.refused.push(declined),
@@ -691,6 +701,8 @@ struct Job<'a> {
     title: Option<&'a str>,
     /// The document's signatures, which no piece states ([`crate::signatures`]).
     unsigning: &'a Unsigning,
+    /// The source's §14.3.2 packet, which every piece carries.
+    packet: Option<&'a [u8]>,
 }
 
 /// Where the pieces of an `--at-bookmarks` split begin: a page, and the title of the item.
@@ -917,6 +929,16 @@ fn assemble<'a>(
     }
 
     let mut root = build_catalog(&mut piece, job, tree);
+    if let Some(packet) = job.packet {
+        let stream = pdfua::metadata_stream(&Dictionary::new(), packet.to_vec());
+        let metadata = piece
+            .assembly
+            .add(stream)
+            .map_err(|error| error.to_string())?;
+        // §14.3.2: the metadata stream is "the value of the Metadata entry in the document's
+        // catalog".
+        root.insert(Name::new(&b"Metadata"[..]), Object::Reference(metadata));
+    }
     piece.drain();
     // The elements, the parent tree and the structure tree root, built last because the object
     // keys above are assigned by the walk that has just finished — and drained again, because an

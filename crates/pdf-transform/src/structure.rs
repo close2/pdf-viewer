@@ -279,6 +279,9 @@ pub(crate) struct Carry {
     duplicated_pages: u64,
     /// The one `Document` Annex L puts the sources' PDF 2.0 `Document`s under, where it is needed.
     wrapper: Option<Wrapper>,
+    /// Each source whose catalog `/Lang` is not the one the output's catalog states, with its own,
+    /// written onto its top-level elements ([`Carry::languages`]).
+    languages: BTreeMap<usize, Object>,
 }
 
 /// The `Document` the module comment's Annex L section writes under the structure tree root.
@@ -350,7 +353,9 @@ impl Carry {
             dropped_items: 0,
             duplicated_pages: 0,
             wrapper: None,
+            languages: BTreeMap::new(),
         };
+        carry.languages = Self::languages(&*host, contributing);
 
         // §14.7.5.4's page keys are assigned in output order, so that a reader of the derived
         // file meets them the way it meets the pages. A page the output holds twice keeps one
@@ -395,6 +400,40 @@ impl Carry {
         carry.check_ids(host, source_of)?;
         carry.read_mark_info(host, contributing);
         Ok(Some(carry))
+    }
+}
+
+impl Carry {
+    /// The sources whose catalog `/Lang` differs from the output's, with their own.
+    ///
+    /// The output's catalog takes the first contributing source's `/Lang` (`merge`'s first-wins
+    /// entries), so every later source that states another would otherwise have its pages read
+    /// in the first one's language. §14.9.2.2 gives a structure element a `/Lang` of its own, and
+    /// a source that states none has no language to move.
+    fn languages(host: &dyn Host, contributing: &[usize]) -> BTreeMap<usize, Object> {
+        let stated: Vec<(usize, Object)> = contributing
+            .iter()
+            .filter_map(|at| {
+                let document = host.source(*at)?;
+                // not a repair: an unreadable catalog states no language to move.
+                let catalog = document.catalog().ok()?;
+                let language = document.get_key(&catalog, "Lang");
+                matches!(language, Object::String(_)).then_some((*at, language))
+            })
+            .collect();
+        let Some((_, output)) = stated.first().cloned() else {
+            return BTreeMap::new();
+        };
+        stated
+            .into_iter()
+            .filter(|(_, language)| *language != output)
+            .collect()
+    }
+
+    /// Pages the output holds a second time, whose marked content the tree therefore cannot hold
+    /// (ISO 32000-2 §14.7.5.4, Table 355's one `/Pg`).
+    pub(crate) fn duplicated_pages(&self) -> u64 {
+        self.duplicated_pages
     }
 }
 

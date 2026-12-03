@@ -44,6 +44,15 @@ enum Part {
 
 /// A two-page document claiming `part`, each page one tagged `P`, and page 2 carrying `annots`.
 fn claiming(part: Part, annots: &str) -> Vec<u8> {
+    fixture(part, annots, "en", "P")
+}
+
+/// [`claiming`], in the catalog language `lang` (ISO 32000-2 §14.9.2.2), with each page's one
+/// element of type `kind`.
+///
+/// Part 2's `Document` is in the PDF 2.0 namespace, which ISO 14289-2 section 8.2.5.2 requires: "The
+/// namespace for that element shall be specified as the PDF 2.0 namespace".
+fn fixture(part: Part, annots: &str, lang: &str, kind: &str) -> Vec<u8> {
     let (header, identification) = match part {
         Part::One => ("%PDF-1.7", "<pdfuaid:part>1</pdfuaid:part>"),
         Part::Two => (
@@ -74,10 +83,19 @@ xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\">\
     } else {
         format!("/Annots [{annots}] ")
     };
+    let namespace = match part {
+        Part::One => "",
+        Part::Two => "/NS 15 0 R ",
+    };
+    let namespaces = match part {
+        Part::One => "",
+        Part::Two => "/Namespaces [15 0 R] ",
+    };
     let objects = [
-        "<< /Type /Catalog /Pages 2 0 R /Metadata 5 0 R /StructTreeRoot 6 0 R /MarkInfo << \
-         /Marked true >> /Lang (en) /ViewerPreferences << /DisplayDocTitle true >> >>"
-            .to_owned(),
+        format!(
+            "<< /Type /Catalog /Pages 2 0 R /Metadata 5 0 R /StructTreeRoot 6 0 R /MarkInfo << \
+             /Marked true >> /Lang ({lang}) /ViewerPreferences << /DisplayDocTitle true >> >>"
+        ),
         "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_owned(),
         page(9, 0, ""),
         page(10, 1, &annots_entry),
@@ -85,15 +103,19 @@ xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\">\
             "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{packet}\nendstream",
             packet.len()
         ),
-        "<< /Type /StructTreeRoot /K 7 0 R /ParentTree 12 0 R /ParentTreeNextKey 2 >>".to_owned(),
-        "<< /Type /StructElem /S /Document /P 6 0 R /K [8 0 R 13 0 R] >>".to_owned(),
-        "<< /Type /StructElem /S /P /P 7 0 R /Pg 3 0 R /K 0 >>".to_owned(),
+        format!(
+            "<< /Type /StructTreeRoot /K 7 0 R /ParentTree 12 0 R /ParentTreeNextKey 2 \
+             {namespaces}>>"
+        ),
+        format!("<< /Type /StructElem /S /Document {namespace}/P 6 0 R /K [8 0 R 13 0 R] >>"),
+        format!("<< /Type /StructElem /S /{kind} /P 7 0 R /Pg 3 0 R /K 0 >>"),
         content("One"),
         content("Two"),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
         "<< /Nums [0 [8 0 R] 1 [13 0 R]] >>".to_owned(),
-        "<< /Type /StructElem /S /P /P 7 0 R /Pg 4 0 R /K 0 >>".to_owned(),
+        format!("<< /Type /StructElem /S /{kind} /P 7 0 R /Pg 4 0 R /K 0 >>"),
         "<< /Type /Annot /Subtype /Redact /Rect [15 90 120 120] /P 4 0 R >>".to_owned(),
+        "<< /Type /Namespace /NS (http://iso.org/pdf2/ssn) >>".to_owned(),
     ];
     let mut out = format!("{header}\n");
     let mut offsets = Vec::new();
@@ -469,4 +491,216 @@ fn inserted_pages_take_the_claim_with_them() {
         outputs[0].1.starts_with(&bytes),
         "§7.5.6: the producer's bytes are untouched underneath"
     );
+}
+
+/// Runs `plan` over two different documents, `first` as source 0 and `second` as source 1.
+fn run_two(first: &[u8], second: &[u8], plan: &Plan) -> (Report, Outputs) {
+    let sinks = MemorySinks::new();
+    let sources = vec![Source::new(first.to_vec()), Source::new(second.to_vec())];
+    let report = apply(
+        plan,
+        &sources,
+        &sinks,
+        &Policy::default(),
+        &Budget::default(),
+    )
+    .expect("the plan runs");
+    (report, sinks.into_outputs())
+}
+
+/// The plan `operations` lists under `name`.
+fn operation(part: Part, name: &str) -> Plan {
+    operations(part)
+        .into_iter()
+        .find(|(operation, ..)| *operation == name)
+        .expect("the operation is listed")
+        .1
+}
+
+/// The one output's claim, asserted kept and met, with the title the part requires.
+fn kept(report: &Report, output: &[u8]) -> Document {
+    let output = Document::open(output.to_vec()).expect("it opens");
+    let claim = Claim::of(&output).expect("the output keeps the claim");
+    assert_eq!(
+        pdfua::check(&output, &claim),
+        Vec::new(),
+        "{}",
+        claim.name()
+    );
+    assert!(
+        report
+            .accessibility
+            .iter()
+            .all(|settled| settled.settlement == Settlement::Kept(claim.clone())),
+        "{:?}",
+        report.accessibility
+    );
+    let packet = Xmp::document(&output)
+        .expect("a packet")
+        .expect("a readable packet");
+    assert_eq!(packet.title(), Some("Two pages"));
+    output
+}
+
+/// 2505-P11: a rotation, a split and a merge of conforming documents carry the source's packet,
+/// so each output keeps the claim and still meets the part (ISO 14289-1 and ISO 14289-2 clause 5,
+/// part 1 section 7.1's `dc:title`).
+#[test]
+fn split_merge_and_pages_keep_the_claim() {
+    for part in [Part::One, Part::Two] {
+        let input = claiming(part, "");
+        for name in ["split", "pages --rotate"] {
+            let (report, outputs) = run(&input, &operation(part, name), false).expect("it runs");
+            assert!(!outputs.is_empty(), "{name}");
+            for (_, bytes) in &outputs {
+                kept(&report, bytes);
+            }
+        }
+        let (report, outputs) = run(&input, &operation(part, "merge"), true).expect("it merges");
+        kept(&report, &outputs[0].1);
+    }
+}
+
+/// The structure tree root's children, resolved.
+fn top_level(document: &Document) -> Vec<pdf_syntax::object::Dictionary> {
+    let tree = pdf_model::structure::Tree::of(document).expect("a tree");
+    tree.children(document, None)
+        .into_iter()
+        .filter_map(|child| match child {
+            pdf_model::structure::Child::Element(element) => Some(element),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 2505-P12: a merge's catalog states the first source's `/Lang`, and the second source's
+/// language moves onto its own top-level element (ISO 14289-1 section 7.2, "Changes in natural
+/// language shall be declared"; ISO 32000-2 §14.9.2.2). Part 2's root keeps one `Document` (ISO
+/// 14289-2 section 8.2.5.2), so there the second source's `Document` is a child of it.
+#[test]
+fn a_merge_declares_each_sources_language() {
+    for part in [Part::One, Part::Two] {
+        let english = fixture(part, "", "en-GB", "P");
+        let german = fixture(part, "", "de-AT", "P");
+        let (report, outputs) = run_two(&english, &german, &operation(part, "merge"));
+        let output = kept(&report, &outputs[0].1);
+        let catalog = output.catalog().expect("a catalog");
+        assert_eq!(
+            output
+                .get_key(&catalog, "Lang")
+                .as_string()
+                .map(<[u8]>::to_vec),
+            Some(b"en-GB".to_vec())
+        );
+        let mut documents = top_level(&output);
+        if matches!(part, Part::Two) {
+            assert_eq!(documents.len(), 1, "one Document under the root");
+            let wrapper = documents.remove(0);
+            let tree = pdf_model::structure::Tree::of(&output).expect("a tree");
+            documents = tree
+                .children(&output, Some(&wrapper))
+                .into_iter()
+                .filter_map(|child| match child {
+                    pdf_model::structure::Child::Element(element) => Some(element),
+                    _ => None,
+                })
+                .collect();
+        }
+        let languages: Vec<Option<Vec<u8>>> = documents
+            .iter()
+            .map(|element| {
+                output
+                    .get_key(element, "Lang")
+                    .as_string()
+                    .map(<[u8]>::to_vec)
+            })
+            .collect();
+        assert_eq!(languages, vec![None, Some(b"de-AT".to_vec())]);
+    }
+}
+
+/// 2505-P13: documents claiming different parts join into one that claims neither, and each
+/// source's loss is named.
+#[test]
+fn a_merge_of_different_parts_claims_neither() {
+    let (report, outputs) = run_two(
+        &claiming(Part::One, ""),
+        &claiming(Part::Two, ""),
+        &operation(Part::One, "merge"),
+    );
+    let output = Document::open(outputs[0].1.clone()).expect("it opens");
+    assert_eq!(Claim::of(&output), None);
+    assert_eq!(report.accessibility.len(), 2);
+    for settled in &report.accessibility {
+        let loss = settled.settlement.loss().expect("the loss is named");
+        assert!(loss.contains("do not all claim the same part"), "{loss}");
+    }
+}
+
+/// 2505-P13: a strongly structured source (the generic `H`) joined to one using numbered headings
+/// alone makes the document ISO 14289-1 section 7.4.4 forbids: "All documents shall be either
+/// strongly or weakly structured, but not both".
+#[test]
+fn a_merge_of_both_kinds_of_heading_takes_the_claim() {
+    let (report, outputs) = run_two(
+        &fixture(Part::One, "", "en", "H"),
+        &fixture(Part::One, "", "en", "H1"),
+        &operation(Part::One, "merge"),
+    );
+    let output = Document::open(outputs[0].1.clone()).expect("it opens");
+    assert_eq!(Claim::of(&output), None);
+    let loss = report.accessibility[0]
+        .settlement
+        .loss()
+        .expect("the loss is named");
+    assert!(loss.contains("7.4.4"), "{loss}");
+    let packet = Xmp::document(&output)
+        .expect("a packet")
+        .expect("a readable packet");
+    assert_eq!(packet.title(), Some("Two pages"), "only the claim went");
+}
+
+/// 2505-P14: a page `pages --insert` places twice has marked content the tree cannot hold a second
+/// time (ISO 32000-2 §14.7.5.4), so the claim goes and the loss is named.
+#[test]
+fn a_duplicated_page_takes_the_claim() {
+    let plan = Plan::Pages(PagesPlan {
+        source: 0,
+        edits: vec![pdf_transform::pages::Edit::Insert {
+            pages: pages("1"),
+            at: 3,
+        }],
+        names: "out.pdf".parse().expect("a pattern"),
+    });
+    let (report, outputs) = run(&claiming(Part::One, ""), &plan, false).expect("it inserts");
+    let output = Document::open(outputs[0].1.clone()).expect("it opens");
+    assert_eq!(Claim::of(&output), None);
+    let loss = report.accessibility[0]
+        .settlement
+        .loss()
+        .expect("the loss is named");
+    assert!(loss.contains("PDF/UA-1 identification removed"), "{loss}");
+    assert!(loss.contains("structure tree does not hold"), "{loss}");
+}
+
+/// 2505-P03: a file attached on a page is an annotation, filed into the structure tree in the same
+/// update and described by `/Contents` (ISO 14289-1 section 7.18.1, ISO 14289-2 section 8.9.2.1), so
+/// the output keeps the claim and still meets the part.
+#[test]
+fn a_file_attached_on_a_page_is_filed_and_keeps_the_claim() {
+    for part in [Part::One, Part::Two] {
+        let (report, outputs) = run(
+            &claiming(part, ""),
+            &operation(part, "attachments --attach --to-page"),
+            false,
+        )
+        .expect("it attaches");
+        let output = kept(&report, &outputs[0].1);
+        let page = pdf_model::Pages::new(&output).every().swap_remove(0);
+        let annots = output.get_key(&page.expect("page 1").dict, "Annots");
+        let annot = output.resolve(&annots.as_array().expect("an array")[0]);
+        let annot = annot.as_dict().expect("an annotation");
+        assert!(annot.get("StructParent").is_some());
+        assert!(annot.get("Contents").is_some());
+    }
 }

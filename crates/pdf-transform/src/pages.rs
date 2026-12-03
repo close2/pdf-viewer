@@ -155,7 +155,6 @@
 
 use pdf_model::Pages;
 use pdf_model::page_label::PageLabels;
-use pdf_model::pdfua;
 use pdf_syntax::Document;
 use pdf_syntax::object::Object;
 
@@ -302,9 +301,8 @@ pub(crate) fn run(
         protect,
         report,
     )?;
-    // The engine is `merge`'s, which carries no `/Metadata` (2505-P11).
-    let claim = documents.get(at).and_then(pdfua::Claim::of);
-    report.settled(plan.source, &assembled.name, pdfua::not_carried(claim));
+    // The engine carries this document's own packet and settles its claim there (ADR 4357).
+    report.settled(plan.source, &assembled.name, assembled.settlement);
     report.outputs.push(Output {
         name: assembled.name,
         bytes: assembled.bytes,
