@@ -1,0 +1,107 @@
+[
+ {
+  "id": "2487-H01",
+  "kind": "specification-departure",
+  "severity": "medium",
+  "principle": "CLAUDE.md principle 5 (the specification is the only source of truth); A840 (XFA's dynamic half in scope)",
+  "clauses": [
+   "XFA 3.3 pages 107-108 (resolveNode on $xfa and on the current container)",
+   "XFA 3.3 pages 108-114 (Relative References: unqualified references to children, siblings and ancestors)",
+   "XFA 3.3 page 115 (inferred index)"
+  ],
+  "summary": "this.resolveNode(\"Tax\") and this.resolveNodes(...) on the script's own container read a relative SOM expression as a path to the container's children only, while xfa.resolveNode(\"Tax\") runs page 114's search from the same container. Page 107 says that for the advanced expressions of 'Relative References' on page 108 'you must use the methods of the $xfa object or the current container (which is accessible as the this object)', and page 108 says 'only the methods on $xfa and the current container handle relative SOM expressions'. So the two calls are the same call. In the code, resolved() sends None (the search) for xfa alone; for every other `this`, the current container included, it sends ResolveFrom(node, path), which the host prefixes with `$` and so reads as the node's children (client.rs answer_form, calculate.rs resolve_path). A calculation written `this.resolveNode(\"Sub_Total\").rawValue + this.resolveNode(\"Tax\").rawValue` (page 109's example with `this` in place of `$xfa`) finds no sibling. resolveNode answers null, the script then throws on null.rawValue, and the calculation is lost. With resolveNodes the list is empty, and a sum over it is silently 0.",
+  "code": "crates/pdf-script/src/engine/xfa.rs:746-765 (resolved: from = None only where this is xfa), :591-603 (this_container); crates/pdf-script-worker/src/client.rs:1144-1159 (ResolveFrom qualified by $); crates/pdf-model/src/xfa/calculate.rs:276-310 (resolve_path: a qualified path descends from here and runs no search)",
+  "source": "Read by hand against doc/md/XFA-3_3.md pages 107-110. `grep -n resolveNode crates/pdf-script/tests/xfa_javascript.rs` finds xfa.resolveNode and Detail.resolveNodes, and no this.resolveNode.",
+  "failing_test": "crates/pdf-script/tests/xfa_javascript.rs: `the_current_containers_resolve_node_searches_as_xfas_does`. Use the test host's Receipt with Sub_Total, Tax and Total, and run in Total's realm. `this.resolveNode(\"Tax\").rawValue` must equal `xfa.resolveNode(\"Tax\").rawValue`, and `this.resolveNodes(\"Tax\").length` must be 1. Today the first throws a TypeError on null, and the second is 0.",
+  "change": "In resolved(), treat a `this` whose container is the run's own (keep `here` in Run) as $xfa is treated, sending FormQuestion::Resolve. Keep ResolveFrom for other nodes, whose methods page 107 gives the basic references only. Write the reading in the ADR that carries ADR 2545's object model.",
+  "fix_group": "G1-form-som-reading",
+  "execution": "not run: round 2487 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2487-H02",
+  "kind": "specification-departure",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 5; trap 5 (refuse by name, never read as undefined)",
+  "clauses": [
+   "XFA 3.3 page 413 (Naked References in JavaScript)"
+  ],
+  "summary": "Page 413 says that 'in XFA any property of this may also be referred to by the property name alone. For example, this.y can be referred to simply as y.' The form realm resolves a naked name only as a container. The `with` scope's has-trap asks the host for a container of that name, and failing that the lookup falls to the global object. That is a separate object from the global `this` whose prototype is the container: Boa's Realm::create keeps global_object and global_this apart once create_global_this answers. So `rawValue`, `isNull`, `resolveNode(...)` and `resolveNodes(...)` written alone, the four members the realm offers on `this`, end the run with 'ReferenceError: rawValue is not defined'. They are neither answered nor refused by name.",
+  "code": "crates/pdf-script/src/engine/xfa.rs:491-517 (naked: containers only), :519-548 (scope traps), :155-176 (FormRealm::new: the global this made by the hook), :620 (OFFERED)",
+  "source": "Read by hand. boa_engine 0.22.0 src/realm.rs:85-88 makes global_this distinct from global_object where the hook answers Some.",
+  "failing_test": "crates/pdf-script/tests/xfa_javascript.rs: `a_naked_member_of_the_current_container_is_its_own`. In a field holding 4, `rawValue * 2` evaluates to 8, and `isNull` to false. A container child named `rawValue` would decide otherwise, so the test states the precedence the ADR chooses.",
+  "change": "Have the scope's has and get traps answer the current container's offered members once no container of the name is found. Members past OFFERED are refused by name, as node_get refuses them. The precedence between a child container and a member of `this` is a choice the page does not state, and the ADR names it.",
+  "fix_group": "G1-form-som-reading",
+  "execution": "not run: round 2487 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2487-H03",
+  "kind": "object-integrity",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 3 (a script's reach is what it is handed); principle 4 (the comment says the key is held by no script)",
+  "clauses": [
+   "XFA 3.3 page 414 (dependency analysis decides when a calculation is out of date)",
+   "ECMA-262 Proxy [[OwnPropertyKeys]] and [[DefineOwnProperty]] with no trap (forwarded to the target)"
+  ],
+  "summary": "A container object is a Proxy whose target holds the container's number under a symbol `key`, documented as 'the key a container object's number is read under, which no script is handed'. The proxy has get and set traps and nothing else, so ownKeys, getOwnPropertyDescriptor and defineProperty reach the target. Reflect.ownKeys(Detail) hands a script the key, and so does Object.getOwnPropertySymbols on a resolveNodes list, an ordinary object that stores its list index under the same key. With it, a script can (a) redefine a container's number: Object.defineProperty(Detail, k, {value: 9}) leaves Detail.rawValue reading container 9; (b) forge a `this`: xfa.resolveNode.call({[k]: 9}, \"$\") answers container 9; and (c) confuse lists and containers: list.item.call(Detail, 0) reads Detail's number as a list index, and xfa.resolveNode.call(list, \"$\") reads a list index as a container. Reach stays inside this form, because the host checks every number. But a read through a redefined number is FormQuestion::Read with no Resolve before it, so Form::resolve never records it, and the calculation is not re-run when that container changes.",
+  "code": "crates/pdf-script/src/engine/xfa.rs:550-575 (node_object: target.set(key, …) at :563, proxy with get and set traps), :577-603 (number_of, this_container), :796-827 (resolve_nodes: the list index under the same key at :822), :829-851 (list_item); crates/pdf-model/src/xfa/calculate.rs:265-273 (only resolve records a dependency), :405-414 (value records nothing)",
+  "source": "Read by hand. ECMA-262 Proxy internal methods with an undefined trap forward to the target, so no trap means no screening.",
+  "failing_test": "crates/pdf-script/tests/xfa_javascript.rs: `no_script_reads_or_rewrites_a_containers_number`. `Reflect.ownKeys(Detail).length === 0` and `Object.getOwnPropertySymbols(xfa.resolveNodes(\"Detail.Row[*]\")).length === 0`. `xfa.resolveNode.call(xfa.resolveNodes(\"Nothing\"), \"$\")` is refused with 'a container's method called on something that is not one'. `Object.defineProperty(Detail, Reflect.ownKeys(Detail)[0] || 'x', {value: 9})` leaves `Detail.rawValue` reading Detail's own value.",
+  "change": "Keep the numbers out of the engine's heap. Map each container object and each list to its number in Run (the reverse of `nodes`), keyed by object identity. Or give both proxies ownKeys, getOwnPropertyDescriptor, defineProperty, deleteProperty and setPrototypeOf traps that refuse, and give lists a key of their own.",
+  "fix_group": "G2-form-realm-object-integrity",
+  "execution": "not run: round 2487 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2487-H04",
+  "kind": "unbounded-recursion",
+  "severity": "medium",
+  "principle": "CLAUDE.md principle 3 (explicit budgets against pathological content); ADR 1602's reason for the depth bound (an overflow aborts the process in crate::Engine)",
+  "clauses": [
+   "RFC 0008 section 6.8 (a script's failure is the realm's, the document stays open)"
+  ],
+  "summary": "A value nested at run time reaches three of Boa's built-ins that recurse in Rust with no bound: JSON.stringify (serialize_json_property, then serialize_json_array, then serialize_json_property), Array.prototype.flat(Infinity) (flatten_into_array calls itself), and Array.prototype.toString or join over a nested array (join, then ToPrimitive on an element, then its toString, then join). Boa's only recursion check, check_runtime_limits, counts VM frames plus host_call_depth, and a native calling a native adds to neither. depth.rs and too_deep see only text, and guard.rs measures lengths. `var a = []; for (var i = 0; i < 60000; i++) a = [a]; JSON.stringify(a)` stays under the loop limit and builds a few MiB of heap, and then overflows the worker's 8 MiB main stack. The result is a lost worker and a death toward MAX_DEATHS in place of a typed Exceeded. In the in-process Engine, on a 16 MiB realm thread, a stack overflow aborts the whole process. J05 is the same failure through JSON.parse's text, but its proposed fix screens text and reaches none of these, which take a value. Both realms are open to it, the document's and the form's.",
+  "code": "crates/pdf-script/src/engine/guard.rs:44-87 (install: no depth measure), crates/pdf-script/src/depth.rs:1-60 (text only); boa_engine 0.22.0 src/builtins/json/mod.rs:768, :1119-1160 (stringify's recursion), src/builtins/array/mod.rs:1853-1925 (flatten_into_array), src/vm/mod.rs:1017-1030 (check_runtime_limits), src/native_function/mod.rs:335-337",
+  "source": "Read by hand in boa_engine 0.22.0. The 60 000 levels are an estimate from depth.rs's measured 0.75 to 25 KiB of native stack per parser level. The serialiser's frames were not measured, and the fix round measures them first.",
+  "failing_test": "crates/pdf-script-worker/tests/end_to_end.rs: `a_value_nested_at_run_time_is_a_typed_stop`. For each of `JSON.stringify(a)`, `a.flat(Infinity)` and `String(a)` over the 60 000-deep array, the outcome is Ending::Exceeded with a named budget, and the next run in the same worker answers, so no death is counted.",
+  "change": "Add a depth budget for values. Count the guards' own re-entry in check(), since join and toString re-enter the guarded wrappers at every level. For JSON.stringify and flat, which recurse inside the original, walk the argument's nesting iteratively against Budget::nesting before calling the original. Name the bound in the ADR that carries J05's fix.",
+  "fix_group": "G3-engine-containment (2483's)",
+  "execution": "not run: round 2487 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2487-H05",
+  "kind": "budget-accounting",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 3 (explicit budgets); ADR 2545 (a form run's steps are charged to its activation)",
+  "clauses": [
+   "XFA 3.3 page 380 (a script past its budget ends the activation it belongs to)"
+  ],
+  "summary": "A form realm's JavaScript run reports the steps it spent as whole slices before the last one. `spent` grows by SLICE (4 096) only on Poll::Pending, so a run that finishes inside its first slice reports 0, and every run under-reports by up to 4 095. A run that met a refusal its script caught reports 0 whatever it spent: refused(0, sentence) at run()'s third arm. The activation charges steps_left = handed - ran.steps (activate.rs:1796-1809). So a document of many short calculations, or one that loops and then provokes a caught refusal, draws nothing from the activation's step budget, and only the sequence's clock holds it. This is the realm's own count, apart from 2385-W10's hostile worker.",
+  "code": "crates/pdf-script/src/engine/xfa.rs:279-296 (spent counted on Pending only), :246 (refused(0, sentence) after a caught refusal); crates/pdf-model/src/xfa/calculate/activate.rs:1790-1809",
+  "source": "Read by hand.",
+  "failing_test": "crates/pdf-script/tests/xfa_javascript.rs: `every_run_reports_the_steps_it_spent`. FormRealm::run of `1 + 1` reports steps > 0. A run of `for (var i = 0; i < 50000; i++); try { Nothing.rawValue } catch (e) {}` reports at least one slice and an Err outcome.",
+  "change": "Charge the final slice as well, rounding up: spent equals polls times SLICE. In the refusal arm, return the evaluation's spent and not 0.",
+  "fix_group": "G4-form-step-accounting",
+  "execution": "not run: round 2487 is read-only and builds nothing",
+  "remaining": ""
+ },
+ {
+  "id": "2487-H06",
+  "kind": "unbounded-work",
+  "severity": "low",
+  "principle": "CLAUDE.md principle 2 (latency); principle 3 (a run's budget is spent on the script, not on the bridge)",
+  "clauses": [
+   "Adobe JavaScript for Acrobat API Reference: Annotation.hidden, OCG.state, Field.setItems (the working source, A193)"
+  ],
+  "summary": "Three bridge natives do work in proportion to what the file holds, inside one native call that the wall check at each slice cannot see. (1) Every write of Annotation.hidden, popupOpen or contents clones the document's whole annotation list (annotations.rs:394), and every OCG.state write clones the whole layer list (members.rs:649). Only the first clone of a run is kept (get_or_insert). An honest `for (var i = 0; i < a.length; i++) a[i].hidden = true` over 20 000 annotations therefore copies 4 x 10^8 annotation states. That passes the 100 ms wall budget between slices, and the host's 250 ms kill ends it as a lost worker. (2) Field.setItems maps the old selection to the new list with a linear search per selected label (choices.rs:332). With MAX_PAGES = 32 768 options, all selected, that is up to 10^9 string comparisons in one call.",
+  "code": "crates/pdf-script/src/engine/annotations.rs:393-413; crates/pdf-script/src/engine/members.rs:647-663; crates/pdf-script/src/engine/choices.rs:325-337",
+  "source": "Read by hand. The counts are arithmetic, not measurements.",
+  "failing_test": "crates/pdf-script/tests (new, beside the annotation tests): `hiding_every_annotation_of_a_large_document_is_one_runs_work`. A realm told 20 000 annotations runs the loop above to Ending::Completed under Budget::FIELD_EVENT. Second: `set_items_over_a_full_selection_is_linear`. 32 768 selected options rewritten in reverse complete under the same budget.",
+  "change": "Clone `before` only when annotations_before or layers_before is still None. In rewrite(), index the new list by label in a map once, keeping each label's first place.",
+  "fix_group": "G5-bridge-per-call-cost",
+  "execution": "not run: round 2487 is read-only and builds nothing",
+  "remaining": ""
+ }
+]
