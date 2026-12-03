@@ -63,7 +63,22 @@ pub enum Unsupported {
     /// Almost always an annotation with no appearance stream, which would have to be
     /// synthesised from its type-specific entries — see `crate::annotation`.
     Annotation {
+        /// The annotation's object number, where the page's `/Annots` names it by reference or a
+        /// person added it; `None` for a direct dictionary, which has none (ADR 4337: a printed
+        /// loss names the page and the object).
+        object: Option<ObjectId>,
         /// The subtype and what was wrong with it.
+        detail: String,
+    },
+    /// A widget's stored appearance showed none of its field's `/V`, and was constructed from
+    /// `/V` as Table 224's `NeedAppearances` would have had it (`crate::appearance::repairs`).
+    ///
+    /// The page is drawn with the value; this says that what drew it is not the stream the file
+    /// stores, because a repair of a malformed file is never silent (ADR 4338 point 3).
+    AppearanceRepaired {
+        /// The widget annotation's object, or `None` for a direct dictionary.
+        object: Option<ObjectId>,
+        /// The subtype and what was repaired.
         detail: String,
     },
     /// §14.11.2.2's guidelines, asked for by a person, drawn otherwise than the page states.
@@ -1024,6 +1039,18 @@ pub struct Interpretation {
     /// the OCR layer under a scanned page, and it is the text a person most wants to select.
     /// Excludes text on an optional-content layer that is switched off, which is not on the page.
     pub text_layer: Vec<Placed>,
+    /// Which of [`Self::text_layer`]'s entries each drawn annotation's appearance placed, in the
+    /// order §12.5.5 painted them.
+    ///
+    /// What ADR 4340's first check reads: a field's value is on a printed page only if the
+    /// widget's own appearance placed glyphs reading back as that value, and nothing in the
+    /// display list says which annotation a mark came from or which character it is. A span over
+    /// the text layer rather than a field on every [`Placed`], because one entry per annotation
+    /// costs nothing on a page of text and one per glyph would (ADR 4341).
+    ///
+    /// Recorded under `Purpose::Print` alone, and empty on a page interpreted for the screen or
+    /// for an export: the check is a print job's, and a first frame pays nothing for it.
+    pub annotations: Vec<AnnotationMarks>,
     /// Every type 4 function the interpretation parsed, still watched after it returned
     /// ([`Self::function_faults_after_drawing`]).
     pub functions: crate::function::Watched,
@@ -1057,6 +1084,28 @@ impl AfterDrawing {
         }
         news
     }
+}
+
+/// What one annotation's appearance placed in [`Interpretation::text_layer`], and where it is
+/// clipped to.
+///
+/// ISO 32000-2 §12.5.5 makes the appearance stream what is drawn for an annotation, so a field's
+/// value reaches the page as the glyphs of its widget's appearance and as nothing else. Recorded
+/// for every annotation the pass drew under the print intent, because which of them is a field
+/// with a value is `crate::printed`'s question and not the interpreter's (ADR 4341).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnnotationMarks {
+    /// The annotation's object, or `None` for a direct dictionary in `/Annots`.
+    pub object: Option<ObjectId>,
+    /// The range of [`Interpretation::text_layer`] its appearance placed.
+    pub glyphs: std::ops::Range<usize>,
+    /// The entries of [`Self::glyphs`] whose code painted nothing: §9.3.6's rendering modes 3
+    /// and 7, or a size of zero. Placed for selection and invisible on paper.
+    pub unpainted: Vec<usize>,
+    /// The box §8.10.2 clips the appearance to, as the smallest axis-aligned rectangle holding
+    /// its four corners in the display list's space, or `None` for a construction stated in
+    /// default user space with no box (`crate::appearance::Constructed::bounded`).
+    pub clip: Option<[f32; 4]>,
 }
 
 /// One character code's readback, and where its glyph sits on the page.

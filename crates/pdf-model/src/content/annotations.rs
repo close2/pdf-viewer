@@ -91,8 +91,96 @@ impl Interpreter<'_> {
             })
     }
 
-    /// Draws one annotation, whether the file states it or a person added it.
+    /// Draws one annotation, whether the file states it or a person added it, with its object
+    /// in force for every report it raises and every mark it records (ADR 4337).
     fn draw_annotation(
+        &mut self,
+        dict: &Dictionary,
+        id: Option<ObjectId>,
+        page: &Page,
+        base: Transform,
+    ) {
+        self.annotation_drawing = id;
+        self.draw_one_annotation(dict, id, page, base);
+        self.annotation_drawing = None;
+    }
+
+    /// An annotation that could not be drawn as it states, said with its object number.
+    fn note_annotation(&mut self, detail: String) {
+        let object = self.annotation_drawing;
+        self.note(Unsupported::Annotation { object, detail });
+    }
+
+    /// A stored appearance set aside and constructed from its field's value, said with the
+    /// annotation's object number (ADR 4342).
+    fn note_repaired(&mut self, detail: String) {
+        let object = self.annotation_drawing;
+        self.note(Unsupported::AppearanceRepaired { object, detail });
+    }
+
+    /// The code just placed in the text layer painted nothing: listed in the running
+    /// annotation's [`super::AnnotationMarks::unpainted`] while a print interpretation records
+    /// one. A reversed string's codes (§14.8.2.5.3) enter the layer after its loop and are not
+    /// yet there to be named.
+    pub(super) fn note_unpainted_code(&mut self) {
+        if self.recording_marks
+            && self.reversed_chars == 0
+            && let Some(glyph) = self.text_layer.len().checked_sub(1)
+        {
+            self.note_unpainted(glyph);
+        }
+    }
+
+    /// Whether `glyph` of the text layer, a code that painted nothing, belongs to an annotation's
+    /// appearance now running: what [`super::AnnotationMarks::unpainted`] holds.
+    pub(super) fn note_unpainted(&mut self, glyph: usize) {
+        if let Some(marks) = self.annotation_marks.last_mut()
+            && marks.glyphs.end == usize::MAX
+        {
+            marks.unpainted.push(glyph);
+        }
+    }
+
+    /// Runs one annotation's appearance, recording which glyphs of the text layer it placed
+    /// (ADR 4341). The span opens with an end no range can reach, so that
+    /// [`Self::note_unpainted`] knows it is still running.
+    fn draw_recorded(
+        &mut self,
+        appearance: &crate::annotation::Appearance,
+        id: Option<ObjectId>,
+        base: Transform,
+        page_resources: &Dictionary,
+    ) {
+        // Only a print interpretation records, because only a print job's check reads the
+        // spans: a page on the screen pays nothing for them (ADR 4341).
+        if self.view.purpose() != crate::optional_content::Purpose::Print {
+            self.draw_appearance(appearance, base, page_resources);
+            return;
+        }
+        let first_glyph = self.text_layer.len();
+        self.annotation_marks.push(super::AnnotationMarks {
+            object: id,
+            glyphs: first_glyph..usize::MAX,
+            unpainted: Vec::new(),
+            clip: appearance
+                .bbox
+                .map(|bbox| clip_box(bbox, appearance.transform.then(base))),
+        });
+        self.recording_marks = true;
+        self.draw_appearance(appearance, base, page_resources);
+        self.recording_marks = false;
+        let last_glyph = self.text_layer.len();
+        if let Some(marks) = self.annotation_marks.last_mut() {
+            marks.glyphs = first_glyph..last_glyph;
+            marks
+                .unpainted
+                .retain(|glyph| (first_glyph..last_glyph).contains(glyph));
+            marks.unpainted.dedup();
+        }
+    }
+
+    /// [`Self::draw_annotation`]'s body.
+    fn draw_one_annotation(
         &mut self,
         dict: &Dictionary,
         id: Option<ObjectId>,
@@ -188,19 +276,23 @@ impl Interpreter<'_> {
         ) {
             crate::annotation::Decision::Nothing => {}
             crate::annotation::Decision::Unsupported(detail) => {
-                self.note(Unsupported::Annotation { detail });
+                self.note_annotation(detail);
             }
             crate::annotation::Decision::Draw {
                 appearance,
                 owed,
+                repaired,
                 highlight,
                 adjust,
             } => {
+                if let Some(detail) = repaired {
+                    self.note_repaired(detail);
+                }
                 // What the subtype's clause asks for and `crate::appearance` could not
                 // construct — a field's value, a stamp's legend — said out loud beside the
                 // part that *is* drawn, rather than either being lost.
                 if let Some(detail) = owed {
-                    self.note(Unsupported::Annotation { detail });
+                    self.note_annotation(detail);
                 }
                 let before = self.text.len();
                 // §12.5.5: "Any transformation applied to the annotation as a whole shall
@@ -231,7 +323,7 @@ impl Interpreter<'_> {
                     // Before the drawing, as a `Do` notes its form before running it: a form the
                     // appearance draws is inside it, and is met first in the reverse search (ADR 3030).
                     self.note_measured_appearance(&appearance, base);
-                    self.draw_appearance(&appearance, base, &page.resources);
+                    self.draw_recorded(&appearance, id, base, &page.resources);
                     self.describe_annotation(dict, before);
                     // §14.7.5.3: an annotation is one of the two kinds of content item, and Table 359
                     // gives it a `/StructParent` of its own. An appearance stream states no `/MCID`,
@@ -306,9 +398,7 @@ impl Interpreter<'_> {
         // §8.10.2 makes `/BBox` required of a form; one without it is no form this can place.
         let Some(bbox) = crate::annotation::rectangle(self.document, &form.form.dict, "BBox")
         else {
-            self.note(Unsupported::Annotation {
-                detail: "a form XObject media clip states no /BBox (§8.10.2)".to_owned(),
-            });
+            self.note_annotation("a form XObject media clip states no /BBox (§8.10.2)".to_owned());
             return;
         };
         let matrix = crate::annotation::matrix(self.document, &form.form.dict);
@@ -554,9 +644,7 @@ impl Interpreter<'_> {
                     stream,
                     "an annotation's appearance stream (§12.5.5)".to_owned(),
                 ) else {
-                    self.note(Unsupported::Annotation {
-                        detail: "undecodable appearance stream".to_owned(),
-                    });
+                    self.note_annotation("undecodable appearance stream".to_owned());
                     return;
                 };
                 content
@@ -742,4 +830,37 @@ impl Interpreter<'_> {
         }
         self.base = outer_base;
     }
+}
+
+/// The smallest axis-aligned rectangle holding `bbox`'s four corners mapped through `transform`:
+/// where §8.10.2's clip lets an appearance's marks reach, in the display list's space.
+///
+/// A rectangle rather than the quadrilateral because a widget's appearance is placed by §12.5.5's
+/// algorithm onto `/Rect`, which is axis-aligned on the page unless the page rotates by a quarter
+/// turn, and a quarter turn keeps it axis-aligned; only a `/Matrix` with a shear makes this box
+/// larger than the clip, and then it admits a glyph the clip would cut, never the other way.
+fn clip_box(bbox: [f32; 4], transform: Transform) -> [f32; 4] {
+    let corners = [
+        Point::new(bbox[0], bbox[1]),
+        Point::new(bbox[2], bbox[1]),
+        Point::new(bbox[2], bbox[3]),
+        Point::new(bbox[0], bbox[3]),
+    ]
+    .map(|corner| transform.apply(corner));
+    corners.iter().fold(
+        [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ],
+        |[x0, y0, x1, y1], corner| {
+            [
+                x0.min(corner.x),
+                y0.min(corner.y),
+                x1.max(corner.x),
+                y1.max(corner.y),
+            ]
+        },
+    )
 }

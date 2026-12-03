@@ -860,6 +860,10 @@ pub(crate) struct Regenerated {
     pub resources: Dictionary,
     /// What the clause asked for and did not get, for the report.
     pub report: Option<String>,
+    /// Whether the value was laid out at all: `false` where nothing could be, and the stored
+    /// marks are what [`Self::content`] still holds (ADR 4342 names a repair only where it made
+    /// one).
+    pub laid_out: bool,
 }
 
 /// Rewrites the variable-text region of an appearance stream the file already carries.
@@ -941,6 +945,7 @@ pub(crate) fn regenerate(
                 content: data.to_vec(),
                 resources: stream_resources(document, stored),
                 report: Some(refusal.detail()),
+                laid_out: false,
             });
         }
     };
@@ -949,6 +954,7 @@ pub(crate) fn regenerate(
         content: spliced(&data, marks.as_bytes()),
         resources,
         report,
+        laid_out: true,
     })
 }
 
@@ -989,12 +995,14 @@ fn regenerated_whole(
         );
     }
     let constructed = construct(document, &whole, b"Widget", view, bbox, fonts);
+    let laid_out = constructed.content.is_some();
     Regenerated {
         // not a repair: the content this program constructed, empty where it drew nothing, not a
         // value the file states.
         content: constructed.content.unwrap_or_default(),
         resources: constructed.resources,
         report: constructed.report,
+        laid_out,
     }
 }
 
@@ -1171,22 +1179,181 @@ pub(crate) fn regenerates(
     if subtype != b"Widget" {
         return false;
     }
-    if matches!(value, FieldValue::Stored) {
-        let Some(form) = interactive_form(document) else {
-            return false;
-        };
-        if !matches!(
-            document.get_key(&form, "NeedAppearances"),
-            Object::Boolean(true)
-        ) {
-            return false;
-        }
+    if matches!(value, FieldValue::Stored) && !need_appearances(document) {
+        return false;
     }
     matches!(
         Field::read(document, annotation, FieldValue::Stored).kind,
         Some(FieldKind::Text | FieldKind::Choice { .. })
     )
 }
+
+/// Whether a widget's stored normal appearance is set aside and constructed from `/V` because the
+/// writer broke Table 225's sentence, the repair ADR 4338 point 3 makes and names.
+///
+/// ISO 32000-2 §12.7.3, Table 224, of `NeedAppearances`:
+///
+/// > A PDF writer shall include this key, with a value of true , if it has not provided
+/// > appearance streams for all visible widget annotations present in the document.
+///
+/// A text or choice field whose stored `/V` holds a value, whose form does not set the flag, and
+/// whose widget's stream shows no text where §12.7.4.3 puts the value has an appearance stream
+/// that does not provide the field's appearance, and the flag was owed. It is read as if the flag
+/// were set for this widget. The alternative is a filled field printed blank, the defect
+/// `doc/rfc/0017` §0 records in three other readers. Asked only where [`regenerates`] said no:
+/// the flag already set, or a value this program replaced, constructs the appearance anyway.
+///
+/// "Shows no text" is read off the stream's operators: inside its `/Tx` marked-content sequence
+/// where it has one, which is where §12.7.4.3 puts the value, and over the whole stream where it
+/// has none. A text-showing operator (§9.4.3) or a form drawn with `Do`, which may show text of
+/// its own, is text, so this repairs only a stream that certainly shows none of the value.
+pub(crate) fn repairs(
+    document: &Document,
+    annotation: &Dictionary,
+    subtype: &[u8],
+    stored: &pdf_syntax::Stream,
+    value: FieldValue<'_>,
+) -> bool {
+    if subtype != b"Widget" || !matches!(value, FieldValue::Stored) {
+        return false;
+    }
+    // Asked of every stored widget appearance on every page that `/AS` did not select from
+    // states, so every question the widget's own dictionary answers goes first and a field's
+    // ancestors are read last: the launch gate's `opt_demo.pdf` paid for parsing its widgets'
+    // parent fields, which its first frame never otherwise reads (ADR 4341). A stream selected
+    // from Table 170's state subdictionary is a button's (§12.7.5.2.3, §12.7.5.2.4) and is never
+    // asked; where a producer gave a text field states anyway, ADR 4340's first check still names
+    // a printed field without its value.
+    if let Some(kind) = annotation.get("FT").and_then(Object::as_name)
+        && !matches!(kind.as_bytes(), b"Tx" | b"Ch")
+    {
+        return false;
+    }
+    // The widget's own `/V`, where it states one, is the nearest and so the field's (§12.7.4.1).
+    if annotation
+        .get("V")
+        .is_some_and(|stated| !holds_a_value(&document.resolve(stated)))
+    {
+        return false;
+    }
+    if !document
+        .decoded_stream_data(stored)
+        .is_some_and(|data| shows_no_text(&data))
+    {
+        return false;
+    }
+    let Some((kind, value)) = stated_up_the_chain(document, annotation) else {
+        return false;
+    };
+    if !matches!(kind.as_deref(), Some(b"Tx" | b"Ch")) {
+        return false;
+    }
+    value.as_ref().is_some_and(holds_a_value)
+}
+
+/// Whether a field's `/V` holds something to show: a text string with more than whitespace, or
+/// a choice field's non-empty array of chosen items.
+fn holds_a_value(value: &Object) -> bool {
+    match value {
+        Object::String(bytes) => !pdf_syntax::text_string(bytes).trim().is_empty(),
+        Object::Array(items) => !items.is_empty(),
+        _ => false,
+    }
+}
+
+/// A widget's `/FT` and `/V` by §12.7.4.1's inheritance, nearest dictionary first, or `None`
+/// for a `/Parent` chain that returns on itself: no hierarchy, so inheritance gives it nothing
+/// to have been owed an appearance for.
+///
+/// The two entries [`repairs`] asks, read without the copies `crate::inheritance::Inherited`
+/// makes for the many entries a construction reads. The bound on the walk is the cycle check:
+/// every object number is passed once.
+fn stated_up_the_chain(
+    document: &Document,
+    widget: &Dictionary,
+) -> Option<(Option<Vec<u8>>, Option<Object>)> {
+    let mut kind = None;
+    let mut value = None;
+    let mut seen: Vec<pdf_syntax::ObjectId> = Vec::new();
+    let mut current = widget.get("Parent").and_then(Object::as_reference);
+    let take = |dict: &Dictionary, kind: &mut Option<Vec<u8>>, value: &mut Option<Object>| {
+        if kind.is_none()
+            && let Some(name) = document.get_key(dict, "FT").as_name()
+        {
+            *kind = Some(name.as_bytes().to_vec());
+        }
+        if value.is_none() {
+            let stated = document.get_key(dict, "V");
+            if !stated.is_null() {
+                *value = Some(stated);
+            }
+        }
+    };
+    take(widget, &mut kind, &mut value);
+    while let Some(id) = current {
+        if seen.contains(&id) {
+            return None;
+        }
+        seen.push(id);
+        let parent = document.get(id);
+        let Some(dict) = parent.as_dict() else {
+            break;
+        };
+        take(dict, &mut kind, &mut value);
+        current = dict.get("Parent").and_then(Object::as_reference);
+    }
+    Some((kind, value))
+}
+
+/// Whether a content stream shows no text where §12.7.4.3 puts a field's value: see [`repairs`].
+fn shows_no_text(stream: &[u8]) -> bool {
+    // not a repair: a slice bound of a position this program found in the stream, not a value the
+    // file states.
+    let start = find_tx_marked_content(stream);
+    let region = start.map_or(stream, |start| stream.get(start..).unwrap_or_default());
+    let inside_tx = start.is_some();
+    let mut lexer = pdf_syntax::Lexer::new(region);
+    let mut depth = 0i32;
+    while let Some(token) = lexer.next_token() {
+        let pdf_syntax::Token::Keyword(word) = token else {
+            continue;
+        };
+        match word {
+            b"Tj" | b"TJ" | b"'" | b"\"" | b"Do" => return false,
+            b"BMC" | b"BDC" => depth = depth.saturating_add(1),
+            b"EMC" if inside_tx => {
+                depth = depth.saturating_sub(1);
+                if depth <= 0 {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Table 224's `/NeedAppearances` is true, read once per document.
+///
+/// [`regenerates`] asks it of every widget with a stored stream on every page, and the reading is
+/// a copy of the catalog and of the form dictionary, `/Fields` and `/DR` included: about 13.7
+/// thousand instructions a widget on `opt_demo.pdf`'s first frame, nine times, for one answer
+/// that is a function of the bytes. So it is kept beside the document as ADR 2448 keeps a field's
+/// inherited entries (ADR 4344).
+fn need_appearances(document: &Document) -> bool {
+    *document.derived::<NeedAppearances>().0.get_or_init(|| {
+        interactive_form(document).is_some_and(|form| {
+            matches!(
+                document.get_key(&form, "NeedAppearances"),
+                Object::Boolean(true)
+            )
+        })
+    })
+}
+
+/// [`need_appearances`]' memo: unset until the first widget asks.
+#[derive(Debug, Default)]
+struct NeedAppearances(std::sync::OnceLock<bool>);
 
 /// What §7.5.6's writer puts in a widget's `/AP` after a person has changed its value.
 ///

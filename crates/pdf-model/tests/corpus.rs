@@ -677,7 +677,12 @@ fn whose_defect(report: &Unsupported) -> Option<(Whose, &'static str)> {
 
         Unsupported::Font { detail } => return a_font_refusal(detail),
         Unsupported::Image { name } => return an_image_refusal(name),
-        Unsupported::Annotation { detail } => return an_annotation_refusal(detail),
+        Unsupported::Annotation { detail, .. } => return an_annotation_refusal(detail),
+        // ADR 4338 point 3: the writer owed Table 224's flag and did not set it.
+        Unsupported::AppearanceRepaired { .. } => (
+            Whose::TheFile,
+            "a widget whose stored appearance showed none of its /V without NeedAppearances",
+        ),
         Unsupported::Content { issue } => match issue {
             ContentIssue::TooLarge { .. } | ContentIssue::TokenTooLong { .. } => (
                 Whose::NeitherOne,

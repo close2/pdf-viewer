@@ -28,6 +28,12 @@ use pdf_model::content::Replacement;
 use super::{Interpreted, Read};
 
 /// What one kept page holds.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "both variants hold one page's interpretation, in two wrappings of different size; \
+              boxing the larger moves the difference onto the other rather than removing it, and a \
+              kept page is one per page the memo holds"
+)]
 pub(crate) enum Held {
     /// A page read ahead, exactly as its read came back: installed on arrival through the path a
     /// read made then would take (`Viewer::install`), so it says what such a read says.

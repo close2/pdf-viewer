@@ -1038,6 +1038,14 @@ pub struct PrintPage {
     /// trap 5's rule wherever a page is produced. What the sheet's draw itself meets is not
     /// known when this is answered; [`Self::faults_after_drawing`] asks it.
     pub reports: Vec<String>,
+    /// ADR 4340's first check: every field on this page holding a value, against the glyphs its
+    /// widget's appearance painted here (`pdf_model::printed`).
+    ///
+    /// Asked on every page a job takes, and each one that did not reach the page with its value
+    /// is among [`Self::reports`] too, with its name, its object and this page, so a host that
+    /// reads only the sentences still says it. Here as values as well, for a job whose silent
+    /// default refuses a loss (ADR 4337) and for the fixtures that prove the check.
+    pub fields: Vec<pdf_model::printed::FieldOnPaper>,
     /// The press the page is drawn through, where its output intent names a four-component
     /// profile: what a spool that carries CMYK converts the page into (§14.11.5's Table 401, "the
     /// output transformation uses the profile's 'from CIE' information"; ADR 3909).

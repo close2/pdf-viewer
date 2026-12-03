@@ -1796,9 +1796,12 @@ fn choosing_an_item_replaces_the_stored_list_with_the_clauses_own_options() {
     let bytes = pdf_with_appearance(
         "",
         "<< /Type /Annot /Subtype /Widget /Rect [20 40 180 70] /F 4 /FT /Ch /T (choice) \
-         /V (Alpha) /Opt [(Alpha) (Beta)] /AP << /N 6 0 R >> /DA (/Helv 12 Tf 0 g) >>",
+         /Opt [(Alpha) (Beta)] /AP << /N 6 0 R >> /DA (/Helv 12 Tf 0 g) >>",
         "/Tx BMC 0 0 1 rg 0 0 160 30 re f EMC",
     );
+    // No `/V`: a stored value whose stream shows none of it is ADR 4342's repair, which
+    // `viewer-core`'s `print_field_values` holds, and the file's own marks are this test's
+    // starting point.
     let document = Document::open(bytes).expect("the fixture is a valid PDF");
     let page = pdf_model::Pages::new(&document).get(0).expect("page one");
 

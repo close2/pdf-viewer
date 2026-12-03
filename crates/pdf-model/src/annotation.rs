@@ -125,6 +125,9 @@ pub(crate) enum Decision {
     Draw {
         appearance: Box<Appearance>,
         owed: Option<String>,
+        /// A stored appearance set aside under [`crate::appearance::repairs`] and constructed
+        /// from `/V`, said as a repair rather than as a shortfall (ADR 4338 point 3).
+        repaired: Option<String>,
         /// §12.5.6.19's `/H`, where a press asks for a mark over the appearance.
         highlight: Option<Mark>,
         /// §12.5.3's `NoZoom` and `NoRotate`, as a transform in default user space.
@@ -1243,8 +1246,8 @@ fn decided(
         return decision;
     }
 
-    let (source, stored) = match stored_appearance(document, annotation, view) {
-        Normal::Stream(source, stream) => (source, stream),
+    let (source, stored, by_state) = match stored_appearance(document, annotation, view) {
+        Normal::Stream(source, stream, by_state) => (source, stream, by_state),
         Normal::Absent => {
             // Table 167's `Invisible` row is the whole of what a reader owes an annotation whose
             // type this document does not define, and both of its sentences are answered here.
@@ -1366,23 +1369,24 @@ fn decided(
         .is_none()
         .then(|| format!("{name}: appearance stream has no /BBox"));
 
-    // §12.7.4.3 by way of Table 224's `/NeedAppearances`: for the field types whose text is
-    // "not known until viewing time", the writer has said the stored stream may not match the
-    // value, so the stream's `/Tx` marked-content region is rewritten in place. Everything
-    // outside it is the file's own artwork and stays, which is what makes this a splice rather
-    // than a second construction — see `crate::appearance::regenerate`.
+    // §12.7.4.3 by way of Table 224's `/NeedAppearances`, and ADR 4342's repair: see
+    // [`stored_or_constructed`].
     let mut owed = joined([shape_faults, missing_bbox]);
-    let mut content = Content::Stored(Arc::clone(&stored));
-    if crate::appearance::regenerates(document, annotation, &subtype, view.value)
-        && let Some(regenerated) =
-            crate::appearance::regenerate(document, annotation, &stored, bbox, view, fonts)
+    // §12.7.4.3 by way of Table 224's flag, or ADR 4342's repair, asked in that order and the
+    // repair only of a stream `/AS` did not select from states: a button's.
+    let splice = if crate::appearance::regenerates(document, annotation, &subtype, view.value) {
+        Some(Splice::Regenerate)
+    } else if !by_state
+        && crate::appearance::repairs(document, annotation, &subtype, &stored, view.value)
     {
-        owed = owed.or_else(|| regenerated.report.map(|detail| format!("{name}: {detail}")));
-        content = Content::Constructed {
-            bytes: regenerated.content,
-            resources: regenerated.resources,
-        };
-    }
+        Some(Splice::Repair)
+    } else {
+        None
+    };
+    let (content, regenerated_owed, repaired) =
+        stored_or_constructed(document, annotation, splice, &stored, bbox, view, fonts);
+    owed = owed.or_else(|| regenerated_owed.map(|detail| format!("{name}: {detail}")));
+    let repaired = repaired.map(|detail| format!("{name}: {detail}"));
 
     // Asked once the fate of the stored bytes is known, because the two fates price the
     // question differently — see [`appearance_damage`].
@@ -1398,6 +1402,7 @@ fn decided(
     Decision::Draw {
         adjust: ViewAdjust::default(),
         highlight: pressed_mark(document, annotation, view, rect),
+        repaired,
         appearance: Box::new(Appearance {
             transform: placement(bbox, matrix, placed),
             bbox: Some(bbox),
@@ -1414,6 +1419,53 @@ fn decided(
         }),
         owed,
     }
+}
+
+/// Why a stored widget appearance's `/Tx` region is laid out again from the field's value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Splice {
+    /// §12.7.4.3 by way of Table 224's `/NeedAppearances`, or a value this program replaced.
+    Regenerate,
+    /// ADR 4342: a stored `/V` the stream shows none of.
+    Repair,
+}
+
+/// The content a stored widget appearance is drawn with: the stream as stored, or spliced from the
+/// field's value where §12.7.4.3 by way of Table 224's `/NeedAppearances` has it laid out, with
+/// what the splice owed and, for ADR 4338 point 3's repair, what was repaired.
+///
+/// For the field types whose text is "not known until viewing time", the writer has said the
+/// stored stream may not match the value, so the stream's `/Tx` marked-content region is rewritten
+/// in place. Everything outside it is the file's own artwork and stays, which is what makes this a
+/// splice rather than a second construction — see `crate::appearance::regenerate`. A stored `/V`
+/// whose stream shows none of it is a writer that owed Table 224's flag, and the stream is
+/// spliced as if the flag were set, out loud (`crate::appearance::repairs`, ADR 4342).
+fn stored_or_constructed(
+    document: &Document,
+    annotation: &Dictionary,
+    splice: Option<Splice>,
+    stored: &Arc<Stream>,
+    bbox: [f32; 4],
+    view: crate::view::AnnotationView<'_>,
+    fonts: &crate::variable_text::LayoutFonts<'_>,
+) -> (Content, Option<String>, Option<String>) {
+    let repairing = splice == Some(Splice::Repair);
+    if splice.is_some()
+        && let Some(regenerated) =
+            crate::appearance::regenerate(document, annotation, stored, bbox, view, fonts)
+    {
+        let content = Content::Constructed {
+            bytes: regenerated.content,
+            resources: regenerated.resources,
+        };
+        let repaired = (repairing && regenerated.laid_out).then(|| {
+            "its stored appearance showed none of the field's /V, which Table 224's \
+             NeedAppearances was owed for, so it was constructed from /V (§12.7.4.3)"
+                .to_owned()
+        });
+        return (content, regenerated.report, repaired);
+    }
+    (Content::Stored(Arc::clone(stored)), None, None)
 }
 
 /// The report for [`Normal::NoState`]: Table 166's `/AS` absent where `/AP` keys by state.
@@ -1549,6 +1601,7 @@ fn construct(
     Decision::Draw {
         adjust: ViewAdjust::default(),
         highlight: pressed_mark(document, annotation, view, rect),
+        repaired: None,
         appearance: Box::new(Appearance {
             transform: Transform::IDENTITY,
             // §8.10.2's box is a *form XObject's*, and a construction is not one: the clause
@@ -1724,7 +1777,10 @@ enum Normal {
     /// A stream to run, and the object it is — where the appearance dictionary named it by
     /// an indirect reference, which is the only way Table 357's `/Stm` can name it back
     /// (§14.7.5.2). `None` for a stream written directly into the dictionary.
-    Stream(Option<ObjectId>, Arc<Stream>),
+    ///
+    /// The flag says whether `/AS` selected it from a state subdictionary (Table 170), which
+    /// §12.7.5.2 gives a button's states and ADR 4342's repair is never for.
+    Stream(Option<ObjectId>, Arc<Stream>, bool),
     /// No `/AP`, no `/N`, or a `/N` that is neither a stream nor a state dictionary.
     Absent,
     /// `/N` is a state dictionary and `/AS` selected nothing from it.
@@ -1802,7 +1858,7 @@ fn stored_appearance(
     };
 
     if let Some(stream) = normal.as_stream() {
-        return Normal::Stream(entry.as_reference(), Arc::clone(stream));
+        return Normal::Stream(entry.as_reference(), Arc::clone(stream), false);
     }
     let Some(states) = normal.as_dict() else {
         return Normal::Absent;
@@ -1828,6 +1884,7 @@ fn stored_appearance(
         Some(stream) => Normal::Stream(
             state.as_ref().and_then(Object::as_reference),
             Arc::clone(stream),
+            true,
         ),
         None => Normal::StateNotDefined,
     }
@@ -1846,7 +1903,7 @@ pub(crate) fn stored_frame(
     annotation: &Dictionary,
     view: crate::view::AnnotationView<'_>,
 ) -> Option<([f32; 4], Transform)> {
-    let Normal::Stream(_, stored) = stored_appearance(document, annotation, view) else {
+    let Normal::Stream(_, stored, _) = stored_appearance(document, annotation, view) else {
         return None;
     };
     let matrix = matrix(document, &stored.dict);

@@ -1,0 +1,240 @@
+//! Whether every field value reaches a printed page: ADR 4340's first check.
+//!
+//! The defect this exists for is a filled field printed blank — pdfium issue 932, Mozilla bug
+//! 1715476 and KDE bug 343834, each recorded in `doc/rfc/0017` §0 — and a windowless print is
+//! where nobody would see it, because there is no screen to compare the paper with. So the check
+//! reads what the print interpretation placed and draws nothing: for each widget §12.5.3's Table
+//! 167 prints and whose field holds a value, the glyphs its own appearance painted inside its
+//! clip must read back as that value.
+//!
+//! What is read is [`Interpretation::annotations`] over [`Interpretation::text_layer`], which is
+//! the readback selection already uses (ADR 4341). Nothing in the display list says which
+//! annotation a mark came from or which character a glyph is, and the list stays that way: it is
+//! what a rasteriser reads, and a rasteriser has no use for either.
+//!
+//! The value compared is the one a person sees: [`crate::form::FormField::value`], which is the
+//! view state's — typed and unsaved, imported, reset or calculated — through §12.7.5.3's
+//! `DoNotScroll` truncation and Table 231 bit 14's echo (ADR 4338 point 1).
+
+use pdf_syntax::{Document, ObjectId};
+
+use crate::content::{AnnotationMarks, Interpretation};
+use crate::form::{Control, FormField};
+use crate::page::Page;
+use crate::view::ViewState;
+
+/// One widget's value against what its appearance put on the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldOnPaper {
+    /// §12.7.4.2's fully qualified name of the field.
+    pub field: String,
+    /// The widget annotation whose appearance was read.
+    pub widget: ObjectId,
+    /// What the field says now, as §12.7.4.3 lays it out: the characters of a text field, the
+    /// bullets of a password field, the chosen option's text of a choice field.
+    pub expected: String,
+    /// What the widget's appearance painted inside its clip, in the order it placed it.
+    pub printed: String,
+    /// How the two compare.
+    pub verdict: Verdict,
+}
+
+/// How a widget's printed glyphs compare with its field's value.
+///
+/// Whitespace is set aside on both sides before comparing, and only there: §12.7.4.3's
+/// multiline layout breaks a line where a space was and a comb field puts each character in a
+/// cell of its own, so where the spaces fall is the layout's and not the value's. Every other
+/// character is compared in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Every character of the value is on the page, and nothing else.
+    Printed,
+    /// The glyphs on the page are a part of the value, and the rest were placed outside the
+    /// widget's clip: Table 231's field that does not scroll cut by its own rectangle, which is
+    /// the producer's field (ADR 4338 point 4). Said, at `warn`, and not a loss.
+    Clipped,
+    /// None of the value is on the page: the defect this module exists for. A loss (ADR 4337).
+    Missing,
+    /// The page shows text that is not the value. §12.5.5 makes the appearance what is drawn,
+    /// so it is drawn and named (ADR 4338 point 5), and a loss where characters of the value are
+    /// absent.
+    Different,
+}
+
+impl FieldOnPaper {
+    /// The sentence a print job says for this field, with the page (`page_index`, zero-based) and
+    /// the widget's object number, or `None` for a field printed with its value.
+    #[must_use]
+    pub fn sentence(&self, page_index: usize) -> Option<String> {
+        let at = format!(
+            "field {} (object {}, page {})",
+            self.field,
+            self.widget.number,
+            page_index.saturating_add(1)
+        );
+        match self.verdict {
+            Verdict::Printed => None,
+            Verdict::Missing => Some(format!(
+                "{at} would print without its value: its appearance put none of {:?} on the page",
+                self.expected
+            )),
+            Verdict::Clipped => Some(format!(
+                "{at} prints {:?} of its value {:?}: the field's own rectangle cuts the rest",
+                self.printed, self.expected
+            )),
+            Verdict::Different => Some(format!(
+                "{at} prints {:?} where its value is {:?}",
+                self.printed, self.expected
+            )),
+        }
+    }
+
+    /// Whether the field reached the paper with every character of its value, which
+    /// [`Verdict::Printed`] and [`Verdict::Clipped`] both are: a clipped field lost what its own
+    /// rectangle cut, which the job says without calling it a loss.
+    #[must_use]
+    pub fn is_loss(&self) -> bool {
+        matches!(self.verdict, Verdict::Missing | Verdict::Different)
+    }
+}
+
+/// ADR 4340's first check over one page's print interpretation: every field on it holding a
+/// value, against what its widgets' appearances painted.
+///
+/// `view` is the state the page was interpreted under, which for a print job is
+/// `Purpose::Print`'s; `interpretation` is that page's. A widget Table 167 does not print under
+/// `view`, one §8.11.3.3's `/OC` hides, and a field with no text value — a button selects an
+/// appearance and a signature holds a dictionary — is not asked: nothing of it is owed to the
+/// paper as characters.
+#[must_use]
+pub fn check(
+    document: &Document,
+    page: &Page,
+    view: &ViewState,
+    interpretation: &Interpretation,
+) -> Vec<FieldOnPaper> {
+    let mut found = Vec::new();
+    for field in crate::form::fields(document, page, view) {
+        let Some(expected) = expected_text(&field) else {
+            continue;
+        };
+        for widget in &field.widgets {
+            let shown = document.get(widget.annotation);
+            let Some(dict) = shown.as_dict() else {
+                continue;
+            };
+            if !crate::annotation::displayed(document, dict, view.annotation(widget.annotation)) {
+                continue;
+            }
+            let marks: Vec<&AnnotationMarks> = interpretation
+                .annotations
+                .iter()
+                .filter(|marks| marks.object == Some(widget.annotation))
+                .collect();
+            let (printed, placed) = read_back(interpretation, &marks);
+            found.push(FieldOnPaper {
+                field: field.name.qualified.clone(),
+                widget: widget.annotation,
+                verdict: verdict(&field, &expected, &printed, &placed),
+                expected: expected.clone(),
+                printed,
+            });
+        }
+    }
+    found
+}
+
+/// The text §12.7.4.3 lays out for a field, or `None` where there is none to print.
+///
+/// A list box's is its chosen options' text, one to a line: §12.7.5.4 makes `/V` name the
+/// chosen items, and the box draws them among the rest, so that is what the paper owes.
+fn expected_text(field: &FormField) -> Option<String> {
+    let text = match &field.control {
+        Control::Choice(choice) if !choice.combo => choice
+            .selected
+            .iter()
+            .filter_map(|index| choice.options.get(*index))
+            .map(|option| option.label.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => field.value.as_ref()?.text.clone(),
+    };
+    (!compact(&text).is_empty()).then_some(text)
+}
+
+/// What the widget's appearances painted inside their clips, and everything they painted
+/// wherever it fell — the second is what tells a field its rectangle cut from one whose
+/// construction lost characters.
+fn read_back(interpretation: &Interpretation, marks: &[&AnnotationMarks]) -> (String, String) {
+    let mut inside = String::new();
+    let mut anywhere = String::new();
+    for marks in marks {
+        for index in marks.glyphs.clone() {
+            if marks.unpainted.contains(&index) {
+                continue;
+            }
+            let Some(placed) = interpretation.text_layer.get(index) else {
+                continue;
+            };
+            let Some(text) = interpretation.text.get(placed.span.clone()) else {
+                continue;
+            };
+            anywhere.push_str(text);
+            if marks
+                .clip
+                .is_none_or(|clip| centre_inside(&placed.quad, clip))
+            {
+                inside.push_str(text);
+            }
+        }
+    }
+    (inside, anywhere)
+}
+
+/// Whether a glyph's quadrilateral has its centre inside `clip`, with a hundredth of a unit of
+/// slack for the rounding of the two transforms that placed them.
+fn centre_inside(quad: &[f32; 8], clip: [f32; 4]) -> bool {
+    const SLACK: f32 = 0.01;
+    let x = (quad[0] + quad[2] + quad[4] + quad[6]) / 4.0;
+    let y = (quad[1] + quad[3] + quad[5] + quad[7]) / 4.0;
+    x >= clip[0] - SLACK && x <= clip[2] + SLACK && y >= clip[1] - SLACK && y <= clip[3] + SLACK
+}
+
+/// The comparison, with whitespace set aside for [`Verdict`]'s reason.
+fn verdict(field: &FormField, expected: &str, printed: &str, placed: &str) -> Verdict {
+    let (expected, printed, placed) = (compact(expected), compact(printed), compact(placed));
+    if printed.is_empty() {
+        return Verdict::Missing;
+    }
+    // §12.7.5.4's list box draws its options and marks the chosen ones, so its page holds more
+    // text than the value, and the value is on it where every chosen option's text is.
+    if let Control::Choice(choice) = &field.control
+        && !choice.combo
+    {
+        let every_chosen = choice.selected.iter().all(|index| {
+            choice
+                .options
+                .get(*index)
+                .is_some_and(|option| printed.contains(&compact(&option.label)))
+        });
+        return if every_chosen {
+            Verdict::Printed
+        } else {
+            Verdict::Different
+        };
+    }
+    if printed == expected {
+        Verdict::Printed
+    } else if placed == expected && expected.contains(&printed) {
+        Verdict::Clipped
+    } else {
+        Verdict::Different
+    }
+}
+
+/// The characters of `text` that are not whitespace, in order.
+fn compact(text: &str) -> String {
+    text.chars()
+        .filter(|character| !character.is_whitespace())
+        .collect()
+}

@@ -161,6 +161,9 @@ impl Interpreter<'_> {
             // font that has one — is a glyph the font drew and is counted, because the
             // question this answers is what *kind* of page this is.
             self.glyphs = self.glyphs.saturating_add(1);
+        } else {
+            // ADR 4341: §9.3.6's mode 7 adds the outline to the clip and paints nothing.
+            self.note_unpainted_code();
         }
         let parts_at = self.list.command_count();
         // §11.7.4.4's pair is read under the readings its own parts are painted under, which

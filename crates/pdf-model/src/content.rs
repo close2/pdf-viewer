@@ -73,9 +73,9 @@ pub use font::{FONT_BUDGET, FontCache, FontCacheReport};
 pub use ledger::Ledger;
 pub use list_budget::MAX_LIST_BYTES;
 pub use report::{
-    AfterDrawing, ArtifactSource, ArtifactSpan, ContentStream, DamagedStream, Interpretation,
-    MarkedSpan, ObjectItem, ObjectSpan, Placed, Shortfall, StreamSyntaxFault, UnnamedCodes,
-    Unsupported, named_sequences,
+    AfterDrawing, AnnotationMarks, ArtifactSource, ArtifactSpan, ContentStream, DamagedStream,
+    Interpretation, MarkedSpan, ObjectItem, ObjectSpan, Placed, Shortfall, StreamSyntaxFault,
+    UnnamedCodes, Unsupported, named_sequences,
 };
 
 /// Deepest nesting of `q`/`Q` that will be tracked.
@@ -1689,6 +1689,9 @@ impl<'a> Interpreter<'a> {
             inferred_separators: 0,
             word_gaps: text::WordGaps::default(),
             text_layer: Vec::new(),
+            annotation_marks: Vec::new(),
+            annotation_drawing: None,
+            recording_marks: false,
             associated: Vec::new(),
             measured_xobjects: Vec::new(),
             reversed_chars: 0,
@@ -1824,6 +1827,11 @@ impl<'a> Interpreter<'a> {
             clip_extents: _,
             // A cache of answers that depend on the document alone (ADR 4075).
             forms: _,
+            // The annotation pass's own, and empty where a checkpoint is taken: the checkpoint is
+            // the page before that pass, which `replace` runs again from nothing (ADR 4341).
+            annotation_marks: _,
+            annotation_drawing: _,
+            recording_marks: _,
             into_parent: _,
             // Refused only inside a pair's second attempt, which no seam falls in; the count is
             // compared only within one group's runs.
@@ -2718,6 +2726,7 @@ fn finished(document: &Document, mut interpreter: Interpreter<'_>) -> Interpreta
         measured_xobjects: interpreter.measured_xobjects,
         language,
         text_layer: interpreter.text_layer,
+        annotations: interpreter.annotation_marks,
         functions: crate::function::Watched::default(),
     }
 }
@@ -3302,6 +3311,15 @@ struct Interpreter<'a> {
     text_cursor: Option<(f32, f32)>,
     /// Where each shown code's readback sits on the page; see [`Interpretation::text_layer`].
     text_layer: Vec<Placed>,
+    /// See [`Interpretation::annotations`]: pushed by the annotation pass alone,
+    /// which runs after any `Checkpoint` is taken, so a checkpoint never holds one.
+    annotation_marks: Vec<AnnotationMarks>,
+    /// Whether an annotation's appearance is running under the print intent, so that
+    /// `note_unpainted` has a span to add to: what the per-code test in `draw_code` reads first.
+    recording_marks: bool,
+    /// The annotation whose appearance is running now, for its reports: `Some` only inside
+    /// `Interpreter::draw_annotation` and only for an annotation with an object number.
+    annotation_drawing: Option<ObjectId>,
     /// How many separators [`Interpreter::separate_text`] inferred from position.
     inferred_separators: usize,
     /// The steps along a line the page has shown so far, and the provisional spaces they left,
