@@ -300,18 +300,31 @@ impl Viewer {
 fn print_page(open: &Open, index: usize, sheet: crate::Sheet) -> Option<crate::PrintPage> {
     let read = crate::open::interpret(open, index)?;
     let after_drawing = read.interpretation.after_drawing();
+    // ADR 4340's first check, on every page every job asks for, before anything is spooled:
+    // each field's value against what its widget's appearance put on this page. Its losses are
+    // said beside the interpretation's own, which carry the page here because a job's reports are
+    // read away from the page they came from (ADR 4337).
+    let fields = pdf_model::printed::check(
+        &open.document,
+        &read.object,
+        &open.view,
+        &read.interpretation,
+    );
     let list = Arc::new(read.interpretation.display_list);
-    let mut reports = read.reports;
+    let page_number = index.saturating_add(1);
+    let mut reports: Vec<String> = read
+        .reports
+        .into_iter()
+        .map(|report| format!("page {page_number}: {report}"))
+        .collect();
+    reports.extend(fields.iter().filter_map(|field| field.sentence(index)));
     let target = match TargetSpec::for_page(&list, sheet.scale, MAX_PIXELS) {
         Ok(target) => Some(target),
         // Trap 5: a page this crate will not rasterise at the printer's resolution is said out
         // loud rather than handed back as an empty sheet. The sentence is the backend's own,
         // which already names the budget and what was asked of it.
         Err(refusal) => {
-            reports.push(format!(
-                "page {} will not print: {refusal}",
-                index.saturating_add(1)
-            ));
+            reports.push(format!("page {page_number} will not print: {refusal}"));
             None
         }
     };
@@ -320,6 +333,7 @@ fn print_page(open: &Open, index: usize, sheet: crate::Sheet) -> Option<crate::P
         list,
         target,
         reports,
+        fields,
         press: pdf_model::output_intent::press_on_page(&open.document, index),
         after_drawing,
     })

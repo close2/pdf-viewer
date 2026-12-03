@@ -373,9 +373,16 @@ impl Interpreter<'_> {
                             // which is not knowable without running it again.
                             text.note_knockout(None);
                         }
+                    } else {
+                        // ADR 4341: mode 7 clips and paints nothing.
+                        self.note_unpainted_code();
                     }
                 }
             }
+        } else {
+            // ADR 4341: §9.3.6's mode 3, or a size of zero, placed a code and no ink. An `else`
+            // the painting path never takes, so a page not being printed pays nothing for it.
+            self.note_unpainted_code();
         }
     }
 
@@ -390,8 +397,7 @@ impl Interpreter<'_> {
         glyph_fill_clip: Option<ClipId>,
     ) {
         let (state, paints, painting) = (show.state, show.paints, show.painting);
-        let (code, read, transform, glyph_to_user) =
-            (at.code, at.read, at.transform, at.glyph_to_user);
+        let (code, transform, glyph_to_user) = (at.code, at.transform, at.glyph_to_user);
         let coverage = &mut show.coverage;
 
         if let Some(outline) = program.outline(code) {
@@ -430,7 +436,25 @@ impl Interpreter<'_> {
                     );
                 }
             }
-        } else if program.uncovered_character(code).is_some() {
+        } else {
+            self.account_for_no_outline(show, program, at);
+        }
+    }
+
+    /// [`Self::draw_program_code`] for a code its program has no outline for: why, counted.
+    fn account_for_no_outline(
+        &mut self,
+        show: &mut ShowString<'_>,
+        program: &LoadedFont,
+        at: &CodeAt,
+    ) {
+        let (code, read) = (at.code, at.read);
+        let coverage = &mut show.coverage;
+        // ADR 4341: no outline is no mark. Noted in the three arms where a mark was owed, and not
+        // in the last, a space or a Type 3 description's inner code, which a printed field's check
+        // sets aside anyway: a line of text pays nothing for its spaces.
+        if program.uncovered_character(code).is_some() {
+            self.note_unpainted_code();
             // §9.10.2 gave this code a character and the substitute face has
             // no glyph for it, so a mark the document states is not made.
             // Tallied rather than reported here: see `glyph_coverage`.
@@ -439,6 +463,7 @@ impl Interpreter<'_> {
         } else if read.is_some_and(Readback::names_a_mark)
             && let Some(unreached) = program.unreached_in_substitute(code)
         {
+            self.note_unpainted_code();
             // §9.10.2 names a mark this code owed, and the file states nothing a substitute
             // could be asked for it by, so the mark is lost on every machine: said per code,
             // whatever else the font drew, because the font's report says it was drawn from a
@@ -452,6 +477,7 @@ impl Interpreter<'_> {
             // Still a route that ended without a glyph, as the page's statistic counts one.
             self.codes_without_a_glyph = self.codes_without_a_glyph.saturating_add(1);
         } else if read.is_some_and(|read| read != Readback::Whitespace) {
+            self.note_unpainted_code();
             self.account_for_a_missing_mark(show, program, at);
         } else {
             // Neither a mark made nor a mark missed, for one of two reasons,

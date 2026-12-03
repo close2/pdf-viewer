@@ -154,6 +154,7 @@ fn differences(replaced: &Interpretation, whole: &Interpretation) -> Vec<&'stati
         measured_xobjects,
         language,
         text_layer,
+        annotations,
         functions,
     } = replaced;
     let mut found = Vec::new();
@@ -209,6 +210,10 @@ fn differences(replaced: &Interpretation, whole: &Interpretation) -> Vec<&'stati
     );
     differs(language == &whole.language, "§14.9.2.3's /Lang");
     differs(text_layer == &whole.text_layer, "where the codes sit");
+    differs(
+        annotations == &whole.annotations,
+        "which glyphs each annotation placed",
+    );
     differs(
         functions.faults() == whole.functions.faults(),
         "§7.10.5.3's faults",

@@ -100,7 +100,32 @@ pub(crate) fn describe(item: &Unsupported) -> String {
         Unsupported::Content { issue } => {
             format!("part of the page's content is missing: {issue:?}")
         }
-        Unsupported::Annotation { detail } => format!("an annotation was not drawn: {detail}"),
+        // ADR 4337: the object number names which annotation, since a page may hold many of one
+        // subtype; the page is the sentence's context, said by whoever carries it.
+        Unsupported::Annotation {
+            object: Some(object),
+            detail,
+        } => format!(
+            "an annotation (object {}) was not drawn: {detail}",
+            object.number
+        ),
+        Unsupported::Annotation {
+            object: None,
+            detail,
+        } => format!("an annotation was not drawn: {detail}"),
+        // ADR 4338 point 3: drawn, and drawn from the value rather than from the stream the
+        // file stores, which is what the sentence has to say.
+        Unsupported::AppearanceRepaired { object, detail } => match object {
+            Some(object) => format!(
+                "an annotation (object {}) was drawn from its field's value instead of its \
+                 appearance: {detail}",
+                object.number
+            ),
+            None => format!(
+                "an annotation was drawn from its field's value instead of its appearance: \
+                 {detail}"
+            ),
+        },
         Unsupported::Guidelines { detail } => format!("a guideline is not as stated: {detail}"),
         // Worded as *something is missing* rather than as *the page stopped*, because both
         // shapes reach here: `MAX_TILE_COPIES` ends a tiling and `MAX_FORM_DEPTH` a nested

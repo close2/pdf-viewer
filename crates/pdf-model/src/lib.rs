@@ -70,6 +70,7 @@ pub mod page;
 pub mod page_label;
 pub mod pdfua;
 pub mod popup;
+pub mod printed;
 pub mod progress;
 pub mod reference;
 pub mod repair;

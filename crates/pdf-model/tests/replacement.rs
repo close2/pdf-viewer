@@ -209,6 +209,7 @@ fn agree(replaced: &Interpretation, whole: &Interpretation, index: usize, at: Op
         measured_xobjects,
         language,
         text_layer,
+        annotations,
         functions,
     } = replaced;
     assert_eq!(display_list, &whole.display_list, "display list, {where_}");
@@ -269,6 +270,10 @@ fn agree(replaced: &Interpretation, whole: &Interpretation, index: usize, at: Op
     assert_eq!(
         text_layer, &whole.text_layer,
         "where the codes sit, {where_}"
+    );
+    assert_eq!(
+        annotations, &whole.annotations,
+        "which glyphs each annotation placed, {where_}"
     );
     assert_eq!(
         functions.faults(),
