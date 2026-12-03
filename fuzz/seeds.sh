@@ -336,6 +336,25 @@ seeds = {
 for name, text in seeds.items():
     open(sys.argv[1] + "/" + name, "w").write(text)' "$root/$t"
         ;;
+    # XDP documents shaped like `xfa-form`'s own layout tests (`crates/xfa-form/src/layout/tests.rs`),
+    # each a rule of XFA 3.3's positioned layout: margins, anchors, growth between a minimum and a
+    # maximum, presence, a page area's background, a field bound to data, and a subform set.
+    xfa_layout)
+        python3 -I -c 'import sys
+P = "<pageSet><pageArea name=\"X\"><medium short=\"8.5in\" long=\"11in\"/><contentArea name=\"Y\" w=\"8in\" h=\"10in\"/></pageArea></pageSet>"
+T = "<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template><subform name=\"A\">" + P + "%s</subform></template>%s</xdp:xdp>"
+D = "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data>%s</xfa:data></xfa:datasets>"
+seeds = {
+    "margins": T % ("<subform name=\"S\" x=\"1in\" y=\"1in\" w=\"4in\" h=\"3in\"><margin leftInset=\"1cm\" topInset=\"0.5cm\" rightInset=\"2mm\" bottomInset=\"3pt\"/><draw name=\"D\" w=\"1in\" h=\"1in\"/></subform>", ""),
+    "anchors": T % ("<field name=\"R\" x=\"5in\" y=\"5in\" w=\"2in\" h=\"1in\" anchorType=\"bottomRight\"/><field name=\"M\" x=\"5in\" y=\"5in\" w=\"2in\" h=\"1in\" anchorType=\"middleCenter\"/><draw name=\"G\" x=\"5in\" y=\"5in\" anchorType=\"bottomRight\"><value><text>ab</text></value></draw>", ""),
+    "growth": T % ("<draw name=\"Capped\" w=\"1in\" maxH=\"12pt\"><font size=\"10pt\"/><value><text>a\nb\nc</text></value></draw><draw name=\"Swapped\" h=\"1in\" minW=\"2in\" maxW=\"1in\"><value><text>a</text></value></draw><draw name=\"Box\" minW=\"1in\" minH=\"0.5in\"><value><rectangle/></value></draw>", ""),
+    "presence": T % ("<draw name=\"Hidden\" presence=\"hidden\" w=\"1in\" h=\"1in\"/><draw name=\"Inactive\" presence=\"inactive\" w=\"1in\" h=\"1in\"/><draw name=\"Invisible\" presence=\"invisible\" w=\"1in\" h=\"1in\"/>", ""),
+    "bound": T % ("<field name=\"F\" x=\"1in\" y=\"1in\"/><area name=\"G\" x=\"1in\" y=\"1in\"><margin leftInset=\"1in\"/><draw name=\"D\" w=\"1in\" h=\"1in\"/></area><subform name=\"S\" x=\"1in\" y=\"1in\" w=\"4in\" h=\"4in\"><subformSet><subform name=\"T\" x=\"1in\" y=\"0\" w=\"1in\" h=\"1in\"/></subformSet></subform>", D % "<A><F>value\nof two lines</F></A>"),
+    "background": "<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template><subform name=\"A\" layout=\"position\"><pageSet><pageArea name=\"X\"><draw name=\"XBackground\" x=\"1cm\" y=\"20cm\"><value><text>background text</text></value></draw><contentArea x=\"0.25in\" y=\"0.25in\" w=\"8in\" h=\"10.5in\"/><medium short=\"21cm\" long=\"29.7cm\" orientation=\"landscape\"/></pageArea></pageSet><draw name=\"ABoilerplate\" x=\"1cm\" y=\"12cm\"><value><text>boilerplate text</text></value></draw><field name=\"B\" x=\"2cm\" y=\"2cm\"/></subform></template></xdp:xdp>",
+}
+for name, text in seeds.items():
+    open(sys.argv[1] + "/" + name, "w").write(text)' "$root/$t"
+        ;;
     # Annex O's fragments arrive with a request, never in a file, so the seeds are the fragments
     # this tree's own reader and its tests state.
     fragment)

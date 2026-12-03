@@ -31,8 +31,9 @@
 //!
 //! **Where the places cannot be found with certainty, the resource goes whole**, and the reason
 //! is answered so the caller can say it: a form regenerated when opened or whose template is
-//! dynamic, a template that does not name the field, a binding this module does not follow, a
-//! configuration whose mapping rules it does not carry out, a data value another field outside the
+//! dynamic, a packet stated twice, a template that does not name the field, a binding this module
+//! does not follow, a configuration whose mapping rules it does not carry out or that does not
+//! read, so that its rules cannot be seen, a data value another field outside the
 //! region binds as well (emptying it would break §K.2's rule for that field), and a `form` packet
 //! holding a field of the name that its path does not reach. Leaving the value would answer
 //! neither clause, so an uncertain splice is never written.
@@ -144,6 +145,15 @@ fn other_packets(
         .map_or(Object::Null, |form| document.get_key(form, "XFA"));
     let Object::Array(packets) = entry else {
         // The stream form: one document, which `Resource::read` parsed as the datasets packet.
+        repeated(
+            datasets
+                .tree()
+                .get(0)
+                .map_or_default(|root| root.children.as_slice())
+                .iter()
+                .filter_map(|&child| datasets.tree().get(child))
+                .map(|element| element.local.as_str()),
+        )?;
         let whole = || Packet {
             stream: resource.datasets_stream,
             text: datasets.text().to_owned(),
@@ -175,6 +185,22 @@ fn other_packets(
             })
             .map_err(|error| error.to_string())
     };
+    repeated(
+        packets
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter_map(|pair| match pair {
+                [Object::String(name), _] => Some(pdf_syntax::text_string(name)),
+                _ => None,
+            }),
+    )?;
+    // A `config` packet that does not read may state mapping rules `config.unfollowed()` would
+    // have refused, and `Resource::read` reads such a form with the defaults instead.
+    if let Some(id) = named("config") {
+        read(id, "config")
+            .map_err(|error| format!("{error}, so mapping rules it may state are not seen"))?;
+    }
     let template_id = named("template").ok_or("the XFA resource has no template packet")?;
     let template = read(template_id, "template")?;
     let form = match named("form") {
@@ -189,6 +215,23 @@ fn other_packets(
         None => None,
     };
     Ok((template, form))
+}
+
+/// Refuses a packet name stated twice: the resource is read by the first of each name, so a value
+/// a second `datasets`, `form` or `template` holds would be left by a splice of the first, and
+/// nothing in §K.2 says which of two is the form's (review 2489-Z11).
+fn repeated<N: AsRef<str>>(names: impl Iterator<Item = N>) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for name in names {
+        if !seen.insert(name.as_ref().to_owned()) {
+            return Err(format!(
+                "the XFA resource states its {} packet twice, and a value the second holds \
+                 could survive a redaction of the first",
+                name.as_ref()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Every range to empty, by stream, for the values of `fields` in the three places.
@@ -400,7 +443,118 @@ fn emptied(text: &str, mut ranges: Vec<Range<usize>>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::emptied;
+    use super::{Redacted, emptied, redacted};
+    use pdf_syntax::Document;
+
+    /// A one-page document whose `AcroForm` holds the text field `form1[0].F[0]` and whose
+    /// `/XFA` is the array `xfa`, written with `packets` as objects 5 onwards.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "a fixture of a few objects of a few hundred bytes: no length or number is near \
+                  usize's bound"
+    )]
+    fn hybrid(xfa: &str, packets: &[&str]) -> Document {
+        use std::fmt::Write as _;
+        let mut objects = vec![
+            format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /XFA {xfa} >> >>"),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".to_owned(),
+            "<< /FT /Tx /T (form1[0]) /Kids [] >>".to_owned(),
+        ];
+        for packet in packets {
+            objects.push(format!(
+                "<< /Length {} >>\nstream\n{packet}\nendstream",
+                packet.len() + 1
+            ));
+        }
+        let mut out = String::from("%PDF-1.7\n");
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            let _ = write!(out, "{} 0 obj\n{body}\nendobj\n", index + 1);
+        }
+        let xref_at = out.len();
+        let _ = write!(out, "xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+        for offset in &offsets {
+            let _ = writeln!(out, "{offset:010} 00000 n ");
+        }
+        let _ = write!(
+            out,
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
+            objects.len() + 1
+        );
+        Document::open(out.into_bytes()).expect("the fixture opens")
+    }
+
+    const TEMPLATE: &str = "<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\">\
+        <subform name=\"form1\"><field name=\"F\"><ui><textEdit/></ui></field></subform>\
+        </template>";
+
+    fn datasets(value: &str) -> String {
+        format!(
+            "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data>\
+             <form1><F>{value}</F></form1></xfa:data></xfa:datasets>"
+        )
+    }
+
+    fn redacting_f(document: &Document) -> Option<Redacted> {
+        redacted(document, &["form1[0].F[0]".to_owned()])
+    }
+
+    /// The fixture itself splices: one `datasets` packet, the field's data value emptied.
+    #[test]
+    fn one_datasets_packet_is_spliced() {
+        let first = datasets("secret");
+        let document = hybrid("[(template) 5 0 R (datasets) 6 0 R]", &[TEMPLATE, &first]);
+        assert!(
+            matches!(redacting_f(&document), Some(Redacted::Spliced(_))),
+            "{:?}",
+            redacting_f(&document)
+        );
+    }
+
+    /// §K.2's array names each packet, and nothing in it says which of two `datasets` entries is
+    /// the form's data, so a value the second holds could survive a splice of the first: the
+    /// resource goes whole (§12.5.6.23's "remove all traces"; review 2489-Z11).
+    #[test]
+    fn a_second_datasets_packet_sends_the_resource_whole() {
+        let (first, second) = (datasets("-"), datasets("secret"));
+        let document = hybrid(
+            "[(template) 5 0 R (datasets) 6 0 R (datasets) 7 0 R]",
+            &[TEMPLATE, &first, &second],
+        );
+        let outcome = redacting_f(&document);
+        assert!(
+            matches!(&outcome, Some(Redacted::Whole(reason)) if reason.contains("datasets")),
+            "{outcome:?}"
+        );
+    }
+
+    /// A stated `config` packet that does not read may hold mapping rules the redaction cannot
+    /// see, so certainty is lost and the resource goes whole, the packet named (2489-Z11).
+    #[test]
+    fn an_unreadable_config_sends_the_resource_whole() {
+        let first = datasets("secret");
+        let document = hybrid(
+            "[(template) 5 0 R (datasets) 6 0 R (config) 7 0 R]",
+            &[TEMPLATE, &first, "<config><broken></config>"],
+        );
+        let outcome = redacting_f(&document);
+        assert!(
+            matches!(&outcome, Some(Redacted::Whole(reason)) if reason.contains("config")),
+            "{outcome:?}"
+        );
+        // Reading the form sets the packet aside under the defaults, and says so at its stream.
+        assert!(super::Resource::read(&document).is_some_and(|read| read.is_ok()));
+        assert!(
+            document.repairs().iter().any(|repair| {
+                repair.class.name == crate::repair::XFA_CONFIG_UNREADABLE.name
+                    && repair.at == pdf_syntax::Site::Object(pdf_syntax::ObjectId::new(7, 0))
+            }),
+            "{:?}",
+            document.repairs()
+        );
+    }
 
     #[test]
     fn a_range_inside_another_is_the_other_s() {

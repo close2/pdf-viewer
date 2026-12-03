@@ -18,6 +18,8 @@ use std::sync::Arc;
 
 use tokens::Token;
 
+use crate::packet::MAX_PACKET_BYTES;
+
 /// The deepest element nesting this module follows.
 ///
 /// XFA 3.3 states no limit. The deepest packet of the census RFC 0011 section 4 took — a
@@ -27,6 +29,14 @@ pub(crate) const MAX_DEPTH: usize = 256;
 
 /// The most elements this module keeps of one packet; the same kind of bound as [`MAX_DEPTH`].
 pub(crate) const MAX_ELEMENTS: usize = 1 << 20;
+
+/// The most attributes one start tag may state.
+///
+/// XFA 3.3 states no limit, and XML 1.0 none either; it is a bound on a hostile file, not a
+/// reading. The template grammar's syntax for `field` names 22 attributes, and a packet's `xmlns`
+/// declarations add a handful, so 128 is several times past what a producer writes. It also bounds the cost of [`parse`]'s check that no attribute is stated
+/// twice, which compares each attribute with the tag's earlier ones.
+pub(crate) const MAX_ATTRIBUTES: usize = 128;
 
 /// The most processing instructions one element keeps; the rest are dropped, so that a packet of
 /// a million of them costs a counter and not their text.
@@ -47,6 +57,19 @@ pub enum XmlError {
     /// The packet holds more elements than this reader's element bound.
     #[error("the packet holds more than {MAX_ELEMENTS} elements")]
     TooMany,
+    /// The packet is longer than [`MAX_PACKET_BYTES`], and was not read.
+    #[error("the packet is {bytes} bytes, past this reader's {MAX_PACKET_BYTES}-byte bound")]
+    TooLarge {
+        /// Its length.
+        bytes: usize,
+    },
+    /// A start tag states more attributes than this reader's attribute bound.
+    #[error("a start tag states more than {MAX_ATTRIBUTES} attributes")]
+    TooManyAttributes,
+    /// A start tag states one attribute name twice, which XML 1.0 section 3.1's well-formedness
+    /// constraint *Unique Att Spec* refuses, and which section 1.2 makes a fatal error.
+    #[error("the attribute {0} is stated twice in one start tag")]
+    RepeatedAttribute(String),
 }
 
 /// An element's or an attribute's name, one allocation shared by every place in a packet that
@@ -301,8 +324,8 @@ impl Tree {
         Some(out)
     }
 
-    /// The first element of this local name, at any depth — how a whole-resource stream's
-    /// `datasets` packet is found inside its `xdp:xdp` (§K.2's first form), and its `template`
+    /// The first element of this local name, at any depth — how an XDP document's `datasets`
+    /// packet is found inside its `xdp:xdp` (XFA 3.3 chapter 1's packaging), and its `template`
     /// only where no child of the root is one.
     #[must_use]
     pub fn first(&self, local: &str) -> Option<usize> {
@@ -318,11 +341,10 @@ impl Tree {
 ///
 /// [`XmlError`], whose variants are the reasons.
 pub fn parse(bytes: &[u8]) -> Result<Tree, XmlError> {
-    let text = std::str::from_utf8(bytes).map_err(|_| XmlError::NotUtf8)?;
-    let mut elements: Vec<Element> = Vec::new();
-    let Some(root) = root(text)? else {
+    let Some((text, root)) = rooted(bytes)? else {
         return Ok(Tree::default());
     };
+    let mut elements: Vec<Element> = Vec::new();
     let mut open: Vec<usize> = Vec::new();
     // Where the content of each open element starts, beside `open`.
     let mut content_from: Vec<usize> = Vec::new();
@@ -334,6 +356,7 @@ pub fn parse(bytes: &[u8]) -> Result<Tree, XmlError> {
     // where the template's average is under two: 3.0 MiB of `xfa_dhl_shipment`'s template read
     // where 1.2 are used (ADR 4107).
     let mut attributes: Vec<(Name, String)> = Vec::new();
+    let mut spelled: Vec<(&str, &str)> = Vec::new(); // the tag's names, for `unique`
     for token in tokens::Tokens::from_root(text, root) {
         let token = token.map_err(|error| XmlError::Malformed(error.to_string()))?;
         match token {
@@ -371,6 +394,7 @@ pub fn parse(bytes: &[u8]) -> Result<Tree, XmlError> {
                 if let Some(declared) = declared(prefix, local) {
                     element.declarations.push((declared, expanded.clone()));
                 }
+                unique(&mut spelled, prefix, local)?;
                 attributes.push((names.get(local), expanded));
             }
             Token::Open { span } => {
@@ -378,7 +402,7 @@ pub fn parse(bytes: &[u8]) -> Result<Tree, XmlError> {
                     .last()
                     .and_then(|&index| elements.get_mut(index))
                     .ok_or_else(unbalanced)?;
-                element.attributes = moved(&mut attributes);
+                element.attributes = moved(&mut attributes, &mut spelled);
                 if let Some(from) = content_from.last_mut() {
                     *from = span.end;
                 }
@@ -388,7 +412,7 @@ pub fn parse(bytes: &[u8]) -> Result<Tree, XmlError> {
                 let index = open.pop().ok_or_else(unbalanced)?;
                 content_from.pop();
                 let element = elements.get_mut(index).ok_or_else(unbalanced)?;
-                element.attributes = moved(&mut attributes);
+                element.attributes = moved(&mut attributes, &mut spelled);
                 element.end = span.end;
                 element.start_end = span;
             }
@@ -457,8 +481,13 @@ fn mismatched(qualified: &Name, prefix: &str, local: &str) -> XmlError {
 }
 
 /// Everything in `scratch`, moved into a list of its own allocated at their number; `scratch`
-/// keeps its capacity for the next start tag (ADR 4107).
-fn moved(scratch: &mut Vec<(Name, String)>) -> Vec<(Name, String)> {
+/// keeps its capacity for the next start tag (ADR 4107), and `spelled`, the names [`unique`]
+/// compares with, is emptied for it.
+fn moved(
+    scratch: &mut Vec<(Name, String)>,
+    spelled: &mut Vec<(&str, &str)>,
+) -> Vec<(Name, String)> {
+    spelled.clear();
     let mut kept = Vec::with_capacity(scratch.len());
     kept.append(scratch);
     kept
@@ -512,6 +541,42 @@ fn expand(written: &str, references: bool, out: &mut String) -> bool {
     }
 }
 
+/// A packet's bytes as text, and where its root element starts; `None` where it holds none.
+///
+/// Refused before a byte is read where they pass [`MAX_PACKET_BYTES`], because [`parse`] is the
+/// crate's entry for bytes nobody has checked and the bound is the decompression-bomb bound a host
+/// holds while it decodes (2489-Z08); then UTF-8, which XFA 3.3 writes its packets in.
+fn rooted(bytes: &[u8]) -> Result<Option<(&str, usize)>, XmlError> {
+    if bytes.len() > MAX_PACKET_BYTES {
+        return Err(XmlError::TooLarge { bytes: bytes.len() });
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| XmlError::NotUtf8)?;
+    Ok(root(text)?.map(|root| (text, root)))
+}
+
+/// Adds the attribute `prefix:local` to the open start tag's names `spelled`, refusing a tag past
+/// [`MAX_ATTRIBUTES`] and a name already stated: XML 1.0 section 3.1's *Unique Att Spec* is a
+/// well-formedness constraint, which section 1.2 makes a fatal error (2489-Z09).
+fn unique<'text>(
+    spelled: &mut Vec<(&'text str, &'text str)>,
+    prefix: &'text str,
+    local: &'text str,
+) -> Result<(), XmlError> {
+    if spelled.len() >= MAX_ATTRIBUTES {
+        return Err(XmlError::TooManyAttributes);
+    }
+    if spelled.contains(&(prefix, local)) {
+        let name = if prefix.is_empty() {
+            local.to_owned()
+        } else {
+            format!("{prefix}:{local}")
+        };
+        return Err(XmlError::RepeatedAttribute(name));
+    }
+    spelled.push((prefix, local));
+    Ok(())
+}
+
 /// Expands the entity references XML defines, appending to `out`, and answers whether one was
 /// kept as written.
 ///
@@ -556,16 +621,29 @@ pub fn unescape_noting(text: &str, out: &mut String) -> bool {
     kept
 }
 
-/// `#x41` or `#65`, where it names a character.
+/// `#x41` or `#65`, where it is XML 1.0 section 4.1's `CharRef` and names a character its
+/// *Legal Character* constraint admits.
+///
+/// The production is `'&#' [0-9]+ ';' | '&#x' [0-9a-fA-F]+ ';'`: digits and nothing else, so
+/// neither a sign nor an upper-case `X`, both of which Rust's integer parsing would take.
 fn numeric(reference: &str) -> Option<char> {
-    // not a repair: a reference that names no character is `None`, which
-    // `unescape_noting` keeps as written and answers for.
-    let digits = reference.strip_prefix('#')?;
-    let value = match digits.strip_prefix(['x', 'X']) {
-        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-        None => digits.parse::<u32>().ok()?,
-    };
-    char::from_u32(value)
+    let written = reference.strip_prefix('#')?;
+    let (digits, radix) = written
+        .strip_prefix('x')
+        .map_or((written, 10), |hex| (hex, 16));
+    if digits.is_empty() || !digits.chars().all(|digit| digit.is_digit(radix)) {
+        return None;
+    }
+    // not a repair: a reference that is no `CharRef`, or names no legal character, is `None`,
+    // which `unescape_noting` keeps as written and answers for.
+    let value = u32::from_str_radix(digits, radix).ok()?;
+    char::from_u32(value).filter(|&character| legal(character))
+}
+
+/// XML 1.0 section 2.2's `Char`: `#x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] |
+/// [#x10000-#x10FFFF]`. A `char` is never a surrogate, so the range across them is one test.
+fn legal(character: char) -> bool {
+    matches!(character, '\u{9}' | '\u{A}' | '\u{D}' | '\u{20}'..='\u{FFFD}' | '\u{10000}'..)
 }
 
 /// Where the root element's `<` is, the prolog before it read by `xmlparser`, which refuses a
@@ -583,8 +661,8 @@ fn root(text: &str) -> Result<Option<usize>, XmlError> {
 
 /// `text` as XML character data: the three characters markup reserves, and the carriage return,
 /// which XML's end-of-line handling would otherwise turn into a line feed on the next read
-/// (XML 1.0 section 2.11) — §12.7.4.3 makes it a line break in a `/V`, so it is written as a
-/// reference and survives.
+/// (XML 1.0 section 2.11) — a host's value may hold one as a line break of its own, so it is
+/// written as a reference and survives.
 pub(crate) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for character in text.chars() {
@@ -743,5 +821,62 @@ mod tests {
             Some("<e xmlns=\"urn:default\" xmlns:x=\"urn:inner\"/>")
         );
         assert_eq!(tree.extracted(text, 9), None);
+    }
+
+    /// The crate's entry for unchecked bytes holds its own bound (2489-Z08): a packet past
+    /// [`crate::MAX_PACKET_BYTES`] is refused by name before a byte of it is read, where a
+    /// packet of spaces was read as one that holds no element.
+    #[test]
+    fn a_packet_past_the_bound_is_refused_before_it_is_read() {
+        let bytes = vec![b' '; crate::MAX_PACKET_BYTES + 1];
+        assert!(matches!(parse(&bytes), Err(XmlError::TooLarge { .. })));
+        assert!(parse(&bytes[1..]).is_ok());
+    }
+
+    /// XML 1.0 section 3.1's *Unique Att Spec* refuses a start tag that states an attribute name
+    /// twice, and section 1.2 makes that a fatal error, so the packet is refused by name rather
+    /// than read as the first value or the last (2489-Z09). A name repeated with another prefix
+    /// is another name; and a start tag past the attribute bound is refused.
+    #[test]
+    fn a_duplicate_attribute_is_refused_or_noted() {
+        use std::fmt::Write as _;
+        let repeated = parse(b"<a presence=\"visible\" presence=\"hidden\"/>");
+        assert!(
+            matches!(repeated, Err(XmlError::RepeatedAttribute(ref name)) if name == "presence"),
+            "{repeated:?}"
+        );
+        let prefixed = parse(b"<a xmlns:x=\"urn:x\" x:presence=\"a\" presence=\"b\"/>");
+        assert!(prefixed.is_ok(), "{prefixed:?}");
+        let crowded = |count: usize| {
+            let names = (0..count).fold(String::new(), |mut names, at| {
+                let _ = write!(names, " a{at}=\"\"");
+                names
+            });
+            parse(format!("<a{names}/>").as_bytes())
+        };
+        assert!(crowded(super::MAX_ATTRIBUTES).is_ok());
+        assert!(matches!(
+            crowded(super::MAX_ATTRIBUTES + 1),
+            Err(XmlError::TooManyAttributes)
+        ));
+    }
+
+    /// XML 1.0 section 4.1's `CharRef` is digits alone, so `&#+65;` is none; and its *Legal
+    /// Character* constraint refuses `&#0;`, `&#1;` and `&#xFFFE;`, which section 2.2's `Char`
+    /// does not hold. Each is kept as written and answered for, as an undefined reference is
+    /// (2489-Z09), and `&#X41;` with its upper-case `X` is no `CharRef` either.
+    #[test]
+    fn a_reference_to_no_legal_character_is_kept_and_answered_for() {
+        for written in [
+            "&#0;", "&#+65;", "&#1;", "&#xFFFE;", "&#X41;", "&#x;", "&#;",
+        ] {
+            let tree = parse(format!("<a>{written}</a>").as_bytes()).expect("well formed");
+            let a = tree.get(0).expect("a");
+            assert_eq!(a.text, written);
+            assert!(tree.kept_reference, "{written}");
+        }
+        let tree = parse(b"<a>&#65;&#x41;&#x9;&#x10FFFF;</a>").expect("well formed");
+        assert_eq!(tree.get(0).expect("a").text, "AA\t\u{10FFFF}");
+        assert!(!tree.kept_reference);
     }
 }

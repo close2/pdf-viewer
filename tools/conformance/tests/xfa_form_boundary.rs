@@ -87,3 +87,57 @@ fn pdf_model_depends_on_the_xfa_crate() {
         "pdf-model no longer reaches {CRATE}: the XFA packets would be read twice, or by PDF code"
     );
 }
+
+/// A dependency graph is not the whole of a boundary: a crate can hold no PDF type and still be
+/// written in another format's terms — a value "a save writes to a field's `/V`", a rule of
+/// §K.2's quoted as the module's reason — and another viewer taking it, A1607's reason for the
+/// crate, then reads an API whose vocabulary is this program's file format (review 2489-Z07). So
+/// the crate's source names no ISO 32000 clause and no `/V` key, outside `lib.rs`, whose module
+/// comment states the boundary and must name the standard to draw it.
+#[test]
+fn the_xfa_crate_s_documentation_cites_no_iso_32000_clause() {
+    let source = repository_root().join("crates").join(CRATE).join("src");
+    let mut pending = vec![source.clone()];
+    let mut read = 0_usize;
+    let mut found = Vec::new();
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(&directory).expect("the crate's source directory reads") {
+            let path = entry.expect("a directory entry reads").path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|extension| extension != "rs")
+                || path == source.join("lib.rs")
+            {
+                continue;
+            }
+            read += 1;
+            let text = std::fs::read_to_string(&path).expect("a source file reads");
+            for (line, content) in text.lines().enumerate() {
+                let names_the_key = content.match_indices("/V").any(|(at, _)| {
+                    !content[at + 2..]
+                        .chars()
+                        .next()
+                        .is_some_and(char::is_alphanumeric)
+                });
+                if content.contains('§') || content.contains("ISO 32000") || names_the_key {
+                    let shown = path.strip_prefix(repository_root()).unwrap_or(&path);
+                    found.push(format!(
+                        "{}:{}: {}",
+                        shown.display(),
+                        line + 1,
+                        content.trim()
+                    ));
+                }
+            }
+        }
+    }
+    println!("{read} source files of {CRATE} read, lib.rs aside");
+    assert!(read > 0, "no source file of {CRATE} was read");
+    assert!(
+        found.is_empty(),
+        "{CRATE} is written in ISO 32000's terms (A1607, review 2489-Z07):\n{}",
+        found.join("\n")
+    );
+}

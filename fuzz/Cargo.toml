@@ -67,6 +67,8 @@ pdf-sandbox = { path = "../crates/pdf-sandbox" }
 # RFC 0003's write side over a document in memory, through the in-process worker (`vfs_write`).
 pdf-vfs = { path = "../crates/pdf-vfs" }
 xfa-barcode = { path = "../crates/xfa-barcode" }
+# XFA 3.3's positioned layout, which no `pdf-*` crate re-exports (`xfa_layout`, review 2489-Z01).
+xfa-form = { path = "../crates/xfa-form" }
 # The meet's polygon arithmetic, through `raster_gpu::intersection` (`meet`, ADR 1495).
 raster-gpu = { path = "../raster/crates/raster-gpu" }
 # A document's scripts: the engine, which `script` runs as the confined worker does, and the
@@ -444,6 +446,13 @@ bench = false
 [[bin]]
 name = "xfa_merge"
 path = "fuzz_targets/xfa_merge.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xfa_layout"
+path = "fuzz_targets/xfa_layout.rs"
 test = false
 doc = false
 bench = false

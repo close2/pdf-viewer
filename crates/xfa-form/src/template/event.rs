@@ -1,9 +1,9 @@
 //! An `event` that submits the form or calls a web service instead of running a script: two of
 //! XFA 3.3 page 703's one-of properties, `submit` and `execute`, as the template states them.
 //!
-//! What a host does with them is the host's: this program states a `submit` as §12.7.6.2's
-//! submission in `pdf_model::xfa`, and calls no web service (ADR 2738). This module reads them and
-//! decides nothing about either.
+//! What a host does with them is the host's: this workspace's host states a `submit` as its own
+//! format's submission in `pdf_model::xfa`, and calls no web service (ADR 2738). This module reads
+//! them and decides nothing about either.
 
 use crate::xml::{Element, Tree};
 

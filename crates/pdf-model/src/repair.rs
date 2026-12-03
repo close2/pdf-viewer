@@ -310,6 +310,11 @@ classes! {
     XFA_LOCALE_NAME_ABSENT = "model/xfa-locale-name-absent", "ISO 32000-2 §12.7.3",
         "a locale of an XFA localeSet packet with no name, which XFA 3.3 says must be supplied, was \
          not kept, so no picture clause reads its symbols or patterns";
+    /// A `config` packet the array form of an XFA resource states, which does not read.
+    XFA_CONFIG_UNREADABLE = "model/xfa-config-unreadable", "ISO 32000-2 §K.2",
+        "a config packet of an XFA resource that did not decode or read as XML was set aside, and \
+         the form read under XFA 3.3's configuration defaults: its locale and its validation \
+         activities, and no mapping rule it may state";
     /// An XFA packet's entity or character reference that XML does not define.
     XFA_REFERENCE_UNDEFINED = "model/xfa-reference-undefined", "ISO 32000-2 §12.7.3",
         "an entity reference in an XFA packet that XML 1.0 does not define, or a character \

@@ -17,7 +17,8 @@
 //! instructions, 2.7's CDATA sections, 3.1's tags and attributes — and the same leniencies, which
 //! `xmlparser`'s own tokens have and the test `the_tokens_are_xmlparsers` holds this reader to:
 //! a qualified name is split at its one colon, a name is checked character by character but a
-//! reference is not checked at all, and duplicate attributes are left to the reader.
+//! reference is not checked at all, and duplicate attributes are left to the reader, which
+//! refuses them ([`super::parse`]).
 //!
 //! The prolog — the XML declaration, a document type declaration and its internal subset, the
 //! comments and processing instructions around them — stays `xmlparser`'s: it is a few hundred
