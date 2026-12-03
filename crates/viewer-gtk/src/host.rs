@@ -365,6 +365,10 @@ pub struct Host {
     /// The page of a print job drawing on a thread of its own while GTK's print operation waits
     /// for it, until it is painted (review 2392-Q04, ADR 4127).
     print_sheet: Option<viewer_host::printing::PrintingPage>,
+    /// Whether a print job is running, from the grant that opens its dialogue to the
+    /// `Printing::Finish` that ends it: every input that could change what it prints is held
+    /// meanwhile (review 2473-W01, ADR 4351).
+    print_job: bool,
     /// The dialogue a script's question stands on, while it is up: which document asked, the
     /// window, and whether it has been answered — what [`viewer_core::Event::ScriptQuestionWithdrawn`] takes
     /// down, marked answered first so that closing it does not answer the script twice (ADR 1643).
@@ -539,6 +543,7 @@ impl Host {
                 shown: pictures::HeldUp::default(),
                 drawing_armed: None,
                 print_sheet: None,
+                print_job: false,
                 script_dialogue: None,
                 ui,
                 chrome,

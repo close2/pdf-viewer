@@ -40,6 +40,20 @@ impl Host {
         if self.ui.documents.current_page() != u32::try_from(index).ok() {
             return;
         }
+        // A print job holds the tab strip: the document it prints stays in front, and the strip
+        // goes back to it, which comes back here as a switch that moves nothing (ADR 4351).
+        if let Some(held) = self.holding() {
+            let focused = self.state.documents.focused();
+            if let Some(front) = self.state.documents.index_of(focused)
+                && front != index
+            {
+                self.say(held);
+                self.ui
+                    .documents
+                    .set_current_page(u32::try_from(front).ok());
+            }
+            return;
+        }
         let Some(id) = self.state.documents.id_at(index) else {
             return;
         };
@@ -228,6 +242,15 @@ impl Host {
         self.state
             .arrivals
             .wait(viewer_host::Named::file(path), false);
+        self.open_the_next_when_free();
+    }
+
+    /// [`Self::open_the_next`], unless a print job holds the window: then the arrival waits, and
+    /// the job's end opens it (ADR 4351).
+    pub(super) fn open_the_next_when_free(&mut self) {
+        if self.print_job {
+            return;
+        }
         self.open_the_next();
     }
 
@@ -237,7 +260,7 @@ impl Host {
     /// a second command loop inside the first.
     pub(super) fn later_open_the_next(&self) {
         let me = self.me.clone();
-        glib::idle_add_local_once(move || with(&me, Self::open_the_next));
+        glib::idle_add_local_once(move || with(&me, Self::open_the_next_when_free));
     }
 
     /// What the document in front owes once a frame of it is on the screen

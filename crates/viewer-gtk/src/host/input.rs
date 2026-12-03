@@ -62,11 +62,11 @@ impl Host {
         // **A page drawing for the printer takes Escape**, which stops the job, and holds every
         // other key: the core is under the print operation's intent until the job ends, and a key
         // that turned a page or closed a tab in the middle of it would act on that (ADR 4127).
-        if self.print_sheet.is_some() {
-            if matches!(stated, viewer_host::Key::Escape) {
-                self.stop_the_printing();
-            } else {
-                self.say("a page is drawing for the printer; Escape stops the job");
+        if self.print_job {
+            if !(matches!(stated, viewer_host::Key::Escape) && self.stop_the_printing())
+                && let Some(held) = self.holding()
+            {
+                self.say(held);
             }
             return true;
         }
@@ -86,7 +86,7 @@ impl Host {
         }
         // **A synchronous sound or movie holds the reader** until it ends: every other key is
         // refused and said (Table 212's `/Synchronous`, ADR 3343; Table 307's, ADR 3853).
-        if let Some(held) = self.state.held() {
+        if let Some(held) = self.holding() {
             self.say(held);
             return true;
         }
@@ -145,11 +145,7 @@ impl Host {
         let Some(entry) = viewer_host::menu::ENTRIES.get(index) else {
             return;
         };
-        if self.print_sheet.is_some() {
-            self.say("a page is drawing for the printer; Escape stops the job");
-            return;
-        }
-        if let Some(held) = self.state.held() {
+        if let Some(held) = self.holding() {
             self.say(held);
             return;
         }
@@ -426,9 +422,9 @@ impl Host {
     /// the `DISCRETE` controller counted moves `viewer_host::SCROLL_NOTCH`, and a finger's pixel a
     /// pixel (ADRs 2274, 2291). Device pixels out, because that is what `Command::Scroll` speaks.
     pub(super) fn scrolled(&mut self, travel: viewer_host::WheelTravel) {
-        // A synchronous sound or movie holds the reader; the title already says so (ADRs 3343,
-        // 3853).
-        if self.state.held().is_some() {
+        // A print job, a synchronous sound or a movie holds the reader; the status line or the
+        // title already says so (ADRs 4351, 3343, 3853).
+        if self.holding().is_some() {
             return;
         }
         let (dx, dy) = travel.distance();
@@ -465,7 +461,7 @@ impl Host {
     /// of the page area, which is the one rule `quorra` keeps; before the pointer has entered there
     /// is no such point and the core holds the centre.
     fn wheel_zoom(&mut self, travel: viewer_host::WheelTravel) {
-        if self.state.held().is_some() {
+        if self.holding().is_some() {
             return;
         }
         let zoom = viewer_host::ZoomTravel::of(travel);
@@ -506,9 +502,9 @@ impl Host {
     /// The pointer, in logical pixels of the overlay.
     pub(super) fn pointer(&mut self, x: f64, y: f64, action: PointerAction) {
         self.pointer_at = Some((x, y));
-        // A synchronous sound or movie holds the reader: a press is refused and said, and the rest
-        // of a gesture it began goes nowhere (ADRs 3343, 3853).
-        if let Some(held) = self.state.held() {
+        // A print job, a synchronous sound or a movie holds the reader: a press is refused and
+        // said, and the rest of a gesture it began goes nowhere (ADRs 4351, 3343, 3853).
+        if let Some(held) = self.holding() {
             if matches!(action, PointerAction::Pressed) {
                 self.say(held);
             }

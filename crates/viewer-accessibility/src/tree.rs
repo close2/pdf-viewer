@@ -119,7 +119,7 @@ use accesskit::{
     Action, Affine, Color, Node, NodeId, Rect, Role, TextAlign, TextDecorationStyle, TextDirection,
     Toggled, Tree, TreeId, TreeUpdate, VerticalOffset,
 };
-use pdf_model::structure::{ArtifactKind, Nonstandard, TextDecoration, TextPosition};
+use pdf_model::structure::{ArtifactKind, Nonstandard, StandardType, TextDecoration, TextPosition};
 use viewer_core::{AccessibilityNode, LineAlignment};
 
 /// The window, and the root of the tree.
@@ -370,11 +370,29 @@ pub fn build_drawn(view: &DocumentView, drawn: &[Option<&viewer_core::DrawnText>
             page.add_action(Action::SetTextSelection);
         }
         page.set_children(roots);
+        // Every string this page's nodes carry is made one the bus can carry, and what that
+        // replaced is said in the page's status group (ADR 4353).
+        let mut replaced: usize = nodes
+            .iter_mut()
+            .skip(before)
+            .map(|(_, node)| bus_safe(node))
+            .sum();
+        replaced = replaced.saturating_add(bus_safe(&mut page));
+        replaced = shown
+            .reports
+            .iter()
+            .map(|note| note.matches('\0').count())
+            .fold(replaced, usize::saturating_add);
         nodes.push((band.page(), page));
         children.push(band.page());
-        if !shown.reports.is_empty() || !shown.readback.is_whole() {
+        if !shown.reports.is_empty() || !shown.readback.is_whole() || replaced > 0 {
             children.push(band.status());
-            let status = reports(shown, band, &mut nodes);
+            let said = nodes.len();
+            let mut status = reports(shown, band, &mut nodes, replaced);
+            for (_, item) in nodes.iter_mut().skip(said) {
+                bus_safe(item);
+            }
+            bus_safe(&mut status);
             nodes.push((band.status(), status));
         }
     }
@@ -394,11 +412,15 @@ pub fn build_drawn(view: &DocumentView, drawn: &[Option<&viewer_core::DrawnText>
         )));
     }
     document.set_children(children);
+    // The two names are the host's, whatever page is shown, so what they lose is seen as the
+    // replacement character itself rather than said on a page.
+    bus_safe(&mut document);
     nodes.push((DOCUMENT, document));
 
     let mut root = Node::new(Role::Window);
     root.set_label(view.window);
     root.set_children(vec![DOCUMENT]);
+    bus_safe(&mut root);
     nodes.push((ROOT, root));
 
     TreeUpdate {
@@ -463,13 +485,14 @@ fn elements(
     for (index, node) in view.nodes.iter().enumerate() {
         let publish = match node.parent {
             None => true,
-            // Published only under a published parent that has not already spoken for it.
+            // Published only under a published parent that has not already spoken for it, and
+            // that is not an `Artifact`: see [`silences_below`].
             Some(parent) => {
                 published.get(parent).copied().unwrap_or(false)
                     && !view
                         .nodes
                         .get(parent)
-                        .is_some_and(|parent| parent.substituted)
+                        .is_some_and(|parent| parent.substituted || silences_below(parent))
             }
         };
         if !publish {
@@ -1139,6 +1162,25 @@ fn unmapped(name: &str, reason: Nonstandard) -> String {
     }
 }
 
+/// Whether `node` is an `Artifact` element, whose descendants are published and spoken as
+/// nothing.
+///
+/// ISO 32000-2 §14.8.4.8.7, Table 375, `Artifact`:
+///
+/// > A processor of tagged PDF should normally ignore any content items and structure elements
+/// > that are direct or indirect descendants of an Artifact structure element.
+///
+/// and §14.8.2.2.1 says artifacts included in the structure tree "shall not be considered real
+/// content". So the element itself is published, with Table 385's sentence in its description
+/// ([`artifact`]), and nothing below it is: a paragraph of line numbers tagged into an `Artifact`
+/// is not read in the flow of the text it was tagged to stay out of. Here rather than in
+/// `viewer_core`'s walk, which still answers with the subtree, because the walk's answer is the
+/// structure as the document states it and its places are what the `Artifact`'s own bounds are
+/// made of; what is *spoken* is this tree's to decide (ADR 4352).
+fn silences_below(node: &AccessibilityNode) -> bool {
+    matches!(node.standard, Ok(StandardType::Artifact))
+}
+
 /// What Table 385's artifact attributes are *said* as, for §14.8.4.8.7's `Artifact` element.
 ///
 /// # Why there is anything to say
@@ -1273,7 +1315,7 @@ fn spoken_headers(view: &PageView) -> Vec<String> {
         }
         let mut text = header.name.trim().to_owned();
         let mut inside = vec![at];
-        let mut silenced: Vec<usize> = if header.substituted {
+        let mut silenced: Vec<usize> = if header.substituted || silences_below(header) {
             vec![at]
         } else {
             Vec::new()
@@ -1283,7 +1325,7 @@ fn spoken_headers(view: &PageView) -> Vec<String> {
                 break;
             };
             inside.push(index);
-            if silenced.contains(&parent) {
+            if silenced.contains(&parent) || silences_below(node) {
                 silenced.push(index);
                 continue;
             }
@@ -1426,7 +1468,10 @@ fn say(node: &mut Node, text: &str) {
 /// drew correctly, and calling the second "not drawn as the document specifies" would tell a
 /// person the picture is wrong when it is not. The sentence for the second says what a reader
 /// loses instead: characters missing from what this page can be read as.
-fn reports(view: &PageView, band: Band, out: &mut Vec<(NodeId, Node)>) -> Node {
+///
+/// `replaced` is how many NULs [`bus_safe`] took out of what the page's nodes carry, said as one
+/// more item where there were any.
+fn reports(view: &PageView, band: Band, out: &mut Vec<(NodeId, Node)>, replaced: usize) -> Node {
     let mut children = Vec::new();
     let mut said = 0_usize;
     for note in view.reports {
@@ -1439,6 +1484,17 @@ fn reports(view: &PageView, band: Band, out: &mut Vec<(NodeId, Node)>) -> Node {
         say(&mut item, &readback_note(view.readback));
         children.push(push_report(out, band, &mut said, item));
     }
+    if replaced > 0 {
+        let mut item = Node::new(Role::Label);
+        say(
+            &mut item,
+            &format!(
+                "{replaced} character(s) U+0000 in what this page is read as were replaced by \
+                 U+FFFD: an assistive technology's bus cannot carry them"
+            ),
+        );
+        children.push(push_report(out, band, &mut said, item));
+    }
     let mut group = Node::new(Role::Status);
     group.set_label(format!(
         "{said} thing(s) on this page were not drawn or could not be read as the document \
@@ -1446,6 +1502,75 @@ fn reports(view: &PageView, band: Band, out: &mut Vec<(NodeId, Node)>) -> Node {
     ));
     group.set_children(children);
     group
+}
+
+/// Makes every string `node` carries one the accessibility bus can carry, and answers how many
+/// characters it replaced (ADR 4353).
+///
+/// The D-Bus specification's `STRING` may not contain a nul byte, and a document's text strings
+/// keep U+0000 wherever ISO 32000-2 §7.9.2.2's UTF-16BE and UTF-8 forms or a `/ToUnicode` map put
+/// one; AT-SPI's adapter writes a string as it is, so a single NUL in a name would make the
+/// message it rides one the bus may reject. Each is replaced by U+FFFD, the character Unicode
+/// keeps for one that cannot be shown. The four properties are every string this module sets:
+/// label, description, value and language.
+///
+/// A run's `character_lengths` count UTF-8 bytes per character, and U+FFFD is three where U+0000
+/// is one, so each character's length is counted again with the value; a character whose length
+/// would pass the 255 a length holds takes U+0020 instead, which is one byte, so that the lengths
+/// still sum to the value.
+fn bus_safe(node: &mut Node) -> usize {
+    let mut replaced = 0_usize;
+    if let Some((text, count)) = node.label().and_then(without_nul) {
+        node.set_label(text);
+        replaced = replaced.saturating_add(count);
+    }
+    if let Some((text, count)) = node.description().and_then(without_nul) {
+        node.set_description(text);
+        replaced = replaced.saturating_add(count);
+    }
+    if let Some((text, count)) = node.language().and_then(without_nul) {
+        node.set_language(text);
+        replaced = replaced.saturating_add(count);
+    }
+    let Some(value) = node.value().filter(|value| value.contains('\0')) else {
+        return replaced;
+    };
+    let value = value.to_owned();
+    replaced = replaced.saturating_add(value.matches('\0').count());
+    if node.character_lengths().is_empty() {
+        node.set_value(value.replace('\0', "\u{FFFD}"));
+        return replaced;
+    }
+    let mut text = String::with_capacity(value.len());
+    let mut lengths = Vec::with_capacity(node.character_lengths().len());
+    let mut at = 0_usize;
+    for &length in node.character_lengths() {
+        let end = at.saturating_add(usize::from(length));
+        let character = value.get(at..end).unwrap_or_default();
+        at = end;
+        let wide = character.replace('\0', "\u{FFFD}");
+        if let Ok(wide_length) = u8::try_from(wide.len()) {
+            text.push_str(&wide);
+            lengths.push(wide_length);
+        } else {
+            text.push_str(&character.replace('\0', " "));
+            lengths.push(length);
+        }
+    }
+    // Bytes past the last length, which a run's builder never leaves, kept as they are.
+    if let Some(rest) = value.get(at..) {
+        text.push_str(&rest.replace('\0', "\u{FFFD}"));
+    }
+    node.set_value(text);
+    node.set_character_lengths(lengths);
+    replaced
+}
+
+/// `text` with each U+0000 replaced by U+FFFD, and how many there were; `None` where there were
+/// none.
+fn without_nul(text: &str) -> Option<(String, usize)> {
+    let count = text.matches('\0').count();
+    (count > 0).then(|| (text.replace('\0', "\u{FFFD}"), count))
 }
 
 /// Files one item of the status group under the next identifier in the reports' own range.

@@ -1807,3 +1807,144 @@ fn an_untagged_page_in_article_order_says_so() {
         "{sentence}"
     );
 }
+
+/// Every string an update carries, with the node it is on: label, value, description and language.
+fn strings(update: &accesskit::TreeUpdate) -> Vec<(NodeId, String)> {
+    let mut out = Vec::new();
+    for (id, built) in &update.nodes {
+        for text in [
+            built.label(),
+            built.value(),
+            built.description(),
+            built.language(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            out.push((*id, text.to_owned()));
+        }
+    }
+    out
+}
+
+/// **An `Artifact` element's descendants are not published**, and nothing of them is spoken.
+///
+/// ISO 32000-2 Table 375, `Artifact`: a processor of tagged PDF "should normally ignore any content
+/// items and structure elements that are direct or indirect descendants of an Artifact structure
+/// element", and §14.8.2.2.1 says artifacts included in the tree "shall not be considered real
+/// content". Table 375's own example is line numbers, which is the `P` "12" here.
+#[test]
+fn an_artifact_elements_descendants_are_not_published() {
+    let mut numbered = typed("12", (10.0, 10.0), 6.0);
+    numbered.parent = Some(2);
+    let nodes = [
+        element(None, "Document", ""),
+        AccessibilityNode {
+            parent: Some(0),
+            ..typed("Body", (100.0, 10.0), 6.0)
+        },
+        element(Some(0), "Artifact", ""),
+        numbered,
+    ];
+    let update = built(view(&nodes, &[]));
+    let said: Vec<_> = strings(&update)
+        .into_iter()
+        .filter(|(_, text)| text.contains("12"))
+        .collect();
+    assert!(
+        said.is_empty(),
+        "the artifact's paragraph is spoken: {said:?}"
+    );
+    assert!(
+        strings(&update).iter().any(|(_, text)| text == "Body"),
+        "the real content still is"
+    );
+}
+
+/// A header cell's spoken name leaves out an `Artifact` below it, for Table 375's reason.
+#[test]
+fn a_header_cells_spoken_name_leaves_out_an_artifact_below_it() {
+    let mut cell = element(None, "TD", "23");
+    cell.headers = vec![1];
+    let nodes = [
+        cell,
+        header(None, "Sydney", Some(HeaderScope::Column)),
+        element(Some(1), "Artifact", ""),
+        element(Some(2), "Span", "*"),
+    ];
+    let update = built(view(&nodes, &[]));
+    let note = node(&update, NodeId(16)).description().unwrap_or_default();
+    assert!(note.contains("Sydney"), "{note}");
+    assert!(!note.contains('*'), "{note}");
+}
+
+/// **No string the update carries holds a NUL**, which the D-Bus specification forbids in a
+/// `STRING`, and a run's character lengths still sum to its value's length.
+///
+/// ISO 32000-2 §7.9.2.2's text strings keep U+0000 in their UTF-16BE and UTF-8 forms, so a
+/// document's own names reach this crate with one; the bus is the boundary they may not cross as
+/// they are.
+#[test]
+fn no_string_in_the_update_carries_a_nul() {
+    let options: Vec<Choice> = ["one\u{0}", "two"]
+        .iter()
+        .map(|label| Choice {
+            export: None,
+            label: (*label).to_owned(),
+        })
+        .collect();
+    let mut table = element(None, "Table", "");
+    table.summary = Some("sum\u{0}mary".to_owned());
+    table.language = Some("en\u{0}".to_owned());
+    let widgets = [AccessibilityNode {
+        control: Some(Control::Choice(ChoiceControl {
+            options,
+            selected: vec![0],
+            ..ChoiceControl::default()
+        })),
+        ..element(None, "Form", "list\u{0}")
+    }];
+    let nodes = [
+        element(None, "P", "a\u{0}b"),
+        table,
+        typed("x\u{0}y", (10.0, 10.0), 6.0),
+    ];
+    let reports = ["a report naming \u{0}".to_owned()];
+    let page = PageView {
+        label: Some("i\u{0}v"),
+        widgets: &widgets,
+        ..view(&nodes, &reports)
+    };
+    let update = tree::build(&DocumentView {
+        window: "a\u{0}window",
+        document: "a\u{0}document",
+        pages: 3,
+        viewport: (800.0, 1000.0),
+        origin: (0.0, 0.0),
+        shown: &[page],
+    });
+    let carrying: Vec<_> = strings(&update)
+        .into_iter()
+        .filter(|(_, text)| text.contains('\0'))
+        .collect();
+    assert!(carrying.is_empty(), "{carrying:?}");
+    for (id, built) in &update.nodes {
+        if let Some(value) = built.value()
+            && !built.character_lengths().is_empty()
+        {
+            let sum: usize = built
+                .character_lengths()
+                .iter()
+                .map(|&n| usize::from(n))
+                .sum();
+            assert_eq!(sum, value.len(), "{id:?}'s lengths against {value:?}");
+        }
+    }
+    assert!(
+        strings(&update)
+            .iter()
+            .any(|(_, text)| text.contains("U+0000")),
+        "the replacement is said: {:?}",
+        strings(&update)
+    );
+}
