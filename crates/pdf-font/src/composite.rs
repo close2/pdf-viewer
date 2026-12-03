@@ -11,7 +11,8 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use pdf_syntax::{Dictionary, Document, Object};
+use pdf_syntax::walk::WALK_ENTRIES;
+use pdf_syntax::{Allowance, Depth, Dictionary, Document, Mode, Object, Visit, Walk};
 use skrifa::FontRef;
 
 use crate::cff::CodeToGlyph;
@@ -131,7 +132,16 @@ pub fn composite_cmap(
             }
         },
         Object::Stream(_) => {
-            let cmap = read_cmap(document, &encoding, name, 0)?;
+            let mut walk = cmap_chain_walk();
+            let read = walk.enter(
+                dict.get("Encoding").and_then(Object::as_reference),
+                |walk| read_cmap(document, &encoding, name, walk),
+            );
+            let _ = walk.end(document);
+            let cmap = match read {
+                Visit::Entered(read) => read?,
+                _ => return Err(unsupported("a /UseCMap chain deeper than four")),
+            };
             if cmap.wmode_unusable() {
                 crate::repair::noted(
                     document,
@@ -193,6 +203,19 @@ pub fn composite_cmap(
     Ok(cmap)
 }
 
+/// The walk one `/UseCMap` chain is read under, an `/Encoding`'s or a `/ToUnicode`'s: a `CMap`
+/// and four beneath it, the depth this reader has always followed, once each (ADR 4395).
+pub(crate) fn cmap_chain_walk() -> Walk {
+    Walk::new(
+        Mode::Once,
+        Allowance::new(&crate::repair::CMAP_CHAIN_ENTRIES, WALK_ENTRIES),
+        Depth {
+            bound: &crate::repair::CMAP_CHAIN_DEPTH,
+            limit: 5,
+        },
+    )
+}
+
 /// Reads one embedded `CMap` stream and the chain of `/UseCMap`s beneath it (§9.7.5.3).
 ///
 /// Table 118 states what it is:
@@ -220,23 +243,21 @@ pub fn composite_cmap(
 /// No corpus document exercises any of this — none of the fourteen embedded `CMap`s references
 /// another — so the tests are synthetic, which is trap 8's advice rather than an accident. The
 /// `/ToUnicode` form is the one a document does exercise; see `crate::loading::read_to_unicode`.
+///
+/// The chain is walked by one [`Walk`] (ADR 4395), the caller's, which entered this `CMap`: a
+/// `/UseCMap` naming a map already in the chain is refused as the cycle it is, after one decode,
+/// where review 2492's U14 found it decoded five times and refused as too deep.
 fn read_cmap(
     document: &Document,
     object: &Object,
     name: &str,
-    depth: u32,
+    walk: &mut Walk,
 ) -> Result<CMap, FontError> {
-    /// Bounds the `/UseCMap` chain, which a document could otherwise make cyclic.
-    const MAX_DEPTH: u32 = 4;
-
     let unsupported = |encoding: &str| FontError::UnsupportedEncoding {
         name: name.to_owned(),
         encoding: encoding.to_owned(),
     };
 
-    if depth > MAX_DEPTH {
-        return Err(unsupported("a /UseCMap chain deeper than four"));
-    }
     let stream = object
         .as_stream()
         .ok_or_else(|| unsupported("an /Encoding that is neither a name nor a stream"))?;
@@ -250,7 +271,9 @@ fn read_cmap(
             detail: "its /Encoding CMap stream could not be decoded (§9.7.5.3)".to_owned(),
         })?;
 
-    let used = match document.get_key(&stream.dict, "UseCMap") {
+    // not a repair: an absent /UseCMap is Null, the entry's absence.
+    let written = stream.dict.get("UseCMap").cloned().unwrap_or(Object::Null);
+    let used = match document.resolve(&written) {
         // §9.7.5.4 a) requires an in-file `usecmap` reference to be named by this entry as
         // well, so on a conforming file the two say the same thing and the file's own
         // statement is what a file that omitted the entry has left. Resolved rather than
@@ -265,12 +288,19 @@ fn read_cmap(
                 unsupported(&format!("a CMap built on the predefined {name_used}"))
             })?)
         }
-        referenced => Some(read_cmap(
-            document,
-            &referenced,
-            name,
-            depth.saturating_add(1),
-        )?),
+        referenced => match walk.enter(written.as_reference(), |walk| {
+            read_cmap(document, &referenced, name, walk)
+        }) {
+            Visit::Entered(read) => Some(read?),
+            Visit::Seen | Visit::Cycle => {
+                return Err(unsupported(
+                    "a /UseCMap chain that names a CMap already in it",
+                ));
+            }
+            Visit::Remembered(_) | Visit::Cut => {
+                return Err(unsupported("a /UseCMap chain deeper than four"));
+            }
+        },
     };
 
     let cmap = CMap::parse(&data, used.as_ref());

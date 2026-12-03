@@ -27,9 +27,13 @@
 
 use std::collections::BTreeMap;
 
-use pdf_syntax::{Dictionary, Document, Object, ObjectId, tree};
+use pdf_syntax::walk::WALK_ENTRIES;
+use pdf_syntax::{
+    Allowance, Depth, Dictionary, Document, Mode, Object, ObjectId, Visit, Walk, tree,
+};
 
 use crate::page::Pages;
+use crate::repair;
 
 /// How far a chain of named destinations will be followed.
 ///
@@ -417,7 +421,7 @@ impl Destination {
         }
         let element = document.get(id);
         let element = element.as_dict()?;
-        structure_page(document, element, 0).and_then(locate).or({
+        structure_page(document, element).and_then(locate).or({
             // §12.3.2.3: "In the case where no page content is identified, then the page
             // reference shall be assumed to be the first page in the document." Only reached
             // once the object has been established to be a structure element, so a dangling
@@ -487,7 +491,7 @@ pub fn structure_element_page(
     element: &Dictionary,
     pages: &Pages<'_>,
 ) -> Option<usize> {
-    structure_page(document, element, 0).and_then(|page| pages.index_of(page))
+    structure_page(document, element).and_then(|page| pages.index_of(page))
 }
 
 /// §12.3.2.3's algorithm for the page a structure element's content sits on.
@@ -509,10 +513,31 @@ pub fn structure_element_page(
 /// *required*. Neither changes what this function does (ADR 0253, ADR 0728). §14.7.5.2's integer
 /// form of a kid means a marked-content sequence "contained in
 /// the content stream of the page that is specified in the Pg entry of the structure element".
-fn structure_page(document: &Document, element: &Dictionary, depth: usize) -> Option<ObjectId> {
-    if depth > MAX_INDIRECTION {
-        return None;
-    }
+///
+/// The search is one [`Walk`] in [`Mode::Once`] (ADR 4395): an element searched once and found
+/// to hold no page holds none the second time, so a second `/K` reference to it is passed over.
+/// Review 2497's D01 was the search without it, eight levels of elements each naming the next
+/// sixteen times: 16^8 visits, at open, through a catalog's `/OpenAction`.
+fn structure_page(document: &Document, element: &Dictionary) -> Option<ObjectId> {
+    let mut walk = Walk::new(
+        Mode::Once,
+        Allowance::new(&repair::STRUCTURE_DESTINATION_ENTRIES, WALK_ENTRIES),
+        Depth {
+            bound: &repair::STRUCTURE_DESTINATION_DEPTH,
+            limit: MAX_INDIRECTION,
+        },
+    );
+    let page = search_structure(document, element, &mut walk);
+    let _ = walk.end(document);
+    page
+}
+
+/// One element of [`structure_page`]'s search, and the elements under it.
+fn search_structure(
+    document: &Document,
+    element: &Dictionary,
+    walk: &mut Walk,
+) -> Option<ObjectId> {
     // The *reference* rather than the object: a page is identified by its object number here,
     // exactly as a destination's own first entry is, and resolving it would throw that away.
     let own_page = element.get("Pg").and_then(Object::as_reference);
@@ -527,36 +552,12 @@ fn structure_page(document: &Document, element: &Dictionary, depth: usize) -> Op
     };
 
     for kid in &kids {
-        let kid = document.resolve(kid);
-        match &kid {
-            // An integer is a marked-content identifier in this element's own page.
-            Object::Integer(_) => {
-                if let Some(page) = own_page {
-                    return Some(page);
-                }
-            }
-            Object::Dictionary(dict) => {
-                let stated = document.get_key(dict, "Type");
-                let stated = stated.as_name().map(|name| name.as_bytes().to_vec());
-                match stated.as_deref() {
-                    // Table 357's marked-content reference and Table 358's object reference
-                    // both name their page with `/Pg`, and fall back to this element's.
-                    Some(b"MCR" | b"OBJR") => {
-                        if let Some(page) =
-                            dict.get("Pg").and_then(Object::as_reference).or(own_page)
-                        {
-                            return Some(page);
-                        }
-                    }
-                    // Anything else under `/K` is a child structure element.
-                    _ => {
-                        if let Some(page) = structure_page(document, dict, depth.saturating_add(1))
-                        {
-                            return Some(page);
-                        }
-                    }
-                }
-            }
+        let found = walk.enter(kid.as_reference(), |walk| {
+            kid_page(document, kid, own_page, walk)
+        });
+        match found {
+            Visit::Entered(Some(page)) => return Some(page),
+            Visit::Cut => return None,
             _ => {}
         }
     }
@@ -564,6 +565,45 @@ fn structure_page(document: &Document, element: &Dictionary, depth: usize) -> Op
     // content is, and the clause's algorithm reaches it through any integer kid; an element
     // with `/Pg` and no kids at all says the same thing with less.
     own_page
+}
+
+/// The page one `/K` entry of an element identifies, entered: its own, or its subtree's.
+fn kid_page(
+    document: &Document,
+    kid: &Object,
+    own_page: Option<ObjectId>,
+    walk: &mut Walk,
+) -> Option<ObjectId> {
+    let kid = document.resolve(kid);
+    match &kid {
+        // An integer is a marked-content identifier in this element's own page.
+        Object::Integer(_) => {
+            if let Some(page) = own_page {
+                return Some(page);
+            }
+        }
+        Object::Dictionary(dict) => {
+            let stated = document.get_key(dict, "Type");
+            let stated = stated.as_name().map(|name| name.as_bytes().to_vec());
+            match stated.as_deref() {
+                // Table 357's marked-content reference and Table 358's object reference
+                // both name their page with `/Pg`, and fall back to this element's.
+                Some(b"MCR" | b"OBJR") => {
+                    if let Some(page) = dict.get("Pg").and_then(Object::as_reference).or(own_page) {
+                        return Some(page);
+                    }
+                }
+                // Anything else under `/K` is a child structure element.
+                _ => {
+                    if let Some(page) = search_structure(document, dict, walk) {
+                        return Some(page);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    None
 }
 
 /// A named destination's key, which the clause spells two ways.

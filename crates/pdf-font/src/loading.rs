@@ -25,7 +25,7 @@ use crate::substituted::{script_sample, substitute_encoding_names};
 use crate::vertical::Downward;
 use crate::{cff, encoding, metrics, predefined, substitute, tounicode, type1};
 use pdf_render::{Path, PathCommand, Point};
-use pdf_syntax::{Dictionary, Document, Object};
+use pdf_syntax::{Dictionary, Document, Object, Visit, Walk};
 use skrifa::outline::OutlinePen;
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
@@ -1411,25 +1411,31 @@ pub fn to_unicode(document: &Document, dict: &Dictionary) -> tounicode::ToUnicod
     if matches!(stated, Object::Null) {
         return tounicode::ToUnicode::default();
     }
-    let mut past_the_depth = false;
-    let map = read_to_unicode(document, &stated, 0, &mut past_the_depth);
+    let mut walk = crate::composite::cmap_chain_walk();
+    let mut cycle = false;
+    let map = match walk.enter(
+        dict.get("ToUnicode").and_then(Object::as_reference),
+        |walk| read_to_unicode(document, &stated, walk, &mut cycle),
+    ) {
+        Visit::Entered(map) => map,
+        _ => tounicode::ToUnicode::default(),
+    };
+    // The depth cut is on the document's channel; the map read as far as it is what is drawn.
+    let _ = walk.end(document);
     let at = || crate::repair::site(dict, "ToUnicode");
+    if cycle {
+        crate::repair::noted(document, &crate::repair::TO_UNICODE_USE_CMAP_CYCLE, at());
+    }
     if stated.as_stream().is_none() {
         crate::repair::noted(document, &crate::repair::TO_UNICODE_NOT_A_STREAM, at());
     } else if map.damaged() {
         crate::repair::noted(document, &crate::repair::TO_UNICODE_DAMAGED, at());
     }
-    if past_the_depth || map.truncated().is_some() {
+    if map.truncated().is_some() {
         crate::repair::noted(document, &crate::repair::TO_UNICODE_PAST_A_BOUND, at());
     }
     map
 }
-
-/// Bounds the chain of `CMap`s a `/ToUnicode` may build on, which a document could make cyclic.
-///
-/// The same bound `crate::composite::read_cmap` puts on the `/Encoding` form, for the same
-/// reason.
-const MAX_TO_UNICODE_DEPTH: u32 = 4;
 
 /// One `/ToUnicode` stream, with the `CMap` it states only its differences from beneath it.
 ///
@@ -1460,16 +1466,16 @@ const MAX_TO_UNICODE_DEPTH: u32 = 4;
 /// is in the *rest*, and §9.10.2's third method cannot help — the descendant's registry is
 /// `Unidocs`, so there is no `Unidocs-Korea1-UCS2` to construct — so the page read back as
 /// nothing at all.
+///
+/// The chain is walked by the [`Walk`] `crate::composite::cmap_chain_walk` makes, the one an
+/// `/Encoding`'s chain is (ADR 4395): a `/UseCMap` naming a map already in the chain sets `cycle`
+/// and is read as building on nothing, and one past the depth is a cut, read the same way.
 fn read_to_unicode(
     document: &Document,
     object: &Object,
-    depth: u32,
-    past_the_depth: &mut bool,
+    walk: &mut Walk,
+    cycle: &mut bool,
 ) -> tounicode::ToUnicode {
-    if depth > MAX_TO_UNICODE_DEPTH {
-        *past_the_depth = true;
-        return tounicode::ToUnicode::default();
-    }
     let Some(stream) = object.as_stream() else {
         return tounicode::ToUnicode::default();
     };
@@ -1477,17 +1483,23 @@ fn read_to_unicode(
         return tounicode::ToUnicode::default();
     };
 
-    let base = match document.get_key(&stream.dict, "UseCMap") {
+    // not a repair: an absent /UseCMap is Null, the entry's absence.
+    let written = stream.dict.get("UseCMap").cloned().unwrap_or(Object::Null);
+    let base = match document.resolve(&written) {
         Object::Name(named) => predefined::unicode_cmap(&String::from_utf8_lossy(named.as_bytes())),
         Object::Null => {
             predefined::used_by(&bytes).and_then(|name| predefined::unicode_cmap(&name))
         }
-        referenced => Some(read_to_unicode(
-            document,
-            &referenced,
-            depth.saturating_add(1),
-            past_the_depth,
-        )),
+        referenced => match walk.enter(written.as_reference(), |walk| {
+            read_to_unicode(document, &referenced, walk, cycle)
+        }) {
+            Visit::Entered(map) => Some(map),
+            Visit::Seen | Visit::Cycle => {
+                *cycle = true;
+                None
+            }
+            Visit::Remembered(_) | Visit::Cut => None,
+        },
     };
     tounicode::ToUnicode::parse_on(&bytes, base)
 }

@@ -56,3 +56,31 @@ fn a_named_field_inside_unnamed_fields_still_receives_its_value() {
         "its value reaches it through an unnamed element"
     );
 }
+
+/// Review 2496's B02: an FDF `/Fields` tree of a hundred nameless nodes, each naming the next
+/// twice in its `/Kids`. No node states a `/T`, so a bound counting named fields never fired and
+/// the walk took 2^100 paths in the host, on an import. Walked once per node, it ends at the depth
+/// bound, and that cut is named on `owed` and recorded on the file's channel.
+#[test]
+fn a_nameless_field_tree_named_twice_a_level_is_walked_once_and_cut_by_name() {
+    let outcome =
+        hostile_shapes::in_a_child(Bounds::new(Duration::from_secs(5), usize::MAX), || {
+            let mut objects = vec![b"<< /FDF << /Fields [2 0 R] >> >>".to_vec()];
+            objects.extend(hostile_shapes::chain(2, 100, |_, next| match next {
+                Some(next) => format!("<< /Kids [{next} 0 R {next} 0 R] >>").into_bytes(),
+                None => b"<< >>".to_vec(),
+            }));
+            let document = pdf_syntax::Document::open(hostile_shapes::file(&objects, 1, ""))
+                .expect("the file opens");
+            let data = pdf_model::forms_data::FormsData::read(&document).expect("an FDF file");
+            assert!(data.fields.is_empty(), "no node names a field");
+            assert!(
+                data.owed.iter().any(|line| line.contains("nested deeper")),
+                "the depth cut is named: {:?}",
+                data.owed
+            );
+            let cuts: Vec<_> = document.cuts().iter().map(|cut| cut.bound.name).collect();
+            assert_eq!(cuts, ["model/fdf-field-tree-depth"]);
+        });
+    outcome.assert_within_bounds();
+}

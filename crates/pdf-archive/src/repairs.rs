@@ -332,6 +332,8 @@ pub static MAPPING: &[Mapped] = &[
     base("font/wmode-unusable"),
     base("font/descriptor-style-unusable"),
     no_row("font/to-unicode-past-a-bound", A_BOUND_OF_THIS_READER),
+    // A /UseCMap chain that names a map already in it describes no map §9.10.3 can build.
+    base("font/to-unicode-use-cmap-cycle"),
 ];
 
 /// Section 6.2.11.4.1's row: every font a content stream renders embeds its program.
@@ -349,6 +351,40 @@ pub(crate) const TRUETYPE_ENCODING: &str = "fonts/non-symbolic-truetype-uses-a-s
 
 /// Section 6.2.11.5's row: the widths the dictionary states agree with the program's.
 pub(crate) const WIDTHS_AGREE: &str = "fonts/widths-agree-with-the-program";
+
+/// Every bound the reader crates keep, by its stable name ([`pdf_syntax::BoundClass::name`]):
+/// a cut of any of them reads as [`NOT_FULLY_READ`] (ADR 4397).
+///
+/// A list rather than a table of rows, because the owner's answer to Q1746 fixes the reading of
+/// every cut — "not fully read", never a breach of the base standard — and a column of rows would
+/// admit the reading it forbids. The closing gate of ADR 3477 holds this list to every crate's
+/// `bound_classes!` declarations.
+pub static CUTS: &[&str] = &[
+    "colour/function-tree-functions",
+    "font/cmap-chain-depth",
+    "font/cmap-chain-entries",
+    "model/fdf-embedded-bytes",
+    "model/fdf-embedded-files",
+    "model/fdf-field-tree-depth",
+    "model/fdf-field-tree-entries",
+    "model/optional-content-order-depth",
+    "model/optional-content-order-entries",
+    "model/structure-destination-depth",
+    "model/structure-destination-entries",
+    "model/visibility-expression-depth",
+    "model/visibility-expression-entries",
+];
+
+/// What a cut means to a verdict: the requirements were judged over a reading that stopped at one
+/// of the reader's own bounds, and the file past it was not read.
+pub const NOT_FULLY_READ: &str = "not fully read: the reader stopped at a bound of its own, and \
+                                  what lies past it was judged by no requirement";
+
+/// Whether a cut of the bound named `bound` is one this crate reads, as [`NOT_FULLY_READ`].
+#[must_use]
+pub fn reads_cut(bound: &str) -> bool {
+    CUTS.contains(&bound)
+}
 
 /// A class that breaches section 5.1 alone.
 const fn base(class: &'static str) -> Mapped {

@@ -146,10 +146,28 @@ classes! {
 
     // ---- bounds of this reader ---------------------------------------------------------------
 
-    /// A `/ToUnicode` chain or map past a bound this reader keeps.
+    /// A `/ToUnicode` map past a bound this reader keeps.
     TO_UNICODE_PAST_A_BOUND = "font/to-unicode-past-a-bound", "ISO 32000-2 §9.10.3",
-        "a /ToUnicode CMap past the nesting depth or the entry count this reader keeps was read \
-         as far as the bound";
+        "a /ToUnicode CMap past the entry count this reader keeps was read as far as the bound";
+    /// A `/ToUnicode` whose `/UseCMap` chain names a map already in it (review 2492, U14).
+    TO_UNICODE_USE_CMAP_CYCLE = "font/to-unicode-use-cmap-cycle", "ISO 32000-2 §9.10.3",
+        "a /ToUnicode CMap whose /UseCMap chain names a CMap already in the chain was read \
+         without building on it again";
+}
+
+// The bounds this crate's readers keep, each a cut on the document's channel when a reading runs
+// out of it (ADR 4393).
+pdf_syntax::bound_classes! {
+    /// `CMap`s read down one `/UseCMap` chain, an `/Encoding`'s (§9.7.5.3) or a `/ToUnicode`'s
+    /// (§9.10.3): the walk's stack guard.
+    CMAP_CHAIN_DEPTH = "font/cmap-chain-depth",
+        "CMaps read down one /UseCMap chain, per /Encoding or /ToUnicode read",
+        "the CMaps deeper in the chain are not read, and a map built on them is refused or \
+         read without them";
+    /// `CMap`s entered reading one `/UseCMap` chain: the walk's node allowance.
+    CMAP_CHAIN_ENTRIES = "font/cmap-chain-entries",
+        "CMaps entered, per /Encoding or /ToUnicode read",
+        "the CMaps past the allowance are not read";
 }
 
 /// Records a repair of `class` at `at` on the document read from (ADR 3565).

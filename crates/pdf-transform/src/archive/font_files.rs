@@ -1299,6 +1299,7 @@ mod tests {
                 withdrawn: 0,
                 noted: Vec::new(),
             }],
+            cuts: Vec::new(),
         }
     }
 

@@ -1,6 +1,8 @@
 //! The closing gate of the silent-repair campaign (ADR 3477, ADR 3573): every class of repair the
 //! three reader crates declare is mapped by the validator, every mapping names a class, and every
-//! row a mapping names is a row of the validator's table.
+//! row a mapping names is a row of the validator's table. And its second family (ADR 4393, ADR
+//! 4397, the owner's `doc/questions/A1746`): every bound any crate declares with `bound_classes!`
+//! is read by the validator as "not fully read", and every name the validator lists is declared.
 //!
 //! # Why it exists
 //!
@@ -344,6 +346,183 @@ fn the_tree() -> (BTreeSet<String>, Vec<Entry>, Vec<String>, BTreeSet<String>) {
     let (entries, strange) = mapping_entries(&read(&root, MAPPING_FILE));
     let rows = table_rows(&root);
     (classes, entries, strange, rows)
+}
+
+/// Every `.rs` file under `directory`, recursively, in path order.
+fn sources(directory: &Path, into: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    let mut paths: Vec<_> = entries
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            sources(&path, into);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            into.push(path);
+        }
+    }
+}
+
+/// The bound names the `bound_classes! { … }` invocations in `source` declare, in order: the
+/// macro's grammar is `classes!`'s, one `ITEM = "name", …;` a class.
+fn declared_bounds(source: &str) -> Vec<String> {
+    let mut inside = false;
+    let mut names = Vec::new();
+    for line in source.lines() {
+        let trimmed = line.trim_start();
+        if !trimmed.starts_with("//") && trimmed.ends_with("bound_classes! {") {
+            inside = true;
+            continue;
+        }
+        if inside && line.starts_with('}') {
+            inside = false;
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        let Some((item, rest)) = trimmed.split_once(" = ") else {
+            continue;
+        };
+        if !item.is_empty()
+            && item
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+            && let Some((name, _)) = first_literal(rest)
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
+/// Every bound the crates declare, each with the crate that declares it, outside test modules.
+fn the_bounds(root: &Path) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let Ok(crates) = fs::read_dir(root.join("crates")) else {
+        panic!("crates/ cannot be read");
+    };
+    let mut crates: Vec<_> = crates
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .collect();
+    crates.sort();
+    for krate in crates {
+        let name = krate
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let mut files = Vec::new();
+        sources(&krate.join("src"), &mut files);
+        for file in files {
+            let source = fs::read_to_string(&file).unwrap_or_default();
+            for bound in declared_bounds(&outside_tests(&source)) {
+                found.push((name.clone(), bound));
+            }
+        }
+    }
+    found
+}
+
+/// The names `pdf_archive::repairs::CUTS` lists, in order.
+fn cuts_listed(source: &str) -> Vec<String> {
+    let mut inside = false;
+    let mut names = Vec::new();
+    for line in source.lines() {
+        if line.starts_with("pub static CUTS: &[&str] = &[") {
+            inside = true;
+            continue;
+        }
+        if inside && line.starts_with("];") {
+            return names;
+        }
+        if inside && let Some((name, _)) = first_literal(line) {
+            names.push(name.to_owned());
+        }
+    }
+    panic!("{MAPPING_FILE} holds no `pub static CUTS: &[&str] = &[` … `];`");
+}
+
+/// ADR 4397's conditions over the bounds, each failure one line.
+fn cut_defects(bounds: &[(String, String)], listed: &[String]) -> Vec<String> {
+    let mut defects = Vec::new();
+    let mut declared = BTreeSet::new();
+    for (krate, bound) in bounds {
+        let family = format!("{}/", krate.strip_prefix("pdf-").unwrap_or(krate));
+        if !bound.starts_with(&family) {
+            defects.push(format!(
+                "{krate} declares {bound}, outside its family {family}"
+            ));
+        }
+        if !declared.insert(bound.clone()) {
+            defects.push(format!("{bound} is declared twice"));
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for name in listed {
+        if !seen.insert(name.clone()) {
+            defects.push(format!("{name} is listed in CUTS twice"));
+        }
+        if !declared.contains(name) {
+            defects.push(format!(
+                "{name} is listed in CUTS, and no crate declares it"
+            ));
+        }
+    }
+    for bound in declared.difference(&seen) {
+        defects.push(format!(
+            "{bound} is declared, and pdf_archive::repairs::CUTS does not read it"
+        ));
+    }
+    defects
+}
+
+#[test]
+fn every_bound_is_read_by_the_validator_as_not_fully_read() {
+    let root = conformance::workspace_root();
+    let bounds = the_bounds(&root);
+    let listed = cuts_listed(&read(&root, MAPPING_FILE));
+    println!("{} bounds declared, {} listed", bounds.len(), listed.len());
+    assert!(
+        !bounds.is_empty(),
+        "no `bound_classes! {{ … }}` block this parse can read: its grammar has changed under \
+         this test"
+    );
+    let defects = cut_defects(&bounds, &listed);
+    assert!(
+        defects.is_empty(),
+        "ADR 4397's closing gate:\n  {}",
+        defects.join("\n  ")
+    );
+}
+
+/// Trap 13, for the bounds: each condition fires on a defect planted into the tree's own lists.
+#[test]
+fn the_bound_gate_names_each_planted_defect() {
+    let root = conformance::workspace_root();
+    let mut bounds = the_bounds(&root);
+    let mut listed = cuts_listed(&read(&root, MAPPING_FILE));
+    assert_eq!(cut_defects(&bounds, &listed), Vec::<String>::new());
+    bounds.push((
+        "pdf-model".to_owned(),
+        "model/planted-and-unread".to_owned(),
+    ));
+    bounds.push(("pdf-model".to_owned(), "font/planted-outside".to_owned()));
+    listed.push("model/planted-and-undeclared".to_owned());
+    let found = cut_defects(&bounds, &listed);
+    for expected in [
+        "model/planted-and-unread is declared, and pdf_archive::repairs::CUTS does not read it",
+        "pdf-model declares font/planted-outside, outside its family model/",
+        "model/planted-and-undeclared is listed in CUTS, and no crate declares it",
+    ] {
+        assert!(
+            found.iter().any(|defect| defect == expected),
+            "the gate missed: {expected}\nit said: {found:?}"
+        );
+    }
 }
 
 #[test]

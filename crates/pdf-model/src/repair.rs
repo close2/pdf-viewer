@@ -402,9 +402,69 @@ classes! {
          zero in its place";
 }
 
+// The bounds this crate's readers keep against a hostile file, each a cut on the same channel
+// when a reading runs out of it (ADR 4393, `doc/questions/A1746`). A bound is not a repair: the
+// file may be valid, and a validator maps every one to "not fully read". The figures are each
+// reader's own and are argued beside it; ADR 4396 argues the walks'.
+pdf_syntax::bound_classes! {
+    /// Field dictionaries entered in one FDF file's §12.7.8.3.1 `/Fields` tree (review 2496,
+    /// B02).
+    FDF_FIELD_TREE_ENTRIES = "model/fdf-field-tree-entries",
+        "field dictionaries entered, per FDF file's /Fields tree",
+        "the field dictionaries of the /Fields tree past the allowance are not read";
+    /// How deep one FDF file's `/Fields` tree nests.
+    FDF_FIELD_TREE_DEPTH = "model/fdf-field-tree-depth",
+        "levels of /Kids nested, per FDF file's /Fields tree",
+        "the fields nested deeper than the bound are not read";
+    /// FDF files decoded out of one `/EmbeddedFDFs` nesting (Table 246).
+    FDF_EMBEDDED_FILES = "model/fdf-embedded-files",
+        "embedded FDF files read, per outermost FDF file",
+        "the embedded FDF files past the allowance are not read";
+    /// Bytes decoded out of one `/EmbeddedFDFs` nesting's streams (Table 246).
+    FDF_EMBEDDED_BYTES = "model/fdf-embedded-bytes",
+        "decoded bytes of embedded FDF streams, per outermost FDF file",
+        "the embedded FDF file whose bytes would pass the allowance, and the ones after it, are \
+         not read";
+    /// Objects entered reading one configuration's §8.11.4.3 `/Order` (review 2491, Q05).
+    OPTIONAL_CONTENT_ORDER_ENTRIES = "model/optional-content-order-entries",
+        "groups and arrays entered, per reading of one /Order",
+        "the /Order entries past the allowance are not presented";
+    /// How deep one `/Order` nests.
+    OPTIONAL_CONTENT_ORDER_DEPTH = "model/optional-content-order-depth",
+        "levels of nested arrays, per reading of one /Order",
+        "the /Order arrays nested deeper than the bound are not presented";
+    /// Objects entered reading one §8.11.2.2 visibility expression (review 2491, Q06 and Q07).
+    VISIBILITY_EXPRESSION_ENTRIES = "model/visibility-expression-entries",
+        "operands entered, per reading of one /VE expression",
+        "the operands past the allowance are not read, and the content is drawn";
+    /// How deep one visibility expression nests.
+    VISIBILITY_EXPRESSION_DEPTH = "model/visibility-expression-depth",
+        "levels of nested expressions, per reading of one /VE expression",
+        "the expression nested deeper than the bound is not read, and the content is drawn";
+    /// Structure elements entered finding the page of a §12.3.2.2 structure destination
+    /// (review 2497, D01).
+    STRUCTURE_DESTINATION_ENTRIES = "model/structure-destination-entries",
+        "structure elements entered, per search for one destination's page",
+        "the structure elements past the allowance are not searched for the page";
+    /// How deep that search descends.
+    STRUCTURE_DESTINATION_DEPTH = "model/structure-destination-depth",
+        "levels of /K descended, per search for one destination's page",
+        "the structure elements deeper than the bound are not searched for the page";
+}
+
 #[cfg(test)]
 mod tests {
-    use super::CLASSES;
+    use super::{BOUNDS, CLASSES};
+
+    /// Every bound is named once, under this crate.
+    #[test]
+    fn every_bound_is_named_once_under_this_crate() {
+        let mut names = std::collections::BTreeSet::new();
+        for bound in BOUNDS {
+            assert!(bound.name.starts_with("model/"), "{}", bound.name);
+            assert!(names.insert(bound.name), "{} twice", bound.name);
+        }
+    }
 
     /// Every name is this crate's, unique, and every clause is ISO 32000-2's.
     #[test]

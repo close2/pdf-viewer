@@ -113,7 +113,13 @@ pub fn check(document: &Document, target: Target) -> Report {
     let judgements = table::binding(target)
         .map(|requirement| judge(&examination, requirement))
         .collect();
-    Report { target, judgements }
+    // After the rows, which read what they judge: a cut is recorded when a reading makes it.
+    let cuts = document.cuts();
+    Report {
+        target,
+        judgements,
+        cuts,
+    }
 }
 
 /// One requirement, applied.

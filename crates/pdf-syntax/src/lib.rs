@@ -24,6 +24,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod allowance;
 pub mod crypt;
 pub mod date;
 pub mod document;
@@ -39,9 +40,11 @@ pub mod serialize;
 pub mod text_string;
 pub mod tree;
 pub mod version;
+pub mod walk;
 pub mod write;
 pub mod xref;
 
+pub use allowance::Allowance;
 pub use crypt::{HandlerCipher, Permissions, RecipientKey, UnboundPermissions};
 pub use date::Date;
 pub use document::{
@@ -56,7 +59,7 @@ pub use filter::{
 pub use lexer::{HexadecimalStrings, Lexer, Token};
 pub use object::{Dictionary, Name, Object, ObjectId, Stream};
 pub use parser::{DamagedDictionary, Limits, Parser};
-pub use repair::{Repair, RepairClass, Site};
+pub use repair::{BoundClass, Cut, Repair, RepairClass, Site};
 pub use serialize::{
     Access, Assembly, AssemblyError, Entropy, Form, ObjectStreams, Options, Protection,
     SerializeError, Streams, SystemEntropy, Written, serialize, serialize_encrypted,
@@ -65,4 +68,5 @@ pub use text_string::{
     is_text_string, pdf_doc_encoded_string, text_string, text_string_languages, text_string_noting,
 };
 pub use version::Version;
+pub use walk::{Depth, Mode, Visit, Walk};
 pub use xref::{Location, SectionRecord, XrefTable};
