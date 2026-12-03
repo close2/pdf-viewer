@@ -2281,3 +2281,48 @@ fn text_shown_with_no_font_is_counted_once_a_page_and_reads_none_of_its_strings(
         "every fill after a string is drawn"
     );
 }
+
+/// Review 2491's Q08: 4096 `/Span /P0 BDC` and no `EMC`, `/P0` a property list whose
+/// `/ActualText` is a mebibyte.
+///
+/// Each section copies the list's §14.9.4 replacement text when it opens and holds it until its
+/// `EMC`, so 4096 open sections held four gibibytes from a stream of 57 kilobytes. Marked content
+/// nests to a bound named as `q`'s is, past which a section is opened with nothing read from its
+/// property list, and the page says so. Run in a child of its own under a gibibyte, counted
+/// (review 2498's harness C8): on a tree without the bound the child's allocation is refused.
+#[test]
+fn marked_content_nested_past_the_bound_is_refused_by_name_and_copies_nothing_more() {
+    let bounds = crate::hostile_shapes::Bounds::new(std::time::Duration::from_secs(60), 1 << 30)
+        .counted_by(
+            crate::counting_allocator::count_from_here,
+            crate::counting_allocator::peak,
+        );
+    let outcome = crate::hostile_shapes::in_a_child(bounds, || {
+        let content = "/Span /P0 BDC\n".repeat(4096);
+        let replacement = "a".repeat(1 << 20);
+        let document = page(
+            &content,
+            "<< /Properties << /P0 5 0 R >> >>",
+            &format!("5 0 obj\n<< /ActualText ({replacement}) >>\nendobj\n"),
+        );
+        let reported = reported(&document);
+        assert!(
+            reported.contains("MAX_MARKED_DEPTH"),
+            "4096 open sections are refused by name: {reported}"
+        );
+    });
+    outcome.assert_within_bounds();
+}
+
+/// …and marked content nested inside the bound reads every section's property list: the control.
+#[test]
+fn marked_content_nested_inside_the_bound_is_read() {
+    let mut content = "/Span << /ActualText (x) >> BDC\n".repeat(200);
+    content.push_str(&"EMC\n".repeat(200));
+    let document = page(&content, "<< >>", "");
+    assert_eq!(
+        reported(&document),
+        "[]",
+        "200 nested sections are inside the bound"
+    );
+}

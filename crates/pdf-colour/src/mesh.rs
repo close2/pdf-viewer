@@ -1039,8 +1039,17 @@ impl MeshReader<'_> {
     ) -> (Vec<Triangle>, bool) {
         let mut rows: Vec<Vec<Vertex<C>>> = Vec::new();
         let mut truncated = false;
+        // Table 83's `/VerticesPerRow` is the file's number and the stream's bits are what can
+        // carry it: a row is reserved for no more vertices than the bits left could hold, each at
+        // least its two coordinates wide, so a width of 2^60 over a few bytes reserves a few
+        // vertices rather than overflowing the reservation's byte count (review 2495, L09; ADR
+        // 4329).
+        let least_vertex_bits = usize::try_from(self.coordinate_bits.saturating_mul(2))
+            .unwrap_or(usize::MAX)
+            .max(1);
         loop {
-            let mut row = Vec::with_capacity(per_row);
+            let carried = bits.remaining().checked_div(least_vertex_bits).unwrap_or(0);
+            let mut row = Vec::with_capacity(per_row.min(carried));
             for _ in 0..per_row {
                 let Some((_, vertex)) = self.read_vertex(bits, false) else {
                     break;

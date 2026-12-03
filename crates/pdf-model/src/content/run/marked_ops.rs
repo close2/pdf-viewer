@@ -8,9 +8,23 @@ use pdf_syntax::{Dictionary, Name, Object};
 use crate::content::marked::Marked;
 
 use crate::content::reader::Operator;
-use crate::content::report::{ArtifactSource, ArtifactSpan, MarkedSpan};
+use crate::content::report::{ArtifactSource, ArtifactSpan, MarkedSpan, Unsupported};
 
 use crate::content::Interpreter;
+
+/// Most marked-content sections open at once before a further one is opened unread.
+///
+/// Table 50's `BMC` and `BDC` nest, and the standard sets them no depth: ISO 32000-2 §C.2's Table
+/// C.1 leaves every nested construct to the processor, and the one figure it prints is the
+/// graphics state's 28, which `MAX_STATE_DEPTH`'s 256 already stands nine times above; this is
+/// the same number for the same reason. An open `BDC` holds what it read from its property list —
+/// §14.9's replacement text and descriptions, an artifact, associated files — until its `EMC`, so
+/// without a depth 4096 sections naming one list with a mebibyte of `/ActualText` held four
+/// gibibytes from a stream of kilobytes (review 2491, Q08). Past the bound a section still opens,
+/// so that its `EMC` closes it and not an outer one, and §8.11.3.2's optional content is still
+/// asked of it, because that decides what is drawn; nothing else is read from its list, and the
+/// page reports the bound by name (ADR 4327).
+const MAX_MARKED_DEPTH: usize = 256;
 
 impl Interpreter<'_> {
     /// The marked-content operators of Table 50 (ISO 32000-2 §14.6): `MP`, `DP`, `BMC`, `BDC` and
@@ -35,6 +49,15 @@ impl Interpreter<'_> {
             // one, so it governs nothing.
             Operator::BeginMarkedProperties => {
                 self.begin_marked_properties(operands, resources, marked);
+            }
+            Operator::BeginMarked if marked.len() >= MAX_MARKED_DEPTH => {
+                self.note(Unsupported::LimitReached {
+                    limit: "MAX_MARKED_DEPTH",
+                });
+                marked.push(Marked {
+                    starts_at: self.text.len(),
+                    ..Marked::default()
+                });
             }
             Operator::BeginMarked => {
                 let tag = name_at(operands, 0);
@@ -78,6 +101,20 @@ impl Interpreter<'_> {
                 self.unresolved_resource(resources, "Properties", &name)
                     .is_some_and(|oc| !self.shows_optional_content(&oc))
             });
+        if marked.len() >= MAX_MARKED_DEPTH {
+            self.note(Unsupported::LimitReached {
+                limit: "MAX_MARKED_DEPTH",
+            });
+            marked.push(Marked {
+                hides,
+                starts_at: self.text.len(),
+                ..Marked::default()
+            });
+            if hides {
+                self.hidden = self.hidden.saturating_add(1);
+            }
+            return;
+        }
         // §14.9's four entries, all from the one property list this section
         // names, so that a tagged page reads it once rather than four times.
         let (actual_text, described) = self.accessibility(resources, operands.get(1));

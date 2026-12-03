@@ -653,6 +653,7 @@ pub struct ImageStream {
 #[cfg(test)]
 mod tests {
     use super::cache::DecodedEntry;
+    use super::objects::Loading;
     use super::*;
     use crate::object::{Name, ObjectId, Stream};
 
@@ -756,9 +757,14 @@ mod tests {
     #[test]
     fn the_recursion_guard_is_per_thread_rather_than_per_document() {
         let document = Document::empty();
-        assert!(document.begin_loading(7), "the first claim on this thread");
-        assert!(
-            !document.begin_loading(7),
+        assert_eq!(
+            document.begin_loading(7),
+            Loading::Begun,
+            "the first claim on this thread"
+        );
+        assert_eq!(
+            document.begin_loading(7),
+            Loading::Cycle,
             "a second claim on the same thread is the cycle this guard exists for"
         );
 
@@ -768,13 +774,18 @@ mod tests {
                 .join()
                 .expect("the thread ran")
         });
-        assert!(
+        assert_eq!(
             elsewhere,
+            Loading::Begun,
             "another thread reading object 7 at the same moment must not be told it is a cycle"
         );
 
         document.end_loading(7);
-        assert!(document.begin_loading(7), "and the guard is released again");
+        assert_eq!(
+            document.begin_loading(7),
+            Loading::Begun,
+            "and the guard is released again"
+        );
     }
 
     /// §7.3.8.1's external stream: the data is elsewhere and the embedded bytes are not it.

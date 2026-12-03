@@ -1802,6 +1802,12 @@ impl LocalSubrWalk<'_, '_> {
             let Some(left) = self.operations.checked_sub(1) else {
                 return Stopped::LocalSubr;
             };
+            // An operand the evaluator's stack would refuse ends the walk where the operation
+            // budget does: counted as a call, the answer that keeps the subroutines
+            // (`EVALUATOR_STACK`).
+            if matches!(b0, 28 | 32..=255) && self.stack.len() >= EVALUATOR_STACK {
+                return Stopped::LocalSubr;
+            }
             *self.operations = left;
             match b0 {
                 32..=254 => {
@@ -2015,6 +2021,17 @@ const MAX_INLINE_DEPTH: usize = 8;
 /// the other gives up on as well (ADR 2572).
 pub(crate) const CHARSTRING_OPERATIONS: u32 = 1_000_000;
 
+/// How many operands one walk of a charstring holds on its stack before it stops.
+///
+/// The formats bound the stack far lower — 48 operands in Adobe Technical Note #5177's Appendix B,
+/// 24 in the Type 1 Font Format's — and a walk that held what [`CHARSTRING_OPERATIONS`] alone
+/// allows would hold a million: eight megabytes a walk, from a charstring of operands and no
+/// operator (review 2492, U12). `read-fonts`' evaluator stops a glyph at this many (its own
+/// `MAX_STACK`), so this crate's walks stop where the evaluator does, and a glyph one gives up on
+/// is a glyph the other gives up on as well, the agreement [`CHARSTRING_OPERATIONS`] keeps for
+/// the count (ADR 4326).
+pub(crate) const EVALUATOR_STACK: usize = 513;
+
 /// The subroutine bias, which Adobe Technical Note #5177 section 4.7 makes a function of how
 /// many subroutines the INDEX holds.
 pub(crate) fn bias(count: usize) -> i64 {
@@ -2057,7 +2074,7 @@ struct Subroutines<'a> {
 /// nested call the whole subroutine, whose later bytes are never run.
 ///
 /// `None` where the subroutine is empty, where a call names no subroutine or nests past Appendix
-/// B's ten levels, where the walk passes [`CHARSTRING_OPERATIONS`], or where an escaped operator
+/// B's ten levels, where the walk passes [`CHARSTRING_OPERATIONS`] or [`EVALUATOR_STACK`], or where an escaped operator
 /// other than the four flex operators is met: an arithmetic or storage operator changes the
 /// stack by a rule this walk does not keep, and a stem count after it would be a guess.
 fn subroutine_body(subr: &[u8], head: &[u8], subrs: &Subroutines<'_>) -> Option<usize> {
@@ -2108,6 +2125,11 @@ impl BodyWalk<'_, '_> {
         let mut at = 0usize;
         while let Some(&b0) = code.get(at) {
             self.operations = self.operations.checked_sub(1)?;
+            // An operand the evaluator's stack would refuse ends the walk where the operation
+            // budget does (`EVALUATOR_STACK`).
+            if matches!(b0, 28 | 32..=255) && self.stack.len() >= EVALUATOR_STACK {
+                return None;
+            }
             let step = match b0 {
                 28 => {
                     let bytes = code.get(at.checked_add(1)?..at.checked_add(3)?)?;

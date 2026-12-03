@@ -12,6 +12,8 @@
               its coordinates are small integers carried exactly"
 )]
 
+use std::time::Duration;
+
 use skrifa::outline::OutlinePen;
 
 use super::Defect;
@@ -629,4 +631,27 @@ fn a_shared_clean_subroutine_is_walked_once_and_the_defect_after_it_still_found(
     let mut table = clean.lock().expect("not poisoned");
     let (global, _) = table.tables(0);
     assert_eq!(global.first(), Some(&true), "the leaf is noted clean");
+}
+
+#[path = "../../../../tools/conformance/test-support/hostile_shapes.rs"]
+mod hostile_shapes;
+
+/// Review 2492's U01: glyph `A` as `0 0 0 65 65 seac`, whose base and accent are both
+/// `StandardEncoding`'s 65, `A` itself. The Type 1 Font Format's `seac` composes two characters into
+/// an accented one, and a component that is itself accented is outside it; the walk stops at the
+/// nested `seac`, as `read-fonts`' evaluator does, rather than following `A` into `A` until the
+/// stack is gone. Run on a 256 KiB stack in a child of its own (review 2498's harness C8), so the
+/// overflow it guards against fails this test alone.
+#[test]
+fn a_seac_whose_components_are_itself_is_refused_not_followed() {
+    let bounds =
+        hostile_shapes::Bounds::new(Duration::from_secs(10), usize::MAX).with_stack(256 << 10);
+    let outcome = hostile_shapes::in_a_child(bounds, || {
+        let (font, data) = type1_font(&escaped(&[0, 0, 0, 65, 65], SEAC), &[], &[]);
+        let (program, glyph) = type1_glyph(&data, "A");
+        assert_eq!(program.upstream_defect(&data, glyph), None);
+        let refusal = font.outline_refusal(CODE_A);
+        assert!(refusal.is_some(), "the glyph is refused, by name");
+    });
+    outcome.assert_within_bounds();
 }
