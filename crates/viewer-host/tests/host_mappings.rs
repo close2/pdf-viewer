@@ -2450,3 +2450,22 @@ fn a_page_stating_a_thumb_gives_its_row_the_image() {
     assert_eq!(pixel(0, 0), [255, 0, 0], "the left half is red");
     assert_eq!(pixel(3, 1), [0, 0, 255], "the right half is blue");
 }
+
+/// A document's `/URI` reaches a person through `uri_note` and `handable_uri`, and either may be
+/// printed to a terminal: an escape sequence or a bidirectional control in it is written as its
+/// escape, through the hosts' one escape, by every host at once (review 2501's I03, ADR 4392).
+#[test]
+fn a_link_note_carries_no_escape_sequence_from_the_document() {
+    let hostile = "https://a.example/\u{1b}]0;x\u{7}\u{202e}";
+    for said in [
+        uri_note(hostile, None),
+        uri_note(hostile, Some("links are off")),
+        viewer_host::handable_uri("x\u{1b}[2J:here").expect_err("no scheme handed over"),
+    ] {
+        assert!(
+            !said.chars().any(viewer_host::untrusted::escaped),
+            "{said:?}"
+        );
+        assert!(said.contains("\\u{1b}"), "{said:?}");
+    }
+}

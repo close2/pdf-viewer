@@ -642,3 +642,61 @@ fn a_script_nested_past_the_parser_s_budget_is_stopped_before_it_is_parsed() {
     ));
     assert_eq!(ran.value.as_deref(), Some("2"), "{ran:?}");
 }
+
+/// The environment variable that turns this test binary into the process that parses deep JSON.
+const DEEP_JSON: &str = "PDF_SCRIPT_DEEP_JSON_CHILD";
+
+/// `JSON.parse` of a text built at run time reaches the parser a script's own text reaches, so
+/// its nesting is held to the same budget, and a text past it stops the run by name rather than
+/// as the parser's `SyntaxError` (review 2483's J05, ADR 4391). Run in a child process, so that a
+/// parse that overflowed its thread's stack would fail this test rather than abort the suite.
+#[test]
+fn a_deep_json_text_is_a_typed_stop() {
+    let name = "a_deep_json_text_is_a_typed_stop";
+    if std::env::var_os(DEEP_JSON).is_some() {
+        let script = "var s = ''; for (var i = 0; i < 2000; i++) s += '['; \
+                      event.value = JSON.parse(s);";
+        let ran = std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(move || outcome(&request(Trigger::Format, script, "1", "", false)))
+            .expect("a thread of 8 MiB")
+            .join()
+            .expect("the run's thread survives");
+        assert_eq!(
+            ran.ending,
+            Ending::Exceeded(Exceeded::Nesting(Budget::FIELD_EVENT.nesting)),
+            "{:?}",
+            ran.sentences()
+        );
+        assert_eq!(ran.value, None);
+        // A text inside the budget still parses, and brackets inside a string are one value,
+        // not a nesting.
+        let ran = outcome(&request(
+            Trigger::Format,
+            "event.value = JSON.parse('[[1]]')[0][0] + \
+             JSON.parse('[\"' + '['.repeat(300) + '\\\\\"\"]')[0].length;",
+            "1",
+            "",
+            false,
+        ));
+        assert_eq!(ran.ending, Ending::Finished, "{:?}", ran.sentences());
+        assert_eq!(ran.value.as_deref(), Some("302"));
+        return;
+    }
+    let child = std::process::Command::new(std::env::current_exe().expect("this test"))
+        .args(["--exact", name, "--nocapture"])
+        .env(DEEP_JSON, "1")
+        .output()
+        .expect("the parsing process");
+    assert!(
+        child.status.success(),
+        "the child that parsed deep JSON ended {:?}: {}",
+        child.status,
+        String::from_utf8_lossy(&child.stderr)
+            .lines()
+            .rev()
+            .take(12)
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}

@@ -67,10 +67,16 @@ impl Host {
     ///
     /// Both, because the status bar is what a person sees and the terminal is what a test reads —
     /// and the `Xvfb` runs this project checks a window with read the terminal.
+    ///
+    /// Every sentence this host says passes here, and many carry text from outside the program —
+    /// a document's link, field names and values, a certificate's locations, a dropped file's
+    /// name — so it is written through the hosts' one escape first, for the terminal and the
+    /// status label alike (ADR 4040; review 2501's I03, ADR 4392).
     pub(super) fn say(&self, what: &str) {
         if what.is_empty() {
             return;
         }
+        let what = &viewer_host::untrusted::said(what, viewer_host::untrusted::SENTENCE_BYTES);
         println!("note: {what}");
         self.ui.status.set_text(what);
         // The label ellipsizes at the end, so a long sentence loses its tail — and the longest

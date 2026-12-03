@@ -330,11 +330,21 @@ fn upstream_t08_pop_does_not_return_an_othersubrs_result() {
     // The locked read-fonts drops the argument and calls subroutine 5 instead, and its
     // `rlineto` then finds one operand. When this fails, upstream has fixed 2345-T08: retire
     // `Defect::OtherSubrResults`.
-    let drawn = type1_drawn(&data, "A");
-    assert!(
-        drawn.as_ref().map_or(true, |commands| commands.get(1)
-            != Some(&Command::Line(5.0, 0.0))),
-        "read-fonts does not draw the line to (5, 0) (2345-T08): {drawn:?}"
+    // The assertion is the draft's recorded wrong outline and nothing looser, so that a fixture
+    // that no longer draws, or a defect that changes shape, fails here as a fix would (review
+    // 2488's X06): a move to (0, 0), the `0 100 rlineto` read as a line to (0, 100), and the close.
+    let drawn = type1_drawn(&data, "A").expect(
+        "the locked read-fonts draws the glyph; an error is neither the defect's shape nor its fix",
+    );
+    assert_eq!(
+        drawn,
+        [
+            Command::Move(0.0, 0.0),
+            Command::Line(0.0, 100.0),
+            Command::Close
+        ],
+        "read-fonts no longer draws the shape doc/upstream/read-fonts-othersubrs-pop.md records \
+         (2345-T08)"
     );
 }
 

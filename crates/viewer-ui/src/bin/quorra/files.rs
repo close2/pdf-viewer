@@ -138,7 +138,7 @@ impl App {
     /// argument parsers took — so the third copy of a sentence turned out to be where two hosts
     /// stop agreeing not with each other but with *themselves*.
     pub(crate) fn say_refused(notes: &[String]) {
-        println!("note: {}", viewer_host::refused(notes));
+        println!("note: {}", crate::said(&viewer_host::refused(notes)));
     }
 
     /// The bytes of §12.6.4.3's file, from a path `viewer_host::remote` has already decided on.

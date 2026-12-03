@@ -104,27 +104,46 @@ fn mounted(document: &Path) -> Vfs {
 /// The environment variable that turns this test binary into the process that is killed.
 const KILLED: &str = "PDF_VFS_COMMIT_TO_BE_KILLED";
 
-/// F06: a commit killed while it writes. The child commits an update of a quarter of a gigabyte,
-/// so that its write takes long enough to be caught; the parent watches the child's descriptors
-/// and kills it the moment it holds one into the document's directory other than the document,
-/// which is the replacement being written. Afterwards the directory holds the document and
-/// nothing else, and the document is whole — the old one, or the new one if the rename won.
+/// The file size, in bytes, past which the committing child is killed: far below the update it
+/// writes, and far above the document it reads first.
+const KILLED_PAST: u64 = 1 << 20;
+
+/// F06: a commit killed while it writes. The child limits the size of a file it may write
+/// (`RLIMIT_FSIZE`) below the update it then commits, and leaves `SIGXFSZ` at its default
+/// action, so the kernel kills it inside the replacement's `write` — with the replacement open in
+/// the document's directory, every time, rather than whenever a parent polling its descriptors
+/// happened to look (review 2488's X02, ADR 4388). Afterwards the directory holds the document
+/// and nothing else, and the document is the old one.
 #[test]
 fn a_commit_killed_while_it_writes_leaves_nothing_beside_the_document() {
+    use std::os::unix::process::ExitStatusExt as _;
+
     if let Some(document) = std::env::var_os(KILLED) {
         let backing = FileBacking::new(PathBuf::from(document));
         let from = backing.generation().expect("keyed");
         let mut update = std::fs::read(backing.path()).expect("read");
-        update.resize(update.len().saturating_add(256 << 20), b'%');
+        update.resize(update.len().saturating_add(4 << 20), b'%');
+        let limit = |most| rustix::process::Rlimit {
+            current: Some(most),
+            maximum: Some(most),
+        };
+        rustix::process::setrlimit(rustix::process::Resource::Core, limit(0))
+            .expect("no core file");
+        rustix::process::setrlimit(rustix::process::Resource::Fsize, limit(KILLED_PAST))
+            .expect("the size limit");
         let _ = backing.commit_over(&from, &update, &|_| Ok(()));
         return;
     }
     let directory = directory("f06-killed");
     let document = directory.join("killed.pdf");
     let original = filed("a.txt", "AAAA");
+    assert!(
+        original.len() < 1 << 16,
+        "the document is far below the limit"
+    );
     std::fs::write(&document, &original).expect("written");
 
-    let mut child = std::process::Command::new(std::env::current_exe().expect("this test"))
+    let status = std::process::Command::new(std::env::current_exe().expect("this test"))
         .args([
             "--exact",
             "a_commit_killed_while_it_writes_leaves_nothing_beside_the_document",
@@ -132,30 +151,12 @@ fn a_commit_killed_while_it_writes_leaves_nothing_beside_the_document() {
         ])
         .env(KILLED, &document)
         .stdout(std::process::Stdio::null())
-        .spawn()
+        .status()
         .expect("the committing process");
-    let descriptors = PathBuf::from(format!("/proc/{}/fd", child.id()));
-    let writing = || {
-        std::fs::read_dir(&descriptors).is_ok_and(|entries| {
-            entries.flatten().any(|entry| {
-                std::fs::read_link(entry.path()).is_ok_and(|target| {
-                    target.starts_with(&directory) && target != document && target != directory
-                })
-            })
-        })
-    };
-    let mut caught = false;
-    while child.try_wait().expect("waited").is_none() {
-        if writing() {
-            child.kill().expect("killed");
-            caught = true;
-            break;
-        }
-    }
-    let _ = child.wait();
-    assert!(
-        caught,
-        "the child finished before its write could be caught"
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGXFSZ),
+        "the child was killed by the size limit inside its write: {status:?}"
     );
 
     assert_eq!(
@@ -163,10 +164,10 @@ fn a_commit_killed_while_it_writes_leaves_nothing_beside_the_document() {
         ["killed.pdf"],
         "a killed commit left a file"
     );
-    let now = std::fs::read(&document).expect("read");
-    assert!(
-        now == original || (now.starts_with(&original) && now.len() > original.len()),
-        "the document is neither the old one nor the new one"
+    assert_eq!(
+        std::fs::read(&document).expect("read"),
+        original,
+        "a commit killed before its rename leaves the old document"
     );
     let _ = std::fs::remove_dir_all(&directory);
 }

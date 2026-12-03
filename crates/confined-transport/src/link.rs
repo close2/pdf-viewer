@@ -294,6 +294,15 @@ mod resources {
         answered
     }
 
+    /// How many threads of this process are waiting for the next exchange to open now.
+    ///
+    /// The gate's own state, read under its lock: what a test waits on to know that a thread has
+    /// reached the gate, rather than a sleep it hopes was long enough (review 2488's X01, ADR 4387).
+    #[must_use]
+    pub fn waiting_for_an_exchange() -> usize {
+        ASKING.lock().map_or(0, |held| held.at_the_gate)
+    }
+
     /// Arms this process to ask its host for resources it cannot open itself.
     ///
     /// Called before the confinement, in the paragraph that already states what the process
@@ -511,6 +520,12 @@ mod resources {
         false
     }
 
+    /// Nothing waits for an exchange where no exchange is ever closed.
+    #[must_use]
+    pub fn waiting_for_an_exchange() -> usize {
+        0
+    }
+
     /// Runs `answer`: with no link there is no request to keep inside an exchange.
     pub fn while_the_host_waits<T>(answer: impl FnOnce() -> T) -> T {
         answer()
@@ -541,5 +556,5 @@ mod resources {
 
 pub use resources::{
     ask_the_host, exchange_with_the_host, requests_go_to_the_host, send_to_the_host, tell_the_host,
-    while_the_host_waits,
+    waiting_for_an_exchange, while_the_host_waits,
 };

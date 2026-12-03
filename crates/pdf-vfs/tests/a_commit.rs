@@ -165,6 +165,8 @@ fn a_name_the_document_spells_keeps_its_file_when_a_replaced_spelling_arrives() 
 
     backing.replace(filed(&[("a/b", "new"), ("a_b", "old")]));
     assert_eq!(read(&vfs, "/attachments/a_b"), b"old");
+    // `~2` is this program's spelling of a second file under one listed name (ADR 4051), a
+    // choice no clause makes (review 2488's X07).
     assert_eq!(read(&vfs, "/attachments/a_b~2"), b"new");
     assert_eq!(names(&vfs, "/attachments"), ["a_b", "a_b~2"]);
 }

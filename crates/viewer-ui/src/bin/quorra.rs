@@ -171,6 +171,13 @@ struct Policies {
     plays_here: bool,
 }
 
+/// Text from outside this program — a document's, a worker's, a dropped or typed file's name — as
+/// this host prints it: through the hosts' one escape, so that nothing a document says writes an
+/// escape sequence to the reader's terminal (ADR 4040; review 2483's J04 and 2501's I03, ADR 4392).
+fn said(text: &str) -> String {
+    viewer_host::untrusted::said(text, viewer_host::untrusted::SENTENCE_BYTES)
+}
+
 /// Reads the file and opens it, wherever this is called from.
 ///
 /// Split out of `main` because it is called on a thread of its own — see the comment at the call
