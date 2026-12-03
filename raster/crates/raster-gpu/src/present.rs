@@ -129,6 +129,9 @@ pub struct Presenter {
     /// What the last *successful* present cost. A refused present leaves it alone,
     /// because it is a statement about a present that happened.
     last: Option<PresentCost>,
+    /// The device's lifetime section, shared, and declared last so that it is released after
+    /// the surface and the handles above (the caller's ADR 4313).
+    lifetime: Arc<crate::section::Open>,
 }
 
 impl std::fmt::Debug for Presenter {
@@ -147,6 +150,11 @@ impl Presenter {
     /// it comes from nowhere, because the surface's format was negotiated against the
     /// adapter that device chose and nothing outside can learn it (`wgpu::Device`
     /// offers `adapter_info()` and no adapter).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the pieces a device hands over, each its own handle; a struct of them would be \
+                  this list again, built at the one call site"
+    )]
     pub(crate) fn new(
         device_id: u64,
         device_type: wgpu::DeviceType,
@@ -155,6 +163,7 @@ impl Presenter {
         pipelines: Arc<PipelineStore>,
         sampler: wgpu::Sampler,
         surface: SurfaceState,
+        lifetime: Arc<crate::section::Open>,
     ) -> Self {
         // The size a device already configured for, when it presented a frame before
         // handing the surface over. `None` otherwise, and then the host says.
@@ -169,7 +178,16 @@ impl Presenter {
             surface,
             size,
             last: None,
+            lifetime,
         }
+    }
+
+    /// `value` kept inside the lifetime section of the device this presenter came from, as
+    /// [`Device::in_section`](crate::Device::in_section) keeps it: for a host that holds this
+    /// presenter on a thread the device is not on.
+    #[must_use]
+    pub fn in_section<T>(&self, value: T) -> crate::InSection<T> {
+        crate::InSection::new(value, Arc::clone(&self.lifetime))
     }
 
     /// Which device this presenter belongs to.

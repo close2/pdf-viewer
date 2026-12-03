@@ -78,9 +78,11 @@ pub(super) fn sharp_pass_cost(last_built: Option<Duration>) -> Option<Duration> 
 /// The settled view again, at twice the window's resolution, for the presenter to show
 /// box-filtered down (ADR 0699).
 ///
-/// `None` where the device refused — most plausibly `2 × window` past the adapter's
-/// texture limit — and silent for `draw_whole_page`'s reason: this is a picture nobody
-/// asked for, and the caller's `sharpened` flag keeps a refusal from spinning.
+/// `None` where the device refused, and silent for `draw_whole_page`'s reason: this is a
+/// picture nobody asked for, and the caller's `sharpened` flag keeps a refusal from spinning.
+/// The likeliest refusal, `2 × window` past the adapter's texture side, is refused by
+/// [`QuorraWindowRenderer::layer_texture`] before the device is asked, so it is not heard either
+/// as a device complaint about the next present (ADR 4316).
 pub(super) fn draw_sharp(
     renderer: &mut QuorraWindowRenderer,
     showing: &[crate::stale::Placed],
@@ -124,7 +126,9 @@ pub(super) fn draw_sharp(
     // the window until the event thread adopts this, and a sharp pass happens once per
     // settled view rather than once per frame — the pool that keeps `Pair` cheap would
     // here be a second four-window allocation held for ever.
-    let texture = renderer.layer_texture("the sharpened page", width, height);
+    let texture = renderer
+        .layer_texture("the sharpened page", width, height)
+        .ok()?;
     renderer
         .render_page_only(
             PresentFrame {
@@ -170,5 +174,33 @@ mod tests {
     #[test]
     fn the_sharp_pass_waits_for_a_built_frame_to_predict_from() {
         assert!(!sharp_pass_affordable(None));
+    }
+
+    /// **A window wider than half the adapter's side declines its sharp pass without a word to
+    /// the device** (2479-K10, ADR 4316): twice it is past the side, the target is refused before
+    /// it is made, and nothing reaches the handler a host reads after its next present.
+    #[test]
+    fn a_sharp_pass_past_the_adapters_side_is_declined_without_a_device_complaint() {
+        super::super::gpu_lock_hook::install();
+        let Ok(mut renderer) = QuorraWindowRenderer::new_headless() else {
+            panic!("no adapter for raster — this test does not skip");
+        };
+        let limit = renderer
+            .video_sink()
+            .device()
+            .limits()
+            .max_texture_dimension_2d;
+        let sharpened = draw_sharp(
+            &mut renderer,
+            &[],
+            (limit / 2 + 1, 16),
+            crate::lane::CoverageChoice::Fixed(raster_gpu::Coverage::Cpu),
+        );
+        assert!(sharpened.is_none(), "a target past the side is declined");
+        let heard = renderer.uncaptured().take();
+        assert!(
+            heard.is_none(),
+            "the device was asked and complained: {heard:?}"
+        );
     }
 }

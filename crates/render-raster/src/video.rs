@@ -556,7 +556,7 @@ fn unpad(padded: &[u8], width: u32, height: u32, row_words: u32) -> Vec<u8> {
 }
 
 /// `make` under the device's validation and internal error scopes, and what either caught.
-fn captured<T>(gpu: &wgpu::Device, create: impl FnOnce() -> T) -> (T, Option<String>) {
+pub(crate) fn captured<T>(gpu: &wgpu::Device, create: impl FnOnce() -> T) -> (T, Option<String>) {
     let internal = gpu.push_error_scope(wgpu::ErrorFilter::Internal);
     let validation = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
     let made = create();

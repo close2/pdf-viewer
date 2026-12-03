@@ -41,7 +41,9 @@ impl Device {
     /// The presenter borrows nothing from this device — it holds its own clones of the
     /// `wgpu` device and queue and a shared reference to the pipeline store — so it may
     /// outlive it. Dropping the device first is legitimate and costs the presenter
-    /// nothing but the ability to be attached back.
+    /// nothing but the ability to be attached back; the presenter shares the device's
+    /// lifetime section, so the section lasts until the presenter's surface is released too
+    /// (the caller's ADR 4313).
     #[must_use]
     pub fn detach_presenter(&mut self) -> Option<Presenter> {
         let surface = self.surface.detach()?;
@@ -53,6 +55,7 @@ impl Device {
             Arc::clone(&self.pipelines),
             self.linear_sampler.clone(),
             surface,
+            Arc::clone(&self.lifetime),
         ))
     }
 

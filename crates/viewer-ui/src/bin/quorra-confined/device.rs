@@ -55,14 +55,19 @@ struct Pair {
 }
 
 impl Pair {
-    /// A fresh pair for a window of this size.
-    fn new(renderer: &QuorraWindowRenderer, width: u32, height: u32) -> Self {
-        Self {
-            page: renderer.layer_texture("the confined page", width, height),
-            chrome: renderer.layer_texture("the confined chrome", width, height),
+    /// A fresh pair for a window of this size, or what the device refused of it (viewer ADR
+    /// 4316).
+    fn new(
+        renderer: &QuorraWindowRenderer,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, render_raster::QuorraRasterError> {
+        Ok(Self {
+            page: renderer.layer_texture("the confined page", width, height)?,
+            chrome: renderer.layer_texture("the confined chrome", width, height)?,
             width,
             height,
-        }
+        })
     }
 
     /// Whether this pair can be drawn into for a window of that size.
@@ -95,7 +100,8 @@ struct Job {
 /// One finished frame — or one refusal — on its way back to the thread that presents.
 #[derive(Debug)]
 struct Done {
-    textures: Pair,
+    /// `None` where the device would not make the frame's pair, which `refused` names.
+    textures: Option<Pair>,
     cost: FrameCost,
     /// The device's refusal, where nothing was drawn and the textures carry no frame.
     refused: Option<String>,
@@ -126,7 +132,9 @@ pub(crate) struct Landed {
 #[derive(Debug)]
 struct Link {
     jobs: Sender<Job>,
-    done: Receiver<Done>,
+    /// Inside the device's lifetime section (ADR 4313): a frame sent and never collected holds a
+    /// pair, released after the join and so after the device.
+    done: raster_gpu::InSection<Receiver<Done>>,
     /// Joined on the way out, so the device is shut down rather than abandoned.
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -184,7 +192,11 @@ pub(crate) enum Presented {
 pub(crate) struct Device {
     presenter: raster_gpu::Presenter,
     /// One opaque texel of the window's surround, scaled over the window under every frame.
-    medium: wgpu::Texture,
+    ///
+    /// This and the pairs below are kept inside the device's lifetime section (ADR 4313): the
+    /// device is dropped on the render thread when [`Self::thread`] is joined, and a texture
+    /// released after that is device memory freed outside the hold a hook takes for it.
+    medium: raster_gpu::InSection<wgpu::Texture>,
     /// The renderer, until the first job moves it to a thread of its own.
     ///
     /// `CLAUDE.md`'s startup rule as a field, exactly as the flagship keeps it: a thread spawned
@@ -193,9 +205,9 @@ pub(crate) struct Device {
     idle: Option<QuorraWindowRenderer>,
     thread: Option<Link>,
     /// The newest finished frame, which is what every present puts up.
-    shown: Option<Pair>,
+    shown: raster_gpu::InSection<Option<Pair>>,
     /// The pair the last adopted frame displaced, going back with the next job.
-    spare: Option<Pair>,
+    spare: raster_gpu::InSection<Option<Pair>>,
     /// When the frame now being drawn was asked for, or `None` while the thread is idle.
     in_flight: Option<Instant>,
     /// The ask that arrived while one was in flight — the newest only, for the reason the
@@ -280,7 +292,7 @@ impl Device {
     ) -> Result<Ungrounded, Box<QuorraWindowRenderer>> {
         let description = renderer.adapter_description().to_owned();
         let startup = renderer.startup();
-        let medium = renderer.medium_texture();
+        let medium = renderer.in_section(renderer.medium_texture());
         let uncaptured = renderer.uncaptured();
         let Some(mut presenter) = renderer.detach_presenter() else {
             return Err(Box::new(renderer));
@@ -289,16 +301,16 @@ impl Device {
         Ok(Ungrounded(Self {
             presenter,
             medium,
-            idle: Some(renderer),
             thread: None,
-            shown: None,
-            spare: None,
+            shown: renderer.in_section(None),
+            spare: renderer.in_section(None),
             in_flight: None,
             wanted: None,
             size,
             description,
             startup,
             uncaptured,
+            idle: Some(renderer),
         }))
     }
 
@@ -418,11 +430,12 @@ impl Device {
             function_refusals,
             ..
         } = done;
-        if refused.is_some() {
+        match textures {
             // Nothing was drawn: the textures go back into the pool, the shown frame stays.
-            self.spare = Some(textures);
-        } else {
-            self.spare = self.shown.replace(textures);
+            Some(textures) if refused.is_some() => *self.spare = Some(textures),
+            Some(textures) => *self.spare = self.shown.replace(textures),
+            // The device would not make the pair, and `refused` says so; the shown frame stays.
+            None => {}
         }
         self.pump();
         Landed {
@@ -522,8 +535,12 @@ fn swapchain(
 
 /// Starts the render thread around a renderer, and hands back the channels to it.
 fn spawn(renderer: QuorraWindowRenderer) -> Link {
+    // Inside the device's lifetime section (ADR 4313): what the closure captured is released
+    // after the renderer, and a queued job carries a pair to reuse.
     let (jobs, incoming) = channel::<Job>();
+    let incoming = renderer.in_section(incoming);
     let (outgoing, done) = channel::<Done>();
+    let (outgoing, done) = (renderer.in_section(outgoing), renderer.in_section(done));
     // A spawn this machine refuses is a machine with no thread to spare; the window then
     // presents whatever it has and asks for frames nobody answers — the same path a failed
     // `Link::jobs.send` already means, so there is one path rather than two.
@@ -558,9 +575,22 @@ fn draw(renderer: &mut QuorraWindowRenderer, job: Job) -> Done {
         overlays,
         reuse,
     } = job;
-    let textures = reuse
-        .filter(|pair| pair.fits(width, height))
-        .unwrap_or_else(|| Pair::new(renderer, width, height));
+    let made = match reuse.filter(|pair| pair.fits(width, height)) {
+        Some(pair) => Ok(pair),
+        None => Pair::new(renderer, width, height),
+    };
+    let textures = match made {
+        Ok(pair) => pair,
+        Err(problem) => {
+            return Done {
+                textures: None,
+                cost: FrameCost::default(),
+                refused: Some(problem.to_string()),
+                function_refusals: Vec::new(),
+                finished: Instant::now(),
+            };
+        }
+    };
     let borrowed: Vec<&DisplayList> = overlays.iter().collect();
     let placed: Vec<(&Arc<DisplayList>, TargetSpec)> =
         pages.iter().map(|(list, target)| (list, *target)).collect();
@@ -581,7 +611,7 @@ fn draw(renderer: &mut QuorraWindowRenderer, job: Job) -> Done {
         .err()
         .map(|problem| problem.to_string());
     Done {
-        textures,
+        textures: Some(textures),
         cost: renderer.last_frame(),
         refused,
         function_refusals: renderer.last_function_paints().refusals().to_vec(),

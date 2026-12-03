@@ -26,6 +26,15 @@
 //!   serialises processes on a shared card needs this span; a hook that only measures work may
 //!   ignore it.
 //!
+//! **The lifetime section ends when the last thing holding the device's memory lets go**, not when
+//! the [`Device`](crate::Device) value does. A host keeps textures, retained scenes and kept
+//! passes beside the device — in the same struct, on another thread, in a channel between the
+//! two — and Rust frees a struct's fields in declaration order, so a section that ended with the
+//! device would end before whatever a host happened to declare after it (the caller's ADR 4313).
+//! The device therefore shares its section: [`Device::in_section`](crate::Device::in_section)
+//! wraps a value in an [`InSection`], which releases the value and only then its share, and the
+//! section ends at the last share's release. Where a host declares its fields stops mattering.
+//!
 //! The warm-up thread's pipeline compiles are not a section of their own: they are the driver's
 //! compiler on a processor and submit nothing, and the shader memory they allocate is inside the
 //! device's lifetime section.
@@ -41,7 +50,7 @@
 //! renders while another thread uploads. A hook that serialises against other processes counts its
 //! holders rather than locking twice.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// What a section is for, so that a hook that reports its holds can say what each one was.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,5 +141,54 @@ impl Drop for Open {
         if let Some(hook) = self.hook {
             hook.end(self.section);
         }
+    }
+}
+
+/// A value that holds memory on a device, kept inside that device's lifetime section: the section
+/// does not end until this is dropped, and it is dropped value first (the caller's ADR 4313).
+///
+/// Made by [`Device::in_section`](crate::Device::in_section) or
+/// [`Presenter::in_section`](crate::Presenter::in_section). It reads and writes as the value it
+/// wraps, and it never gives the value up: a value moved out would be released wherever its new
+/// owner let it go, which is the hole this type closes.
+pub struct InSection<T> {
+    /// Declared first, so that it is released first: this order is the type's whole purpose,
+    /// and the only place in a host's tree where a field's position decides when device memory is
+    /// freed.
+    value: T,
+    /// The device's lifetime section, shared with the device and every other [`InSection`]
+    /// of it; the section ends when the last share is released.
+    section: Arc<Open>,
+}
+
+impl<T> InSection<T> {
+    pub(crate) fn new(value: T, section: Arc<Open>) -> Self {
+        Self { value, section }
+    }
+
+    /// Another value kept inside the same device's lifetime section, for a holder that has this
+    /// one and not the device — a window's thread that has a renderer's texture and must keep a
+    /// channel of them.
+    pub fn in_section<U>(&self, value: U) -> InSection<U> {
+        InSection::new(value, Arc::clone(&self.section))
+    }
+}
+
+impl<T> std::ops::Deref for InSection<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T> std::ops::DerefMut for InSection<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.value
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for InSection<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("InSection").field(&self.value).finish()
     }
 }

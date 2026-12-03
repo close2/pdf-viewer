@@ -41,9 +41,39 @@ pub(super) fn draw(
         build_ahead: _,
     } = job;
     let drawn_ahead = ahead.is_some();
-    let textures = reuse
-        .filter(|pair| pair.fits(width, height))
-        .unwrap_or_else(|| Pair::new(renderer, width, height));
+    let made = match reuse.filter(|pair| pair.fits(width, height)) {
+        Some(pair) => Ok(pair),
+        None => Pair::new(renderer, width, height),
+    };
+    let textures = match made {
+        Ok(pair) => pair,
+        // Neither lane draws into a pair the device will not make, so the frame is refused by
+        // name and nothing is asked of either (ADR 4316).
+        Err(problem) => {
+            return Done {
+                coverage,
+                extent: (width, height),
+                textures: None,
+                pages,
+                cost: FrameCost::default(),
+                fell_back: None,
+                refused_now: None,
+                known: None,
+                device_tried: None,
+                processor_drew: None,
+                device_drew: None,
+                chose: cheaper,
+                finished_ahead: false,
+                abandoned: false,
+                refused: Some(problem.to_string()),
+                function_refusals: Vec::new(),
+                declined: Vec::new(),
+                pipelines: renderer.startup().pipeline_compilation,
+                started,
+                finished: Instant::now(),
+            };
+        }
+    };
     // Which lane draws this frame's coverage, decided from this frame's magnification by the
     // thread that knows it (`crate::lane::coverage_for`) and carried here.
     renderer.set_coverage(coverage);
@@ -125,7 +155,7 @@ pub(super) fn draw(
     Done {
         coverage,
         extent: (width, height),
-        textures,
+        textures: Some(textures),
         pages,
         // An abandoned frame drew nothing, and the device's last frame is somebody else's.
         cost: if abandoned {
@@ -231,11 +261,12 @@ pub(super) fn build_whole(
         .as_ref()
         .is_none_or(|(w, h, _)| (*w, *h) != (width, height))
     {
-        *target = Some((
-            width,
-            height,
-            renderer.layer_texture("the idle build", width, height),
-        ));
+        // A size the device will not make is silent here for `prepare`'s reason: nobody asked
+        // for the build, and the frame of this size asks and is refused by name (ADR 4316).
+        let Ok(texture) = renderer.layer_texture("the idle build", width, height) else {
+            return false;
+        };
+        *target = Some((width, height, texture));
     }
     let Some((_, _, texture)) = target.as_ref() else {
         return false;

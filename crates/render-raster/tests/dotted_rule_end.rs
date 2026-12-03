@@ -151,8 +151,10 @@ fn backends() -> Vec<Backend> {
     let mut cpu = render_cpu::CpuRasterizer::new();
     gpu_lock_hook::install();
     let mut raster = QuorraRasterizer::new_headless().expect("a raster device");
-    let _vello_lock = gpu_lock::Hold::unless_software("vello-device");
-    let mut gpu = render_gpu::GpuRasterizer::new_headless().expect("a vello device");
+    // The hold goes with the device into its closure (ADR 4317).
+    let mut gpu =
+        gpu_lock::HeldDevice::bring_up("vello-device", render_gpu::GpuRasterizer::new_headless)
+            .expect("a vello device");
     vec![
         (
             "processor",
@@ -164,7 +166,11 @@ fn backends() -> Vec<Backend> {
         ),
         (
             "vello",
-            Box::new(move |list, target| gpu.rasterize(list, target).expect("a vello raster")),
+            Box::new(move |list, target| {
+                gpu.device()
+                    .rasterize(list, target)
+                    .expect("a vello raster")
+            }),
         ),
     ]
 }

@@ -141,13 +141,22 @@ struct Pair {
 
 impl Pair {
     /// A fresh pair for a window of this size.
-    fn new(renderer: &QuorraWindowRenderer, width: u32, height: u32) -> Self {
-        Self {
-            page: renderer.layer_texture("the page", width, height),
-            chrome: renderer.layer_texture("the chrome", width, height),
+    ///
+    /// # Errors
+    ///
+    /// What [`QuorraWindowRenderer::layer_texture`] refused: a window past the adapter's side, or
+    /// a texture the device would not make (ADR 4316).
+    fn new(
+        renderer: &QuorraWindowRenderer,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, render_raster::QuorraRasterError> {
+        Ok(Self {
+            page: renderer.layer_texture("the page", width, height)?,
+            chrome: renderer.layer_texture("the chrome", width, height)?,
             width,
             height,
-        }
+        })
     }
 
     /// Whether this pair can be drawn into for a window of that size.
@@ -233,7 +242,9 @@ struct Done {
     /// The requested lane and output size, retained for compatible timing feedback.
     coverage: raster_gpu::Coverage,
     extent: (u32, u32),
-    textures: Pair,
+    /// `None` where the device would not make the frame's pair, which [`Self::refused`] names
+    /// (ADR 4316).
+    textures: Option<Pair>,
     pages: Vec<crate::stale::Placed>,
     cost: FrameCost,
     /// What the device refused, where the processor then drew the page instead — or was asked to
@@ -347,7 +358,9 @@ pub(crate) struct Partial {
 #[derive(Debug)]
 struct Link {
     jobs: Sender<Job>,
-    done: Receiver<Finished>,
+    /// Inside the device's lifetime section (ADR 4313): what the thread sent and nobody collected
+    /// holds textures, and they are released after the join, which is after the device is gone.
+    done: raster_gpu::InSection<Receiver<Finished>>,
     /// Joined on the way out, so that a device is shut down rather than abandoned.
     thread: Option<std::thread::JoinHandle<()>>,
 }

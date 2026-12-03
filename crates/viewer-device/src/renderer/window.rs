@@ -41,7 +41,12 @@ pub struct Window {
     presenter: raster_gpu::Presenter,
     /// One opaque texel of the window's background: the first of [`crate::renderer`]'s four
     /// kinds of layer.
-    medium: wgpu::Texture,
+    ///
+    /// This field and each of the window's textures below are kept inside the device's lifetime
+    /// section ([`raster_gpu::InSection`], ADR 4313): the device lives on the render thread and is
+    /// dropped there when [`Self::thread`] is joined, and a texture released after that would be
+    /// device memory freed outside the hold a hook takes for the device.
+    medium: raster_gpu::InSection<wgpu::Texture>,
     /// A playing clip's pictures, converted on this device and drawn as a layer over the page
     /// (RFC 0015 section 6; ADR 3538). The sink is taken at the split, with the medium, and
     /// compiles nothing until the first picture.
@@ -54,7 +59,7 @@ pub struct Window {
     idle: Option<QuorraWindowRenderer>,
     thread: Option<Link>,
     /// The newest finished frame, which is what every present draws.
-    shown: Option<Shown>,
+    shown: raster_gpu::InSection<Option<Shown>>,
     /// The chrome the last accepted job was asked to draw over the page.
     ///
     /// **Kept because a frame is the page *and* the chrome, and the tick that decides whether to
@@ -76,13 +81,13 @@ pub struct Window {
     /// The cost of a difference is a proxy drawn twice or one turn late, and never a wrong
     /// picture; ADR 0385's defect was the opposite arrangement, where the pixels and the record of
     /// what they were of could part company.
-    proxies: crate::stale::Proxies<Arc<wgpu::Texture>>,
+    proxies: raster_gpu::InSection<crate::stale::Proxies<Arc<wgpu::Texture>>>,
     /// The pair the last adopted frame displaced, waiting to go back with the next job.
-    spare: Option<Pair>,
+    spare: raster_gpu::InSection<Option<Pair>>,
     /// The settled view at twice the window's resolution, or `None` where none has landed
     /// for the frame on hand. Checked against [`Self::shown`] and [`Self::size`] at every
     /// present rather than invalidated eagerly — a mismatch simply is not drawn.
-    sharp: Option<Sharpened>,
+    sharp: raster_gpu::InSection<Option<Sharpened>>,
     /// What the last adopted sharp pass cost, until the trace takes it.
     sharp_news: Option<Duration>,
     /// What the last scene built while nobody waited cost, until the trace takes it (ADR 1898).
@@ -108,7 +113,7 @@ pub struct Window {
     costs: Costs,
     /// The frame in flight as far as the processor has drawn it, and whether it has arrived since
     /// the window last put it up (ADR 1831).
-    partial: Option<Partial>,
+    partial: raster_gpu::InSection<Option<Partial>>,
     partial_news: bool,
     /// Page one as it was drawn while it was read, for the frame of it to be finished from
     /// (ADR 1855), and the last of its looks this window sent to be uploaded.
@@ -309,7 +314,7 @@ impl Window {
     ) -> Result<Ungrounded, Box<QuorraWindowRenderer>> {
         let description = renderer.adapter_description().to_owned();
         let startup = renderer.startup();
-        let medium = renderer.medium_texture();
+        let medium = renderer.in_section(renderer.medium_texture());
         let video = VideoLayer {
             sink: renderer.video_sink(),
             shown: false,
@@ -327,13 +332,12 @@ impl Window {
             presenter,
             medium,
             video,
-            idle: Some(renderer),
             thread: None,
-            shown: None,
+            shown: renderer.in_section(None),
             chrome: Vec::new(),
-            proxies: crate::stale::Proxies::new(proxy_pages),
-            spare: None,
-            sharp: None,
+            proxies: renderer.in_section(crate::stale::Proxies::new(proxy_pages)),
+            spare: renderer.in_section(None),
+            sharp: renderer.in_section(None),
             sharp_news: None,
             scene_news: None,
             supersample,
@@ -342,7 +346,7 @@ impl Window {
             in_flight: None,
             refusals: Refusals::default(),
             costs: Costs::default(),
-            partial: None,
+            partial: renderer.in_section(None),
             partial_news: false,
             ahead: None,
             read_looked: 0,
@@ -354,6 +358,7 @@ impl Window {
             pipelines: None,
             size,
             uncaptured,
+            idle: Some(renderer),
         }))
     }
 
@@ -397,7 +402,7 @@ impl Window {
             .as_ref()
             .is_some_and(|sharp| (sharp.width, sharp.height) != (width, height))
         {
-            self.sharp = None;
+            *self.sharp = None;
         }
     }
 
@@ -522,7 +527,7 @@ impl Window {
                             !flight.interrupt.raised() && same_pages(&flight.pages, &partial.pages)
                         });
                         if current {
-                            self.partial = Some(*partial);
+                            *self.partial = Some(*partial);
                             self.partial_news = true;
                         }
                     }
@@ -530,7 +535,7 @@ impl Window {
                     // are truer pictures than the page as it was read.
                     Finished::Read(read) => {
                         if self.in_flight.is_none() {
-                            self.partial = Some(*read);
+                            *self.partial = Some(*read);
                             self.partial_news = true;
                         }
                     }
@@ -548,7 +553,7 @@ impl Window {
         }
         if let Some(sharpened) = sharp {
             self.sharp_news = Some(sharpened.took);
-            self.sharp = Some(*sharpened);
+            *self.sharp = Some(*sharpened);
         }
         // Read before the frame behind it, in the order the thread sent them: a frame drawn after
         // the build says what the device holds by then.
@@ -559,49 +564,37 @@ impl Window {
         let done = newest?;
         self.pipelines = self.pipelines.or(done.pipelines);
         let predicted = self.in_flight.take().and_then(|flight| flight.predicted);
-        self.partial = None;
+        *self.partial = None;
         self.partial_news = false;
         let drew = done.finished.saturating_duration_since(done.started);
         self.price(&done);
-        if done.abandoned {
-            // **Nothing of it reaches the window**: the processor was taken back before it drew,
-            // so the pair holds whatever the device left in it, and it goes back to be drawn into
-            // next. The frame on hand stays the newest true picture there is.
-            self.spare = Some(done.textures);
-            return Some(Landed {
-                pages: done.pages,
-                cost: done.cost,
-                drew,
-                fell_back: done.fell_back,
-                device_tried: done.device_tried,
-                known: done.known,
-                processor_drew: done.processor_drew,
-                chose: done.chose,
-                predicted,
-                finished_ahead: done.finished_ahead,
-                abandoned: true,
-                refused: done.refused,
-                function_refusals: done.function_refusals,
-                declined: Vec::new(),
-            });
+        // **Nothing of an abandoned frame reaches the window**: the processor was taken back
+        // before it drew, so the pair holds whatever the device left in it, and it goes back to
+        // be drawn into next. Nor of a frame whose pair the device would not make, which
+        // `refused` names (ADR 4316). Either way the frame on hand stays the newest true picture.
+        match done.textures {
+            Some(textures) if !done.abandoned => {
+                // A frame of other pages makes the sharp picture a bystander; the present-time
+                // match would decline it, but holding four windows of texels for a picture
+                // nobody will draw again is not worth the allocation it saves.
+                if let Some(sharpened) = self.sharp.as_ref()
+                    && !same_pages(&sharpened.pages, &done.pages)
+                {
+                    *self.sharp = None;
+                }
+                // The pair being displaced goes back to the render thread with the next job; the
+                // one displaced before it, if the host never asked again, is simply dropped.
+                *self.spare = self
+                    .shown
+                    .replace(Shown {
+                        textures,
+                        pages: done.pages.clone(),
+                    })
+                    .map(|previous| previous.textures);
+            }
+            Some(textures) => *self.spare = Some(textures),
+            None => {}
         }
-        // A frame of other pages makes the sharp picture a bystander; the present-time
-        // match would decline it, but holding four windows of texels for a picture nobody
-        // will draw again is not worth the allocation it saves.
-        if let Some(sharpened) = self.sharp.as_ref()
-            && !same_pages(&sharpened.pages, &done.pages)
-        {
-            self.sharp = None;
-        }
-        // The pair being displaced goes back to the render thread with the next job; the one
-        // displaced before it, if the host never asked again, is simply dropped.
-        self.spare = self
-            .shown
-            .replace(Shown {
-                textures: done.textures,
-                pages: done.pages.clone(),
-            })
-            .map(|previous| previous.textures);
         Some(Landed {
             pages: done.pages,
             cost: done.cost,
@@ -613,10 +606,14 @@ impl Window {
             chose: done.chose,
             predicted,
             finished_ahead: done.finished_ahead,
-            abandoned: false,
+            abandoned: done.abandoned,
             refused: done.refused,
             function_refusals: done.function_refusals,
-            declined: done.declined,
+            declined: if done.abandoned {
+                Vec::new()
+            } else {
+                done.declined
+            },
         })
     }
 
@@ -765,7 +762,7 @@ impl Window {
         // the frame is not in flight, so the window keeps presenting what it has and asks again.
         if link.jobs.send(job).is_ok() {
             self.in_flight = Some(flight);
-            self.partial = None;
+            *self.partial = None;
             self.partial_news = false;
         }
         // **A job always wins over a whole page the processor is drawing for the retained layer**,

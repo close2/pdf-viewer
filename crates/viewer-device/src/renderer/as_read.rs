@@ -35,7 +35,7 @@ fn upload_read(
     (width, height): (u32, u32),
     look: &pdf_render::Raster,
 ) -> Option<Partial> {
-    let pair = Pair::new(renderer, width, height);
+    let pair = Pair::new(renderer, width, height).ok()?;
     renderer
         .render(
             PresentFrame {

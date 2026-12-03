@@ -109,8 +109,12 @@ fn frame<'a>(
 
 /// Draws one frame into a pair of the renderer's own textures, and says whether it kept its scene.
 fn drawn_keeping(renderer: &mut QuorraWindowRenderer, frame: PresentFrame<'_>) -> bool {
-    let page = renderer.layer_texture("the page", WINDOW.0, WINDOW.1);
-    let chrome = renderer.layer_texture("the chrome", WINDOW.0, WINDOW.1);
+    let page = renderer
+        .layer_texture("the page", WINDOW.0, WINDOW.1)
+        .expect("a window-sized layer is inside every adapter's limits");
+    let chrome = renderer
+        .layer_texture("the chrome", WINDOW.0, WINDOW.1)
+        .expect("a window-sized layer is inside every adapter's limits");
     renderer
         .render(
             frame,

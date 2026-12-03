@@ -243,9 +243,12 @@ pub struct Device {
     /// The blocking startup steps, each measured on its own (brief section 7, and the caller's
     /// feedback section 8.1: one number that measured three could not be attributed).
     startup: StartupSteps,
-    /// The device's lifetime section ([`crate::section::DeviceWork::Lifetime`]), declared last so
-    /// that it ends after every field above has released its device memory.
-    _lifetime: crate::section::Open,
+    /// The device's share of its lifetime section ([`crate::section::DeviceWork::Lifetime`]),
+    /// declared last so that it is released after every field above has released its device
+    /// memory. The section itself ends when the last share does, which is this one only when no
+    /// [`crate::InSection`] or [`Presenter`](crate::Presenter) of the device is alive (the
+    /// caller's ADR 4313).
+    lifetime: Arc<crate::section::Open>,
 }
 
 /// What the four blocking steps of construction cost, in the order they happen.
@@ -275,6 +278,16 @@ impl Device {
     #[must_use]
     pub fn wgpu(&self) -> (&wgpu::Device, &wgpu::Queue) {
         (&self.gpu, &self.queue)
+    }
+
+    /// `value` kept inside this device's lifetime section: the section, and with it whatever a
+    /// hook holds for it, does not end until `value` has been released, wherever and in whatever
+    /// order its owner releases it (the caller's ADR 4313). Every value a host keeps that holds
+    /// memory on this device — a texture, a retained scene, a channel that carries them — is
+    /// meant to be kept this way.
+    #[must_use]
+    pub fn in_section<T>(&self, value: T) -> crate::InSection<T> {
+        crate::InSection::new(value, Arc::clone(&self.lifetime))
     }
 
     /// What this adapter can actually do, for comparison against `Scene::cost`
