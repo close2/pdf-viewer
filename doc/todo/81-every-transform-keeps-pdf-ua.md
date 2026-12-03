@@ -1,0 +1,83 @@
+# 81 — Every operation of ours keeps a PDF/UA document PDF/UA, or says what it could not keep
+
+Status: **not started**. Asked by the owner on 2026-12-03: "verify that all our operations (file
+merge, split,...) correctly handle pdf-ua".
+Priority: the 30 band's capability work, taken by the next free building lane after the work owed
+by owner answers; questions never block it.
+Inputs: ISO 14289-1 (`doc/ISO-14289-1-2014-sponsored.pdf`) and ISO 14289-2
+(`doc/ISO-14289-2-2024-sponsored.pdf`); ISO 32000-2 §14.7 (logical structure), §14.8 (tagged PDF),
+§14.9 (accessibility support); `crates/pdf-transform/src/structure*` (the structure tree carried
+into a derived document); RFC 0002 (the transform suite); veraPDF's PDF/UA profiles, under
+`tools/places.sh`'s veraPDF root, as evidence about our reading, never as the definition.
+
+## What is asked
+
+A PDF/UA file carries a promise that a person relying on assistive technology can read it. Every
+operation this program performs on a document either keeps that promise in its output or removes
+the claim and states, by name, what it could not keep. It never writes a file that still claims
+PDF/UA while no longer meeting it. That third outcome is the defect this item exists to rule out,
+and it is the same rule PDF/A conversion follows: an elegant remedy first, else a stated loss.
+
+## 1. The operations
+
+Each one is read against both parts. "Operation" means every verb a host or `quorra-transform`
+offers on an existing document, including at least:
+
+- merge;
+- split;
+- page extraction, reordering, rotation and deletion;
+- optimise, and the lossy image pass;
+- redaction (A834: physical removal);
+- the form subset;
+- attachments added or removed;
+- document information edits;
+- the incremental update a reader's edit writes (annotations added, fields filled), and the fresh
+  copy of ADR 4219;
+- archival conversion (PDF/A) of a PDF/UA input;
+- the Windows print tool's output where it writes a PDF (RFC 0017).
+
+`crates/pdf-transform/src/tool.rs` is the list to start from. A verb missing from the list above is
+added, not skipped.
+
+## 2. What each is checked for
+
+The requirement list comes from each part's own clauses, not from a checker's rule list. It
+includes at least:
+
+- **The identification:** XMP `pdfuaid:part` (and part 2's `pdfuaid:rev`) carried only while the
+  output meets that part; otherwise removed, with the removal reported.
+- **The tree:** `/MarkInfo /Marked`, `/StructTreeRoot` and the parent tree renumbered for the
+  output (§14.7.5.4), `/StructParent(s)` on pages, annotations and XObjects; `/IDTree` entries kept
+  unique across merged inputs; `/RoleMap` and, for part 2, the namespaces and their role maps.
+- **Part 2's single root:** a merge yields one `Document` root, not two.
+- **Headings:** heading order across the joined documents (part 1's numbered headings, part 2's
+  rules).
+- **Removal:** what a split or a redaction removes leaves no structure element pointing at
+  content that is gone, and no orphaned content outside the tree that is not an artifact.
+- **Alternate descriptions:** `/Alt`, `/ActualText` and `/E` survive the image pass and the
+  optimiser.
+- **Document-level entries:** `/Lang`, `dc:title` and `/ViewerPreferences /DisplayDocTitle`; when
+  merge brings several titles and languages, which one the output takes is decided and argued.
+- **Annotations and fields:** `/Tabs /S` on pages; annotations, links and widgets kept inside the
+  tree with their `/Contents` or `/TU`.
+- **Associated files:** `/AF`, which part 2 relies on.
+
+## 3. How it is proven
+
+- **A corpus of PDF/UA inputs.**
+  - Sources: the PDF Association's PDF/UA reference suite and the Matterhorn Protocol's examples,
+    where their licences allow. The owner is asked by a Q file for any that need buying.
+  - Each input is first validated as PDF/UA by our own reading and by veraPDF.
+- **A gate.** For every operation in section 1 and every input:
+  - either the output keeps the identification and meets the part, read by our own check and
+    confirmed by veraPDF;
+  - or the output drops the identification and the operation reports the named loss.
+  - A third outcome fails the gate.
+- **Ledger rows.** Each clause this touches leaves its ledger row non-`unreviewed`.
+
+## 4. Order
+
+1. A read-only audit round: each operation against section 2, findings filed per operation, with
+   the tests that would show each one.
+2. The gate and its corpus.
+3. Fix rounds per operation, merge and split first, because they move structure the most.
