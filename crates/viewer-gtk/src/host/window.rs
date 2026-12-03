@@ -674,7 +674,7 @@ pub(super) fn header(me: &Weak<RefCell<Host>>) -> (gtk4::HeaderBar, Vec<gtk4::Bu
         let button = tool_button(label, name);
         let listener = me.clone();
         button.connect_clicked(move |_| {
-            with(&listener, |host| host.dispatch(Command::GoTo(target)));
+            with(&listener, |host| host.press_a_tool(Command::GoTo(target)));
         });
         bar.pack_start(&button);
         buttons.push(button);
@@ -684,7 +684,7 @@ pub(super) fn header(me: &Weak<RefCell<Host>>) -> (gtk4::HeaderBar, Vec<gtk4::Bu
         let listener = me.clone();
         button.connect_clicked(move |_| {
             with(&listener, |host| {
-                host.dispatch(Command::Zoom { zoom, at: None });
+                host.press_a_tool(Command::Zoom { zoom, at: None });
             });
         });
         bar.pack_end(&button);

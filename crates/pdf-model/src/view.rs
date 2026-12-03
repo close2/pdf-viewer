@@ -62,7 +62,7 @@ pub use script_model::{
     WindowView, ZoomType,
 };
 pub use script_sites::ScriptsRan;
-pub use script_timers::{MAX_TIMERS, MIN_PERIOD};
+pub use script_timers::{MAX_TIMER_RUN, MAX_TIMERS, MIN_PERIOD, OVERLONG_RUNS, SCRIPT_SHARE};
 pub(crate) use scripts::MAX_SCRIPT_BYTES;
 pub use scripts::{
     Committed, Displayed, FocusRequest, FormAction, FormOverride, FormOverrideMode, Resumed,

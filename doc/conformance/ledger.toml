@@ -5987,9 +5987,9 @@ note = "`Formula`, contextual, with the same two attributes as `Figure` and the 
 clause = "14.8.4.8.7"
 title = "Artifact structure type"
 status = "implemented"
-code = ["crates/pdf-model/src/structure/attributes.rs"]
-test = ["crates/pdf-model/src/structure/tests.rs::a_heading_carries_its_level_and_the_table_carries_the_rest"]
-note = "`Artifact` as a *structure element*, PDF 2.0's, which is the third of §14.8.2.2.2's three ways to mark one — \"[b]y inclusion in the logical structure tree through the use of the Artifact structure element type\". The marked-content forms are read by `content.rs` (ADR 0073); this is the type that lets an artifact sit in the tree \"in cases that have positional context relative to real content\", which its NOTE 1 gives line numbers as the example of."
+code = ["crates/pdf-model/src/structure/attributes.rs", "crates/viewer-accessibility/src/tree.rs"]
+test = ["crates/pdf-model/src/structure/tests.rs::a_heading_carries_its_level_and_the_table_carries_the_rest", "crates/viewer-accessibility/tests/tree.rs::an_artifact_elements_descendants_are_not_published"]
+note = "`Artifact` as a *structure element*, PDF 2.0's, which is the third of §14.8.2.2.2's three ways to mark one — \"[b]y inclusion in the logical structure tree through the use of the Artifact structure element type\". The marked-content forms are read by `content.rs` (ADR 0073); this is the type that lets an artifact sit in the tree \"in cases that have positional context relative to real content\", which its NOTE 1 gives line numbers as the example of. Table 375's \"should normally ignore any content items and structure elements that are direct or indirect descendants of an Artifact structure element\" is kept by `viewer_accessibility::tree::silences_below`, which publishes nothing under one to an assistive technology (ADR 4352)."
 
 [[clause]]
 clause = "14.8.5"

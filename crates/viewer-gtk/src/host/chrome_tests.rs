@@ -399,3 +399,87 @@ fn collect_password_entries(widget: &gtk4::Widget, into: &mut Vec<gtk4::Password
         child = inner.next_sibling();
     }
 }
+
+/// **A print job holds the reader's hands off the document it prints** (review 2473-W01, ADR
+/// 4127's hold made whole): while a page draws for the printer the window's loop turns, and a
+/// dropped file, a press on the page and a tool button would each act on the core that is under
+/// the print operation's intent. Each is held and said; the dropped file waits, and opens once
+/// the job has ended.
+#[gtk4::test]
+fn a_print_job_holds_a_drop_a_press_and_a_tool_button_until_it_ends() {
+    use viewer_core::{Answer, Command, PointerAction, Printing, Query, Sheet};
+    let host = a_window();
+    let begun: Vec<_> = host
+        .borrow_mut()
+        .state
+        .viewer
+        .handle(Command::Print(Printing::Start(Sheet {
+            media: None,
+            scale: 1.0,
+            page_scale: 1.0,
+        })))
+        .collect();
+    drop(begun);
+    let Answer::PrintPage(printed) = host.borrow().state.viewer.query(Query::PrintPage(0)) else {
+        panic!("the core granted the print operation");
+    };
+    // What `open_the_print_dialogue` and `start_a_printed_page` leave while a page draws.
+    host.borrow_mut().begin_the_print_job();
+    host.borrow_mut().print_sheet = Some(viewer_host::printing::PrintingPage::start(printed));
+
+    let document = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../doc/PDF20_AN001-BPC.pdf")
+        .canonicalize()
+        .expect("the committed document exists");
+    host.borrow_mut()
+        .dropped(&gio::File::for_path(&document).uri());
+    let began = Instant::now();
+    let context = glib::MainContext::default();
+    while began.elapsed() < Duration::from_secs(3) && host.borrow().state.documents.len() == 1 {
+        if !context.iteration(false) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    assert_eq!(
+        host.borrow().state.documents.len(),
+        1,
+        "a file dropped mid-job opened and took the focus"
+    );
+    let said = host.borrow().ui.status.text();
+    assert!(said.contains("print"), "the drop is said as held: {said}");
+
+    host.borrow_mut().say("");
+    host.borrow_mut()
+        .pointer(40.0, 40.0, PointerAction::Pressed);
+    let said = host.borrow().ui.status.text();
+    assert!(said.contains("print"), "the press is said as held: {said}");
+
+    host.borrow_mut().say("");
+    let buttons = host.borrow().ui.tool_buttons.clone();
+    for button in &buttons {
+        button.emit_clicked();
+    }
+    let said = host.borrow().ui.status.text();
+    assert!(
+        said.contains("print"),
+        "a tool button is said as held: {said}"
+    );
+
+    if let Some(drawing) = host.borrow_mut().print_sheet.take() {
+        drawing.stop();
+        drop(drawing.finish());
+    }
+    host.borrow_mut().end_the_print_job();
+    // §8.11.4.5: the job's end reverts the printed document to the screen's reading, which it
+    // can only do while that document is the one in front.
+    assert!(
+        !matches!(
+            host.borrow().state.viewer.query(Query::PrintPage(0)),
+            Answer::PrintPage(_)
+        ),
+        "the printed document is still under the print operation's intent"
+    );
+    turn_until(&host, "opened the file dropped mid-job", |host| {
+        host.state.documents.len() == 2
+    });
+}

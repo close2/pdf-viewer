@@ -12,9 +12,12 @@
 )]
 
 use std::fmt::Write as _;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use pdf_model::view::{Entered, ViewState};
+use pdf_model::view::{
+    Entered, MIN_PERIOD, ScriptEdit, ScriptEvent, ScriptResult, ScriptRunner, ScriptSite, ViewState,
+};
 use pdf_syntax::Document;
 
 /// Calculated fields in the fixture: more than the report keeps (256 sentences), so that one
@@ -114,4 +117,163 @@ fn a_walk_the_budget_stops_is_counted_and_said_past_a_full_report() {
         .find(|sentence| sentence.starts_with("the calculation order was stopped at entry"))
         .expect("the stop is said although the report was full");
     assert!(stop.contains(&format!("of {CALCULATED}")), "{stop}");
+}
+
+/// One page whose open action is a script, which [`Slow`] answers by setting its timers.
+fn opening() -> Document {
+    let bodies = [
+        "<< /Type /Catalog /Pages 2 0 R /OpenAction << /S /JavaScript /JS (go\\(\\);) >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+    ];
+    let mut out = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::new();
+    for (index, body) in bodies.iter().enumerate() {
+        offsets.push(out.len());
+        let _ = write!(out, "{} 0 obj\n{body}\nendobj\n", index.saturating_add(1));
+    }
+    let xref_at = out.len();
+    let size = bodies.len().saturating_add(1);
+    let _ = write!(out, "xref\n0 {size}\n0000000000 65535 f \n");
+    for offset in &offsets {
+        let _ = writeln!(out, "{offset:010} 00000 n ");
+    }
+    let _ = write!(
+        out,
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n"
+    );
+    Document::open(out.into_bytes()).expect("the fixture opens")
+}
+
+/// A runner whose open action sets `count` intervals of [`MIN_PERIOD`], named `t0()`, `t1()`…,
+/// and whose every timer run holds the thread for `cost`, as a script that runs to its budget does.
+#[derive(Debug)]
+struct Slow {
+    count: u32,
+    cost: Duration,
+    ran: Mutex<Vec<String>>,
+}
+
+impl Slow {
+    /// Every timer expression run so far, in order.
+    fn runs(&self) -> Vec<String> {
+        self.ran.lock().expect("no run panicked").clone()
+    }
+}
+
+impl ScriptRunner for Slow {
+    fn run(&self, event: &ScriptEvent<'_>) -> ScriptResult {
+        let edits = match event.site {
+            ScriptSite::OpenAction => (0..self.count)
+                .map(|id| ScriptEdit::Timer {
+                    id,
+                    script: format!("t{id}()"),
+                    period: MIN_PERIOD,
+                    repeat: true,
+                })
+                .collect(),
+            ScriptSite::Timer => {
+                std::thread::sleep(self.cost);
+                self.ran
+                    .lock()
+                    .expect("no run panicked")
+                    .push(event.script.to_owned());
+                Vec::new()
+            }
+            _ => Vec::new(),
+        };
+        ScriptResult {
+            rc: true,
+            value: None,
+            change: None,
+            edits,
+            report: Vec::new(),
+        }
+    }
+}
+
+/// A view state over [`opening`] whose open sequence has set `count` intervals of `cost` each.
+fn timed(document: &Document, count: u32, cost: Duration) -> (ViewState, Arc<Slow>) {
+    let runner = Arc::new(Slow {
+        count,
+        cost,
+        ran: Mutex::new(Vec::new()),
+    });
+    let mut view = ViewState::of(document);
+    view.run_scripts_with(Some(runner.clone()));
+    view.run_open_scripts(document, 0);
+    (view, runner)
+}
+
+/// RFC 0008 section 6.8's sequence budget holds the timers due at one tick as it holds every other
+/// sequence of scripts (ADR 3469): the tick stops once the budget is spent, says so, and the next
+/// tick begins with the first timer this one did not reach, so no timer starves behind the others.
+#[test]
+fn the_timers_due_at_one_tick_are_held_to_the_sequence_budget() {
+    let document = opening();
+    let cost = Duration::from_millis(100);
+    let (mut view, runner) = timed(&document, 64, cost);
+    view.hold_sequences_to(Duration::from_millis(250));
+    let began = Instant::now();
+    view.run_timers(&document, MIN_PERIOD, 0);
+    let spent = began.elapsed();
+    assert!(
+        spent < Duration::from_millis(250) + cost * 3,
+        "one tick ran {} ms of timers",
+        spent.as_millis()
+    );
+    assert_eq!(view.sequences_stopped(), 1, "the tick was stopped");
+    assert!(
+        view.script_reports()
+            .iter()
+            .any(|sentence| sentence.starts_with("the timers due at one tick were stopped")),
+        "{:?}",
+        view.script_reports()
+    );
+    let first = runner.runs().len();
+    assert!(first < 64, "{first} of 64 timers ran in one tick");
+    // What the tick cost is owed at half the window's time, so the host is asked to sleep twice
+    // that before the timers run again, rather than to tick at once.
+    let owed = view.timer_due().unwrap_or_default();
+    assert!(
+        u128::from(owed) >= spent.as_millis(),
+        "the host may tick again after {owed} ms of a {} ms tick",
+        spent.as_millis()
+    );
+    let ran_before = runner.runs().len();
+    view.run_timers(&document, MIN_PERIOD, 0);
+    assert_eq!(
+        runner.runs().len(),
+        ran_before,
+        "no timer runs while their time is owed"
+    );
+    // A tick long enough to pay for what the first one cost, at the share timers may take.
+    view.run_timers(&document, 1_000, 0);
+    let ran = runner.runs();
+    assert_eq!(
+        ran.get(first).map(String::as_str),
+        Some(format!("t{first}()").as_str()),
+        "the next tick begins where this one stopped: {ran:?}"
+    );
+}
+
+/// A timer whose runs each hold the window past what a timer's run may cost is let go after
+/// three in a row, and said by name (ADR 1702's timers, under RFC 0008 section 6.8's budgets).
+#[test]
+fn a_timer_whose_runs_are_stopped_by_their_budget_is_let_go_and_said() {
+    let document = opening();
+    let (mut view, runner) = timed(&document, 1, Duration::from_millis(120));
+    for _ in 0..3 {
+        view.run_timers(&document, 10_000, 0);
+    }
+    assert_eq!(view.timer_due(), None, "the timer is let go");
+    assert!(
+        view.script_reports()
+            .iter()
+            .any(|sentence| sentence.contains("t0()") && sentence.contains("let go")),
+        "{:?}",
+        view.script_reports()
+    );
+    view.run_timers(&document, 10_000, 0);
+    assert_eq!(runner.runs().len(), 3, "it does not run again");
 }
