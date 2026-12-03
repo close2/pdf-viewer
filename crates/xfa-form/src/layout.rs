@@ -19,19 +19,30 @@
 //! - **fixed and growable sizes** — `w` and `h` fix an axis and the minimum and maximum then do
 //!   not apply; where one is absent the axis grows to its content between the two, a maximum below
 //!   the minimum swapped with a warning (pages 275–277);
-//! - **what an object's size grows to** — a positioned container's content is the box its
-//!   members' nominal extents fill (pages 264 and 277); a `draw`'s text, or a field's value, is
-//!   its lines, as wide as the longest and as tall as their line heights together (pages 52 and
-//!   278), measured by the host; a `draw` of a geometric figure or an image takes its minimum where
-//!   it states no size (page 276);
+//! - **what an object's size grows to** — its natural size is its content, its caption and its
+//!   margins (Appendix B, pages 1511–1517). A positioned container's content is the box its
+//!   members' nominal extents fill (pages 264 and 277); a `draw`'s text or typed value, or a
+//!   field's value as it is displayed — a choice list's display item (page 758), through the
+//!   output picture where one is stated (page 164, Rule 3) — is its lines, as wide as the longest
+//!   and as tall as their line heights together (pages 52 and 278), measured by the host; a check
+//!   box or radio button is its `checkButton`'s size and margins and a button nothing (page 1512);
+//!   a `draw` of a geometric figure takes its minimum where it states no size (page 276);
+//! - **the caption** — a region beside, above or below the content, as wide or as tall as its
+//!   `reserve` or else its own text, cut from the nominal content region, its text set in it in
+//!   its own font (pages 278 and 643–644);
+//! - **the paragraph** — `hAlign` `left`, `center` and `right`, `vAlign`, the indents and the
+//!   spaces above and below a paragraph (page 800);
 //! - **presence** — `hidden` and `inactive` take no part in layout, and `invisible` takes space and
 //!   is not drawn (pages 731–732).
 //!
 //! **What it does not place yet is said, never guessed.** A container whose `layout` flows its
 //! content (page 279), and so a dynamic form's root subform, has its members declined by name; so
 //! is a line of text wider than a container that does not grow to hold it, which page 56's line
-//! breaking is for. Pagination — breaks, overflow, `pagePosition`, later pages — and the drawing of
-//! borders, fills, captions and widgets are later slices (`doc/todo/78` section 4).
+//! breaking is for; so are the contents whose size this layout does not read — an image, a
+//! barcode, a signature, a password, rich text — an inline caption, and a paragraph's
+//! `lineHeight`, `textIndent` and justified or radix alignment. Pagination — breaks, overflow,
+//! `pagePosition`, later pages — and the drawing of borders, fills and widgets are later slices
+//! (`doc/todo/78` section 4).
 //!
 //! **Text is the host's** (A1607): [`TextMetrics`] measures a run in a [`Font`] the template
 //! names, and the tree carries each line as a [`TextRun`] in that font. No font program is read
@@ -42,9 +53,11 @@
 
 use std::collections::BTreeMap;
 
+use crate::locale::LocaleSet;
 use crate::merge::{FormDom, FormNode};
 use crate::template::{
-    BoxModel, Class, Container, Draw, Fixed, Font, Member, Presence, Strategy, Template,
+    BoxModel, Caption, Class, Container, Draw, Fixed, Font, HAlign, Margin, Member, Para,
+    Placement, Presence, Strategy, Template, VAlign,
 };
 
 /// The most layout nodes one layout makes.
@@ -200,7 +213,8 @@ pub struct Layout {
     pub warned: Vec<Remark>,
 }
 
-/// Lays out the Form DOM `form`, merged from `template`, measuring text with `metrics`.
+/// Lays out the Form DOM `form`, merged from `template`, measuring text with `metrics` and
+/// formatting a field's value in the locales of `locales` (page 164, Rule 3).
 ///
 /// # Errors
 ///
@@ -208,19 +222,21 @@ pub struct Layout {
 pub fn lay_out(
     template: &Template,
     form: &FormDom,
+    locales: &LocaleSet,
     metrics: &dyn TextMetrics,
 ) -> Result<Layout, LayoutError> {
-    lay_out_within(template, form, metrics, MAX_LAYOUT_NODES)
+    lay_out_within(template, form, locales, metrics, MAX_LAYOUT_NODES)
 }
 
 /// [`lay_out`] under a node budget of `budget`, so that a test can reach the bound.
 fn lay_out_within(
     template: &Template,
     form: &FormDom,
+    locales: &LocaleSet,
     metrics: &dyn TextMetrics,
     budget: usize,
 ) -> Result<Layout, LayoutError> {
-    lay_out_counting(template, form, metrics, budget).map(|(layout, _)| layout)
+    lay_out_counting(template, form, locales, metrics, budget).map(|(layout, _)| layout)
 }
 
 /// [`lay_out_within`], answering as well how many nodes the layout looked at to find what it
@@ -228,12 +244,14 @@ fn lay_out_within(
 fn lay_out_counting(
     template: &Template,
     form: &FormDom,
+    locales: &LocaleSet,
     metrics: &dyn TextMetrics,
     budget: usize,
 ) -> Result<(Layout, usize), LayoutError> {
     let mut run = Run {
         template,
         form: form.nodes(),
+        locales,
         metrics,
         budget,
         placed: 0,
@@ -246,24 +264,56 @@ fn lay_out_counting(
     Ok((run.layout, run.looked_at))
 }
 
-/// What one object brings to its parent's layout: its box model, its font, its presence and
-/// whether it is a geometric figure or an image, which does not grow (page 276).
+/// What one object brings to its parent's layout: its box model, its font, its presence, its
+/// content, its paragraph and caption, and whether it is a geometric figure or an image, which
+/// does not grow (page 276).
 struct Object<'a> {
     source: Source,
     name: String,
     box_model: &'a BoxModel,
     font: &'a Font,
     presence: Presence,
-    text: Option<&'a str>,
+    content: Content,
+    para: &'a Para,
+    caption: Option<&'a Caption>,
     grows: bool,
     /// Whether its margins apply: an `area` has none (page 264).
     margined: bool,
+}
+
+/// What an object's content is, for its natural size (Appendix B, pages 1511–1517).
+enum Content {
+    /// Text, set in the object's font and paragraph.
+    Text(String),
+    /// A box of a fixed size and no text: a check box's or a radio button's (page 1512).
+    Box(f64, f64),
+    /// Nothing of its own: an empty object, a button (page 1512), or a content declined by name.
+    Nothing,
+}
+
+/// One line of text measured: its characters, its advance, and whether it begins or ends a
+/// paragraph (page 278: a newline ends a line, U+2029 a paragraph).
+struct Line {
+    text: String,
+    advance: f64,
+    first: bool,
+    last: bool,
+}
+
+/// A block of text measured in one font and paragraph: its lines, its font's reach, and the
+/// size it fills (pages 52 and 800).
+struct Block {
+    lines: Vec<Line>,
+    metrics: LineMetrics,
+    width: f64,
+    height: f64,
 }
 
 /// One layout in progress: the page being built and what has been said.
 struct Run<'a> {
     template: &'a Template,
     form: &'a [FormNode],
+    locales: &'a LocaleSet,
     metrics: &'a dyn TextMetrics,
     budget: usize,
     /// How many nodes every page so far holds, the one being built included.
@@ -435,9 +485,11 @@ impl Run<'_> {
             Class::SubformSet => return self.lay_members(form, parent),
             Class::Subform | Class::Field | Class::ExclGroup | Class::Area => {}
         }
-        let text = (container.class == Class::Field)
-            .then_some(node.value.as_deref())
-            .flatten();
+        let content = if container.class == Class::Field {
+            self.field_content(node.template, container, node.value.as_deref())
+        } else {
+            Content::Nothing
+        };
         let object = Object {
             source: Source::Container {
                 template: node.template,
@@ -447,7 +499,9 @@ impl Run<'_> {
             box_model: &container.box_model,
             font: &container.font,
             presence: node.presence,
-            text,
+            content,
+            para: &container.para,
+            caption: container.caption.as_ref(),
             grows: true,
             margined: container.class != Class::Area,
         };
@@ -471,23 +525,157 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// What a field's content is by its `ui` (Appendix B, pages 1512–1517): the button's size
+    /// for a check box or radio button, nothing for a button, and otherwise its value displayed
+    /// as text — the display item of a choice list, through the output picture where it states
+    /// one (page 164, Rule 3). A content this layout does not measure is declined by name.
+    fn field_content(&mut self, at: usize, container: &Container, value: Option<&str>) -> Content {
+        let ui = container.ui.as_ref().map(|(ui, _)| ui.as_str());
+        let declined = |what: &'static str| (label(container), what);
+        let decline = match ui {
+            Some("checkButton") => {
+                // not a repair: `checkButton` without a `checkButton` property cannot be, since
+                //   the ui names the element it read it from; page 650's default size stands.
+                let button = container
+                    .check_button
+                    .unwrap_or(crate::template::CheckButton {
+                        size: 10.0,
+                        margin: Margin::default(),
+                    });
+                let margin = button.margin;
+                return Content::Box(
+                    button.size + margin.left + margin.right,
+                    button.size + margin.top + margin.bottom,
+                );
+            }
+            Some("button") => return Content::Nothing,
+            Some("imageEdit") => declined(
+                "holds an image, whose size Appendix B (page 1516) makes its content and this \
+                 layout does not read yet",
+            ),
+            Some("barcode") => declined(
+                "holds a barcode, whose size page 1512 sets by its symbology, which this layout \
+                 does not read yet",
+            ),
+            Some("signature") => declined(
+                "holds a signature, whose content page 1517 leaves to the implementation and this \
+                 layout does not lay out",
+            ),
+            Some("passwordEdit") => declined(
+                "holds a password, whose size page 1516 leaves to the implementation and whose \
+                 value is never shown, so it is not laid out",
+            ),
+            None | Some("textEdit" | "numericEdit" | "dateTimeEdit" | "choiceList")
+                if container.rich =>
+            {
+                declined(
+                    "holds rich text (exData, page 708), whose markup this layout does not read \
+                     yet",
+                )
+            }
+            None | Some("textEdit" | "numericEdit" | "dateTimeEdit" | "choiceList") => {
+                return value
+                    .filter(|value| !value.is_empty())
+                    .map_or(Content::Nothing, |value| {
+                        Content::Text(self.displayed(at, container, ui, value))
+                    });
+            }
+            Some(_) => declined("holds a ui element this layout does not lay out"),
+        };
+        self.layout.declined.push(Remark {
+            object: decline.0,
+            what: decline.1,
+        });
+        Content::Nothing
+    }
+
+    /// A field's `value` as it is displayed: a choice list's display item for the saved one
+    /// (page 758), then the output picture's formatting where the field states one (page 164,
+    /// Rule 3). Page 527: a value the picture cannot write is shown as it is.
+    fn displayed(
+        &mut self,
+        at: usize,
+        container: &Container,
+        ui: Option<&str>,
+        value: &str,
+    ) -> String {
+        let shown = (ui == Some("choiceList"))
+            .then(|| display_item(container, value))
+            .flatten()
+            // not a repair: page 758 maps only a value the saved items hold; any
+            //   other is shown as it is.
+            .unwrap_or(value);
+        let Some(picture) = container.pictures.format.as_deref() else {
+            return shown.to_owned();
+        };
+        // not a repair: a field with no `ui` leaves the hint to its value type alone (page 1157).
+        let hint = crate::datasets::value_hint(container, ui.unwrap_or_default());
+        let locale = self.locales.prevailing(self.template.locale(at));
+        match crate::picture::format(picture, hint, &locale, self.locales, shown) {
+            Ok(Some(formatted)) => formatted,
+            // not a repair: page 527, a value the picture clause does not match is shown as it is.
+            Ok(None) => shown.to_owned(),
+            Err(_) => {
+                self.layout.declined.push(Remark {
+                    object: label(container),
+                    what: "states a format picture this reader does not read, so its value is \
+                           shown unformatted",
+                });
+                shown.to_owned()
+            }
+        }
+    }
+
     /// Lays out the `draw` at `index` inside the layout node `parent`.
     fn lay_draw(&mut self, index: usize, draw: &Draw, parent: usize) -> Result<(), LayoutError> {
-        let (text, grows) = match &draw.content {
-            Fixed::Text(text) => (Some(text.as_str()), true),
-            Fixed::Empty => (None, true),
-            // Page 276: a figure or an image does not grow; its minimum stands for an absent
-            // size.
-            Fixed::Other(_) => (None, false),
+        // not a repair: a remark's label for a nameless draw is its class; no value is read.
+        let name = draw.name.clone().unwrap_or_else(|| "draw".to_owned());
+        let sized = draw.box_model.w.is_some() && draw.box_model.h.is_some();
+        let (content, grows, declined) = match &draw.content {
+            // Appendix B (page 1514): text, and a typed value displayed as text, grow.
+            Fixed::Text(text) | Fixed::Typed(_, text) => (Content::Text(text.clone()), true, None),
+            Fixed::Empty => (Content::Nothing, true, None),
+            Fixed::Rich => (
+                Content::Nothing,
+                false,
+                Some(
+                    "holds rich text (exData, page 708), whose markup this layout does not read \
+                     yet",
+                ),
+            ),
+            // Page 1513: an image grows to its content, whose size this layout does not read; a
+            // draw that fixes both its sizes is placed at them.
+            Fixed::Image => (
+                Content::Nothing,
+                false,
+                (!sized).then_some(
+                    "holds an image and states no size, and page 1513 sizes it to the image, \
+                     which this layout does not read yet",
+                ),
+            ),
+            // Page 276: a figure does not grow; its minimum stands for an absent size.
+            Fixed::Figure(_) => (Content::Nothing, false, None),
+            Fixed::Unknown(_) => (
+                Content::Nothing,
+                false,
+                Some("holds a value element the template grammar does not list"),
+            ),
         };
+        if let Some(what) = declined {
+            self.layout.declined.push(Remark {
+                object: name.clone(),
+                what,
+            });
+        }
         let object = Object {
             source: Source::Draw(index),
-            // not a repair: a remark's label for a nameless draw is its class; no value is read.
-            name: draw.name.clone().unwrap_or_else(|| "draw".to_owned()),
+            name,
             box_model: &draw.box_model,
             font: &draw.font,
             presence: draw.presence,
-            text,
+            content,
+            para: &draw.para,
+            caption: draw.caption.as_ref(),
             grows,
             margined: true,
         };
@@ -522,35 +710,35 @@ impl Run<'_> {
         let margin = if object.margined {
             box_model.margin
         } else {
-            crate::template::Margin::default()
+            Margin::default()
         };
-        // The text's lines (page 278: a newline starts the next line), measured by the host.
-        let lines: Vec<(&str, f64)> =
-            object
-                .text
-                .filter(|text| !text.is_empty())
-                .map_or_default(|text| {
-                    text.split(['\n', '\u{2029}'])
-                        .map(|line| line.trim_end_matches('\r'))
-                        .map(|line| (line, self.metrics.advance(object.font, line)))
-                        .collect()
-                });
-        // The host is asked for a font only where text is set in it: a face is a load, and a
-        // container that holds no text has none to measure (ADR 4294).
-        let metrics = if lines.is_empty() {
-            LineMetrics::default()
-        } else {
-            self.metrics.line(object.font)
+        let block = match &object.content {
+            Content::Text(text) => self.measure(object, text, object.font, object.para),
+            Content::Box(..) | Content::Nothing => None,
         };
-        let text_w = lines.iter().map(|&(_, w)| w).fold(0.0, f64::max);
-        let text_h = lines.iter().map(|_| metrics.height()).sum::<f64>();
+        let (content_w, content_h) = match (&object.content, &block) {
+            (Content::Box(w, h), _) => (*w, *h),
+            (_, Some(block)) => (block.width, block.height),
+            _ => (0.0, 0.0),
+        };
         // Pages 264 and 277: a positioned container's content is what its members' nominal
         // extents fill, from its content region's top-left corner.
         // not a repair: `push` gave the node `at` its reach as it opened it, so the default is
         //   never taken.
         let (members_w, members_h) = self.reach.get(at).copied().unwrap_or_default();
-        let natural_w = text_w.max(members_w) + margin.left + margin.right;
-        let natural_h = text_h.max(members_h) + margin.top + margin.bottom;
+        let (content_w, content_h) = (content_w.max(members_w), content_h.max(members_h));
+        // Appendix B (pages 1513–1517): the natural size is the content, the caption and the
+        // margins; page 643 puts a caption beside the content or above or below it.
+        let caption = self.caption(object);
+        let (natural_w, natural_h) = match &caption {
+            Some(caption) if caption.across => {
+                (content_w + caption.size, content_h.max(caption.natural.1))
+            }
+            Some(caption) => (content_w.max(caption.natural.0), content_h + caption.size),
+            None => (content_w, content_h),
+        };
+        let natural_w = natural_w + margin.left + margin.right;
+        let natural_h = natural_h + margin.top + margin.bottom;
         let w = self.axis(
             object,
             box_model.w,
@@ -578,31 +766,23 @@ impl Run<'_> {
             w: (w - margin.left - margin.right).max(0.0),
             h: (h - margin.top - margin.bottom).max(0.0),
         };
-        if lines.iter().any(|&(_, advance)| advance > content.w)
-            && (box_model.w.is_some() || box_model.max_w.is_some())
+        // Page 643: the caption's region is cut from the margined extent, and page 279's usable
+        // region is what is left.
+        let (usable, caption_region) = match &caption {
+            Some(caption) => caption.split(content),
+            None => (content, content),
+        };
+        let mut text = Vec::new();
+        if let Some(caption) = caption
+            && let Some(block) = caption.block
+            && caption.drawn
         {
-            self.layout.declined.push(Remark {
-                object: object.name.clone(),
-                what: "holds a line wider than it may grow, which page 56's line breaking would \
-                       break and this layout does not yet",
-            });
+            let region = inset(caption_region, caption.margin);
+            text.extend(self.set(object, block, region, caption.font, caption.para));
         }
-        let mut baseline = content.y;
-        let text = lines
-            .into_iter()
-            .map(|(line, advance)| {
-                baseline += metrics.ascent;
-                let run = TextRun {
-                    text: line.to_owned(),
-                    font: object.font.clone(),
-                    x: content.x,
-                    baseline,
-                    advance,
-                };
-                baseline += metrics.descent;
-                run
-            })
-            .collect();
+        if let Some(block) = block {
+            text.extend(self.set(object, block, usable, object.font, object.para));
+        }
         // Members were placed relative to this node's content region; they move with it in
         // `finish_page`, which adds each parent's content origin to its children.
         let parent = self.nodes.get_mut(at).and_then(|node| {
@@ -615,6 +795,176 @@ impl Run<'_> {
             *right = right.max(extent.right());
             *bottom = bottom.max(extent.bottom());
         }
+    }
+
+    /// `text` measured in `font` and set by `para` (pages 52, 278 and 800): its lines, each as
+    /// wide as the host measures it, the paragraph's indents beside the widest and its spaces
+    /// above and below each paragraph. `None` for no text, so that no font is asked for (ADR
+    /// 4294). What of the paragraph this layout does not set is declined by `object`'s name.
+    fn measure(
+        &mut self,
+        object: &Object<'_>,
+        text: &str,
+        font: &Font,
+        para: &Para,
+    ) -> Option<Block> {
+        if text.is_empty() {
+            return None;
+        }
+        let unset = [
+            para.line_height
+                .map(|_| "states a lineHeight (page 800), which this layout does not set yet"),
+            (para.text_indent != 0.0)
+                .then_some("states a textIndent (page 800), which this layout does not set yet"),
+            matches!(para.h_align, HAlign::Other(_)).then_some(
+                "aligns its text by justify, justifyAll or radix (page 800), which this layout \
+                 does not set yet",
+            ),
+        ];
+        for what in unset.into_iter().flatten() {
+            self.layout.declined.push(Remark {
+                object: object.name.clone(),
+                what,
+            });
+        }
+        let mut lines = Vec::new();
+        let mut paragraphs = 0_u32;
+        for paragraph in text.split('\u{2029}') {
+            paragraphs = paragraphs.saturating_add(1);
+            let start = lines.len();
+            for line in paragraph
+                .split('\n')
+                .map(|line| line.trim_end_matches('\r'))
+            {
+                lines.push(Line {
+                    text: line.to_owned(),
+                    advance: self.metrics.advance(font, line),
+                    first: lines.len() == start,
+                    last: false,
+                });
+            }
+            if let Some(line) = lines.last_mut() {
+                line.last = true;
+            }
+        }
+        let metrics = self.metrics.line(font);
+        let widest = lines.iter().map(|line| line.advance).fold(0.0, f64::max);
+        let count = lines.iter().fold(0.0, |n, _| n + 1.0);
+        Some(Block {
+            width: widest + para.margin_left + para.margin_right,
+            height: count * metrics.height()
+                + f64::from(paragraphs) * (para.space_above + para.space_below),
+            lines,
+            metrics,
+        })
+    }
+
+    /// `block` set in `region` by `para` (page 800): `vAlign` places the block in the region's
+    /// height, `hAlign` each line in its width less the paragraph's indents, a paragraph's
+    /// `spaceAbove` before its first line and `spaceBelow` after its last.
+    fn set(
+        &mut self,
+        object: &Object<'_>,
+        block: Block,
+        region: Rect,
+        font: &Font,
+        para: &Para,
+    ) -> Vec<TextRun> {
+        let room = region.w - para.margin_left - para.margin_right;
+        let box_model = object.box_model;
+        if block.lines.iter().any(|line| line.advance > room)
+            && (box_model.w.is_some() || box_model.max_w.is_some())
+        {
+            self.layout.declined.push(Remark {
+                object: object.name.clone(),
+                what: "holds a line wider than it may grow, which page 56's line breaking would \
+                       break and this layout does not yet",
+            });
+        }
+        let mut y = match para.v_align {
+            VAlign::Top => region.y,
+            VAlign::Middle => region.y + (region.h - block.height) / 2.0,
+            VAlign::Bottom => region.bottom() - block.height,
+        };
+        let mut runs = Vec::with_capacity(block.lines.len());
+        for line in block.lines {
+            if line.first {
+                y += para.space_above;
+            }
+            let x = match para.h_align {
+                HAlign::Left | HAlign::Other(_) => region.x + para.margin_left,
+                HAlign::Right => region.right() - para.margin_right - line.advance,
+                HAlign::Center => region.x + para.margin_left + (room - line.advance) / 2.0,
+            };
+            runs.push(TextRun {
+                text: line.text,
+                font: font.clone(),
+                x,
+                baseline: y + block.metrics.ascent,
+                advance: line.advance,
+            });
+            y += block.metrics.height();
+            if line.last {
+                y += para.space_below;
+            }
+        }
+        runs
+    }
+
+    /// `object`'s caption as page 643 places it, where it has one that takes part in layout
+    /// (page 732): its region's size, its natural size and its text. An `inline` caption, and a
+    /// caption content this layout does not set, are declined by name.
+    fn caption<'o>(&mut self, object: &Object<'o>) -> Option<Captioned<'o>> {
+        let caption = object.caption?;
+        if matches!(caption.presence, Presence::Hidden | Presence::Inactive) {
+            return None;
+        }
+        if caption.placement == Placement::Inline {
+            self.layout.declined.push(Remark {
+                object: object.name.clone(),
+                what: "places its caption inline (page 643), which this layout does not set yet",
+            });
+            return None;
+        }
+        let block = match &caption.content {
+            Fixed::Text(text) | Fixed::Typed(_, text) => {
+                self.measure(object, text, &caption.font, &caption.para)
+            }
+            Fixed::Empty => None,
+            Fixed::Rich | Fixed::Image | Fixed::Figure(_) | Fixed::Unknown(_) => {
+                self.layout.declined.push(Remark {
+                    object: object.name.clone(),
+                    what: "holds a caption whose content is not text, which this layout does not \
+                           set yet",
+                });
+                None
+            }
+        };
+        let margin = caption.margin;
+        let (text_w, text_h) = block.as_ref().map_or((0.0, 0.0), |b| (b.width, b.height));
+        let natural = (
+            text_w + margin.left + margin.right,
+            text_h + margin.top + margin.bottom,
+        );
+        let across = matches!(caption.placement, Placement::Left | Placement::Right);
+        // Page 644: `reserve` is the region's width beside the content or its height above or
+        // below it; where it is absent the region is just large enough for the caption.
+        let size = caption
+            .reserve
+            // not a repair: page 644, an absent reserve makes the region just large
+            //   enough for the caption.
+            .unwrap_or(if across { natural.0 } else { natural.1 });
+        Some(Captioned {
+            placement: caption.placement,
+            across,
+            size,
+            natural,
+            block,
+            font: &caption.font,
+            para: &caption.para,
+            margin,
+            drawn: caption.presence == Presence::Visible,
+        })
     }
 
     /// One axis's size (pages 275–277): the fixed size where one is stated; otherwise the natural
@@ -710,6 +1060,97 @@ impl Run<'_> {
             .map_or_else(|| "?".to_owned(), label);
         self.layout.declined.push(Remark { object, what });
     }
+}
+
+/// A caption laid out against its object (page 643).
+struct Captioned<'a> {
+    placement: Placement,
+    /// Whether it lies beside the content, left or right, and so takes width.
+    across: bool,
+    /// Its region's width beside the content, or its height above or below it.
+    size: f64,
+    /// Its own natural width and height, its margins included.
+    natural: (f64, f64),
+    block: Option<Block>,
+    font: &'a Font,
+    para: &'a Para,
+    margin: Margin,
+    /// Whether it is drawn: an `invisible` caption takes its region and is not (page 732).
+    drawn: bool,
+}
+
+impl Captioned<'_> {
+    /// `content`, an object's nominal content region, split into what page 279 calls the usable
+    /// region and the caption's region (page 643).
+    fn split(&self, content: Rect) -> (Rect, Rect) {
+        let size = self.size;
+        let narrower = Rect {
+            w: (content.w - size).max(0.0),
+            ..content
+        };
+        let shorter = Rect {
+            h: (content.h - size).max(0.0),
+            ..content
+        };
+        match self.placement {
+            Placement::Left | Placement::Inline => (
+                Rect {
+                    x: content.x + size,
+                    ..narrower
+                },
+                Rect { w: size, ..content },
+            ),
+            Placement::Right => (
+                narrower,
+                Rect {
+                    x: content.right() - size,
+                    w: size,
+                    ..content
+                },
+            ),
+            Placement::Top => (
+                Rect {
+                    y: content.y + size,
+                    ..shorter
+                },
+                Rect { h: size, ..content },
+            ),
+            Placement::Bottom => (
+                shorter,
+                Rect {
+                    y: content.bottom() - size,
+                    h: size,
+                    ..content
+                },
+            ),
+        }
+    }
+}
+
+/// `region` less `margin`'s insets.
+fn inset(region: Rect, margin: Margin) -> Rect {
+    Rect {
+        x: region.x + margin.left,
+        y: region.y + margin.top,
+        w: (region.w - margin.left - margin.right).max(0.0),
+        h: (region.h - margin.top - margin.bottom).max(0.0),
+    }
+}
+
+/// A choice list's display item for the saved `value` (page 758): where a field holds two `items`,
+/// the one flagged `save` holds the values saved and the other the objects displayed, each the
+/// other's counterpart by position.
+fn display_item<'c>(container: &'c Container, value: &str) -> Option<&'c str> {
+    let [first, second] = container.items.as_slice() else {
+        return None;
+    };
+    let (saved, shown) = match (first.0, second.0) {
+        (true, false) => (first, second),
+        (false, true) => (second, first),
+        _ => return None,
+    };
+    let at = saved.1.iter().position(|item| item == value)?;
+    shown.1.get(at).map(String::as_str)
 }
 
 /// A container's name, or its class where it has none (page 96's `#class`).

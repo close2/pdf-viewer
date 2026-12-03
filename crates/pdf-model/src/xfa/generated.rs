@@ -222,9 +222,9 @@ pub fn page_one(document: &Document) -> Option<Result<Generated, GenerateError>>
     Some(
         merged
             .map_err(GenerateError::from)
-            .and_then(|(template, form)| {
+            .and_then(|(template, form, locales)| {
                 let fonts = FormFonts::new(document);
-                let layout = layout::lay_out(&template, &form, &fonts)?;
+                let layout = layout::lay_out(&template, &form, &locales, &fonts)?;
                 generated(&layout, &fonts)
             }),
     )

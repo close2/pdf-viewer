@@ -109,7 +109,7 @@ fn main() {
             eprintln!("{path}: does not open");
             continue;
         };
-        let Some(Ok((template, form))) = merged_with_template(&document) else {
+        let Some(Ok((template, form, locales))) = merged_with_template(&document) else {
             eprintln!("{path}: no merge");
             continue;
         };
@@ -118,10 +118,12 @@ fn main() {
         });
         let laid = timed(runs, || {
             let fonts = FormFonts::new(&document);
-            drop(xfa_form::layout::lay_out(&template, &form, &fonts));
+            drop(xfa_form::layout::lay_out(
+                &template, &form, &locales, &fonts,
+            ));
         });
         let fonts = FormFonts::new(&document);
-        let Ok(layout) = xfa_form::layout::lay_out(&template, &form, &fonts) else {
+        let Ok(layout) = xfa_form::layout::lay_out(&template, &form, &locales, &fonts) else {
             eprintln!("{path}: the layout refused");
             continue;
         };

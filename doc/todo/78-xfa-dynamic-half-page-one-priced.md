@@ -110,14 +110,16 @@ later pages, `breakAfter`, `rest` page areas — and nothing of the merge, the s
 
 ## 3. What this tree already has
 
-The static half (RFC 0011 section 5, ADR 2380) built the parts a layout would read, and none of
-the layout:
+The static half (RFC 0011 section 5, ADR 2380) built the parts a layout reads, and the layout's
+positioned half is section 4b's:
 
 - `xfa_form` (re-exported by `pdf_model::xfa`, ADR 4277): the template's containers (`subform`, `subformSet`, `field`, `exclGroup`,
   `area`, `pageSet`, `pageArea`), `bind` (direct, `global`, `dataRef`, `none`), `occur`'s bounds and
-  each container's `presence`, the `datasets` packet read and written, pictures and locales,
-  `config`, calculations and validations; no `draw`, no geometry, no `para`, `font`, `border` or
-  `margin` is read.
+  each container's `presence`, a field's default `value`, the `datasets` packet read and written,
+  pictures and locales, `config`, calculations and validations; prototypes followed at load where
+  they name an ID of the template (ADR 4407); and for the layout the `draw`s, the box model,
+  `margin`, `font`, `para`, `caption`, `checkButton` and the `medium` (ADRs 4278, 4409-4411). No
+  `border` or `fill` of a container is read: drawing them is section 4b's later slice.
 - `xfa_form::merge`: the merge's first slice, section 4a (ADR 3917) — `FormDom::merge`,
   `xfa::merged(document)` and `FormDom::from_xdp(bytes)` (the `xfa_merge` fuzz target), under a node
   budget. Nothing on the launch path calls it.

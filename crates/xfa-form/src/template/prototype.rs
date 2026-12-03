@@ -1,0 +1,676 @@
+//! XFA 3.3's prototypes (chapter 6, *Prototypes*, pages 225–232): an element of the template that
+//! takes its attributes, its content and its children from another element of the same type.
+//!
+//! Page 225 resolves every prototype reference while the Template DOM loads, before anything
+//! reads it, and no later change reaches it. This module is that step: it answers the template
+//! packet's tree with each reference followed, so that every reader after it — the containers,
+//! their box model and font, `occur`, the field's default value — sees the element the template
+//! means without knowing that prototypes exist.
+//!
+//! What is followed, each rule with its page:
+//!
+//! - **the reference** — `usehref` where it is non-empty, else `use` (page 226: one prototype an
+//!   element, `usehref` preferred); a `use` of `#` and an XML ID, a `usehref` of `#` and an ID with
+//!   no URI before it (page 227: no URI is the referencing document), resolved among the template
+//!   packet's elements to exactly one element of the referencing element's own type (page 226);
+//! - **what is inherited** (page 229) — every attribute of the prototype but `id`, `name`, `use`
+//!   and `usehref` that the referencing element does not state itself, the prototype's data
+//!   content where the referencing element holds none (page 230: empty content does not override),
+//!   and every child the referencing element does not override;
+//! - **overriding children** (pages 230–231) — children are matched by type and then by ordinal
+//!   within that type, and a matched pair is resolved again, the prototype's child the prototype of
+//!   the referencing element's child (Example 6.11); a `traverse` is matched by its `operation`
+//!   as well, which page 232 makes its name (Example 6.13);
+//! - **chains** — a prototype may itself use one, and its descendants may (page 228), so a
+//!   prototype is resolved before anything inherits from it.
+//!
+//! **What is not followed is said, never guessed.** A SOM expression (in `use`, or `#som(...)`
+//! in `usehref`) is not resolved here, a URI names an external document this reader does not
+//! fetch, and an ID that names no element, more than one, or one of another type is no successful
+//! reference (page 226); a loop (page 229, Example 6.8, which leaves it to the form's creator)
+//! and a chain past [`MAX_CHAIN`] stop where they are found. Each is an [`Unfollowed`] for the
+//! template's reader to answer, and the element keeps what it states itself.
+//!
+//! **Two choices where the chapter states nothing.** An element whose own reference is not
+//! followed still inherits from the prototype its parent's prototype supplies by the matching of
+//! page 230, where there is one: that is the prototype it would have had with no reference of its
+//! own. And the children of a resolved element are its own, in their order, followed by those it
+//! inherits, in the prototype's order: Example 6.13's resolved Template DOM lists the referencing
+//! element's `traverse` before the prototype's, and the prototype's `field` after both.
+//!
+//! An element made by inheritance is a copy appended past the packet's own elements, so that every
+//! element the packet holds keeps its index — a writer that splices the packet's text at a
+//! container's element ([`super::Container::element`]) still finds it — and a copy carries the
+//! byte ranges of the element it was copied from.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+use crate::xml::{Element, Tree};
+
+/// The longest chain of prototypes resolved one inside another.
+///
+/// XFA 3.3 states no limit; Example 6.5's chain is two long. Each step of a chain is a nested
+/// resolution, so this bounds the call depth a hostile template can ask for, and is not a reading
+/// (principle 3).
+pub(crate) const MAX_CHAIN: usize = 64;
+
+/// The most elements inheritance may copy into one template.
+///
+/// XFA 3.3 states no limit. Each copy is an element a later reader walks, and a template's
+/// prototypes can multiply one another, so this bounds what a few references can make; it is the
+/// merge's own node bound ([`crate::merge::MAX_FORM_NODES`]), which a form made of so many
+/// containers would pass anyway (principle 3).
+pub(crate) const MAX_COPIED: usize = crate::merge::MAX_FORM_NODES;
+
+/// A prototype reference the template's reading did not follow, and why (pages 226–229).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unfollowed {
+    /// The referencing element's type: its element name.
+    pub element: String,
+    /// The reference as it is written.
+    pub reference: String,
+    /// Why it was not followed, with its page.
+    pub reason: &'static str,
+}
+
+/// The template packet with its prototypes resolved, and what was not followed.
+pub(crate) struct Resolved<'t> {
+    /// The packet's tree, the tree itself where nothing refers to a prototype.
+    pub(crate) tree: Cow<'t, Tree>,
+    /// The references not followed.
+    pub(crate) unfollowed: Vec<Unfollowed>,
+    /// Whether a reference that was not followed is a container's or an `occur`'s: what page 333's
+    /// test of a dynamic template reads might then be the prototype's, unread.
+    pub(crate) unfollowed_shape: bool,
+    /// Whether any reference was followed.
+    pub(crate) followed: bool,
+}
+
+/// The element names whose unfollowed reference may hide what page 333 reads: the containers and
+/// `occur`.
+const SHAPING: [&str; 8] = [
+    "subform",
+    "subformSet",
+    "field",
+    "exclGroup",
+    "area",
+    "pageSet",
+    "pageArea",
+    "occur",
+];
+
+/// Resolves the prototype references of the template packet under `root`.
+pub(crate) fn resolve(tree: &Tree, root: usize) -> Resolved<'_> {
+    let subtree = subtree(tree, root);
+    let referring = subtree.iter().any(|&at| {
+        tree.get(at)
+            .is_some_and(|element| reference(element).is_some())
+    });
+    if !referring {
+        return Resolved {
+            tree: Cow::Borrowed(tree),
+            unfollowed: Vec::new(),
+            unfollowed_shape: false,
+            followed: false,
+        };
+    }
+    let mut ids: HashMap<&str, Option<usize>> = HashMap::new();
+    for &at in &subtree {
+        if let Some(id) = tree
+            .get(at)
+            .and_then(|element| element.attribute("id"))
+            .filter(|id| !id.is_empty())
+        {
+            ids.entry(id)
+                .and_modify(|found| *found = None)
+                .or_insert(Some(at));
+        }
+    }
+    let original = tree.elements.len();
+    let mut run = Run {
+        ids,
+        out: tree.clone(),
+        state: vec![State::Fresh; original],
+        subtree_done: vec![false; original],
+        implicit: HashMap::new(),
+        unfollowed: Vec::new(),
+        unfollowed_shape: false,
+        followed: false,
+        copied: 0,
+        depth: 0,
+    };
+    // The template outside its `proto` elements: what a `proto` holds plays no part in the form
+    // except where it is referenced (page 225), so it is resolved only on demand.
+    if let Err(stop) = run.walk(root) {
+        // The walk from the root meets an element being resolved only inside a nested walk,
+        // which answers its own loop; this records the impossible case rather than drop it.
+        run.unfollowed.push(Unfollowed {
+            element: "template".to_owned(),
+            reference: String::new(),
+            reason: stop.reason(),
+        });
+    }
+    Resolved {
+        tree: Cow::Owned(run.out),
+        unfollowed: run.unfollowed,
+        unfollowed_shape: run.unfollowed_shape,
+        followed: run.followed,
+    }
+}
+
+/// The elements of the subtree under `root`, `root` first, in document order.
+fn subtree(tree: &Tree, root: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut pending = vec![root];
+    while let Some(at) = pending.pop() {
+        let Some(element) = tree.get(at) else {
+            continue;
+        };
+        out.push(at);
+        pending.extend(element.children.iter().rev());
+    }
+    out
+}
+
+/// The reference an element makes, where it makes one: `usehref` where it is non-empty, else
+/// `use` (page 226).
+fn reference(element: &Element) -> Option<(&'static str, &str)> {
+    let stated = |name: &'static str| {
+        element
+            .attribute(name)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| (name, value))
+    };
+    stated("usehref").or_else(|| stated("use"))
+}
+
+/// Where an element stands in the resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    /// Not yet resolved.
+    Fresh,
+    /// Being resolved: its prototype is being looked for, so meeting it again is a loop.
+    Busy,
+    /// Resolved: its attributes, content and child list are final.
+    Done,
+}
+
+/// Why a prototype could not be made ready.
+#[derive(Debug, Clone, Copy)]
+enum Stop {
+    Loop,
+    Deep,
+    Copies,
+}
+
+impl Stop {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Loop => {
+                "the prototype refers back to the element, a loop page 229 leaves to the form's \
+                 creator to avoid"
+            }
+            Self::Deep => "the chain of prototypes is longer than this reader follows",
+            Self::Copies => "inheriting it would copy more elements than this reader makes",
+        }
+    }
+}
+
+struct Run<'t> {
+    /// Each XML ID of the template packet, `None` where more than one element states it.
+    ids: HashMap<&'t str, Option<usize>>,
+    /// The tree being resolved: the packet's elements at their own indices, copies after them.
+    out: Tree,
+    /// Each of the packet's own elements' state.
+    state: Vec<State>,
+    /// Whether each of the packet's own elements' whole subtree is resolved.
+    subtree_done: Vec<bool>,
+    /// The prototype a parent's prototype supplies an element by page 230's matching.
+    implicit: HashMap<usize, usize>,
+    unfollowed: Vec<Unfollowed>,
+    unfollowed_shape: bool,
+    followed: bool,
+    /// How many elements inheritance has copied.
+    copied: usize,
+    /// How many resolutions are nested inside one another.
+    depth: usize,
+}
+
+impl Run<'_> {
+    /// Resolves every element of the packet's own subtree under `top`, parents before their
+    /// children, past every `proto`; `Err` where it meets an element being resolved, which is a
+    /// loop through `top`.
+    fn walk(&mut self, top: usize) -> Result<(), Stop> {
+        let mut pending = vec![top];
+        while let Some(at) = pending.pop() {
+            // not a repair: an index past the packet's own elements is a copy, made of a
+            //   resolved element, so there is nothing of it to resolve.
+            if self.subtree_done.get(at).copied().unwrap_or(true) {
+                continue;
+            }
+            match self.state.get(at) {
+                Some(State::Busy) => return Err(Stop::Loop),
+                Some(State::Fresh) => self.element(at),
+                _ => {}
+            }
+            // The packet's own children: copies are made of resolved elements and need nothing.
+            let own: Vec<usize> = self
+                .out
+                .get(at)
+                .map_or_default(|element| element.children.clone());
+            pending.extend(
+                own.into_iter()
+                    .rev()
+                    .filter(|&child| child < self.state.len() && !self.is_proto(child)),
+            );
+        }
+        if let Some(done) = self.subtree_done.get_mut(top) {
+            *done = true;
+        }
+        Ok(())
+    }
+
+    fn is_proto(&self, at: usize) -> bool {
+        self.out
+            .get(at)
+            .is_some_and(|element| element.local == "proto")
+    }
+
+    /// Resolves the packet's own element `at`: its prototype found and made ready, then inherited.
+    fn element(&mut self, at: usize) {
+        let Some(state) = self.state.get_mut(at) else {
+            return;
+        };
+        *state = State::Busy;
+        let explicit = self.explicit(at);
+        let prototype = explicit.or_else(|| self.implicit.get(&at).copied());
+        if let Some(prototype) = prototype {
+            self.inherit(at, prototype);
+        }
+        if let Some(state) = self.state.get_mut(at) {
+            *state = State::Done;
+        }
+    }
+
+    /// The prototype `at`'s own reference names, made ready to inherit from; `None` where it makes
+    /// none or it is not followed, which is recorded.
+    fn explicit(&mut self, at: usize) -> Option<usize> {
+        let element = self.out.get(at)?;
+        let (attribute, written) = reference(element)?;
+        let local = element.local.clone();
+        let written = written.to_owned();
+        let found = self.find(attribute, &written).and_then(|prototype| {
+            let same_type = self
+                .out
+                .get(prototype)
+                .is_some_and(|candidate| candidate.local == local);
+            if !same_type {
+                return Err("the ID names an element of another type, which page 226 refuses");
+            }
+            self.ready(prototype)
+                .map(|()| prototype)
+                .map_err(Stop::reason)
+        });
+        match found {
+            Ok(prototype) => {
+                self.followed = true;
+                Some(prototype)
+            }
+            Err(reason) => {
+                self.unfollowed_shape |= SHAPING.contains(&local.as_str());
+                self.unfollowed.push(Unfollowed {
+                    element: local.to_string(),
+                    reference: written,
+                    reason,
+                });
+                None
+            }
+        }
+    }
+
+    /// The element a reference names by its XML ID (pages 226–227).
+    fn find(&self, attribute: &str, written: &str) -> Result<usize, &'static str> {
+        let id = if attribute == "usehref" {
+            let Some(fragment) = written.strip_prefix('#') else {
+                return Err(
+                    "the usehref names an external document (page 227), which this reader does \
+                     not fetch",
+                );
+            };
+            if fragment.starts_with("som(") {
+                return Err("the usehref is a SOM expression, which this reader does not resolve");
+            }
+            fragment
+        } else {
+            let Some(id) = written.strip_prefix('#') else {
+                return Err("the use is a SOM expression, which this reader does not resolve");
+            };
+            id
+        };
+        match self.ids.get(id) {
+            Some(Some(at)) => Ok(*at),
+            Some(None) => Err("the ID names more than one element, where page 226 asks for one"),
+            None => Err("the ID names no element of the template packet (page 226)"),
+        }
+    }
+
+    /// Makes the prototype `at` ready to inherit from: its whole subtree resolved.
+    fn ready(&mut self, at: usize) -> Result<(), Stop> {
+        // not a repair: an index past the packet's own elements is a copy, made of a
+        //   resolved element, so there is nothing of it to resolve.
+        if self.subtree_done.get(at).copied().unwrap_or(true) {
+            return Ok(());
+        }
+        if self.state.get(at) == Some(&State::Busy) {
+            return Err(Stop::Loop);
+        }
+        if self.depth >= MAX_CHAIN {
+            return Err(Stop::Deep);
+        }
+        self.depth = self.depth.saturating_add(1);
+        let walked = self.walk(at);
+        self.depth = self.depth.saturating_sub(1);
+        walked
+    }
+
+    /// Page 229's inheritance: `at` takes from the ready `prototype` what it does not state.
+    fn inherit(&mut self, at: usize, prototype: usize) {
+        let Some(source) = self.out.get(prototype) else {
+            return;
+        };
+        let attributes: Vec<_> = source
+            .attributes
+            .iter()
+            .filter(|(name, _)| !matches!(name.as_str(), "id" | "name" | "use" | "usehref"))
+            .cloned()
+            .collect();
+        let text = source.text.clone();
+        let inherited_children = source.children.clone();
+        let Some(element) = self.out.elements.get_mut(at) else {
+            return;
+        };
+        for (name, value) in attributes {
+            if element.attribute(&name).is_none() {
+                element.attributes.push((name, value));
+            }
+        }
+        // Page 230: content overrides, and empty content does not.
+        if element.text.trim().is_empty() && !text.trim().is_empty() {
+            element.text = text;
+        }
+        let own = element.children.clone();
+        let own_keys: HashMap<_, _> = self.keys(&own).into_iter().collect();
+        let mut children = own;
+        for (key, prototype_child) in self.keys(&inherited_children) {
+            match own_keys.get(&key) {
+                Some(&own_child) => {
+                    self.implicit.insert(own_child, prototype_child);
+                }
+                None => match self.copy(prototype_child) {
+                    Ok(copy) => children.push(copy),
+                    Err(stop) => {
+                        let local = self
+                            .out
+                            .get(prototype_child)
+                            .map_or_else(String::new, |child| child.local.to_string());
+                        self.unfollowed.push(Unfollowed {
+                            element: local,
+                            reference: String::new(),
+                            reason: stop.reason(),
+                        });
+                        break;
+                    }
+                },
+            }
+        }
+        if let Some(element) = self.out.elements.get_mut(at) {
+            element.children = children;
+        }
+    }
+
+    /// Page 230's key of each of `children`: its type, its `operation` for a `traverse` (page
+    /// 232), and its ordinal among its siblings of that key.
+    fn keys(&self, children: &[usize]) -> Vec<((String, String, usize), usize)> {
+        let mut seen: HashMap<(String, String), usize> = HashMap::new();
+        children
+            .iter()
+            .filter_map(|&child| {
+                let element = self.out.get(child)?;
+                let operation = if element.local == "traverse" {
+                    // not a repair: page 232 names a `traverse` by its `operation`; one stating
+                    //   none is keyed by the empty name, matched only with another stating none.
+                    element.attribute("operation").unwrap_or("").to_owned()
+                } else {
+                    String::new()
+                };
+                let kind = (element.local.to_string(), operation);
+                let ordinal = seen.entry(kind.clone()).or_insert(0);
+                let key = (kind.0, kind.1, *ordinal);
+                *ordinal = ordinal.saturating_add(1);
+                Some((key, child))
+            })
+            .collect()
+    }
+
+    /// Copies the resolved subtree under `at` past the tree's elements; the copy's root.
+    fn copy(&mut self, at: usize) -> Result<usize, Stop> {
+        let size = subtree(&self.out, at).len();
+        if self.copied.saturating_add(size) > MAX_COPIED {
+            return Err(Stop::Copies);
+        }
+        self.copied = self.copied.saturating_add(size);
+        let root = self.out.elements.len();
+        // Each element is pushed with its source's children; a second pass points them at the
+        // copies, which are pushed in the same order the first pass visits them.
+        let mut pending = vec![at];
+        let mut map: HashMap<usize, usize> = HashMap::new();
+        while let Some(source) = pending.pop() {
+            let Some(element) = self.out.get(source).cloned() else {
+                continue;
+            };
+            map.insert(source, self.out.elements.len());
+            pending.extend(element.children.iter().rev());
+            self.out.elements.push(element);
+        }
+        for copy in &mut self.out.elements[root..] {
+            for child in &mut copy.children {
+                // Every child of a copied element was copied in the same pass.
+                if let Some(&copied) = map.get(child) {
+                    *child = copied;
+                }
+            }
+        }
+        Ok(root)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Each expected template is XFA 3.3's own: a worked example of chapter 6 or a rule's
+    //! sentence applied to the smallest template that exercises it, each under its page.
+
+    use std::fmt::Write as _;
+
+    use super::{MAX_CHAIN, resolve};
+    use crate::xml::{Tree, parse};
+
+    fn resolved(text: &str) -> (Tree, Vec<super::Unfollowed>) {
+        let tree = parse(text.as_bytes()).expect("well formed");
+        let out = resolve(&tree, 0);
+        (out.tree.into_owned(), out.unfollowed)
+    }
+
+    /// The first element named `local` with this `name`.
+    fn named<'a>(tree: &'a Tree, local: &str, name: &str) -> &'a crate::xml::Element {
+        tree.elements
+            .iter()
+            .find(|element| element.local == local && element.attribute("name") == Some(name))
+            .unwrap_or_else(|| panic!("{local} {name}"))
+    }
+
+    fn child<'a>(tree: &'a Tree, parent: &crate::xml::Element, local: &str) -> Vec<&'a str> {
+        parent
+            .children
+            .iter()
+            .filter_map(|&at| tree.get(at))
+            .filter(|element| element.local == local)
+            .map(|element| element.text.as_str())
+            .collect()
+    }
+
+    /// Pages 230–231, Example 6.11: the field inherits the prototype's `value` whole, keeps its own
+    /// `border`, and its `font` inherits the prototype's `font`'s bold weight and red fill while
+    /// keeping its own typeface and size; the prototype's `id` is not inherited (page 229).
+    #[test]
+    fn example_6_11_children_are_matched_by_type() {
+        let (tree, unfollowed) = resolved(
+            "<template><subform name=\"r\"><proto><field id=\"DEFAULT-FIELD\"><font \
+             typeface=\"Helvetica\" size=\"10pt\" weight=\"bold\"><fill><color value=\"255,0,0\"/>\
+             </fill></font><value><text>xxx</text></value></field></proto><field \
+             use=\"#DEFAULT-FIELD\" name=\"num\" x=\"1in\" y=\"1in\" w=\"1in\" h=\"14pt\"><border>\
+             <edge thickness=\"1pt\"/></border><font typeface=\"Times\" size=\"12pt\"/></field>\
+             </subform></template>",
+        );
+        assert_eq!(unfollowed, []);
+        let field = named(&tree, "field", "num");
+        assert_eq!(field.attribute("id"), None);
+        let font = field
+            .children
+            .iter()
+            .filter_map(|&at| tree.get(at))
+            .find(|element| element.local == "font")
+            .expect("a font");
+        assert_eq!(font.attribute("typeface"), Some("Times"));
+        assert_eq!(font.attribute("size"), Some("12pt"));
+        assert_eq!(font.attribute("weight"), Some("bold"));
+        let fill = font
+            .children
+            .iter()
+            .filter_map(|&at| tree.get(at))
+            .find(|element| element.local == "fill");
+        assert!(
+            fill.is_some(),
+            "the font inherits the prototype font's fill"
+        );
+        assert_eq!(child(&tree, field, "border").len(), 1);
+        let value = field
+            .children
+            .iter()
+            .filter_map(|&at| tree.get(at))
+            .find(|element| element.local == "value")
+            .expect("the value is inherited");
+        assert_eq!(child(&tree, value, "text"), ["xxx"]);
+    }
+
+    /// Page 230, Example 6.10: content overrides the prototype's; Example 6.12 (pages 231–232):
+    /// repeated children are matched by ordinal, so the first `edge` is overridden and the second
+    /// inherited.
+    #[test]
+    fn content_and_ordinals_override() {
+        let (tree, _) = resolved(
+            "<template><subform name=\"r\"><proto><text id=\"TEXT\">default TEXT</text>\
+             <border id=\"B\"><edge thickness=\"2pt\"/><edge thickness=\"1pt\"/></border></proto>\
+             <field name=\"f\"><border use=\"#B\"><edge thickness=\"3pt\"/></border><value>\
+             <text use=\"#TEXT\">Overriding text</text></value></field><field name=\"g\"><value>\
+             <text use=\"#TEXT\"/></value></field></subform></template>",
+        );
+        let text = |name: &str| {
+            let field = named(&tree, "field", name);
+            let value = field
+                .children
+                .iter()
+                .filter_map(|&at| tree.get(at))
+                .find(|element| element.local == "value")
+                .expect("a value");
+            child(&tree, value, "text")[0].to_owned()
+        };
+        assert_eq!(text("f"), "Overriding text");
+        assert_eq!(text("g"), "default TEXT");
+        let field = named(&tree, "field", "f");
+        let border = field
+            .children
+            .iter()
+            .filter_map(|&at| tree.get(at))
+            .find(|element| element.local == "border")
+            .expect("a border");
+        let edges: Vec<_> = border
+            .children
+            .iter()
+            .filter_map(|&at| tree.get(at))
+            .map(|edge| edge.attribute("thickness"))
+            .collect();
+        assert_eq!(edges, [Some("3pt"), Some("1pt")]);
+    }
+
+    /// Page 228, Example 6.5 written with `#` IDs: a chain of prototypes, each resolved before it
+    /// is inherited from, with a descendant's own reference followed too.
+    #[test]
+    fn a_chain_of_prototypes_is_followed() {
+        let (tree, unfollowed) = resolved(
+            "<template><subform name=\"r\"><proto><color id=\"RED\" value=\"255,0,0\"/><font \
+             id=\"HELV\" typeface=\"helvetica\" size=\"10pt\"/><font id=\"HELV-RED\" \
+             use=\"#HELV\"><fill><color use=\"#RED\"/></fill></font></proto><field name=\"f\">\
+             <font use=\"#HELV-RED\"/></field></subform></template>",
+        );
+        assert_eq!(unfollowed, []);
+        let field = named(&tree, "field", "f");
+        let font = tree.get(field.children[0]).expect("a font");
+        assert_eq!(font.attribute("typeface"), Some("helvetica"));
+        let fill = tree.get(font.children[0]).expect("a fill");
+        let color = tree.get(fill.children[0]).expect("a color");
+        assert_eq!(color.attribute("value"), Some("255,0,0"));
+    }
+
+    /// Pages 226–229: what is not followed is said — a SOM expression, an external document, an
+    /// ID of another type or of none, and Example 6.8's loop — and the element keeps its own.
+    #[test]
+    fn what_is_not_followed_is_said() {
+        let (_, unfollowed) = resolved(
+            "<template><subform name=\"r\"><proto><font id=\"F\"/><subform name=\"Client\" \
+             id=\"ClientSubform\"><subform name=\"ClientName\" use=\"#ClientSubform\"/></subform>\
+             </proto><field name=\"a\"><font use=\"$template.r.F\"/></field><field name=\"b\">\
+             <font usehref=\"myprot.xdp#F\"/></field><field name=\"c\" use=\"#F\"/><field \
+             name=\"d\" use=\"#nothing\"/><subform name=\"e\" use=\"#ClientSubform\"/></subform>\
+             </template>",
+        );
+        let reasons: Vec<_> = unfollowed.iter().map(|u| u.reference.as_str()).collect();
+        assert_eq!(
+            reasons,
+            [
+                "$template.r.F",
+                "myprot.xdp#F",
+                "#F",
+                "#nothing",
+                "#ClientSubform"
+            ]
+        );
+    }
+
+    /// A chain past [`MAX_CHAIN`] stops where it is found and is said (principle 3).
+    #[test]
+    fn a_chain_past_the_bound_stops() {
+        let mut text = String::from("<template><subform name=\"r\"><proto>");
+        for at in 0..=MAX_CHAIN + 1 {
+            let _ = write!(text, "<font id=\"F{at}\" use=\"#F{}\"/>", at + 1);
+        }
+        let _ = write!(text, "<font id=\"F{}\" size=\"9pt\"/>", MAX_CHAIN + 2);
+        text.push_str("</proto><field name=\"f\"><font use=\"#F0\"/></field></subform></template>");
+        let (_, unfollowed) = resolved(&text);
+        assert!(
+            unfollowed.iter().any(|u| u.reason.contains("chain")),
+            "{unfollowed:?}"
+        );
+    }
+
+    /// A template that refers to no prototype is the packet's own tree, not a copy of it.
+    #[test]
+    fn a_template_without_references_is_not_copied() {
+        let tree = parse(b"<template><subform name=\"r\"/></template>").expect("well formed");
+        assert!(matches!(
+            resolve(&tree, 0).tree,
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+}

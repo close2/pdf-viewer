@@ -6,8 +6,11 @@
 //! with each one's name, its `scope`, its `bind`, its `ui`, its `items`, its `occur`, its
 //! `value`'s type, its `locale`, the pictures of its `ui`, `bind` and `validate` and its
 //! `validate`'s tests and messages, the script and `override` of its `calculate` and its `event`
-//! elements' activity and script, `submit` or `execute`, and nothing of its layout: that is RFC
-//! 0011 section 5's later step (ADRs 2396, 2414, 2450, 2506, 2738).
+//! elements' activity and script, `submit` or `execute` (ADRs 2396, 2414, 2450, 2506, 2738); its
+//! `value`'s content, the default page 182 initialises a field with; and, for the layout, its box
+//! model, `font`, `para`, `caption`, `checkButton` and `format` picture (ADR 4278). The packet is
+//! read with its prototype references followed first, as page 225 resolves them at load (ADR
+//! 4407).
 //!
 //! Two questions are answered from it. **Which container an `AcroForm` field is**: XFA 3.3 chapter
 //! 2, *Field Names* (pages 72–73), makes an XFAF form's PDF field name a SOM expression pointing
@@ -19,11 +22,14 @@
 
 mod event;
 mod geometry;
+mod prototype;
 
 pub use event::{Content, Execute, Submit};
 pub use geometry::{
-    Anchor, BoxModel, ContentArea, Draw, Fixed, Font, Margin, Medium, Member, Strategy, measurement,
+    Anchor, BoxModel, Caption, CheckButton, ContentArea, Draw, Fixed, Font, HAlign, Margin, Medium,
+    Member, Para, Placement, Strategy, VAlign, measurement,
 };
+pub use prototype::Unfollowed;
 
 use crate::xml::{Element, Tree};
 
@@ -216,6 +222,9 @@ impl Relation {
 #[derive(Debug, Clone, Default)]
 pub struct Pictures {
     pub(crate) edit: Option<String>,
+    /// Its `format`'s `picture`: the output pattern a field is displayed through (page 164,
+    /// Rule 3; page 745).
+    pub format: Option<String>,
     pub(crate) bind: Option<String>,
     /// Its `validate`'s `picture`, which the format test reads (page 880).
     pub validate: Option<String>,
@@ -531,6 +540,9 @@ pub struct Container {
     /// The element its `value` holds — `text`, `integer`, `decimal`, `float`, `date`, `time`,
     /// `dateTime`, … — the content type chapter 4's Rules 2A and 4 (pages 164–165) read.
     pub value_type: Option<String>,
+    /// The content of its `value`'s element, where it states any and it is not rich text: the
+    /// default page 182 initialises a field with wherever the data does not fill it.
+    pub default: Option<String>,
     /// The digits its `value`'s `decimal` allows (page 671).
     pub digits: Digits,
     /// Its `locale`, page 1153's second source of the prevailing locale.
@@ -559,6 +571,13 @@ pub struct Container {
     pub box_model: BoxModel,
     /// The font its text is set in (page 741).
     pub font: Font,
+    /// Its `para` (page 800).
+    pub para: Para,
+    /// Its `caption` (pages 643–645), where it has one: a field's, a draw's or an exclusion
+    /// group's.
+    pub caption: Option<Caption>,
+    /// Its `ui`'s `checkButton`, where it holds one (page 650).
+    pub check_button: Option<CheckButton>,
     /// A `pageArea`'s `medium`, where it states a size (pages 780–781); `None` for every other
     /// container.
     pub medium: Option<Medium>,
@@ -623,6 +642,12 @@ pub struct Template {
     /// Whether a choice list follows the event model of the versions before XFA 2.4 (pages
     /// 392–393), [`legacy_event_model`]'s answer.
     legacy_events: bool,
+    /// The prototype references the reading did not follow (pages 226–229).
+    unfollowed: Vec<Unfollowed>,
+    /// Whether one of those is a container's or an `occur`'s, which page 333's test reads.
+    unfollowed_shape: bool,
+    /// Whether any element took what it holds from a prototype (page 229).
+    prototyped: bool,
 }
 
 /// Where a container's data is, by the binding chapter 4 states.
@@ -659,7 +684,13 @@ impl Template {
     /// Reads the template under `root`, the `template` element of a packet, with the classes of
     /// repair the reading made: the reader holds no document, so its caller, which does, records
     /// them (ADR 3621).
+    ///
+    /// Page 225 resolves prototype references as the Template DOM loads, so the template is read
+    /// from its packet with every reference this reader follows followed (the `prototype`
+    /// module); the element of every container the packet holds keeps its index in `tree`.
     pub fn read_noting(tree: &Tree, root: usize) -> (Self, Vec<Noted>) {
+        let resolved = prototype::resolve(tree, root);
+        let tree = resolved.tree.as_ref();
         let mut noted = Vec::new();
         let mut template = Self {
             containers: Vec::new(),
@@ -667,6 +698,9 @@ impl Template {
             content_areas: Vec::new(),
             roots: Vec::new(),
             legacy_events: tree.get(root).is_some_and(legacy_event_model),
+            unfollowed: resolved.unfollowed,
+            unfollowed_shape: resolved.unfollowed_shape,
+            prototyped: resolved.followed,
         };
         let mut pending: Vec<(usize, Option<usize>)> = Vec::new();
         if let Some(element) = tree.get(root) {
@@ -696,6 +730,7 @@ impl Template {
                 rich: false,
                 entry: Entry::PlainTextOnly,
                 value_type: None,
+                default: None,
                 digits: Digits::default(),
                 locale: element
                     .attribute("locale")
@@ -714,6 +749,13 @@ impl Template {
                 element: index,
                 box_model: BoxModel::read(tree, index, element, &mut noted),
                 font: Font::read(tree, index, &mut noted),
+                para: Para::read(tree, index, &mut noted),
+                caption: if matches!(class, Class::Field | Class::ExclGroup) {
+                    Caption::read(tree, index, &mut noted)
+                } else {
+                    None
+                },
+                check_button: None,
                 medium: if class == Class::PageArea {
                     Medium::read(tree, index, &mut noted)
                 } else {
@@ -854,7 +896,28 @@ impl Template {
         if self.containers.iter().any(|c| c.occur.varies()) {
             return Some("its template lets a container occur a varying number of times");
         }
+        if self.unfollowed_shape {
+            return Some(
+                "a container or an occur of its template takes a prototype this reader does not \
+                 follow (pages 226-229), so what page 333 tests is not known",
+            );
+        }
         None
+    }
+
+    /// The prototype references the reading did not follow, each with its reason (pages
+    /// 226–229): each element keeps only what it states itself.
+    #[must_use]
+    pub fn prototypes_unfollowed(&self) -> &[Unfollowed] {
+        &self.unfollowed
+    }
+
+    /// Whether any element of the template took what it holds from a prototype (page 229): a
+    /// container's element may then hold less than the container is, the rest copied from
+    /// elsewhere in the packet.
+    #[must_use]
+    pub fn prototyped(&self) -> bool {
+        self.prototyped
     }
 
     /// The container an XFAF form's PDF field name points at (chapter 2, *Field Names*).
@@ -1143,7 +1206,11 @@ fn read_properties(
             "ui" => {
                 container.pictures.edit = picture(tree, child);
                 read_ui(container, tree, property);
+                container.check_button = tree
+                    .child(child, "checkButton")
+                    .map(|button| CheckButton::read(tree, button, noted));
             }
+            "format" => container.pictures.format = picture(tree, child),
             "items" => {
                 let values = property
                     .children
@@ -1159,6 +1226,10 @@ fn read_properties(
                 container.rich |= tree.child(child, "exData").is_some();
                 let kind = property.children.first().and_then(|&kind| tree.get(kind));
                 container.value_type = kind.map(|kind| kind.local.to_string());
+                // Page 182's default; rich text's markup is not a value this reader sets.
+                container.default = kind
+                    .filter(|kind| kind.local != "exData" && !kind.text.is_empty())
+                    .map(|kind| kind.text.clone());
                 container.digits = kind.map_or_default(|kind| Digits::of(kind, noted));
             }
             "validate" => {
@@ -1414,6 +1485,33 @@ mod tests {
         assert!(varying.dynamic().is_some());
         let set = template("<template><subform name=\"r\"><subformSet/></subform></template>");
         assert!(set.dynamic().is_some());
+    }
+
+    /// Page 227, Example 6.4: a field's `font` that uses the prototype `#HELV-RED` is red 10pt
+    /// Helvetica regular, the prototype's attributes and its `fill` inherited (2489-Z06).
+    #[test]
+    fn example_6_4_a_font_prototype_is_used() {
+        let t = template(
+            "<template><subform name=\"r\"><proto><font id=\"HELV-RED\" typeface=\"Helvetica\" \
+             size=\"10pt\" weight=\"normal\" posture=\"normal\"><fill><color value=\"255,0,0\"/>\
+             </fill></font></proto><field name=\"f\"><font use=\"#HELV-RED\"/></field>\
+             </subform></template>",
+        );
+        let field = t.get(1).expect("the field is read");
+        assert_eq!(field.font.typeface, "Helvetica");
+        assert!((field.font.size - 10.0).abs() < 1e-9);
+        assert_eq!(field.font.colour, [255, 0, 0]);
+    }
+
+    /// Page 333 reads the template after its prototypes are resolved (page 225: at load), so a
+    /// subform whose varying `occur` is its prototype's is dynamic (2489-Z06).
+    #[test]
+    fn a_prototype_s_varying_occur_makes_the_template_dynamic() {
+        let t = template(
+            "<template><subform name=\"r\"><proto><subform id=\"P\"><occur max=\"-1\"/>\
+             </subform></proto><subform name=\"s\" use=\"#P\"/></subform></template>",
+        );
+        assert!(t.dynamic().is_some());
     }
 
     /// An `occur` bound or a `decimal`'s digits that are no integer are read as the grammar's
