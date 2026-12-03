@@ -1,0 +1,138 @@
+[
+ {
+  "id": "2488-X01",
+  "kind": "flaky-by-construction",
+  "severity": "medium",
+  "clauses": [
+   "CLAUDE.md principle 1",
+   "ADR 4300"
+  ],
+  "summary": "a_request_between_exchanges_waits_for_the_next_one orders two threads with two 200 ms sleeps. If the asking thread has not reached the gate within the first sleep, its 'still waiting' assertion passes without testing anything. If it then arrives after the exchange has closed, it waits for an exchange that never opens, and join() hangs. Separately, the thread can be woken by notify_all and load `inside` before the closure stores true, which fails the last assertion.",
+  "source": "link.rs:283-295: while_the_host_waits sets Exchange::Open and notify_all before it runs `answer`, and waits only on at_the_gate > 0, which counts threads already inside held(). A thread that has not yet entered held() is not counted.",
+  "code": "crates/confined-transport/tests/exchange_gate.rs:22-49; crates/confined-transport/src/link.rs:260-295",
+  "evidence": "Read at source. The doc comment calls the sleeps 'margins for a scheduler, not the property'. Today, though, they are the only thing that orders the thread against the gate.",
+  "change": "First test: the same test with a 500 ms sleep in the spawned thread before tell_the_host. Today it hangs rather than failing. Then replace the sleeps with a handshake: a test-visible count of threads at the gate, polled until it is 1 before the exchange opens. Set `inside` before the exchange opens, from inside the gate's lock.",
+  "fix_group": "G1 flaky by construction",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2488-X02",
+  "kind": "flaky-by-construction",
+  "severity": "low",
+  "clauses": [
+   "CLAUDE.md principle 1"
+  ],
+  "summary": "a_commit_killed_while_it_writes_leaves_nothing_beside_the_document busy-polls /proc/<child>/fd to catch a 256 MiB write in flight, then asserts `caught`. On a fast disk or a loaded scheduler the child's write and rename can fall between two polls. The test then fails with 'the child finished before its write could be caught', and nothing in the property under test is wrong.",
+  "source": "The race is between the commit's descriptor lifetime and the parent's polling. Neither is controlled.",
+  "code": "crates/pdf-vfs/tests/a_replace.rs:104-160",
+  "evidence": "Read at source. No hook lets the child pause with the replacement open; the `check` closure runs before the temporary file exists (generation.rs:239-250).",
+  "change": "First, a measurement: the test's failure rate under `stress-ng --cpu 32` beside it. Then make the window deterministic. The child can block on a pipe inside a writer the test supplies after the temporary file is open. Failing that, retry the kill up to N times and assert at least one catch, and say so.",
+  "fix_group": "G1 flaky by construction",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2488-X03",
+  "kind": "flaky-by-construction",
+  "severity": "low",
+  "clauses": [
+   "CLAUDE.md principle 1"
+  ],
+  "summary": "The control a_par_iter_walk_stacks_documents_on_a_waiting_thread asserts deepest >= 2. That holds only if rayon's scheduler happens to steal a second document onto a thread waiting inside a decode, and nothing in the test forces that. Its twin's claim that own_threads::map prevents stacking rests on this control having seen the hazard.",
+  "source": "Rayon's work stealing while a join waits is permitted, not promised.",
+  "code": "crates/pdf-model/tests/walks_on_own_threads.rs:104-121",
+  "evidence": "Census A flagged it. I read it at source.",
+  "change": "Force the stacking. Have the decode's inner join block on a barrier that only a second document's start releases, so a par_iter walk must stack. Alternatively, mark the control as a witness that may miss, and say so in its message.",
+  "fix_group": "G1 flaky by construction",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2488-X04",
+  "kind": "skip-reads-as-pass",
+  "severity": "low",
+  "clauses": [
+   "CLAUDE.md principle 1",
+   "ADR 0004"
+  ],
+  "summary": "New sites in the window where a test passes with part or all of its judgement unmade. The new KDirNotify assertions are dropped when dbus-run-session is absent. A new confined test returns when the pdf.js corpus is absent, and its only assertion is that frames are non-empty. launch_path's bands judge nothing, and the gate passes, while PDFVIEWER_LAUNCH_XFA_READ is set. every_warning_is_told's source walk drops an unreadable directory without a word. This is 2311-T06 and 2314-T05's family; these instances are new.",
+  "source": "ADR 0004: no test passes by skipping.",
+  "code": "crates/pdf-vfs-ffi/tests/the_kio_worker.rs:129-133,168-170; crates/viewer-confined/tests/confined.rs:3601-3605; crates/viewer-ui/tests/launch_path.rs:3670-3673,3858-3862; crates/viewer-host/tests/every_warning_is_told.rs:42-45,79; crates/pdf-vfs/tests/a_replace.rs:247-249",
+  "evidence": "Read at source. The census found the rest. Each prints what it skipped, except the source walk.",
+  "change": "First test: run the_kio_worker with PATH lacking dbus-run-session. It passes today. Fold these sites into 2311-T06's single construction: an absent prerequisite is a failure unless a named environment variable states it is accepted. For the instrument mode, the gate should exit with a 'not judged' failure.",
+  "fix_group": "G2 skips",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2488-X05",
+  "kind": "miscitation",
+  "severity": "low",
+  "clauses": [
+   "ISO 32000-1:2008 Annex C (C.2, page size note)",
+   "ISO 32000-2 §14.11.2.1",
+   "ISO 32000-2 §7.7.3.3"
+  ],
+  "summary": "a_page_that_did_not_print_is_named_in_the_jobs_last_word calls a 14 400-unit MediaBox '§14.11.2.1's largest box'. ISO 32000-2 §14.11.2.1 states no maximum: the 14,400-unit figure is ISO 32000-1's Annex C note. The comment also says that at /UserUnit 10 the box is 'two hundred inches a side'. 14400 × 10 / 72 = 2000 inches; 200 inches is the figure at UserUnit 1.",
+  "source": "doc/md/ISO_32000-1_2008.md:37770-37772 ('the maximum should be 14,400 by 14,400 units ... a maximum of 200 by 200 inches'). grep finds no 14 400 in ISO_32000-2_sponsored_EC3.md.",
+  "code": "crates/viewer-qt/src/host/tests.rs:993-1001",
+  "evidence": "Recomputed. The test's behaviour, refusing a page at 600 dpi, still holds at 2000 inches.",
+  "change": "First: a quotes or citation gate that fails on '§14.11.2.1's largest box'. Then correct the comment to cite ISO 32000-1 Annex C, which ISO 32000-2 retired, and to say 2000 inches.",
+  "fix_group": "G4 comments and citations",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2488-X06",
+  "kind": "weak-assertion",
+  "severity": "low",
+  "clauses": [
+   "Adobe Type 1 Font Format ch. 8 (OtherSubrs 3)",
+   "CLAUDE.md principle 1"
+  ],
+  "summary": "upstream_t08_pop_does_not_return_an_othersubrs_result asserts `drawn.map_or(true, |c| c.get(1) != Some(&Line(5,0)))`. It passes on any error and any other outline. So a fixture that no longer loads, or any other evaluator failure, keeps the 'defect still present' signal green. The module header says these reproducers exist to fail when upstream fixes the defect. They should also fail when the defect changes shape.",
+  "source": "The comment states the defect's shape: read-fonts calls subroutine 5 and its rlineto finds one operand. The assertion does not pin that shape.",
+  "code": "crates/pdf-font/src/upstream_defect/tests.rs:322-337",
+  "evidence": "Read at source. The other four reproducers were not read line by line.",
+  "change": "First test: assert the specific error, or the specific wrong outline, that the draft in doc/upstream/read-fonts-othersubrs-pop.md records. A broken fixture then fails rather than passing.",
+  "fix_group": "G3 one-sided assertions",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2488-X07",
+  "kind": "choice-unmarked",
+  "severity": "low",
+  "clauses": [
+   "ISO 32000-2 Table 338 (/Transparent)",
+   "RFC 5280 §4.2.1.13",
+   "CLAUDE.md principle 5"
+  ],
+  "summary": "Values the reference leaves open, pinned with no word that they are choices. The snapshot test asserts the opaque background is [0, 0, 0]: Table 338 says 'an opaque background' and gives no colour, and the comment derives only the opacity. locations/tests.rs refuses 17 names, a bound of 16 that RFC 5280 does not state. a_identity and a_commit pin the '~2' disambiguation suffix and the bidi-control-to-'_' replacement. media_form_clip pins top-left registration, which is ADR 3553's choice and not Table 291's.",
+  "source": "doc/md/ISO_32000-2_sponsored_EC3.md:16044 (Table 338) states opacity only.",
+  "code": "crates/viewer-core/tests/rich_media_snapshot.rs:268-272; crates/pdf-pki/src/x509/locations/tests.rs:175-190; crates/pdf-vfs/tests/a_identity.rs:325,397; crates/pdf-vfs/tests/a_commit.rs:161; crates/pdf-model/tests/media_form_clip.rs:122",
+  "evidence": "Read at source for the snapshot test. The others are census rows (B, D, A), not reread.",
+  "change": "One line per test naming the choice and its ADR, as 2314-T08 asks. No behaviour change.",
+  "fix_group": "G4 comments and citations",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ },
+ {
+  "id": "2488-X08",
+  "kind": "expected-value-not-derived",
+  "severity": "low",
+  "clauses": [
+   "ISO 32000-2 §12.8.4.2",
+   "ETSI EN 319 102-1 clause 5.1.3 (indeterminate)"
+  ],
+  "summary": "the_stores_certificates_build_the_path_clause_4_2_validates pins Level { answer: Indeterminate, decided_by: Certificate, certificate: None, total_passed: true }. The comment derives total_passed and Annex A's Advanced type. It does not say why the answer is Indeterminate decided by the certificate requirement. So that half of the struct is the program's own output frozen.",
+  "source": "Comment at level/tests.rs:1007-1013.",
+  "code": "crates/pdf-signature/src/verdict/level/tests.rs:1014-1030",
+  "evidence": "Read at source. The fixture's signer states no QC statement (doc at :1153). The likely reason is the qualified-certificate requirement, but the test does not say so.",
+  "change": "Name the requirement and clause that yields Indeterminate. Add a control with a QC statement that moves the answer, so the field is judged and not frozen.",
+  "fix_group": "G3 one-sided assertions",
+  "execution": "not run: read-only round, no cargo (brief section 1)",
+  "remaining": ""
+ }
+]
