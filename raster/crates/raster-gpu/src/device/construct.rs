@@ -388,7 +388,7 @@ impl Device {
                 adapter_selection,
                 device_creation,
             },
-            _lifetime: lifetime,
+            lifetime: std::sync::Arc::new(lifetime),
         })
     }
 

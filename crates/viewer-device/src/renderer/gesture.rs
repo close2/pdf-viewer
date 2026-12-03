@@ -518,7 +518,7 @@ fn a_zoom_gesture_out_counts_what_each_refresh_put_up() {
                         waited.as_secs_f64() * 1e3,
                         done.cost.total.as_secs_f64() * 1e3
                     );
-                    spare = Some(done.textures);
+                    spare = done.textures;
                     shown = Some(done.pages);
                 }
                 Finished::Page(page) => proxies.keep(page),

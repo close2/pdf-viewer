@@ -7,10 +7,21 @@
 //! A test calls [`install`] before its first device, and every device it makes is covered from then
 //! on, however many it makes and on whatever thread. Included by `#[path]` beside `gpu_lock.rs`, in
 //! a crate that depends on `raster-gpu` (directly or as `render_raster`'s re-export).
+//!
+//! **It can also say what a device still held when its lifetime section ended** (ADR 4313). A test
+//! that hands [`watch`] a handle on a device's `wgpu` device has, from [`at_lifetime_end`], the
+//! device allocator's live allocations at the moment the section ended, and compares them with
+//! [`held`] afterwards: any difference is device memory freed, or allocated, outside the section —
+//! outside the lock, on this card. The record is the process's, so a test that reads it runs in a
+//! process of its own, as nextest runs every test.
 
 #![allow(
     dead_code,
     reason = "each including test uses the part it needs, and a #[path] module is compiled per crate"
+)]
+#![allow(
+    clippy::panic,
+    reason = "a backend that makes no allocator report stops the test that reads one, by name"
 )]
 #![allow(
     unused_qualifications,
@@ -18,6 +29,7 @@
 )]
 
 use std::cell::RefCell;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use raster_gpu::{DeviceWork, Section, SectionHook};
@@ -45,6 +57,11 @@ impl SectionHook for LockEachSection {
     }
 
     fn end(&self, section: Section) {
+        if section.work == DeviceWork::Lifetime
+            && let Some(device) = locked(&WATCHED).as_ref()
+        {
+            *locked(&AT_END) = Some(held(device));
+        }
         if section.device_type != raster_gpu::wgpu::DeviceType::Cpu {
             super::gpu_lock::leave();
             if section.work != DeviceWork::Lifetime
@@ -71,4 +88,56 @@ pub(crate) fn install() {
     if super::gpu_lock::lock_file().is_some() && !raster_gpu::section_hook_installed() {
         drop(raster_gpu::install_section_hook(Box::new(LockEachSection)));
     }
+}
+
+/// What a device's allocator holds at one moment: its live allocations, and their bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Held {
+    /// How many allocations are live.
+    pub(crate) allocations: usize,
+    /// Their bytes, as the allocator counts them.
+    pub(crate) bytes: u64,
+}
+
+/// What `device`'s allocator holds now.
+///
+/// # Panics
+///
+/// Where the backend makes no allocator report (`wgpu`'s GL backend): the report is the
+/// instrument, and a test that cannot read it must not pass.
+pub(crate) fn held(device: &raster_gpu::wgpu::Device) -> Held {
+    let Some(report) = device.generate_allocator_report() else {
+        panic!(
+            "this adapter's backend makes no allocator report, so what a device holds cannot be \
+             read here; run on Vulkan (WGPU_BACKEND=vulkan)"
+        )
+    };
+    Held {
+        allocations: report.allocations.len(),
+        bytes: report.total_allocated_bytes,
+    }
+}
+
+/// The device whose allocations are read when a lifetime section ends.
+static WATCHED: Mutex<Option<raster_gpu::wgpu::Device>> = Mutex::new(None);
+/// What [`WATCHED`] held when the last lifetime section ended since [`watch`].
+static AT_END: Mutex<Option<Held>> = Mutex::new(None);
+
+/// A test's lock of one of the records; a test that panicked while holding it left a record that
+/// is still the record.
+fn locked<T>(record: &Mutex<T>) -> MutexGuard<'_, T> {
+    record.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Reads `device`'s allocations at the end of every lifetime section from now on, and forgets the
+/// last reading.
+pub(crate) fn watch(device: raster_gpu::wgpu::Device) {
+    *locked(&WATCHED) = Some(device);
+    *locked(&AT_END) = None;
+}
+
+/// What the watched device held when a lifetime section last ended, or `None` where none has
+/// ended since [`watch`].
+pub(crate) fn at_lifetime_end() -> Option<Held> {
+    *locked(&AT_END)
 }

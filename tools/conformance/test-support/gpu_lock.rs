@@ -388,6 +388,39 @@ impl Drop for Hold {
     }
 }
 
+/// A device no section hook covers — vello's, in a cross-backend test — and the hold that covers
+/// its life instead, from before its bring-up until after it is released (ADR 4317).
+///
+/// **One value, so that the hold cannot be let go while the device lives.** A hold kept as a local
+/// beside a device that a closure took away is released when the local's function returns, and the
+/// device then draws and is dropped with no hold at all. The device is declared first, so it is
+/// released first; and it is reached only through [`Self::device`], a method, so that a closure
+/// that uses it captures the whole value rather than the one field it names.
+pub(crate) struct HeldDevice<T> {
+    device: T,
+    _hold: Hold,
+}
+
+impl<T> HeldDevice<T> {
+    /// Takes the hold unless the environment pins a processor's adapter, then brings the device
+    /// up inside it; a bring-up that fails releases the hold with its error.
+    pub(crate) fn bring_up<E>(
+        label: &'static str,
+        bring_up: impl FnOnce() -> Result<T, E>,
+    ) -> Result<Self, E> {
+        let hold = Hold::unless_software(label);
+        bring_up().map(|device| Self {
+            device,
+            _hold: hold,
+        })
+    }
+
+    /// The device, for as long as the hold covers it.
+    pub(crate) fn device(&mut self) -> &mut T {
+        &mut self.device
+    }
+}
+
 /// Leaves the hang marker where a hardware section that began at `began` ran past the bound.
 ///
 /// Each section is timed on its own rather than the process's outermost hold, because the

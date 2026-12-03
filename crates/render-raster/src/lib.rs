@@ -47,22 +47,40 @@ pub use video::VideoCost;
 ///
 /// The formula is [`QuorraRasterizer::convert_picture`]'s, the same pass, so the oracle
 /// comparison of ADR 3529 holds of what the window shows. The pass is compiled at the first
-/// picture and never at bring-up. The sink holds handles to the device it was taken from, so it is
-/// dropped no later than the window or rasterizer that made it, which holds the device's lock.
+/// picture and never at bring-up. The sink holds handles to the device it was taken from and a
+/// share of that device's lifetime section, so the section lasts until the sink's texture is
+/// released, whether the sink is dropped before the window or rasterizer that made it or after
+/// (ADR 4313).
 #[derive(Debug)]
 pub struct VideoSink {
+    parts: raster_gpu::InSection<SinkParts>,
+}
+
+/// What a [`VideoSink`] holds on the device.
+#[derive(Debug)]
+struct SinkParts {
     gpu: raster_gpu::wgpu::Device,
     queue: raster_gpu::wgpu::Queue,
     pass: Option<video::VideoPass>,
 }
 
 impl VideoSink {
-    fn new(gpu: raster_gpu::wgpu::Device, queue: raster_gpu::wgpu::Queue) -> Self {
+    fn new(device: &raster_gpu::Device) -> Self {
+        let (gpu, queue) = device.wgpu();
         Self {
-            gpu,
-            queue,
-            pass: None,
+            parts: device.in_section(SinkParts {
+                gpu: gpu.clone(),
+                queue: queue.clone(),
+                pass: None,
+            }),
         }
+    }
+
+    /// The device the sink converts on, for a host that makes a texture to draw the kept one
+    /// beside, or a harness that asks the device what it holds.
+    #[must_use]
+    pub fn device(&self) -> &raster_gpu::wgpu::Device {
+        &self.parts.gpu
     }
 
     /// Converts `planes` by `conversion` into the kept texture and answers it with what recording
@@ -84,13 +102,13 @@ impl VideoSink {
             }
             .into());
         }
-        let pass = match &mut self.pass {
+        let SinkParts { gpu, queue, pass } = &mut *self.parts;
+        let pass = match pass {
             Some(pass) => pass,
-            empty => empty.insert(
-                video::VideoPass::compile(&self.gpu).map_err(QuorraRasterError::VideoDevice)?,
-            ),
+            empty => empty
+                .insert(video::VideoPass::compile(gpu).map_err(QuorraRasterError::VideoDevice)?),
         };
-        pass.convert_on_device(&self.gpu, &self.queue, planes, conversion)
+        pass.convert_on_device(gpu, queue, planes, conversion)
             .map_err(QuorraRasterError::VideoDevice)
     }
 
@@ -102,11 +120,11 @@ impl VideoSink {
     ///
     /// [`QuorraRasterError::VideoDevice`] where nothing was converted, or the device refused.
     pub fn read_back(&self) -> Result<Raster, QuorraRasterError> {
-        let pass = self.pass.as_ref().ok_or_else(|| {
+        let pass = self.parts.pass.as_ref().ok_or_else(|| {
             QuorraRasterError::VideoDevice("no picture has been converted".to_owned())
         })?;
         let (data, width, height) = pass
-            .read_kept(&self.gpu, &self.queue)
+            .read_kept(&self.parts.gpu, &self.parts.queue)
             .map_err(QuorraRasterError::VideoDevice)?;
         Ok(Raster {
             width,
@@ -119,7 +137,7 @@ impl VideoSink {
     /// The texture the last picture was converted into, where one was.
     #[must_use]
     pub fn texture(&self) -> Option<&raster_gpu::wgpu::Texture> {
-        self.pass.as_ref().and_then(video::VideoPass::kept)
+        self.parts.pass.as_ref().and_then(video::VideoPass::kept)
     }
 }
 
@@ -185,6 +203,27 @@ pub enum QuorraRasterError {
     /// named inside.
     #[error("the device's video conversion: {0}")]
     VideoDevice(String),
+    /// A window layer asked for past the side the adapter's textures can have, refused before
+    /// the device was asked (ADR 4316).
+    #[error("the {width}x{height} layer \"{label}\" is past this adapter's {limit}-pixel side")]
+    LayerTooLarge {
+        /// What the layer was for.
+        label: String,
+        /// The width asked for, in pixels.
+        width: u32,
+        /// The height asked for, in pixels.
+        height: u32,
+        /// The adapter's largest texture side, in pixels.
+        limit: u32,
+    },
+    /// The device refused a window layer's texture within its own limits, named inside.
+    #[error("the device refused the layer \"{label}\": {reason}")]
+    LayerDevice {
+        /// What the layer was for.
+        label: String,
+        /// What the device's error scope caught.
+        reason: String,
+    },
 }
 
 /// raster's options as *this host* asks for them: [`raster_gpu::Options::default`] with the one
@@ -249,8 +288,10 @@ pub struct QuorraRasterizer {
     launch: Option<raster_gpu::LaunchSteps>,
     medium: Medium,
     caches: cache::ResourceCaches,
-    /// The window frame [`QuorraRasterizer::rasterize_frame`] last drew, kept for the next one.
-    slot: present::FrameSlot,
+    /// The window frame [`QuorraRasterizer::rasterize_frame`] last drew, kept for the next one,
+    /// inside the device's lifetime section because its retained scene holds device buffers
+    /// (ADR 4313).
+    slot: raster_gpu::InSection<present::FrameSlot>,
     last: FrameCost,
     /// See [`QuorraRasterizer::last_clip_residue`].
     residue: (u32, u32),
@@ -259,8 +300,9 @@ pub struct QuorraRasterizer {
     phases: Vec<(&'static str, std::time::Duration)>,
     /// See [`QuorraRasterizer::last_counters`].
     counters: raster_gpu::Counters,
-    /// The video conversion's pass, compiled on the first picture (ADR 3529).
-    video: Option<video::VideoPass>,
+    /// The video conversion's pass, compiled on the first picture (ADR 3529), inside the device's
+    /// lifetime section because it holds textures and buffers there (ADR 4313).
+    video: raster_gpu::InSection<Option<video::VideoPass>>,
     /// See [`QuorraRasterizer::last_video_cost`].
     video_cost: VideoCost,
 }
@@ -308,18 +350,19 @@ impl QuorraRasterizer {
         // machine may have exactly one usable backend and why `wgpu` panics rather than saying
         // so. `Device::headless` would make its own over every backend there is.
         let (instance, launch) = QuorraWindowRenderer::instance_timed();
+        let device = raster_gpu::Device::headless_on_launch(&instance, options)?;
         Ok(Self {
-            device: raster_gpu::Device::headless_on_launch(&instance, options)?,
+            slot: device.in_section(present::FrameSlot::default()),
+            video: device.in_section(None),
+            device,
             launch,
             medium: Medium::PAGE_ONLY,
             caches: cache::ResourceCaches::new(),
-            slot: present::FrameSlot::default(),
             last: FrameCost::default(),
             residue: (0, 0),
             functions: FunctionPaints::default(),
             phases: Vec::new(),
             counters: raster_gpu::Counters::default(),
-            video: None,
             video_cost: VideoCost::default(),
         })
     }
@@ -347,7 +390,7 @@ impl QuorraRasterizer {
             .into());
         }
         let (gpu, queue) = self.device.wgpu();
-        let pass = match &mut self.video {
+        let pass = match &mut *self.video {
             Some(pass) => pass,
             empty => empty
                 .insert(video::VideoPass::compile(gpu).map_err(QuorraRasterError::VideoDevice)?),
@@ -365,12 +408,11 @@ impl QuorraRasterizer {
     }
 
     /// A sink that converts pictures into a texture kept on this rasterizer's device, for a test
-    /// that compares it with [`Self::convert_picture`] (ADR 3538). It holds the device's handles:
-    /// drop it before the rasterizer.
+    /// that compares it with [`Self::convert_picture`] (ADR 3538). It shares the device's
+    /// lifetime section, so it may be dropped before the rasterizer or after (ADR 4313).
     #[must_use]
     pub fn video_sink(&self) -> VideoSink {
-        let (gpu, queue) = self.device.wgpu();
-        VideoSink::new(gpu.clone(), queue.clone())
+        VideoSink::new(&self.device)
     }
 
     /// What the last [`QuorraRasterizer::convert_picture`] cost, on the device and in reading back.

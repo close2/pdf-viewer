@@ -118,9 +118,15 @@ fn draw_whole_page(
         // The chrome lane needs a target even where there is no chrome to draw, and
         // `Target::Texture` wants one sized exactly to the frame — so a page of another shape
         // costs one texture and every page of one document costs one between them.
-        _ => renderer.layer_texture("a retained page's unused chrome", width, height),
+        _ => match renderer.layer_texture("a retained page's unused chrome", width, height) {
+            Ok(texture) => texture,
+            Err(problem) => return Some(Err(problem)),
+        },
     };
-    let texture = renderer.layer_texture("a retained page", width, height);
+    let texture = match renderer.layer_texture("a retained page", width, height) {
+        Ok(texture) => texture,
+        Err(problem) => return Some(Err(problem)),
+    };
     let placed = [(&page.list, target)];
     let drawn = renderer.render(
         PresentFrame {
@@ -231,7 +237,9 @@ fn draw_whole_page_on_the_processor(
         Err(problem) if crate::compose::was_interrupted(&problem) => return Drawn::Taken,
         Err(_) => return Drawn::Refused,
     };
-    let texture = renderer.layer_texture("a retained page", target.width, target.height);
+    let Ok(texture) = renderer.layer_texture("a retained page", target.width, target.height) else {
+        return Drawn::Refused;
+    };
     let uploaded = renderer.render_page_only(
         PresentFrame {
             width: target.width,

@@ -110,7 +110,12 @@ pub(super) fn processor_half(
     // because a window's pixels have one path and this is it — and it is the whole arrangement's
     // raster since ADR 0442, because a column the device refused is still a column.
     let looked_at = |assembly: &crate::compose::Assembly| {
-        let pair = Pair::new(renderer, width, height);
+        // A pair the device will not make is a look the window goes without, for the reason
+        // below: the frame's own pair was made at this size, so this is a device that has run
+        // short, and the frame's upload says so (ADR 4316).
+        let Ok(pair) = Pair::new(renderer, width, height) else {
+            return;
+        };
         let uploaded = renderer.render(
             PresentFrame {
                 width,

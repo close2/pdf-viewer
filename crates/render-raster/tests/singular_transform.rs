@@ -263,16 +263,41 @@ fn backends() -> Vec<Backend> {
         )),
         Err(why) => println!("  omitted: raster has no device here ({why})"),
     }
-    let _vello_lock = gpu_lock::Hold::unless_software("vello-device");
-    match render_gpu::GpuRasterizer::new_headless() {
+    // The hold goes with the device into its closure, so that vello draws and is released
+    // inside it whether raster's device came up or not (ADR 4317).
+    match gpu_lock::HeldDevice::bring_up("vello-device", render_gpu::GpuRasterizer::new_headless) {
         Ok(mut gpu) => backends.push((
             "vello",
-            Box::new(move |list, target| gpu.rasterize(list, target).expect("a vello raster")),
+            Box::new(move |list, target| {
+                gpu.device()
+                    .rasterize(list, target)
+                    .expect("a vello raster")
+            }),
         )),
         Err(why) => println!("  omitted: vello has no device here ({why})"),
     }
 
     backends
+}
+
+/// **vello's hold lasts as long as vello's device** (2479-K02, ADR 4317): with raster's arm gone,
+/// and with it raster's section, the process still holds the lock while vello's arm is alive, and
+/// lets it go with the arm.
+#[test]
+fn vellos_hold_lasts_as_long_as_its_device() {
+    if gpu_lock::lock_file().is_none() || gpu_lock::environment_pins_software() {
+        println!("  no lock on this machine or a processor's adapter pinned: nothing is held");
+        return;
+    }
+    let mut drawn = backends();
+    drawn.retain(|(name, _)| *name == "vello");
+    assert_eq!(drawn.len(), 1, "vello's arm is here");
+    assert!(
+        gpu_lock::held_now(),
+        "vello's device is alive and the process holds no lock for it"
+    );
+    drop(drawn);
+    assert!(!gpu_lock::held_now(), "the hold outlived vello's device");
 }
 
 /// Total ink over a raster, in device pixels, against the white medium.

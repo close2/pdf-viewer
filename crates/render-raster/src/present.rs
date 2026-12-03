@@ -812,15 +812,17 @@ impl FrameCost {
 #[derive(Debug)]
 struct Lane {
     caches: crate::cache::ResourceCaches,
-    slot: FrameSlot,
+    /// Inside the device's lifetime section, because a retained scene holds device buffers
+    /// (ADR 4313).
+    slot: raster_gpu::InSection<FrameSlot>,
 }
 
 impl Lane {
-    /// An empty lane: no scene held and nothing cached.
-    fn new() -> Self {
+    /// An empty lane on `device`: no scene held and nothing cached.
+    fn new(device: &raster_gpu::Device) -> Self {
         Self {
             caches: crate::cache::ResourceCaches::new(),
-            slot: FrameSlot::default(),
+            slot: device.in_section(FrameSlot::default()),
         }
     }
 }
@@ -1015,11 +1017,11 @@ impl QuorraWindowRenderer {
                 recorder.record(error.to_string());
             }));
         Self {
+            page: Lane::new(&device),
+            chrome: Lane::new(&device),
+            uploads: Lane::new(&device),
             device,
             medium: Medium::WINDOW,
-            page: Lane::new(),
-            chrome: Lane::new(),
-            uploads: Lane::new(),
             last: FrameCost::default(),
             functions: FunctionPaints::default(),
             phases: Vec::new(),
@@ -1348,24 +1350,57 @@ impl QuorraWindowRenderer {
     /// unpresentable without the second. Asked for here, once, so that no host has to know.
     ///
     /// The format is the one `Target::Texture` renders in and the one a layer must be.
-    #[must_use]
-    pub fn layer_texture(&self, label: &str, width: u32, height: u32) -> raster_gpu::wgpu::Texture {
+    ///
+    /// **Checked against the adapter before it is made, and made inside an error scope** (ADR
+    /// 4316): a size past the adapter's side is a validation error the device would otherwise
+    /// report to nobody but the uncaptured handler, where a host reads it after its next present
+    /// as though that present had failed.
+    ///
+    /// # Errors
+    ///
+    /// [`QuorraRasterError::LayerTooLarge`] for a side past
+    /// [`raster_gpu::Limits::max_target_size`], and [`QuorraRasterError::LayerDevice`] for what
+    /// the device refused within it.
+    pub fn layer_texture(
+        &self,
+        label: &str,
+        width: u32,
+        height: u32,
+    ) -> Result<raster_gpu::wgpu::Texture, QuorraRasterError> {
+        let limit = self.device.limits().max_target_size;
+        if width > limit || height > limit {
+            return Err(QuorraRasterError::LayerTooLarge {
+                label: label.to_owned(),
+                width,
+                height,
+                limit,
+            });
+        }
         let (gpu, _) = self.device.wgpu();
-        gpu.create_texture(&raster_gpu::wgpu::TextureDescriptor {
-            label: Some(label),
-            size: raster_gpu::wgpu::Extent3d {
-                width: width.max(1),
-                height: height.max(1),
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: raster_gpu::wgpu::TextureDimension::D2,
-            format: raster_gpu::wgpu::TextureFormat::Rgba8Unorm,
-            usage: raster_gpu::wgpu::TextureUsages::RENDER_ATTACHMENT
-                | raster_gpu::wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        })
+        let (texture, refused) = crate::video::captured(gpu, || {
+            gpu.create_texture(&raster_gpu::wgpu::TextureDescriptor {
+                label: Some(label),
+                size: raster_gpu::wgpu::Extent3d {
+                    width: width.max(1),
+                    height: height.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: raster_gpu::wgpu::TextureDimension::D2,
+                format: raster_gpu::wgpu::TextureFormat::Rgba8Unorm,
+                usage: raster_gpu::wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | raster_gpu::wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        });
+        match refused {
+            None => Ok(texture),
+            Some(reason) => Err(QuorraRasterError::LayerDevice {
+                label: label.to_owned(),
+                reason,
+            }),
+        }
     }
 
     /// A sink that converts a clip's pictures into a texture kept on this window's device, drawn
@@ -1373,8 +1408,16 @@ impl QuorraWindowRenderer {
     /// window's, as [`Self::medium_texture`] is, and dropped with the window.
     #[must_use]
     pub fn video_sink(&self) -> crate::VideoSink {
-        let (gpu, queue) = self.device.wgpu();
-        crate::VideoSink::new(gpu.clone(), queue.clone())
+        crate::VideoSink::new(&self.device)
+    }
+
+    /// `value` kept inside this renderer's device's lifetime section (ADR 4313): the section, and
+    /// the hold a hook takes for it, lasts until `value` is released, wherever its owner releases
+    /// it. A host keeps here each texture it has of this device — [`Self::layer_texture`]'s,
+    /// [`Self::medium_texture`]'s, a frame's pair — and each channel that carries them.
+    #[must_use]
+    pub fn in_section<T>(&self, value: T) -> raster_gpu::InSection<T> {
+        self.device.in_section(value)
     }
 
     /// One opaque texel of the window's medium, for a host to put under everything else.

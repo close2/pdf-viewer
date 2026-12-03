@@ -38,8 +38,13 @@ pub(super) fn spawn(
     idle: Idle,
     waker: Option<crate::Wake>,
 ) -> Link {
+    // Both ends this function keeps are inside the device's lifetime section (ADR 4313): a job
+    // still queued when the thread stops early carries a pair to reuse, and the thread's
+    // closure releases what it captured after the renderer, which is after the device.
     let (jobs, incoming) = channel::<Job>();
+    let incoming = renderer.in_section(incoming);
     let (outgoing, done) = channel::<Finished>();
+    let (outgoing, done) = (renderer.in_section(outgoing), renderer.in_section(done));
     // A spawn this machine refuses is a machine with no thread to spare, and the window then
     // presents whatever it has and asks for frames nobody answers — which is what
     // `Link::jobs.send` failing already means, so there is one path rather than two.
@@ -475,6 +480,51 @@ mod tests {
             look: None,
             build_ahead: None,
         }
+    }
+
+    /// **What the window never collected is released inside the device's lifetime section**
+    /// (2479-K01, ADR 4313): the device goes with the render thread at the join, and the
+    /// channel's textures are released before the section ends rather than after it.
+    ///
+    /// The test waits for the first wake only. The thread sends nothing that wakes the window
+    /// before the job's frame (or a look at it, `Finished::Partial`), and each of those carries a
+    /// pair, so whatever has landed by then holds textures in the channel. The sharp pass is idle
+    /// work that a prediction may decline under load, so the test does not wait for it; where it
+    /// has landed by the drop, its texture is in the channel too and is held to the same rule.
+    #[test]
+    fn what_the_window_never_collected_is_released_inside_the_section() {
+        super::super::gpu_lock_hook::install();
+        let Ok(renderer) = QuorraWindowRenderer::new_headless() else {
+            panic!("no adapter for raster — this test does not skip");
+        };
+        let device = renderer.video_sink().device().clone();
+        let idle = Idle {
+            proxy_pages: 0,
+            supersample: 2,
+            coverage: crate::lane::CoverageChoice::Auto,
+            interrupt: Arc::default(),
+        };
+        let (wake, woken) = std::sync::mpsc::channel();
+        let waker = crate::Wake::new(move || {
+            // A test that stopped listening has its answer already.
+            let _ = wake.send(());
+        });
+        let link = spawn(renderer, idle, Some(waker));
+        let list = lines();
+        assert!(link.jobs.send(job(placed(&list, 1.0))).is_ok());
+        assert!(
+            woken.recv_timeout(Duration::from_mins(5)).is_ok(),
+            "the job's frame never landed"
+        );
+        super::super::gpu_lock_hook::watch(device.clone());
+        drop(link);
+        let at_end = super::super::gpu_lock_hook::at_lifetime_end()
+            .expect("the device's lifetime section ended with the render thread");
+        assert_eq!(
+            at_end,
+            super::super::gpu_lock_hook::held(&device),
+            "device memory was freed after the device's lifetime section ended"
+        );
     }
 
     /// **A window opened zoomed steps without sending its lines once the view has been still**
