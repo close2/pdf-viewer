@@ -1903,11 +1903,9 @@ fn prepare_metadata(
                 .map(|bytes| bytes.to_vec())
         })
     {
-        // ISO 14289's identification does not cross an archival conversion this program does not
-        // yet show keeps the part (ADR 4346, review 2505's P09): the converter settles the claim
-        // from what it wrote, and names the loss.
-        let held = pdf_model::pdfua::without_identification(&held)
-            .map_err(|_| Because::NotBuiltYet(PACKET_NOT_EDITABLE))?;
+        // ISO 14289's identification is the producer's and stays here: whether it crosses the
+        // conversion is decided once every rewrite is known (`super::super::accessibility`,
+        // ADR 4369), and cut where the packet is written.
         let restated = if schema_wanted {
             xmp::restate(&held, &IDENTIFICATION_URIS, &schema)
                 .map_err(|_| Because::NotBuiltYet(PACKET_NOT_EDITABLE))?

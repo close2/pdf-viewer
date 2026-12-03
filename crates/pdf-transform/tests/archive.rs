@@ -17406,6 +17406,8 @@ mod jpx_drawn_box;
 mod packet_pages;
 #[path = "archive/packet_removed.rs"]
 mod packet_removed;
+#[path = "archive/pdf_ua.rs"]
+mod pdf_ua;
 #[path = "archive/photographed.rs"]
 mod photographed;
 #[path = "archive/reader_resources.rs"]

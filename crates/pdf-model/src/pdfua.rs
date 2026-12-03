@@ -183,15 +183,33 @@ pub enum Unshown {
          brought into line (ISO 14289-1 7.1, ISO 14289-2 8.2.2)"
     )]
     RedactedContentUnreconciled,
-    /// An archival conversion rewrote the document, and this program does not yet show that its
-    /// rewrites — pages photographed, annotations removed, marks relocated — keep the part
-    /// (review 2505's P09 and P10).
+    /// An archival conversion replaced a page's content with a photograph of it. The page is
+    /// photographed only where the file states its text nowhere a reader can name it, so no
+    /// alternate description of the photograph can be written without inventing it (part 1
+    /// section 7.3, part 2 section 8.2.5.28.2), and the elements that named the page's content no
+    /// longer name anything on it (part 1 section 7.1, part 2 section 8.2.2).
     #[error(
-        "an archival conversion rewrote the document, and its rewrites are not yet shown to keep \
-         the part (pages photographed and annotations removed are not reconciled with the \
-         structure tree)"
+        "an archival conversion replaced a page's content with a photograph of it, whose text the \
+         file states nowhere, so the photograph has no alternate description and the page's \
+         elements name nothing on it (ISO 14289-1 7.1 and 7.3, ISO 14289-2 8.2.2 and 8.2.5.28.2)"
     )]
-    ArchivalConversion,
+    PagePhotographed,
+    /// An archival conversion made a rewrite that changes something the part reads.
+    #[error("an archival conversion made the rewrite `{rewrite}`, which changes {reads}")]
+    ArchivalRewrite {
+        /// The rewrite, by the stable word the conversion's report names it with.
+        rewrite: &'static str,
+        /// What of the part it changes, with the clause that reads it.
+        reads: &'static str,
+    },
+    /// The document does not meet the part it claims, as [`check`] reads it, so a writer that
+    /// changes nothing the part reads still cannot carry the claim into its output (doc/todo/81:
+    /// a file never claims a part it does not meet).
+    #[error(
+        "the document does not meet the part it claims, as its own dictionaries state it, so the \
+         output cannot claim it either"
+    )]
+    PartNotMet,
 }
 
 /// How a removed identification left the output.
@@ -345,18 +363,6 @@ fn output_packet(
     };
     let packet = document.decoded_stream_data(&stream)?;
     Some((id, stream.dict.clone(), packet.to_vec()))
-}
-
-/// `packet` with the identification's properties cut from it and every other byte kept.
-///
-/// For a writer that edits the packet in steps of its own and settles the claim afterwards from
-/// what it wrote — the archive's conversion.
-///
-/// # Errors
-///
-/// [`xmp::WriteError`], as [`xmp::remove`] answers it, with the packet untouched.
-pub fn without_identification(packet: &[u8]) -> Result<Vec<u8>, xmp::WriteError> {
-    xmp::remove(packet, &identification())
 }
 
 /// The decoded packet of `document`'s catalog `/Metadata`, for a writer that carries it into a file
