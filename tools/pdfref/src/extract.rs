@@ -109,6 +109,16 @@ impl Extractor {
         }
     }
 
+    /// Where the executable is: `mupdf`'s is the one [`crate::Reference::program_path`] names, so
+    /// the text a run reads and the pages it draws come from one `mutool` (ADR 4309).
+    #[must_use]
+    pub fn program_path(self) -> PathBuf {
+        match self {
+            Self::PopplerBoxes => self.program().into(),
+            Self::MuPdfText => crate::Reference::MuPdf.program_path(),
+        }
+    }
+
     /// Package providing it, for error messages that are actionable.
     #[must_use]
     pub fn package_hint(self) -> &'static str {
@@ -123,7 +133,7 @@ impl Extractor {
     pub fn is_available(self) -> bool {
         // Spawning is the test, not the exit status, as `Reference::is_available` explains:
         // `mutool` with no subcommand exits non-zero while being perfectly present.
-        Command::new(self.program())
+        Command::new(self.program_path())
             .arg("-v")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -134,7 +144,7 @@ impl Extractor {
     /// The extractor's own version string, part of every cache key.
     #[must_use]
     pub fn version(self) -> Option<String> {
-        let output = Command::new(self.program()).arg("-v").output().ok()?;
+        let output = Command::new(self.program_path()).arg("-v").output().ok()?;
         // Both print their version to stderr, like their rendering siblings.
         let text = if output.stdout.is_empty() {
             &output.stderr
@@ -182,7 +192,7 @@ impl Extractor {
     fn build_command(self, pdf: &Path, page: u32, output: &Path) -> Command {
         match self {
             Self::PopplerBoxes => {
-                let mut command = Command::new(self.program());
+                let mut command = Command::new(self.program_path());
                 command
                     .arg("-bbox")
                     .arg("-cropbox")
@@ -196,7 +206,7 @@ impl Extractor {
                 command
             }
             Self::MuPdfText => {
-                let mut command = Command::new(self.program());
+                let mut command = Command::new(self.program_path());
                 command
                     .arg("draw")
                     .arg("-q")

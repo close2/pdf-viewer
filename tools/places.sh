@@ -59,6 +59,12 @@
 # (`crates/pdf-sandbox/tests/t88_conformance.rs`, `doc/third-party-data.md`).
 : "${T88_CONFORMANCE_DATA:=$PDF_VIEWER_AGENT/specs/T.88/Software/conf/JBIG2_ConformanceData-A20180829}"
 
+# The `mupdf` the oracle's held lists are read against, 1.28.0 with colour management, built here by
+# `tools/build-mupdf.sh` and pinned by hash; the oracle walk's callers hand its `install/bin/mutool`
+# to the walk as `PDFREF_MUTOOL`, so that which `mutool` a walk draws on is never `PATH`'s order
+# (ADR 4309).
+: "${PDF_VIEWER_MUPDF:=$PDF_VIEWER_SCRATCH/mupdf-1.28.0}"
+
 # The Ghent PDF Output Suite 5.0, which its licence keeps out of the tree: `tools/fetch-gwg.sh`
 # unpacks it here, pinned by hash, the way the other corpora under doc/corpora/ are submodules
 # (`doc/gwg-output-suite-provenance.md`, ADR 2728). The default is the tree's own doc/corpora/,

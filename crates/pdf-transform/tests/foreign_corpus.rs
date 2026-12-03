@@ -570,7 +570,7 @@ fn poppler_says_tagged(path: &Path, work: &Path) -> Option<bool> {
 fn show(path: &Path, object_path: &str, work: &Path) -> Option<String> {
     let out = work.join("show.txt");
     let status = run_within(
-        Command::new("mutool")
+        Command::new(Reference::MuPdf.program_path())
             .arg("show")
             .arg("-o")
             .arg(&out)

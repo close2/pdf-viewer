@@ -47,6 +47,9 @@ root=$(dirname "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --path-forma
 # Every machine-local place below is `tools/places.sh`'s, each overridable by the environment
 # (ADR 2656).
 . "$(dirname "${BASH_SOURCE[0]}")/places.sh"
+# Every walk that runs `mutool` as a reference draws on the pinned build `tools/build-mupdf.sh`
+# makes, handed over by the one setting `pdfref` reads rather than found on `PATH` (ADR 4309).
+export PDFREF_MUTOOL="${PDFREF_MUTOOL:-$PDF_VIEWER_MUPDF/install/bin/mutool}"
 wt=$BATCH_WORKTREE
 log=$BATCH_GATES_LOG
 

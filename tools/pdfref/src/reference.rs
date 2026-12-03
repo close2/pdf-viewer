@@ -36,6 +36,10 @@ use crate::{HarnessError, png_io};
 /// anyway, and a corpus holds files written to make a reader loop.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The environment variable naming the `mutool` a run draws `mupdf` with, read by
+/// [`Reference::program_path`] (ADR 4309).
+pub const MUTOOL_SETTING: &str = "PDFREF_MUTOOL";
+
 /// An external reference renderer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
@@ -211,7 +215,13 @@ impl Reference {
         }
     }
 
-    /// Where the executable is, which for our own renderer is not `PATH`.
+    /// Where the executable is, which for our own renderer and for `mupdf` is not `PATH`.
+    ///
+    /// `mupdf` is named by `PDFREF_MUTOOL` when it is set: the `mutool` the held lists are read
+    /// against is a pinned build with colour management, made in user space beside a
+    /// distribution's package built without it, so which of the two a run draws on is one
+    /// setting the walk prints and never the order of `PATH` (ADR 4309). Unset, it is the
+    /// `mutool` on `PATH`, and a walk that needs colour management says so when that one has none.
     ///
     /// `pdfref-hayro` is built by this workspace, so it sits beside whatever is running, and
     /// `pdf_sandbox::beside::program` finds it there: beside the executable, one directory up,
@@ -221,6 +231,11 @@ impl Reference {
     /// Cargo will not rebuild another package's binaries for you.
     #[must_use]
     pub fn program_path(self) -> PathBuf {
+        if self == Self::MuPdf
+            && let Some(named) = std::env::var_os(MUTOOL_SETTING)
+        {
+            return PathBuf::from(named);
+        }
         if self != Self::Hayro {
             return PathBuf::from(self.program());
         }
@@ -754,7 +769,7 @@ impl Reference {
     /// appears one day may be an upstream change rather than our regression.
     #[must_use]
     pub fn version(self) -> Option<String> {
-        let output = Command::new(self.program())
+        let output = Command::new(self.program_path())
             .arg(self.version_flag())
             .output()
             .ok()?;
