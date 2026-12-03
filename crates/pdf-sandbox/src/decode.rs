@@ -142,6 +142,8 @@ enum JpxBudget {
 ///
 /// Returns a description of what the decoder refused, which the page reports verbatim.
 pub(crate) fn jbig2(data: &[u8], globals: &[u8]) -> Result<Bilevel, String> {
+    jbig2_within_budget(globals)?;
+    jbig2_within_budget(data)?;
     let globals = (!globals.is_empty()).then_some(globals);
     let (image, short) = match hayro_jbig2::Image::new_embedded(data, globals) {
         Ok(image) => (image, None),
@@ -304,6 +306,10 @@ fn segment_end(data: &[u8], from: usize) -> Option<usize> {
 
 /// What [`segment_header`] reads of one segment header.
 struct SegmentHeader {
+    /// 7.2.2's segment number.
+    number: u32,
+    /// 7.2.3's segment type, the header flags' low six bits.
+    kind: u8,
     /// Where the segment's data begins.
     data_start: usize,
     /// The data length, or `None` for 7.2.7's unknown length.
@@ -352,11 +358,193 @@ fn segment_header(data: &[u8], from: usize) -> Option<SegmentHeader> {
     let length = u32::from_be_bytes(take(at, 4)?.try_into().ok()?);
     at = at.checked_add(4)?;
     Some(SegmentHeader {
+        number,
+        kind: flags & 0x3f,
         data_start: at,
         // 7.2.7's unknown data length, delimited by a scan of the segment's own data. The
         // codec does that; this walk does not, and says so by not bounding the segment.
         length: (length != u32::MAX).then_some(length),
     })
+}
+
+/// The most cells a JBIG2 halftone region's grid may hold: as many as a continuous-tone decode's
+/// samples, since the codec keeps a 32-bit value a cell (ISO/IEC 14492 6.6.5's `GSVALS`) beside a
+/// bit plane of the same grid.
+const MAX_HALFTONE_CELLS: u64 = MAX_SAMPLES;
+
+/// Refuses, by name, a segment of `stream` whose header states a structure the codec would
+/// allocate past this decoder's budget before it reads a byte of coded data (audit 2493 Y03, ADR
+/// 4322).
+///
+/// ISO/IEC 14492 caps each of the fields read here only at 2^32 − 1, and the codec sizes an
+/// allocation from each before it checks anything: a halftone region's grid of `HGW` × `HGH`
+/// cells (7.4.5.1.2, decoded by C.5 as a value a cell), a region's bitmap from its segment
+/// information (7.4.1), and a pattern dictionary's collective bitmap, `GRAYMAX` + 1 patterns of
+/// `HDPW` × `HDPH` (7.4.4.1, 6.7.5). A failed allocation aborts the process that makes it, which
+/// is no refusal the page can report. The walk is [`segment_header`]'s, over the headers and the
+/// few bytes of each segment that state these fields; it stops where a segment's length is 7.2.7's
+/// unknown one, which only an immediate generic region may state, so a segment after such a region
+/// is the codec's own to bound.
+fn jbig2_within_budget(stream: &[u8]) -> Result<(), String> {
+    let mut at = 0usize;
+    while let Some(header) = segment_header(stream, at) {
+        let field = |offset: usize, size: usize| -> Option<u64> {
+            let from = header.data_start.checked_add(offset)?;
+            let bytes = stream.get(from..from.checked_add(size)?)?;
+            Some(
+                bytes
+                    .iter()
+                    .fold(0, |value, byte| (value << 8) | u64::from(*byte)),
+            )
+        };
+        // Region segments (7.3, Table 2): text 4, 6, 7; halftone 20, 22, 23; generic 36, 38, 39;
+        // refinement 40, 42, 43. Each begins with 7.4.1's region segment information.
+        if matches!(
+            header.kind,
+            4 | 6 | 7 | 20 | 22 | 23 | 36 | 38 | 39 | 40 | 42 | 43
+        ) && let (Some(width), Some(height)) = (field(0, 4), field(4, 4))
+        {
+            let pixels = width.saturating_mul(height);
+            if pixels > MAX_PIXELS {
+                return Err(format!(
+                    "JBIG2: segment {} states a region of {width}x{height}, {pixels} pixels, \
+                         past the {MAX_PIXELS} this decoder is given room for",
+                    header.number
+                ));
+            }
+        }
+        // 7.4.5.1: after the 17 bytes of region information, one byte of flags, then `HGW` and
+        // `HGH`.
+        if matches!(header.kind, 20 | 22 | 23)
+            && let (Some(columns), Some(rows)) = (field(18, 4), field(22, 4))
+        {
+            let cells = columns.saturating_mul(rows);
+            if cells > MAX_HALFTONE_CELLS {
+                return Err(format!(
+                    "JBIG2: segment {} states a halftone grid of {columns}x{rows}, {cells} \
+                         cells, past the {MAX_HALFTONE_CELLS} this decoder is given room for",
+                    header.number
+                ));
+            }
+        }
+        // 7.4.4.1: one byte of flags, `HDPW`, `HDPH`, then four bytes of `GRAYMAX`.
+        if header.kind == 16
+            && let (Some(width), Some(height), Some(most)) = (field(1, 1), field(2, 1), field(3, 4))
+        {
+            let pixels = most
+                .saturating_add(1)
+                .saturating_mul(width)
+                .saturating_mul(height);
+            if pixels > MAX_PIXELS {
+                return Err(format!(
+                    "JBIG2: segment {} states a pattern dictionary of {} patterns of \
+                         {width}x{height}, {pixels} pixels, past the {MAX_PIXELS} this decoder \
+                         is given room for",
+                    header.number,
+                    most.saturating_add(1)
+                ));
+            }
+        }
+        let Some(end) = header
+            .length
+            .and_then(|length| usize::try_from(length).ok())
+            .and_then(|length| header.data_start.checked_add(length))
+        else {
+            break;
+        };
+        at = end;
+    }
+    Ok(())
+}
+
+/// The most tiles a JPEG 2000 codestream can number: ISO/IEC 15444-1 A.4.2's Table A-5 states
+/// `Isot`, the tile index, in sixteen bits over "0 — 65 534".
+const MAX_TILES: u64 = 65_535;
+
+/// Refuses, by name, a codestream whose `SIZ` marker segment states more tiles than a tile index
+/// can number (audit 2493 Y03, ADR 4322).
+///
+/// The codec collects one tile for each of the grid's tiles before it reads a tile-part, sized
+/// only against overflow; a 1 × 1 tile over a grid the sample budget admits is 2^26 of them from a
+/// header of 41 bytes. A.4.2 is what bounds the grid: a tile whose index the codestream cannot
+/// write can carry no tile-part, so a grid past 65 535 tiles is not a codestream ISO/IEC 15444-1
+/// defines. The grid is B.3's (B-5): `numXtiles` = ⌈(`Xsiz` − `XTOsiz`) / `XTsiz`⌉, and likewise
+/// down. A header this cannot read is left to the codec to refuse.
+fn jpx_tiles_within_the_index(data: &[u8]) -> Result<(), String> {
+    let Some(codestream) = jpx_codestream(data) else {
+        return Ok(());
+    };
+    let field = |at: usize| -> Option<u64> {
+        let bytes = codestream.get(at..at.checked_add(4)?)?;
+        Some(
+            bytes
+                .iter()
+                .fold(0, |value, byte| (value << 8) | u64::from(*byte)),
+        )
+    };
+    // A.5.1: `SOC`, then `SIZ`'s marker, `Lsiz` and `Rsiz`, then the eight 32-bit fields.
+    if codestream.get(..4) != Some(&[0xFF, 0x4F, 0xFF, 0x51]) {
+        return Ok(());
+    }
+    let (Some(width), Some(height), Some(tile_width), Some(tile_height)) =
+        (field(8), field(12), field(24), field(28))
+    else {
+        return Ok(());
+    };
+    let (Some(tile_x), Some(tile_y)) = (field(32), field(36)) else {
+        return Ok(());
+    };
+    // A tile of no samples is the codec's to refuse; it divides nothing here.
+    if tile_width == 0 || tile_height == 0 {
+        return Ok(());
+    }
+    let across = width.saturating_sub(tile_x).div_ceil(tile_width);
+    let down = height.saturating_sub(tile_y).div_ceil(tile_height);
+    let tiles = across.saturating_mul(down);
+    if tiles > MAX_TILES {
+        return Err(format!(
+            "JPX: the SIZ grid of {width}x{height} in tiles of {tile_width}x{tile_height} is \
+             {tiles} tiles, past the {MAX_TILES} ISO/IEC 15444-1 A.4.2's tile index can number"
+        ));
+    }
+    Ok(())
+}
+
+/// `data`'s codestream: the whole of it where it begins with `SOC`, and otherwise the contents of
+/// the first top-level contiguous codestream box of ISO/IEC 15444-1 I.5.4 (`jp2c`), walking I.4's
+/// boxes by their lengths; `None` where neither is found.
+fn jpx_codestream(data: &[u8]) -> Option<&[u8]> {
+    if data.get(..2) == Some(&[0xFF, 0x4F]) {
+        return Some(data);
+    }
+    let mut at = 0usize;
+    loop {
+        let length = u64::from(u32::from_be_bytes(
+            data.get(at..at.checked_add(4)?)?.try_into().ok()?,
+        ));
+        let kind = data.get(at.checked_add(4)?..at.checked_add(8)?)?;
+        // I.4: `LBox` 1 is an eight-byte `XLBox` after `TBox`, and 0 runs to the end of the file.
+        let (header, length) = match length {
+            1 => (
+                16usize,
+                u64::from_be_bytes(
+                    data.get(at.checked_add(8)?..at.checked_add(16)?)?
+                        .try_into()
+                        .ok()?,
+                ),
+            ),
+            0 => (8usize, u64::try_from(data.len().checked_sub(at)?).ok()?),
+            length => (8usize, length),
+        };
+        let end = at.checked_add(usize::try_from(length).ok()?)?;
+        if kind == b"jp2c" {
+            return data.get(at.checked_add(header)?..end.min(data.len()));
+        }
+        if end <= at {
+            return None;
+        }
+        at = end;
+    }
 }
 
 /// Packs decoded pixels into the rows a bilevel filter delivers.
@@ -717,6 +905,7 @@ fn jpx_within_budget(
 ) -> Result<(hayro_jpeg2000::Image<'_>, (u32, u32)), String> {
     use hayro_jpeg2000::{DecodeSettings, Image};
 
+    jpx_tiles_within_the_index(data)?;
     let mut image = Image::new(data, &settings).map_err(|error| format!("JPX: {error}"))?;
     let stated = (image.width(), image.height());
     // Checked before decoding rather than after: the whole point is to answer without

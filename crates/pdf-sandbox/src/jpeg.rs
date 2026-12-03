@@ -4,7 +4,7 @@
 //! The frame's own markers decide what the dictionary cannot — the component count (ADR 0266),
 //! the dimensions (ADR 0340), Table 13's colour transform and Adobe's marker, a `DNL` height — and
 //! a frame with restart intervals, or one cut at its rows, is decoded in bands (`restart`,
-//! `cut`) wherever the process decoding it may start threads, which the worker may not.
+//! `cut`) on the pool of the process decoding it.
 //!
 //! **Why here and not in `pdf-model`**: `zune-jpeg` carries `unsafe` of its own, and principle 3
 //! says untrusted input never reaches it. The owner chose to confine it (`doc/questions/A1129`,
@@ -13,10 +13,10 @@
 //! tested to answer what the same decode in place does. What stays in `pdf-model` is what a
 //! dictionary decides: the colour key, the matte, the colour space.
 //!
-//! **`pdf-model` still decodes in place, through [`decode_in_place`]**, because the crossing has
-//! not been shown to fit the page turn (ADR 4283). The worker now decodes in the same bands on a
-//! pool of its own and answers through a sealed region (ADRs 4303, 4304); whether that route is
-//! taken is `doc/questions/Q1614` (ADR 4306).
+//! **`pdf-model` still decodes in place, through [`decode_in_place`]**, because the crossing measured
+//! outside the page turn's bands (ADRs 4283, 4323). The worker decodes in the same bands on a pool of
+//! its own, every frame cut at its rows where it has no restart intervals, and answers through a
+//! sealed region (ADRs 4303, 4304, 4321); what is built next is `doc/questions/Q1727`.
 
 pub(crate) mod cut;
 pub(crate) mod restart;
@@ -671,7 +671,7 @@ pub(crate) fn decode(
     // The dictionary's grid passed `pdf-model`'s bound; this one has not, and since the samples
     // are built on it rather than on the dictionary's it is the one that decides what this
     // allocates. A codestream may state up to 65535 in each axis.
-    within_bounds(grid, admitted)?;
+    within_bounds(as_decoded(&data, grid, info.components), 4, admitted)?;
     // **Four components stay four**, whichever of the two ways a codestream spells them.
     //
     // `zune-jpeg`'s default output is RGB, and its own conversions for both four-component inputs
@@ -885,23 +885,90 @@ fn widened(pixels: &[u8], count: usize, channels: usize) -> Result<Vec<u8>, Stri
     Ok(out)
 }
 
-/// Refuses a grid of no samples, past [`MAX_PIXELS`], or past `admitted` samples at four to a
-/// pixel: the raster every route builds is four bytes a pixel, so the worker's ceiling is read in
-/// those.
-fn within_bounds((width, height): (u32, u32), admitted: u64) -> Result<(), String> {
-    let pixels = u64::from(width).saturating_mul(u64::from(height));
+/// Refuses a grid of no samples past [`MAX_PIXELS`], or a frame whose working set is past
+/// `admitted` bytes: the raster every route builds, four bytes a pixel, and for a progressive frame
+/// the coefficients the decoder keeps beside it (audit 2493 Y06, ADR 4319).
+fn within_bounds(frame: FrameHeader, per_pixel: u64, admitted: u64) -> Result<(), String> {
+    let pixels = u64::from(frame.width).saturating_mul(u64::from(frame.lines));
     if pixels > MAX_PIXELS {
         return Err(format!(
             "JPEG frame of {pixels} pixels is past the {MAX_PIXELS} this reader decodes"
         ));
     }
-    let samples = pixels.saturating_mul(4);
-    if samples > admitted {
+    let working = frame.working_set(per_pixel);
+    if working > admitted {
         return Err(format!(
-            "JPEG frame of {samples} samples is past the {admitted} this worker was sized for"
+            "JPEG frame of {}x{} in {} components{} has a working set of {working} bytes, past \
+             the {admitted} this decode was sized for",
+            frame.width,
+            frame.lines,
+            frame.components,
+            if frame.progressive {
+                ", progressive,"
+            } else {
+                ""
+            },
         ));
     }
     Ok(())
+}
+
+/// The frame the decoder is about to decode, on the grid it read: the header's component count
+/// and progression where this reader finds the header, and otherwise the decoder's count with the
+/// coefficients priced as though progressive, the larger of the two working sets.
+fn as_decoded(data: &[u8], (width, lines): (u32, u32), components: u8) -> FrameHeader {
+    frame(data).map_or(
+        FrameHeader {
+            width,
+            lines,
+            components,
+            progressive: true,
+        },
+        |header| FrameHeader {
+            width,
+            lines,
+            ..header
+        },
+    )
+}
+
+/// What a frame header (ISO/IEC 10918-1 B.2.2) states: the grid, the component count and whether
+/// the frame is coded progressively. Read from the header alone; `lines` is 0 where the frame
+/// defers its height to a `DNL` segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FrameHeader {
+    /// `X`, the samples a line.
+    pub(crate) width: u32,
+    /// `Y`, the lines, or 0 where a `DNL` segment states them.
+    pub(crate) lines: u32,
+    /// `Nf`, the components in the frame.
+    pub(crate) components: u8,
+    /// Whether the start-of-frame marker is one of B.1.1.3's progressive ones (`SOF2`, `SOF6`,
+    /// `SOF10`, `SOF14`).
+    pub(crate) progressive: bool,
+}
+
+impl FrameHeader {
+    /// The bytes a decode of this frame holds at once, `per_pixel` bytes of output a pixel.
+    ///
+    /// The output, and for a progressive frame one plane of 16-bit coefficients a component, which
+    /// the decoder allocates before it reads a scan and keeps to the last (G.1.1 refines the same
+    /// coefficients scan after scan). A plane is priced on the grid rounded up to 32 samples, the
+    /// largest MCU B.2.2's sampling factors of 4 make, so a component sampled at full resolution
+    /// is never priced under what it is given; a subsampled one is priced over.
+    pub(crate) fn working_set(self, per_pixel: u64) -> u64 {
+        let pixels = u64::from(self.width).saturating_mul(u64::from(self.lines));
+        let output = pixels.saturating_mul(per_pixel);
+        if !self.progressive {
+            return output;
+        }
+        let padded = |samples: u32| u64::from(samples).div_ceil(32).saturating_mul(32);
+        let coefficients = padded(self.width)
+            .saturating_mul(padded(self.lines))
+            .saturating_mul(u64::from(self.components))
+            .saturating_mul(2);
+        output.saturating_add(coefficients)
+    }
 }
 
 /// The grid a codestream's frame header states, read from the header alone — `(width, lines)`,
@@ -912,6 +979,11 @@ fn within_bounds((width, height): (u32, u32), admitted: u64) -> Result<(), Strin
 /// before any decoder is asked: a walk over a few marker segments, never the scan's data.
 #[must_use]
 pub fn frame_header(data: &[u8]) -> Option<(u32, u32)> {
+    frame(data).map(|frame| (frame.width, frame.lines))
+}
+
+/// The [`FrameHeader`] before `data`'s first scan, or `None` where none comes before it.
+pub(crate) fn frame(data: &[u8]) -> Option<FrameHeader> {
     if data.get(..2)? != [0xFF, 0xD8] {
         return None;
     }
@@ -937,11 +1009,15 @@ pub fn frame_header(data: &[u8]) -> Option<(u32, u32)> {
                 if length < 2 {
                     return None;
                 }
-                // ISO/IEC 10918-1 B.2.2: `Lf`, `P`, `Y`, `X` — the lines, then the samples a line.
+                // ISO/IEC 10918-1 B.2.2: `Lf`, `P`, `Y`, `X`, `Nf` — the lines, then the samples a
+                // line, then the components.
                 if matches!(code, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
-                    let lines = field(at.checked_add(3)?)?;
-                    let width = field(at.checked_add(5)?)?;
-                    return Some((u32::from(width), u32::from(lines)));
+                    return Some(FrameHeader {
+                        width: u32::from(field(at.checked_add(5)?)?),
+                        lines: u32::from(field(at.checked_add(3)?)?),
+                        components: *data.get(at.checked_add(7)?)?,
+                        progressive: matches!(code, 0xC2 | 0xC6 | 0xCA | 0xCE),
+                    });
                 }
                 at = at.checked_add(length)?;
             }
@@ -987,13 +1063,17 @@ pub(crate) fn luminance(data: &[u8], bands: Bands, admitted: u64) -> Result<Jpeg
     if info.width == 0 || info.height == 0 {
         return Err(format!("JPEG frame is {}x{}", info.width, info.height));
     }
-    within_bounds(grid, admitted)?;
+    within_bounds(as_decoded(&data, grid, 1), 1, admitted)?;
     let banded = match bands {
         #[cfg(test)]
         Bands::None => None,
-        Bands::AtRestarts | Bands::AtRestartsOrRows => scan
-            .as_ref()
-            .and_then(|scan| restart::decode(&data, scan, options, 1)),
+        Bands::AtRestarts | Bands::AtRestartsOrRows => scan.as_ref().and_then(|scan| {
+            restart::decode(&data, scan, options, 1).or_else(|| {
+                (bands == Bands::AtRestartsOrRows)
+                    .then(|| cut::decode(&data, scan, options, 1))
+                    .flatten()
+            })
+        }),
     };
     let luma = match banded {
         Some(luma) => luma,
@@ -1015,55 +1095,75 @@ pub(crate) fn luminance(data: &[u8], bands: Bands, admitted: u64) -> Result<Jpeg
     })
 }
 
-/// The grid `data`'s frame states: its header's width and lines, the lines from its `DNL` where the
-/// header defers them; `None` where no frame header can be read. What an answer is held to (audit
-/// 2466 B05) and what its region is sized from (ADR 4304).
-#[must_use]
-pub(crate) fn stated_grid(data: &[u8]) -> Option<(u32, u32)> {
-    let (width, mut lines) = frame_header(data)?;
-    if lines == 0 {
-        let defined = frame_as_defined(data, first_scan(data).as_ref());
-        lines = frame_header(&defined)?.1;
-    }
-    Some((width, lines))
+/// The most lines a frame that defers its height to a `DNL` segment can be answered with: B.2.5's
+/// `NL` is 16 bits, and no frame past [`MAX_PIXELS`] is decoded at all.
+fn deferred_lines(width: u32) -> u32 {
+    let most = MAX_PIXELS
+        .checked_div(u64::from(width))
+        .unwrap_or(MAX_PIXELS)
+        .min(u64::from(u16::MAX));
+    // not a repair: the minimum above is at most 65535, which a `u32` holds.
+    u32::try_from(most).unwrap_or(u32::from(u16::MAX))
+}
+
+/// `data`'s frame as the parent sizes it, from its header alone: the lines a `DNL` segment would
+/// state are taken at the most it could state ([`deferred_lines`]), and the worker that decodes
+/// the frame reads the segment and answers on the grid it defines (audit 2466 B06, ADR 4320). The
+/// walk over the first scan that finds the segment is the decoder's work, done where the decoder
+/// is confined, never in the parent.
+fn sized_frame(data: &[u8]) -> Option<FrameHeader> {
+    let header = frame(data)?;
+    Some(if header.lines == 0 {
+        FrameHeader {
+            lines: deferred_lines(header.width),
+            ..header
+        }
+    } else {
+        header
+    })
 }
 
 /// The most bytes an answer for `data`'s frame can hold: four a pixel for a raster, one for a
-/// luminance plane, on [`stated_grid`]; `None` where no frame header can be read. It sizes the region
-/// the answer goes back in (ADR 4304).
+/// luminance plane, on [`sized_frame`]'s grid; `None` where no frame header can be read. It sizes
+/// the region the answer goes back in (ADR 4304).
 #[must_use]
 pub(crate) fn answer_bytes(data: &[u8], output: JpegOutput) -> Option<u64> {
-    let (width, lines) = stated_grid(data)?;
+    let frame = sized_frame(data)?;
     let per_pixel = match output {
         JpegOutput::Raster => 4,
         JpegOutput::Luminance => 1,
     };
     Some(
-        u64::from(width)
-            .saturating_mul(u64::from(lines))
+        u64::from(frame.width)
+            .saturating_mul(u64::from(frame.lines))
             .min(MAX_PIXELS)
             .saturating_mul(per_pixel),
     )
 }
 
-/// The samples, four to a pixel, of a worker sized for `data`'s frame, or `None` where the ordinary
-/// worker's ceiling holds it — and where no frame header can be read, which the ordinary worker
-/// refuses in a sentence.
+/// The samples of a worker sized for `data`'s frame, or `None` where the ordinary worker's ceiling
+/// holds it — and where no frame header can be read, which the ordinary worker refuses in a
+/// sentence.
 ///
-/// Rounded up to a power of two, so that a document's photographs share a few workers rather than
-/// starting one for each size ([`crate::Sandbox::whole`] keeps one a budget), and never past
-/// [`MAX_PIXELS`]: a frame past it is refused by whichever worker reads it. A frame that defers its
-/// height to a `DNL` segment is sized by the height the segment states, which takes a walk over
-/// its first scan.
+/// A frame's samples are its working set ([`FrameHeader::working_set`]): the raster at four bytes a
+/// pixel, and a progressive frame's coefficients beside it, so that the worker's ceiling is sized
+/// by what the decode holds and not by what it answers (audit 2493 Y06). Rounded up to a power of
+/// two, so that a document's photographs share a few workers rather than starting one for each
+/// size ([`crate::Sandbox::whole`] keeps one a budget), and never past [`MAX_PIXELS`] at four bytes:
+/// a frame whose working set is past that is refused by whichever worker reads it. A frame that
+/// defers its height to a `DNL` segment is sized by the most lines it could state, read from its
+/// header alone ([`sized_frame`]).
 #[must_use]
 pub(crate) fn worker_samples(data: &[u8]) -> Option<u64> {
-    let samples = answer_bytes(data, JpegOutput::Raster)?;
+    let samples = sized_frame(data)?
+        .working_set(4)
+        .min(MAX_PIXELS.saturating_mul(4));
     (samples > crate::decode::MAX_SAMPLES).then(|| samples.next_power_of_two())
 }
 
 /// Decodes `data` in this process under [`crate::REQUEST_TIMEOUT`] of a kept thread's processor
 /// time ([`crate::run_here_within`]), in bands where its markers admit them: the route `pdf-model`
-/// takes for every `DCTDecode` image until `doc/questions/Q1614` is answered (ADRs 4283, 4306).
+/// takes for every `DCTDecode` image until `doc/questions/Q1727` is answered (ADRs 4283, 4323).
 ///
 /// The same decode the worker runs, with no copy of the codestream: the thread shares `data`. A
 /// caller that is one of `rayon`'s threads runs the pool's other work while it waits, because the
@@ -1281,7 +1381,7 @@ mod tests {
         assert!(
             refusal
                 .as_ref()
-                .is_err_and(|sentence| sentence.contains("this worker was sized for")),
+                .is_err_and(|sentence| sentence.contains("this decode was sized for")),
             "{refusal:?}"
         );
     }

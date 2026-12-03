@@ -18,8 +18,8 @@
 //! **What keeps the safe signature honest** is where it is called, which the type system cannot
 //! say: closing a descriptor by number is sound only while no object in the process owns one past
 //! the three. `tests/callers.rs` reads every source in the tree back and asserts that each call is
-//! a program's `main`'s first statement, and that nothing else names this crate but the one
-//! transport that maps a stream's ring.
+//! a program's `main`'s first statement, and that nothing else names this crate but the sources
+//! that map shared memory or give a decoder worker's descriptor back.
 //!
 //! **The second thing here is [`shared_mapping`]**, a confined helper's other `unsafe`: the slots
 //! of the shared-memory ring a stream's frames cross in, read by the host and written by the media
@@ -27,6 +27,11 @@
 //! a helper's `unsafe` in the one place the tree's sweep names, so that no helper lifts the denial
 //! and the list does not grow — and the same test pins it: two lifts in that module, each on one
 //! function, and `confined-transport` the only source that names it.
+//!
+//! **The third is [`give_back`]**, the close of one descriptor a decoder worker owns, without the
+//! `fcntl` that `OwnedFd`'s drop asks first and the worker's system-call filter kills for: the
+//! region a raster goes back in, and any stray that arrived beside it (ADR 4304). It is here for the
+//! same reason, and `tests/callers.rs` names the `pdf-sandbox` sources that call it.
 
 #![deny(unsafe_code)]
 

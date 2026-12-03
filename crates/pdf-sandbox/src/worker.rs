@@ -135,23 +135,21 @@ fn answer(request: &protocol::Request<'_>, admitted: u64) -> Result<Decoded, Str
             samples,
             parameters,
         } => crate::encode::dct(samples, *parameters).map(Decoded::Dct),
-        // In bands on the pool, as in place: at restart intervals, and at rows too where the frame
-        // is decoded alone (ADRs 1433, 1513, 4303). The frame is held to the samples this worker's
-        // ceiling was sized for (ADR 4283).
+        // In bands on the pool, at restart intervals and, where a frame has none, at the rows an
+        // entropy pass finds (ADRs 1433, 1481, 4303). Every frame here is decoded alone, whatever
+        // the request says of the page: the pool is this worker's and serves one request at a
+        // time, so no other image of the page is decoding on it (ADR 4321). The frame is held to
+        // the working set this worker's ceiling was sized for (ADRs 4283, 4319).
         protocol::Request::Jpeg {
             data,
             colour_transform,
             output,
-            alone,
+            alone: _,
         } => crate::jpeg::answer(
             data,
             *colour_transform,
             *output,
-            if *alone {
-                crate::jpeg::Bands::AtRestartsOrRows
-            } else {
-                crate::jpeg::Bands::AtRestarts
-            },
+            crate::jpeg::Bands::AtRestartsOrRows,
             admitted,
         )
         .map(Decoded::Jpeg),
@@ -243,11 +241,38 @@ mod received {
                 .ok()
                 .filter(|length| *length > 0)
                 .and_then(|length| arrived.next().map(|object| (object, length)));
-            for stray in arrived {
-                inherited_descriptors::give_back(stray)?;
+            if let Err(refused) = give_back_every(arrived, inherited_descriptors::give_back) {
+                // The region is given back too: a descriptor this worker returns early with is one
+                // `OwnedFd`'s drop would close, and its `fcntl` is the filter's kill (audit 2485 O08).
+                give_back_every(
+                    region.map(|(object, _)| object),
+                    inherited_descriptors::give_back,
+                )?;
+                return Err(refused);
             }
             Ok(region)
         }
+    }
+
+    /// Gives back every one of `objects`, whatever `give_back` answers for one of them, and then
+    /// answers the first refusal: an early return would leave the rest to their drop (audit 2485
+    /// O08).
+    ///
+    /// # Errors
+    ///
+    /// The first error `give_back` returned.
+    pub(super) fn give_back_every<T>(
+        objects: impl IntoIterator<Item = T>,
+        mut give_back: impl FnMut(T) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let mut first = Ok(());
+        for object in objects {
+            let given = give_back(object);
+            if first.is_ok() {
+                first = given;
+            }
+        }
+        first
     }
 
     impl std::io::Read for Received {
@@ -293,6 +318,27 @@ mod tests {
             .map(|word| (*word).to_owned())
             .collect::<Vec<_>>()
             .into_iter()
+    }
+
+    /// Audit 2485 O08: a refusal of the first stray does not leave the second to its drop.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn every_stray_is_given_back_before_the_first_refusal_is_answered() {
+        let mut given = Vec::new();
+        let answered = super::received::give_back_every(["closed", "open"], |stray| {
+            given.push(stray);
+            if stray == "closed" {
+                Err(std::io::Error::from_raw_os_error(9))
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(given, ["closed", "open"], "the second stray was given back");
+        assert_eq!(
+            answered.map_err(|refused| refused.raw_os_error()),
+            Err(Some(9)),
+            "the first refusal is the answer"
+        );
     }
 
     #[test]

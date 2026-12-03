@@ -70,7 +70,8 @@
 //! of its own — so a process that turns the worker off runs that code over a document's bytes in
 //! itself. `pdf-model` runs `zune-jpeg` in place whatever the flag says, through
 //! [`jpeg::decode_in_place`]: the worker decodes in bands on threads and answers through a region
-//! (ADRs 4303, 4304), and whether that route fits the page turn is `doc/questions/Q1614` (ADR 4306).
+//! (ADRs 4303, 4304, 4321), and that route measured outside the page turn's bands, so what is built
+//! next is `doc/questions/Q1727` (ADR 4323).
 //!
 //! # The one encoder
 //!
