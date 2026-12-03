@@ -35,6 +35,9 @@ cd "$root" || exit 1
 root_of_tree=$root
 # The machine-local places, `tools/places.sh`'s, each overridable by the environment (ADR 2656).
 . "$root/tools/places.sh"
+# Every walk that runs `mutool` as a reference draws on the pinned build `tools/build-mupdf.sh`
+# makes, handed over by the one setting `pdfref` reads rather than found on `PATH` (ADR 4309).
+export PDFREF_MUTOOL="${PDFREF_MUTOOL:-$PDF_VIEWER_MUPDF/install/bin/mutool}"
 # Under the agent's task budget, the figure `tools/bounded.sh` writes once (trap 116, ADR 1612); a
 # limit already at or under it is kept.
 task_budget=$("$root/tools/bounded.sh" --task-budget) || exit 1

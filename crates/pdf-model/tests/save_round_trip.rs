@@ -720,7 +720,7 @@ fn witness_command(
             .arg(field_page.to_string());
         command
     } else {
-        let mut command = std::process::Command::new("mutool");
+        let mut command = std::process::Command::new(pdfref::Reference::MuPdf.program_path());
         command
             .arg("run")
             .arg(scripts.join("mupdf_witness.js"))
@@ -1043,7 +1043,10 @@ fn references_available() -> Result<(), String> {
         Ok(_) => return Err("python3 has no poppler-glib (gi Poppler 0.18)".to_owned()),
         Err(error) => return Err(format!("python3 is not runnable: {error}")),
     }
-    match std::process::Command::new("mutool").arg("-v").output() {
+    match std::process::Command::new(pdfref::Reference::MuPdf.program_path())
+        .arg("-v")
+        .output()
+    {
         Ok(_) => Ok(()),
         Err(error) => Err(format!("mutool is not runnable: {error}")),
     }

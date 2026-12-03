@@ -76,6 +76,7 @@ use std::time::Instant;
 
 use pdf_render::{Raster, Rasterizer, TargetSpec};
 use pdf_syntax::{Document, Limits, SyntaxError};
+use pdfref::reference::MUTOOL_SETTING;
 use pdfref::{Cache, Judgement, Outcome, Reference, Tolerance, normalise, report};
 use rayon::prelude::{IntoParallelRefIterator, ParallelIterator};
 use render_cpu::CpuRasterizer;
@@ -802,18 +803,13 @@ const CONTRADICTED_CALIBRATED_COLOUR: [&str; 0] = [];
 /// `mupdf`'s or in `ghostscript`'s, so the choice is the one four independent readers of the clause
 /// make. `cargo run --release -p pdf-model --example black_point_census` counts how many corpus
 /// spaces state one at all.
-///
-/// # Empty on the references the walk runs against, and why (ADR 4273)
-///
-/// The consensus that convicted these five pages was `mupdf` and `ghostscript` carrying out the
-/// ICC route. The `mupdf` [`READ_AGAINST`] names is Debian's 1.25.1, which is built without
-/// colour management — every `mutool draw` says "ICC support is not available" — so it reads
-/// §8.6.5.3's `CalRGB` components as device values and stands 39% of channels from every other
-/// renderer on `calrgb.pdf` page 1. No pair of references meets the bound, the five pages are
-/// ambiguous, and they are in [`AMBIGUOUS_CALRGB_TO_SCREEN`] under the same §10.3.1 reading. A
-/// `mupdf` with colour management convicts them again, and the walk's version line says which
-/// one it ran.
-const CONTRADICTED_CALRGB_TO_SCREEN: [&str; 0] = [];
+const CONTRADICTED_CALRGB_TO_SCREEN: [&str; 5] = [
+    "calrgb.pdf page 1",
+    "calrgb.pdf page 5",
+    "calrgb.pdf page 11",
+    "calrgb.pdf page 12",
+    "issue9940.pdf page 1",
+];
 
 /// Contradicted, where the references space the glyphs by no width the document states.
 ///
@@ -1427,16 +1423,27 @@ const CONTRADICTED_NEGATIVE_LINE_WIDTH: [&str; 1] = ["issue19633.pdf page 1"];
 /// §10.4.2.5's formula while the references took the ICC route, and the sampled bottle above is
 /// what excludes it: the formula draws it black, and we draw (28, 32, 40).
 ///
-/// # Four of the five are ambiguous on the references the walk runs against (ADR 4273)
+/// # `IOGP-373-07-02-2026-07-v74.pdf` page 1, a cover in process colours (ADR 4310)
 ///
-/// The `mupdf` [`READ_AGAINST`] names is Debian's 1.25.1, built without colour management, so it
-/// no longer reads the Artifex press `ghostscript` reads and the pair that convicted
-/// `function_based_shading_cmyk.pdf` pages 1 and 2, `postscript_type4_many_outputs.pdf` and
-/// `transparent.pdf` is three readings apart: `mupdf` against `ghostscript` is 28.9%, 57.3%,
-/// 66.5% and 8.6% of channels, all three references rendered (not ADR 0542's two-reading run).
-/// They are in [`AMBIGUOUS_DEVICE_CMYK_CONVERSION`] under the same §10.3.2 NOTE.
-/// `type4psfunc.pdf` stays here.
-const CONTRADICTED_DEVICE_CMYK_CONVERSION: [&str; 1] = ["type4psfunc.pdf page 1"];
+/// An Acrobat-written cover whose page names `/DeviceCMYK` and a `/Separation /Cyan` over it,
+/// with no `/OutputIntents` in the catalog, so nothing in the file names the press. Sampled at
+/// device (300, 400) and (500, 800) at 72 dpi: ours **(114, 23, 116)** and **(51, 93, 180)**,
+/// `poppler` 25.03 the same to the unit; `mupdf` 1.28.0 (120, 29, 119) and (26, 99, 175),
+/// `ghostscript` 10.05.1 (120, 30, 120) and (28, 99, 175) — the two reading Artifex's profile
+/// within two units of each other. The walk convicts it on that pair, 35.02% of channels at mean
+/// 4.01. The same two camps as page 1 above, and the same §10.3.2 NOTE: the press a document
+/// does not name is the processor's to assume. On a `mupdf` without colour management the page
+/// was ambiguous, its two ICC readers parted (ADR 4273).
+const CONTRADICTED_DEVICE_CMYK_CONVERSION: [&str; 6] = [
+    "IOGP-373-07-02-2026-07-v74.pdf page 1",
+    "function_based_shading_cmyk.pdf page 1",
+    // Contradicted rather than in [`AMBIGUOUS_DEVICE_CMYK_CONVERSION`], on the reading above: a
+    // run that calls it ambiguous is judging it on two references instead of three (ADR 0542).
+    "function_based_shading_cmyk.pdf page 2",
+    "postscript_type4_many_outputs.pdf page 1",
+    "transparent.pdf page 1",
+    "type4psfunc.pdf page 1",
+];
 
 /// Contradicted, where an image is thinner than a device pixel.
 ///
@@ -1981,15 +1988,7 @@ const CONTRADICTED_MASK_QUANTISATION: [&str; 0] = [];
 /// The page stays listed and nothing about our rendering should change: we carry out
 /// §8.11.2.2 where three renderers do not, and the colour is the documented choice ADRs 0009
 /// and 0042 argue. What is no longer claimed is that `/VE` is what the gate measures.
-///
-/// # Empty on the references the walk runs against (ADR 4273)
-///
-/// The pair that convicted the page was `mupdf` and `ghostscript`, which both ignore `/VE` and
-/// both read the Artifex press. The `mupdf` [`READ_AGAINST`] names draws without colour
-/// management, so that pair parts on the press, `poppler` stands apart on `/VE`, and the page is
-/// ambiguous — in [`AMBIGUOUS_DEVICE_CMYK_CONVERSION`], because the press is what leaves every
-/// pair apart. A `mupdf` with colour management convicts it again.
-const CONTRADICTED_VISIBILITY_EXPRESSION: [&str; 0] = [];
+const CONTRADICTED_VISIBILITY_EXPRESSION: [&str; 1] = ["visibility_expressions.pdf page 1"];
 
 /// Contradicted, where a tiling cell inside a Type 3 glyph description starts from the state that
 /// description began with — rendering mode 2 and a red stroke 20 units wide — and the references
@@ -2103,7 +2102,7 @@ const CONTRADICTED_PATTERN_CELL_STATE: [&str; 1] =
 ///   [`NOT_COMPARABLE_THE_OBJECT_TWO_REFERENCES_THREW_AWAY`];
 /// - `issue11740_reduced.pdf` page 1 — only `ghostscript` returns white. It abstains, `poppler`
 ///   and `mupdf` are left, and those two do not agree with each other, so the page is
-///   **ambiguous** and is [`AMBIGUOUS_REFERENCE_DREW_NOTHING`]'s seventh entry.
+///   **ambiguous** and is [`AMBIGUOUS_REFERENCE_DREW_NOTHING`]'s sixth entry.
 ///
 /// The group is kept empty rather than deleted because the sentence it was written to prove —
 /// that the failing mean *is* our own ink, to the digit, on a page nothing else drew — is the
@@ -3587,25 +3586,15 @@ const CONTRADICTED_SUBSTITUTED_FONT: [&str; 9] = [
 ///
 /// That sentence is a NOTE, and it is the clause's own statement of what its `shall`s do not
 /// reach; [`Whose::Choice`] in [`WHOSE_DEPARTURE`].
-///
-/// # `freeculture.pdf` page 2, which came here from the book's ambiguous pages
-///
-/// The book's other pages are [`AMBIGUOUS_DENSE_TEXT_AT_BOOK_SIZE`]'s, because their references
-/// fail to agree with each other under ADR 0243's bound. Under this machine's `poppler` 25.03 and
-/// `mupdf` 1.25.1 page 2's two do agree, at a bound of 5.04% differing, and ours is 5.63% from
-/// them at mean 3.07 and worst tile 29.05 — inside both of those bounds, so the page is convicted
-/// on the differing fraction alone, which is this group's shape. The same page's figures are
-/// identical at b01e7576f, 1f31c23d9 and main (ADR 4264): no commit moved it, the references'
-/// versions did.
 const CONTRADICTED_GLYPH_EDGES: [&str; 10] = [
     "pdfbox/unencrypted.pdf page 2",
-    "freeculture.pdf page 2",
     "issue8088.pdf page 1",
     "issue8088.pdf page 2",
     "issue8088.pdf page 3",
     "bug1175962.pdf page 1",
     "bug1200096.pdf page 1",
     "bug1252420.pdf page 1",
+    "issue3694_reduced.pdf page 1",
     "issue7492.pdf page 1",
     "issue7901.pdf page 1",
 ];
@@ -4213,15 +4202,15 @@ const CONTRADICTED_KNOCKOUT_UNDER_A_SOFT_MASK: [&str; 1] = ["knockout_smask.pdf 
 /// `tests/variable_text.rs` pins both sides of it, including the same clause's opposite answer
 /// for a stream whose marks sit outside the pair.
 ///
-/// **The other readers draw the pre-regeneration artwork.** `0.85` at eight bits is 217, the
-/// rectangle is 200 × 20 of 612 × 792, and `(255 − 217) × 4000 ÷ 484 704` is **0.313591 of 255**;
-/// `ghostscript` and `hayro` measure **0.313593** with a minimum channel of exactly 217, and this
-/// machine's `mupdf` 1.25.1 draws the same 4000 pixels at 216. `poppler` and this tree return white.
-/// With one reference drawing the mark the page was `NOT_COMPARABLE_A_MARK_ONE_REFERENCE_DRAWS`';
-/// with two it is convicted, and the clause states that the regeneration runs (ADR 4264).
-/// [`Whose::References`] in [`WHOSE_DEPARTURE`].
-const CONTRADICTED_NEED_APPEARANCES_REGENERATION: [&str; 1] =
-    ["text_field_own_canvas_calc.pdf page 3"];
+/// **Two readers draw the pre-regeneration artwork.** `0.85` at eight bits is 217, the rectangle
+/// is 200 × 20 of 612 × 792, and `(255 − 217) × 4000 ÷ 484 704` is **0.313591 of 255**;
+/// `ghostscript` and `hayro` measure **0.313593** with a minimum channel of exactly 217.
+/// `poppler`, this tree and the `mupdf` [`READ_AGAINST`] names (1.28.0) return white, so one
+/// voting reference draws the mark and the page is
+/// [`NOT_COMPARABLE_A_MARK_ONE_REFERENCE_DRAWS`]'. The group is empty and keeps this note because a
+/// `mupdf` that draws the stored appearance convicts the page — Debian's 1.25.1 drew the 4000
+/// pixels at 216 — and the clause states that the regeneration runs (ADRs 4264, 4310).
+const CONTRADICTED_NEED_APPEARANCES_REGENERATION: [&str; 0] = [];
 
 /// Contradicted where a mask group's `/CS` is CIE-based and its luminosity is §11.5.3's
 /// colorimetric `Y` while the references weigh the components by the device branch.
@@ -4421,21 +4410,14 @@ fn no_render_expected() -> Vec<&'static str> {
 // these verdicts are about is the references, so filtering on our own completeness would
 // hold seven of the thirteen and watch the rest not at all.
 
-/// The two pages where `pdftoppm`'s refusal is counted as an opinion about the page's size.
+/// The page where `pdftoppm`'s refusal is counted as an opinion about the page's size.
 ///
 /// [`reconcile`] takes the largest set of references agreeing about the extent, and with two
 /// rasters of different sizes there is no such set — so the verdict is
-/// "no two references agree about the page size". On both of these pages that sentence is
-/// true of the rasters and false about the page: one of the two rasters is **1x1 and of zero
-/// ink**, which is what `pdftoppm` leaves behind when it fails to create a page while still
-/// exiting 0, and `gs` produced nothing at all on either.
-///
-/// `bug1978317.pdf` page 1 is a browser's print-to-PDF whose annotation array `poppler`
-/// refuses — *Page annotations object (page 1) is likely malformed. Too big: (32768)*,
-/// *Failed to create page* — and `gs` fails silently under the `-q` this gate passes. So the
-/// evidence about that page is `mutool`'s 612x792 alone, and ours is 612x792 too: **1.69 of
-/// 255 mean absolute difference over the sheet**, the same text in the same places. A page
-/// the gate cannot judge, on which the only reading available agrees with ours.
+/// "no two references agree about the page size". On this page that sentence is true of the
+/// rasters and false about the page: one of the two rasters is **1x1 and of zero ink**, which is
+/// what `pdftoppm` leaves behind when it fails to create a page while still exiting 0, and `gs`
+/// produced nothing at all.
 ///
 /// `boundingBox_invalid.pdf` page 3 is the third construction of the file ADR 0410 took the
 /// first of, captioned by its own producer *Empty /CropBox and /MediaBox intersection*:
@@ -4452,8 +4434,7 @@ fn no_render_expected() -> Vec<&'static str> {
 /// 600x800 at ink 1.502. **No reference draws the page at all**: `mutool` produces 612x792
 /// of ink 0, `pdftoppm` its 1x1, and `gs` exits *Unrecoverable error*. A blank sheet is not
 /// a page (ADR 0410), so there is nothing here that could contradict anybody.
-const REFERENCE_GEOMETRY_A_REFUSAL_WEARING_A_RASTER: [&str; 2] =
-    ["boundingBox_invalid.pdf page 3", "bug1978317.pdf page 1"];
+const REFERENCE_GEOMETRY_A_REFUSAL_WEARING_A_RASTER: [&str; 1] = ["boundingBox_invalid.pdf page 3"];
 
 /// Every page whose references could not be reconciled into a size, in one list.
 fn reference_geometry_expected() -> Vec<&'static str> {
@@ -4483,11 +4464,15 @@ const NOT_COMPARABLE_ENCRYPTION_TWO_REFERENCES_DECLINE: [&str; 1] =
 
 /// A cross-reference table one reference rebuilds, and its answer is ours.
 ///
-/// Three pages, each with exactly one reference reaching a page and agreeing with us:
+/// Four pages, each with exactly one reference reaching a page and agreeing with us:
 ///
-/// - `issue9418.pdf` page 1 — `gs` 3024x2304 at ink 20.376 against ours 20.698, **3.15 of 255
-///   mean absolute difference** on a text page whose class bound is 5.00. `pdftoppm` rebuilds
-///   the table and then finds no `/Pages`; `mutool` repairs the document and asks for page -1.
+/// - `bug1978317.pdf` page 1 — a browser's print-to-PDF; `mutool` 1.28.0 draws 612x792 and ours
+///   is **0.71 of 255** from it, the same text in the same places. `pdftoppm` 25.03 finds no
+///   trailer dictionary and no catalogue, and `gs` is killed at the walk's 30 seconds (ADR 4310).
+/// - `issue18986.pdf` page 1 — a `1 0 obj` `/Pages` node nothing reaches over a `/Length 0`
+///   content stream: `gs` draws the blank 595x842 we draw, so what agrees is the geometry (ADR
+///   0410). `mutool` finds no page tree and asks for page -1, and `pdftoppm` 25.03 cannot read
+///   the cross-reference table (ADR 4310).
 /// - `poppler-67295-0.pdf` page 1 — `gs` 612x792 at ink 0.426603 against ours 0.409477,
 ///   **0.14 of 255**. `pdftoppm` refuses a `/Count` of 1 410 065 407 against eight objects and
 ///   `mutool` *Invalid number of pages*; §7.7.3.2 makes `/Count` "the number of leaf nodes",
@@ -4497,9 +4482,10 @@ const NOT_COMPARABLE_ENCRYPTION_TWO_REFERENCES_DECLINE: [&str; 1] =
 ///   10x10 of ink 0. The one page in this bucket where the agreement is about a blank sheet,
 ///   which is worth naming rather than counting: ADR 0410's rule is that a blank is not a page,
 ///   so what agrees here is the *geometry* and nothing else.
-const NOT_COMPARABLE_ONE_REFERENCE_REBUILT_THE_FILE: [&str; 3] = [
+const NOT_COMPARABLE_ONE_REFERENCE_REBUILT_THE_FILE: [&str; 4] = [
+    "bug1978317.pdf page 1",
     "bug1980958.pdf page 1",
-    "issue9418.pdf page 1",
+    "issue18986.pdf page 1",
     "poppler-67295-0.pdf page 1",
 ];
 
@@ -4749,12 +4735,30 @@ const NOT_COMPARABLE_THE_OBJECT_TWO_REFERENCES_THREW_AWAY: [&str; 1] =
 /// rather than approximately: the `cm` puts the unit square of §8.9.5.1 on 100 × 100 of a
 /// 400 × 400 page, so a black fill is `255 ÷ 16` = **15.9375 of 255**, and 15.9375 is what the
 /// panel measures. `poppler`, `ghostscript`, `hayro` and this tree return white.
-const NOT_COMPARABLE_A_MARK_ONE_REFERENCE_DRAWS: [&str; 5] = [
+///
+/// # Three pages this machine's references leave with one reading (ADR 4310)
+///
+/// Each is here on the references [`READ_AGAINST`] names, with this tree flat and one voting
+/// reference drawing:
+///
+/// - **`text_field_own_canvas_calc.pdf` page 3** — [`CONTRADICTED_NEED_APPEARANCES_REGENERATION`]'s
+///   page and reading: `ghostscript` draws the stored appearance §12.7.4.3's regeneration replaces.
+/// - **`checkbox_no_appearance.pdf` page 1** — a check box with no `/AP`, which §12.5.5 leaves
+///   nothing to draw from; `mupdf` synthesises one, 239 pixels at ink 1.21 of 255, and `poppler`
+///   (*Missing 'Tf' operator in field's DA string*), `ghostscript` and `hayro` return white. The
+///   page is on `corpus.rs`'s incomplete list.
+/// - **`issue20453.pdf` page 1** — §9.7.5.2's Identity-H over a non-embedded `/Arial`, where no
+///   file names the glyphs; `ghostscript` substitutes a face and draws 1175 pixels, `poppler` and
+///   `mupdf` warn and return white, as this tree does and reports.
+const NOT_COMPARABLE_A_MARK_ONE_REFERENCE_DRAWS: [&str; 8] = [
+    "checkbox_no_appearance.pdf page 1",
     "issue17333.pdf page 1",
     "issue18042.pdf page 1",
     "issue18042.pdf page 2",
     "issue18042.pdf page 3",
     "issue18042.pdf page 4",
+    "issue20453.pdf page 1",
+    "text_field_own_canvas_calc.pdf page 3",
 ];
 
 /// The page where a flat sheet **is** the right answer, which is the limit of ADR 0513's rule
@@ -4814,8 +4818,8 @@ const NOT_COMPARABLE_A_FLAT_SHEET_IS_THE_PAGE: [&str; 1] = ["recursiveCompositGl
 ///   failed` inside OpenJPEG 2.5.4. A refusal is a reading and a crash is not, which is why this
 ///   one is the reference's failure as much as the file's. The page is `ambiguous` because the two
 ///   that survive do not agree with each other.
-/// - **`issue18986.pdf`** — `cannot find page tree`, **0 pages**, on a file whose `1 0 obj` is a
-///   `/Pages` node nothing reaches; its content stream is `/Length 0` too.
+/// - **`issue9418.pdf`** — `cannot find page tree`, **0 pages**: `mutool` repairs the file and
+///   asks for page -1, while `pdftoppm` 25.03 reconstructs the table and `gs` reads it.
 /// - **`issue21436.pdf`** — `too many kids in page tree`, **0 pages**.
 /// - **`pr6531_2.pdf`** — **the reference is wrong here, and the standard settles it.** `/V 5 /R 6
 ///   /CFM AESV3`, so §7.6.4.4.11's Algorithm 12 over §7.6.4.3.4's Algorithm 2.B decides
@@ -4832,8 +4836,8 @@ const JUDGED_WITHOUT_A_THIRD_READING: [&str; 6] = [
     "GHOSTSCRIPT-698804-1-fuzzed.pdf page 1",
     "bug1606566.pdf page 1",
     "bug_jpx.pdf page 1",
-    "issue18986.pdf page 1",
     "issue21436.pdf page 1",
+    "issue9418.pdf page 1",
     "pr6531_2.pdf page 1",
 ];
 
@@ -5588,26 +5592,13 @@ const AMBIGUOUS_IMAGE_REDUCTION: [&str; 19] = [
 /// on the geometry to the byte while a third is uniformly darker is a colour result wearing an
 /// ink measurement's clothes.
 ///
-/// # Five pages that are contradicted where `mupdf` manages colour (ADR 4273)
-///
-/// `function_based_shading_cmyk.pdf` pages 1 and 2, `postscript_type4_many_outputs.pdf`,
-/// `transparent.pdf` and `visibility_expressions.pdf` are convicted by `mupdf` and `ghostscript`
-/// reading the same Artifex press, which is [`CONTRADICTED_DEVICE_CMYK_CONVERSION`]'s and
-/// [`CONTRADICTED_VISIBILITY_EXPRESSION`]'s note. The `mupdf` [`READ_AGAINST`] names is Debian's
-/// 1.25.1, built without colour management, and the pair parts: `mupdf` against `ghostscript` is
-/// 28.9%, 57.3%, 66.5% and 8.6% of channels on the first four, while ours and `poppler` stay
-/// within 0.6% of each other. On `visibility_expressions.pdf` `poppler` is the third camp, because
-/// it carries out §8.11.2.2's `/VE` where `mupdf` and `ghostscript` do not, so no two references
-/// draw one page there either. What leaves every pair apart is the press, and §10.3.2's NOTE is
-/// the clause that leaves it open.
-const AMBIGUOUS_DEVICE_CMYK_CONVERSION: [&str; 7] = [
+const AMBIGUOUS_DEVICE_CMYK_CONVERSION: [&str; 2] = [
     "cmykjpeg.pdf page 1",
     "issue269_1.pdf page 1",
-    "function_based_shading_cmyk.pdf page 1",
-    "function_based_shading_cmyk.pdf page 2",
-    "postscript_type4_many_outputs.pdf page 1",
-    "transparent.pdf page 1",
-    "visibility_expressions.pdf page 1",
+    // `function_based_shading_cmyk.pdf` page 2 is not here but in
+    // [`CONTRADICTED_DEVICE_CMYK_CONVERSION`], which is where it belongs: the
+    // consensus it was said to have lost is `mupdf` and `ghostscript` 0.192% of channels apart,
+    // and the run that could not see it had rendered no `ghostscript` for this page. ADR 0542.
 ];
 
 /// Ambiguous, and settled outright by §10.7.5's last sentence.
@@ -6528,7 +6519,8 @@ const AMBIGUOUS_SUB_PIXEL_LINE_WORK: [&str; 10] = [
 /// # Two more, and the picture is the whole argument
 ///
 /// `issue13343.pdf`'s two pages sat on §3a's undiagnosed list at 0.42 and 0.42 from the nearest
-/// reference. Each is **eight commands** — a line reading `( 57)【要約】` — in
+/// reference. Page 1 agrees on the references [`READ_AGAINST`] names and page 2 is held (ADR
+/// 4310). Each is **eight commands** — a line reading `( 57)【要約】` — in
 /// `Ryumin-Light-90ms-RKSJ-H`, a **non-embedded** Adobe-Japan1 font reached through §9.7.5.2's
 /// `90ms-RKSJ-H` `CMap`. The descriptor states `/Flags 6` and `/StemV 69` and **no
 /// `/FontWeight`**, so §9.8.1 leaves the weight to the face a processor finds.
@@ -6634,10 +6626,9 @@ const AMBIGUOUS_SUB_PIXEL_LINE_WORK: [&str; 10] = [
 /// pair is closer than that one. `hayro` is the fifth answer and the picture names it — its ink
 /// box is four rows taller and four rows higher than everybody's, because it draws an accented
 /// glyph where the other four draw the hyphen.
-const AMBIGUOUS_SUBSTITUTED_FACE: [&str; 9] = [
+const AMBIGUOUS_SUBSTITUTED_FACE: [&str; 8] = [
     "issue9084.pdf page 1",
     "XiaoBiaoSong.pdf page 1",
-    "issue13343.pdf page 1",
     "issue13343.pdf page 2",
     "issue8697.pdf page 1",
     "non-embedded-NuptialScript.pdf page 1",
@@ -7534,7 +7525,8 @@ const AMBIGUOUS_TILED_STROKES: [&str; 1] = ["issue2177.pdf page 1"];
 /// without the fraction would conclude about us is ADR 0776's counterfactual, which convicts 272
 /// of these pages, nearly all on the similarity and mostly through a pair that is not the page's
 /// closest reading. The clause is §10.7.4's last sentence, for the references as for us.
-const AMBIGUOUS_DENSE_TEXT_AT_BOOK_SIZE: [&str; 368] = [
+const AMBIGUOUS_DENSE_TEXT_AT_BOOK_SIZE: [&str; 369] = [
+    "freeculture.pdf page 2",
     "freeculture.pdf page 7",
     "freeculture.pdf page 10",
     "freeculture.pdf page 12",
@@ -7987,21 +7979,12 @@ const AMBIGUOUS_DEVICE_N_ALTERNATE: [&str; 1] = ["issue17065.pdf page 1"];
 /// open part is one sentence narrower than this note claimed: the clause is closed about the
 /// conversion, closed about §8.6.5.3's arithmetic, and open only about which space the pixels are.
 ///
-/// **Pages 1, 5, 11 and 12, and `issue9940.pdf` page 1, are here on the references
-/// [`READ_AGAINST`] names, and contradicted on a `mupdf` with colour management** (ADR 4273). The
-/// four pages differ from each other only in `/BlackPoint`; where `mupdf` and `ghostscript` both
-/// carry out the ICC route they agree to 4.41% and the bound derived from them excludes us, which
-/// is [`CONTRADICTED_CALRGB_TO_SCREEN`]'s note. Debian's `mupdf` 1.25.1 draws without colour
-/// management, so on page 1 ours and `poppler` are 1.60% of channels apart, `ghostscript` 11.39%
-/// from ours and 11.65% from `poppler`, and `mupdf` 39.2% from all three: no pair of references
-/// meets the bound. On `issue9940.pdf` every pair of the four sits between 2.8% and 7.8% against
-/// 5%. Same document, same clause, same open half — a reference that no longer takes the route.
-const AMBIGUOUS_CALRGB_TO_SCREEN: [&str; 13] = [
-    "calrgb.pdf page 1",
-    "calrgb.pdf page 5",
-    "calrgb.pdf page 11",
-    "calrgb.pdf page 12",
-    "issue9940.pdf page 1",
+/// **Four more of this document's pages carry the same reading one verdict over.**
+/// [`CONTRADICTED_CALRGB_TO_SCREEN`] holds pages 1, 5, 11 and 12, which differ from each other only
+/// in `/BlackPoint` and are contradicted rather than ambiguous for one reason: on them the two
+/// references that share a camp agree to 4.41%, so the bound derived from them is tight enough to
+/// exclude us. Same document, same clause, same open half — a different bound.
+const AMBIGUOUS_CALRGB_TO_SCREEN: [&str; 8] = [
     "calrgb.pdf page 3",
     "calrgb.pdf page 6",
     "calrgb.pdf page 8",
@@ -8415,7 +8398,18 @@ const AMBIGUOUS_JPEG_COMPONENT_IDS: [&str; 1] = ["issue11931.pdf page 1"];
 /// Three renderers, three answers, and the two that are not ours are a refusal and a documented
 /// departure. `AMBIGUOUS_EVERYONE_OVER_THE_GEOMETRY` has the same subject with the sign the
 /// other way.
-const AMBIGUOUS_RECOVERED_PAGE_TREE: [&str; 1] = ["issue21436.pdf page 1"];
+///
+/// # `issue9418.pdf` page 1, a cross-reference table two readers rebuild (ADR 4310)
+///
+/// `mupdf` finds no page tree in it and draws nothing ([`JUDGED_WITHOUT_A_THIRD_READING`]);
+/// `pdftoppm` 25.03 reports *xref num 1 not found but needed, try to reconstruct* and draws it,
+/// as `gs` does. The page is two embedded `Identity-H` TrueType faces, three Arabic letters at
+/// display size inside a drawing frame, 3024x2304. Ours is **0.42 of 255** from `poppler` and
+/// **3.15** from `ghostscript`, and `poppler` is 3.44 from `ghostscript`: `gs` sets the three
+/// outlines a few device pixels from where the other two set them, which is the 119.75 worst tile
+/// at 1.35% of channels. No pair of references meets the bound, and the document exists to be
+/// judged only after a recovery §7.5.4 states nothing about.
+const AMBIGUOUS_RECOVERED_PAGE_TREE: [&str; 2] = ["issue21436.pdf page 1", "issue9418.pdf page 1"];
 
 /// Ambiguous, and it is §11.4's group compositing with one renderer alone in it.
 ///
@@ -9520,18 +9514,7 @@ const AMBIGUOUS_LOCA_OUT_OF_ORDER: [&str; 1] = ["issue11131_reduced.pdf page 1"]
 /// **`colorspace_sin` and `colorspace_cos` render byte-identically** — the same md5 for our own
 /// panel — so they are one page under two names, which is `doc/todo/00`'s own check and the reason
 /// their numbers agree to the digit rather than merely closely.
-/// # And a sixth, where the blank one is `hayro` and a fifth renderer is halfway
-///
-/// `issue2840.pdf` page 1 is 200 × 50. `hayro` draws **nothing**; `ghostscript` draws 13.68 where
-/// ours is 21.32; `poppler` is 19.91; `mupdf` is 21.30. Ours and `mupdf` agree to **0.03 of 255**
-/// at the page's own scale and to **0.0025** at the limit — 21.4514 against 21.4489 — while
-/// `poppler`'s ladder is flat at 19.90, a level and a half below both.
-///
-/// So this page carries two of this file's shapes at once: a reference that drew nothing, and a
-/// second that draws something else. Neither is a consensus, which is why the verdict is
-/// `ambiguous` rather than contradicted, and the pair that agrees to two thousandths of a level
-/// includes us.
-/// # And a seventh, which arrived from the contradicted list rather than from a ranking
+/// # And a sixth, which arrived from the contradicted list rather than from a ranking
 ///
 /// `issue11740_reduced.pdf` page 1 is 200 x 50 and shows *Оглавление*. Without ADR 0513 it is
 /// [`CONTRADICTED_REFERENCES_DREW_NOTHING`], on a consensus of `poppler` and `ghostscript` — and
@@ -9545,13 +9528,12 @@ const AMBIGUOUS_LOCA_OUT_OF_ORDER: [&str; 1] = ["issue11131_reduced.pdf page 1"]
 /// We, `mupdf` and `hayro` draw the word; ADR 0049 is where that came from, and the group's own
 /// shape is the reason it is filed here: a reference that drew nothing, and a second that drew
 /// something else.
-const AMBIGUOUS_REFERENCE_DREW_NOTHING: [&str; 7] = [
+const AMBIGUOUS_REFERENCE_DREW_NOTHING: [&str; 6] = [
     "issue6006.pdf page 1",
     "bug920426.pdf page 1",
     "colorspace_sin.pdf page 1",
     "colorspace_cos.pdf page 1",
     "colorspace_atan.pdf page 1",
-    "issue2840.pdf page 1",
     "issue11740_reduced.pdf page 1",
 ];
 
@@ -10356,33 +10338,57 @@ const AMBIGUOUS_ICC_MATRIX_PROFILE: [&str; 2] = ["issue19971.pdf page 5", "issue
 ///
 /// The verdict is `ambiguous` for trap 12's arithmetic reason: one reference far enough out drags
 /// the consensus apart, and the four that agree do so to **0.21 of 255**.
+const AMBIGUOUS_A_REFERENCE_DECODED_THE_IMAGE_WRONG: [&str; 1] = ["issue19326.pdf page 1"];
+
+/// Ambiguous, and §11.6.5.1 states the mask outside its group, which this tree carries out.
 ///
-/// # `multiple-filters-length-zero.pdf` page 1: a reference read less of the stream than is there
+/// Three `pdf.js` fixtures, each one `/SMask` of subtype `/Alpha` whose group is a 100-unit
+/// square filled with `1.0 g`, over a fill of `0.2 0.6 0.9 rg` that is wider than the square. The
+/// clause settles every pixel:
 ///
-/// The page is one 2550 × 3300 `DeviceRGB` scan, `/Filter [/FlateDecode /DCTDecode]`, drawn over
-/// the whole `/MediaBox`, and the six letters *pdf.js*. Its dictionary states `/Length 0` while
-/// 17 082 bytes stand between `stream` and `endstream`. §7.3.8.1 makes the data what is
-/// "bracketed between the keywords stream (followed by newline) and endstream", and ADR 0266
-/// decision 4 is why a stated zero does not empty an image: its `/Width`, `/Height` and
-/// `/BitsPerComponent` infer a length that contradicts it. The bytes are whole — the zlib stream
-/// reaches its own end with one byte, the end-of-line before `endstream`, left over, and the
-/// codestream inside ends on its EOI marker — so every one of the 3300 rows is decoded.
+/// > If the subtype is Alpha , the transparency group XObject G shall be evaluated to compute a
+/// > group alpha only. The colours of the constituent objects shall be ignored and the colour
+/// > compositing computations may be omitted. The value of the TR key in the SoftMask dictionary,
+/// > which is a transfer function, shall then be applied to the computed group alpha to produce
+/// > the mask values. Outside the bounding box of the transparency group, the mask value shall be
+/// > the result of applying the transfer function to the input value 0.0.
 ///
-/// ```text
-/// ours 254.89 │ hayro 254.90 │ ghostscript 254.90 │ poppler 254.60 │ mupdf 241.45
-/// ```
+/// and Table 142 says `/BC` "shall be consulted only if the subtype S is Luminosity". Sampled
+/// outside the square at 72 dpi (ADR 4310):
 ///
-/// **The departure is `mupdf` 1.28.5's, and the evidence is an A/B with nothing else moved.** The
-/// page agreed until the machine's `mutool` went from 1.28.4 to 1.28.5 (2026-10-13); this tree's
-/// raster did not change. On the same file, the same zlib and the same day, 1.28.4 draws the page
-/// as the other four do and `mutool show -b` delivers the scan whole, where 1.28.5 warns "premature
-/// end of data in flate filter" and fills rows 2960 to 3299 with grey 128 — rows 711 to 791 of
-/// the page at 72 dpi. Its recovery of a stream whose stated length is wrong now stops short of the
-/// data, and `foreign_corpus.rs`'s held list carries the same change on a second document.
-const AMBIGUOUS_A_REFERENCE_DECODED_THE_IMAGE_WRONG: [&str; 2] = [
-    "issue19326.pdf page 1",
-    "multiple-filters-length-zero.pdf page 1",
+/// - **`smask_alpha_bc.pdf`** — `/BC [1]`, no `/TR`, so the mask outside is 0 and the grey
+///   backdrop (242) shows. Ours, `mupdf` and `hayro` draw 242; `poppler` and `ghostscript` draw
+///   the blue (51, 153, 229), consulting `/BC`.
+/// - **`smask_alpha_oob.pdf`** — `/BC [0.5]`, `/TR` a type 2 function from 0 to 0.5, so the
+///   mask outside is `TR(0)` = 0 and the page is white. Ours, `mupdf` and `hayro` draw white;
+///   `poppler` draws the blue at one half (153, 204, 242) and `ghostscript` at one quarter (204,
+///   229, 248).
+/// - **`smask_alpha_oob_transfer.pdf`** — the same with `/TR` from 0.5 to 1, so the mask outside
+///   is `TR(0)` = 0.5. Ours, `poppler` and `hayro` draw (153, 204, 242); `mupdf` draws white,
+///   applying 0 without the function, and `ghostscript` (101, 178, 235), about three quarters.
+///
+/// On each page the reference that departs is a different one, so no two agree and the verdict is
+/// `ambiguous`; the clause's answer is ours on all three.
+const AMBIGUOUS_ALPHA_MASK_OUTSIDE_ITS_GROUP: [&str; 3] = [
+    "smask_alpha_bc.pdf page 1",
+    "smask_alpha_oob.pdf page 1",
+    "smask_alpha_oob_transfer.pdf page 1",
 ];
+
+/// Ambiguous, and ISO/IEC 10918-1's decoder conformance is a tolerance, not a picture.
+///
+/// `pdfbox/jpegrgb.pdf` page 1 is one 344 × 287 `DCTDecode` image under `/DeviceRGB`: a `JFIF`
+/// `APP0`, a baseline `SOF0` of three components with the luma sampled 2 × 2 against each chroma
+/// component, no Adobe `APP14`. §7.4.8 hands the decoding to ISO/IEC 10918-1, whose inverse DCT is
+/// held to an accuracy bound (ISO/IEC 10918-2) rather than to exact values and which names no
+/// filter for bringing the subsampled chroma back to full size. The decoders land on four
+/// pictures inside that latitude: mean absolute differences at 72 dpi are ours against
+/// `ghostscript` **0.05** of 255, against `mupdf` 0.25, `mupdf` against `ghostscript` 0.24, and
+/// `poppler` 25.03 **4.9** from all three, darker throughout (ours (47, 18, 22), `poppler` (35, 8,
+/// 10) at the image's centre). Even the nearest pair of references is outside one of the tight
+/// bound's measures, so no consensus forms (ADR 4310). `hayro` decodes with the same
+/// `zune-jpeg` and is identical to ours, which is why it does not vote.
+const AMBIGUOUS_JPEG_DECODER_TOLERANCE: [&str; 1] = ["pdfbox/jpegrgb.pdf page 1"];
 
 /// Ambiguous, and §10.7.4's own last sentence is the answer.
 ///
@@ -10801,19 +10807,7 @@ const AMBIGUOUS_A_REFERENCE_DECODED_THE_IMAGE_WRONG: [&str; 2] = [
 /// 10.15% differing, ssim 0.8321 — are what a dense text page costs when one voter is heavy, and
 /// the nearest reference is 0.72 away while the furthest is 1.80: we are inside the spread, not
 /// outside it. §10.7.4's last sentence again.
-///
-/// # `issue3694_reduced.pdf` page 1, contradicted where `poppler` and `mupdf` agreed (ADR 4273)
-///
-/// Hairline-outlined display type at seventeen pixels on a 272.595 × 56.122 crop box, which
-/// [`CONTRADICTED_GLYPH_EDGES`] held on the differing fraction alone while the pair sharing
-/// `FreeType` agreed. On the references [`READ_AGAINST`] names they do not: `poppler` against
-/// `mupdf` is 9.75% of channels at mean 1.82, and both draw 57 rows where ours and
-/// `ghostscript` draw 56, the page's own height rounded (ADR 0064). Ours is 10.07% from
-/// `ghostscript` and 11.27% at worst. No pair of references meets the 5% bound, and where each
-/// places a hairline's edge is §10.7.1's NOTE: "The specifics of the scan conversion algorithm are
-/// not defined as part of PDF."
-const AMBIGUOUS_GLYPH_SCAN_CONVERSION: [&str; 28] = [
-    "issue3694_reduced.pdf page 1",
+const AMBIGUOUS_GLYPH_SCAN_CONVERSION: [&str; 27] = [
     "ICC-White-Paper-40-BPC.pdf page 1",
     "issue4665.pdf page 1",
     "bug911034.pdf page 1",
@@ -11575,7 +11569,7 @@ const AMBIGUOUS_MARKUP_APPEARANCES_AND_OPEN_POPUPS: [&str; 1] = ["issue14438.pdf
 /// so there is no artwork to be right about, and the ladders say what the choice costs rather than
 /// who is wrong. Neither half is a defect and neither is a licence: what holds these pages is this
 /// list, and a page that stops being ambiguous fails the build.
-const AMBIGUOUS_TEXT_AT_DOCUMENT_SIZE: [&str; 59] = [
+const AMBIGUOUS_TEXT_AT_DOCUMENT_SIZE: [&str; 58] = [
     "pdfbox/cweb.pdf page 10",
     "pdfbox/cweb.pdf page 11",
     "pdfbox/cweb.pdf page 12",
@@ -11618,7 +11612,6 @@ const AMBIGUOUS_TEXT_AT_DOCUMENT_SIZE: [&str; 59] = [
     "pdfbox/PDFBOX-5792-240045.pdf page 3",
     "pdfbox/PDFBOX-5792-240045.pdf page 4",
     "pdfbox/PDFBOX-5792-240045.pdf page 5",
-    "pdfbox/PDFBOX-5792-240045.pdf page 6",
     "pdfbox/PDFBOX-5809-509329.pdf page 1",
     "pdfbox/PDFBOX-5809-509329.pdf page 2",
     "pdfbox/PDFBOX-5811-362972.pdf page 1",
@@ -11704,22 +11697,18 @@ const AMBIGUOUS_PAGE_PLACED_A_ROW_APART: [&str; 4] = [
 ///
 /// **What they owe is said once, in `corpus.rs`.** Every document here is on that gate's
 /// `INCOMPLETE` list, beside the clause its report rests on — `issue15441.pdf` and its run are
-/// §9.7.5.2's Identity-H with a non-embedded font, `bug1050040.pdf` a damaged embedded font
-/// program, `ContentStreamCycleType3insideType3.pdf` a cycle, `checkbox_no_appearance.pdf` an
-/// annotation its own clause cannot draw — and
+/// §9.7.5.2's Identity-H with a non-embedded font, `ContentStreamCycleType3insideType3.pdf` a
+/// cycle — and
 /// `the_pages_ambiguous_on_a_page_we_report_are_on_the_corpus_incomplete_list` reads that list
 /// rather than copying it. What this group adds is the verdict: of the incomplete pages the walk
 /// judges, these are the ones no two references settle, and a page arriving here or leaving is a
 /// change to a page whose report says why it is short.
-const AMBIGUOUS_ON_A_PAGE_WE_REPORT: [&str; 27] = [
+const AMBIGUOUS_ON_A_PAGE_WE_REPORT: [&str; 23] = [
     "ContentStreamCycleType3insideType3.pdf page 1",
     "ThuluthFeatures.pdf page 1",
-    "bug1050040.pdf page 1",
-    "checkbox_no_appearance.pdf page 1",
     "endchar.pdf page 1",
     "issue11242_reduced.pdf page 1",
     "issue11578_reduced.pdf page 1",
-    "issue11651.pdf page 1",
     "issue11915.pdf page 1",
     "issue12418_reduced.pdf page 1",
     "issue13316_reduced.pdf page 1",
@@ -11731,7 +11720,6 @@ const AMBIGUOUS_ON_A_PAGE_WE_REPORT: [&str; 27] = [
     "issue15977_reduced.pdf page 1",
     "issue19550.pdf page 1",
     "issue19695.pdf page 1",
-    "issue20453.pdf page 1",
     "issue4722.pdf page 1",
     "issue5801.pdf page 1",
     "issue5954.pdf page 1",
@@ -11817,6 +11805,8 @@ fn diagnosed_ambiguous() -> Vec<&'static str> {
         .chain(&AMBIGUOUS_PAGE_DRAWN_IN_INK)
         .chain(&AMBIGUOUS_ICC_MATRIX_PROFILE)
         .chain(&AMBIGUOUS_A_REFERENCE_DECODED_THE_IMAGE_WRONG)
+        .chain(&AMBIGUOUS_ALPHA_MASK_OUTSIDE_ITS_GROUP)
+        .chain(&AMBIGUOUS_JPEG_DECODER_TOLERANCE)
         .chain(&AMBIGUOUS_DIVIDED_CONSENSUS)
         .copied()
         .collect()
@@ -14300,6 +14290,24 @@ fn our_rendering_agrees_with_the_reference_consensus_across_the_corpus() {
     for (reference, identity) in &identified {
         println!("{}: {identity}", reference.name());
     }
+    println!(
+        "{MUTOOL_SETTING}: {}",
+        std::env::var_os(MUTOOL_SETTING).map_or_else(
+            || "unset, so mupdf is the mutool on PATH".to_owned(),
+            |named| named.to_string_lossy().into_owned()
+        )
+    );
+    if available.contains(&Reference::MuPdf) {
+        assert!(
+            !mupdf_lacks_colour_management(),
+            "the mutool this run draws mupdf with ({}) is built without colour management, and \
+             the held lists are read against a mupdf carrying out §10.3's ICC route: on one \
+             without it, mupdf and ghostscript part on every ICC-based page and the lists' \
+             consensus is not the one they were written on (ADR 4273). Name the pinned build \
+             with {MUTOOL_SETTING}; ADR 4309 says how it is made.",
+            Reference::MuPdf.program_path().display()
+        );
+    }
     let references = references_unlike_the_lists(&identified);
     if references.is_empty() {
         println!("the held lists were read against these references (READ_AGAINST)");
@@ -14358,19 +14366,18 @@ fn our_rendering_agrees_with_the_reference_consensus_across_the_corpus() {
 /// [`identify`] names it: its own version line, and for `mupdf` whether it manages colour.
 ///
 /// The lists are hypotheses about pages, and a reference's release or build moves the verdicts
-/// they hold with no commit of ours (ADR 4264). The build matters as much as the release: Debian's
-/// `mupdf` 1.25.1 is made without colour management, and that alone took nine pages from
-/// contradicted to ambiguous, because the consensus that convicted them was `mupdf` and
-/// `ghostscript` both carrying out §10.3's ICC route (ADR 4273). So the walk prints each
-/// reference beside this table, and a ratchet that fails on a run whose references are not these
-/// says so in its own message. The table is read against, never pinned: a reference is evidence
-/// about our reading at whatever version is installed, and installing one is the owner's.
+/// they hold with no commit of ours (ADR 4264). The build matters as much as the release: a
+/// `mupdf` made without colour management parts from `ghostscript` on every page that takes
+/// §10.3's ICC route, and that pair's agreement is what convicts the pages of
+/// [`CONTRADICTED_DEVICE_CMYK_CONVERSION`] and [`CONTRADICTED_CALRGB_TO_SCREEN`] (ADR 4273). So
+/// `mupdf` is the pinned build `tools/build-mupdf.sh` makes, named by `PDFREF_MUTOOL`, and the walk
+/// refuses one without colour management (ADR 4309). The walk prints each reference beside this
+/// table, and a ratchet that fails on a run whose references are not these says so in its own
+/// message. `poppler` and `ghostscript` are read against, never pinned: each is evidence about our
+/// reading at whatever version is installed, and installing one is the owner's.
 const READ_AGAINST: &[(Reference, &str)] = &[
     (Reference::Poppler, "pdftoppm version 25.03.0"),
-    (
-        Reference::MuPdf,
-        "mutool version 1.25.1, without ICC support",
-    ),
+    (Reference::MuPdf, "mutool version 1.28.0"),
     (Reference::Ghostscript, "10.05.1"),
 ];
 
@@ -14387,10 +14394,11 @@ fn identify(reference: Reference) -> String {
 
 /// Whether `mutool` prints the warning a build without colour management prints on every
 /// `draw`. Asked of no document, because the warning is printed as the context is made, before
-/// any file is opened.
+/// any file is opened; the format is named, because `mutool` 1.28.0 refuses an output whose
+/// format it cannot tell before it makes the context, and would then print nothing either way.
 fn mupdf_lacks_colour_management() -> bool {
-    std::process::Command::new(Reference::MuPdf.program())
-        .args(["draw", "-o", "/dev/null", "/dev/null"])
+    std::process::Command::new(Reference::MuPdf.program_path())
+        .args(["draw", "-F", "png", "-o", "/dev/null", "/dev/null"])
         .output()
         .is_ok_and(|output| {
             String::from_utf8_lossy(&output.stderr).contains("ICC support is not available")
@@ -14622,8 +14630,7 @@ impl Whose {
 /// The clause is the one whose sentence settles the verdict the group holds, which is not always
 /// the group's subject: [`CONTRADICTED_VISIBILITY_EXPRESSION`] is about `/VE`, and its note
 /// measures that the `DeviceCMYK` press owns the differing fraction it fails on, but the sentence
-/// the references depart from is §8.11.2.2's, and that is the row it carries on a run where it
-/// holds its page (empty on [`READ_AGAINST`]'s references, ADR 4273). No row is
+/// the references depart from is §8.11.2.2's and that is the claim the group makes. No row is
 /// [`Whose::Ours`]. §10.7.4 row's departure (1) — a partly covered pixel painted partly — is on two
 /// held pages, and neither verdict is the departure's: at a clip's edge on
 /// [`CONTRADICTED_TIGHT_CONSENSUS`]'s page the verdict is a tile the departure does not reach
@@ -14635,6 +14642,7 @@ const WHOSE_DEPARTURE: &[(&str, Whose, &str)] = &[
         Whose::References,
         "§10.7.4",
     ),
+    ("CONTRADICTED_CALRGB_TO_SCREEN", Whose::Choice, "§10.3.1"),
     (
         "CONTRADICTED_REFERENCE_GLYPH_WIDTHS",
         Whose::References,
@@ -14657,6 +14665,11 @@ const WHOSE_DEPARTURE: &[(&str, Whose, &str)] = &[
         "§7.4.7",
     ),
     (
+        "CONTRADICTED_VISIBILITY_EXPRESSION",
+        Whose::References,
+        "§8.11.2.2",
+    ),
+    (
         "CONTRADICTED_PATTERN_CELL_STATE",
         Whose::References,
         "§8.7.3.1",
@@ -14670,11 +14683,6 @@ const WHOSE_DEPARTURE: &[(&str, Whose, &str)] = &[
         "CONTRADICTED_KNOCKOUT_UNDER_A_SOFT_MASK",
         Whose::References,
         "§11.4.6",
-    ),
-    (
-        "CONTRADICTED_NEED_APPEARANCES_REGENERATION",
-        Whose::References,
-        "§12.7.4.3",
     ),
 ];
 
