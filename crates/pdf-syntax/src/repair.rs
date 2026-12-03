@@ -127,13 +127,18 @@ impl Ord for Repair {
 /// often.
 pub const SITES_KEPT_PER_CLASS: usize = 4096;
 
-/// The repairs one reader has made, deduplicated, at most [`SITES_KEPT_PER_CLASS`] sites a class.
+/// The repairs one reader has made, deduplicated, at most [`SITES_KEPT_PER_CLASS`] sites a class,
+/// and beside them the [`Cut`]s where its reading ran out of a bound (ADR 4393).
 #[derive(Debug, Default, Clone)]
 pub struct RepairLog {
     /// The repairs kept, in [`Repair`]'s order.
     kept: std::collections::BTreeSet<Repair>,
     /// Per class name, how many sites were kept and how many more were not.
     counts: std::collections::BTreeMap<&'static str, (usize, u64)>,
+    /// The cuts kept, keyed by bound name and site (ADR 4393).
+    cuts: std::collections::BTreeMap<(&'static str, Site), Cut>,
+    /// Per bound name, how many cut sites were kept and how many more were not.
+    cut_counts: std::collections::BTreeMap<&'static str, (usize, u64)>,
 }
 
 impl RepairLog {
@@ -179,6 +184,107 @@ impl RepairLog {
     pub fn is_empty(&self) -> bool {
         self.kept.is_empty()
     }
+
+    /// Records one cut; a cut of the same bound at the same site is kept once, the first, and at
+    /// most [`SITES_KEPT_PER_CLASS`] sites of one bound are kept, the rest counted.
+    pub fn record_cut(&mut self, cut: Cut) {
+        let key = (cut.bound.name, cut.at);
+        if self.cuts.contains_key(&key) {
+            return;
+        }
+        let (kept, beyond) = self.cut_counts.entry(cut.bound.name).or_default();
+        if *kept < SITES_KEPT_PER_CLASS {
+            *kept = kept.saturating_add(1);
+            self.cuts.insert(key, cut);
+        } else {
+            *beyond = beyond.saturating_add(1);
+        }
+    }
+
+    /// The cuts kept, by bound name and then by site.
+    pub fn cuts(&self) -> impl Iterator<Item = Cut> + '_ {
+        self.cuts.values().copied()
+    }
+
+    /// How many cuts of the bound named `name` were recorded past the ones kept.
+    #[must_use]
+    pub fn cuts_beyond_the_log(&self, name: &str) -> u64 {
+        self.cut_counts.get(name).map_or(0, |(_, beyond)| *beyond)
+    }
+}
+
+/// One bound this reader keeps against a hostile file, which a reading can run out of: what it
+/// bounds, and what is not read past it (ADR 4393).
+///
+/// **A bound is not a repair.** A [`RepairClass`] says what the file broke; a `BoundClass` says
+/// where this reader stopped, and the file may be valid — `CLAUDE.md` principle 3 asks for the
+/// bound, and principle 1 forbids stopping in silence. So a reading that runs out records a
+/// [`Cut`] of its class on the same channel as the repairs (the owner's `doc/questions/A1746`),
+/// and a validator maps every class to "not fully read", never to a breach of the base standard.
+///
+/// Each crate declares its own with [`crate::bound_classes!`], which also lists them in that
+/// crate's `BOUNDS` slice, so the set is enumerable and ADR 3477's closing gate can hold the
+/// validator's mapping to it.
+#[derive(Debug)]
+pub struct BoundClass {
+    /// The stable identifier, `crate/what-is-bounded`, which mappings and reports name.
+    pub name: &'static str,
+    /// One phrase: what is counted, in what unit, and over which scope.
+    pub counts: &'static str,
+    /// One sentence: what this reader does not read once the bound is reached.
+    pub not_read: &'static str,
+}
+
+/// One reading that ran out of a bound: which bound, where, and how far it got (ADR 4393).
+///
+/// `spent` and `limit` are in the bound's own unit — objects entered, levels nested, bytes
+/// decoded — as [`BoundClass::counts`] states it. `#[must_use]` because a cut a caller drops is
+/// the silent stop this type exists to end: it goes to [`crate::Document::record_cut`].
+#[derive(Debug, Clone, Copy)]
+#[must_use = "a cut is recorded on the document's channel (`Document::record_cut`), never dropped"]
+pub struct Cut {
+    /// The bound that was reached.
+    pub bound: &'static BoundClass,
+    /// Where the reading stopped.
+    pub at: Site,
+    /// How much the reading had asked for when it stopped, the refused charge included.
+    pub spent: u64,
+    /// The bound's figure.
+    pub limit: u64,
+}
+
+/// Two cuts are the same where their bounds' names, sites and figures are.
+impl PartialEq for Cut {
+    fn eq(&self, other: &Self) -> bool {
+        self.bound.name == other.bound.name
+            && self.at == other.at
+            && self.spent == other.spent
+            && self.limit == other.limit
+    }
+}
+
+impl Eq for Cut {}
+
+/// Declares a crate's [`BoundClass`]es as `pub static` items and lists them in a `pub static
+/// BOUNDS` slice, in declaration order (ADR 4393).
+///
+/// The grammar is one line a class, `ITEM = "crate/name", "what is counted", "what is not
+/// read";`, which `tools/conformance/tests/repair_classes.rs` reads from the source to hold
+/// `pdf-archive`'s mapping to every crate's slice.
+#[macro_export]
+macro_rules! bound_classes {
+    ($($(#[$doc:meta])* $item:ident = $name:literal, $counts:literal, $not_read:literal;)*) => {
+        $(
+            $(#[$doc])*
+            pub static $item: $crate::repair::BoundClass = $crate::repair::BoundClass {
+                name: $name,
+                counts: $counts,
+                not_read: $not_read,
+            };
+        )*
+        /// Every bound this crate keeps, in declaration order (ADR 4393).
+        pub static BOUNDS: &[&$crate::repair::BoundClass] = &[$(&$item),*];
+    };
 }
 
 macro_rules! classes {

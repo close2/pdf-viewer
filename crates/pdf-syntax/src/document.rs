@@ -24,7 +24,7 @@ use crate::file::{FileBytes, NoRoom};
 use crate::filter::{Decoded, FilterRefusal};
 use crate::object::{Dictionary, Object};
 use crate::parser::Limits;
-use crate::repair::{Repair, RepairClass, RepairLog, Site};
+use crate::repair::{Cut, Repair, RepairClass, RepairLog, Site};
 use crate::xref::XrefTable;
 
 mod cache;
@@ -478,6 +478,29 @@ impl Document {
     #[must_use]
     pub fn repairs_beyond_the_log(&self, name: &str) -> u64 {
         read(&self.repairs).beyond_the_log(name)
+    }
+
+    /// Records that a reading of this file ran out of one of the reader's bounds (ADR 4393).
+    ///
+    /// The same channel as [`Self::record_repair`], as the owner's `doc/questions/A1746`
+    /// decided, and a distinct family on it: a cut says where this reader stopped, not what the
+    /// file broke, so a validator reads it as "not fully read" and never as a breach.
+    pub fn record_cut(&self, cut: Cut) {
+        write(&self.repairs).record_cut(cut);
+    }
+
+    /// Every cut recorded reading this file so far, by bound name and then by site.
+    ///
+    /// **So far**, for [`Self::repairs`]' reason: a reading is cut when it is made.
+    #[must_use]
+    pub fn cuts(&self) -> Vec<Cut> {
+        read(&self.repairs).cuts().collect()
+    }
+
+    /// How many cuts of the bound named `name` were recorded past the sites the log keeps.
+    #[must_use]
+    pub fn cuts_beyond_the_log(&self, name: &str) -> u64 {
+        read(&self.repairs).cuts_beyond_the_log(name)
     }
 
     /// The memo of type `T` that a crate above this one keeps beside this document, made empty

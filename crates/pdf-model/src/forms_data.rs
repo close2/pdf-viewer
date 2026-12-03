@@ -116,7 +116,9 @@
 //! skip it: a corpus finds what documents contain, not what the specification says. The tests
 //! below are therefore synthetic and state one rule apiece.
 
-use pdf_syntax::{Dictionary, Document, Object, ObjectId};
+use pdf_syntax::{Allowance, Depth, Dictionary, Document, Mode, Object, ObjectId, Site, Walk};
+
+use crate::repair;
 
 /// Most fields flattened out of one FDF file's `/Fields` tree.
 ///
@@ -131,6 +133,14 @@ pub(crate) const MAX_FIELDS: usize = 65536;
 /// 249 permits a *direct* child, so a cycle needs an indirect one, and a file may write one.
 pub(crate) const MAX_FIELD_DEPTH: usize = 64;
 
+/// Field dictionaries entered walking one `/Fields` tree, named or not (ADR 4396).
+///
+/// [`MAX_FIELDS`] counts the fields a tree yields; this counts the work of finding them, which a
+/// tree of nameless intermediate nodes makes without yielding any. It is the walks' figure, far
+/// past any form's tree and far short of a hang in the window's own process, where an import
+/// runs (`doc/questions/A1743`).
+const MAX_FIELD_TREE_ENTRIES: u64 = pdf_syntax::walk::WALK_ENTRIES;
+
 /// Most annotations listed from one FDF file's `/Annots`.
 pub(crate) const MAX_ANNOTATIONS: usize = 4096;
 
@@ -144,7 +154,7 @@ const MAX_PAGES: usize = 4096;
 /// The standard states no number here and nothing it requires a reader to carry states one
 /// either (trap 38), so this is a bound on *work* and says so: an FDF file that carries more
 /// than this many other FDF files inside it has stopped describing one form's data.
-const MAX_EMBEDDED_FILES: usize = 64;
+const MAX_EMBEDDED_FILES: u64 = 64;
 
 /// How deep `/EmbeddedFDFs` is followed.
 ///
@@ -159,7 +169,7 @@ const MAX_EMBEDDED_DEPTH: usize = 8;
 /// The budget is shared across the nesting rather than applied per stream, because what a
 /// decompression bomb costs is the total and not any one of its parts (`CLAUDE.md` principle 3).
 /// Sixteen mebibytes is far past any form's field data and far short of what exhausts a reader.
-const MAX_EMBEDDED_BYTES: usize = 16 * 1024 * 1024;
+const MAX_EMBEDDED_BYTES: u64 = 16 * 1024 * 1024;
 
 /// How many indirect references one carried entry may follow (ADR 1223).
 ///
@@ -845,14 +855,11 @@ impl FormsData {
         );
 
         let mut owed = Vec::new();
-        let mut fields = Vec::new();
-        read_fields(
+        let fields = read_field_tree(
             document,
             &document.get_key(&fdf, "Fields"),
-            "",
-            0,
             &encoding,
-            &mut fields,
+            &mut owed,
         );
 
         let pages = read_pages(
@@ -1007,19 +1014,22 @@ impl FormsData {
 /// embedding two more has written four decodes, and a per-level bound would let it write as many
 /// as it liked. `CLAUDE.md` principle 3 — "\[m]emory safety is not enough" — is why the bytes are
 /// counted at all, since every one of them is a decode this reader performs on the file's say-so.
+///
+/// Two instances of the one allowance type (ADR 4394), scoped to the outermost FDF file: a file
+/// is charged when it is reached, whether or not it opens, and its bytes when they are decoded.
 struct Budget {
-    /// How many more FDF files may be read out of embedded streams.
-    files: usize,
-    /// How many more decoded bytes may be taken out of embedded streams.
-    bytes: usize,
+    /// FDF files read out of embedded streams.
+    files: Allowance,
+    /// Bytes decoded out of embedded streams.
+    bytes: Allowance,
 }
 
 impl Budget {
     /// A whole nesting's allowance, as [`MAX_EMBEDDED_FILES`] and [`MAX_EMBEDDED_BYTES`] state it.
     const fn new() -> Self {
         Self {
-            files: MAX_EMBEDDED_FILES,
-            bytes: MAX_EMBEDDED_BYTES,
+            files: Allowance::new(&repair::FDF_EMBEDDED_FILES, MAX_EMBEDDED_FILES),
+            bytes: Allowance::new(&repair::FDF_EMBEDDED_BYTES, MAX_EMBEDDED_BYTES),
         }
     }
 }
@@ -1068,7 +1078,9 @@ fn read_embedded(
     }
     let mut out = Vec::new();
     for item in items {
-        if budget.files == 0 {
+        let at = item.as_reference().map_or(Site::WholeFile, Site::Object);
+        if let Err(cut) = budget.files.charge(1, at) {
+            document.record_cut(cut);
             push_once(
                 owed,
                 "/EmbeddedFDFs: more embedded files than this reader reads",
@@ -1117,15 +1129,17 @@ fn read_embedded(
             );
             continue;
         };
-        if bytes.len() > budget.bytes {
+        // not a repair: a widening of the decoded length this reader holds, not a value the file
+        // states.
+        let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        if let Err(cut) = budget.bytes.charge(length, at) {
+            document.record_cut(cut);
             push_once(
                 owed,
                 "/EmbeddedFDFs: more embedded bytes than this reader decodes",
             );
             break;
         }
-        budget.bytes = budget.bytes.saturating_sub(bytes.len());
-        budget.files = budget.files.saturating_sub(1);
         let Ok(inner) = Document::open(bytes.to_vec()) else {
             push_once(
                 owed,
@@ -1310,15 +1324,20 @@ fn carry_dictionary(
 /// A node with no `/T` contributes no separator, because there is no partial name to separate —
 /// which is the reading that makes a nameless intermediate node harmless rather than producing
 /// `..` in the middle of a name no document could match.
+///
+/// The tree is walked by one [`Walk`] in [`Mode::Once`]: a field dictionary two `/Kids` arrays
+/// name is one field, and entering it again would list it twice. Each entry is charged before
+/// the field is resolved, a node with no `/T` included — review 2496's B02 was a tree of
+/// nameless nodes, free under a bound that counted only named fields, making 2^64 calls.
 fn read_fields(
     document: &Document,
     entry: &Object,
     prefix: &str,
-    depth: usize,
+    walk: &mut Walk,
     encoding: &Encoding,
     into: &mut Vec<FdfField>,
 ) {
-    if depth >= MAX_FIELD_DEPTH || into.len() >= MAX_FIELDS {
+    if into.len() >= MAX_FIELDS {
         return;
     }
     let resolved = document.resolve(entry);
@@ -1326,48 +1345,87 @@ fn read_fields(
         return;
     };
     for item in items {
-        if into.len() >= MAX_FIELDS {
+        if into.len() >= MAX_FIELDS || walk.is_cut() {
             return;
         }
-        let resolved = document.resolve(item);
-        let Some(field) = resolved.as_dict() else {
-            continue;
-        };
-        // §12.7.8.3.1 applies `/Encoding` to a "field name that is a string" exactly as it does
-        // to a value, so a name in a character set this program has no table for cannot be
-        // turned into the string a target document would be matched against. Such a field is
-        // still listed, under the bytes read as though they were `PDFDocEncoding` — it will
-        // match nothing, and saying *why* it matched nothing is what the entry on `owed` is for.
-        let (partial, name_owed) = match document.get_key(field, "T").as_string() {
-            None => (None, None),
-            Some(bytes) => match encoding.decode(bytes) {
-                Ok(text) => (Some(text).filter(|name| !name.is_empty()), None),
-                Err(refusal) => (Some(pdf_syntax::text_string(bytes)), Some(refusal)),
-            },
-        };
-        let name = match (&partial, prefix.is_empty()) {
-            (None, _) => prefix.to_owned(),
-            (Some(partial), true) => partial.clone(),
-            (Some(partial), false) => format!("{prefix}.{partial}"),
-        };
-        if partial.is_some() {
-            into.push(read_field(
-                document,
-                field,
-                name.clone(),
-                encoding,
-                name_owed,
-            ));
-        }
-        read_fields(
-            document,
-            &document.get_key(field, "Kids"),
-            &name,
-            depth.saturating_add(1),
-            encoding,
-            into,
-        );
+        let _ = walk.enter(item.as_reference(), |walk| {
+            read_one_field(document, item, prefix, walk, encoding, into);
+        });
     }
+}
+
+/// One element of a `/Fields` or `/Kids` array, entered: its field, if it names one, and the
+/// fields beneath it.
+fn read_one_field(
+    document: &Document,
+    item: &Object,
+    prefix: &str,
+    walk: &mut Walk,
+    encoding: &Encoding,
+    into: &mut Vec<FdfField>,
+) {
+    let resolved = document.resolve(item);
+    let Some(field) = resolved.as_dict() else {
+        return;
+    };
+    // §12.7.8.3.1 applies `/Encoding` to a "field name that is a string" exactly as it does
+    // to a value, so a name in a character set this program has no table for cannot be
+    // turned into the string a target document would be matched against. Such a field is
+    // still listed, under the bytes read as though they were `PDFDocEncoding` — it will
+    // match nothing, and saying *why* it matched nothing is what the entry on `owed` is for.
+    let (partial, name_owed) = match document.get_key(field, "T").as_string() {
+        None => (None, None),
+        Some(bytes) => match encoding.decode(bytes) {
+            Ok(text) => (Some(text).filter(|name| !name.is_empty()), None),
+            Err(refusal) => (Some(pdf_syntax::text_string(bytes)), Some(refusal)),
+        },
+    };
+    let name = match (&partial, prefix.is_empty()) {
+        (None, _) => prefix.to_owned(),
+        (Some(partial), true) => partial.clone(),
+        (Some(partial), false) => format!("{prefix}.{partial}"),
+    };
+    if partial.is_some() {
+        into.push(read_field(
+            document,
+            field,
+            name.clone(),
+            encoding,
+            name_owed,
+        ));
+    }
+    read_fields(
+        document,
+        &document.get_key(field, "Kids"),
+        &name,
+        walk,
+        encoding,
+        into,
+    );
+}
+
+/// Every field of one `/Fields` tree, flattened, under one walk: its cut, where it ran out, is
+/// recorded on the document and named on `owed`.
+fn read_field_tree(
+    document: &Document,
+    entry: &Object,
+    encoding: &Encoding,
+    owed: &mut Vec<&'static str>,
+) -> Vec<FdfField> {
+    let mut walk = Walk::new(
+        Mode::Once,
+        Allowance::new(&repair::FDF_FIELD_TREE_ENTRIES, MAX_FIELD_TREE_ENTRIES),
+        Depth {
+            bound: &repair::FDF_FIELD_TREE_DEPTH,
+            limit: MAX_FIELD_DEPTH,
+        },
+    );
+    let mut fields = Vec::new();
+    read_fields(document, entry, "", &mut walk, encoding, &mut fields);
+    if let Some(cut) = walk.end(document) {
+        push_once(owed, cut.bound.not_read);
+    }
+    fields
 }
 
 /// Table 249's entries for one field, with the flag arithmetic and the refusals.
@@ -1573,14 +1631,11 @@ fn read_pages(
                         let target = document.get_key(template, "TRef");
                         let reference =
                             crate::named_page::Reference::read(document, target.as_dict()?)?;
-                        let mut fields = Vec::new();
-                        read_fields(
+                        let fields = read_field_tree(
                             document,
                             &document.get_key(template, "Fields"),
-                            "",
-                            0,
                             encoding,
-                            &mut fields,
+                            owed,
                         );
                         Some(FdfTemplate {
                             reference,
@@ -2249,13 +2304,20 @@ mod tests {
     }
 
     /// A `/Kids` cycle is a file a reader must survive, and Table 249's permission for an
-    /// *indirect* child is what makes one writable.
+    /// *indirect* child is what makes one writable. The walk meets the field beneath itself and
+    /// does not enter it again (ADR 4395), so the one field the file states is listed once, where
+    /// a depth bound alone listed `a`, `a.a`, … to the bound.
     #[test]
     fn a_kids_cycle_terminates() {
         let document = fdf("1 0 obj\n<< /FDF << /Fields [ 2 0 R ] >>\n>>\nendobj\n\
              2 0 obj\n<< /T (a) /Kids [ 2 0 R ] >>\nendobj");
         let data = FormsData::read(&document).expect("an FDF catalog");
-        assert_eq!(data.fields.len(), MAX_FIELD_DEPTH);
+        let names: Vec<&str> = data
+            .fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        assert_eq!(names, ["a"]);
     }
 
     /// The same, from object bodies numbered from 1, **with** the cross-reference table §12.7.8.1

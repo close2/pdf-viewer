@@ -106,6 +106,12 @@ pub struct Report {
     pub target: Target,
     /// Every requirement that binds the target, in table order, with its outcome.
     pub judgements: Vec<Judgement>,
+    /// Where the reading stopped at one of the reader's own bounds (ADR 4393, ADR 4397).
+    ///
+    /// Not read by [`Report::verdict`]: a cut is not the file's departure, and the file may be
+    /// valid. It says the verdict is over a reading that was not whole —
+    /// [`crate::repairs::NOT_FULLY_READ`].
+    pub cuts: Vec<pdf_syntax::Cut>,
 }
 
 impl Report {
@@ -251,6 +257,7 @@ impl Report {
             }
         }
         self.render_met_with_notes(&mut out);
+        self.render_cuts(&mut out);
         let obligations = self.processor_obligations().count();
         if obligations > 0 {
             let _ = writeln!(
@@ -292,6 +299,32 @@ impl Report {
 }
 
 impl Report {
+    /// The cuts, in a section of their own: where the reading the verdict judged was not whole.
+    fn render_cuts(&self, out: &mut String) {
+        if self.cuts.is_empty() {
+            return;
+        }
+        let _ = writeln!(out, "\n{}:", crate::repairs::NOT_FULLY_READ);
+        for cut in &self.cuts {
+            let place = match cut.at {
+                pdf_syntax::Site::Object(id)
+                | pdf_syntax::Site::Within(id, _)
+                | pdf_syntax::Site::Content(Some(id)) => {
+                    format!("object {} {}", id.number, id.generation)
+                }
+                pdf_syntax::Site::Offset(offset) => format!("byte {offset}"),
+                pdf_syntax::Site::WholeFile | pdf_syntax::Site::Content(None) => {
+                    "the file".to_owned()
+                }
+            };
+            let _ = writeln!(
+                out,
+                "  {} at {place}, {} of {}: {}",
+                cut.bound.name, cut.spent, cut.limit, cut.bound.not_read
+            );
+        }
+    }
+
     /// The met rows whose verdict carries a note, in a section of their own.
     ///
     /// A met row carries its notes too, because the pass is the applied reading's as much as a

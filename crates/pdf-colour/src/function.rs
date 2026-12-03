@@ -20,7 +20,7 @@
 use std::sync::Arc;
 
 use pdf_render::{ProgramOperator, ProgramStep};
-use pdf_syntax::{Dictionary, Document, Object};
+use pdf_syntax::{Allowance, Dictionary, Document, Object, Site};
 
 mod cubic_spline;
 mod watch;
@@ -67,13 +67,22 @@ pub const MAX_FUNCTIONS: usize = 4096;
 /// cannot disagree about how deep a chain can be.
 const MAX_STITCH_DEPTH: usize = 8;
 
+pdf_syntax::bound_classes! {
+    /// Functions built under one root, stitched ones included (§7.10.4).
+    FUNCTION_TREE_FUNCTIONS = "colour/function-tree-functions",
+        "functions built, per function tree one root names",
+        "the function tree is refused whole, and what it colours is drawn as the reader draws \
+         an unusable function";
+}
+
 /// What one call into the parser may spend, shared by every function it builds.
 ///
 /// Threaded rather than counted per array: `/Functions` may hold stitching functions, so the
-/// only bound that holds is one on the whole tree.
+/// only bound that holds is one on the whole tree. The count is an instance of the one allowance
+/// type, scoped to one root's tree (ADR 4394).
 struct Budget {
-    /// How many more functions may be built before the tree is refused.
-    remaining: usize,
+    /// The functions this tree may still build.
+    functions: Allowance,
     /// How many stitching functions are open above the one being built.
     depth: usize,
 }
@@ -82,20 +91,25 @@ impl Budget {
     /// A fresh budget for one root.
     const fn new() -> Self {
         Self {
-            remaining: MAX_FUNCTIONS,
+            functions: Allowance::new(&FUNCTION_TREE_FUNCTIONS, MAX_FUNCTIONS as u64),
             depth: 0,
         }
     }
 
-    /// Charges one function to the budget.
-    fn spend(&mut self) -> Result<(), FunctionError> {
-        self.remaining = self
-            .remaining
-            .checked_sub(1)
-            .ok_or_else(|| FunctionError::Malformed {
+    /// How many more functions may be built.
+    fn remaining(&self) -> usize {
+        usize::try_from(self.functions.remaining()).unwrap_or(usize::MAX)
+    }
+
+    /// Charges one function to the budget; past it, the cut is recorded on `document` and the
+    /// tree refused.
+    fn spend(&mut self, document: &Document, at: Site) -> Result<(), FunctionError> {
+        self.functions.charge(1, at).map_err(|cut| {
+            document.record_cut(cut);
+            FunctionError::Malformed {
                 detail: format!("more than {MAX_FUNCTIONS} functions in one chain"),
-            })?;
-        Ok(())
+            }
+        })
     }
 }
 
@@ -292,7 +306,10 @@ impl Function {
         object: &Object,
         budget: &mut Budget,
     ) -> Result<Self, FunctionError> {
-        budget.spend()?;
+        budget.spend(
+            document,
+            object.as_reference().map_or(Site::WholeFile, Site::Object),
+        )?;
         let resolved = document.resolve(object);
         let dict = match &resolved {
             Object::Dictionary(dict) => dict.clone(),
@@ -779,7 +796,7 @@ impl Function {
         let items = array.as_array().ok_or_else(|| FunctionError::Malformed {
             detail: "no /Functions".to_owned(),
         })?;
-        if items.len() > budget.remaining {
+        if items.len() > budget.remaining() {
             return Err(FunctionError::Malformed {
                 detail: format!("{} stitched functions", items.len()),
             });

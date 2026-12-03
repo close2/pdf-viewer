@@ -54,11 +54,15 @@
 //! one read. None of the three affects the initial state, which is the state §8.11.4.5 says every
 //! processor starts from.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use pdf_syntax::{Dictionary, Document, Name, Object, ObjectId};
+use pdf_syntax::walk::WALK_ENTRIES;
+use pdf_syntax::{
+    Allowance, Depth, Dictionary, Document, Mode, Name, Object, ObjectId, Visit, Walk,
+};
 
 use crate::action::Change;
+use crate::repair;
 use crate::resource_walk::{Annotations, ResourceWalk};
 
 /// Deepest nesting of a visibility expression that will be evaluated.
@@ -140,7 +144,9 @@ pub enum Visibility {
     Visible,
     /// Not drawn: the document's default configuration hides it.
     Hidden,
-    /// A `/VE` visibility expression nested deeper than `MAX_EXPRESSION_DEPTH`.
+    /// A `/VE` visibility expression past a bound this reader keeps on reading one: nested
+    /// deeper than `MAX_EXPRESSION_DEPTH`, or naming more operands than one reading enters (ADR
+    /// 4395). The cut on the document's channel names which.
     ///
     /// The content is drawn — of the two ways to be wrong, drawing something that should be
     /// hidden is the one a reader can see — and the interpreter reports it, because a bound
@@ -154,9 +160,14 @@ pub enum Visibility {
     Malformed(&'static str),
 }
 
+/// What one reading of a visibility expression has evaluated: per array object, its answer,
+/// or `None` where the object is not an array (a group, answered by its state).
+type Evaluated = HashMap<ObjectId, Option<Result<Option<bool>, Unanswerable>>>;
+
 /// Why a visibility expression has no answer. Each is drawn and reported by the caller.
+#[derive(Debug, Clone, Copy)]
 enum Unanswerable {
-    /// Nested past [`MAX_EXPRESSION_DEPTH`].
+    /// Past a bound of the walk that reads it: its depth or its allowance.
     TooDeep,
     /// Not an expression §8.11.2.2 can read; the sentence a report gives.
     Malformed(&'static str),
@@ -293,7 +304,7 @@ impl OptionalContent {
         let configuration = document.get_key(properties, "D");
         let configuration = configuration.as_dict().cloned().unwrap_or_else(|| {
             document.record_repair(
-                &crate::repair::OPTIONAL_CONTENT_ENTRY_UNUSABLE,
+                &repair::OPTIONAL_CONTENT_ENTRY_UNUSABLE,
                 pdf_syntax::Site::WholeFile,
             );
             Dictionary::new()
@@ -383,7 +394,7 @@ impl OptionalContent {
                     .collect()
             });
 
-        let order = presentation(document, &configuration, &states, 0);
+        let order = presentation(document, &configuration, &states);
         let locked: BTreeSet<ObjectId> = listed(document, &configuration, "Locked")
             .into_iter()
             .collect();
@@ -692,7 +703,20 @@ impl OptionalContent {
         // "If the VE key is present it shall be used in preference to the OCGs and P keys."
         let expression = document.get_key(dictionary, "VE");
         if let Some(array) = expression.as_array() {
-            return match self.evaluate(document, array, 0) {
+            // One walk a reading, in mode Paths with a memo (ADR 4395): an operand named under
+            // two operators is two operands, and the second is answered from the first —
+            // review 2491's Q07, a DAG of 2^levels evaluations, is `levels` with it.
+            let mut walk = Walk::new(
+                Mode::Paths,
+                Allowance::new(&repair::VISIBILITY_EXPRESSION_ENTRIES, WALK_ENTRIES),
+                Depth {
+                    bound: &repair::VISIBILITY_EXPRESSION_DEPTH,
+                    limit: MAX_EXPRESSION_DEPTH,
+                },
+            );
+            let answer = self.evaluate(document, array, &mut walk, &mut HashMap::new());
+            let _ = walk.end(document);
+            return match answer {
                 Ok(Some(true) | None) => Visibility::Visible,
                 Ok(Some(false)) => Visibility::Hidden,
                 Err(Unanswerable::TooDeep) => Visibility::TooDeep,
@@ -753,11 +777,9 @@ impl OptionalContent {
         &self,
         document: &Document,
         expression: &[Object],
-        depth: usize,
+        walk: &mut Walk,
+        memo: &mut Evaluated,
     ) -> Result<Option<bool>, Unanswerable> {
-        if depth > MAX_EXPRESSION_DEPTH {
-            return Err(Unanswerable::TooDeep);
-        }
         let operator =
             expression
                 .first()
@@ -773,12 +795,14 @@ impl OptionalContent {
                 let operand = operands.first().ok_or(Unanswerable::Malformed(
                     "a /VE visibility expression whose /Not has no operand",
                 ))?;
-                Ok(self.operand(document, operand, depth)?.map(|value| !value))
+                Ok(self
+                    .operand(document, operand, walk, memo)?
+                    .map(|value| !value))
             }
             b"And" | b"Or" => {
                 let mut taking_part = Vec::with_capacity(operands.len());
                 for operand in operands {
-                    if let Some(value) = self.operand(document, operand, depth)? {
+                    if let Some(value) = self.operand(document, operand, walk, memo)? {
                         taking_part.push(value);
                     }
                 }
@@ -807,17 +831,32 @@ impl OptionalContent {
         &self,
         document: &Document,
         operand: &Object,
-        depth: usize,
+        walk: &mut Walk,
+        memo: &mut Evaluated,
     ) -> Result<Option<bool>, Unanswerable> {
-        if let Object::Array(nested) = operand {
-            return self.evaluate(document, nested, depth.saturating_add(1));
+        let visit = match operand {
+            Object::Array(nested) => walk
+                .enter(None, |walk| self.evaluate(document, nested, walk, memo))
+                .map(Some),
+            // Entered, and charged, before it is resolved; a group is a leaf, answered below.
+            Object::Reference(id) => {
+                walk.remembered(*id, memo, |walk, memo| match document.get(*id) {
+                    Object::Array(nested) => Some(self.evaluate(document, &nested, walk, memo)),
+                    _ => None,
+                })
+            }
+            _ => Visit::Entered(None),
+        };
+        match visit {
+            Visit::Entered(Some(answer)) | Visit::Remembered(Some(answer)) => answer,
+            Visit::Entered(None) | Visit::Remembered(None) | Visit::Seen => {
+                Ok(reference(operand).and_then(|group| self.state_of(group)))
+            }
+            Visit::Cycle => Err(Unanswerable::Malformed(
+                "a /VE visibility expression that names itself as its own operand",
+            )),
+            Visit::Cut => Err(Unanswerable::TooDeep),
         }
-        if let Object::Reference(id) = operand
-            && let Object::Array(nested) = document.get(*id)
-        {
-            return self.evaluate(document, &nested, depth.saturating_add(1));
-        }
-        Ok(reference(operand).and_then(|group| self.state_of(group)))
     }
 }
 
@@ -972,32 +1011,45 @@ fn gather_from_oc(document: &Document, oc: &Object, found: &mut BTreeSet<ObjectI
     }
     let expression = document.get_key(dict, "VE");
     if let Some(array) = expression.as_array() {
-        gather_from_expression(document, array, found, 0);
+        let mut walk = Walk::new(
+            Mode::Once,
+            Allowance::new(&repair::VISIBILITY_EXPRESSION_ENTRIES, WALK_ENTRIES),
+            Depth {
+                bound: &repair::VISIBILITY_EXPRESSION_DEPTH,
+                limit: MAX_EXPRESSION_DEPTH,
+            },
+        );
+        gather_from_expression(document, array, found, &mut walk);
+        let _ = walk.end(document);
     }
 }
 
 /// Adds every group a `/VE` visibility expression names, at any nesting the bound allows.
+///
+/// Under one [`Walk`] in [`Mode::Once`] (ADR 4395), because what is gathered is a set: an
+/// expression named twice adds nothing the second time. Review 2491's Q06 was the walk without
+/// it, `5 0 obj [/Or 5 0 R 5 0 R]` making 2^32 calls in the layer panel.
 fn gather_from_expression(
     document: &Document,
     expression: &[Object],
     found: &mut BTreeSet<ObjectId>,
-    depth: usize,
+    walk: &mut Walk,
 ) {
-    if depth >= MAX_EXPRESSION_DEPTH {
-        return;
-    }
     for operand in expression {
+        if walk.is_cut() {
+            return;
+        }
         if let Object::Array(nested) = operand {
-            gather_from_expression(document, nested, found, depth.saturating_add(1));
+            let _ = walk.enter(None, |walk| {
+                gather_from_expression(document, nested, found, walk);
+            });
         } else if let Some(id) = reference(operand) {
-            match document.get(id) {
-                Object::Array(nested) => {
-                    gather_from_expression(document, &nested, found, depth.saturating_add(1));
-                }
+            let _ = walk.enter(Some(id), |walk| match document.get(id) {
+                Object::Array(nested) => gather_from_expression(document, &nested, found, walk),
                 _ => {
                     found.insert(id);
                 }
-            }
+            });
         }
     }
 }
@@ -1010,17 +1062,32 @@ fn gather_from_expression(
 const MAX_ORDER_DEPTH: usize = 16;
 
 /// Reads Table 99's `/Order` into the tree a panel shows.
+///
+/// Under one [`Walk`] in [`Mode::Once`] (ADR 4395): a nested array the `/Order` names by
+/// reference is presented where it is first met, and a second reference to it presents nothing
+/// more. §8.11.4.3 describes a tree, and a panel listing one collection under two headings would
+/// offer two switches for one set of groups; review 2491's Q05 was the other reading's cost, a
+/// two-object `/Order` of 4^16 collections built at open in the window's own process.
 fn presentation(
     document: &Document,
     configuration: &Dictionary,
     states: &BTreeMap<ObjectId, bool>,
-    depth: usize,
 ) -> Vec<Presented> {
     let entry = document.get_key(configuration, "Order");
     let Some(items) = entry.as_array().map(<[Object]>::to_vec) else {
         return Vec::new();
     };
-    order_items(document, &items, states, depth)
+    let mut walk = Walk::new(
+        Mode::Once,
+        Allowance::new(&repair::OPTIONAL_CONTENT_ORDER_ENTRIES, WALK_ENTRIES),
+        Depth {
+            bound: &repair::OPTIONAL_CONTENT_ORDER_DEPTH,
+            limit: MAX_ORDER_DEPTH,
+        },
+    );
+    let presented = order_items(document, &items, states, &mut walk);
+    let _ = walk.end(document);
+    presented
 }
 
 /// The elements of one `/Order` array, or of one of its nested arrays.
@@ -1028,20 +1095,34 @@ fn order_items(
     document: &Document,
     items: &[Object],
     states: &BTreeMap<ObjectId, bool>,
-    depth: usize,
+    walk: &mut Walk,
 ) -> Vec<Presented> {
     let mut out = Vec::new();
     for item in items {
+        if walk.is_cut() {
+            break;
+        }
         match item {
             // A group the properties dictionary never declared is not one of the document's
             // groups (§8.11.3.2), so presenting it would offer a switch that governs nothing.
             Object::Reference(id) if states.contains_key(id) => out.push(Presented::Group(*id)),
             Object::Reference(id) => {
-                if let Object::Array(nested) = document.get(*id) {
-                    out.extend(collection(document, &nested, states, depth));
+                if let Visit::Entered(Some(presented)) =
+                    walk.enter(Some(*id), |walk| match document.get(*id) {
+                        Object::Array(nested) => Some(collection(document, &nested, states, walk)),
+                        _ => None,
+                    })
+                {
+                    out.push(presented);
                 }
             }
-            Object::Array(nested) => out.extend(collection(document, nested, states, depth)),
+            Object::Array(nested) => {
+                if let Visit::Entered(presented) =
+                    walk.enter(None, |walk| collection(document, nested, states, walk))
+                {
+                    out.push(presented);
+                }
+            }
             // A text string that is not the first element of its array labels nothing; the
             // clause admits one only "as its first element".
             _ => {}
@@ -1050,16 +1131,13 @@ fn order_items(
     out
 }
 
-/// One nested array of `/Order`, with the label the clause allows it to open with.
+/// One nested array of `/Order`, entered, with the label the clause allows it to open with.
 fn collection(
     document: &Document,
     nested: &[Object],
     states: &BTreeMap<ObjectId, bool>,
-    depth: usize,
-) -> Option<Presented> {
-    if depth >= MAX_ORDER_DEPTH {
-        return None;
-    }
+    walk: &mut Walk,
+) -> Presented {
     let (label, label_languages, rest) = match nested.split_first() {
         Some((Object::String(bytes), rest)) => (
             Some(pdf_syntax::text_string(bytes)),
@@ -1068,11 +1146,11 @@ fn collection(
         ),
         _ => (None, Vec::new(), nested),
     };
-    Some(Presented::Collection {
+    Presented::Collection {
         label,
         label_languages,
-        children: order_items(document, rest, states, depth.saturating_add(1)),
-    })
+        children: order_items(document, rest, states, walk),
+    }
 }
 
 /// `/BaseState`, and which of `/ON` and `/OFF` it leaves to be applied.
@@ -1450,7 +1528,7 @@ fn usage_of(document: &Document, id: ObjectId, group: &Dictionary) -> Usage {
         }
         if !matches!(value, Object::Null) {
             document.record_repair(
-                &crate::repair::OPTIONAL_CONTENT_ENTRY_UNUSABLE,
+                &repair::OPTIONAL_CONTENT_ENTRY_UNUSABLE,
                 pdf_syntax::Site::Object(id),
             );
         }
