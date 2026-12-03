@@ -276,16 +276,19 @@ static QWidget* newDocumentPage(QWidget* view)
 /// Refuses a call into the host that arrives while another one is running.
 ///
 /// Two `&mut Host` at once is undefined behaviour and nothing here would say so, and Qt delivers
-/// events from nested event loops. See `MainWindow::busy_`.
+/// events from nested event loops. See `MainWindow::busy_`. A guard gives back the value it found,
+/// so one taken inside another (the print dialogue's `applyUpdates` reaching `syncDocuments`)
+/// leaves the outer one held (ADR 4379).
 struct Busy
 {
-    explicit Busy(bool& flag) : flag_(flag) { flag_ = true; }
-    ~Busy() { flag_ = false; }
+    explicit Busy(bool& flag) : flag_(flag), was_(flag) { flag_ = true; }
+    ~Busy() { flag_ = was_; }
     Busy(const Busy&) = delete;
     Busy& operator=(const Busy&) = delete;
 
 private:
     bool& flag_;
+    bool was_;
 };
 
 /// One quadrilateral as a closed path, in the logical pixels Qt paints in.
@@ -2414,6 +2417,16 @@ constexpr int kPrintProgressAfter = 400;
 void MainWindow::runThePrintDialogue()
 {
 #if defined(QUORRA_QT_HAS_PRINT_SUPPORT)
+    // Queued behind whatever call into the host is running, and run once it has returned.
+    if (busy_) {
+        QTimer::singleShot(kPrintPoll, this, [this] { runThePrintDialogue(); });
+        return;
+    }
+    // Held from the job's first question to its last word, the dialogue's nested loop included:
+    // a key, a tab or a timer's page turn that reached the host while the dialogue is up would
+    // change the document whose state is printed (ADRs 4363, 4379). The dialogue's own controls
+    // are the input that does reach it.
+    Busy guard(busy_);
     const QtPrintJob job = host_->print_job();
     if (job.pages == 0) {
         return;
@@ -2599,7 +2612,6 @@ void MainWindow::runThePrintDialogue()
     progress.setMinimumDuration(kPrintProgressAfter);
     progress.setAutoClose(false);
     progress.setAutoReset(false);
-    Busy guard(busy_);
     std::size_t onSheet = 0;
     bool begun = false;
     bool stopped = false;

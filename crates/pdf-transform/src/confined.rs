@@ -163,6 +163,8 @@ mod ask {
     pub(super) const SINK_CLOSE: u8 = 0x25;
     /// The pass answered, and its outputs are put in place (`Sinks::commit`).
     pub(super) const SINKS_COMMIT: u8 = 0x26;
+    /// An output the verb declined after writing part of it is taken back (`Sinks::discard`).
+    pub(super) const SINK_DISCARD: u8 = 0x27;
     /// The run is over, with its exit status; no answer.
     pub(super) const EXIT: u8 = 0x2F;
 }
@@ -327,7 +329,7 @@ mod request {
         whole(payload, Decoder::path)
     }
 
-    /// `SINK_OPEN`: the output's name.
+    /// `SINK_OPEN` and `SINK_DISCARD`: the output's name.
     pub(super) fn sink_open(payload: &[u8]) -> Option<String> {
         whole(payload, Decoder::text)
     }
@@ -759,6 +761,21 @@ impl Sinks for ForwardedSinks {
         }
     }
 
+    fn discard(&self, name: &str) -> std::io::Result<()> {
+        // The writer was dropped first, so its `SINK_CLOSE` reached the broker before this.
+        let (answered, payload, descriptors) = confined_transport::link::exchange_with_the_host(
+            ask::SINK_DISCARD,
+            &Encoder::default().text(name).0,
+            self.most,
+        )?;
+        forget(descriptors);
+        match answered {
+            answer::OK => Ok(()),
+            answer::ERROR => Err(decode_error(&payload)),
+            _ => Err(unexpected()),
+        }
+    }
+
     fn commit(&self) -> std::io::Result<()> {
         // The broker's sinks hold the files; it puts them in place on this word and on no other,
         // so a worker that fails or dies mid-pass leaves nothing under a name (ADR 3812).
@@ -1110,6 +1127,25 @@ impl Broker<'_> {
                                 .0,
                             None,
                         )?,
+                        Err(error) => self.host.send(answer::ERROR, &encode_error(&error), None)?,
+                    }
+                }
+                ask::SINK_DISCARD => {
+                    // Only a name this pass opened, so a worker cannot have the broker remove a
+                    // file it did not stage; the sinks themselves refuse any other.
+                    let answer = match request::sink_open(&payload) {
+                        Some(name) if opened.names.contains(&name) => sinks.discard(&name),
+                        Some(name) => Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            format!(
+                                "the confined worker asked to take back {name:?}, which this pass \
+                                 did not open"
+                            ),
+                        )),
+                        None => return Err(Stopped::Malformed(kind)),
+                    };
+                    match answer {
+                        Ok(()) => self.host.send(answer::OK, &[], None)?,
                         Err(error) => self.host.send(answer::ERROR, &encode_error(&error), None)?,
                     }
                 }

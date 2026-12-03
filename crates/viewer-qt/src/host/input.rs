@@ -182,8 +182,10 @@ impl Host {
             // message. One document is its own next, so the key is harmless before anything has
             // opened a second (ADR 1264).
             viewer_host::WindowAct::NextDocument => {
-                let next = self.state.documents.next_id();
-                self.show_document(next);
+                if !self.holds_for_the_print() {
+                    let next = self.state.documents.next_id();
+                    self.show_document(next);
+                }
             }
             viewer_host::WindowAct::CloseDocument => self.close_document(),
             // A `QFileDialog` is a Qt object and Rust never calls one, so the key goes out as a

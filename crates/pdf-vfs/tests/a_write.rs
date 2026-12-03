@@ -848,35 +848,29 @@ fn what_the_layout_says_a_path_performs_is_what_the_seam_asks_about() {
     assert!(tree.write("/attachments/x.txt", b"x").is_err());
 }
 
-/// A copy cut short is a document this reader recovers, and it says so rather than refusing.
+/// A copy cut short is refused, by name, and the document is unchanged (2472-T02, ADR 4376).
 ///
-/// **The round expected a refusal here and the tree gave a recovery**, which is the more honest
-/// answer and is worth the test that found it: `pdf_syntax` rebuilds a cross-reference table by
-/// scanning, so two thirds of a fourteen-page document opens with the eight pages the scan
-/// found. Refusing would mean declining a *damaged* file somebody meant to insert, because a
-/// truncated copy and a damaged document are the same bytes — nothing anywhere knows how long
-/// the copy was meant to be. So the insertion proceeds and the recovery is named (trap 5).
+/// `pdf_syntax` rebuilds a cross-reference table by scanning (§C.4), so two thirds of a
+/// fourteen-page document opens with the pages the scan found. A truncated copy and a damaged
+/// document are the same bytes, and nothing on the face knows how long the copy was meant to be;
+/// a flush the kernel made for a killed `cp` would put the found pages into the document, and the
+/// warning that said so reached no `cp`. So the face refuses what opened only by the rebuild, with
+/// a sentence naming §C.4 at `close(2)`, and a person who means to insert a damaged file has the
+/// command line's `--insert`, which warns.
 #[test]
-fn a_copy_cut_short_is_recovered_and_says_so() {
+fn a_copy_cut_short_is_refused_by_name() {
     let (backing, vfs) = mounted(FIVE_PAGES);
     let before = on_disk(&backing);
     let other = std::fs::read(committed(FOURTEEN_PAGES)).expect("a committed document");
     let torn = &other[..other.len() / 3];
 
-    let committed_write = vfs.write("/pages/0004.pdf", torn).expect("a torn copy");
-    assert!(
-        committed_write
-            .warnings
-            .iter()
-            .any(|detail| detail.contains("rebuilt \nby scanning")
-                || detail.contains("rebuilt by scanning")),
-        "{:?}",
-        committed_write.warnings
-    );
-    assert!(committed_write.pages > 5);
-    // And §7.5.6's property holds all the same: the producer's bytes are still there.
-    let after = on_disk(&backing);
-    assert_eq!(&after[..before.len()], &before[..]);
+    let error = vfs
+        .write("/pages/0004.pdf", torn)
+        .expect_err("a torn copy is refused");
+    assert_eq!(error.errno(), Errno::InputOutput);
+    assert!(error.to_string().contains("§C.4"), "{error}");
+    assert_eq!(on_disk(&backing), before, "the document is unchanged");
+    assert_eq!(names(&vfs, "/pages").len(), 5);
 }
 
 /// A file that is not a PDF at all cannot be inserted, and the document is untouched.

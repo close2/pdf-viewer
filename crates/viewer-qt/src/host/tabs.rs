@@ -36,10 +36,30 @@ impl Host {
 
     /// A person chose a tab, by its place in the strip.
     pub(crate) fn choose_document(&mut self, index: usize) {
+        if self.holds_for_the_print() {
+            return;
+        }
         let Some(id) = self.state.documents.id_at(index) else {
             return;
         };
         self.show_document(id);
+    }
+
+    /// Whether a standing print job holds a change of the document in front, said where it does
+    /// (ADR 4363, 4379).
+    ///
+    /// The job prints the document in front, and Qt's standing preview lets the window's loop run
+    /// while it stands, so the tab strip is the one input of a person's that could change what
+    /// prints: a tab chosen, the next document, a close. Each is refused while
+    /// `WindowState::printing` stands, and the strip is told to show the focused tab again
+    /// (`QtUpdate::documents`), since `QTabWidget` moved its own current tab before it asked.
+    pub(super) fn holds_for_the_print(&mut self) -> bool {
+        if self.state.printing.is_none() {
+            return false;
+        }
+        self.say(viewer_host::printing::HELD);
+        self.documents_moved = true;
+        true
     }
 
     /// Brings one of the open documents to the front.
@@ -204,6 +224,9 @@ impl Host {
     /// C++ side's: closing a window is `QWidget::close` and Rust never calls a Qt object, so it
     /// goes out as [`Host::closing_the_window`] on the next update (ADR 1264).
     pub(super) fn close_document(&mut self) {
+        if self.holds_for_the_print() {
+            return;
+        }
         let closing = self.state.documents.focused();
         // The menu's document scope goes into the state that is about to be swapped, exactly as
         // it does on a switch.

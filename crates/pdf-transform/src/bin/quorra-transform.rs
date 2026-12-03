@@ -665,12 +665,27 @@ fn main() -> std::process::ExitCode {
             }
         }
     }
-    // A panic is this program failing, never the document's word, so it is status 6 rather than
-    // the runtime's 101, which no row of RFC 0002 section 4.4 names (A1412, ADR 4048). The hook
-    // has printed the panic's message by the time this returns.
-    let code = std::panic::catch_unwind(|| route::route(given))
-        .unwrap_or_else(|_| Exit::CouldNotRun.code());
-    std::process::ExitCode::from(code)
+    exit_six_on_a_panic();
+    std::process::ExitCode::from(route::route(given))
+}
+
+/// Makes a panic, on any thread, status 6 with no staged file left behind.
+///
+/// A panic is this program failing, never the document's word, so it is status 6 rather than the
+/// runtime's 101, which no row of RFC 0002 section 4.4 names (A1412, ADR 4048). **The hook is
+/// where that is done, because it is the one place that runs under both panic strategies**: the
+/// installed build is `[profile.release]`'s `panic = "abort"`, under which `catch_unwind` catches
+/// nothing and no destructor runs, so neither a caught panic's status nor `FileSinks`' drop would
+/// ever happen there (2472-T03, ADR 4378). The hook runs before the strategy is applied, so it
+/// removes the pass's hidden files itself and exits, and a build that would unwind never begins
+/// to. What it leaves is what a killed run leaves (ADR 4131): a panic inside a commit can leave a
+/// `.kept` file beside a name.
+fn exit_six_on_a_panic() {
+    let said = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        said(panic);
+        files::exit_after_a_panic(Exit::CouldNotRun.code());
+    }));
 }
 
 /// The whole program over `world`, from its arguments to its exit status — what this binary runs

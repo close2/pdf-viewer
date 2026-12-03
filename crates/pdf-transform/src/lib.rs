@@ -217,6 +217,25 @@ pub trait Sinks: Sync {
     /// have given, an input among them.
     fn open(&self, name: &str) -> std::io::Result<Box<dyn Write + Send + '_>>;
 
+    /// Takes back the output called `name`, which this pass opened and whose writer has been
+    /// dropped: a verb that declines one output after its first byte, and goes on writing the
+    /// others, calls this so that the commit puts in place only the outputs that are whole
+    /// (2472-T01, ADR 4375).
+    ///
+    /// # Errors
+    ///
+    /// Where the bytes cannot be taken back. That is the default, because sinks that hand bytes
+    /// on as they are written (standard output) have already given them away; the verb then
+    /// fails as a whole rather than answer with a part under the name.
+    fn discard(&self, name: &str) -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            format!(
+                "the part of {name} already written has been handed on and cannot be taken back"
+            ),
+        ))
+    }
+
     /// Puts every output this pass opened in place, called once the verb that wrote them has
     /// answered without a refusal; sinks dropped without it are a pass that failed.
     ///
@@ -297,6 +316,23 @@ impl Sinks for MemorySinks {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push((name.to_owned(), Arc::clone(&bytes)));
         Ok(Box::new(MemoryWriter { bytes }))
+    }
+
+    /// The output leaves the list, so [`MemorySinks::into_outputs`] answers only what is whole.
+    fn discard(&self, name: &str) -> std::io::Result<()> {
+        let mut outputs = self
+            .outputs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = outputs.len();
+        outputs.retain(|(held, _)| held != name);
+        if outputs.len() == before {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("{name} was not opened by this pass"),
+            ));
+        }
+        Ok(())
     }
 }
 

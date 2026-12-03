@@ -234,3 +234,90 @@ fn a_staged_replacement_is_pending_as_one() {
     assert_eq!(abandoned.meaning, Write::ReplacePage);
     assert_eq!(on_disk(&backing), before, "nothing was committed");
 }
+
+/// `bytes` cut short just after its last object, before §7.5.4's table and §7.5.5's trailer:
+/// what a `cp` killed part-way through has sent.
+fn cut_before_the_table(bytes: &[u8]) -> Vec<u8> {
+    let table = bytes
+        .windows(5)
+        .rposition(|window| window == b"xref\n")
+        .expect("the fixture has a table");
+    bytes[..table].to_vec()
+}
+
+/// 2472-T02: a copy onto a page cut short opens only by §C.4's rebuild, and a rebuilt document is
+/// not the one the person was copying, so the face refuses it and the page stays.
+#[test]
+fn a_copy_cut_short_does_not_replace_the_page() {
+    let cut = cut_before_the_table(&pages_showing(&["NEWA", "NEWB"]));
+    let recovered = pdf_syntax::Document::open(cut.clone()).expect("§C.4's rebuild opens it");
+    assert!(
+        recovered.was_recovered(),
+        "the cut file opens only by the rebuild"
+    );
+    assert!(
+        !pdf_model::Pages::new(&recovered).is_empty(),
+        "the rebuild finds a page, which is what makes the cut copy dangerous"
+    );
+
+    let (backing, vfs) = mounted(&["ONE", "TWO", "THREE", "FOUR", "FIVE"]);
+    let before = on_disk(&backing);
+    let id = vfs
+        .create_replacing("/pages/0004.pdf")
+        .expect("staged as a replacement");
+    vfs.write_at(id, 0, &cut).expect("written");
+    let refused = vfs.flush(id).expect_err("a recovered copy is refused");
+    assert!(
+        refused.to_string().contains("C.4"),
+        "the refusal names the rebuild: {refused}"
+    );
+    let _ = vfs.release(id);
+    assert_eq!(on_disk(&backing), before, "the document is unchanged");
+    assert_eq!(texts(&vfs), ["ONE", "TWO", "THREE", "FOUR", "FIVE"]);
+
+    // An insertion of the same cut copy is refused the same way.
+    let id = vfs
+        .create("/pages/0006.pdf")
+        .expect("staged as an insertion");
+    vfs.write_at(id, 0, &cut).expect("written");
+    vfs.flush(id).expect_err("a recovered copy is not inserted");
+    let _ = vfs.release(id);
+    assert_eq!(on_disk(&backing), before, "the document is unchanged");
+}
+
+/// 2472-T02's second way in: an open for writing that never truncates stages an empty file, and
+/// a write at a non-zero offset is zero-filled in front. A copy cut short behind such a gap opens
+/// only by §C.4's rebuild and is refused like one at offset 0. A whole document behind the gap is
+/// the document itself: §7.5.2's NOTE 1 allows bytes in front of the header, and offsets "shall be
+/// calculated from the PERCENT SIGN", so it is read whole and replaces the page as a copy at
+/// offset 0 does (ADR 4376).
+#[test]
+fn a_copy_written_past_a_gap_is_refused_only_where_it_is_cut_short() {
+    let source = pages_showing(&["NEWA", "NEWB"]);
+    let (backing, vfs) = mounted(&["ONE", "TWO", "THREE", "FOUR", "FIVE"]);
+    let before = on_disk(&backing);
+    let id = vfs
+        .create_replacing("/pages/0004.pdf")
+        .expect("staged as a replacement");
+    vfs.write_at(id, 4096, &cut_before_the_table(&source))
+        .expect("written");
+    vfs.flush(id)
+        .expect_err("a cut-short copy behind a gap is refused");
+    let _ = vfs.release(id);
+    assert_eq!(on_disk(&backing), before, "the document is unchanged");
+    assert_eq!(texts(&vfs), ["ONE", "TWO", "THREE", "FOUR", "FIVE"]);
+
+    let id = vfs
+        .create_replacing("/pages/0004.pdf")
+        .expect("staged as a replacement");
+    vfs.write_at(id, 4096, &source).expect("written");
+    let committed = vfs
+        .flush(id)
+        .expect("a whole document behind a gap is read whole");
+    assert!(
+        vfs.release(id).is_none(),
+        "a committed write is not abandoned"
+    );
+    assert_eq!(committed.meaning, Write::ReplacePage);
+    assert_eq!(texts(&vfs), ["ONE", "TWO", "THREE", "NEWA", "NEWB", "FIVE"]);
+}
