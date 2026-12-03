@@ -277,3 +277,126 @@ fn a_timer_whose_runs_are_stopped_by_their_budget_is_let_go_and_said() {
     view.run_timers(&document, 10_000, 0);
     assert_eq!(runner.runs().len(), 3, "it does not run again");
 }
+
+/// Text fields in [`formatted`]'s fixture, each with a format script.
+const FORMATTED: usize = 100;
+
+/// One page of [`FORMATTED`] text fields `F0`…, each with a value and a `/F` script that is not
+/// one call of the library, so that each runs through the runner.
+fn formatted() -> Document {
+    let first = 4_usize;
+    let fields: Vec<usize> = (first..first + FORMATTED).collect();
+    let references = fields.iter().fold(String::new(), |mut out, id| {
+        let _ = write!(out, "{id} 0 R ");
+        out
+    });
+    let mut bodies = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{references}] >> >>"),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".to_owned(),
+        format!("<< /Type /Page /Parent 2 0 R /Annots [{references}] >>"),
+    ];
+    for index in 0..FORMATTED {
+        bodies.push(format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (F{index}) /V (v{index}) \
+             /Rect [10 40 100 60] /F 4 /P 3 0 R /DA (/Helv 10 Tf 0 g) /AA << /F << /S \
+             /JavaScript /JS (event.value = 'shown';) >> >> >>"
+        ));
+    }
+    let mut out = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::new();
+    for (index, body) in bodies.iter().enumerate() {
+        offsets.push(out.len());
+        let _ = write!(out, "{} 0 obj\n{body}\nendobj\n", index.saturating_add(1));
+    }
+    let xref_at = out.len();
+    let size = bodies.len().saturating_add(1);
+    let _ = write!(out, "xref\n0 {size}\n0000000000 65535 f \n");
+    for offset in &offsets {
+        let _ = writeln!(out, "{offset:010} 00000 n ");
+    }
+    let _ = write!(
+        out,
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n"
+    );
+    Document::open(out.into_bytes()).expect("the fixture opens")
+}
+
+/// A runner whose every format run holds the thread for `cost` and shows `shown`, and which counts
+/// the runs.
+#[derive(Debug)]
+struct SlowFormat {
+    cost: Duration,
+    ran: Mutex<usize>,
+}
+
+impl ScriptRunner for SlowFormat {
+    fn run(&self, event: &ScriptEvent<'_>) -> ScriptResult {
+        let value = if event.site == ScriptSite::Field(pdf_model::aform::Trigger::Format) {
+            std::thread::sleep(self.cost);
+            let mut ran = self.ran.lock().expect("no run panicked");
+            *ran = ran.saturating_add(1);
+            Some("shown".to_owned())
+        } else {
+            None
+        };
+        ScriptResult {
+            rc: true,
+            value,
+            change: None,
+            edits: Vec::new(),
+            report: Vec::new(),
+        }
+    }
+}
+
+/// RFC 0008 section 6.5 formats every field whose value changed, and ADR 3469 holds every
+/// sequence of scripts to the sequence budget: the format walk a runner's arrival starts stops
+/// once the budget is spent, says so, and leaves the fields it did not reach to the next walk,
+/// which formats them (review 2483's J02, ADR 4390).
+#[test]
+fn the_format_walk_is_held_to_the_sequence_budget() {
+    let document = formatted();
+    let cost = Duration::from_millis(50);
+    let runner = Arc::new(SlowFormat {
+        cost,
+        ran: Mutex::new(0),
+    });
+    let mut view = ViewState::of(&document);
+    view.run_scripts_with(Some(runner.clone()));
+    view.hold_sequences_to(Duration::from_millis(250));
+    let ran_before = *runner.ran.lock().expect("no run panicked");
+    let began = Instant::now();
+    view.recalculate_with_runner(&document);
+    let spent = began.elapsed();
+    let ran = *runner.ran.lock().expect("no run panicked") - ran_before;
+    assert!(
+        spent < Duration::from_millis(250) + cost * 3,
+        "one format walk ran {} ms of formats ({ran} of {FORMATTED})",
+        spent.as_millis()
+    );
+    assert!(
+        ran < FORMATTED,
+        "{ran} of {FORMATTED} formats ran in one walk"
+    );
+    assert_eq!(view.sequences_stopped(), 1, "the walk was stopped");
+    assert!(
+        view.script_reports()
+            .iter()
+            .any(|sentence| sentence.starts_with("the format walk was stopped")),
+        "{:?}",
+        view.script_reports()
+    );
+    // The next walks format what this one did not reach, a budget's worth at a time, and no field
+    // this one formatted again: a field not reached keeps no display, and is formatted later.
+    for _ in 0..FORMATTED {
+        if *runner.ran.lock().expect("no run panicked") - ran_before >= FORMATTED {
+            break;
+        }
+        view.recalculate_with_runner(&document);
+    }
+    assert_eq!(
+        *runner.ran.lock().expect("no run panicked") - ran_before,
+        FORMATTED,
+        "every field is formatted once, by one walk or the next"
+    );
+}

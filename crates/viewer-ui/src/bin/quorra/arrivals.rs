@@ -54,7 +54,7 @@ impl App {
                 self.arrivals.wait(viewer_host::Named::file(path), false);
                 self.open_the_next();
             }
-            Err(refused) => println!("note: {refused}"),
+            Err(refused) => println!("note: {}", crate::said(&refused)),
         }
     }
 
@@ -127,7 +127,7 @@ impl App {
                     return;
                 }
                 Err(sentence) => {
-                    println!("note: {sentence}");
+                    println!("note: {}", crate::said(&sentence));
                     self.arrivals.settle(id);
                 }
             }
@@ -157,7 +157,7 @@ impl App {
                 fragment,
             }),
             Err(sentence) => {
-                println!("note: {sentence}");
+                println!("note: {}", crate::said(&sentence));
                 self.given_up(id);
             }
         }

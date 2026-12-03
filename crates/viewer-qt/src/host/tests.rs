@@ -991,8 +991,9 @@ fn a_page_that_did_not_print_is_named_in_the_jobs_last_word() {
         std::env::temp_dir().join(format!("quorra-qt-unprinted-{}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("a temporary directory");
     let path = directory.join("vast.pdf");
-    // §14.11.2.1's largest box, 14 400 units, at §7.7.3.3's `/UserUnit` 10: two hundred
-    // inches a side, which no raster at a printer's resolution holds.
+    // A box of 14 400 units, the most ISO 32000-1:2008 Annex C.2's note advised (ISO 32000-2
+    // states no maximum), at §7.7.3.3's `/UserUnit` 10: 14 400 × 10 / 72 = two thousand inches
+    // a side, which no raster at a printer's resolution holds.
     std::fs::write(
         &path,
         written(&[

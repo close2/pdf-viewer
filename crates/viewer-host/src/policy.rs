@@ -1591,7 +1591,8 @@ pub fn handable_uri(uri: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "{uri} names no scheme this reader hands to another program ({})",
+            "{} names no scheme this reader hands to another program ({})",
+            said(uri),
             LINK_SCHEMES.join(", ")
         ))
     }
@@ -1613,13 +1614,23 @@ fn start_handler(argument: &std::ffi::OsStr, handled: String) -> Result<(), Stri
         .name("uri-handler".to_owned())
         .spawn(move || match child.wait() {
             Ok(status) if status.success() => {}
-            Ok(status) => eprintln!("note: {URI_HANDLER} {handled}: {status}"),
+            Ok(status) => eprintln!("note: {URI_HANDLER} {}: {status}", said(&handled)),
             Err(error) => {
-                eprintln!("note: {URI_HANDLER} {handled} could not be waited for: {error}");
+                eprintln!(
+                    "note: {URI_HANDLER} {} could not be waited for: {error}",
+                    said(&handled)
+                );
             }
         })
         .map_err(|error| format!("no thread to wait for {URI_HANDLER} on: {error}"))?;
     Ok(())
+}
+
+/// A string from outside this program — a document's URI, a path — as a host may say it: every
+/// character of [`crate::untrusted::ESCAPED`]'s set written as its escape, cut at
+/// [`crate::untrusted::SENTENCE_BYTES`] (ADR 4040, ADR 4392).
+fn said(text: &str) -> String {
+    crate::untrusted::said(text, crate::untrusted::SENTENCE_BYTES)
 }
 
 /// What a host does about one §12.6.4.8 URI: a sentence to say, or a question to put.
@@ -1715,8 +1726,13 @@ fn handed_over(
 /// The URI in one line, because a person who clicked a link is owed *where it went* rather than
 /// the word "declined": a link this reader will not follow is still a link whose target somebody
 /// may want to copy. [`submission_note`]'s shape, for [`submission_note`]'s reason.
+///
+/// The URI is the document's, so it is written through [`crate::untrusted::said`]: a `/URI` that
+/// holds an escape sequence reaches no terminal and reorders no status line, whichever host says
+/// the note (review 2501's I03, ADR 4392).
 #[must_use]
 pub fn uri_note(uri: &str, refused: Option<&str>) -> String {
+    let uri = said(uri);
     match refused {
         Some(why) => format!("link: declined — {why}. The document asked for {uri}"),
         None => format!("link: {uri}"),

@@ -1012,9 +1012,45 @@ fn the_freshness_of_the_revocation_information_used_is_measured_from_the_best_si
 /// of two certificates has a good status from each issuer's CRL, so the validation passes and
 /// Annex A's type is the advanced one. The control determines the same valid signature without the
 /// store, and finds no path to the listed identity.
+///
+/// The answer is indeterminate, decided by REQ-4.4.2-02, because the signer states no
+/// `QcCompliance` statement: ETSI TS 119 615 clause 4.4's tables then read rows 8 to 15, and the
+/// listed service's qualifiers add no `QCStatement`, so clause 4.4's `QC-Results` hold neither
+/// `QC_For_eSig` nor `QC_For_eSeal` and REQ-4.4.2-02 stops the process. That cause is asserted, and
+/// a second control gives the same run's outputs `QC_For_eSig`, passed, which moves the answer past
+/// REQ-4.4.2-02, so the requirement field is judged rather than frozen (review 2488's X08).
 #[test]
 fn the_stores_certificates_build_the_path_clause_4_2_validates() {
-    let level = stored_level(true).expect("a listed path has a level");
+    let (level, qualification) = stored_level(true);
+    let level = level.expect("a listed path has a level");
+    let Qualification::Determined { determination, .. } = &qualification else {
+        panic!("clause 4.4 ran on the written list: {qualification:?}");
+    };
+    assert!(
+        !determination.results.contains(&Indication::QcForESig)
+            && !determination.results.contains(&Indication::QcForESeal),
+        "a signer stating no QcCompliance is determined no EU qualified certificate: \
+         {determination:?}"
+    );
+    let qualified = Qualification::Determined {
+        territory: "AT".to_owned(),
+        sequence_number: 1,
+        determination: Determination {
+            status: QcStatus::Passed,
+            results: vec![Indication::QcForESig],
+            ..determination.clone()
+        },
+        qscd: Qscd {
+            status: QcStatus::Passed,
+            sub_status: Vec::new(),
+            result: None,
+        },
+    };
+    assert_eq!(
+        join(&qualified, level.total_passed).decided_by,
+        Requirement::Device,
+        "with QC_For_eSig the process passes REQ-4.4.2-02 and stops at the device"
+    );
     assert_eq!(
         level,
         Level {
@@ -1025,7 +1061,7 @@ fn the_stores_certificates_build_the_path_clause_4_2_validates() {
         }
     );
     assert_eq!(level.annex_a(), Some(Type::Advanced));
-    let without = stored_level(false).expect("a listed path has a level");
+    let without = stored_level(false).0.expect("a listed path has a level");
     assert!(!without.total_passed, "{without:?}");
 }
 
@@ -1033,7 +1069,7 @@ fn the_stores_certificates_build_the_path_clause_4_2_validates() {
 /// the store holding [`STORED_INTERMEDIATE`], both CRLs as the material, nothing short of a good
 /// status accepted — and its level, determined with the store where `with_store` and with none
 /// otherwise.
-fn stored_level(with_store: bool) -> Option<Level> {
+fn stored_level(with_store: bool) -> (Option<Level>, Qualification) {
     use crate::trusted_list::tests::{GRANTED_AT_LATER, Written, list_xml};
     let (document, signature) =
         crate::verdict::tests::opened(crate::verdict::tests::fixtures::document(STORED_SIGNATURE));
@@ -1094,7 +1130,8 @@ fn stored_level(with_store: bool) -> Option<Level> {
     let valid = verdict
         .valid()
         .expect("valid: each CRL lists nothing and was issued after the best signature time");
-    determine(
+    let stored: &[&[u8]] = if with_store { &stored } else { &[] };
+    let level = determine(
         valid,
         &Asked {
             signature: &signature,
@@ -1105,9 +1142,12 @@ fn stored_level(with_store: bool) -> Option<Level> {
             material: &material,
             timestamps: Timestamps::None,
             rules: Rules::default(),
-            stored: if with_store { &stored } else { &[] },
+            stored,
         },
-    )
+    );
+    let qualification =
+        crate::trusted_list::determination::qualification(&lists, &signature, stored, LISTED_AT);
+    (level, qualification)
 }
 
 /// A third root generated for these tests, `C=AT, O=quorra`, 2026 to 2036, which the written list

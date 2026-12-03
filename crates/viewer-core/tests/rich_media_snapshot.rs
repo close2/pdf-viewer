@@ -265,6 +265,9 @@ fn the_snapshot_stands_above_the_opaque_background_the_clip_plays_over() {
     };
 
     let events = playing(&mut viewer, Some(screen));
+    // Black is a choice, not a reading: Table 338's `/Transparent` false asks for "an opaque
+    // background" and names no colour, and this program's default background is
+    // `Background::DEFAULT_COLOUR`, which ADR 3407 chose (review 2488's X07).
     assert_eq!(
         drawn(&mut viewer, &events),
         Some([0, 0, 0]),

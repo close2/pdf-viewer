@@ -484,3 +484,22 @@ fn a_print_job_holds_a_drop_a_press_and_a_tool_button_until_it_ends() {
         host.state.documents.len() == 2
     });
 }
+
+/// A sentence carrying a document's text — here an escape sequence and a right-to-left override,
+/// as a `/URI` or a field name may hold them — reaches the status label through the hosts' one
+/// escape, as it reaches the terminal (review 2501's I03, ADR 4392).
+#[gtk4::test]
+fn a_said_sentence_shows_no_escape_or_bidirectional_control() {
+    let host = a_window();
+    let host = host.borrow();
+    host.say("link: https://a.example/\u{1b}]0;x\u{7}\u{202e}txt");
+    let said = host.ui.status.text();
+    assert!(
+        !said.chars().any(viewer_host::untrusted::escaped),
+        "{said:?}"
+    );
+    assert!(
+        said.contains("\\u{1b}") && said.contains("\\u{202e}"),
+        "{said:?}"
+    );
+}

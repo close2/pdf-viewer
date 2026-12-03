@@ -80,7 +80,7 @@ const MAX_LOG_LINES: usize = 64;
 /// Most notes one run keeps.
 const MAX_NOTES: usize = 64;
 
-/// Longest logged line kept, in characters.
+/// Longest logged line, and longest thrown value's text, kept, in characters.
 const MAX_LOG_CHARACTERS: usize = 1024;
 
 /// Most edits one run hands back: a script setting every field of the census's largest form once
@@ -327,10 +327,16 @@ fn ending_of(error: &JsError, budget: &Budget) -> Ending {
             EngineError::RuntimeLimit(RuntimeLimitError::StackSize) => {
                 Ending::Exceeded(Exceeded::Stack(budget.stack))
             }
-            other => Ending::Threw(other.to_string()),
+            other => Ending::Threw(thrown(&other.to_string())),
         };
     }
-    Ending::Threw(error.to_string())
+    Ending::Threw(thrown(&error.to_string()))
+}
+
+/// A thrown value's text as an ending keeps it: cut to [`MAX_LOG_CHARACTERS`], as a logged line
+/// is, since both are a script's own words on their way to a report (review 2483's J04, ADR 4392).
+fn thrown(text: &str) -> String {
+    text.chars().take(MAX_LOG_CHARACTERS).collect()
 }
 
 /// What a realm keeps in its context's host data: the fields as it was last told of them, and

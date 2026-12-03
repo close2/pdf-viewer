@@ -15,9 +15,10 @@
 //! one; a document begun on top of another is two or more. Each document is a single JPEG image,
 //! decoded through [`pdf_model::image::filter_samples`] — the decode that waits inside `rayon`.
 //!
-//! Two walks of the same documents on the same two-thread pool: as a `par_iter`, which must stack
-//! (the control: a witness that never fires would pass both walks and prove nothing, trap 13), and
-//! on [`pdf_model::own_threads::map`], which must not.
+//! Two walks of the same documents on the same two-thread pool, each document yielding to the pool
+//! before it decodes: as a `par_iter`, which must stack (the control: a witness that never fires
+//! would pass both walks and prove nothing, trap 13), and on [`pdf_model::own_threads::map`],
+//! which must not.
 
 #![expect(
     clippy::expect_used,
@@ -77,14 +78,25 @@ fn one_picture() -> Vec<u8> {
     file
 }
 
-/// One document's work: its image decoded, inside the per-thread count; the highest count seen
-/// is kept in `deepest`.
+/// One document's work: a yield to the pool, then its image decoded, inside the per-thread count;
+/// the highest count seen is kept in `deepest`.
+///
+/// The decode waits inside `rayon` as well, but whether a document is stolen onto it then is the
+/// scheduler's to decide, so the control's hazard rests on the explicit `rayon::yield_now` before
+/// it (review 2488's X03, ADR 4389). That yield finds a queued document every time: when the
+/// first yield of the walk runs, no document has finished, and each thread has pushed the right
+/// halves of its splits onto its deque before it reached its first document — a thread steals
+/// another half only once its own is done — so at least one half, holding at least one document,
+/// waits in a deque for `yield_now` to pop or steal.
 fn decode_counted(bytes: &[u8], deepest: &AtomicUsize) {
     let inside = INSIDE.with(|inside| {
         inside.set(inside.get().saturating_add(1));
         inside.get()
     });
     deepest.fetch_max(inside, Ordering::Relaxed);
+    // The wait a decode reaches inside the pool, made certain: on a pool thread this runs one
+    // queued job, if there is one, on top of this document; off the pool it does nothing.
+    let _ = rayon::yield_now();
     let document = Document::open(bytes.to_vec()).expect("the fixture opens");
     let Object::Stream(stream) = document.get(ObjectId::new(3, 0)) else {
         panic!("object 3 is the image's stream");
@@ -102,7 +114,8 @@ fn two_threads() -> rayon::ThreadPool {
         .expect("a pool of two threads")
 }
 
-/// The control: documents as a `par_iter`'s items stack on one another's threads.
+/// The control: documents as a `par_iter`'s items stack on one another's threads — on every run,
+/// because each document yields to the pool before it decodes ([`decode_counted`]).
 #[test]
 fn a_par_iter_walk_stacks_documents_on_a_waiting_thread() {
     let documents = vec![one_picture(); DOCUMENTS];

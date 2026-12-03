@@ -114,7 +114,8 @@ const BLUE: [u8; 3] = [0, 0, 255];
 /// Table 291's `/F` over the 80 × 80 rectangle: `0` ("displaying all media content") scales the
 /// 20 × 10 form by 4 to the rectangle's width, 80 × 40 standing at its top, so the lower half is
 /// Table 294's `/B`; `2` ("scaled independently so that the media and play rectangles are the
-/// same") fills it; `4` ("shall not be scaled") leaves 20 × 10 at the top-left corner; `1` ("the
+/// same") fills it; `4` ("shall not be scaled") leaves 20 × 10 at the top-left corner — the corner is ADR
+/// 3553's choice, since Table 291 does not say where an unscaled form stands; `1` ("the
 /// play rectangle is entirely filled") scales by 8 and is cut at the rectangle, so nothing spills
 /// onto the page beside it, which stays as the page draws it. **The controls**: nothing playing shows the green appearance, and a
 /// printed sheet plays nothing.

@@ -324,6 +324,8 @@ fn files_sharing_names() -> Vec<u8> {
 #[test]
 fn two_files_under_one_name_are_two_names_and_each_reads_its_own_bytes() {
     let vfs = mounted(files_sharing_names());
+    // `~2` for the second file of a shared name is this program's spelling (ADR 4051), a choice
+    // no clause makes (review 2488's X07).
     assert_eq!(
         names(&vfs, "/attachments"),
         [
@@ -410,6 +412,8 @@ fn a_document_chosen_unicode_name_is_listed_and_answers_to_its_name() {
             .all(|name| !name.contains(['\u{202e}', '\u{202d}', '\u{2066}'])),
         "{listed:?}"
     );
+    // `_` in a bidirectional control's place is this program's spelling (ADR 4051, A1404), not a
+    // clause's (review 2488's X07).
     assert_eq!(read(&vfs, "/attachments/txt_.exe"), b"z");
 
     vfs.write("/attachments/Übersicht.txt", b"new")

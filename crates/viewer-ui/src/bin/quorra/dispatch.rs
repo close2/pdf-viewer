@@ -905,7 +905,7 @@ answers in two places"
             Event::OpenUri { uri, .. } => {
                 let uri = viewer_host::resolve_uri(Some(&self.path), &uri);
                 match viewer_host::link(&uri, self.links) {
-                    viewer_host::Link::Say(note) => println!("{note}"),
+                    viewer_host::Link::Say(note) => println!("{}", crate::said(&note)),
                     viewer_host::Link::Ask(words) => {
                         self.put_a_question(crate::app::Pending::Link { uri }, &words);
                     }
@@ -1011,7 +1011,7 @@ answers in two places"
             }
             Event::Reported { page, notes, .. } => {
                 for note in &notes {
-                    println!("note: {note}");
+                    println!("note: {}", crate::said(note));
                 }
                 if page.is_some() {
                     self.retitle_incomplete();
@@ -1785,8 +1785,12 @@ impl App {
     /// reason where it could not be.
     fn hand_over(name: &str, path: &Path, said: &str) {
         match viewer_host::policy::hand_over(path) {
-            Ok(()) => println!("note: {said}"),
-            Err(error) => println!("note: Launch: {name} could not be handed over — {error}"),
+            Ok(()) => println!("note: {}", crate::said(said)),
+            Err(error) => println!(
+                "note: Launch: {} could not be handed over — {}",
+                crate::said(name),
+                crate::said(&error)
+            ),
         }
     }
 

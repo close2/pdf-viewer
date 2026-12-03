@@ -13,6 +13,10 @@
 //! an engine error, as its runtime limits are — after the record has noted which budget and what
 //! was asked, so that `try { … } catch` cannot turn a refused allocation into a loop of them
 //! (ADR 1590).
+//!
+//! One guard here holds a different budget the same way: `JSON.parse`'s text reaches the parser a
+//! script's text reaches, so it is screened for the script's nesting budget first
+//! ([`guard_json_parse`], ADR 4391).
 
 use boa_engine::error::{EngineError, PanicError};
 use boa_engine::object::FunctionObjectBuilder;
@@ -81,7 +85,94 @@ pub(super) fn install(context: &mut Context) -> JsResult<()> {
             context,
         )?;
     }
+    guard_json_parse(context)
+}
+
+/// Replaces `JSON.parse` with a function that screens its text's nesting first.
+///
+/// Boa 0.22 parses a JSON text by wrapping it as a script and running it through the parser a
+/// script's own text goes through, which recurses once per nested bracket; the realm's
+/// `ensure_can_compile_strings`, which screens `eval` and `Function`, is not asked for it. What
+/// stops a deep text today is the parser's own count against the recursion limit, which ends the
+/// run as a `SyntaxError` — a budget reported as a malformed text, and one a `catch` takes (review
+/// 2483's J05, ADR 4391). The text is screened here instead, against the nesting budget a script's
+/// own text is held to, and a text past it stops the run by name, as the memory guards above stop
+/// it. Only brackets outside JSON's strings count ([`json_nesting`]): a string of parentheses is
+/// one value, not a nesting. The text is converted to a string once, and that string is what the
+/// original parses, so a `toString` a script supplied runs once, as ECMA-262's `JSON.parse` runs
+/// it.
+fn guard_json_parse(context: &mut Context) -> JsResult<()> {
+    let json = context.intrinsics().objects().json();
+    let key = PropertyKey::from(JsString::from("parse"));
+    let Some(original) = json.get(key.clone(), context)?.as_callable() else {
+        return Ok(());
+    };
+    let guarded = FunctionObjectBuilder::new(
+        context.realm(),
+        NativeFunction::from_copy_closure_with_captures(
+            |this, arguments, original: &JsObject, context| {
+                let text = arguments
+                    .first()
+                    .cloned()
+                    .unwrap_or_default()
+                    .to_string(context)?;
+                if let Some(ceiling) = State::with(context, |record| record.budget.nesting)
+                    && json_nesting(&text.to_std_string_lossy())
+                        > usize::try_from(ceiling).unwrap_or(usize::MAX)
+                {
+                    return Err(stop(Exceeded::Nesting(ceiling), context));
+                }
+                let mut passed = vec![JsValue::from(text)];
+                passed.extend(arguments.iter().skip(1).cloned());
+                original.call(this, &passed, context)
+            },
+            original,
+        ),
+    )
+    .name(JsString::from("parse"))
+    .length(2)
+    .build();
+    json.define_property_or_throw(
+        key,
+        PropertyDescriptor::builder()
+            .value(guarded)
+            .writable(true)
+            .enumerable(false)
+            .configurable(true)
+            .build(),
+        context,
+    )?;
     Ok(())
+}
+
+/// The deepest a JSON text's arrays and objects nest: ECMA-404's `[` and `{` outside its strings,
+/// whose only escape that can hide a quotation mark is `\"`.
+///
+/// A malformed text is counted as far as it goes; the parser then says what is wrong with it.
+fn json_nesting(text: &str) -> usize {
+    let (mut depth, mut deepest) = (0_usize, 0_usize);
+    let (mut in_string, mut escaped) = (false, false);
+    for byte in text.bytes() {
+        if in_string {
+            match byte {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'[' | b'{' => {
+                depth = depth.saturating_add(1);
+                deepest = deepest.max(depth);
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
 }
 
 /// Replaces `holder[key]`, where it is a function, with one that measures first.

@@ -178,6 +178,8 @@ fn a_certificate_issuer_is_read_whole_or_refused() {
         general_names(&one),
         Ok(vec![GeneralName::Directory(&[0x31, 0x00])])
     );
+    // Seventeen names, one past `MAX_LOCATIONS`: sixteen is this program's bound (ADR 4199), not
+    // RFC 5280's, whose `GeneralNames` is `SIZE (1..MAX)` (review 2488's X07).
     let mut many = vec![0x30, 0x22];
     many.extend(std::iter::repeat_n([0x86, 0x00], 17).flatten());
     assert_eq!(general_names(&many), Err(X509Error::MalformedLocations));

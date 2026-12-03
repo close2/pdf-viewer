@@ -168,6 +168,11 @@ impl ViewState {
     /// from the one its kept display was made from. A field being typed into is left as typed.
     /// What a format's own edits change is applied after it, and the walk does not restart for
     /// them (RFC 0008 section 6.5's re-entrancy rule).
+    ///
+    /// The walk is a sequence of scripts, so it is held to [`Self::sequence_budget`] as every
+    /// other sequence is (ADR 3469): once the budget is spent it stops before the next script and
+    /// says so, and a field it did not reach keeps no display, so the next walk — at the next
+    /// commit, timer or action that changes a value — formats it (review 2483's J02, ADR 4390).
     pub(in crate::view) fn refresh_formatted(
         &mut self,
         document: &Document,
@@ -176,6 +181,7 @@ impl ViewState {
         if self.runner.0.is_none() {
             return;
         }
+        let started = Instant::now();
         for (name, widgets) in table {
             let Some(first) = widgets.first().copied() else {
                 continue;
@@ -203,6 +209,15 @@ impl ViewState {
                     .is_some_and(|displayed| displayed.value == shown.text)
             {
                 continue;
+            }
+            if started.elapsed() > self.sequence_budget {
+                self.report_stop(format!(
+                    "the format walk was stopped at the field {name}: it ran longer than its \
+                     budget of {} ms, and the fields from there on keep their values unformatted \
+                     until the next walk (ADR 4390)",
+                    self.sequence_budget.as_millis()
+                ));
+                return;
             }
             let at = shown.text.len();
             let commit_key = self
