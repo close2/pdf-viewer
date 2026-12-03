@@ -1409,6 +1409,15 @@ pub struct Written {
     /// copy crosses every signed field without its `/V` and the catalog without `/Perms` (ADR
     /// 4236). `None` for §7.5.6's update, which keeps the bytes a signature covers.
     pub unsigned_copy: Option<pdf_syntax::serialize::Unsigning>,
+    /// What became of the document's PDF/UA claim (ISO 14289's clause 5, ADR 4346).
+    ///
+    /// Asked once, in `crate::pdfua`, like every writer of this tree asks it: an annotation a
+    /// person added is not filed into the structure tree (review 2505's P02), so a save that adds
+    /// one to a document claiming a part of ISO 14289 writes the packet without the claim, and
+    /// [`crate::pdfua::Settlement::loss`] is the sentence a host shows. A field filled, a
+    /// detached file and a script's hidden flag touch nothing the part reads, so a save of only
+    /// those keeps the claim.
+    pub accessibility: crate::pdfua::Settlement,
 }
 
 /// What a field says now, and whether saying it was Table 231 bit 14's substitution.

@@ -281,6 +281,7 @@ use std::sync::Arc;
 use pdf_model::colour::ColourSpace;
 use pdf_model::content::{Interpretation, base_transform, interpret};
 use pdf_model::image::ORDINARY_JPX_SAMPLES;
+use pdf_model::pdfua;
 use pdf_model::{Page, Pages};
 use pdf_render::Transform;
 use pdf_render::geom::Point;
@@ -656,6 +657,7 @@ pub(crate) fn run(
                 .to_owned(),
         });
     }
+    report.settled(plan.source, &written.name, written.settlement);
     report.outputs.push(Output {
         name: written.name,
         bytes: written.bytes,
@@ -3763,6 +3765,8 @@ struct Written {
     restated: Vec<String>,
     /// Each place outside the region that still holds text the removal took (`traces`).
     survivors: Vec<String>,
+    /// What became of the document's PDF/UA claim.
+    settlement: pdfua::Settlement,
 }
 
 /// An object the redacted page owns outright, whose replacement takes its slot in the output.
@@ -3771,6 +3775,51 @@ enum Owned<'a> {
     Image(&'a ClearedImage),
     /// A form `XObject` whose own content the removal edited.
     Form(&'a FormEdit),
+}
+
+/// The redacted file's PDF/UA claim, settled: the slot the catalog's packet is written into where
+/// the claim goes, with the packet without it, and what became of the claim.
+///
+/// A file in which no page was redacted keeps what it claimed. The packet is a stream with no
+/// reference in it, so it is placed as written rather than carried.
+fn settle_claim(
+    assembly: &mut Assembly<'_>,
+    document: &Document,
+    catalog: &Dictionary,
+    applied: &[AppliedPage],
+) -> Result<(Option<(ObjectId, Object)>, pdfua::Settlement), Refusal> {
+    if applied.is_empty() {
+        return Ok((None, pdfua::carried(document)));
+    }
+    let Some(id) = catalog.get("Metadata").and_then(Object::as_reference) else {
+        return Ok((None, pdfua::Settlement::Unclaimed));
+    };
+    let held = document.get(id);
+    let Some(stream) = held.as_stream() else {
+        return Ok((None, pdfua::Settlement::Unclaimed));
+    };
+    let Some(packet) = document.decoded_stream_data(stream) else {
+        return Ok((None, pdfua::Settlement::Unclaimed));
+    };
+    let (bytes, settlement) =
+        pdfua::settle_packet(&packet, &[pdfua::Unshown::RedactedContentUnreconciled]);
+    if !matches!(settlement, pdfua::Settlement::Removed { .. }) {
+        return Ok((None, settlement));
+    }
+    if assembly.copied(0, id).is_some() {
+        return Err(Refusal::Assembly(format!(
+            "the catalog's metadata stream, object {}, was already written, so its PDF/UA \
+             identification could not be removed",
+            id.number
+        )));
+    }
+    let slot = assembly
+        .replace(0, id)
+        .map_err(|error| Refusal::Assembly(error.to_string()))?;
+    Ok((
+        Some((slot, pdfua::metadata_stream(&stream.dict, bytes))),
+        settlement,
+    ))
 }
 
 /// Assembles the redacted document and serialises it.
@@ -3903,6 +3952,11 @@ fn write_document(
             .map_err(|error| Refusal::Assembly(error.to_string()))?;
         unsigned_slots.push((slot, edited));
     }
+    // ISO 14289's claim, asked once (ADR 4346): a redacted page has lost content, and may have an
+    // overlay drawn, that the structure tree is not brought into line with (2505-P07; Q1767 asks
+    // what a wholly removed Figure does), so a claiming document's packet takes a slot of its own
+    // and crosses without the identification.
+    let (metadata_slot, settlement) = settle_claim(&mut assembly, document, &catalog, applied)?;
     let Slots {
         replacements,
         private,
@@ -4017,6 +4071,11 @@ fn write_document(
             .place(slot, object)
             .map_err(|error| Refusal::Assembly(error.to_string()))?;
     }
+    if let Some((slot, packet)) = metadata_slot {
+        assembly
+            .place(slot, packet)
+            .map_err(|error| Refusal::Assembly(error.to_string()))?;
+    }
 
     let mut survivors = look_outside(&assembly, document, root, applied, &replaced);
     survivors.extend(kept_appearances);
@@ -4078,6 +4137,7 @@ fn write_document(
         sanitised: expanded.sanitised,
         dangling: written.dangling > 0,
         catalog_pieces,
+        settlement,
         restated: restated_slots
             .into_iter()
             .map(|(_, item)| item.detail)

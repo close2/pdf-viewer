@@ -213,6 +213,9 @@ impl Viewer {
                         )],
                     });
                 }
+                // ISO 14289's claim, settled once in `pdf_model::pdfua` (ADR 4346): a save that
+                // took it out says which part went and why.
+                events.extend(accessibility_loss(id, &written.accessibility));
                 // §7.5.4 gives a section "one or more cross-reference subsections", so a save with
                 // nothing to write appends nothing, and the host is handed the file as it was
                 // opened; a save-as still has a file to write, and the person is told why it is
@@ -1073,6 +1076,15 @@ impl Viewer {
         }
         Some(ordered.join("\n"))
     }
+}
+
+/// The report of a save that took ISO 14289's claim out of the file, naming the part and why.
+fn accessibility_loss(id: DocumentId, settlement: &pdf_model::pdfua::Settlement) -> Option<Event> {
+    settlement.loss().map(|loss| Event::Reported {
+        document: id,
+        page: None,
+        notes: vec![loss],
+    })
 }
 
 /// One report per field a save wrote to `/V` and not to the XFA form's `datasets` packet.

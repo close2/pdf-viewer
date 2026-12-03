@@ -277,6 +277,7 @@ impl ViewState {
             .iter()
             .map(|widget| field_name_of(document, *widget))
             .collect();
+        let accessibility = self.settle_claim(document, &mut update);
         let unchanged = update.replacements.is_empty() && freed.is_empty();
         let (bytes, unsigned_copy) = write(&update.replacements, &freed)?;
         withheld.sort_unstable();
@@ -294,6 +295,7 @@ impl ViewState {
             xfa_invalid,
             unchanged,
             unsigned_copy,
+            accessibility,
         })
     }
 
@@ -382,6 +384,18 @@ impl ViewState {
             unkept.extend(kept.unkept);
         }
         (unkept, resource.before_save(&fields))
+    }
+
+    /// ISO 14289's claim, settled once for this save (ADR 4346): an annotation a person added is
+    /// not filed into the structure tree (review 2505's P02), so a save that adds one writes the
+    /// catalog's packet without the identification.
+    fn settle_claim(&self, document: &Document, update: &mut Update) -> crate::pdfua::Settlement {
+        let because: &[crate::pdfua::Unshown] = if self.added.is_empty() {
+            &[]
+        } else {
+            &[crate::pdfua::Unshown::AnnotationsOutsideTree]
+        };
+        crate::pdfua::settle_update(document, because, &mut update.replacements)
     }
 
     /// Table 258's `/Annots` operations a save of this log carries out: `Create` where a person

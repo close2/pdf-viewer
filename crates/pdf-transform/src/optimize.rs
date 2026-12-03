@@ -325,18 +325,12 @@ pub(crate) fn run(
     })?;
     drop(writer);
 
-    if written.dangling > 0 {
-        report.warnings.push(Warning {
-            source: plan.source,
-            page: None,
-            detail: format!(
-                "§7.3.10: {} reference(s) named an object this document does not hold and were \
-                 written as null",
-                written.dangling
-            ),
-        });
-    }
-
+    report_dangling(report, plan.source, written.dangling);
+    // The reachability pass keeps everything the structure tree reaches, and the image pass
+    // keeps every key of an image's dictionary but its filter and length, so a claim the
+    // document makes crosses with nothing done to it that the part reads (review 2505).
+    let settlement = pdf_model::pdfua::carried(document);
+    report.settled(plan.source, &expanded.name, settlement);
     report.outputs.push(Output {
         name: expanded.name,
         bytes: written.bytes,
@@ -358,6 +352,20 @@ pub(crate) fn run(
         },
     });
     Ok(())
+}
+
+/// §7.3.10's null written for a reference to an object the document does not hold, said.
+fn report_dangling(report: &mut Report, source: usize, dangling: u64) {
+    if dangling > 0 {
+        report.warnings.push(Warning {
+            source,
+            page: None,
+            detail: format!(
+                "§7.3.10: {dangling} reference(s) named an object this document does not hold \
+                 and were written as null"
+            ),
+        });
+    }
 }
 
 /// Fills the slots the lossy image pass reserved, once the walk has numbered what their

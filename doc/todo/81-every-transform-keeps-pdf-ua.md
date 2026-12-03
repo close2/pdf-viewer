@@ -1,6 +1,6 @@
 # 81 — Every operation of ours keeps a PDF/UA document PDF/UA, or says what it could not keep
 
-Status: **section 4 step 1 done** — the audit is `doc/reviews/2505-pdf-ua-through-our-operations-audit.md`, whose fix groups order the rest. Asked by the owner on 2026-12-03: "verify that all our operations (file
+Status: **section 4 step 1 done, step 2 in its first form** — the audit is `doc/reviews/2505-pdf-ua-through-our-operations-audit.md`, whose fix groups order the rest. Its G1 and G3 are built: every writer settles the claim in `pdf_model::pdfua` (ADR 4346), so none keeps a claim it did not show it kept, and the gate is `crates/pdf-transform/tests/pdf_ua_claim.rs` over hand-built part 1 and part 2 fixtures. G2, G4, G5 and G6 are what let more writers keep the claim instead of removing it. Asked by the owner on 2026-12-03: "verify that all our operations (file
 merge, split,...) correctly handle pdf-ua".
 Priority: the 30 band's capability work, taken by the next free building lane after the work owed
 by owner answers; questions never block it.

@@ -1055,6 +1055,44 @@ pub struct Report {
     /// Empty for every plan that names no tool, which is every plan until an operator's
     /// configuration does.
     pub requested: Vec<tool::ToolRequest>,
+    /// What became of the PDF/UA claim of each document a writer wrote from, one entry per output
+    /// whose source claimed a part of ISO 14289.
+    ///
+    /// **Asked once per write, in one place** (`pdf_model::pdfua`, ADR 4346): a writer states what
+    /// it did that it cannot show keeps the part, and the output either keeps the identification
+    /// or loses it with the loss named here. There is no third entry, so no output of this crate
+    /// claims a part it was not shown to keep (`doc/todo/81`).
+    pub accessibility: Vec<Accessibility>,
+}
+
+/// One output's settlement of its source's PDF/UA claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Accessibility {
+    /// Which source.
+    pub source: usize,
+    /// The output it concerns, by the name the sink was opened with.
+    pub output: String,
+    /// What became of the claim.
+    pub settlement: pdf_model::pdfua::Settlement,
+}
+
+impl Report {
+    /// Records `settlement` for `output`, where the source claimed anything.
+    pub(crate) fn settled(
+        &mut self,
+        source: usize,
+        output: &str,
+        settlement: pdf_model::pdfua::Settlement,
+    ) {
+        if matches!(settlement, pdf_model::pdfua::Settlement::Unclaimed) {
+            return;
+        }
+        self.accessibility.push(Accessibility {
+            source,
+            output: output.to_owned(),
+            settlement,
+        });
+    }
 }
 
 /// One file written.
@@ -1348,6 +1386,36 @@ impl Report {
                                 ("page".to_owned(), Value::optional_count(declined.page)),
                                 ("subject".to_owned(), Value::text(declined.subject.clone())),
                                 ("detail".to_owned(), Value::text(declined.detail.clone())),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            (
+                "accessibility".to_owned(),
+                Value::Array(
+                    self.accessibility
+                        .iter()
+                        .map(|settled| {
+                            let (state, claim) = match &settled.settlement {
+                                pdf_model::pdfua::Settlement::Unclaimed => ("unclaimed", None),
+                                pdf_model::pdfua::Settlement::Kept(claim) => ("kept", Some(claim)),
+                                pdf_model::pdfua::Settlement::Removed { claim, .. } => {
+                                    ("removed", Some(claim))
+                                }
+                            };
+                            Value::Object(vec![
+                                ("source".to_owned(), Value::count(settled.source)),
+                                ("output".to_owned(), Value::text(settled.output.clone())),
+                                (
+                                    "claim".to_owned(),
+                                    Value::optional(claim.map(pdf_model::pdfua::Claim::name)),
+                                ),
+                                ("state".to_owned(), Value::text(state.to_owned())),
+                                (
+                                    "loss".to_owned(),
+                                    Value::optional(settled.settlement.loss()),
+                                ),
                             ])
                         })
                         .collect(),
