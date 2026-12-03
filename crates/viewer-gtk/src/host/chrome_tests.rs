@@ -330,13 +330,18 @@ fn the_preferences_dialogue_sets_the_author_and_the_memo_budget() {
     assert!(said.contains("8 MiB") && !said.contains("Ada"), "{said}");
 }
 
-/// ADR 4219: a save the update refused puts the chooser up with the refusal and what the copy is,
+/// ADRs 4219 and 4331: a save the update refused puts the chooser up with the refusal and both
+/// copies — the one under the document's own handler, its label naming the document's cipher and
+/// calling it weak, and the one at revision 6, enabled only once the passwords are typed twice —
 /// and Cancel leaves the document unsaved and nothing written beside it.
 #[test]
-fn a_refused_save_puts_up_the_fresh_copy_chooser_and_cancel_writes_nothing() {
+fn a_refused_save_puts_up_the_fresh_copy_chooser_with_both_copies_and_cancel_writes_nothing() {
     let host = a_window();
-    host.borrow_mut()
-        .put_up_the_fresh_copy_chooser("no update keys this file the same way");
+    let question = viewer_host::saving::fresh_copy_question(
+        "no update keys this file the same way",
+        Some(viewer_core::HandlerCipher::Rc4 { key_bits: 40 }),
+    );
+    host.borrow_mut().put_up_the_fresh_copy_chooser(&question);
     let dialog = dialogue(&host, "This file cannot take an update");
     let words = descendant::<gtk4::Label>(dialog.upcast_ref(), &|label| {
         label
@@ -345,12 +350,52 @@ fn a_refused_save_puts_up_the_fresh_copy_chooser_and_cancel_writes_nothing() {
     })
     .expect("the refusal is in the chooser");
     assert!(words.text().contains("fresh-copy.pdf"), "{}", words.text());
-    descendant::<gtk4::Button>(dialog.upcast_ref(), &|button| {
-        button.label().as_deref() == Some("Save a copy")
+    let carried = descendant::<gtk4::Button>(dialog.upcast_ref(), &|button| {
+        button.label().as_deref() == Some(question.carried.as_str())
     })
-    .expect("the copy is offered");
+    .expect("the copy under the document's own handler is offered");
+    let label = carried.label().unwrap_or_default();
+    assert!(
+        label.contains("RC4 with a 40-bit key") && label.contains("weak"),
+        "{label}"
+    );
+    assert!(
+        carried.has_css_class("suggested-action"),
+        "the default copy is the suggested answer"
+    );
+    let revision6 = descendant::<gtk4::Button>(dialog.upcast_ref(), &|button| {
+        button.label().as_deref() == Some("Save a copy with new passwords (AES-256)")
+    })
+    .expect("the copy at revision 6 is offered beside it");
+    assert!(!revision6.is_sensitive(), "no passwords are typed yet");
+    let mut entries = Vec::new();
+    let mut child = dialog.first_child();
+    while let Some(widget) = child {
+        collect_password_entries(&widget, &mut entries);
+        child = widget.next_sibling();
+    }
+    assert_eq!(entries.len(), 4, "two passwords, each typed twice");
+    for (entry, typed) in entries.iter().zip(["reader", "reader", "keeper", "keeper"]) {
+        entry.set_text(typed);
+    }
+    assert!(revision6.is_sensitive(), "both passwords typed twice");
+    entries[3].set_text("keepr");
+    assert!(!revision6.is_sensitive(), "a repetition that differs");
     click(&dialog, "Cancel");
     let beside =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../doc/PDF20_AN001-BPC.fresh-copy.pdf");
     assert!(!beside.exists(), "nothing was written");
+}
+
+/// Every `GtkPasswordEntry` under `widget`, in the order they are laid out.
+fn collect_password_entries(widget: &gtk4::Widget, into: &mut Vec<gtk4::PasswordEntry>) {
+    if let Some(entry) = widget.downcast_ref::<gtk4::PasswordEntry>() {
+        into.push(entry.clone());
+        return;
+    }
+    let mut child = widget.first_child();
+    while let Some(inner) = child {
+        collect_password_entries(&inner, into);
+        child = inner.next_sibling();
+    }
 }

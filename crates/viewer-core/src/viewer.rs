@@ -753,9 +753,11 @@ impl Viewer {
             Command::Edit(edit) => self.edit(edit, events),
             Command::Undo => self.move_cursor(-1, events),
             Command::Redo => self.move_cursor(1, events),
-            Command::Save => self.save(events, false),
+            Command::Save => self.save(events, None),
             Command::SaveRevocation => self.save_revocation(events),
-            Command::SaveFreshCopy => self.save(events, true),
+            Command::SaveFreshCopy { protection } => {
+                self.save(events, Some(crate::open::HeldCopy::new(protection)));
+            }
             Command::OpenSignedRevision { id, of, signature } => {
                 self.open_signed_revision(id, of, signature, events);
             }

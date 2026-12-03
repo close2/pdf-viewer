@@ -577,6 +577,30 @@ pub enum FreshCopyError {
     Serialize(#[from] crate::SerializeError),
 }
 
+/// How [`fresh_copy`] encrypts the copy: the source's own handler carried, or revision 6 afresh
+/// under passwords the person saving chose (ADR 4331, the owner's `doc/questions/A1635`).
+#[derive(Clone, Copy)]
+pub enum CopyEncryption<'a> {
+    /// The source's own handler, keyed anew for the copy's identifier (ADR 4219): the copy opens
+    /// with the passwords the source opened with, under the source's cipher
+    /// ([`crate::Document::handler_cipher`]). An unencrypted source's copy stays unencrypted.
+    Carried,
+    /// §7.6.4's standard security handler at `/V` 5 and `/R` 6 with `AESV3`, written as
+    /// [`crate::serialize::serialize_encrypted`] writes it (ADR 1161): Algorithms 8, 9 and 10
+    /// over these passwords, whichever handler the source had or none.
+    Revision6(crate::Protection<'a>),
+}
+
+impl std::fmt::Debug for CopyEncryption<'_> {
+    /// The passwords are left out: a save is traced, and a trace is a file (ADR 0545).
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Carried => "Carried",
+            Self::Revision6(_) => "Revision6",
+        })
+    }
+}
+
 /// A whole copy of an edited document, as [`fresh_copy`] wrote it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FreshCopy {
@@ -599,7 +623,8 @@ pub struct FreshCopy {
 /// it replaces ([`crate::serialize::copy_closure_with`]). A freed object is written by no one,
 /// and a reference to it is §7.3.10's null.
 ///
-/// **An encrypted document stays encrypted, under its own handler**, and the copy states a new
+/// **Under [`CopyEncryption::Carried`] an encrypted document stays encrypted, under its own
+/// handler**, and the copy states a new
 /// `/ID`: its first string is the source's where the source states one of Table 15's sixteen
 /// bytes, and sixteen bytes `entropy` draws where it does not — the file ADR 4172 refuses to
 /// update. Algorithm 2 step (e) then derives the file encryption key anew from that identifier
@@ -608,10 +633,17 @@ pub struct FreshCopy {
 /// handler read no identifier and keep their key. Every string and stream is encrypted under the
 /// object number it is written at, the vectors from `entropy`.
 ///
+/// **Under [`CopyEncryption::Revision6`] the copy is encrypted afresh** at §7.6.4's revision 6
+/// with the passwords given, the file encryption key, salts and vectors drawn from `entropy`
+/// (ADR 4331). Nothing of the source's handler crosses: a stream's §7.4.10 `/Crypt` stage, which
+/// names one of the source's crypt filters, is dropped and the stream takes the copy's `/StmF`
+/// ([`crate::serialize::carried_stream_dictionary`]).
+///
 /// Every producer stream crosses as the bytes the source holds after decryption, still encoded by
 /// whatever filter its producer chose, and a §7.4.10 `/Crypt` stage that names one of the source's
-/// crypt filters still names it: the copy's `/CF` is the source's, and the stream is encrypted
-/// under that filter again, or left in the clear under `Identity` (ADR 4235).
+/// crypt filters still names it under [`CopyEncryption::Carried`]: the copy's `/CF` is the
+/// source's, and the stream is encrypted under that filter again, or left in the clear under
+/// `Identity` (ADR 4235).
 ///
 /// **A signed document's copy states no signature** ([`crate::serialize::Unsigning`], ADR 4236):
 /// §12.8.1's byte range cannot cover a file written whole, so every signed field crosses without
@@ -626,6 +658,7 @@ pub fn fresh_copy(
     replacements: &BTreeMap<ObjectId, Object>,
     freed: &[ObjectId],
     additions: &Dictionary,
+    encryption: CopyEncryption<'_>,
     entropy: &mut dyn crate::Entropy,
 ) -> Result<FreshCopy, FreshCopyError> {
     use crate::serialize::{
@@ -649,9 +682,11 @@ pub fn fresh_copy(
     edits.extend(unsigned);
 
     let mut assembly = Assembly::new(vec![document]);
-    // The copy's encryption dictionary is the source's, so every crypt filter a stream names
-    // is defined there under the same name (ADR 4235).
-    assembly.carry_crypt_filters_of(0);
+    if matches!(encryption, CopyEncryption::Carried) {
+        // The copy's encryption dictionary is the source's, so every crypt filter a stream names
+        // is defined there under the same name (ADR 4235).
+        assembly.carry_crypt_filters_of(0);
+    }
     let catalog = copy_closure_with(&mut assembly, document, root, true, None, &edits)?;
     assembly.set_root(catalog);
     // §14.3.3's information dictionary is the trailer's second root, which nothing in the
@@ -695,14 +730,33 @@ pub fn fresh_copy(
         .unwrap_or(crate::Version { major: 1, minor: 7 });
     let options = Options::new(Form::of(document));
     let mut bytes = Vec::new();
-    let written = if document.is_encrypted() {
-        let (encryption, dictionary) = document
-            .fresh_handler(&first)
-            .ok_or(FreshCopyError::Handler)?;
-        let mut handler = Protected::carried(encryption, dictionary, entropy);
-        crate::serialize::write_file(&assembly, version, options, Some(&mut handler), &mut bytes)?
-    } else {
-        crate::serialize::write_file(&assembly, version, options, None, &mut bytes)?
+    let written = match encryption {
+        CopyEncryption::Revision6(protection) => {
+            let mut handler = Protected::new(&protection, entropy)?;
+            crate::serialize::write_file(
+                &assembly,
+                version,
+                options,
+                Some(&mut handler),
+                &mut bytes,
+            )?
+        }
+        CopyEncryption::Carried if document.is_encrypted() => {
+            let (encryption, dictionary) = document
+                .fresh_handler(&first)
+                .ok_or(FreshCopyError::Handler)?;
+            let mut handler = Protected::carried(encryption, dictionary, entropy);
+            crate::serialize::write_file(
+                &assembly,
+                version,
+                options,
+                Some(&mut handler),
+                &mut bytes,
+            )?
+        }
+        CopyEncryption::Carried => {
+            crate::serialize::write_file(&assembly, version, options, None, &mut bytes)?
+        }
     };
     Ok(FreshCopy {
         bytes,

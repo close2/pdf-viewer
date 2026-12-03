@@ -604,8 +604,24 @@ pub(crate) fn encode_command(command: &Command) -> Result<Vec<u8>, Uncarried> {
         Command::SaveRevocation => {
             writer.u8(k::SAVE_REVOCATION);
         }
-        Command::SaveFreshCopy => {
+        Command::SaveFreshCopy { protection } => {
             writer.u8(k::SAVE_FRESH_COPY);
+            // ADR 4331: the copy's handler, and at revision 6 the two passwords typed for it,
+            // which cross as `Command::Open`'s does and for its reason.
+            match protection {
+                viewer_core::CopyProtection::Carried => {
+                    writer.u8(0);
+                }
+                viewer_core::CopyProtection::Revision6 {
+                    user_password,
+                    owner_password,
+                } => {
+                    writer
+                        .u8(1)
+                        .str(user_password.reveal())
+                        .str(owner_password.reveal());
+                }
+            }
         }
         Command::Report => {
             writer.u8(k::REPORT);
@@ -1234,7 +1250,21 @@ pub(crate) fn decode_command_holding(
         },
         k::SAVE => Command::Save,
         k::SAVE_REVOCATION => Command::SaveRevocation,
-        k::SAVE_FRESH_COPY => Command::SaveFreshCopy,
+        k::SAVE_FRESH_COPY => Command::SaveFreshCopy {
+            protection: match reader.u8("a copy's protection")? {
+                0 => viewer_core::CopyProtection::Carried,
+                1 => viewer_core::CopyProtection::Revision6 {
+                    user_password: reader.string("a copy's user password")?.into(),
+                    owner_password: reader.string("a copy's owner password")?.into(),
+                },
+                other => {
+                    return Err(ProtocolError::Unrecognised {
+                        what: "a copy's protection",
+                        value: u32::from(other),
+                    });
+                }
+            },
+        },
         k::OPEN_SIGNED_REVISION => Command::OpenSignedRevision {
             id: reader.document("a signed revision's identity")?,
             of: reader.document("the document whose signature it is")?,

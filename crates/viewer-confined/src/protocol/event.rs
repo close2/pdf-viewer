@@ -220,11 +220,24 @@ pub(super) fn encode_event(event: &Event) -> Result<Vec<u8>, Uncarried> {
         Event::Saved { document, bytes } => {
             writer.u8(k::SAVED).document(*document).bytes(bytes);
         }
-        Event::FreshCopyOffered { document, refusal } => {
+        Event::FreshCopyOffered {
+            document,
+            refusal,
+            carried,
+        } => {
             writer
                 .u8(k::FRESH_COPY_OFFERED)
                 .document(*document)
                 .str(refusal);
+            // The document's own cipher, which the host names beside revision 6 (ADR 4331).
+            match carried {
+                None => writer.u8(0),
+                Some(viewer_core::HandlerCipher::Rc4 { key_bits }) => {
+                    writer.u8(1).u32(u32::from(*key_bits))
+                }
+                Some(viewer_core::HandlerCipher::Aes128) => writer.u8(2),
+                Some(viewer_core::HandlerCipher::Aes256) => writer.u8(3),
+            };
         }
         Event::FreshCopy { document, bytes } => {
             writer.u8(k::FRESH_COPY).document(*document).bytes(bytes);
@@ -592,6 +605,26 @@ pub(super) fn decode_event(bytes: &[u8]) -> Result<Event, ProtocolError> {
         k::FRESH_COPY_OFFERED => Event::FreshCopyOffered {
             document: reader.document(what)?,
             refusal: reader.string("an update's refusal")?,
+            carried: match reader.u8("a document's own cipher")? {
+                0 => None,
+                1 => {
+                    let bits = reader.u32("an RC4 key's length")?;
+                    let key_bits =
+                        u16::try_from(bits).map_err(|_| ProtocolError::Unrecognised {
+                            what: "an RC4 key's length",
+                            value: bits,
+                        })?;
+                    Some(viewer_core::HandlerCipher::Rc4 { key_bits })
+                }
+                2 => Some(viewer_core::HandlerCipher::Aes128),
+                3 => Some(viewer_core::HandlerCipher::Aes256),
+                other => {
+                    return Err(ProtocolError::Unrecognised {
+                        what: "a document's own cipher",
+                        value: u32::from(other),
+                    });
+                }
+            },
         },
         k::FRESH_COPY => Event::FreshCopy {
             document: reader.document(what)?,

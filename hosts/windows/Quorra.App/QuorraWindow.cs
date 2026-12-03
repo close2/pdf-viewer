@@ -334,9 +334,13 @@ internal sealed unsafe partial class QuorraWindow : IDisposable
     internal void Preferences(string author, string memo) =>
         Library.Check("quorra_window_preferences", Native.quorra_window_preferences(handle, author, memo));
 
-    /// <summary>The answer "Save a copy" to a FRESH_COPY record: the copy encrypted afresh is written beside the document (ADR 4219).</summary>
+    /// <summary>The default answer to a FRESH_COPY record: the copy under the document's own handler is written beside the document (ADR 4219).</summary>
     internal void FreshCopy() =>
         Library.Check("quorra_window_fresh_copy", Native.quorra_window_fresh_copy(handle));
+
+    /// <summary>The other answer to a FRESH_COPY record: the copy at revision 6, AES-256, under the user and owner passwords typed for it (ADR 4331).</summary>
+    internal void FreshCopyRevision6(string user, string owner) =>
+        Library.Check("quorra_window_fresh_copy_revision6", Native.quorra_window_fresh_copy_revision6(handle, user, owner));
 
     /// <summary>The answer to a SCRIPT record, as a QUORRA_SCRIPT_ANSWER_*.</summary>
     internal void AnswerScript(ulong document, uint how) =>

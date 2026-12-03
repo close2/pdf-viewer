@@ -166,6 +166,16 @@ impl Document {
         self.encryption.is_some()
     }
 
+    /// The weakest cipher the document's own handler encrypts anything under, or `None` where it
+    /// carries no `/Encrypt` dictionary or every filter is `Identity` — what a whole copy kept
+    /// under that handler is protected by, for a host to name (ADR 4331).
+    #[must_use]
+    pub fn handler_cipher(&self) -> Option<crate::HandlerCipher> {
+        self.encryption
+            .as_ref()
+            .and_then(Encryption::handler_cipher)
+    }
+
     /// Resolves `object` as a stream reached in `role`: [`Self::resolve`], told where the
     /// reference came from.
     ///

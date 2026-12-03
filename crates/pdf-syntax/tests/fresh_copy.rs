@@ -89,9 +89,15 @@ fn a_fresh_copy_of_a_signed_document_states_no_signature() {
         Object::Name(Name::new(&b"UseOutlines"[..])),
     );
     let edits = BTreeMap::from([(id(1), Object::Dictionary(catalog))]);
-    let copy =
-        pdf_syntax::write::fresh_copy(&document, &edits, &[], &Dictionary::new(), &mut Counting(0))
-            .expect("a whole copy is written");
+    let copy = pdf_syntax::write::fresh_copy(
+        &document,
+        &edits,
+        &[],
+        &Dictionary::new(),
+        pdf_syntax::write::CopyEncryption::Carried,
+        &mut Counting(0),
+    )
+    .expect("a whole copy is written");
 
     let reopened = Document::open(copy.bytes.clone()).expect("the copy opens");
     let catalog = reopened.catalog().expect("a catalogue");
@@ -166,6 +172,7 @@ fn a_fresh_copy_of_an_unsigned_document_removes_nothing() {
         &BTreeMap::new(),
         &[],
         &Dictionary::new(),
+        pdf_syntax::write::CopyEncryption::Carried,
         &mut Counting(0),
     )
     .expect("a whole copy is written");

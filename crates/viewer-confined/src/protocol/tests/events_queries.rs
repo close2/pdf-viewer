@@ -182,9 +182,26 @@ fn every_carried_event_round_trips() {
             document,
             bytes: b"%PDF-2.0 ...".to_vec(),
         },
+        // Each cipher a document's own handler can name, and none (ADR 4331).
         Event::FreshCopyOffered {
             document,
             refusal: "no update keys this file the same way".to_owned(),
+            carried: Some(viewer_core::HandlerCipher::Rc4 { key_bits: 40 }),
+        },
+        Event::FreshCopyOffered {
+            document,
+            refusal: String::new(),
+            carried: Some(viewer_core::HandlerCipher::Aes128),
+        },
+        Event::FreshCopyOffered {
+            document,
+            refusal: String::new(),
+            carried: Some(viewer_core::HandlerCipher::Aes256),
+        },
+        Event::FreshCopyOffered {
+            document,
+            refusal: String::new(),
+            carried: None,
         },
         Event::FreshCopy {
             document,

@@ -387,6 +387,53 @@ pub enum UnboundPermissions {
     Unverified,
 }
 
+/// The weakest cipher a document's own handler encrypts anything under, as a reader is told it
+/// (ADR 4331): what a whole copy kept under that handler is protected by (`crate::write::fresh_copy`).
+///
+/// §7.6.6 Table 25's `/CFM` lists the methods a crypt filter may name, and marks two of them:
+///
+/// > V2 ( Deprecated in PDF 2.0 )
+///
+/// for RC4, and
+///
+/// > AESV2 ( PDF 1.6; deprecated in PDF 2.0 )
+///
+/// for 128-bit AES in CBC mode; Table 20 says the same of the handlers without crypt filters,
+/// "Values less than 5 for the V entry are deprecated in PDF 2.0". `AESV3` is the one method left
+/// undeprecated. A document whose filters differ is named by its weakest, because that is what a
+/// reader of the copy could lose first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandlerCipher {
+    /// §7.6.3.2's Algorithm 1 with RC4, under a file encryption key of `key_bits` bits.
+    Rc4 {
+        /// The file encryption key's length in bits: 40 at revision 2, up to 128 after it.
+        key_bits: u16,
+    },
+    /// §7.6.3.2's Algorithm 1 with AES-128 in CBC mode (`AESV2`).
+    Aes128,
+    /// §7.6.3.3's Algorithm 1.A with AES-256 in CBC mode (`AESV3`).
+    Aes256,
+}
+
+impl HandlerCipher {
+    /// Whether ISO 32000-2 marks this cipher "deprecated in PDF 2.0" (Table 25): RC4 and AES-128
+    /// are, AES-256 is not.
+    #[must_use]
+    pub const fn deprecated(self) -> bool {
+        !matches!(self, Self::Aes256)
+    }
+}
+
+impl std::fmt::Display for HandlerCipher {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rc4 { key_bits } => write!(formatter, "RC4 with a {key_bits}-bit key"),
+            Self::Aes128 => formatter.write_str("AES-128"),
+            Self::Aes256 => formatter.write_str("AES-256"),
+        }
+    }
+}
+
 /// The crypt filter one stream's data is under (§7.6.6).
 ///
 /// A stream that names no filter of its own takes a default of Table 20's — `/StmF`, or `/EFF`
@@ -643,6 +690,33 @@ impl Encryption {
     /// block did not verify, or `None`; see [`UnboundPermissions`].
     pub(crate) fn unbound_permissions(&self) -> Option<UnboundPermissions> {
         self.unbound
+    }
+
+    /// The weakest method any of Table 20's defaults or `/CF`'s filters names, as a
+    /// [`HandlerCipher`]; `None` where every one is `Identity` and nothing is encrypted (ADR 4331).
+    pub(crate) fn handler_cipher(&self) -> Option<HandlerCipher> {
+        let strength = |method: Method| match method {
+            Method::Identity => None,
+            Method::Rc4 => Some(0),
+            Method::AesV2 => Some(1),
+            Method::AesV3 => Some(2),
+        };
+        let weakest = [self.stream, self.string, self.embedded_file]
+            .into_iter()
+            .chain(self.filters.values().copied())
+            .filter_map(|method| strength(method).map(|rank| (rank, method)))
+            .min_by_key(|(rank, _)| *rank)?
+            .1;
+        Some(match weakest {
+            Method::Rc4 => HandlerCipher::Rc4 {
+                // not a repair: Algorithm 2's `n` is at most sixteen bytes (Table 20's `/Length`
+                // "shall be a multiple of 8, in the range 40 to 128"), so the product fits; it is
+                // a bound, not a value the file states.
+                key_bits: u16::try_from(self.key.len().saturating_mul(8)).unwrap_or(u16::MAX),
+            },
+            Method::AesV2 => HandlerCipher::Aes128,
+            Method::AesV3 | Method::Identity => HandlerCipher::Aes256,
+        })
     }
 
     /// Whether the dictionary's `/V` and `/R` were read under a stated repair, because Tables 20

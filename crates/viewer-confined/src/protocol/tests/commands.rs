@@ -258,7 +258,16 @@ fn every_carried_command_round_trips() {
         },
         Command::Save,
         Command::SaveRevocation,
-        Command::SaveFreshCopy,
+        // Both of the save-a-copy question's answers (ADR 4331).
+        Command::SaveFreshCopy {
+            protection: viewer_core::CopyProtection::Carried,
+        },
+        Command::SaveFreshCopy {
+            protection: viewer_core::CopyProtection::Revision6 {
+                user_password: "reader".to_owned().into(),
+                owner_password: "keeper".to_owned().into(),
+            },
+        },
         // What the document says about itself, asked for rather than done by the open
         // (ADR 1044).
         Command::Report,

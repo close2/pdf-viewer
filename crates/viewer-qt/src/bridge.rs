@@ -1183,11 +1183,27 @@ pub mod ffi {
         fn preference_memo(self: &Host) -> String;
         /// The preferences dialogue was accepted with `author` and `memo` in its two entries.
         fn preferences_set(self: &mut Host, author: &str, memo: &str);
-        /// What the save chooser `QtUpdate::fresh_copy` asked for says: the refusal, what the
+        /// What the save chooser `QtUpdate::fresh_copy` asked for says: the refusal, what each
         /// copy is and where it goes.
         fn fresh_copy_question(self: &Host) -> String;
-        /// The save chooser was answered with "Save a copy".
+        /// The save chooser's default answer: the copy under the document's own handler, its
+        /// cipher named and called weak where ISO 32000-2 deprecates it (ADR 4331).
+        fn fresh_copy_carried_label(self: &Host) -> String;
+        /// The save chooser's other answer: the copy at revision 6 under new passwords.
+        fn fresh_copy_revision6_label(self: &Host) -> String;
+        /// Why the revision 6 answer cannot be given with these four entries, or empty where it
+        /// can (`viewer_host::saving::revision6_refusal`).
+        fn fresh_copy_revision6_refusal(
+            self: &Host,
+            user: &str,
+            user_again: &str,
+            owner: &str,
+            owner_again: &str,
+        ) -> String;
+        /// The save chooser was answered with the copy under the document's own handler.
         fn fresh_copy_accepted(self: &mut Host);
+        /// The save chooser was answered with the copy at revision 6 under `user` and `owner`.
+        fn fresh_copy_revision6_accepted(self: &mut Host, user: &str, owner: &str);
         /// One URI or path of a drop on the window, as `QUrl::FullyEncoded` spells it: a file on
         /// this machine opens beside the document in front, and anything else is refused by name
         /// (ADR 4149).

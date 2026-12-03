@@ -1303,6 +1303,7 @@ fn a_file_keyed_on_no_identifier_is_saved_as_a_copy_encrypted_afresh() {
             &replacements,
             &[],
             &pdf_syntax::Dictionary::new(),
+            pdf_syntax::write::CopyEncryption::Carried,
             &mut Counting(0),
         )
         .expect("a whole copy is written");
@@ -1351,6 +1352,100 @@ fn a_file_keyed_on_no_identifier_is_saved_as_a_copy_encrypted_afresh() {
                 reopened.get_key(handler, "R").as_integer(),
                 Some(i64::from(older.revision)),
                 "the same revision"
+            );
+        }
+    }
+}
+
+/// ADR 4331, the owner's `doc/questions/A1635`: the same copy can instead be encrypted afresh at
+/// §7.6.4's revision 6, `/V` 5 with `AESV3`, under passwords the person saving typed. Algorithms
+/// 8, 9 and 10 write `/U`, `/O` and `/Perms`; §7.6.4.3.3's Algorithm 2.A, which every reader runs,
+/// retrieves the key from either typed password, and from neither of the source's nor a wrong one.
+/// Each source names its own cipher first ([`Document::handler_cipher`]): RC4 under Algorithm 2's
+/// 40-bit key at revision 2 and 128-bit key at revision 3, `AESV2` at revision 4 — each of them
+/// "deprecated in PDF 2.0" by Table 25 — so that a host can say what the carried copy keeps.
+#[test]
+fn a_file_keyed_on_no_identifier_is_saved_as_a_copy_at_revision_6_under_typed_passwords() {
+    const TYPED_USER: &str = "reader";
+    const TYPED_OWNER: &str = "keeper";
+    let aes = aesv2_filters("StdCF", "StdCF");
+    let shapes = [
+        (
+            REVISION_2,
+            1,
+            "",
+            (Method::Rc4, Method::Rc4),
+            pdf_syntax::HandlerCipher::Rc4 { key_bits: 40 },
+        ),
+        (
+            REVISION_3,
+            2,
+            "",
+            (Method::Rc4, Method::Rc4),
+            pdf_syntax::HandlerCipher::Rc4 { key_bits: 128 },
+        ),
+        (
+            REVISION_4,
+            4,
+            aes.as_str(),
+            (Method::Aes128, Method::Aes128),
+            pdf_syntax::HandlerCipher::Aes128,
+        ),
+    ];
+    for (older, version, filters, methods, cipher) in shapes {
+        let bytes = unidentified_document(older, version, filters, methods);
+        let document = open(&bytes, USER).expect("the producer's key opens the file");
+        assert_eq!(
+            document.handler_cipher(),
+            Some(cipher),
+            "revision {}",
+            older.revision
+        );
+        assert!(cipher.deprecated(), "revision {}", older.revision);
+        let protection = pdf_syntax::Protection {
+            user_password: TYPED_USER,
+            owner_password: TYPED_OWNER,
+            access: pdf_syntax::Access::ALL,
+            encrypt_metadata: true,
+        };
+        let copy = pdf_syntax::write::fresh_copy(
+            &document,
+            &std::collections::BTreeMap::new(),
+            &[],
+            &pdf_syntax::Dictionary::new(),
+            pdf_syntax::write::CopyEncryption::Revision6(protection),
+            &mut Counting(0),
+        )
+        .expect("a whole copy is written");
+        assert_eq!(document.bytes().whole().expect("held"), &bytes[..]);
+        for password in [TYPED_USER, TYPED_OWNER] {
+            let reopened = open(&copy.bytes, password).unwrap_or_else(|error| {
+                panic!(
+                    "revision {}: the copy opens with {password}: {error}",
+                    older.revision
+                )
+            });
+            assert_eq!(
+                page_content(&reopened),
+                CONTENT,
+                "revision {}",
+                older.revision
+            );
+            assert_eq!(title(&reopened), TITLE, "revision {}", older.revision);
+            let handler = reopened.get_key(reopened.trailer(), "Encrypt");
+            let handler = handler.as_dict().expect("the copy is encrypted");
+            assert_eq!(reopened.get_key(handler, "V").as_integer(), Some(5));
+            assert_eq!(reopened.get_key(handler, "R").as_integer(), Some(6));
+            assert_eq!(
+                reopened.handler_cipher(),
+                Some(pdf_syntax::HandlerCipher::Aes256)
+            );
+        }
+        for wrong in [USER, OWNER, "", "keeper "] {
+            assert!(
+                matches!(open(&copy.bytes, wrong), Err(SyntaxError::PasswordRequired)),
+                "revision {}: {wrong:?} opens nothing",
+                older.revision
             );
         }
     }
@@ -1446,6 +1541,7 @@ fn a_fresh_copy_keeps_each_streams_own_crypt_filter() {
         &std::collections::BTreeMap::new(),
         &[],
         &pdf_syntax::Dictionary::new(),
+        pdf_syntax::write::CopyEncryption::Carried,
         &mut Counting(0),
     )
     .expect("a whole copy is written");

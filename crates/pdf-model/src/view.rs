@@ -1271,16 +1271,29 @@ impl Entry {
 pub enum Saving<'e> {
     /// §7.5.6's incremental update, appended to the document's own bytes.
     Incremental,
-    /// A whole copy encrypted afresh under the document's own handler (ADR 4219), its new file
-    /// identifier and §7.6.3's initialisation vectors drawn from this source.
-    FreshCopy(&'e mut dyn pdf_syntax::Entropy),
+    /// A whole copy, encrypted afresh under the document's own handler (ADR 4219) or at revision 6
+    /// under new passwords (ADR 4331), as `encryption` says.
+    FreshCopy {
+        /// Which handler the copy is encrypted under ([`pdf_syntax::write::fresh_copy`]).
+        encryption: pdf_syntax::write::CopyEncryption<'e>,
+        /// The source of the copy's new file identifier, of revision 6's key and salts, and of
+        /// §7.6.3's initialisation vectors.
+        entropy: &'e mut dyn pdf_syntax::Entropy,
+    },
 }
 
 impl std::fmt::Debug for Saving<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::Incremental => "Incremental",
-            Self::FreshCopy(_) => "FreshCopy",
+            Self::FreshCopy {
+                encryption: pdf_syntax::write::CopyEncryption::Carried,
+                ..
+            } => "FreshCopy(carried)",
+            Self::FreshCopy {
+                encryption: pdf_syntax::write::CopyEncryption::Revision6(_),
+                ..
+            } => "FreshCopy(revision 6)",
         })
     }
 }

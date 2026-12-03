@@ -172,14 +172,53 @@ impl Host {
         self.preferences_chosen(author, memo);
     }
 
-    /// What the save chooser says (ADR 4219).
+    /// What the save chooser says (ADRs 4219 and 4331).
     pub(crate) fn fresh_copy_question(&self) -> String {
-        self.fresh_copy_question.clone()
+        self.fresh_copy_question.words.clone()
     }
 
-    /// The save chooser's "Save a copy", answered as every window answers it.
+    /// The save chooser's default answer, the copy under the document's own handler (ADR 4331).
+    pub(crate) fn fresh_copy_carried_label(&self) -> String {
+        self.fresh_copy_question.carried.clone()
+    }
+
+    /// The save chooser's other answer, the copy at revision 6 (ADR 4331).
+    pub(crate) fn fresh_copy_revision6_label(&self) -> String {
+        self.fresh_copy_question.revision6.clone()
+    }
+
+    /// [`viewer_host::saving::revision6_refusal`], or empty where the answer can be given.
+    #[expect(
+        clippy::unused_self,
+        reason = "the bridge declares it as a method on `Host` and cxx calls it as one; a free \
+                  function could not cross"
+    )]
+    pub(crate) fn fresh_copy_revision6_refusal(
+        &self,
+        user: &str,
+        user_again: &str,
+        owner: &str,
+        owner_again: &str,
+    ) -> String {
+        viewer_host::saving::revision6_refusal(user, user_again, owner, owner_again)
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    /// The save chooser's copy under the document's own handler, answered as every window
+    /// answers it.
     pub(crate) fn fresh_copy_accepted(&mut self) {
         use viewer_host::native_window::NativeWindow;
         self.fresh_copy_chosen();
+    }
+
+    /// The save chooser's copy at revision 6 under `user` and `owner`, answered as every window
+    /// answers it (ADR 4331).
+    pub(crate) fn fresh_copy_revision6_accepted(&mut self, user: &str, owner: &str) {
+        use viewer_host::native_window::NativeWindow;
+        self.fresh_copy_at_revision6_chosen(
+            viewer_core::Secret::from(user.to_owned()),
+            viewer_core::Secret::from(owner.to_owned()),
+        );
     }
 }

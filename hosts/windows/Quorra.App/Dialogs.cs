@@ -216,14 +216,35 @@ internal sealed class WindowDialogs
                 };
                 break;
             case Native.QUORRA_OWED_FRESH_COPY:
-                // ADR 4219: the refused save's offer; Cancel leaves the document unsaved.
+                // ADRs 4219 and 4331: the refused save's offer. The record is the default answer's
+                // label, the revision 6 answer's label and the words, a line feed between each.
+                // The copy under the document's own handler is the primary button, one press;
+                // the copy at revision 6 is the secondary, enabled once an owner password is typed
+                // and each password matches its repetition, as viewer_host::saving::
+                // revision6_refusal checks for the Rust windows. Cancel leaves the document unsaved.
+                string[] offered = record.Text.Split('\n', 3);
+                var newUser = new PasswordBox { Header = "User password for the copy" };
+                var newUserAgain = new PasswordBox { Header = "User password again" };
+                var newOwner = new PasswordBox { Header = "Owner password for the copy" };
+                var newOwnerAgain = new PasswordBox { Header = "Owner password again" };
                 card.Title = "This file cannot take an update";
-                card.Content = Text(record.Text);
-                card.PrimaryButtonText = "Save a copy";
+                card.Content = Stack(Text(offered.Length > 2 ? offered[2] : record.Text),
+                    newUser, newUserAgain, newOwner, newOwnerAgain);
+                card.PrimaryButtonText = offered[0];
+                card.SecondaryButtonText = offered.Length > 1 ? offered[1] : string.Empty;
                 card.CloseButtonText = "Cancel";
+                card.DefaultButton = ContentDialogButton.Primary;
+                bool ready() => newOwner.Password.Length > 0
+                    && newUser.Password == newUserAgain.Password
+                    && newOwner.Password == newOwnerAgain.Password;
+                card.IsSecondaryButtonEnabled = false;
+                foreach (PasswordBox box in new[] { newUser, newUserAgain, newOwner, newOwnerAgain })
+                    box.PasswordChanged += (_, _) => card.IsSecondaryButtonEnabled = ready();
                 answer = (open, result) =>
                 {
                     if (result == ContentDialogResult.Primary) open.FreshCopy();
+                    else if (result == ContentDialogResult.Secondary && ready())
+                        open.FreshCopyRevision6(newUser.Password, newOwner.Password);
                 };
                 break;
             default:

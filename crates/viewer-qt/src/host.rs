@@ -227,8 +227,8 @@ pub struct Host {
     keys_told: pdf_model::view::Keys,
     /// What has changed since the C++ side last asked.
     update: QtUpdate,
-    /// What the save chooser `QtUpdate::fresh_copy` asks for says (ADR 4219).
-    fresh_copy_question: String,
+    /// What the save chooser `QtUpdate::fresh_copy` asks for says and offers (ADRs 4219, 4331).
+    fresh_copy_question: viewer_host::saving::FreshCopyQuestion,
     /// §14.7's tree on AT-SPI, brought up after the first frame and never before it (ADR 0623).
     pub(crate) accessibility: Option<viewer_accessibility::Bridge>,
     /// The page and viewport last published to it, so that a tree is not rebuilt per frame.
@@ -456,7 +456,7 @@ impl Host {
             pointer_at: None,
             keys_told: pdf_model::view::Keys::default(),
             update: nothing_changed(),
-            fresh_copy_question: String::new(),
+            fresh_copy_question: viewer_host::saving::FreshCopyQuestion::default(),
             accessibility: None,
             spoken: None,
             window_at: None,
@@ -516,8 +516,8 @@ impl NativeWindow for Host {
         self.update.preferences = true;
     }
 
-    fn offer_fresh_copy(&mut self, refusal: &str) {
-        self.fresh_copy_question = viewer_host::saving::fresh_copy_question(refusal);
+    fn offer_fresh_copy(&mut self, question: &viewer_host::saving::FreshCopyQuestion) {
+        self.fresh_copy_question = question.clone();
         self.update.fresh_copy = true;
     }
 
