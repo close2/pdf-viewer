@@ -208,13 +208,13 @@ impl Session {
     }
 
     /// Write everything the log holds as a whole copy encrypted afresh, the save a
-    /// [`viewer_core::Event::FreshCopyOffered`] offers (ADR 4219).
+    /// [`viewer_core::Event::FreshCopyOffered`] offers, under `protection` (ADRs 4219 and 4331).
     ///
     /// The bytes come back on [`viewer_core::Event::FreshCopy`], for the caller to write to the
     /// file the person chose.
     #[must_use]
-    pub fn save_fresh_copy(&mut self) -> Events {
-        self.handle(Command::SaveFreshCopy)
+    pub fn save_fresh_copy(&mut self, protection: viewer_core::CopyProtection) -> Events {
+        self.handle(Command::SaveFreshCopy { protection })
     }
 
     /// §7.11.4: take an embedded file's bytes out of the document.

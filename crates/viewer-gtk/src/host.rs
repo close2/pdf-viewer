@@ -627,8 +627,8 @@ impl NativeWindow for Host {
         self.put_up_the_preferences();
     }
 
-    fn offer_fresh_copy(&mut self, refusal: &str) {
-        self.put_up_the_fresh_copy_chooser(refusal);
+    fn offer_fresh_copy(&mut self, question: &viewer_host::saving::FreshCopyQuestion) {
+        self.put_up_the_fresh_copy_chooser(question);
     }
 
     fn opened(&mut self, document: DocumentId, pages: usize, queue: &mut VecDeque<Command>) {

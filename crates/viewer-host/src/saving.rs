@@ -317,14 +317,72 @@ pub fn saved(document: &Path, bytes: &[u8]) -> Result<String, String> {
 }
 
 /// The question a window asks where §7.5.6's update was refused and a whole copy can be written
-/// instead (ADRs 4172 and 4219): the refusal, what the copy is, and where it will go.
+/// instead, with the two answers that write one (ADRs 4172, 4219 and 4331).
+///
+/// Every window asks it in these words, so that which copy is the weak one is decided once: the
+/// owner's `doc/questions/A1635` wants the copy under the document's own handler labelled weak
+/// wherever it is offered, naming its algorithm, and the algorithm is the document's
+/// ([`viewer_core::Event::FreshCopyOffered`]'s `carried`), never a fixed string.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FreshCopyQuestion {
+    /// The refusal, what each copy is, and where it will go.
+    pub words: String,
+    /// The default answer, one press: a copy under the document's own handler and passwords,
+    /// its cipher named and, where ISO 32000-2 deprecates it, called weak.
+    pub carried: String,
+    /// The other answer: a copy at revision 6, AES-256, under two passwords typed for it.
+    pub revision6: String,
+}
+
+/// [`FreshCopyQuestion`] for a refused update's `refusal`, offering the copy under `carried`, the
+/// document's own cipher, beside revision 6 (ADR 4331).
 #[must_use]
-pub fn fresh_copy_question(refusal: &str) -> String {
-    format!(
-        "{refusal}.\n\nA copy of the document with your changes can be written whole instead, \
-         encrypted afresh under the same passwords and with a new file identifier, beside the \
-         document as <name>.fresh-copy.pdf. The original file is left as it is."
-    )
+pub fn fresh_copy_question(
+    refusal: &str,
+    carried: Option<viewer_core::HandlerCipher>,
+) -> FreshCopyQuestion {
+    let kept = match carried {
+        // §7.6.6 Table 25 marks `V2` and `AESV2` "deprecated in PDF 2.0" (ADR 4331).
+        Some(cipher) if cipher.deprecated() => {
+            format!("{cipher}: weak, deprecated in PDF 2.0")
+        }
+        Some(cipher) => cipher.to_string(),
+        None => "which encrypts nothing".to_owned(),
+    };
+    FreshCopyQuestion {
+        words: format!(
+            "{refusal}.\n\nA copy of the document with your changes can be written whole \
+             instead, beside the document as <name>.fresh-copy.pdf, with a new file identifier. \
+             It can keep the document's own passwords and its encryption ({kept}), or be \
+             encrypted afresh with AES-256 under a user password and an owner password you type \
+             for it. The original file is left as it is."
+        ),
+        carried: format!("Save a copy under the same passwords ({kept})"),
+        revision6: "Save a copy with new passwords (AES-256)".to_owned(),
+    }
+}
+
+/// Why a window's "new passwords" answer cannot be given yet, or `None` where it can (ADR 4331).
+///
+/// Each password is typed twice, because a copy under a password nobody can type again keeps the
+/// edits from the person who made them; and the owner password is required, because an empty one
+/// is the password every reader tries first (§7.6.4.1), so the copy would name no owner at all.
+#[must_use]
+pub fn revision6_refusal(
+    user: &str,
+    user_again: &str,
+    owner: &str,
+    owner_again: &str,
+) -> Option<&'static str> {
+    if owner.is_empty() {
+        Some("type an owner password for the copy")
+    } else if user != user_again {
+        Some("the user password and its repetition differ")
+    } else if owner != owner_again {
+        Some("the owner password and its repetition differ")
+    } else {
+        None
+    }
 }
 
 /// Writes the whole copy a refused update offered beside `document` as
@@ -495,6 +553,37 @@ mod tests {
         );
         let refused = fresh_copy(&document, b"MZ not a PDF").expect_err("refused");
         assert!(refused.contains("§7.5.2"), "{refused}");
+    }
+
+    /// ADR 4331: the question offers both copies, and the one under the document's own handler
+    /// names the document's cipher and, where Table 25 deprecates it, calls it weak.
+    #[test]
+    fn the_question_names_the_documents_own_cipher_and_calls_a_deprecated_one_weak() {
+        use viewer_core::HandlerCipher;
+        let rc4 = super::fresh_copy_question("refused", Some(HandlerCipher::Rc4 { key_bits: 40 }));
+        assert_eq!(
+            rc4.carried,
+            "Save a copy under the same passwords (RC4 with a 40-bit key: weak, deprecated in PDF \
+             2.0)"
+        );
+        assert_eq!(rc4.revision6, "Save a copy with new passwords (AES-256)");
+        assert!(rc4.words.starts_with("refused."), "{}", rc4.words);
+        assert!(rc4.words.contains("RC4 with a 40-bit key"), "{}", rc4.words);
+        let aes = super::fresh_copy_question("refused", Some(HandlerCipher::Aes128));
+        assert!(aes.carried.contains("AES-128: weak"), "{}", aes.carried);
+        let strong = super::fresh_copy_question("refused", Some(HandlerCipher::Aes256));
+        assert!(!strong.carried.contains("weak"), "{}", strong.carried);
+    }
+
+    /// ADR 4331: the new passwords are typed twice, and an owner password is required.
+    #[test]
+    fn revision_6_asks_for_an_owner_password_and_each_password_twice() {
+        use super::revision6_refusal;
+        assert!(revision6_refusal("", "", "", "").is_some());
+        assert!(revision6_refusal("a", "b", "owner", "owner").is_some());
+        assert!(revision6_refusal("a", "a", "owner", "ownr").is_some());
+        assert_eq!(revision6_refusal("", "", "owner", "owner"), None);
+        assert_eq!(revision6_refusal("user", "user", "owner", "owner"), None);
     }
 
     /// A symbolic link at the name is not followed: the file it points at keeps its bytes.

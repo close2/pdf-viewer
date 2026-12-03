@@ -112,10 +112,10 @@ pub use accessibility::{
     AccessibilityNode, Character, DrawnOrder, DrawnText, LineAlignment, TableCell, TextLine, places,
 };
 pub use command::{
-    Answered, Archiving, AttachHome, Command, Committing, Declined, Edit, Fidelity, Find,
-    FindDirection, FocusMove, Oversize, PageTarget, PointerAction, PresentationMode, Printing,
-    Purpose, ReferenceFiles, Rendered, RestrictionLevel, RestrictionOverride, RestrictionPolicy,
-    RestrictionScope, Retrace, Selection, Sheet, TrustPolicy, Viewing, Zoom,
+    Answered, Archiving, AttachHome, Command, Committing, CopyProtection, Declined, Edit, Fidelity,
+    Find, FindDirection, FocusMove, Oversize, PageTarget, PointerAction, PresentationMode,
+    Printing, Purpose, ReferenceFiles, Rendered, RestrictionLevel, RestrictionOverride,
+    RestrictionPolicy, RestrictionScope, Retrace, Selection, Sheet, TrustPolicy, Viewing, Zoom,
 };
 pub use event::{
     Associated, Event, Extraction, Found, Media, MediaOperation, Recording, RenderRequest, Screen,
@@ -131,6 +131,12 @@ pub use open::{Preparation, Prepared, ZOOM_STEP};
 /// it is a statement about a *document's* field rather than about a view, so it belongs to the
 /// crate that reads documents — and a host should not have to name that crate to send an edit.
 pub use pdf_model::view::Entered;
+/// The cipher a document's own handler encrypts under, which [`Event::FreshCopyOffered`] names
+/// so that a host can say what a copy kept under that handler is protected by (ADR 4331).
+///
+/// Re-exported for [`Entered`]'s reason: a statement about a document's bytes, which a host should
+/// not have to name the crate that reads them to show.
+pub use pdf_syntax::HandlerCipher;
 pub use query::{
     Answer, FormField, FormWidget, FrameView, Layer, PageGeometry, PageReadback, PageReports,
     PageStructure, PageText, PopupWindow, PrintPage, Query, Selected, Tagging,

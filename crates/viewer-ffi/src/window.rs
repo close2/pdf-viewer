@@ -1182,13 +1182,14 @@ impl NativeWindow for Window {
         self.owing.owe(Owed::Preferences(words));
     }
 
-    /// The caller's save chooser, as a record of what it says, answered by
-    /// `quorra_window_fresh_copy` (ADR 4219).
-    fn offer_fresh_copy(&mut self, refusal: &str) {
-        self.owing
-            .owe(Owed::FreshCopy(viewer_host::saving::fresh_copy_question(
-                refusal,
-            )));
+    /// The caller's save chooser, as a record of its two answers' labels and what it says,
+    /// answered by `quorra_window_fresh_copy` or `quorra_window_fresh_copy_revision6` (ADRs 4219
+    /// and 4331). The labels come first because the words hold line feeds of their own.
+    fn offer_fresh_copy(&mut self, question: &viewer_host::saving::FreshCopyQuestion) {
+        self.owing.owe(Owed::FreshCopy(format!(
+            "{}\n{}\n{}",
+            question.carried, question.revision6, question.words
+        )));
     }
 
     fn offer_to_archive(&mut self, choosing: viewer_host::archiving::Choosing) {

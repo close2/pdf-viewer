@@ -831,6 +831,32 @@ pub(crate) struct Committed {
     pub(crate) attachments: bool,
 }
 
+/// A whole copy's protection, held from `crate::Command::SaveFreshCopy` until it is written.
+///
+/// Shared rather than cloned, because [`crate::Secret`] is deliberately not [`Clone`] and a
+/// [`Held`] is: one buffer of each password, cleared when the last holder drops it. Two are equal
+/// only where they are the same request, which is what [`Held`]'s comparison asks (ADR 4331).
+#[derive(Debug, Clone)]
+pub(crate) struct HeldCopy(Arc<crate::CopyProtection>);
+
+impl HeldCopy {
+    /// The protection a command carried.
+    pub(crate) fn new(protection: crate::CopyProtection) -> Self {
+        Self(Arc::new(protection))
+    }
+
+    /// The protection, to write the copy under.
+    pub(crate) fn protection(&self) -> &crate::CopyProtection {
+        &self.0
+    }
+}
+
+impl PartialEq for HeldCopy {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// An operation held for `Command::Answer`, which is the *ask* level's whole state.
 ///
 /// Resolved before it is held, both ways round, for [`Done`]'s reason: what goes ahead on a `yes`
@@ -890,11 +916,11 @@ pub(crate) enum Held {
     ///
     /// Nothing is carried: the update is the log's, and the scripts that run before a save have
     /// run, so a `yes` writes the log as it stands and a `no` fires only the `postSave` XFA 3.3
-    /// page 400's cleanup owes. `fresh_copy` is whether the save asked for was
-    /// `crate::Command::SaveFreshCopy`'s whole copy (ADR 4219).
+    /// page 400's cleanup owes. `fresh_copy` is the protection of
+    /// `crate::Command::SaveFreshCopy`'s whole copy where that was the save asked for (ADR 4219).
     Save {
-        /// Whether the save writes a whole copy rather than §7.5.6's update.
-        fresh_copy: bool,
+        /// The whole copy's protection, or `None` for §7.5.6's update.
+        fresh_copy: Option<HeldCopy>,
     },
     /// A print an XFA form's `prePrint` script declined — `crate::Command::Print`, asked as
     /// `pdf_model::restriction::Operation::Print` after §7.6.4.2's bits 3 and 12 let it through

@@ -131,7 +131,13 @@ fn a_refused_update_offers_a_copy_and_the_copy_holds_the_edit() {
     assert!(matches!(refused, SaveError::Update(_)));
 
     let written = view
-        .save_with(&document, Saving::FreshCopy(&mut Counting(0)))
+        .save_with(
+            &document,
+            Saving::FreshCopy {
+                encryption: pdf_syntax::write::CopyEncryption::Carried,
+                entropy: &mut Counting(0),
+            },
+        )
         .expect("the copy is written");
     assert!(!written.unchanged, "a copy is a new file");
     assert_eq!(

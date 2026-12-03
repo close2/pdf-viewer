@@ -162,9 +162,17 @@ impl Events {
                 }
             }
             Event::Saved { bytes, .. } => format!("the saved file is {} byte(s)", bytes.len()),
-            Event::FreshCopyOffered { refusal, .. } => format!(
-                "{refusal}; quorra_save_fresh_copy writes a whole copy encrypted afresh instead"
-            ),
+            Event::FreshCopyOffered {
+                refusal, carried, ..
+            } => {
+                let question = viewer_host::saving::fresh_copy_question(refusal, *carried);
+                format!(
+                    "{refusal}; quorra_save_fresh_copy writes a whole copy under the document's own \
+                     handler instead ({}), and quorra_save_fresh_copy_revision6 one at revision 6 \
+                     ({})",
+                    question.carried, question.revision6
+                )
+            }
             Event::FreshCopy { bytes, .. } => {
                 format!("the copy encrypted afresh is {} byte(s)", bytes.len())
             }

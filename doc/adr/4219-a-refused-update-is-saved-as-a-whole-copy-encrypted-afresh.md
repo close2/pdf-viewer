@@ -40,3 +40,5 @@ written at. A stream whose `/Crypt` stage names a filter of its own loses the st
 (`carried_stream_dictionary`) and takes the default `/StmF`. A public-key filter holding a key of
 its own is refused by name (`FreshCopyError::Handler`). A signed source's signatures no longer cover
 the copy's bytes. `FreshCopy::signed` says so, and the core reports it.
+
+Owner decision: the owner's `doc/questions/A1635` (option 3 of Q1635) keeps this copy as the one-press default and offers revision 6 beside it in the same question, labelled by cipher; ADR 4331 builds it.

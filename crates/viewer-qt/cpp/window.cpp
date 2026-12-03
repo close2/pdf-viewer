@@ -3186,21 +3186,82 @@ void MainWindow::offerFreshCopy()
     if (busy_) {
         return;
     }
-    // ADR 4219: the refusal and what the copy is; Cancel, Escape and the close button leave the
-    // document unsaved and its edits in the window.
-    QMessageBox box(this);
-    box.setWindowTitle(QStringLiteral("This file cannot take an update"));
-    box.setText(text(host_->fresh_copy_question()));
-    QPushButton* copy = box.addButton(QStringLiteral("Save a copy"), QMessageBox::AcceptRole);
-    box.addButton(QMessageBox::Cancel);
-    box.setDefaultButton(copy);
-    box.exec();
-    if (box.clickedButton() != copy) {
-        return;
+    // ADRs 4219 and 4331: the refusal and both copies. The copy under the document's own
+    // handler is the default button, so one press writes it, and its label names the document's
+    // cipher; the copy at revision 6 is enabled once its four entries pass the host's check, whose
+    // reason shows beneath them. Cancel, Escape and the close button leave the document unsaved
+    // and its edits in the window.
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("This file cannot take an update"));
+    auto* form = new QFormLayout(&dialog);
+    auto* words = plainLabel(text(host_->fresh_copy_question()), &dialog);
+    words->setWordWrap(true);
+    form->addRow(words);
+    auto* carried = new QPushButton(text(host_->fresh_copy_carried_label()), &dialog);
+    form->addRow(carried);
+    auto password = [&dialog]() {
+        auto* entry = new QLineEdit(&dialog);
+        entry->setEchoMode(QLineEdit::Password);
+        return entry;
+    };
+    QLineEdit* user = password();
+    QLineEdit* userAgain = password();
+    QLineEdit* owner = password();
+    QLineEdit* ownerAgain = password();
+    // The labels' buddies are the entries, so a screen reader names each entry by its label.
+    form->addRow(QStringLiteral("User password:"), user);
+    form->addRow(QStringLiteral("User password again:"), userAgain);
+    form->addRow(QStringLiteral("Owner password:"), owner);
+    form->addRow(QStringLiteral("Owner password again:"), ownerAgain);
+    auto* whyNot = plainLabel(QString(), &dialog);
+    form->addRow(whyNot);
+    auto* revision6 = new QPushButton(text(host_->fresh_copy_revision6_label()), &dialog);
+    form->addRow(revision6);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
+    form->addRow(buttons);
+    auto refusal = [this, user, userAgain, owner, ownerAgain]() {
+        const QByteArray u = user->text().toUtf8();
+        const QByteArray ua = userAgain->text().toUtf8();
+        const QByteArray o = owner->text().toUtf8();
+        const QByteArray oa = ownerAgain->text().toUtf8();
+        return text(host_->fresh_copy_revision6_refusal(
+            rust::Str(u.constData(), static_cast<std::size_t>(u.size())),
+            rust::Str(ua.constData(), static_cast<std::size_t>(ua.size())),
+            rust::Str(o.constData(), static_cast<std::size_t>(o.size())),
+            rust::Str(oa.constData(), static_cast<std::size_t>(oa.size()))));
+    };
+    auto recheck = [refusal, whyNot, revision6]() {
+        const QString why = refusal();
+        whyNot->setText(why);
+        revision6->setEnabled(why.isEmpty());
+    };
+    recheck();
+    for (QLineEdit* entry : {user, userAgain, owner, ownerAgain}) {
+        QObject::connect(entry, &QLineEdit::textChanged, &dialog, recheck);
     }
-    Busy guard(busy_);
-    host_->fresh_copy_accepted();
-    applyUpdates();
+    // 1 is the copy under the document's own handler, 2 the copy at revision 6.
+    QObject::connect(carried, &QPushButton::clicked, &dialog, [&dialog]() { dialog.done(1); });
+    QObject::connect(revision6, &QPushButton::clicked, &dialog, [&dialog]() { dialog.done(2); });
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    carried->setDefault(true);
+    carried->setFocus();
+    const int chosen = dialog.exec();
+    if (chosen == 1) {
+        Busy guard(busy_);
+        host_->fresh_copy_accepted();
+        applyUpdates();
+    } else if (chosen == 2 && refusal().isEmpty()) {
+        Busy guard(busy_);
+        const QByteArray u = user->text().toUtf8();
+        const QByteArray o = owner->text().toUtf8();
+        for (QLineEdit* entry : {user, userAgain, owner, ownerAgain}) {
+            entry->clear();
+        }
+        host_->fresh_copy_revision6_accepted(
+            rust::Str(u.constData(), static_cast<std::size_t>(u.size())),
+            rust::Str(o.constData(), static_cast<std::size_t>(o.size())));
+        applyUpdates();
+    }
 }
 
 void MainWindow::editFreeText()

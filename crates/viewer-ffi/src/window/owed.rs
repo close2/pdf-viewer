@@ -86,9 +86,12 @@ pub enum OwedKind {
     /// feed, and the memo budget's in mebibytes, and `quorra_window_preferences` is the answer
     /// (ADR 4191).
     Preferences = 20,
-    /// The save chooser a refused update offers: `quorra_owed_text` is what it says — the
-    /// refusal, what the copy is and where it goes — and `quorra_window_fresh_copy` is the
-    /// answer "Save a copy"; a chooser declined or closed answers nothing (ADR 4219).
+    /// The save chooser a refused update offers: `quorra_owed_text` is the default answer's
+    /// label, a line feed, the revision 6 answer's label, a line feed, and what it says — the
+    /// refusal, what each copy is and where it goes. `quorra_window_fresh_copy` is the default
+    /// answer, the copy under the document's own handler, and
+    /// `quorra_window_fresh_copy_revision6` the other; a chooser declined or closed answers
+    /// nothing (ADRs 4219 and 4331).
     FreshCopy = 21,
 }
 

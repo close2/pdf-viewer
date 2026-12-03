@@ -219,6 +219,10 @@ internal static unsafe partial class Native
 
     [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    internal static partial int quorra_save_fresh_copy_revision6(nint viewer, string? user, string? owner, nint* events);
+
+    [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     internal static partial int quorra_extract(nint viewer, string? name, nint* events);
 
     [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]

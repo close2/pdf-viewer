@@ -774,14 +774,18 @@ pub enum Command {
     /// saying what the store gained; with nothing fetched, a sentence saying so and nothing written.
     SaveRevocation,
     /// Write everything the log holds as a whole copy of the focused document, encrypted afresh
-    /// under its own security handler with a new file identifier (ADR 4219).
+    /// under its own security handler with a new file identifier (ADR 4219), or at revision 6
+    /// under passwords the person typed (ADR 4331), as `protection` says.
     ///
     /// The answer to [`crate::Event::FreshCopyOffered`], asked for by the person saving: the
     /// copy does not keep the producer's bytes under the edits as an update does, so it is never
     /// written in an update's place unasked. Answered with [`crate::Event::FreshCopy`] carrying
     /// the bytes, or with [`crate::Event::Reported`] naming why not; the host writes them to a
     /// file the person chooses.
-    SaveFreshCopy,
+    SaveFreshCopy {
+        /// Which handler the copy is encrypted under.
+        protection: CopyProtection,
+    },
     /// Ask the focused document what it says about *itself*, and be told in words.
     ///
     /// Answered with [`crate::Event::Reported`] carrying `crate::notes::about`'s clauses
@@ -2363,4 +2367,26 @@ pub struct TrustPolicy {
     /// default, the owner's answer (`doc/questions/A1172`, ADR 4011); the assessment is reported
     /// beside every anchored signature whichever this is.
     pub suites: pdf_signature::verdict::SuiteConstraint,
+}
+
+/// How [`Command::SaveFreshCopy`]'s whole copy is encrypted: the two choices the owner's
+/// `doc/questions/A1635` puts side by side in one question (ADR 4331).
+///
+/// [`Self::Carried`] is the one-press default, which keeps the passwords the document opened with
+/// and the cipher it was encrypted under; a host names that cipher from
+/// [`crate::Event::FreshCopyOffered`]'s `carried`, and says it is weak where ISO 32000-2 says it
+/// is "deprecated in PDF 2.0". [`Self::Revision6`] is §7.6.4's undeprecated handler, `/V` 5 and
+/// `/R` 6 with AES-256, under two passwords the person types for the copy (ADR 1161).
+#[derive(Debug)]
+pub enum CopyProtection {
+    /// The document's own handler, keyed anew for the copy's file identifier (ADR 4219): both
+    /// of the document's passwords open the copy.
+    Carried,
+    /// §7.6.4.4.7 to §7.6.4.4.9's Algorithms 8, 9 and 10 over these two passwords.
+    Revision6 {
+        /// §7.6.4.1's user password for the copy; empty opens it without a prompt.
+        user_password: Secret,
+        /// §7.6.4.1's owner password for the copy.
+        owner_password: Secret,
+    },
 }

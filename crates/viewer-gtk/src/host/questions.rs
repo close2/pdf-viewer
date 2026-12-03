@@ -345,7 +345,7 @@ impl Host {
 /// `GtkPasswordEntry` holds a `GtkEntryBuffer` whose storage is glib's — so what this buys is that
 /// the *live* widget stops holding it, which is the part a host can reach; the rest is
 /// [`viewer_core::Secret`]'s and is documented there as best effort.
-fn taken_from(entry: &gtk4::PasswordEntry) -> viewer_core::Secret {
+pub(super) fn taken_from(entry: &gtk4::PasswordEntry) -> viewer_core::Secret {
     let password = viewer_core::Secret::from(entry.text().to_string());
     entry.set_text("");
     password

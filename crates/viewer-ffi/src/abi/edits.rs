@@ -353,7 +353,41 @@ pub unsafe extern "C" fn quorra_save_fresh_copy(
     let (Some(viewer), Some(events)) = (viewer.as_mut(), events.as_mut()) else {
         return Status::NullArgument.code();
     };
-    *events = Box::into_raw(Box::new(viewer.save_fresh_copy()));
+    *events = Box::into_raw(Box::new(
+        viewer.save_fresh_copy(viewer_core::CopyProtection::Carried),
+    ));
+    Status::Ok.code()
+}
+
+/// [`quorra_save_fresh_copy`]'s other copy: encrypted afresh at §7.6.4's revision 6, AES-256,
+/// under the `user` and `owner` passwords the reader typed for it, which open it and nothing else
+/// does (ADR 4331).
+///
+/// # Safety
+///
+/// See the module documentation. `user` and `owner` are NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_save_fresh_copy_revision6(
+    viewer: *mut Session,
+    user: *const c_char,
+    owner: *const c_char,
+    events: *mut *mut Events,
+) -> c_int {
+    let (Some(viewer), Some(events)) = (viewer.as_mut(), events.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    let (Ok(user), Ok(owner)) = (owned_text(user), owned_text(owner)) else {
+        return Status::NotUtf8.code();
+    };
+    let (Some(user), Some(owner)) = (user, owner) else {
+        return Status::NullArgument.code();
+    };
+    *events = Box::into_raw(Box::new(viewer.save_fresh_copy(
+        viewer_core::CopyProtection::Revision6 {
+            user_password: viewer_core::Secret::from(user),
+            owner_password: viewer_core::Secret::from(owner),
+        },
+    )));
     Status::Ok.code()
 }
 

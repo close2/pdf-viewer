@@ -191,18 +191,23 @@ pub enum Event {
     ///
     /// The answer to [`crate::Command::Save`] for a file encrypted at revision 2, 3 or 4 whose
     /// trailer states no `/ID`. Nothing was written and the document's dirty mark stands; a host
-    /// offers the copy, and [`crate::Command::SaveFreshCopy`] writes it.
+    /// offers the copy, and [`crate::Command::SaveFreshCopy`] writes it, under the document's
+    /// own handler or at revision 6 (ADR 4331).
     FreshCopyOffered {
         /// Which document.
         document: DocumentId,
         /// Why the update was refused, in a sentence naming the clause.
         refusal: String,
+        /// The weakest cipher the document's own handler encrypts under, which a copy under
+        /// [`crate::CopyProtection::Carried`] keeps: what a host names when it offers that copy
+        /// beside revision 6. `None` where the handler encrypts nothing.
+        carried: Option<crate::HandlerCipher>,
     },
     /// The document and everything the log holds, written whole and encrypted afresh under its
     /// own handler with a new file identifier (ADR 4219). Write it to the file the person chose.
     ///
     /// The answer to [`crate::Command::SaveFreshCopy`]. It opens with the passwords the document
-    /// opened with.
+    /// opened with, or with the two the command carried at revision 6.
     FreshCopy {
         /// Which document.
         document: DocumentId,

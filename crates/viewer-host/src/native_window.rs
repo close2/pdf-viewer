@@ -1099,7 +1099,9 @@ pub trait NativeWindow {
                 fragment,
             } => self.extracted(document, asked, &name, bytes, fragment),
             Event::Saved { bytes, .. } => self.write_saved(&bytes),
-            Event::FreshCopyOffered { refusal, .. } => self.offer_fresh_copy(&refusal),
+            Event::FreshCopyOffered {
+                refusal, carried, ..
+            } => self.offer_fresh_copy(&crate::saving::fresh_copy_question(&refusal, carried)),
             Event::FreshCopy { bytes, .. } => self.write_fresh_copy(&bytes),
             Event::Dirty { dirty, .. } => self.dirtied(dirty),
             Event::Searched {
@@ -2827,15 +2829,35 @@ pub trait NativeWindow {
     fn offer_preferences(&mut self);
 
     /// Puts ADR 4172's refusal in front of the person in this toolkit's own dialogue, with
-    /// [`crate::saving::fresh_copy_question`]'s words and two answers: write the copy, or leave
-    /// the document unsaved. The answer is [`Self::fresh_copy_chosen`], or nothing where it was
-    /// declined or closed (ADR 4219).
-    fn offer_fresh_copy(&mut self, refusal: &str);
+    /// `question`'s words and three answers: the copy under the document's own handler, the
+    /// default and one press; the copy at revision 6 under a user and an owner password typed
+    /// twice each ([`crate::saving::revision6_refusal`]); or the document left unsaved. The answer
+    /// is [`Self::fresh_copy_chosen`] or [`Self::fresh_copy_at_revision6_chosen`], or nothing
+    /// where it was declined or closed (ADRs 4219 and 4331).
+    fn offer_fresh_copy(&mut self, question: &crate::saving::FreshCopyQuestion);
 
-    /// The person asked for the whole copy a refused save offered: the core writes it, and
-    /// [`Event::FreshCopy`] brings it back to be written beside the document (ADR 4219).
+    /// The person asked for the whole copy a refused save offered, under the document's own
+    /// handler: the core writes it, and [`Event::FreshCopy`] brings it back to be written beside
+    /// the document (ADR 4219).
     fn fresh_copy_chosen(&mut self) {
-        self.dispatch(Command::SaveFreshCopy);
+        self.dispatch(Command::SaveFreshCopy {
+            protection: viewer_core::CopyProtection::Carried,
+        });
+    }
+
+    /// The person asked for the whole copy at revision 6 under `user` and `owner`, the passwords
+    /// typed for it, as [`Self::fresh_copy_chosen`] otherwise (ADR 4331).
+    fn fresh_copy_at_revision6_chosen(
+        &mut self,
+        user: viewer_core::Secret,
+        owner: viewer_core::Secret,
+    ) {
+        self.dispatch(Command::SaveFreshCopy {
+            protection: viewer_core::CopyProtection::Revision6 {
+                user_password: user,
+                owner_password: owner,
+            },
+        });
     }
 
     /// The person accepted the preferences dialogue with `author` and `memo` in its two entries:

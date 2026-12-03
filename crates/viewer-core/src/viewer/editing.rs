@@ -14,6 +14,7 @@ use crate::Command;
 #[cfg(doc)]
 use crate::Query;
 use crate::event::{Event, Extraction};
+use crate::open::HeldCopy;
 use crate::open::Open;
 
 impl Viewer {
@@ -47,7 +48,7 @@ impl Viewer {
             return;
         }
         open.revocation_stored = true;
-        self.save(events, false);
+        self.save(events, None);
     }
 
     /// Writes §7.5.6's incremental update, or says why it could not be written.
@@ -61,8 +62,9 @@ impl Viewer {
     /// of the pre-event that fired (ADR 2763).
     ///
     /// `fresh_copy` writes the log as a whole copy encrypted afresh rather than as §7.5.6's update
-    /// ([`Command::SaveFreshCopy`], ADR 4219); the level asked is the same, since both are a save.
-    pub(super) fn save(&mut self, events: &mut Vec<Event>, fresh_copy: bool) {
+    /// ([`Command::SaveFreshCopy`], ADRs 4219 and 4331); the level asked is the same, since both
+    /// are a save.
+    pub(super) fn save(&mut self, events: &mut Vec<Event>, fresh_copy: Option<HeldCopy>) {
         use crate::notes::{Standing as Worded, restricted};
         use pdf_model::restriction::{Operation, Restriction, Verdict};
         let Some(id) = self.focused else { return };
@@ -86,9 +88,9 @@ impl Viewer {
             Vec::new()
         };
         match policy.level(operation).level().verdict(asserted) {
-            Verdict::Proceed => Self::write(id, open, events, fresh_copy),
+            Verdict::Proceed => Self::write(id, open, events, fresh_copy.as_ref()),
             Verdict::Warn(restrictions) => {
-                Self::write(id, open, events, fresh_copy);
+                Self::write(id, open, events, fresh_copy.as_ref());
                 events.push(Event::Warned {
                     document: id,
                     operation,
@@ -121,9 +123,10 @@ impl Viewer {
         id: DocumentId,
         open: &mut Open,
         events: &mut Vec<Event>,
-        fresh_copy: bool,
+        fresh_copy: Option<&HeldCopy>,
     ) {
-        let saved = written_with_scripts(open, fresh_copy);
+        let whole = fresh_copy.is_some();
+        let saved = written_with_scripts(open, fresh_copy.map(HeldCopy::protection));
         match saved {
             Ok(mut written) => {
                 store_after_the_save(id, open, &mut written, events);
@@ -225,7 +228,7 @@ impl Viewer {
                         ],
                     });
                 }
-                handed_to_the_host(id, written.bytes, written.unsigned_copy, fresh_copy, events);
+                handed_to_the_host(id, written.bytes, written.unsigned_copy, whole, events);
                 // What the update wrote is now in a file, so the log up to the cursor owes it
                 // nothing. Said out loud for the same reason an edit says it: `Event::Dirty` is
                 // the only thing a host has to go on, and a mark that never comes off tells a
@@ -244,6 +247,7 @@ impl Viewer {
             Err(error) if error.offers_fresh_copy() => events.push(Event::FreshCopyOffered {
                 document: id,
                 refusal: error.to_string(),
+                carried: open.document.handler_cipher(),
             }),
             // Trap 5 on the one path where a *file* can refuse to be written: a save that
             // quietly did nothing is a person's work lost without a word.
@@ -494,7 +498,9 @@ impl Viewer {
             }
             // The save the person was asked about, whose `preSave` already ran: what the `yes`
             // releases is the writing and what follows it (ADR 2763).
-            Held::Save { fresh_copy } => Self::write(document, open, events, fresh_copy),
+            Held::Save { fresh_copy } => {
+                Self::write(document, open, events, fresh_copy.as_ref());
+            }
             // Nothing to commit: a copy changes no document. What the `yes` releases is the text
             // itself, taken at the moment the question was asked.
             Held::Copy {
@@ -1479,18 +1485,35 @@ fn before_save(open: &mut Open) -> bool {
 /// save that was written (ADR 1614), and XFA 3.3 page 388's `postSave`, "just after", beside it
 /// (ADR 2702).
 ///
-/// `fresh_copy` writes the whole copy ADR 4219 describes, its identifier and vectors drawn from
-/// the platform's source.
+/// `fresh_copy` writes the whole copy ADR 4219 describes under the protection it names (ADR
+/// 4331), its identifier, key and vectors drawn from the platform's source.
 fn written_with_scripts(
     open: &mut Open,
-    fresh_copy: bool,
+    fresh_copy: Option<&crate::CopyProtection>,
 ) -> Result<pdf_model::view::Written, pdf_model::view::SaveError> {
+    use pdf_syntax::write::CopyEncryption;
     let page = open.page_index;
     let mut entropy = pdf_syntax::SystemEntropy;
-    let saving = if fresh_copy {
-        pdf_model::view::Saving::FreshCopy(&mut entropy)
-    } else {
-        pdf_model::view::Saving::Incremental
+    let saving = match fresh_copy {
+        None => pdf_model::view::Saving::Incremental,
+        Some(crate::CopyProtection::Carried) => pdf_model::view::Saving::FreshCopy {
+            encryption: CopyEncryption::Carried,
+            entropy: &mut entropy,
+        },
+        Some(crate::CopyProtection::Revision6 {
+            user_password,
+            owner_password,
+        }) => pdf_model::view::Saving::FreshCopy {
+            // ADR 1161's default: a program encrypting a file on somebody's behalf withholds
+            // nothing the person asking did not withhold.
+            encryption: CopyEncryption::Revision6(pdf_syntax::Protection {
+                user_password: user_password.reveal(),
+                owner_password: owner_password.reveal(),
+                access: pdf_syntax::Access::ALL,
+                encrypt_metadata: true,
+            }),
+            entropy: &mut entropy,
+        },
     };
     let saved = open.view.save_with(&open.document, saving);
     if saved.is_ok() {

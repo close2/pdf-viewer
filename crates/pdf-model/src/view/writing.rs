@@ -110,7 +110,8 @@ impl ViewState {
     }
 
     /// [`Self::save`], or the same edits written as a whole copy of the document encrypted
-    /// afresh under its own security handler ([`pdf_syntax::write::fresh_copy`], ADR 4219).
+    /// afresh under its own security handler ([`pdf_syntax::write::fresh_copy`], ADR 4219), or at
+    /// revision 6 under passwords the person saving typed (ADR 4331).
     ///
     /// The copy is what ADR 4172's refusal offers: a file keyed on no `/ID` takes no §7.5.6
     /// update ([`SaveError::offers_fresh_copy`]), and a whole copy states a new identifier and
@@ -125,13 +126,17 @@ impl ViewState {
     pub fn save_with(&self, document: &Document, saving: Saving<'_>) -> Result<Written, SaveError> {
         match saving {
             Saving::Incremental => self.save(document).map_err(SaveError::Update),
-            Saving::FreshCopy(entropy) => self
+            Saving::FreshCopy {
+                encryption,
+                entropy,
+            } => self
                 .write_edits(document, |replacements, freed| {
                     pdf_syntax::write::fresh_copy(
                         document,
                         replacements,
                         freed,
                         &Dictionary::new(),
+                        encryption,
                         entropy,
                     )
                     .map(|copy| (copy.bytes, Some(copy.unsigning)))

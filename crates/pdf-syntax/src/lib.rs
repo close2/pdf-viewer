@@ -42,7 +42,7 @@ pub mod version;
 pub mod write;
 pub mod xref;
 
-pub use crypt::{Permissions, RecipientKey, UnboundPermissions};
+pub use crypt::{HandlerCipher, Permissions, RecipientKey, UnboundPermissions};
 pub use date::Date;
 pub use document::{
     CompressedRecovery, DecodedStreamCache, Decoding, Document, ImageStream, MalformedChain,

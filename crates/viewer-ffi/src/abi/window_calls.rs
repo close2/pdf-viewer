@@ -950,6 +950,37 @@ pub unsafe extern "C" fn quorra_window_fresh_copy(window: *mut Window) -> c_int 
     Status::Ok.code()
 }
 
+/// The other answer to a `FRESH_COPY` record: the whole copy at revision 6, AES-256, under the
+/// `user` and `owner` passwords the reader typed for it (ADR 4331). The window's dialogue asks
+/// for each twice and for an owner password, as `viewer_host::saving::revision6_refusal` says,
+/// before it calls this.
+///
+/// # Safety
+///
+/// See the module documentation. `user` and `owner` are NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_window_fresh_copy_revision6(
+    window: *mut Window,
+    user: *const c_char,
+    owner: *const c_char,
+) -> c_int {
+    let Some(window) = window.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    match (owned_text(user), owned_text(owner)) {
+        (Ok(Some(user)), Ok(Some(owner))) => {
+            use viewer_host::native_window::NativeWindow;
+            window.fresh_copy_at_revision6_chosen(
+                viewer_core::Secret::from(user),
+                viewer_core::Secret::from(owner),
+            );
+            Status::Ok.code()
+        }
+        (Err(()), _) | (_, Err(())) => Status::NotUtf8.code(),
+        _ => Status::NullArgument.code(),
+    }
+}
+
 /// The answer to a `SCRIPT` record, in [`quorra_answer_script`](super::quorra_answer_script)'s numbers: `QUORRA_SCRIPT_ANSWER_*`,
 /// with `button` for a press and `text` for a typed answer; a dialogue closed without a press
 /// answers with the `dismissed` button the record gave. `QUORRA_NO_ANSWER` where no question from
