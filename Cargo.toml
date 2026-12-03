@@ -138,6 +138,11 @@ tiny-skia = "0.12.0"
 wgpu = "30.0.0"
 
 vello = { version = "0.9.0", features = ["debug_layers"] }
+# The encoding vello builds a scene into, named by `render-gpu` for one question vello 0.9 answers
+# nowhere else: which images a scene asks its image atlas to hold, read before the render so that
+# an image the atlas cannot hold is refused by name rather than dropped (ADR 4405). Already in the
+# graph as vello's own dependency; pinned to the version vello resolves so one copy is built.
+vello_encoding = "0.9.0"
 # Minimal block_on. wgpu's device setup is async but the rasteriser interface is
 # synchronous, and pulling in a full async runtime for two awaits would violate the
 # startup-cost rules in CLAUDE.md.

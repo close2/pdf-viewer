@@ -862,6 +862,8 @@ pub struct QuorraWindowRenderer {
     phases: Vec<(&'static str, std::time::Duration)>,
     /// What the device has said that no call returned. See [`crate::UncapturedErrors`].
     uncaptured: Arc<crate::UncapturedErrors>,
+    /// wgpu's account of this device's loss, once it is lost ([`Self::device_lost`]).
+    lost: Arc<std::sync::OnceLock<String>>,
 }
 
 impl QuorraWindowRenderer {
@@ -1016,6 +1018,30 @@ impl QuorraWindowRenderer {
             .on_uncaptured_error(Arc::new(move |error: raster_gpu::wgpu::Error| {
                 recorder.record(error.to_string());
             }));
+        // **A lost device is a fact about the device, and wgpu states it in one place** (ADR
+        // 4402): its device-lost callback, called once whatever the call that met the loss
+        // returned — a readback that did not map, a wait on a submission that never happened.
+        // Kept here so that a host can ask the one question every later frame's answer depends
+        // on; the first account is the one kept, since a device is lost once.
+        let lost = Arc::new(std::sync::OnceLock::new());
+        let heard = Arc::clone(&lost);
+        device
+            .wgpu()
+            .0
+            .set_device_lost_callback(move |reason, message: String| {
+                heard.get_or_init(|| {
+                    let said = message.trim();
+                    let cause = match reason {
+                        raster_gpu::wgpu::DeviceLostReason::Destroyed => "the device was destroyed",
+                        raster_gpu::wgpu::DeviceLostReason::Unknown => "the driver lost it",
+                    };
+                    if said.is_empty() {
+                        cause.to_owned()
+                    } else {
+                        format!("{cause}: {said}")
+                    }
+                });
+            });
         Self {
             page: Lane::new(&device),
             chrome: Lane::new(&device),
@@ -1026,7 +1052,19 @@ impl QuorraWindowRenderer {
             functions: FunctionPaints::default(),
             phases: Vec::new(),
             uncaptured,
+            lost,
         }
+    }
+
+    /// wgpu's account of this renderer's device being lost, or `None` while it is not.
+    ///
+    /// A lost device refuses every frame from then on, and so does every upload of a frame drawn
+    /// elsewhere: nothing this renderer is asked can succeed again (ADR 4402). That is a fact about
+    /// the device rather than about a frame, so a host asks it after a refusal instead of reading
+    /// it from whichever error the refused call happened to return.
+    #[must_use]
+    pub fn device_lost(&self) -> Option<&str> {
+        self.lost.get().map(String::as_str)
     }
 
     /// What the graphics device has reported that no call returned.

@@ -464,6 +464,8 @@ pub(super) struct Refusals {
     /// The coverage lanes the adapter refused, with what it said — at most one entry per
     /// [`raster_gpu::Coverage`], never aged.
     lanes: Vec<(raster_gpu::Coverage, String)>,
+    /// What was said when the device was lost, which answers every frame after it (ADR 4402).
+    lost: Option<String>,
 }
 
 /// What a refusal the window keeps is a fact about (ADRs 1821, 1968).
@@ -473,6 +475,19 @@ pub(crate) enum Kept {
     Frame,
     /// Every frame drawn under this coverage lane on this device.
     Lane(raster_gpu::Coverage),
+    /// Every frame, of any pages under any lane: the device was lost (ADR 4402). Nothing drawn
+    /// anywhere can reach the window through it, so neither the device nor the processor is
+    /// asked again; the window says once that it cannot draw.
+    Device,
+}
+
+/// The sentence a frame carries once the device is lost, with wgpu's own account of the loss.
+pub(super) fn device_gone(account: &str) -> String {
+    format!(
+        "the graphics device was lost ({}), and this window cannot draw again until it is \
+         restarted",
+        account.trim()
+    )
 }
 
 /// One frame the device refused: which pictures, at which magnification, and what it said.
@@ -507,6 +522,9 @@ impl Refusals {
         pages: &[crate::stale::Placed],
         coverage: raster_gpu::Coverage,
     ) -> Option<(&str, Kept)> {
+        if let Some(lost) = &self.lost {
+            return Some((lost.as_str(), Kept::Device));
+        }
         let (pictures, linear) = Self::key(pages)?;
         if let Some((lane, said)) = self.lanes.iter().find(|(lane, _)| *lane == coverage) {
             return Some((said.as_str(), Kept::Lane(*lane)));
@@ -517,8 +535,19 @@ impl Refusals {
             .map(|held| (held.said.as_str(), Kept::Frame))
     }
 
-    /// Keeps a refusal: a lane's for the device's life, a frame's newest first.
+    /// Whether the device is lost, which no frame after it can be drawn through (ADR 4402).
+    pub(super) fn lost(&self) -> bool {
+        self.lost.is_some()
+    }
+
+    /// Keeps a refusal: the device's or a lane's for the device's life, a frame's newest first.
     pub(super) fn remember(&mut self, pages: &[crate::stale::Placed], said: &str, kept: Kept) {
+        if kept == Kept::Device {
+            if self.lost.is_none() {
+                self.lost = Some(said.to_owned());
+            }
+            return;
+        }
         if let Kept::Lane(coverage) = kept {
             self.lanes.retain(|(lane, _)| *lane != coverage);
             self.lanes.push((coverage, said.to_owned()));
@@ -559,8 +588,13 @@ impl Refusals {
 /// module and not its lane, so it is kept by the frame: one encode per frame rather than one per
 /// device, and never a frame sent to the processor that did not need to be.
 ///
-/// A device lost, a readback failed, or an allocation the machine could not make at that moment
-/// is a fact about neither, and a page refused for one of those is asked again.
+/// **The device** where it was lost: every frame after the loss is refused by it, and so is the
+/// upload of every frame drawn elsewhere (ADR 4402). raster returns `DeviceLost` from the waits that
+/// meet a loss; a loss met by another call — a readback that did not map — is told by the
+/// renderer's `device_lost`, which the caller asks after any refusal.
+///
+/// A readback failed, or an allocation the machine could not make at that moment, is a fact about
+/// neither, and a page refused for one of those is asked again.
 pub(super) fn remembered(
     problem: &QuorraRasterError,
     coverage: raster_gpu::Coverage,
@@ -584,7 +618,8 @@ pub(super) fn remembered(
         | QuorraRasterError::UnknownSoftMask(_)
         | QuorraRasterError::Unsupported(_)
         | QuorraRasterError::Target(_) => Some(Kept::Frame),
-        // The device, an allocation, and whatever `render-raster` adds later: asked again until
+        QuorraRasterError::Render(RenderError::DeviceLost { .. }) => Some(Kept::Device),
+        // A readback, an allocation, and whatever `render-raster` adds later: asked again until
         // somebody argues that the new one is a fact about the frame.
         _ => None,
     }
@@ -620,25 +655,37 @@ pub(super) fn upload_lane(refused: raster_gpu::Coverage) -> raster_gpu::Coverage
 ///
 /// [`Known`]: super::Known
 #[derive(Debug, Default)]
-pub(super) struct RefusedLanes(Vec<(raster_gpu::Coverage, String)>);
+pub(super) struct RefusedLanes {
+    lanes: Vec<(raster_gpu::Coverage, String)>,
+    /// What was said when the device was lost, which refuses every lane (ADR 4402).
+    lost: Option<String>,
+}
 
 impl RefusedLanes {
     /// Keeps a refusal where it is a lane's, with what the adapter said; answers whether the lane
-    /// was new to this thread.
+    /// was new to this thread. A lost device is kept too, and is not a lane to tell the window of:
+    /// the frame that heard it carries it.
     pub(super) fn learn(&mut self, kept: Option<Kept>, said: &str) -> bool {
-        let Some(Kept::Lane(lane)) = kept else {
-            return false;
+        let lane = match kept {
+            Some(Kept::Lane(lane)) => lane,
+            Some(Kept::Device) => {
+                if self.lost.is_none() {
+                    self.lost = Some(said.to_owned());
+                }
+                return false;
+            }
+            Some(Kept::Frame) | None => return false,
         };
         if self.refused(lane) {
             return false;
         }
-        self.0.push((lane, said.to_owned()));
+        self.lanes.push((lane, said.to_owned()));
         true
     }
 
-    /// Whether the adapter refused this lane's pipelines on this device.
+    /// Whether the adapter refused this lane's pipelines on this device, or the device is lost.
     pub(super) fn refused(&self, lane: raster_gpu::Coverage) -> bool {
-        self.0.iter().any(|(refused, _)| *refused == lane)
+        self.lost.is_some() || self.lanes.iter().any(|(refused, _)| *refused == lane)
     }
 
     /// What the adapter said when it refused this frame's coverage lane, where it did — the
@@ -649,10 +696,13 @@ impl RefusedLanes {
         pages: &[crate::stale::Placed],
         coverage: raster_gpu::Coverage,
     ) -> Option<(&str, Kept)> {
+        if let Some(lost) = &self.lost {
+            return Some((lost.as_str(), Kept::Device));
+        }
         if pages.is_empty() {
             return None;
         }
-        self.0
+        self.lanes
             .iter()
             .find(|(refused, _)| *refused == coverage)
             .map(|(lane, said)| (said.as_str(), Kept::Lane(*lane)))
@@ -977,7 +1027,8 @@ mod tests {
                 }),
                 CPU
             ),
-            None
+            Some(Kept::Device),
+            "a lost device answers every frame after it (ADR 4402)"
         );
         assert_eq!(
             remembered(
@@ -989,6 +1040,29 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// **A lost device answers every frame, of any pages under any lane, and is kept once**
+    /// (review 2479, K03; ADR 4402): the first account of the loss is the one every later frame
+    /// carries, and both records — the window's and the render thread's — say so.
+    #[test]
+    fn a_lost_device_answers_every_frame() {
+        let mut refusals = Refusals::default();
+        refusals.remember(&placed(0, 1.0, 0.0), "lost first", Kept::Device);
+        refusals.remember(&placed(1, 2.0, 0.0), "lost again", Kept::Device);
+        for (pages, lane) in [(placed(3, 0.5, 9.0), CPU), (Vec::new(), COMPUTE)] {
+            assert_eq!(
+                refusals.said(&pages, lane),
+                Some(("lost first", Kept::Device))
+            );
+        }
+        let mut lanes = RefusedLanes::default();
+        assert!(
+            !lanes.learn(Some(Kept::Device), "lost"),
+            "a lost device is no lane to tell the window of"
+        );
+        assert!(lanes.refused(CPU) && lanes.refused(COMPUTE));
+        assert_eq!(lanes.said(&[], CPU), Some(("lost", Kept::Device)));
     }
 
     /// **A refused lane answers every frame of its coverage, at any page and magnification, and
@@ -1057,7 +1131,7 @@ mod tests {
             "and heard again is not told again"
         );
         assert!(lanes.refused(CPU));
-        assert_eq!(lanes.0.len(), 2, "a lane heard twice is one lane");
+        assert_eq!(lanes.lanes.len(), 2, "a lane heard twice is one lane");
     }
 
     /// **A lane the retained layer heard answers the next frame of it, on either side of the

@@ -296,6 +296,63 @@ fn a_frame_the_device_refused_before_is_drawn_on_the_processor_without_asking_it
     }
 }
 
+/// **A lost device is a fact about the device, heard once** (review 2479, K03; ADR 4402).
+///
+/// The device is destroyed under the renderer before its first job, which is what a card reset
+/// leaves behind. The first frame hears it; the second is not sent to the device, nor drawn on
+/// the processor for a device that cannot show the picture, and says in one sentence that the
+/// device is gone.
+#[test]
+fn a_lost_device_is_asked_once() {
+    gpu_lock_hook::install();
+    let Ok(renderer) = QuorraWindowRenderer::new_headless() else {
+        println!("skipped: no adapter on this machine");
+        return;
+    };
+    let size = (400_u32, 500_u32);
+    let (viewer, mut requests) = opened(size);
+    let pages = arrangement(&viewer, &mut requests, size);
+    assert!(!pages.is_empty(), "the document shows a page");
+    let sink = renderer.video_sink();
+    sink.device().destroy();
+    let link = spawn(renderer, idle(0, 2), None);
+    let mut answers = Vec::new();
+    for _ in 0..2 {
+        link.jobs
+            .send(job(&pages, size))
+            .expect("the thread is running");
+        let Ok(Finished::Frame(done)) = link.done.recv_timeout(Duration::from_mins(2)) else {
+            panic!("each answer is the frame asked for");
+        };
+        answers.push(done);
+    }
+    drop(sink);
+    let (first, second) = (&answers[0], &answers[1]);
+    eprintln!(
+        "first: tried {:?}, fell back {:?}, refused {:?}\nsecond: tried {:?}, fell back {:?}, \
+         refused {:?}",
+        first.device_tried,
+        first.fell_back,
+        first.refused,
+        second.device_tried,
+        second.fell_back,
+        second.refused
+    );
+    assert!(
+        second.device_tried.is_none(),
+        "the lost device was asked again"
+    );
+    assert!(
+        second.processor_drew.is_none(),
+        "the processor drew a picture no device can show"
+    );
+    let said = second.fell_back.as_deref().unwrap_or_default();
+    assert!(
+        said.contains("lost"),
+        "the frame says the device is gone: {said}"
+    );
+}
+
 /// **A frame the processor drew is followed by the device's scene of it, built while nobody
 /// waits, and the device's next frame of the page keeps it** (ADR 1898): the window asked for
 /// the build with the frame, the thread sent the frame and then the scene, and the frame after

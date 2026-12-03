@@ -155,6 +155,9 @@ impl Device {
             self.atlas.generation,
             self.resources.generation(),
         );
+        // Before the key is compared: a release since the held encode that touched nothing it
+        // names leaves it this frame's to replay (viewer ADR 4406).
+        retained.carry_over_releases(&key, |id| self.resources.holds(id));
         let encode_started = Instant::now();
         // Borrowed from `retained`, which is not `self`: the encode and the device it
         // draws through are two objects, so nothing here needs a clone.

@@ -40,15 +40,33 @@ use raster_scene::ResourceId;
 
 use crate::QuorraRasterError;
 
-/// What an uploaded image is keyed by: the source samples' address, and the reduction
-/// that stands between them and what was uploaded.
+/// What an uploaded image is keyed by: the source samples' address, the grid they are read on,
+/// and the reduction that stands between them and what was uploaded.
 ///
-/// `(1, 1)` is the image itself, uploaded whole. Anything else is the grid
+/// **Every field of the upload is in the key, and that is the whole argument for it.**
+/// `raster_scene::ImageSpec` is a width, a height and the samples, so two images agree on every
+/// byte the device holds exactly when their samples are one allocation and their grids are one
+/// grid. The address alone was not enough (review 2475, R03; ADR 4401): ISO 32000-2 §8.9.5.1 makes
+/// `/Width` and `/Height` part of what an image is, and the confined host's display-list decoder
+/// interns samples by their contents, so a 2 × 3 and a 3 × 2 image over the same 24 bytes arrive
+/// sharing one `Arc` and were served one texture. The address cannot be recycled while the entry
+/// pins it (the module's ABA argument), so the identity is not reused either; a content hash would
+/// answer the same question at the cost of reading every sample on every lookup.
+///
+/// The factors: `(1, 1)` is the image itself, uploaded whole. Anything else is the grid
 /// [`pdf_render::Image::area_averaged`] produced from it, and the factors belong in the
 /// key because they decide every byte of it: the same source drawn at two scales deep
 /// enough to reduce differently is two rasters, and serving either for the other would
 /// draw the page at the wrong resolution.
-type ImageKey = (usize, u32, u32);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ImageKey {
+    /// The source `Arc<[u8]>`'s address, kept unique by the entry's pin.
+    samples: usize,
+    /// The source's grid, width then height, in samples.
+    grid: (u32, u32),
+    /// The area-averaging factors between the source and the upload.
+    factors: (u32, u32),
+}
 
 /// What an **expanded** stroke's outline is keyed by: the source path's address, and every
 /// parameter that decided the geometry `kurbo::stroke` produced from it.
@@ -291,20 +309,22 @@ impl ResourceCaches {
         );
     }
 
-    /// The upload of `data` reduced by `factors`, if this device already holds one.
+    /// The upload of `data`, read on `grid` (width, height) and reduced by `factors`, if this
+    /// device already holds one.
     ///
     /// `(1, 1)` asks for the samples themselves.
     pub(crate) fn image(
         &mut self,
         data: &Arc<[u8]>,
+        grid: (u32, u32),
         factors: (u32, u32),
     ) -> Option<raster_scene::ImageId> {
-        let entry = self.images.get_mut(&image_key(data, factors))?;
+        let entry = self.images.get_mut(&image_key(data, grid, factors))?;
         entry.last_used = self.frame;
         Some(entry.id)
     }
 
-    /// Keeps `id` as the upload of `data` reduced by `factors`.
+    /// Keeps `id` as the upload of `data` read on `grid` and reduced by `factors`.
     ///
     /// **The pin is the source's samples even where the upload is the reduced grid's**, which
     /// is what the key demands: the key is the source's address, and an entry that did not
@@ -313,12 +333,13 @@ impl ResourceCaches {
     pub(crate) fn store_image(
         &mut self,
         data: &Arc<[u8]>,
+        grid: (u32, u32),
         factors: (u32, u32),
         id: raster_scene::ImageId,
     ) {
         self.stored = self.stored.saturating_add(1);
         self.images.insert(
-            image_key(data, factors),
+            image_key(data, grid, factors),
             Entry {
                 pin: Arc::clone(data),
                 id,
@@ -542,9 +563,13 @@ fn key(pointer: *const u8) -> usize {
     pointer as usize
 }
 
-/// The samples' address and the reduction between them and what was uploaded.
-fn image_key(data: &Arc<[u8]>, factors: (u32, u32)) -> ImageKey {
-    (key(data.as_ptr()), factors.0, factors.1)
+/// The samples' address, their grid, and the reduction between them and what was uploaded.
+fn image_key(data: &Arc<[u8]>, grid: (u32, u32), factors: (u32, u32)) -> ImageKey {
+    ImageKey {
+        samples: key(data.as_ptr()),
+        grid,
+        factors,
+    }
 }
 
 #[cfg(test)]
@@ -675,17 +700,38 @@ mod entries {
         let mut caches = ResourceCaches::new();
         let samples: Arc<[u8]> = Arc::from(vec![0_u8; 64]);
         caches.begin_frame();
-        caches.store_image(&samples, (2, 2), ImageId(7));
-        caches.store_image(&samples, (3, 3), ImageId(9));
+        caches.store_image(&samples, (4, 4), (2, 2), ImageId(7));
+        caches.store_image(&samples, (4, 4), (3, 3), ImageId(9));
 
-        assert_eq!(caches.image(&samples, (2, 2)), Some(ImageId(7)));
-        assert_eq!(caches.image(&samples, (3, 3)), Some(ImageId(9)));
-        assert_eq!(caches.image(&samples, (1, 1)), None, "the whole image");
+        assert_eq!(caches.image(&samples, (4, 4), (2, 2)), Some(ImageId(7)));
+        assert_eq!(caches.image(&samples, (4, 4), (3, 3)), Some(ImageId(9)));
         assert_eq!(
-            caches.image(&samples, (2, 3)),
+            caches.image(&samples, (4, 4), (1, 1)),
+            None,
+            "the whole image"
+        );
+        assert_eq!(
+            caches.image(&samples, (4, 4), (2, 3)),
             None,
             "a factor pair unasked"
         );
+    }
+
+    /// One sample buffer read on two grids is two entries (review 2475, R03; ADR 4401).
+    ///
+    /// The samples are shared because the confined host interns them by content, and §8.9.5.1's
+    /// `/Width` and `/Height` decide what they are a picture of: a 2 × 3 and a 3 × 2 image of the
+    /// same 24 bytes are two pictures, and neither entry answers for the other.
+    #[test]
+    fn one_sample_buffer_on_two_grids_is_two_entries() {
+        let mut caches = ResourceCaches::new();
+        let samples: Arc<[u8]> = Arc::from(vec![0_u8; 24]);
+        caches.begin_frame();
+        caches.store_image(&samples, (2, 3), (1, 1), ImageId(3));
+        assert_eq!(caches.image(&samples, (3, 2), (1, 1)), None, "another grid");
+        caches.store_image(&samples, (3, 2), (1, 1), ImageId(4));
+        assert_eq!(caches.image(&samples, (2, 3), (1, 1)), Some(ImageId(3)));
+        assert_eq!(caches.image(&samples, (3, 2), (1, 1)), Some(ImageId(4)));
     }
 
     /// An entry whose source has been dropped is released, and one still held is not.
@@ -699,8 +745,8 @@ mod entries {
         let held: Arc<[u8]> = Arc::from(vec![1_u8; 64]);
         let dropped: Arc<[u8]> = Arc::from(vec![2_u8; 64]);
         caches.begin_frame();
-        caches.store_image(&held, (2, 2), ImageId(1));
-        caches.store_image(&dropped, (2, 2), ImageId(2));
+        caches.store_image(&held, (4, 4), (2, 2), ImageId(1));
+        caches.store_image(&dropped, (4, 4), (2, 2), ImageId(2));
 
         // The display list's own reference goes, which is what a page turn does — and the
         // question is asked on the *next* frame, because an entry this frame used is kept
@@ -712,6 +758,6 @@ mod entries {
             caches.drop_unreachable(),
             vec![ResourceId::Image(ImageId(2))]
         );
-        assert_eq!(caches.image(&held, (2, 2)), Some(ImageId(1)));
+        assert_eq!(caches.image(&held, (4, 4), (2, 2)), Some(ImageId(1)));
     }
 }

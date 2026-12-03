@@ -5019,6 +5019,7 @@ dependencies = [
  "test-scenes",
  "thiserror 2.0.21",
  "vello",
+ "vello_encoding",
 ]
 
 [[package]]

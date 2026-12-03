@@ -116,6 +116,52 @@ impl Scene {
     pub fn cost(&self) -> Cost {
         self.data.cost
     }
+
+    /// Every device resource this scene names — its commands', its groups' and masks' commands',
+    /// and its clips' outlines — each as often as it is named.
+    ///
+    /// **Exhaustive by construction, and that is what a caller may rest on it**: every match below
+    /// names every variant, so a command or a paint that comes to carry a resource cannot be added
+    /// without this walk being told. raster-gpu reads it to decide whether a release since an
+    /// encode touched anything the encode drew from (viewer ADR 4406); a walk that missed an id
+    /// would let a released resource be drawn from a stale instance stream.
+    #[must_use]
+    pub fn resources(&self) -> Vec<crate::ids::ResourceId> {
+        let mut named = Vec::new();
+        named_by_commands(&self.data.commands, &mut named);
+        for clip in &self.data.clips {
+            named.push(clip.outline.into());
+        }
+        for mask in &self.data.masks {
+            named_by_commands(&mask.commands, &mut named);
+        }
+        named
+    }
+}
+
+/// [`Scene::resources`]'s walk over one command list, groups included.
+fn named_by_commands(commands: &[Command], named: &mut Vec<crate::ids::ResourceId>) {
+    for command in commands {
+        match command {
+            Command::Rect { .. } | Command::Line { .. } => {}
+            Command::Fill { outline, paint, .. } | Command::Stroke { outline, paint, .. } => {
+                named.push((*outline).into());
+                named_by_paint(*paint, named);
+            }
+            Command::Image { image, .. } => named.push((*image).into()),
+            Command::Group { commands, .. } => named_by_commands(commands, named),
+        }
+    }
+}
+
+/// The resource a paint names, where it names one.
+fn named_by_paint(paint: crate::paint::Paint, named: &mut Vec<crate::ids::ResourceId>) {
+    match paint {
+        crate::paint::Paint::Solid(_) => {}
+        crate::paint::Paint::Shading { ramp, .. } => named.push(ramp.into()),
+        crate::paint::Paint::Mesh(mesh) => named.push(mesh.into()),
+        crate::paint::Paint::Function { program, .. } => named.push(program.into()),
+    }
 }
 
 #[cfg(test)]

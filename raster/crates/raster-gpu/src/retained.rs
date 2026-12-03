@@ -38,7 +38,7 @@
 //! pages are resident already lives (section 11.5 of the brief puts that posture on `Scene`,
 //! and this is the same posture one layer down).
 
-use raster_scene::Scene;
+use raster_scene::{ResourceId, Scene};
 
 use std::cell::OnceCell;
 
@@ -95,6 +95,12 @@ pub(crate) struct EncodeKey {
 }
 
 impl EncodeKey {
+    /// Whether `asked` is on this key's device and resources were released between the two — the
+    /// one difference [`RetainedScene::carry_over_releases`] may find did not matter.
+    pub(crate) fn released_since(&self, asked: &EncodeKey) -> bool {
+        self.device == asked.device && self.resource_generation != asked.resource_generation
+    }
+
     /// Whether an encode held under `self` may be **record-replayed** for a frame
     /// keyed `asked` (`encode/replay.rs`, ADR 0087): same device, same lane, same
     /// resource generation — the records carry denormalised control boxes and collapse
@@ -249,6 +255,9 @@ impl Held {
 pub struct RetainedScene {
     scene: Scene,
     held: Option<Held>,
+    /// Every resource the scene names ([`Scene::resources`]), walked the first time a release
+    /// since the held encode asks for it and kept until the scene changes (viewer ADR 4406).
+    named: OnceCell<Vec<ResourceId>>,
     /// The idle build walked this scene culling no line and still kept no runs — a line inside a
     /// group or a soft mask — or wrote records the next view would replay instead, or kept runs
     /// past the residency budget, so it is not asked again until the scene changes (viewer ADR
@@ -266,6 +275,7 @@ impl RetainedScene {
         Self {
             scene,
             held: None,
+            named: OnceCell::new(),
             whole_declined: false,
         }
     }
@@ -285,7 +295,42 @@ impl RetainedScene {
     pub fn set_scene(&mut self, scene: Scene) {
         self.scene = scene;
         self.held = None;
+        self.named = OnceCell::new();
         self.whole_declined = false;
+    }
+
+    /// Carries the held encode across releases that touched nothing it names (viewer ADR 4406).
+    ///
+    /// **The resource generation is a proxy, and this is the question it stands for**: whether
+    /// any id the encode drew from has been released since. It counts every release on the
+    /// device, so one host scene's settling — a window's chrome rebuilt for a caret blink —
+    /// invalidated another scene's encode it shared no resource with, and the next frame of an
+    /// unchanged page paid its whole encode again (review 2475, R02). Ids are never reissued
+    /// (`ResourceStore::allocate_id`) and a live id's bytes never change, so an encode whose every
+    /// named id is still `live` reads the same inputs it was made from, and only its key's
+    /// generation is out of date. Asked only where the generation moved on the same device; the
+    /// walk is the scene's once, and each later ask is one lookup per name.
+    pub(crate) fn carry_over_releases(
+        &mut self,
+        asked: &EncodeKey,
+        live: impl Fn(ResourceId) -> bool,
+    ) {
+        let Self {
+            scene, held, named, ..
+        } = self;
+        let Some(held) = held.as_mut() else {
+            return;
+        };
+        if !held.key.released_since(asked) {
+            return;
+        }
+        if named
+            .get_or_init(|| scene.resources())
+            .iter()
+            .all(|id| live(*id))
+        {
+            held.key.resource_generation = asked.resource_generation;
+        }
     }
 
     /// Drop the retained encode, keeping the scene: the next frame encodes again.

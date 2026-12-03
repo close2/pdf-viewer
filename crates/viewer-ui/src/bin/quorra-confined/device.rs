@@ -510,8 +510,11 @@ fn swapchain(
     match reason {
         // The window system moved under the swapchain — a resize, a compositor restart. raster
         // has marked the surface for reconfiguration; the next acquire finds a fresh one.
-        raster_gpu::SurfaceProblem::Outdated | raster_gpu::SurfaceProblem::Lost => {
-            Presented::AskAgain
+        raster_gpu::SurfaceProblem::Outdated => Presented::AskAgain,
+        // A lost surface is not one a reconfigure replaces, and nothing here makes a new one
+        // from the window: said once, in the flagship's words (ADR 4403).
+        raster_gpu::SurfaceProblem::Lost => {
+            Presented::Refused(viewer_device::lane::SURFACE_LOST.to_owned())
         }
         // Ordinary, and neither is this program's to fix: an occluded window is one nobody can
         // see, a timeout is a swapchain whose images are all still in flight.
@@ -635,17 +638,22 @@ fn affine(transform: Transform) -> raster_scene::Affine {
 mod tests {
     use super::{Presented, swapchain};
 
-    /// The two states that mean "ask again now" — the swapchain has been replaced.
+    /// The state that means "ask again now" — the swapchain has been replaced.
     #[test]
     fn a_replaced_swapchain_asks_again() {
         assert_eq!(
             swapchain(raster_gpu::SurfaceProblem::Outdated, None),
             Presented::AskAgain
         );
-        assert_eq!(
-            swapchain(raster_gpu::SurfaceProblem::Lost, None),
-            Presented::AskAgain
-        );
+    }
+
+    /// A lost surface is refused in words, not asked for again on every tick (ADR 4403).
+    #[test]
+    fn a_lost_surface_is_refused_in_words() {
+        let Presented::Refused(why) = swapchain(raster_gpu::SurfaceProblem::Lost, None) else {
+            panic!("a lost surface is not cleared by asking again");
+        };
+        assert!(why.contains("surface was lost"), "{why}");
     }
 
     /// The two states that owe nothing — the next redraw is soon enough.

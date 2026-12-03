@@ -166,6 +166,11 @@ pub enum Swapchain {
     Refused(String),
 }
 
+/// What a window says when the surface under its swapchain is lost: wgpu asks for a new surface
+/// made from the window, which neither host makes (ADR 4403).
+pub const SURFACE_LOST: &str = "the window's surface was lost, and drawing again needs a new \
+                                surface made from the window, which this window does not make";
+
 /// [`Swapchain`]'s decision, with the device's own words where it left any.
 ///
 /// **`Validation` names its cause**, where `swapchain validation failed` would be four words that
@@ -183,9 +188,12 @@ pub fn swapchain(
         // The window system has moved under the swapchain — a resize, a monitor change, a
         // compositor restart. raster has already marked the surface for reconfiguration, so the
         // frame that follows this one will replace it.
-        raster_gpu::SurfaceProblem::Outdated | raster_gpu::SurfaceProblem::Lost => {
-            Swapchain::AskAgain
-        }
+        raster_gpu::SurfaceProblem::Outdated => Swapchain::AskAgain,
+        // **Not a state a reconfigure leaves** (ADR 4403): wgpu's `CurrentSurfaceTexture::Lost`
+        // asks for a new surface created from the window, raster marks nothing for the next
+        // frame, and no host here recreates one. Asking again would ask for a frame on every
+        // tick and present none, in silence; the window says once that it cannot present.
+        raster_gpu::SurfaceProblem::Lost => Swapchain::Refused(SURFACE_LOST.to_owned()),
         // Both are ordinary and neither is this program's to fix: an occluded window is one
         // nobody can see, and a timeout is a swapchain whose images are all still in flight.
         raster_gpu::SurfaceProblem::Timeout | raster_gpu::SurfaceProblem::Occluded => {
@@ -360,7 +368,17 @@ mod tests {
             swapchain(SurfaceProblem::Outdated, None),
             Swapchain::AskAgain
         );
-        assert_eq!(swapchain(SurfaceProblem::Lost, None), Swapchain::AskAgain);
+    }
+
+    /// **A lost surface is not one a reconfigure replaces** (review 2479, K04; ADR 4403): wgpu
+    /// asks for a new surface made from the window, raster marks nothing for the next frame, and
+    /// asking again would ask for a frame on every tick and present none, in silence.
+    #[test]
+    fn a_lost_surface_is_refused_in_words() {
+        let Swapchain::Refused(why) = swapchain(SurfaceProblem::Lost, None) else {
+            panic!("a lost surface is not cleared by asking again");
+        };
+        assert!(why.contains("surface was lost"), "it names the loss: {why}");
     }
 
     /// Neither of these is anybody's fault and neither is cleared by asking harder.

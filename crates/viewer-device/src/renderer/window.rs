@@ -683,6 +683,11 @@ impl Window {
         if self.in_flight.is_some() {
             return;
         }
+        // A lost device draws nothing anywhere, and the frame that heard the loss said so once;
+        // asking again would say it on every frame and draw nothing (ADR 4402).
+        if self.refusals.lost() {
+            return;
+        }
         let (width, height) = self.size;
         if width == 0 || height == 0 {
             return; // minimised: nothing to draw into

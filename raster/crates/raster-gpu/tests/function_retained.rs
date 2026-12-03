@@ -349,17 +349,17 @@ fn a_second_distinct_program_compiles_a_second_shader() {
     assert_eq!(compiles(&replayed), 0, "{adapter}");
 }
 
-/// **An upload replays and a release re-encodes** — `EncodeKey::resource_generation`, in
-/// both of its directions, on a program neither frame draws.
+/// **An unrelated upload replays, and so does an unrelated release** — `EncodeKey::resource_generation`
+/// and the question it stands for, on a program neither frame draws.
 ///
-/// The field's own documentation states the asymmetry: an upload cannot invalidate anything
-/// *while ids remain*, because `ResourceStore::allocate_id` never reissues one, so a
-/// retained encode's ids cannot come to name other bytes; a release can, and is therefore
-/// the operation that moves the counter. Both halves are held here with a program the
-/// retained scene never mentions, so what is observed is the counter rather than the scene:
-/// if a function release did not move the generation, the third frame below would replay.
+/// An upload cannot invalidate anything *while ids remain*, because `ResourceStore::allocate_id`
+/// never reissues one, so a retained encode's ids cannot come to name other bytes. A release moves
+/// the counter, and the counter stands for whether an id the encode names was released: where none
+/// was, `RetainedScene::carry_over_releases` carries the encode across (viewer ADR 4406), so a
+/// window's chrome settling does not cost its page an encode. The test below this one is the other
+/// half — the named program released, and the encode not drawn.
 #[test]
-fn an_unrelated_upload_replays_and_an_unrelated_release_re_encodes() {
+fn an_unrelated_upload_or_release_replays() {
     // No adapter in the messages: every assertion here is about which encode drew the
     // frame, which `EncodeKey` decides before any adapter is asked anything.
     let (mut device, _adapter) = device();
@@ -394,9 +394,9 @@ fn an_unrelated_upload_replays_and_an_unrelated_release_re_encodes() {
     retained_frame(
         &mut device,
         &mut retained,
-        EncodeSource::Encoded,
-        "a release moves the resource generation, and one counter serves all five id \
-         spaces — a program's release must move it like any other",
+        EncodeSource::Replayed,
+        "a release of a program the scene does not name leaves every id the encode drew from \
+         held (viewer ADR 4406)",
     );
 }
 
