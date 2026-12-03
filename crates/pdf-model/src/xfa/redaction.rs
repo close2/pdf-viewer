@@ -31,7 +31,8 @@
 //!
 //! **Where the places cannot be found with certainty, the resource goes whole**, and the reason
 //! is answered so the caller can say it: a form regenerated when opened or whose template is
-//! dynamic, a packet stated twice, a template that does not name the field, a binding this module
+//! dynamic, a packet stated twice, a template that takes elements from prototypes (a default may
+//! lie in one other fields share), a template that does not name the field, a binding this module
 //! does not follow, a configuration whose mapping rules it does not carry out or that does not
 //! read, so that its rules cannot be seen, a data value another field outside the
 //! region binds as well (emptying it would break §K.2's rule for that field), and a `form` packet
@@ -105,6 +106,16 @@ pub fn redacted(document: &Document, fields: &[String]) -> Option<Redacted> {
     };
     if let Some(why) = resource.template.dynamic() {
         return whole(format!("its XFA form is a dynamic one: {why}"));
+    }
+    // XFA 3.3 pages 229-231: an element that uses a prototype holds what it inherits nowhere in
+    // its own text, so a field's default may lie in a prototype other fields share, and emptying
+    // it in place would empty it for every one of them (ADR 4408).
+    if resource.template.prototyped() {
+        return whole(
+            "its XFA template takes elements from prototypes (XFA 3.3 pages 225-232), so a \
+             field's default may lie in an element other fields share"
+                .to_owned(),
+        );
     }
     if let Some(reason) = resource.config.unfollowed() {
         return whole(reason);
@@ -553,6 +564,24 @@ mod tests {
             }),
             "{:?}",
             document.repairs()
+        );
+    }
+
+    /// XFA 3.3 page 230, Example 6.11: a field that uses a prototype field inherits its `value`,
+    /// the default the redaction empties, from an element other fields may use too, so the
+    /// resource goes whole rather than empty it for each (ADR 4408).
+    #[test]
+    fn a_template_with_prototypes_sends_the_resource_whole() {
+        const PROTOTYPED: &str = "<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\">\
+            <subform name=\"form1\"><proto><field id=\"P\"><value><text>secret</text></value>\
+            </field></proto><field name=\"F\" use=\"#P\"><ui><textEdit/></ui></field></subform>\
+            </template>";
+        let first = datasets("secret");
+        let document = hybrid("[(template) 5 0 R (datasets) 6 0 R]", &[PROTOTYPED, &first]);
+        let outcome = redacting_f(&document);
+        assert!(
+            matches!(&outcome, Some(Redacted::Whole(reason)) if reason.contains("prototypes")),
+            "{outcome:?}"
         );
     }
 

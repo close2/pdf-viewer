@@ -28,7 +28,8 @@
 //! # The modules, in the order a form is processed
 //!
 //! - [`xml`]: one packet as a tree of elements, each carrying the byte ranges it occupies.
-//! - [`template`]: the template's containers, as far as binding and writing data need.
+//! - [`template`]: the template's containers and draws, its prototypes followed, as far as
+//!   binding, writing data and the layout need.
 //! - [`config`] and [`locale`]: the `config` packet's options and the `localeSet`'s locales.
 //! - [`canonical`] and [`picture`]: chapter 26's picture clauses and the canonical forms they read.
 //! - [`datasets`]: the `datasets` packet read and written back by splicing.

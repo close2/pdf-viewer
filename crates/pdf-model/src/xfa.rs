@@ -316,35 +316,60 @@ impl Resource {
 ///
 /// [`MergeError`]: a template packet that will not read, or a merge that refuses.
 pub fn merged(document: &Document) -> Option<Result<FormDom, MergeError>> {
-    merged_with_template(document).map(|merged| merged.map(|(_, form)| form))
+    merged_reading(document, false).map(|merged| merged.map(|(_, form, _)| form))
 }
 
-/// [`merged`], with the template the Form DOM was merged from, which the layout reads beside it
-/// ([`generated::page_one`]).
+/// [`merged`], with the template the Form DOM was merged from and the locales its fields are
+/// displayed in (XFA 3.3 page 164, Rule 3; page 1153), which the layout reads beside it
+/// ([`generated::page_one`]). The locales cost the array form's `localeSet` and `config` packets
+/// read, which [`merged`] does not pay.
 ///
 /// # Errors
 ///
 /// As [`merged`].
 pub fn merged_with_template(
     document: &Document,
-) -> Option<Result<(Template, FormDom), MergeError>> {
+) -> Option<Result<(Template, FormDom, LocaleSet), MergeError>> {
+    merged_reading(document, true).map(|merged| {
+        merged.map(|(template, form, locales)| {
+            // not a repair: `merged_reading` reads the locales whenever it is asked to.
+            (template, form, locales.unwrap_or_default())
+        })
+    })
+}
+
+/// A merge's template and Form DOM, with the locales where they were asked for.
+type MergedForm = (Template, FormDom, Option<LocaleSet>);
+
+/// The merge of [`merged`], with the locales where `locales` asks for them.
+fn merged_reading(document: &Document, locales: bool) -> Option<Result<MergedForm, MergeError>> {
     // not a repair: an unreadable catalog declines (None), as `Resource::read` does.
     let catalog = document.catalog().ok()?;
     let form = document.get_key(&catalog, "AcroForm");
     let form = form.as_dict()?;
     Some(match form.get("XFA")?.clone() {
         Object::Reference(id) => match document.get(id) {
-            Object::Stream(_) => merged_stream(document, id),
-            Object::Array(packets) => merged_packets(document, &packets),
+            Object::Stream(_) => merged_stream(document, id, locales),
+            Object::Array(packets) => merged_packets(document, &packets, locales),
             _ => return None,
         },
-        Object::Array(packets) => merged_packets(document, &packets),
+        Object::Array(packets) => merged_packets(document, &packets, locales),
         _ => return None,
     })
 }
 
-fn merged_stream(document: &Document, id: ObjectId) -> Result<(Template, FormDom), MergeError> {
+fn merged_stream(
+    document: &Document,
+    id: ObjectId,
+    locales: bool,
+) -> Result<MergedForm, MergeError> {
     let (text, tree) = packet(document, id, "XDP")?;
+    // As `Resource::from_stream` reads them, from the one tree the stream holds.
+    let locales = locales.then(|| {
+        let locale_set = tree.first("localeSet").map(|at| (&tree, at));
+        let config = tree.first("config").is_some().then_some(&tree);
+        noted(document, id, LocaleSet::read(locale_set, config))
+    });
     let template = tree
         .child(0, "template")
         .or_else(|| tree.first("template"))
@@ -354,13 +379,14 @@ fn merged_stream(document: &Document, id: ObjectId) -> Result<(Template, FormDom
         .first("datasets")
         .map(|at| Datasets::new(text, tree, at));
     let form = FormDom::merge(&template, datasets.as_ref())?;
-    Ok((template, form))
+    Ok((template, form, locales))
 }
 
 fn merged_packets(
     document: &Document,
     packets: &[Object],
-) -> Result<(Template, FormDom), MergeError> {
+    locales: bool,
+) -> Result<MergedForm, MergeError> {
     let named = |wanted: &str| {
         packets
             .as_chunks::<2>()
@@ -394,7 +420,13 @@ fn merged_packets(
         None => None,
     };
     let form = FormDom::merge(&template, datasets.as_ref())?;
-    Ok((template, form))
+    // As `Resource::from_packets` reads them; a `config` packet that does not read was recorded
+    // at its stream by the resource's own reading, and leaves the default locale here.
+    let locales = locales.then(|| {
+        let config = named("config").and_then(|id| packet_tree(document, id, "config").ok());
+        Resource::locales(document, named("localeSet"), config.as_ref())
+    });
+    Ok((template, form, locales))
 }
 
 /// Logs what reading the `localeSet` packet in stream `id` read past: a `locale` with no `name`,

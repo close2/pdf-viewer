@@ -11,6 +11,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use xfa_form::layout::{LineMetrics, MAX_LAYOUT_NODES, TextMetrics, lay_out};
+use xfa_form::locale::LocaleSet;
 use xfa_form::merge::FormDom;
 use xfa_form::template::{Font, Template};
 use xfa_form::xml;
@@ -43,7 +44,7 @@ fuzz_target!(|input: &[u8]| {
         return;
     };
     let template = Template::read(&tree, root);
-    if let Ok(layout) = lay_out(&template, &form, &Pitch) {
+    if let Ok(layout) = lay_out(&template, &form, &LocaleSet::default(), &Pitch) {
         let placed: usize = layout.pages.iter().map(|page| page.nodes.len()).sum();
         assert!(placed <= MAX_LAYOUT_NODES);
         for page in &layout.pages {

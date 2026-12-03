@@ -6,6 +6,7 @@
 use super::{
     Layout, LayoutError, LineMetrics, Node, TextMetrics, lay_out, lay_out_counting, lay_out_within,
 };
+use crate::locale::LocaleSet;
 use crate::merge::FormDom;
 use crate::template::{Font, Template};
 use crate::xml::parse;
@@ -54,7 +55,7 @@ fn laid_xdp(xdp: &str) -> (Template, Layout) {
     let root = tree.first("template").expect("a template");
     let template = Template::read(&tree, root);
     let form = FormDom::from_xdp(xdp.as_bytes()).expect("merges");
-    let layout = lay_out(&template, &form, &Pitch).expect("lays out");
+    let layout = lay_out(&template, &form, &LocaleSet::default(), &Pitch).expect("lays out");
     (template, layout)
 }
 
@@ -361,10 +362,10 @@ fn a_layout_past_its_budget_stops() {
     let template = Template::read(&tree, 0);
     let form = FormDom::merge(&template, None).expect("merges");
     assert_eq!(
-        lay_out_within(&template, &form, &Pitch, 3),
+        lay_out_within(&template, &form, &LocaleSet::default(), &Pitch, 3),
         Err(LayoutError::TooLarge)
     );
-    assert!(lay_out_within(&template, &form, &Pitch, 5).is_ok());
+    assert!(lay_out_within(&template, &form, &LocaleSet::default(), &Pitch, 5).is_ok());
 }
 
 /// Pages 780–781: the page is the page area's `medium`, the long edge across in `landscape`; a
@@ -424,7 +425,7 @@ fn a_font_is_asked_for_only_where_text_is_set_in_it() {
     let template = Template::read(&tree, tree.first("template").expect("a template"));
     let form = FormDom::from_xdp(xdp.as_bytes()).expect("merges");
     let asked = Asked(std::cell::RefCell::new(Vec::new()));
-    lay_out(&template, &form, &asked).expect("lays out");
+    lay_out(&template, &form, &LocaleSet::default(), &asked).expect("lays out");
     let asked = asked.0.into_inner();
     assert!(
         !asked.is_empty() && asked.iter().all(|typeface| typeface == "Arial"),
@@ -450,8 +451,14 @@ fn looked_at_on_a_wide_page(count: usize) -> usize {
     let tree = parse(xdp.as_bytes()).expect("well formed");
     let template = Template::read(&tree, tree.first("template").expect("a template"));
     let form = FormDom::from_xdp(xdp.as_bytes()).expect("merges");
-    let (layout, looked_at) =
-        lay_out_counting(&template, &form, &Pitch, super::MAX_LAYOUT_NODES).expect("lays out");
+    let (layout, looked_at) = lay_out_counting(
+        &template,
+        &form,
+        &LocaleSet::default(),
+        &Pitch,
+        super::MAX_LAYOUT_NODES,
+    )
+    .expect("lays out");
     // The page area, its content area, the root subform, and the draws and subforms.
     assert_eq!(
         layout.pages[0].nodes.len(),
@@ -472,5 +479,194 @@ fn a_wide_positioned_subform_lays_out_in_linear_work() {
     assert!(
         large <= 2 * small + 16,
         "{small} nodes looked at for 2^11 members a kind, {large} for 2^12"
+    );
+}
+
+/// Appendix B (page 1515): a field holding a check box is as large as its content, the
+/// `checkButton`'s `size` (page 1512, 10pt where absent), with its caption and margins; its bound
+/// value is the button's state and is set as no text (2489-Z02).
+#[test]
+fn a_check_box_field_takes_its_check_button_size_not_its_value_s_text() {
+    let (template, layout) = laid_with(
+        "",
+        "<field name=\"C\" x=\"1in\" y=\"1in\"><ui><checkButton size=\"12pt\"/></ui></field>\
+         <field name=\"D\" x=\"3in\" y=\"1in\"><ui><checkButton/></ui></field>",
+        "<A><C>1</C><D>0</D></A>",
+    );
+    let check = named(&template, &layout, "C");
+    sized(check, 12.0, 12.0);
+    assert_eq!(check.text, []);
+    sized(named(&template, &layout, "D"), 10.0, 10.0);
+}
+
+/// Appendix B (page 1516): an image field's content is its image, which this layout does not
+/// read the size of; its base64 value is no text, and the field is declined by name (2489-Z02).
+#[test]
+fn an_image_field_s_value_is_no_text_run() {
+    let (template, layout) = laid_with(
+        "",
+        "<field name=\"I\"><ui><imageEdit/></ui></field>",
+        "<A><I>iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA</I></A>",
+    );
+    assert_eq!(named(&template, &layout, "I").text, []);
+    assert!(layout.declined.iter().any(|remark| remark.object == "I"));
+}
+
+/// Appendix B (page 1515): a button field's natural size is its caption and margins — the
+/// caption's text, placed left of the content by default (page 643), in its font (2489-Z02,
+/// 2489-Z04). Its value is set as no text.
+#[test]
+fn a_button_field_is_as_large_as_its_caption() {
+    let (template, layout) = laid_with(
+        "",
+        "<field name=\"B\"><ui><button/></ui><caption><value><text>Go</text></value></caption>\
+         </field>",
+        "<A><B>pressed</B></A>",
+    );
+    let button = named(&template, &layout, "B");
+    sized(button, 10.0, 10.0);
+    assert_eq!(
+        button
+            .text
+            .iter()
+            .map(|run| run.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Go"]
+    );
+}
+
+/// Page 164, Rule 3: a field displays its value through its output (`format`) picture, so the
+/// layout sets and measures the formatted value, not the canonical one (2489-Z02).
+#[test]
+fn a_field_is_set_through_its_format_picture() {
+    let (template, layout) = laid_with(
+        "",
+        "<field name=\"D\"><ui><dateTimeEdit/></ui><value><date/></value><format>\
+         <picture>date{DD.MM.YYYY}</picture></format></field>",
+        "<A><D>2024-01-31</D></A>",
+    );
+    let field = named(&template, &layout, "D");
+    assert_eq!(field.text[0].text, "31.01.2024");
+}
+
+/// Appendix B (page 1514): a draw holding a typed value is laid out like text, as large as the
+/// value's characters, and not as a figure that takes its minimum (2489-Z03).
+#[test]
+fn a_typed_value_draw_grows_like_text() {
+    let (template, layout) =
+        laid("<draw name=\"D\"><value><integer>12345</integer></value></draw>");
+    let draw = named(&template, &layout, "D");
+    sized(draw, 25.0, 10.0);
+    assert_eq!(draw.text[0].text, "12345");
+}
+
+/// A draw of rich text (`exData`, page 708) whose markup this layout does not read is declined
+/// by name rather than laid out as a figure at its minimum (2489-Z03).
+#[test]
+fn a_rich_text_draw_is_declined_until_rich_text_is_read() {
+    let (_, layout) = laid(
+        "<draw name=\"R\" w=\"100mm\" minH=\"5mm\"><value><exData contentType=\"text/html\">\
+         <body xmlns=\"http://www.w3.org/1999/xhtml\"><p>Hello</p></body></exData></value></draw>",
+    );
+    assert!(layout.declined.iter().any(|remark| remark.object == "R"));
+}
+
+/// Appendix B (page 1513): a draw holding an image grows to its content where it states no
+/// size; this layout does not read an image's size, so such a draw is declined by name, and one
+/// whose `w` and `h` are stated is placed at them (2489-Z03).
+#[test]
+fn an_image_draw_without_a_size_is_declined() {
+    let (template, layout) = laid(
+        "<draw name=\"P\"><value><image contentType=\"image/png\">iVBORw0KGgo=</image></value>\
+         </draw><draw name=\"Q\" w=\"1in\" h=\"2in\"><value><image/></value></draw>",
+    );
+    assert!(layout.declined.iter().any(|remark| remark.object == "P"));
+    assert!(layout.declined.iter().all(|remark| remark.object != "Q"));
+    sized(named(&template, &layout, "Q"), IN, 2.0 * IN);
+}
+
+/// Pages 278–279, Example 8.6: a growable field with a caption region reserved below it grows to
+/// hold its five lines and the 1 cm caption region, and its text sits just above that region
+/// (2489-Z04).
+#[test]
+fn example_8_6_places_the_text_above_the_caption_region() {
+    let (template, layout) = laid_with(
+        "",
+        "<field name=\"FieldA\" x=\"2cm\" y=\"2cm\" w=\"15cm\"><para vAlign=\"bottom\" \
+         hAlign=\"left\"/><caption placement=\"bottom\" reserve=\"1cm\"/></field>",
+        "<A><FieldA>To be&#10;Whether&#10;The slings&#10;Or to take&#10;And by</FieldA></A>",
+    );
+    let field = named(&template, &layout, "FieldA");
+    sized(field, 15.0 * CM, 50.0 + CM);
+    let last = field.text.last().expect("five lines");
+    assert_eq!(field.text.len(), 5);
+    assert!(near(last.baseline, 2.0 * CM + 48.0), "{last:?}");
+    assert!(last.baseline + 2.0 <= field.extent.bottom() - CM + 1e-9);
+}
+
+/// Page 800 (`para`): `hAlign="right"` sets each line against the right of the content region,
+/// and `center` in its middle; `marginLeft` indents a left-set line (2489-Z04).
+#[test]
+fn a_para_aligns_its_lines() {
+    let (template, layout) = laid(
+        "<draw name=\"R\" x=\"0\" y=\"0\" w=\"100pt\"><para hAlign=\"right\"/><value>\
+         <text>ab</text></value></draw><draw name=\"C\" x=\"0\" y=\"1in\" w=\"100pt\">\
+         <para hAlign=\"center\"/><value><text>ab</text></value></draw><draw name=\"L\" x=\"0\" \
+         y=\"2in\" w=\"100pt\"><para marginLeft=\"6pt\"/><value><text>ab</text></value></draw>",
+    );
+    assert!(near(named(&template, &layout, "R").text[0].x, 90.0));
+    assert!(near(named(&template, &layout, "C").text[0].x, 45.0));
+    assert!(near(named(&template, &layout, "L").text[0].x, 6.0));
+}
+
+/// Page 758: a choice list with two `items`, one flagged `save`, displays the item that stands
+/// where its saved value stands; page 643: a `right` caption's region lies right of the content and
+/// a `top` one's above it, each as large as its text where it reserves nothing.
+#[test]
+fn a_choice_list_shows_its_display_item_beside_its_caption() {
+    let (template, layout) = laid_with(
+        "",
+        "<field name=\"L\"><ui><choiceList/></ui><items><text>Austria</text><text>Peru</text>\
+         </items><items save=\"1\"><text>AT</text><text>PE</text></items><caption \
+         placement=\"right\"><value><text>Land</text></value></caption></field><field \
+         name=\"T\" y=\"1in\"><caption placement=\"top\"><value><text>Up</text></value>\
+         </caption></field>",
+        "<A><L>PE</L><T>abcdef</T></A>",
+    );
+    let list = named(&template, &layout, "L");
+    sized(list, 20.0 + 20.0, 10.0);
+    let texts: Vec<_> = list
+        .text
+        .iter()
+        .map(|run| (run.text.as_str(), run.x))
+        .collect();
+    assert_eq!(texts, [("Land", 20.0), ("Peru", 0.0)]);
+    let top = named(&template, &layout, "T");
+    sized(top, 30.0, 20.0);
+    assert!(near(top.text[1].baseline, IN + 10.0 + 8.0));
+}
+
+/// A layout node names its Form DOM node, and a host reads that node's value through
+/// [`FormDom::node`]: what it needs to draw a check box's state or hit-test a widget (2489-Z13).
+#[test]
+fn a_container_s_form_node_is_readable_by_a_host() {
+    let xdp = "<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template><subform name=\"A\">\
+               <pageSet><pageArea name=\"X\"><contentArea name=\"Y\" w=\"8in\" h=\"10in\"/>\
+               </pageArea></pageSet><field name=\"C\"><ui><checkButton/></ui></field></subform>\
+               </template><xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\">\
+               <xfa:data><A><C>1</C></A></xfa:data></xfa:datasets></xdp:xdp>";
+    let tree = parse(xdp.as_bytes()).expect("well formed");
+    let template = Template::read(&tree, tree.first("template").expect("a template"));
+    let form = FormDom::from_xdp(xdp.as_bytes()).expect("merges");
+    let layout = lay_out(&template, &form, &LocaleSet::default(), &Pitch).expect("lays out");
+    let check = named(&template, &layout, "C");
+    let super::Source::Container { form: at, .. } = check.source else {
+        panic!("a container");
+    };
+    let node = form.node(at).expect("the layout's index is the Form DOM's");
+    assert_eq!(node.value, Some("1"));
+    assert_eq!(
+        template.get(node.template).and_then(|c| c.name.as_deref()),
+        Some("C")
     );
 }

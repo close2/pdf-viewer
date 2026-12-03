@@ -23,7 +23,9 @@
 //!   `dataRef` (a SOM expression naming the data, which may name a node already bound);
 //! - **a `subformSet`'s relation** (pages 349–353): `ordered` as a nameless subform, `choice` the
 //!   member whose data comes first, `unordered` the members that match data first, in data
-//!   order.
+//!   order;
+//! - **a field's default** (page 182): a field the data does not fill — unbound, or every field of
+//!   an empty merge — takes the content of its template `value` (ADR 4412).
 //!
 //! **The merge runs no script, at any level.** `presence` is the template's: page 68 says it
 //! leaves data binding alone, and an `initialize` script that would change it runs after
@@ -112,8 +114,29 @@ pub(crate) struct FormNode {
     pub(crate) matched: Option<Matched>,
     /// Its `presence`, the template's (page 68).
     pub(crate) presence: Presence,
-    /// The content of the data value it binds, which page 180 copies to the form node.
+    /// The content of the data value it binds, which page 180 copies to the form node, or the
+    /// template's default where the data does not fill it (page 182).
     pub(crate) value: Option<String>,
+}
+
+/// One node of the Form DOM as a host reads it ([`FormDom::node`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeView<'a> {
+    /// The template container it is an instance of, an index for [`Template::get`].
+    pub template: usize,
+    /// Its parent; `None` for the root.
+    pub parent: Option<usize>,
+    /// Its own nodes, in Form DOM order.
+    pub children: &'a [usize],
+    /// Which instance of its container it is among its siblings, from 0.
+    pub instance: u32,
+    /// How it was bound to data, where it was.
+    pub matched: Option<Matched>,
+    /// Its `presence`, the template's (page 68).
+    pub presence: Presence,
+    /// Its value: its data value's content (page 180), or the template's default where the data
+    /// does not fill it (page 182).
+    pub value: Option<&'a str>,
 }
 
 /// The Form DOM a merge built.
@@ -177,6 +200,22 @@ impl FormDom {
     /// The Form DOM's nodes, the root first, which the layout processor walks.
     pub(crate) fn nodes(&self) -> &[FormNode] {
         &self.nodes
+    }
+
+    /// The node at `at`, an index a layout node's [`crate::layout::Source::Container`] carries,
+    /// read for a host: what draws a field's value or state, hit-tests its widget, or reads its
+    /// data. `None` for an index this Form DOM did not hand out.
+    #[must_use]
+    pub fn node(&self, at: usize) -> Option<NodeView<'_>> {
+        self.nodes.get(at).map(|node| NodeView {
+            template: node.template,
+            parent: node.parent,
+            children: &node.children,
+            instance: node.instance,
+            matched: node.matched,
+            presence: node.presence,
+            value: node.value.as_deref(),
+        })
     }
 
     /// How many nodes the Form DOM holds.
@@ -826,10 +865,18 @@ impl<'t, 'd> Merge<'t, 'd> {
         let at = self.nodes.len();
         let presence = self.template.get(container).map_or_default(|c| c.presence);
         // A data group's content is its children, which their own form nodes hold.
-        let value = data.and_then(|at| {
-            let data = self.data.as_ref()?;
-            (!is_group(data.tree, at)).then(|| data.tree.get(at).map(|e| e.text.clone()))?
-        });
+        let value = match data {
+            Some(at) => self.data.as_ref().and_then(|data| {
+                (!is_group(data.tree, at)).then(|| data.tree.get(at).map(|e| e.text.clone()))?
+            }),
+            // Page 182: a field the data does not fill is initialised with the template's
+            // default, in an empty merge (page 172) as in one with data.
+            None => self
+                .template
+                .get(container)
+                .filter(|c| c.class == Class::Field)
+                .and_then(|c| c.default.clone()),
+        };
         self.nodes.push(FormNode {
             value,
             template: container,
@@ -1309,6 +1356,32 @@ mod tests {
              y[0] = \"2\" (Direct)\n"
         );
         assert_eq!(form.unrun_initializers(), 1);
+    }
+
+    /// Page 182: the template may give a field a default value, which initialises the field
+    /// wherever the data does not fill it — an unbound field of a merge with data, and every field
+    /// of an empty merge (page 172) alike (2489-Z05).
+    #[test]
+    fn an_unbound_field_takes_its_template_default() {
+        const DEFAULTED: &str = "<subform name=\"A\"><field name=\"F\"><value><text>none given\
+                                 </text></value></field></subform>";
+        let (_, outline) = merged(DEFAULTED, Some("<A><G>unbound</G></A>"));
+        assert_eq!(outline, "A[0] (Record)\n  F[0] = \"none given\"\n");
+        let (form, outline) = merged(DEFAULTED, None);
+        assert!(form.is_empty_merge());
+        assert_eq!(outline, "A[0]\n  F[0] = \"none given\"\n");
+    }
+
+    /// Page 182's default stands only where the data does not fill the field: a bound data
+    /// value's content is the field's (page 180), the default notwithstanding.
+    #[test]
+    fn a_bound_value_outranks_the_default() {
+        let (_, outline) = merged(
+            "<subform name=\"A\"><field name=\"F\"><value><integer>7</integer></value></field>\
+             </subform>",
+            Some("<A><F>12</F></A>"),
+        );
+        assert_eq!(outline, "A[0] (Record)\n  F[0] = \"12\" (Direct)\n");
     }
 
     /// The node budget (principle 3): nested `initial` counts that compound past

@@ -176,27 +176,7 @@ impl BoxModel {
         let min_h = length("minH", true).unwrap_or_default();
         let max_h = length("maxH", true).filter(|&max| max != 0.0);
         let anchor = Anchor::of(element.attribute("anchorType"), noted);
-        let margin = tree
-            .child(at, "margin")
-            .and_then(|margin| tree.get(margin))
-            .map_or_default(|margin| {
-                let mut inset = |name: &str| {
-                    let value = margin.attribute(name)?.trim();
-                    let read = measurement(value);
-                    if read.is_none() {
-                        note(noted, Noted::AttributeUnusable);
-                    }
-                    read
-                };
-                // not a repair: page 776 gives each absent inset `0in`; an unusable one is noted
-                //   in `inset`.
-                Margin {
-                    top: inset("topInset").unwrap_or_default(),
-                    left: inset("leftInset").unwrap_or_default(),
-                    bottom: inset("bottomInset").unwrap_or_default(),
-                    right: inset("rightInset").unwrap_or_default(),
-                }
-            });
+        let margin = margin_of(tree, at, noted);
         let strategy = match element.attribute("layout").map(str::trim) {
             None | Some("" | "position") => Strategy::Positioned,
             Some(flowed) => Strategy::Flowed(flowed.to_owned()),
@@ -359,16 +339,289 @@ impl Medium {
     }
 }
 
-/// What a `draw`'s `value` holds (page 29's fixed content).
+/// What a `draw`'s `value` holds (page 29's fixed content), by the content elements the `value`
+/// element's grammar lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fixed {
     /// No `value`, or one holding nothing.
     Empty,
-    /// A `text` element's content.
+    /// A `text` element's content, or an `exData` whose `contentType` is `text/plain` (page 708).
     Text(String),
-    /// Another content element — `line`, `rectangle`, `arc`, `image`, `exData` and the rest — by
-    /// its name, which the layout places and does not yet draw.
-    Other(String),
+    /// A typed value — `integer`, `decimal`, `float`, `date`, `time`, `dateTime` or `boolean` —
+    /// by its element's name and its content, displayed as text like a `text` (Appendix B page
+    /// 1514's draw containing text).
+    Typed(String, String),
+    /// An `exData` of markup (page 708): rich text.
+    Rich,
+    /// An `image` (pages 750 and 1513).
+    Image,
+    /// A geometric figure — `arc`, `line` or `rectangle` (page 1513) — by its name.
+    Figure(String),
+    /// An element the `value` grammar does not list, by its name.
+    Unknown(String),
+}
+
+impl Fixed {
+    /// Reads the content element `content` of a `value`.
+    fn of(content: &Element) -> Self {
+        match content.local.as_str() {
+            "text" => Self::Text(content.text.clone()),
+            "integer" | "decimal" | "float" | "date" | "time" | "dateTime" | "boolean" => {
+                Self::Typed(content.local.to_string(), content.text.clone())
+            }
+            "exData" if content.attribute("contentType").map(str::trim) == Some("text/plain") => {
+                Self::Text(content.text.clone())
+            }
+            "exData" => Self::Rich,
+            "image" => Self::Image,
+            "arc" | "line" | "rectangle" => Self::Figure(content.local.to_string()),
+            other => Self::Unknown(other.to_owned()),
+        }
+    }
+}
+
+/// Where a caption lies against its object's content (page 643).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Placement {
+    /// `left`, the default: a region spanning the height of the margined nominal extent.
+    #[default]
+    Left,
+    /// `right`.
+    Right,
+    /// `top`: a region spanning the width of the margined nominal extent.
+    Top,
+    /// `bottom`.
+    Bottom,
+    /// `inline`: with the text content, before it.
+    Inline,
+}
+
+/// A `para`'s horizontal alignment (page 800).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HAlign {
+    /// `left`, the default.
+    #[default]
+    Left,
+    /// `center`.
+    Center,
+    /// `right`.
+    Right,
+    /// `justify`, `justifyAll` or `radix`, by its value: alignments this layout does not set yet.
+    Other(&'static str),
+}
+
+/// A `para`'s vertical alignment (page 800).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VAlign {
+    /// `top`, the default.
+    #[default]
+    Top,
+    /// `middle`.
+    Middle,
+    /// `bottom`.
+    Bottom,
+}
+
+/// A `para` element (page 800): how an object's text is set in its region, in points.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Para {
+    /// `hAlign`.
+    pub h_align: HAlign,
+    /// `vAlign`.
+    pub v_align: VAlign,
+    /// `marginLeft`: the paragraph's left indentation.
+    pub margin_left: f64,
+    /// `marginRight`: its right indentation.
+    pub margin_right: f64,
+    /// `spaceAbove`: the space before a paragraph.
+    pub space_above: f64,
+    /// `spaceBelow`: the space after one.
+    pub space_below: f64,
+    /// `lineHeight`, where it states one; the font decides the line height where it does not.
+    pub line_height: Option<f64>,
+    /// `textIndent`: the first line's position against the others.
+    pub text_indent: f64,
+}
+
+impl Para {
+    /// Reads the `para` under `at`, or the defaults where it has none.
+    pub(crate) fn read(tree: &Tree, at: usize, noted: &mut Vec<Noted>) -> Self {
+        let Some(para) = tree.child(at, "para").and_then(|para| tree.get(para)) else {
+            return Self::default();
+        };
+        let mut length = |name: &str| match para.attribute(name).map(str::trim) {
+            // not a repair: page 800 gives each absent length zero.
+            None | Some("") => 0.0,
+            Some(value) => measurement(value).unwrap_or_else(|| {
+                note(noted, Noted::AttributeUnusable);
+                0.0
+            }),
+        };
+        let (margin_left, margin_right) = (length("marginLeft"), length("marginRight"));
+        let (space_above, space_below) = (length("spaceAbove"), length("spaceBelow"));
+        let text_indent = length("textIndent");
+        // Page 800: an absent or empty `lineHeight` leaves the line height to the font, and its
+        // default `0pt` is that same absence.
+        let line_height = Some(length("lineHeight")).filter(|&height| height > 0.0);
+        let h_align = match para.attribute("hAlign").map(str::trim) {
+            None | Some("" | "left") => HAlign::Left,
+            Some("center") => HAlign::Center,
+            Some("right") => HAlign::Right,
+            Some("justify") => HAlign::Other("justify"),
+            Some("justifyAll") => HAlign::Other("justifyAll"),
+            Some("radix") => HAlign::Other("radix"),
+            Some(_) => {
+                note(noted, Noted::AttributeUnusable);
+                HAlign::Left
+            }
+        };
+        let v_align = match para.attribute("vAlign").map(str::trim) {
+            None | Some("" | "top") => VAlign::Top,
+            Some("middle") => VAlign::Middle,
+            Some("bottom") => VAlign::Bottom,
+            Some(_) => {
+                note(noted, Noted::AttributeUnusable);
+                VAlign::Top
+            }
+        };
+        Self {
+            h_align,
+            v_align,
+            margin_left,
+            margin_right,
+            space_above,
+            space_below,
+            line_height,
+            text_indent,
+        }
+    }
+}
+
+/// A `caption` (pages 643–645): an object's label, in a region of its own beside the content.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Caption {
+    /// `placement`.
+    pub placement: Placement,
+    /// `reserve`: the region's width (left or right) or height (top or bottom), where it states
+    /// one; where it does not, or states zero or `-1`, the region is just large enough for the
+    /// caption's content (page 644).
+    pub reserve: Option<f64>,
+    /// `presence`.
+    pub presence: Presence,
+    /// Its `value`'s content.
+    pub content: Fixed,
+    /// Its font.
+    pub font: Font,
+    /// Its `margin`'s insets.
+    pub margin: Margin,
+    /// Its `para`.
+    pub para: Para,
+}
+
+impl Caption {
+    /// Reads the `caption` under `at`, where there is one.
+    pub(crate) fn read(tree: &Tree, at: usize, noted: &mut Vec<Noted>) -> Option<Self> {
+        let index = tree.child(at, "caption")?;
+        let caption = tree.get(index)?;
+        let placement = match caption.attribute("placement").map(str::trim) {
+            None | Some("" | "left") => Placement::Left,
+            Some("right") => Placement::Right,
+            Some("top") => Placement::Top,
+            Some("bottom") => Placement::Bottom,
+            Some("inline") => Placement::Inline,
+            Some(_) => {
+                note(noted, Noted::AttributeUnusable);
+                Placement::Left
+            }
+        };
+        let reserve = match caption.attribute("reserve").map(str::trim) {
+            None | Some("") => None,
+            Some(value) => match measurement(value) {
+                // Page 644: zero sizes the region to the content, and so does page 643's `-1`.
+                Some(points) if points > 0.0 => Some(points),
+                Some(points) if points == 0.0 || (points + 1.0).abs() < f64::EPSILON => None,
+                _ => {
+                    note(noted, Noted::AttributeUnusable);
+                    None
+                }
+            },
+        };
+        Some(Self {
+            placement,
+            reserve,
+            presence: Presence::of(caption.attribute("presence")),
+            content: value_of(tree, index),
+            font: Font::read(tree, index, noted),
+            margin: margin_of(tree, index, noted),
+            para: Para::read(tree, index, noted),
+        })
+    }
+}
+
+/// A `checkButton`'s size and margins (page 650): what Appendix B (page 1512) makes a check box's
+/// or a radio button's natural size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CheckButton {
+    /// `size`: the outline's width and height, or its diameter; 10pt where absent.
+    pub size: f64,
+    /// Its `margin`'s insets.
+    pub margin: Margin,
+}
+
+impl CheckButton {
+    /// Reads the `checkButton` element at `at`.
+    pub(crate) fn read(tree: &Tree, at: usize, noted: &mut Vec<Noted>) -> Self {
+        const DEFAULT: f64 = 10.0;
+        let size = match tree
+            .get(at)
+            .and_then(|button| button.attribute("size"))
+            .map(str::trim)
+        {
+            None | Some("") => DEFAULT,
+            Some(value) => measurement(value)
+                .filter(|&size| size >= 0.0)
+                .unwrap_or_else(|| {
+                    note(noted, Noted::AttributeUnusable);
+                    DEFAULT
+                }),
+        };
+        Self {
+            size,
+            margin: margin_of(tree, at, noted),
+        }
+    }
+}
+
+/// The content of the `value` under `at`.
+fn value_of(tree: &Tree, at: usize) -> Fixed {
+    tree.child(at, "value")
+        .and_then(|value| tree.get(value))
+        .and_then(|value| value.children.iter().find_map(|&child| tree.get(child)))
+        .map_or(Fixed::Empty, Fixed::of)
+}
+
+/// The insets of the `margin` under `at`, zero where it has none (page 776).
+fn margin_of(tree: &Tree, at: usize, noted: &mut Vec<Noted>) -> Margin {
+    tree.child(at, "margin")
+        .and_then(|margin| tree.get(margin))
+        .map_or_default(|margin| {
+            let mut inset = |name: &str| {
+                let value = margin.attribute(name)?.trim();
+                let read = measurement(value);
+                if read.is_none() {
+                    note(noted, Noted::AttributeUnusable);
+                }
+                read
+            };
+            // not a repair: page 776 gives each absent inset `0in`; an unusable one is noted
+            //   in `inset`.
+            Margin {
+                top: inset("topInset").unwrap_or_default(),
+                left: inset("leftInset").unwrap_or_default(),
+                bottom: inset("bottomInset").unwrap_or_default(),
+                right: inset("rightInset").unwrap_or_default(),
+            }
+        })
 }
 
 /// A `draw`: an object of fixed content, placed by the layout and bound to no data.
@@ -380,6 +633,10 @@ pub struct Draw {
     pub box_model: BoxModel,
     /// Its font.
     pub font: Font,
+    /// Its `para`.
+    pub para: Para,
+    /// Its `caption`, where it has one.
+    pub caption: Option<Caption>,
     /// Its `presence`.
     pub presence: Presence,
     /// Its `value`'s content.
@@ -389,14 +646,6 @@ pub struct Draw {
 impl Draw {
     /// Reads the `draw` element at `at`.
     pub(crate) fn read(tree: &Tree, at: usize, element: &Element, noted: &mut Vec<Noted>) -> Self {
-        let content = tree
-            .child(at, "value")
-            .and_then(|value| tree.get(value))
-            .and_then(|value| value.children.iter().find_map(|&child| tree.get(child)))
-            .map_or(Fixed::Empty, |content| match content.local.as_str() {
-                "text" => Fixed::Text(content.text.clone()),
-                other => Fixed::Other(other.to_owned()),
-            });
         Self {
             name: element
                 .attribute("name")
@@ -404,8 +653,10 @@ impl Draw {
                 .map(str::to_owned),
             box_model: BoxModel::read(tree, at, element, noted),
             font: Font::read(tree, at, noted),
+            para: Para::read(tree, at, noted),
+            caption: Caption::read(tree, at, noted),
             presence: Presence::of(element.attribute("presence")),
-            content,
+            content: value_of(tree, at),
         }
     }
 }

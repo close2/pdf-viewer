@@ -666,14 +666,7 @@ pub fn canonical_text(
     ui: &str,
     value: &str,
 ) -> Result<Canonical, Cannot> {
-    let hint = match container.value_type.as_deref() {
-        Some("date") => Some(Category::Date),
-        Some("time") => Some(Category::Time),
-        Some("integer" | "decimal" | "float") => Some(Category::Num),
-        Some("text") => Some(Category::Text),
-        _ if ui == "numericEdit" => Some(Category::Num),
-        _ => None,
-    };
+    let hint = value_hint(container, ui);
     let locale = locales.prevailing(template.locale(target));
     let value = canonicalized(locales, container, ui, value, hint, &locale)?;
     Ok(Canonical {
@@ -681,6 +674,19 @@ pub fn canonical_text(
         hint,
         locale,
     })
+}
+
+/// How a container's value type, or its `ui` where the type says nothing, breaks a tie between
+/// the categories a picture's symbols allow (page 1157).
+pub(crate) fn value_hint(container: &Container, ui: &str) -> picture::Hint {
+    match container.value_type.as_deref() {
+        Some("date") => Some(Category::Date),
+        Some("time") => Some(Category::Time),
+        Some("integer" | "decimal" | "float") => Some(Category::Num),
+        Some("text") => Some(Category::Text),
+        _ if ui == "numericEdit" => Some(Category::Num),
+        _ => None,
+    }
 }
 
 /// What a `validate` picture's format test made of a canonical value.
