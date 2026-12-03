@@ -2,6 +2,7 @@
 //! processor and painted by the C++ side (ADR 1180; filed here by ADR 1908).
 
 use viewer_core::{Answer, Command, Printing, Query};
+use viewer_host::native_window::NativeWindow;
 
 use crate::bridge::ffi::{QtPagePaper, QtPrintCell, QtPrintJob};
 
@@ -59,7 +60,6 @@ impl Host {
         fidelity: viewer_core::Fidelity,
         scaling_held: bool,
     ) {
-        self.printing = true;
         let page = match self.state.viewer.query(Query::PageGeometry(0)) {
             Answer::Geometry(geometry) => (geometry.page.width, geometry.page.height),
             _ => (0.0, 0.0),
@@ -369,8 +369,9 @@ impl Host {
                 }
             })
         });
-        self.dispatch(Command::Print(Printing::Finish));
-        self.printing = false;
+        self.finish_the_print();
+        // An arrival that waited for the job opens once Qt's loop turns again (ADR 4363).
+        self.later_open_the_next();
         self.printed = None;
         if let Some(last) = last {
             self.say(&last);

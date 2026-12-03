@@ -30,6 +30,11 @@ use pdf_model::page::Boundary;
 use pdf_model::viewer_preferences::{Duplex, PrintScaling, ViewerPreferences};
 use viewer_core::{Fidelity, Sheet};
 
+/// What a window says of a change a print job holds until it ends: a tab chosen or closed, a
+/// file arriving, a press — anything that would move the document in front, which is the one the
+/// job prints (ADRs 4351, 4363).
+pub const HELD: &str = "the document is printing; this waits until the print job ends";
+
 /// Dots per inch a printed page is drawn at where the print system reports none.
 ///
 /// **A documented choice and not a reading**: no clause in ISO 32000-2 states a resolution for a

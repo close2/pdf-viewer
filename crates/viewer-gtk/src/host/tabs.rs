@@ -242,15 +242,6 @@ impl Host {
         self.state
             .arrivals
             .wait(viewer_host::Named::file(path), false);
-        self.open_the_next_when_free();
-    }
-
-    /// [`Self::open_the_next`], unless a print job holds the window: then the arrival waits, and
-    /// the job's end opens it (ADR 4351).
-    pub(super) fn open_the_next_when_free(&mut self) {
-        if self.print_job {
-            return;
-        }
         self.open_the_next();
     }
 
@@ -260,7 +251,7 @@ impl Host {
     /// a second command loop inside the first.
     pub(super) fn later_open_the_next(&self) {
         let me = self.me.clone();
-        glib::idle_add_local_once(move || with(&me, Self::open_the_next_when_free));
+        glib::idle_add_local_once(move || with(&me, Self::open_the_next));
     }
 
     /// What the document in front owes once a frame of it is on the screen

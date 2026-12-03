@@ -136,9 +136,6 @@ pub struct Window {
     /// A script's question while it is out, and when the window last looked for its withdrawal:
     /// answered once by [`Self::answer_script`], or withdrawn by the core past its wait (ADR 1643).
     script: Option<(DocumentId, viewer_core::ScriptQuestion, std::time::Instant)>,
-    /// The pages of the print §7.6.4.2's bit 3 let through, while it stands: until
-    /// [`Self::print_finish`] or the key pressed again.
-    printing: Option<usize>,
     /// Each file in a directory the reader named that is not an anchor or not a target document,
     /// sent by the opening thread and said at the next [`Self::take_owed`] (trap 5, ADR 2156).
     refused: std::sync::mpsc::Receiver<String>,
@@ -219,7 +216,6 @@ impl Window {
             shown: shown::Shown::default(),
             choosing: None,
             script: None,
-            printing: None,
             zoom_wheel: viewer_host::ZoomWheel::default(),
             refused,
             #[cfg(test)]
@@ -596,6 +592,12 @@ impl Window {
             .documents
             .id_at(index)
             .ok_or(Status::OutOfRange)?;
+        // A print job is the document in front's, and the caller prints what the screen shows:
+        // another tab brought forward mid-job would print the rest from the wrong document and
+        // leave the printed one under §8.11.4.5's print state (review 2473-W01, ADR 4363).
+        if id != self.state.documents.focused() && self.holds_for_the_print() {
+            return Ok(());
+        }
         if self.take_the_front(id, false) {
             self.dispatch(Command::Focus(id));
             self.owing.owe(Owed::Panels);
@@ -618,6 +620,10 @@ impl Window {
     /// was the last — closing the window, which is the caller's to do.
     pub fn close_document(&mut self) -> bool {
         let closing = self.state.documents.focused();
+        // The document in front is the one printing while a job stands (ADR 4363).
+        if self.holds_for_the_print() {
+            return false;
+        }
         self.state.park_presentation();
         self.state.showing.departures = self.state.restrictions.document();
         let last = match self.state.documents.close(closing, &mut self.state.showing) {
@@ -742,6 +748,17 @@ impl Window {
         Ok(())
     }
 
+    /// Whether a standing print job holds a change of the document in front, said where it does
+    /// (ADR 4363).
+    fn holds_for_the_print(&mut self) -> bool {
+        if self.state.printing.is_none() {
+            return false;
+        }
+        self.say(viewer_host::printing::HELD);
+        self.settle();
+        true
+    }
+
     /// The print the window owed a `PRINT` for is over, however it ended: §8.11.4.5's groups
     /// revert and the pages go back to the screen's reading (`Printing::Finish`, as the toolkit
     /// windows end theirs).
@@ -750,10 +767,12 @@ impl Window {
     ///
     /// [`Status::NoAnswer`] where no print is standing.
     pub fn print_finish(&mut self) -> Result<(), Status> {
-        if self.printing.take().is_none() {
+        if self.state.printing.is_none() {
             return Err(Status::NoAnswer);
         }
-        self.dispatch(Command::Print(viewer_core::Printing::Finish));
+        self.finish_the_print();
+        // An arrival that waited for the job opens now (ADR 4363).
+        self.open_the_next();
         self.settle();
         Ok(())
     }
@@ -957,13 +976,13 @@ impl Window {
             // §7.6.4.2's bit 3, decided as the three windows decide it, and the grant comes back
             // as a `PRINT` record (ADRs 1180, 2121, 2157).
             WindowAct::Print => match viewer_host::print_key(viewer_host::Printer::Preview {
-                standing: self.printing.is_some(),
+                standing: self.state.printing.is_some(),
             }) {
                 viewer_host::PrintKey::Ask(command) => self.dispatch(command),
                 viewer_host::PrintKey::End(said) => {
-                    self.printing = None;
-                    self.dispatch(Command::Print(viewer_core::Printing::Finish));
+                    self.finish_the_print();
                     self.say(said);
+                    self.open_the_next();
                 }
             },
             WindowAct::Archive => self.ask_to_archive(),
@@ -1281,7 +1300,6 @@ impl NativeWindow for Window {
             "printing, over {pages} page(s) — the pages on the screen are what would print until \
              the print is finished"
         );
-        self.printing = Some(pages);
         self.owing.owe(Owed::Print {
             pages,
             degraded: fidelity == viewer_core::Fidelity::Degraded,

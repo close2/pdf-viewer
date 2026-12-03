@@ -334,7 +334,8 @@ pub enum Undetermined {
     )]
     IssuedBeforeRequired,
     /// A CRL carries a critical extension this reader does not recognise — section 5.2.5's own
-    /// instruction, and the issuing distribution point is the case it is written about.
+    /// instruction, and the issuing distribution point is the case it is written about — or one
+    /// of its entries a critical entry extension, which section 5.3 answers the same way.
     #[error(
         "a revocation list states the critical extension {0}, so a certificate it does not list has an unknown status"
     )]
@@ -345,6 +346,14 @@ pub enum Undetermined {
     /// The material would not read.
     #[error("the revocation material covering that certificate would not read: {0}")]
     Unreadable(MaterialRefusal),
+    /// The material that would answer "good" was issued after the certificate expired and its
+    /// issuer does not state that it keeps expired certificates' notices, so its silence about the
+    /// certificate is no evidence (RFC 5280 section 3.3, RFC 6960 section 4.4.4, ETSI EN 319 102-1
+    /// clause 5.6.2.2.4 NOTE 3; ADR 4364).
+    #[error(
+        "the revocation material covering that certificate was issued after the certificate expired, and its issuer does not say it keeps the notices of expired certificates"
+    )]
+    IssuedAfterExpiry,
     /// An authorised OCSP response names the certificate and states no archive cutoff, so it says
     /// nothing about how long its responder retains a notice (RFC 6960 section 4.4.4).
     #[error("the OCSP response covering that certificate states no archive cutoff")]
@@ -486,6 +495,11 @@ pub struct CertificateList<'a> {
     /// list's own reading, and section 5.2.7 says "Conforming CRL issuers MUST mark this extension
     /// as non-critical", so a critical one is still [`Self::unrecognised_critical`].
     pub authority_info_access: Option<&'a [u8]>,
+    /// The `expiredCertsOnCRL` extension (ITU-T X.509, `{ id-ce 60 }`), where the list states
+    /// one: the instant from which its issuer keeps a revoked certificate's entry past the
+    /// certificate's expiry — what lets the list's silence speak for a certificate that had
+    /// expired when it was issued ([`Undetermined::IssuedAfterExpiry`]).
+    pub expired_certs_on_crl: Option<Instant>,
 }
 
 /// One entry of `revokedCertificates` — section 5.1.2.6's inner `SEQUENCE`.
@@ -600,6 +614,7 @@ pub fn certificate_list(bytes: &[u8]) -> Result<CertificateList<'_>, MaterialRef
         unrecognised_critical: None,
         issuing_distribution_point: None,
         authority_info_access: None,
+        expired_certs_on_crl: None,
     };
     // The three optional members come in the grammar's order and each at most once: `nextUpdate`,
     // then `revokedCertificates`, then `crlExtensions`. A member out of that order, or a second of
@@ -614,6 +629,7 @@ pub fn certificate_list(bytes: &[u8]) -> Result<CertificateList<'_>, MaterialRef
             list.unrecognised_critical = read.unrecognised_critical;
             list.issuing_distribution_point = read.issuing_distribution_point;
             list.authority_info_access = read.authority_info_access;
+            list.expired_certs_on_crl = read.expired_certs_on_crl;
             stage = Optional::Nothing;
         } else if member.identifier == SEQUENCE && stage <= Optional::Revoked {
             list.revoked = Some(member);
@@ -693,16 +709,36 @@ impl<'a> CertificateList<'a> {
         alternative: &[x509::GeneralName<'_>],
         serial: &[u8],
     ) -> Result<Option<RevokedCertificate<'a>>, MaterialRefusal> {
+        Ok(match self.search(issuer, alternative, serial)? {
+            Search::Named(entry) => Some(entry),
+            Search::NotListed { .. } => None,
+        })
+    }
+
+    /// [`Self::entry_named`], and where the certificate is not listed, the first critical entry
+    /// extension this reader does not process among the entries walked — section 5.3's "If a
+    /// CRL contains a critical CRL entry extension that the application cannot process, then the
+    /// application MUST NOT use that CRL to determine the status of any certificates" (ADR 4365).
+    fn search(
+        &self,
+        issuer: &[u8],
+        alternative: &[x509::GeneralName<'_>],
+        serial: &[u8],
+    ) -> Result<Search<'a>, MaterialRefusal> {
+        let not_listed = Search::NotListed {
+            unrecognised_critical: None,
+        };
         let Some(revoked) = self.revoked else {
             // Section 5.1.2.6: "The revoked certificate list is optional to support the case where
             // a CA has not revoked any unexpired certificates that it has issued." An absent list
             // is an empty one and not a defect.
-            return Ok(None);
+            return Ok(not_listed);
         };
         let indirect = self.scope()?.is_some_and(|scope| scope.indirect);
         if !indirect && self.issuer != issuer {
-            return Ok(None);
+            return Ok(not_listed);
         }
+        let mut unrecognised_critical = None;
         // The authority the current entry speaks for, where an entry named one: `None` is the
         // list's own issuer, section 5.3.3's default.
         let mut attributed: Option<Vec<x509::GeneralName<'a>>> = None;
@@ -726,6 +762,9 @@ impl<'a> CertificateList<'a> {
                 Some(extensions) => entry_extensions(extensions)?,
                 None => EntryExtensions::default(),
             };
+            // Every entry's, whoever's certificate it is about: the clause makes the list unusable
+            // "to determine the status of any certificates".
+            unrecognised_critical = unrecognised_critical.or(stated.unrecognised_critical);
             if indirect {
                 if let Some(names) = stated.certificate_issuer {
                     attributed = Some(
@@ -748,15 +787,29 @@ impl<'a> CertificateList<'a> {
                 return Err(MaterialRefusal::DateUnreadable);
             };
             let revoked_at = x509::read_time(&date).ok_or(MaterialRefusal::DateUnreadable)?;
-            return Ok(Some(RevokedCertificate {
+            return Ok(Search::Named(RevokedCertificate {
                 serial_number: number.contents,
                 revoked_at,
                 invalid_from: stated.invalid_from,
                 reason: stated.reason,
             }));
         }
-        Ok(None)
+        Ok(Search::NotListed {
+            unrecognised_critical,
+        })
     }
+}
+
+/// What [`CertificateList::search`] found for one certificate.
+enum Search<'a> {
+    /// The entry that names it.
+    Named(RevokedCertificate<'a>),
+    /// No entry names it, and the first critical entry extension this reader does not process
+    /// among the entries walked, where one was — or `Some` of no identifier where an entry
+    /// states more extensions than are read.
+    NotListed {
+        unrecognised_critical: Option<&'a [u8]>,
+    },
 }
 
 /// RFC 6960 section 4.2.1's `BasicOCSPResponse`, read for what a status decision needs.
@@ -1179,10 +1232,13 @@ struct EntryExtensions<'a> {
     /// `certificateIssuer`'s value (section 5.3.3), undecoded: only an indirect list's search
     /// reads it.
     certificate_issuer: Option<&'a [u8]>,
+    /// The first critical entry extension other than those three (section 5.3), or `Some` of no
+    /// identifier where the walk stopped at its bound and cannot say there was none.
+    unrecognised_critical: Option<&'a [u8]>,
 }
 
 /// A CRL entry's `reasonCode`, `invalidityDate` and `certificateIssuer` extensions, where its
-/// `crlEntryExtensions` state them.
+/// `crlEntryExtensions` state them, and the first critical one besides them.
 ///
 /// All three in one walk rather than three, because the bound on how many extensions are read is
 /// a bound on the walk and a second pass would double it for one more field.
@@ -1198,11 +1254,17 @@ fn entry_extensions<'a>(extensions: &Value<'a>) -> Result<EntryExtensions<'a>, M
     while let Some(entry) = entries.next_value()? {
         seen = seen.saturating_add(1);
         if seen > MAX_EXTENSIONS {
+            stated.unrecognised_critical = stated.unrecognised_critical.or(Some(&[]));
             break;
         }
         let Some(extension) = extension_parts(&entry)? else {
             continue;
         };
+        if extension.critical
+            && ![CERTIFICATE_ISSUER, CRL_REASONS, INVALIDITY_DATE].contains(&extension.id)
+        {
+            stated.unrecognised_critical = stated.unrecognised_critical.or(Some(extension.id));
+        }
         if extension.id == CERTIFICATE_ISSUER {
             stated.certificate_issuer = Some(extension.value);
             continue;
@@ -1237,6 +1299,7 @@ struct CrlExtensions<'a> {
     unrecognised_critical: Option<&'a [u8]>,
     issuing_distribution_point: Option<&'a [u8]>,
     authority_info_access: Option<&'a [u8]>,
+    expired_certs_on_crl: Option<Instant>,
 }
 
 /// The first critical `crlExtensions` entry this reader does not recognise, the issuing
@@ -1256,6 +1319,10 @@ fn crl_extensions<'a>(container: &Value<'a>) -> Result<CrlExtensions<'a>, Materi
     const AUTHORITY_KEY_IDENTIFIER: &[u8] = &[0x55, 0x1D, 0x23];
     /// `id-pe-authorityInfoAccess`, `{ id-pe 1 }` — 1.3.6.1.5.5.7.1.1.
     const AUTHORITY_INFO_ACCESS: &[u8] = &[0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x01];
+    /// `id-ce-expiredCertsOnCRL`, `{ id-ce 60 }` — 2.5.29.60 (ITU-T X.509).
+    const EXPIRED_CERTS_ON_CRL: &[u8] = &[0x55, 0x1D, 0x3C];
+    /// `GeneralizedTime`'s universal tag, the extension's syntax.
+    const GENERALIZED_TIME: u8 = 0x18;
     let mut read = CrlExtensions::default();
     let Some(list) = container.children()?.next_value()? else {
         return Ok(read);
@@ -1284,6 +1351,13 @@ fn crl_extensions<'a>(container: &Value<'a>) -> Result<CrlExtensions<'a>, Materi
             return Ok(read);
         } else if extension.id == AUTHORITY_INFO_ACCESS {
             read.authority_info_access = Some(extension.value);
+        } else if extension.id == EXPIRED_CERTS_ON_CRL {
+            // A value that will not read states no instant, which leaves the list speaking for
+            // unexpired certificates alone: the reading that claims less.
+            read.expired_certs_on_crl = Reader::new(extension.value)?
+                .next_value()?
+                .filter(|inner| inner.identifier == GENERALIZED_TIME)
+                .and_then(|inner| x509::read_time(&inner));
         }
     }
     Ok(read)
@@ -1605,6 +1679,10 @@ pub struct Scope<'c> {
     /// besides its distinguished name, which the assumed distribution point and section 5.3.3's
     /// `certificateIssuer` are compared with ([`Self::alternative_names`], ADR 4248).
     pub issuer_alternative_names: Option<&'c [u8]>,
+    /// The last instant of the certificate's validity (section 4.1.2.5's `notAfter`), where it is
+    /// known: the end of what a list's or a response's silence speaks for, unless its issuer
+    /// states that it keeps expired certificates' entries ([`Undetermined::IssuedAfterExpiry`]).
+    pub not_after: Option<Instant>,
 }
 
 impl<'c> Scope<'c> {
@@ -1620,6 +1698,7 @@ impl<'c> Scope<'c> {
             attribute: false,
             crl_signers: &[],
             issuer_alternative_names: certificate.extensions.issuer_alt_name,
+            not_after: certificate.validity.map(|validity| validity.not_after),
         }
     }
 
@@ -2080,8 +2159,8 @@ fn from_list(
     }
     // Section 6.3.3 (j), before the freshness test: a revocation is a statement its issuer made,
     // and the window on the *list* does not withdraw it. ADR 1067 section 3.
-    let entry = list
-        .entry_named(
+    let search = list
+        .search(
             subject.issuer,
             &subject.scope.alternative_names(),
             subject.serial_number,
@@ -2090,6 +2169,12 @@ fn from_list(
             MaterialRefusal::Unreadable(DerError::TooLarge) => Undetermined::TooLarge,
             other => Undetermined::Unreadable(other),
         })?;
+    let (entry, unprocessed_entry_extension) = match search {
+        Search::Named(entry) => (Some(entry), None),
+        Search::NotListed {
+            unrecognised_critical,
+        } => (None, unrecognised_critical),
+    };
     if let Some(entry) = entry {
         // Section 6.3.3 (k): "If (cert_status is removeFromCRL), then set cert_status to
         // UNREVOKED." Which leaves this list saying nothing about the certificate — the entry
@@ -2111,7 +2196,8 @@ fn from_list(
     // Section 5.2.5, quoted in the module comment: an unsupported critical extension makes "the
     // status of any certificate not listed on this CRL" unknown. Checked *here* rather than at the
     // top, because a certificate the list does name is named whatever else it states.
-    if let Some(oid) = list.unrecognised_critical {
+    // Section 5.3's twin of it for an entry's extensions, under the same reading.
+    if let Some(oid) = list.unrecognised_critical.or(unprocessed_entry_extension) {
         return Err(Undetermined::UnrecognisedCriticalExtension(
             x509::dotted(oid).unwrap_or_else(|| "an unreadable object identifier".to_owned()),
         ));
@@ -2124,6 +2210,13 @@ fn from_list(
     // §12.8.3.4.7's window has two ends at the current time, and `thisUpdate` is the first.
     if issuance.basis == Basis::CurrentTime && at.unix_seconds() < list.this_update.unix_seconds() {
         return Err(Undetermined::Stale);
+    }
+    // A list's silence speaks for the certificates its issuer still lists, and section 3.3 lets
+    // an issuer drop an entry once one regularly scheduled list issued past the certificate's
+    // validity has carried it — so a list issued after the certificate expired may be silent about
+    // a revocation. `expiredCertsOnCRL` at or before the expiry is its issuer saying it was not.
+    if issued_after_expiry(subject, list.this_update, list.expired_certs_on_crl) {
+        return Err(Undetermined::IssuedAfterExpiry);
     }
     let not_listed = Listed::Not {
         issued: list.this_update,
@@ -2274,6 +2367,26 @@ fn resolved(name: &x509::PointName<'_>, issuer: &[u8]) -> Vec<Comparable> {
     }
 }
 
+/// Whether material issued at `issued` is silent about the certificate for want of scope: issued
+/// after the certificate's `notAfter`, with no statement from its issuer — `kept_from`, a CRL's
+/// `expiredCertsOnCRL` or a response's archive cutoff — that notices are kept from that expiry
+/// on (ADR 4364).
+///
+/// ETSI EN 319 102-1 section 5.6.2.2.4, NOTE 3, puts in a revocation check's scope "the fact the
+/// certificate is not expired at the issuance date of the revocation data, unless the issuing CA
+/// states that it provides revocation status information for expired certificates".
+///
+/// A certificate whose validity this reader was not given is not judged by it.
+fn issued_after_expiry(subject: &Subject<'_>, issued: Instant, kept_from: Option<Instant>) -> bool {
+    let Some(not_after) = subject.scope.not_after else {
+        return false;
+    };
+    if issued.unix_seconds() <= not_after.unix_seconds() {
+        return false;
+    }
+    kept_from.is_none_or(|kept| kept.unix_seconds() > not_after.unix_seconds())
+}
+
 /// What one OCSP response says about one certificate, or `Ok(None)` where it says nothing.
 fn from_response(
     subject: &Subject<'_>,
@@ -2309,6 +2422,12 @@ fn from_response(
         // being requested", which is not a statement that it is good.
         CertStatus::Unknown => Err(Undetermined::NotCovered),
         CertStatus::Good => {
+            // RFC 6960 section 4.4.4's archive cutoff is the response's `expiredCertsOnCRL`: a
+            // responder that retains no notice past expiry says nothing by "good" about a
+            // certificate that had expired when it answered (ADR 4364).
+            if issued_after_expiry(subject, single.this_update, single.archive_cutoff) {
+                return Err(Undetermined::IssuedAfterExpiry);
+            }
             // **The window is one-ended where the responder states one, and the other end is where
             // the two cases differ.** Section 2.4: "If nextUpdate is not set, the responder is
             // indicating that newer revocation information is available all the time." So:
@@ -2601,3 +2720,6 @@ mod scoped_tests;
 
 #[cfg(test)]
 mod alternative_tests;
+
+#[cfg(test)]
+mod silence_tests;

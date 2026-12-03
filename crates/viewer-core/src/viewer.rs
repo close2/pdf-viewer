@@ -226,6 +226,9 @@ pub struct Viewer {
     /// §7.6.5.1's certificate and key, as [`Command::Recipient`] last supplied them, and none until
     /// a host does (ADR 2822). Read by an open only after the file has said it needs one.
     recipient: Option<crate::RecipientSecret>,
+    /// What arrived on its own while a print job ran and would have changed the document it
+    /// prints, in arrival order, carried out once the job ends ([`Self::held_by_the_print`]).
+    print_held: Vec<Command>,
     /// Whether a document's scripts run — RFC 0008 section 6.3's level, as [`Command::Scripts`]
     /// last supplied it, and [`crate::Scripting::Off`] until a host says otherwise (ADR 1616).
     scripting: crate::Scripting,
@@ -395,6 +398,7 @@ impl Viewer {
             references: Arc::new(pdf_model::reference::Supply::none()),
             reference_refusals: Vec::new(),
             recipient: None,
+            print_held: Vec::new(),
         }
     }
 
@@ -409,7 +413,11 @@ impl Viewer {
         if let Some(ahead) = self.ahead.take() {
             ahead.cancel();
         }
+        let Some(command) = self.held_by_the_print(command, &mut events) else {
+            return events.into_iter();
+        };
         self.act(command, &mut events);
+        self.release_what_the_print_held(&mut events);
         self.apply_resumed_scripts();
         self.carry_out_page_requests(&mut events);
         self.carry_out_focus_requests(&mut events);
