@@ -423,8 +423,9 @@ fn a_print_job_holds_a_drop_a_press_and_a_tool_button_until_it_ends() {
     let Answer::PrintPage(printed) = host.borrow().state.viewer.query(Query::PrintPage(0)) else {
         panic!("the core granted the print operation");
     };
-    // What `open_the_print_dialogue` and `start_a_printed_page` leave while a page draws.
-    host.borrow_mut().begin_the_print_job();
+    // What the grant and `start_a_printed_page` leave while a page draws.
+    let printed_document = host.borrow().state.documents.focused();
+    host.borrow_mut().state.printing = Some(printed_document);
     host.borrow_mut().print_sheet = Some(viewer_host::printing::PrintingPage::start(printed));
 
     let document = Path::new(env!("CARGO_MANIFEST_DIR"))

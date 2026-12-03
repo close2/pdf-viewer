@@ -256,7 +256,7 @@ impl Host {
             // (ADRs 1180, 2157).
             viewer_host::WindowAct::Print => {
                 match viewer_host::print_key(viewer_host::Printer::Preview {
-                    standing: self.printing,
+                    standing: self.state.printing.is_some(),
                 }) {
                     viewer_host::PrintKey::Ask(command) => self.dispatch(command),
                     viewer_host::PrintKey::End(said) => {

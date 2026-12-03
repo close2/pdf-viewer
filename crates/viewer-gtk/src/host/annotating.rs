@@ -207,11 +207,12 @@ impl Host {
         self.state
             .arrivals
             .wait(viewer_host::Named::file(path), false);
-        // A print job holds it until the job ends, said rather than opened (ADR 4351).
+        // A print job holds it until the job ends, said rather than opened: `open_the_next` lets
+        // it wait (ADRs 4351, 4363).
         if let Some(held) = self.holding() {
             self.say(held);
         }
-        self.open_the_next_when_free();
+        self.open_the_next();
     }
 }
 

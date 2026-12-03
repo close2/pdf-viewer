@@ -247,6 +247,10 @@ pub struct WindowState {
     /// The documents a reader named that are still to open beside this one — the command line's
     /// later paths and the files chosen with Ctrl + O — one at a time ([`crate::Arrivals`]).
     pub arrivals: crate::Arrivals,
+    /// The document a print job is printing, from the grant ([`viewer_core::Event::Printing`]) to
+    /// [`NativeWindow::finish_the_print`]: while it stands no arrival opens, because an open
+    /// focuses what it opens and the job is the document in front's (ADR 4363).
+    pub printing: Option<DocumentId>,
     /// The page rasteriser, on a thread of its own.
     ///
     /// [`crate::Drawing`] is the whole arrangement; what is a toolkit's is the timer that asks it
@@ -523,6 +527,7 @@ impl WindowState {
             // one document it always has, under exactly the name it always had (ADR 1264).
             documents: crate::Documents::new(DOCUMENT, crate::documents::label(path)),
             arrivals: crate::Arrivals::new(),
+            printing: None,
             // No thread yet, and none until a page needs one: `CLAUDE.md` section 2's rule that
             // nothing page one does not need happens before page one.
             drawing: crate::Drawing::new(),
@@ -1114,11 +1119,14 @@ pub trait NativeWindow {
             Event::Refused { notes, .. } => self.refused(&notes),
             Event::Warned { notes, .. } => self.warned(&notes),
             Event::Printing {
+                document,
                 pages,
                 fidelity,
                 scaling_held,
-                ..
-            } => self.print(pages, fidelity, scaling_held),
+            } => {
+                self.state_mut().printing = Some(document);
+                self.print(pages, fidelity, scaling_held);
+            }
             Event::ListOpens { field, .. } => self.open_list(&field),
             // Table 22's bit 11 granted: the conversion runs on a thread of its own (ADR 1954).
             granted @ Event::Archiving { .. } => self.convert(granted),
@@ -2975,12 +2983,27 @@ pub trait NativeWindow {
         }
     }
 
+    /// Ends the print job, however it ended: §8.11.4.5's "then all groups shall revert to their
+    /// prior states" ([`viewer_core::Printing::Finish`]), and the arrivals let go. Each host opens
+    /// what waited in its own way — on its loop rather than inside the callback that ended the job
+    /// — so this does not open it (ADR 4363).
+    fn finish_the_print(&mut self) {
+        self.state_mut().printing = None;
+        self.dispatch(Command::Print(viewer_core::Printing::Finish));
+    }
+
     /// Starts the next document waiting to open, where none is on its way.
     ///
     /// `viewer_core::Command::Open` under the name [`crate::Arrivals`] reserved, so the core hands
     /// the document every answer this reader has given exactly as it did the first
     /// (`Viewer::adopt`, ADR 1263); the tab is added when `Event::Opened` names it.
     fn open_the_next(&mut self) {
+        // A print job is the document in front's, and an open focuses what it opens: the
+        // arrival waits, and the host opens it once [`Self::finish_the_print`] ends the job
+        // (ADRs 4351, 4363).
+        if self.state_mut().printing.is_some() {
+            return;
+        }
         if let Some(declined) = self.state_mut().arrivals.declined() {
             self.dispatch(declined);
         }

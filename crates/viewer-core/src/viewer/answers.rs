@@ -46,6 +46,11 @@ impl Viewer {
         // Every document's, before the focused one is looked for: a timer runs in a document
         // behind another, and a window with none in front still owes it its ticks (ADR 1702).
         if matches!(query, Query::TimerDue) {
+            // A print job holds every timer still, and a host is owed no tick until it ends
+            // (ADR 4363).
+            if self.printing() {
+                return Answer::TimerDue(None);
+            }
             // A form `XObject` clip's end is owed a tick as a script's timer is (ADR 4179).
             return Answer::TimerDue(
                 self.documents

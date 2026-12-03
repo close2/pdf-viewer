@@ -3,11 +3,13 @@
 
 use super::layout::damage;
 use super::{DocumentId, Standing, Viewer};
-#[cfg(doc)]
 use crate::Command;
 use crate::command::Printing;
 use crate::event::Event;
 use crate::open::Open;
+
+/// What is said of a server's answer that waits for a print job to end (ADR 4363).
+const HELD_BY_THE_PRINT: &str = "an answer from a server waits until the print job ends, so that every page prints one state of the document";
 
 impl Viewer {
     /// [`Command::Print`]: §7.6.4.2's bit 3 asked as an operation, and the intent if it is granted.
@@ -39,11 +41,12 @@ impl Viewer {
                 events.push(damage(self.viewport));
                 return;
             }
+            // Every document in print intent rather than the focused one: a job is one
+            // document's, and a host that let the focus move during it must still end that
+            // document's job, or it keeps §8.11.4.5's print state for the rest of its life
+            // (ADR 4363).
             Printing::Finish => {
-                let Some(open) = self.documents.get_mut(&id) else {
-                    return;
-                };
-                Self::end_printing(open);
+                self.documents.values_mut().for_each(Self::end_printing);
                 events.push(damage(self.viewport));
                 return;
             }
@@ -364,6 +367,67 @@ impl Viewer {
             fidelity,
             scaling_held,
         });
+    }
+
+    /// Whether a print job is running: a document is in the print intent [`Printing::Start`]
+    /// granted and [`Printing::Finish`] has not taken back.
+    pub(super) fn printing(&self) -> bool {
+        self.documents.values().any(|open| open.printing.is_some())
+    }
+
+    /// A command that arrives while a print job runs and was not sent by the person printing,
+    /// answered `None` where the job holds it and `Some` where it runs now (ADR 4363).
+    ///
+    /// One printed job is one state of the document. §8.11.4.5's `Print` event is applied at the
+    /// grant and its changes "persist only for the duration of the print operation", so the job
+    /// is drawn from the state the grant left — and three things reach this crate on their own,
+    /// from a host's pump rather than from a person, that would change a page between two printed
+    /// sheets:
+    ///
+    /// - [`Command::Tick`]: a script's timer that runs (§12.6.4.17's `JavaScript`), a form
+    ///   `XObject` clip's frame, §12.4.4.1's `/Dur` turning a page. The tick is **dropped**, not
+    ///   kept: [`crate::Query::TimerDue`] answers that none is owed while the job runs, so a host
+    ///   arms nothing, and the job's time is not told to a timer, as a hidden window's is not
+    ///   (ADR 2300) — a timer resumes at the end where it stood.
+    /// - [`Command::Respond`]: §12.7.8's form data a server answered with, imported into the
+    ///   fields being printed.
+    /// - [`Command::Unanswered`]: XFA 3.3's `postSubmit`, whose scripts may change a field.
+    ///
+    /// The last two are **kept** and carried out in arrival order once the job ends, because a
+    /// server's answer that was dropped would be lost; the wait is said. Everything a person does
+    /// is the window's to hold (ADR 4351), because only a host knows what is an input.
+    pub(super) fn held_by_the_print(
+        &mut self,
+        command: Command,
+        events: &mut Vec<Event>,
+    ) -> Option<Command> {
+        if !self.printing() {
+            return Some(command);
+        }
+        match command {
+            Command::Tick { .. } => None,
+            Command::Respond { document, .. } | Command::Unanswered { document } => {
+                events.push(Event::Reported {
+                    document,
+                    page: None,
+                    notes: vec![HELD_BY_THE_PRINT.to_owned()],
+                });
+                self.print_held.push(command);
+                None
+            }
+            command => Some(command),
+        }
+    }
+
+    /// Carries out what [`Self::held_by_the_print`] kept, in the order it arrived, once no print
+    /// job runs.
+    pub(super) fn release_what_the_print_held(&mut self, events: &mut Vec<Event>) {
+        if self.print_held.is_empty() || self.printing() {
+            return;
+        }
+        for command in std::mem::take(&mut self.print_held) {
+            self.act(command, events);
+        }
     }
 
     /// Takes it back out — §8.11.4.5's "then all groups shall revert to their prior states".

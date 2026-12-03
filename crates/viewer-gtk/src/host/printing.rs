@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gtk4::glib;
 use gtk4::prelude::*;
 use viewer_core::{Answer, Command, Printing, Query};
+use viewer_host::native_window::NativeWindow;
 
 use super::{Host, with};
 
@@ -54,7 +55,6 @@ impl Host {
         fidelity: viewer_core::Fidelity,
         scaling_held: bool,
     ) {
-        self.begin_the_print_job();
         let Ok(pages) = i32::try_from(pages) else {
             self.say("this document has more pages than a print job can name");
             self.end_the_print_job();
@@ -293,9 +293,18 @@ impl Host {
         true
     }
 
-    /// Starts holding every input that could change what the job prints, for the job's whole
-    /// length (ADR 4351).
+    /// Ends the print job: §8.11.4.5's groups revert, the inputs are let go, and a file that
+    /// arrived meanwhile opens (ADRs 4351, 4363).
+    pub(super) fn end_the_print_job(&mut self) {
+        self.finish_the_print();
+        self.later_open_the_next();
+    }
+
+    /// What the window says of an input it holds, or `None` where nothing holds the reader: a
+    /// print job (ADR 4351), a synchronous movie or a synchronous sound (ADRs 3853, 3343).
     ///
+    /// A print job holds from the grant that opens its dialogue to the end that
+    /// [`Self::end_the_print_job`] sends (`viewer_host::WindowState::printing`).
     /// `Printing::Finish` and `Query::PrintPage` act on the document in front, and GTK's
     /// `gtk_print_operation_run` turns a loop of its own that delivers a press, a tool button, a
     /// tab chosen, a dropped file and an arriving one while the dialogue is down and a page draws.
@@ -304,23 +313,10 @@ impl Host {
     /// that reached a script could change a field between two printed pages. So each is held and
     /// said, as a synchronous sound holds them (ADR 3343), and an arriving file waits its turn
     /// until the job ends. The Qt window holds the same inputs with a window-modal progress
-    /// dialogue (ADR 4127).
-    pub(super) fn begin_the_print_job(&mut self) {
-        self.print_job = true;
-    }
-
-    /// Ends the print job: §8.11.4.5's groups revert, the inputs are let go, and a file that
-    /// arrived meanwhile opens (ADR 4351).
-    pub(super) fn end_the_print_job(&mut self) {
-        self.dispatch(Command::Print(Printing::Finish));
-        self.print_job = false;
-        self.later_open_the_next();
-    }
-
-    /// What the window says of an input it holds, or `None` where nothing holds the reader: a
-    /// print job (ADR 4351), a synchronous movie or a synchronous sound (ADRs 3853, 3343).
+    /// dialogue (ADR 4127), and what reaches the core on its own — a timer's tick, a server's
+    /// answer — the core holds itself (ADR 4363).
     pub(super) fn holding(&self) -> Option<&'static str> {
-        if self.print_job {
+        if self.state.printing.is_some() {
             Some(PRINT_HELD)
         } else {
             self.state.held()

@@ -62,7 +62,7 @@ impl Host {
         // **A page drawing for the printer takes Escape**, which stops the job, and holds every
         // other key: the core is under the print operation's intent until the job ends, and a key
         // that turned a page or closed a tab in the middle of it would act on that (ADR 4127).
-        if self.print_job {
+        if self.state.printing.is_some() {
             if !(matches!(stated, viewer_host::Key::Escape) && self.stop_the_printing())
                 && let Some(held) = self.holding()
             {

@@ -263,3 +263,85 @@ fn a_document_with_no_runner_owes_no_tick() {
     let empty = Viewer::new(800, 1000, 1.0);
     assert_eq!(due(&empty), None, "nor does a window with no document");
 }
+
+/// The sheet a print job is started on: ISO 216's A4 in default user space units, at 300 dots
+/// per inch.
+fn a4() -> viewer_core::Sheet {
+    viewer_core::Sheet {
+        media: Some([0.0, 0.0, 595.0, 842.0]),
+        scale: 300.0 / 72.0,
+        page_scale: 1.0,
+    }
+}
+
+/// One printed job is one state of the document (ADR 4363): §8.11.4.5's `Print` event is applied
+/// at the grant and reverted at the end, and a script's timer that came due in between would
+/// change a page between two printed sheets. So a print job holds the timers still — owing
+/// none, and running none on a tick a host sends anyway — and the job's end lets them go where
+/// they stood.
+#[test]
+fn a_print_job_holds_the_timers_still_until_it_ends() {
+    let (mut viewer, _) = opened(Some(Timers(true)));
+    assert_eq!(due(&viewer), Some(500));
+    viewer
+        .handle(Command::Print(viewer_core::Printing::Start(a4())))
+        .for_each(drop);
+    assert_eq!(due(&viewer), None, "a print job owes no tick");
+    let during: Vec<Event> = viewer.handle(Command::Tick { millis: 5000 }).collect();
+    assert!(turns(&during).is_empty(), "{during:?}");
+    viewer
+        .handle(Command::Print(viewer_core::Printing::Finish))
+        .for_each(drop);
+    assert_eq!(due(&viewer), Some(500), "the timer resumes where it stood");
+    let after: Vec<Event> = viewer.handle(Command::Tick { millis: 500 }).collect();
+    assert_eq!(turns(&after), vec![1]);
+}
+
+/// A server's form data that arrives while a job prints is §12.7.8's import into the fields the
+/// job is drawing, so it waits for the job's end, is said to wait, and is then imported exactly
+/// as it would have been (ADR 4363).
+#[test]
+fn form_data_arriving_during_a_print_job_waits_for_its_end() {
+    let respond = || {
+        Command::Respond {
+        document: DOCUMENT,
+        answers: viewer_core::Answered::Import,
+        source: "https://example.org/data.fdf".to_owned(),
+        format: pdf_model::action::DataFormat::Fdf,
+        bytes: b"%FDF-1.2\n1 0 obj\n<< /FDF << /Fields [<< /T (Name) /V (Ada) >>] >> >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n".to_vec(),
+    }
+    };
+    let (mut alone, _) = opened(None);
+    // What the import says, which is the same sentence whenever it runs; a render request
+    // carries a token that differs between two viewers and is left out.
+    let unheld: Vec<String> = alone
+        .handle(respond())
+        .filter(|event| matches!(event, Event::Reported { .. }))
+        .map(|event| format!("{event:?}"))
+        .collect();
+    assert!(!unheld.is_empty(), "the import says something");
+
+    let (mut viewer, _) = opened(None);
+    viewer
+        .handle(Command::Print(viewer_core::Printing::Start(a4())))
+        .for_each(drop);
+    let during: Vec<String> = viewer
+        .handle(respond())
+        .map(|event| format!("{event:?}"))
+        .collect();
+    assert!(
+        during.iter().all(|event| !unheld.contains(event)),
+        "nothing of the import happened during the job: {during:?}"
+    );
+    assert!(
+        during.iter().any(|event| event.contains("print job")),
+        "the wait is said: {during:?}"
+    );
+    let ended: Vec<String> = viewer
+        .handle(Command::Print(viewer_core::Printing::Finish))
+        .map(|event| format!("{event:?}"))
+        .collect();
+    for event in &unheld {
+        assert!(ended.contains(event), "{event} after the job: {ended:?}");
+    }
+}

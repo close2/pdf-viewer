@@ -369,3 +369,65 @@ fn a_window_without_a_device_lane_says_it_draws_on_the_processor() {
     drop(window);
     std::fs::remove_file(path).expect("remove fixture");
 }
+
+/// **One printed job is one state of the document** (review 2473-W01 in this window, ADR 4363):
+/// the caller prints what the screen shows, so while a print stands nothing may change the
+/// document in front. §12.4.4.1's `/Dur` does not turn the page on a tick the pump sends anyway,
+/// a file chosen beside it waits, and the tab is not closed; the job's end lets each go.
+#[test]
+fn a_standing_print_holds_the_clock_and_the_tabs_until_it_ends() {
+    let path = std::env::temp_dir().join(format!("quorra-print-hold-{}.pdf", std::process::id()));
+    document_lasting(&path, "0.5");
+    let mut window =
+        Window::open(&path, None, viewer_host::policy::Words::default()).expect("open");
+    window.resize(80, 80, 1.0).expect("resize");
+    let until = Instant::now()
+        .checked_add(Duration::from_secs(10))
+        .expect("bounded deadline");
+    while window.state.anticipated.is_some() && Instant::now() < until {
+        window.tick();
+    }
+    await_face(&mut window, until);
+    window.press(viewer_host::Key::P, viewer_host::Modifiers::NONE);
+    let start = Instant::now();
+    let at = |millis| {
+        start
+            .checked_add(Duration::from_millis(millis))
+            .expect("bounded instant")
+    };
+    assert!(window.presentation_wait(start).is_some(), "presenting");
+    let print = |window: &mut Window| {
+        window.dispatch(Command::Print(viewer_core::Printing::Start(
+            viewer_core::Sheet {
+                media: None,
+                scale: 1.0,
+                page_scale: 1.0,
+            },
+        )));
+        assert!(window.state.printing.is_some(), "the print stands");
+    };
+    print(&mut window);
+    drop(window.turn_the_presentation(at(1000)));
+    assert_eq!(page(&window), 0, "no page turns while the job prints");
+    assert!(!window.close_document(), "the printed tab is not closed");
+    assert_eq!(window.state.documents.len(), 1, "the printed tab stays");
+    window.print_finish().expect("the print stood");
+    assert!(window.state.printing.is_none());
+    drop(window.turn_the_presentation(at(1600)));
+    assert_eq!(page(&window), 1, "the job over, the presentation advances");
+
+    print(&mut window);
+    window.open_beside(&path);
+    assert_eq!(
+        window.state.documents.len(),
+        1,
+        "a file chosen mid-job waits"
+    );
+    window.print_finish().expect("the print stood");
+    while window.state.documents.len() < 2 && Instant::now() < until {
+        window.tick();
+    }
+    assert_eq!(window.state.documents.len(), 2, "the waiting file opens");
+    drop(window);
+    std::fs::remove_file(path).expect("remove fixture");
+}

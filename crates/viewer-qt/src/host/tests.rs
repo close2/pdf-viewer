@@ -885,7 +885,7 @@ fn the_print_path_answers_a_dialogue_without_one_being_on_the_screen() {
     );
 
     host.print_finish();
-    assert!(!host.printing, "§8.11.4.5's revert");
+    assert!(host.state.printing.is_none(), "§8.11.4.5's revert");
     assert_eq!(
         host.print_job().pages,
         0,
@@ -938,7 +938,7 @@ fn a_print_job_stopped_by_the_reader_says_where_it_stopped() {
         last.starts_with("printing was stopped at page 1"),
         "the job's last word names where it stopped: {last:?}"
     );
-    assert!(!host.printing, "§8.11.4.5's revert");
+    assert!(host.state.printing.is_none(), "§8.11.4.5's revert");
 }
 
 /// A document's `dc:title` reaches the title bar through `viewer_host::untrusted`: a right-to-left

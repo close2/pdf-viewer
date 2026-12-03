@@ -163,13 +163,6 @@ pub struct Host {
     /// clause allows one and the person asked for one, so leaving full screen puts back what the
     /// reader had. `o` is the key, in all three hosts since ADR 0526.
     panel_shown: bool,
-    /// Whether §8.11.4.5's print operation is running, which is what this window shows while it is.
-    ///
-    /// RFC 0004 §6's preview is on every page while it stands — Table 167's bit 3 applied to the
-    /// annotations, §8.11.4.5's `Print` event to the layers, §12.5.6.22's watermarks against the
-    /// sheet — and the same key ends it. A build with `QtPrintSupport` opens a dialogue on top of
-    /// it and ends the operation when the job is over (ADR 1203).
-    printing: bool,
     /// What the grant said about the job, for the dialogue that opens on it.
     ///
     /// `None` where none is running. Read once rather than queried per dialogue field, because
@@ -438,7 +431,6 @@ impl Host {
             scale: 1.0,
             // The panel is what this window opens with, and `o` is what takes it away.
             panel_shown: true,
-            printing: false,
             print: None,
             archive_choice: None,
             printed: None,
