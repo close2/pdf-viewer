@@ -74,9 +74,16 @@ impl Document {
         // any of those at the object being loaded, and the resulting recursion is bounded
         // by nothing in the parser, so it is bounded here. Null is what §7.3.10 gives a
         // reference that resolves to nothing, which is what a cycle amounts to.
-        if !self.begin_loading(id.number) {
-            self.record_repair(&repair::REFERENCE_CYCLE, Site::Object(id));
-            return Object::Null;
+        match self.begin_loading(id.number) {
+            Loading::Begun => {}
+            Loading::Cycle => {
+                self.record_repair(&repair::REFERENCE_CYCLE, Site::Object(id));
+                return Object::Null;
+            }
+            Loading::TooDeep => {
+                self.record_repair(&repair::REFERENCE_CHAIN_TOO_DEEP, Site::Object(id));
+                return Object::Null;
+            }
         }
         let (generation, object) = self.load(id).unwrap_or_else(|| {
             // An object the table places at an offset and this reader could not load there or by
@@ -119,7 +126,18 @@ impl Document {
         ObjectId::new(number, self.generation_of(number))
     }
 
-    /// Records that this thread has begun loading `number`, or reports a cycle.
+    /// Records that this thread has begun loading `number`, or reports a cycle or a chain of
+    /// loads past the bound.
+    ///
+    /// # Why the set's length is a bound
+    ///
+    /// The set holds the objects this thread is loading *now*, each inside the load of the one
+    /// before, so its length is how deep the loads are nested. §7.3.8.2 lets a stream's `/Length`
+    /// be an indirect object, and that object may be a stream whose `/Length` is indirect in
+    /// turn; nothing in a file ends such a chain, and each link is several frames of this call
+    /// stack. [`MAX_REFERENCE_DEPTH`], the bound a chain of references meets in [`Self::resolve`],
+    /// is the bound here as well, so twenty thousand chained streams end in §7.3.10's null and a
+    /// repair rather than in an overflowed stack (review 2490, N01; ADR 4329).
     ///
     /// # Why the set is per thread
     ///
@@ -130,11 +148,17 @@ impl Document {
     /// because a first happened to be reading the same object — a wrong answer produced by
     /// timing, which is the one kind this program must not have. Two threads loading one
     /// object duplicate the parse instead, and the cache makes that the last time.
-    pub(super) fn begin_loading(&self, number: u32) -> bool {
-        write(&self.loading)
-            .entry(std::thread::current().id())
-            .or_default()
-            .insert(number)
+    pub(super) fn begin_loading(&self, number: u32) -> Loading {
+        let mut loading = write(&self.loading);
+        let numbers = loading.entry(std::thread::current().id()).or_default();
+        if numbers.contains(&number) {
+            Loading::Cycle
+        } else if numbers.len() >= MAX_REFERENCE_DEPTH {
+            Loading::TooDeep
+        } else {
+            numbers.insert(number);
+            Loading::Begun
+        }
     }
 
     /// Records that this thread has finished loading `number`.
@@ -337,4 +361,15 @@ fn defined_at(generation: u16, id: ObjectId, object: Object) -> Object {
     } else {
         Object::Null
     }
+}
+
+/// What [`Document::begin_loading`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Loading {
+    /// The object is now being loaded on this thread.
+    Begun,
+    /// This thread is already loading it: its loading refers back to itself.
+    Cycle,
+    /// This thread is already [`MAX_REFERENCE_DEPTH`] loads deep.
+    TooDeep,
 }

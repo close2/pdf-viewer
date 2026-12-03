@@ -1252,6 +1252,11 @@ impl<'a> BitReader<'a> {
         self.bit
     }
 
+    /// How many bits are left to read.
+    pub(crate) fn remaining(&self) -> usize {
+        self.data.len().saturating_mul(8).saturating_sub(self.bit)
+    }
+
     /// Reads the next `bits` bits, or `None` past the end of the data.
     ///
     /// A read that starts on a byte and takes whole bytes is those bytes, the most significant

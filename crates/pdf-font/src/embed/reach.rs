@@ -19,7 +19,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::cff::{CHARSTRING_OPERATIONS, bias, small_operand};
+use crate::cff::{CHARSTRING_OPERATIONS, EVALUATOR_STACK, bias, small_operand};
 use crate::upstream_defect::{Defect, unimplemented_type2};
 
 /// How deep subroutine calls nest before the walk stops following: Adobe Technical Note #5177's
@@ -32,7 +32,8 @@ pub(crate) enum Walk {
     /// Every subroutine the charstring reaches was noted.
     Followed,
     /// The charstring does something whose subroutine numbers the walk cannot know, or reads
-    /// more than [`CHARSTRING_OPERATIONS`] operands and operators through its calls.
+    /// more than [`CHARSTRING_OPERATIONS`] operands and operators through its calls, or holds more
+    /// than [`EVALUATOR_STACK`] operands at once.
     Unfollowable,
     /// The charstring ends in the accented-character form of `endchar`.
     Seac(Accented),
@@ -298,6 +299,11 @@ impl<'a> Reached<'a> {
                 .ok_or(Walk::Unfollowable)?;
             at = at.saturating_add(1);
             if let Some((value, next)) = operand(code, at, b0)? {
+                // An operand the evaluator's stack would refuse ends the walk where the
+                // operation budget does (`EVALUATOR_STACK`, review 2492's U12).
+                if machine.stack.len() >= EVALUATOR_STACK {
+                    return Err(Walk::Unfollowable);
+                }
                 machine.stack.push(value);
                 at = next;
                 continue;
@@ -483,7 +489,7 @@ fn operand(code: &[u8], at: usize, b0: u8) -> Result<Option<(f64, usize)>, Walk>
 
 #[cfg(test)]
 mod tests {
-    use super::{CHARSTRING_OPERATIONS, Reached, Walk};
+    use super::{CHARSTRING_OPERATIONS, EVALUATOR_STACK, Reached, Walk};
 
     /// Ten global subroutines, each calling the next `k` times by its biased number.
     fn fan_out(k: usize) -> Vec<Vec<u8>> {
@@ -517,5 +523,22 @@ mod tests {
         );
         assert_eq!(walk(&fan_out(5)), Walk::Unfollowable);
         assert_eq!(walk(&fan_out(3)), Walk::Followed);
+    }
+
+    /// Review 2492's U12: operands past the evaluator's stack end the walk as they end the
+    /// evaluator, rather than being held as far as the operation budget allows; the control holds
+    /// one pair fewer than the stack and is followed.
+    #[test]
+    fn operands_past_the_evaluator_stack_end_the_walk() {
+        // `hstem` takes its operands in pairs, then `endchar`.
+        let charstring = |operands: usize| {
+            let mut charstring = vec![139_u8; operands];
+            charstring.extend([1, 14]);
+            charstring
+        };
+        let none: Vec<&[u8]> = Vec::new();
+        let reached = |charstring: &[u8]| Reached::new(&none, &none).walk(charstring);
+        assert_eq!(reached(&charstring(100_000)), Walk::Unfollowable);
+        assert_eq!(reached(&charstring(EVALUATOR_STACK - 1)), Walk::Followed);
     }
 }

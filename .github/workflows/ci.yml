@@ -338,13 +338,21 @@ jobs:
           cargo install cargo-fuzz --locked
           cargo +nightly fuzz build
 
-      # A short run on every push, seeded from the committed corpus. Not a substitute for a
-      # long campaign, but it catches a regression that reintroduces an easily-reached crash.
+      # A short run on every push. Not a substitute for a long campaign, but it catches a
+      # regression that reintroduces an easily-reached crash. `document` starts from the committed
+      # hostile files, among them one small instance of each of review 2498's four hostile shapes
+      # (`tools/conformance/tests/hostile_shapes.rs` holds them to their builders). Every run has a
+      # memory and a time limit, so an input that allocates without bound or never returns is a
+      # finding libFuzzer reports, not a runner killed without a word (ADR 4325): 2 GiB resident,
+      # a single allocation of 1 GiB, and ten seconds an input.
       - name: Fuzz briefly
         run: |
-          cargo +nightly fuzz run lexer -- -runs=50000 -max_len=1024
-          cargo +nightly fuzz run object -- -runs=50000 -max_len=1024
-          cargo +nightly fuzz run document -- -runs=20000 -max_len=4096
+          limits="-rss_limit_mb=2048 -malloc_limit_mb=1024 -timeout=10"
+          mkdir -p fuzz/corpus/document
+          cp crates/pdf-syntax/tests/hostile/*.pdf fuzz/corpus/document/
+          cargo +nightly fuzz run lexer -- -runs=50000 -max_len=1024 $limits
+          cargo +nightly fuzz run object -- -runs=50000 -max_len=1024 $limits
+          cargo +nightly fuzz run document -- -runs=20000 -max_len=4096 $limits
 
 
   # The two platforms whose confinement does not exist, built and checked rather than

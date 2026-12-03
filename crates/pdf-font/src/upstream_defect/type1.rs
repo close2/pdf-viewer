@@ -7,14 +7,15 @@
 //! them. It keeps an operand stack only as far as a subroutine number, a `seac`'s operands and
 //! the stack depth below an `OtherSubrs` call need it, and it clears the stack wherever the
 //! interpreter does. Whatever it cannot follow — a subroutine the program does not hold, a
-//! multiple master blend, ten levels of calls, the operation budget — ends the walk with the
-//! defects found so far, and the interpreter is asked as before.
+//! multiple master blend, ten levels of calls, the operation budget, a stack the evaluator would
+//! refuse, a `seac` inside a `seac`'s component — ends the walk with the defects found so far, and
+//! the interpreter is asked as before.
 
 use skrifa::raw::ps::cs::CharstringContext;
 use skrifa::raw::ps::type1::Type1Font;
 
 use super::Defect;
-use crate::cff::{CHARSTRING_OPERATIONS, small_operand};
+use crate::cff::{CHARSTRING_OPERATIONS, EVALUATOR_STACK, small_operand};
 
 /// How deep `callsubr` nests before the walk stops following: the Type 1 Font Format's limit of
 /// ten levels for subroutine calls.
@@ -60,6 +61,15 @@ struct Walk<'f> {
     offset_accent: bool,
     /// Whether `setcurrentpoint` has run in such an accent.
     point_set: bool,
+    /// Whether the run is one of a `seac`'s two components.
+    ///
+    /// The Type 1 Font Format's `seac` composes two characters of the font, a base and an accent,
+    /// each by its code in Adobe `StandardEncoding`; it is the accented character, and nothing in
+    /// the format makes a component one too. `read-fonts`' evaluator refuses a `seac` inside a
+    /// component (its own `in_seac`), and a walk that followed one would follow `0 0 0 65 65 seac`
+    /// in glyph `A` into itself until the stack was gone (review 2492, U01), so the walk stops
+    /// there and the evaluator's refusal is the answer.
+    in_seac: bool,
     /// The first defect met.
     defect: Option<Defect>,
     /// What is left of [`CHARSTRING_OPERATIONS`] for the glyph and every call it makes.
@@ -73,24 +83,30 @@ pub(crate) fn defect(charstring: &[u8], font: &Type1Font) -> Option<Defect> {
     if !charstring.iter().any(|byte| matches!(byte, 10 | 12)) {
         return None;
     }
-    let mut walk = Walk {
-        font,
-        stack: Vec::new(),
-        results: Vec::new(),
-        pending: None,
-        sbx: 0.0,
-        offset_accent: false,
-        point_set: false,
-        defect: None,
-        operations: CHARSTRING_OPERATIONS,
-    };
+    let mut walk = Walk::new(font);
     // Whatever the walk ends in, the defect it met on the way is the answer.
     let _ = walk.run(charstring, 0);
     walk.settle(false);
     walk.defect
 }
 
-impl Walk<'_> {
+impl<'f> Walk<'f> {
+    /// A walk of `font`'s glyphs from an empty stack, with the whole operation budget.
+    fn new(font: &'f Type1Font) -> Self {
+        Self {
+            font,
+            stack: Vec::new(),
+            results: Vec::new(),
+            pending: None,
+            sbx: 0.0,
+            offset_accent: false,
+            point_set: false,
+            in_seac: false,
+            defect: None,
+            operations: CHARSTRING_OPERATIONS,
+        }
+    }
+
     /// Notes `defect` unless an earlier one was met.
     fn found(&mut self, defect: Defect) {
         self.defect.get_or_insert(defect);
@@ -150,6 +166,11 @@ impl Walk<'_> {
             };
             if let Some(value) = number {
                 self.settle(false);
+                // An operand the evaluator's stack would refuse ends the walk where the operation
+                // budget does (`EVALUATOR_STACK`, review 2492's U12).
+                if self.stack.len() >= EVALUATOR_STACK {
+                    return Err(Stop);
+                }
                 self.stack.push(value);
                 continue;
             }
@@ -271,6 +292,9 @@ impl Walk<'_> {
     /// stack, the accent placed at `adx − asb` plus the glyph's own side bearing across and `ady`
     /// up, as the interpreter places it.
     fn seac(&mut self, depth: usize) -> Result<(), Stop> {
+        if self.in_seac {
+            return Err(Stop);
+        }
         let achar = self.pop()?;
         let bchar = self.pop()?;
         let ady = self.pop()?;
@@ -282,6 +306,7 @@ impl Walk<'_> {
             .seac_components(codes.0, codes.1)
             .map_err(|_| Stop)?;
         let placed = adx - asb + self.sbx != 0.0 || ady != 0.0;
+        self.in_seac = true;
         for (component, offset) in [(base, false), (accent, placed)] {
             self.stack.clear();
             self.results.clear();
@@ -290,6 +315,7 @@ impl Walk<'_> {
             self.run(component, depth.saturating_add(1))?;
             self.settle(false);
         }
+        self.in_seac = false;
         self.offset_accent = false;
         self.point_set = false;
         Ok(())
@@ -327,3 +353,29 @@ const DIV: u16 = 0x0c0c;
 const CALLOTHERSUBR: u16 = 0x0c10;
 const POP: u16 = 0x0c11;
 const SETCURRENTPOINT: u16 = 0x0c21;
+
+#[cfg(test)]
+mod tests {
+    use skrifa::raw::ps::type1::Type1Font;
+
+    use super::{EVALUATOR_STACK, Walk};
+
+    /// Review 2492's U12: a charstring of a hundred thousand operands and a `callsubr` is held
+    /// only as far as the evaluator's stack, where the walk stops as the evaluator does, rather
+    /// than holding every operand the operation budget allows.
+    #[test]
+    fn operands_past_the_evaluator_stack_end_the_walk() {
+        // `.notdef` as `0 0 hsbw endchar`, which is all the program needs to parse.
+        let data = crate::type1::tests::program_with(&[(".notdef", &[139, 139, 13, 14])], &[]);
+        let font = Type1Font::new(&data).expect("the fixture parses");
+        let mut walk = Walk::new(&font);
+        let mut charstring = vec![139_u8; 100_000];
+        charstring.push(10);
+        assert!(walk.run(&charstring, 0).is_err(), "the walk stops");
+        assert!(
+            walk.stack.len() <= EVALUATOR_STACK,
+            "the walk held {} operands",
+            walk.stack.len()
+        );
+    }
+}

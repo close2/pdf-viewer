@@ -86,6 +86,15 @@ const MAX_ANNOTATION_DEPTH: usize = 16;
 /// An ink annotation's gestures are the largest honest count, one per stroke.
 const MAX_ANNOTATION_ELEMENTS: usize = 1 << 18;
 
+/// How deep the file's elements are read, counted from the root; deeper ones are cut, by name.
+///
+/// XFDF 3.0 nests `<field>` to give a field its fully qualified name, and `MAX_FIELD_DEPTH` bounds
+/// that name; but an unnamed `<fields>` or `<field>` adds nothing to the name, so the name's bound
+/// never saw a file nesting a million of them (review 2496, B12). Four times the name's bound is
+/// room for a path at that bound with an unnamed element around every part and an annotation
+/// beside it, and past it every element is read as one this reader does not know (ADR 4328).
+const MAX_ELEMENT_DEPTH: usize = 4 * MAX_FIELD_DEPTH;
+
 /// What [`read`] owes where a reference names no entity: XML 1.0's Entity Declared constraint
 /// refuses one in a document with no type declaration, and this reader keeps it as the characters
 /// it is written in rather than refuse the import or delete what the file wrote (ADR 3795).
@@ -187,7 +196,11 @@ struct Frame {
     element: Element,
     /// Whether it pushed a partial name onto [`Reader::path`].
     named: bool,
-    /// Where its [`FdfField`] sits in [`Reader::fields`], for a `<field>` that has one.
+    /// Where the innermost recorded [`FdfField`] at or above it sits in [`Reader::fields`].
+    ///
+    /// Carried down from the parent as each element opens, and replaced by a `<field>` that
+    /// records one, so the field a `<value>` belongs to is read from its own frame rather than
+    /// searched for through every open element (review 2496, B12).
     field: Option<usize>,
 }
 
@@ -307,6 +320,16 @@ impl Reader {
     /// An element's name has been read; its attributes have not.
     fn start(&mut self, local: &str) {
         let parent = self.open.last().map(|frame| frame.element);
+        let field = self.open.last().and_then(|frame| frame.field);
+        if self.open.len() >= MAX_ELEMENT_DEPTH {
+            self.owe("elements nested deeper than this reader walks, and they were cut");
+            self.open.push(Frame {
+                element: Element::Other,
+                named: false,
+                field,
+            });
+            return;
+        }
         let element = match parent {
             // Each child of `<annots>` is one annotation, and it and everything under it are
             // captured whole and read by `annotations::read` once the file is done (ADR 1297).
@@ -340,7 +363,7 @@ impl Reader {
         self.open.push(Frame {
             element,
             named: false,
-            field: None,
+            field,
         });
     }
 
@@ -419,8 +442,7 @@ impl Reader {
             }
             Element::Value => self.value = Some(String::new()),
             Element::ValueRichText => {
-                let field = self.open.iter().rev().find_map(|enclosing| enclosing.field);
-                self.rich_value = field.map(|field| RichValue {
+                self.rich_value = frame.field.map(|field| RichValue {
                     field,
                     markup: (offset, offset),
                     has_elements: false,
@@ -428,9 +450,10 @@ impl Reader {
                 });
             }
             Element::Field if frame.named => {
-                let index = self.record();
-                if let Some(frame) = self.open.last_mut() {
-                    frame.field = index;
+                if let Some(index) = self.record()
+                    && let Some(frame) = self.open.last_mut()
+                {
+                    frame.field = Some(index);
                 }
             }
             _ => {}
@@ -456,14 +479,8 @@ impl Reader {
             && let Some(text) = self.value.take()
         {
             // The value belongs to the nearest enclosing `<field>`, which is the one whose name
-            // is innermost on the path.
-            if let Some(index) = self
-                .open
-                .iter()
-                .rev()
-                .find_map(|enclosing| enclosing.field)
-                .filter(|index| *index < self.fields.len())
-            {
+            // is innermost on the path, and which the frame carried down.
+            if let Some(index) = frame.field.filter(|index| *index < self.fields.len()) {
                 self.fields[index].value = Some(pdf_syntax::Object::String(
                     pdf_syntax::text_string::encode_text_string(&text).into(),
                 ));

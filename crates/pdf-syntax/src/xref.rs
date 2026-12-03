@@ -1696,7 +1696,13 @@ fn read_xref_stream(
 
     let (widths, index) = stream_fields(&stream.dict, &mut repaired)?;
 
-    let row = widths.iter().copied().sum::<usize>();
+    // Table 17: "[t]he sum of the items shall be the total length of each entry". A sum no
+    // integer holds describes no entry, so the section is refused and the file is read by its
+    // headers, as a table that cannot be read is; an unchecked sum was a panic under overflow
+    // checks from three integers of the file's (review 2490, N11).
+    let row = widths
+        .iter()
+        .try_fold(0_usize, |sum, width| sum.checked_add(*width))?;
     if row == 0 {
         return None;
     }
@@ -1716,7 +1722,9 @@ fn read_xref_stream(
         // not a repair: the stated count is already clamped non-negative, so the conversion is an
         // arithmetic guard on this reader's total.
         .map(|count| u64::try_from(count.max(0)).unwrap_or(0))
-        .sum();
+        // Saturating, because three counts of `i64::MAX` pass `u64::MAX`, and the total is only
+        // compared with what the data carries, which no saturated total is below (N11's shape).
+        .fold(0, u64::saturating_add);
     // not a repair: the number of records the data carries, this reader's count, not a value the
     // file states.
     let carried = u64::try_from(data.len().checked_div(row).unwrap_or(0)).unwrap_or(u64::MAX);
