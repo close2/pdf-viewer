@@ -159,6 +159,16 @@ impl Carry {
                 }
             }
         }
+        // ISO 14289-1 section 7.2: "Changes in natural language shall be declared." A source whose
+        // catalog `/Lang` the output's catalog does not state has its language moved to the scope
+        // §14.9.2.2 gives a structure element, on each of its elements at the top of the output's
+        // hierarchy that states none of its own — the producer's value, at a narrower scope.
+        if out.get("Lang").is_none()
+            && self.tops.contains(&(element.at, element.source))
+            && let Some(language) = self.languages.get(&element.at)
+        {
+            out.insert(Name::new(&b"Lang"[..]), language.clone());
+        }
         let parent = match element.parent {
             Some(id) => self
                 .placed
