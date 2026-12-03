@@ -17,6 +17,8 @@ impl Rewriter<'_> {
         let mut changed = self.remove_the_annotations(id, out, applied);
         changed |= self.relocate_onto_page(id, out, applied);
         changed |= self.link_to_the_appended_page(id, out);
+        // The structure a removed annotation leaves is the removal's to take (ADR 4371).
+        changed |= self.take_the_removed_structure(id, out);
         changed
     }
 

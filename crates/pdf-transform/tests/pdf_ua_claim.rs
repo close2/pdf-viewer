@@ -19,7 +19,7 @@
 use std::fmt::Write as _;
 
 use pdf_archive::{Flavour, Level, Target};
-use pdf_model::pdfua::{self, Claim, Settlement};
+use pdf_model::pdfua::{self, Claim, Settlement, Unshown};
 use pdf_model::xmp::{PDFUAID, Xmp};
 use pdf_syntax::Document;
 use pdf_syntax::serialize::{ObjectStreams, Streams};
@@ -53,6 +53,26 @@ fn claiming(part: Part, annots: &str) -> Vec<u8> {
 /// Part 2's `Document` is in the PDF 2.0 namespace, which ISO 14289-2 section 8.2.5.2 requires: "The
 /// namespace for that element shall be specified as the PDF 2.0 namespace".
 fn fixture(part: Part, annots: &str, lang: &str, kind: &str) -> Vec<u8> {
+    build(part, annots, lang, kind, Marks::Text)
+}
+
+/// What each page's one marked-content sequence draws.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Marks {
+    /// A word in the standard 14 font Helvetica, which the file does not embed.
+    Text,
+    /// A line, tagged as a `Figure` with an alternate description (ISO 14289-1 section 7.3), so
+    /// that the page shows nothing a font decides and an archival conversion has no font to embed.
+    Line,
+}
+
+/// A two-page document claiming `part`, each page drawing one line inside one `Figure`.
+fn drawn(part: Part) -> Vec<u8> {
+    build(part, "", "en", "Figure", Marks::Line)
+}
+
+/// [`fixture`], with each page's marks.
+fn build(part: Part, annots: &str, lang: &str, kind: &str, marks: Marks) -> Vec<u8> {
     let (header, identification) = match part {
         Part::One => ("%PDF-1.7", "<pdfuaid:part>1</pdfuaid:part>"),
         Part::Two => (
@@ -69,13 +89,28 @@ xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\">\
 {identification}</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>"
     );
     let content = |word: &str| {
-        let body = format!("/P <</MCID 0>> BDC BT /F1 12 Tf 20 100 Td ({word}) Tj ET EMC");
+        let body = match marks {
+            Marks::Text => {
+                format!("/P <</MCID 0>> BDC BT /F1 12 Tf 20 100 Td ({word}) Tj ET EMC")
+            }
+            Marks::Line => "/Figure <</MCID 0>> BDC 0 G 20 20 m 180 180 l S EMC".to_owned(),
+        };
         format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len())
+    };
+    let resources = match marks {
+        Marks::Text => "/Font << /F1 11 0 R >>",
+        Marks::Line => "",
+    };
+    // Part 1 section 7.3: "Figure tags shall include an alternative representation or replacement
+    // text that represents the contents marked with the Figure tag".
+    let alternate = match marks {
+        Marks::Text => "",
+        Marks::Line => "/Alt (A diagonal line) ",
     };
     let page = |contents: u32, parents: u32, extra: &str| {
         format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 11 0 \
-             R >> >> /Contents {contents} 0 R /StructParents {parents} /Tabs /S {extra}>>"
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << {resources} >> \
+             /Contents {contents} 0 R /StructParents {parents} /Tabs /S {extra}>>"
         )
     };
     let annots_entry = if annots.is_empty() {
@@ -108,12 +143,12 @@ xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\">\
              {namespaces}>>"
         ),
         format!("<< /Type /StructElem /S /Document {namespace}/P 6 0 R /K [8 0 R 13 0 R] >>"),
-        format!("<< /Type /StructElem /S /{kind} /P 7 0 R /Pg 3 0 R /K 0 >>"),
+        format!("<< /Type /StructElem /S /{kind} /P 7 0 R /Pg 3 0 R {alternate}/K 0 >>"),
         content("One"),
         content("Two"),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
         "<< /Nums [0 [8 0 R] 1 [13 0 R]] >>".to_owned(),
-        format!("<< /Type /StructElem /S /{kind} /P 7 0 R /Pg 4 0 R /K 0 >>"),
+        format!("<< /Type /StructElem /S /{kind} /P 7 0 R /Pg 4 0 R {alternate}/K 0 >>"),
         "<< /Type /Annot /Subtype /Redact /Rect [15 90 120 120] /P 4 0 R >>".to_owned(),
         "<< /Type /Namespace /NS (http://iso.org/pdf2/ssn) >>".to_owned(),
     ];
@@ -145,14 +180,14 @@ fn pages(text: &str) -> Selection {
     text.parse().expect("a selection")
 }
 
-/// Every operation `doc/todo/81` section 1 lists that this crate performs, by name, over a
-/// document claiming `part`: the archive's target is PDF/A-2b for part 1's PDF 1.7 and PDF/A-4 for
-/// part 2's PDF 2.0, the one ISO 19005 part each header admits.
+/// Every operation `doc/todo/81` section 1 lists that this crate performs, by name, whichever part
+/// the document claims. The archive converts to each of PDF/A-2b, 2u, 2a and 4 whatever the
+/// header: a conversion the target cannot take is a refusal, which writes no claim.
 #[expect(
     clippy::too_many_lines,
     reason = "one list, one entry per operation of doc/todo/81 section 1, read top to bottom"
 )]
-fn operations(part: Part) -> Vec<(&'static str, Plan, bool)> {
+fn operations() -> Vec<(&'static str, Plan, bool)> {
     let names = || "out.pdf".parse().expect("a pattern");
     let attach = |on_page: Option<OnPage>| {
         Plan::Attachments(AttachmentsPlan {
@@ -278,37 +313,38 @@ fn operations(part: Part) -> Vec<(&'static str, Plan, bool)> {
             false,
         ),
         ("update SetInformation Title removed", title(None), false),
-        (
-            "archive",
-            Plan::Archive(ArchivePlan {
-                source: 0,
-                names: names(),
-                target: match part {
-                    Part::One => Target::Two(Level::B),
-                    Part::Two => Target::Four(Flavour::Plain),
-                },
-                authorised: Authorisations::default(),
-                profile: None,
-                press: None,
-                substitute_fonts: true,
-                supplied_fonts: std::collections::BTreeMap::new(),
-                cjk_pack: None,
-                lgc_pack: None,
-                departures: Vec::new(),
-                claim_conformance: false,
-                forms: FormAnswers::default(),
-                derivations: Vec::new(),
-                supplies: Vec::new(),
-                preservations: Vec::new(),
-                annotation_flags: None,
-                resolutions: Vec::new(),
-                tool_outputs: ToolOutputs::new(),
-                external_data: std::collections::BTreeMap::new(),
-                clock: pdf_transform::archive::Clock::System,
-            }),
-            false,
-        ),
+        ("archive 2b", archive(Target::Two(Level::B)), false),
+        ("archive 2u", archive(Target::Two(Level::U)), false),
+        ("archive 2a", archive(Target::Two(Level::A)), false),
+        ("archive 4", archive(Target::Four(Flavour::Plain)), false),
     ]
+}
+
+/// An archival conversion to `target`, authorising nothing.
+fn archive(target: Target) -> Plan {
+    Plan::Archive(ArchivePlan {
+        source: 0,
+        names: "out.pdf".parse().expect("a pattern"),
+        target,
+        authorised: Authorisations::default(),
+        profile: None,
+        press: None,
+        substitute_fonts: true,
+        supplied_fonts: std::collections::BTreeMap::new(),
+        cjk_pack: None,
+        lgc_pack: None,
+        departures: Vec::new(),
+        claim_conformance: false,
+        forms: FormAnswers::default(),
+        derivations: Vec::new(),
+        supplies: Vec::new(),
+        preservations: Vec::new(),
+        annotation_flags: None,
+        resolutions: Vec::new(),
+        tool_outputs: ToolOutputs::new(),
+        external_data: std::collections::BTreeMap::new(),
+        clock: pdf_transform::archive::Clock::System,
+    })
 }
 
 /// Each output a plan wrote, by name.
@@ -380,9 +416,23 @@ fn every_operation_keeps_the_claim_and_the_part_or_names_the_loss() {
         // Page 2's `/Redact` is what `redact` applies; every other operation carries it, so it is
         // tagged nowhere and the input itself fails part 1's section 7.18.1 — the gate reads the input
         // without it for every operation but redaction.
-        for (operation, plan, second) in operations(part) {
+        let mut runs: Vec<(String, Plan, bool, Vec<u8>)> = Vec::new();
+        for (operation, plan, second) in operations() {
             let annots = if operation == "redact" { "14 0 R" } else { "" };
-            let input = claiming(part, annots);
+            // The archive meets a page of text in an unembedded font with a substitute face, and
+            // a page of line art with nothing to embed: both inputs are converted.
+            if operation.starts_with("archive") {
+                runs.push((
+                    format!("{operation} of a line"),
+                    plan.clone(),
+                    second,
+                    drawn(part),
+                ));
+            }
+            runs.push((operation.to_owned(), plan, second, claiming(part, annots)));
+        }
+        for (operation, plan, second, input) in runs {
+            let operation = operation.as_str();
             if operation != "redact" {
                 let read = Document::open(input.clone()).expect("the fixture opens");
                 let claim = Claim::of(&read).expect("the fixture claims a part");
@@ -430,7 +480,7 @@ fn every_operation_keeps_the_claim_and_the_part_or_names_the_loss() {
 /// the viewer's filing does (ADR 2812).
 #[test]
 fn a_file_attached_without_a_description_is_described_by_its_name() {
-    let plan = operations(Part::Two)
+    let plan = operations()
         .into_iter()
         .find(|(operation, ..)| *operation == "attachments --attach")
         .expect("the operation is listed")
@@ -450,7 +500,7 @@ fn a_file_attached_without_a_description_is_described_by_its_name() {
 /// 2505-P05: ISO 14289-1 section 7.1 requires `dc:title`; a title removed takes the claim with it.
 #[test]
 fn a_removed_title_takes_the_claim_with_it() {
-    let plan = operations(Part::One)
+    let plan = operations()
         .into_iter()
         .find(|(operation, ..)| *operation == "update SetInformation Title removed")
         .expect("the operation is listed")
@@ -473,7 +523,7 @@ fn a_removed_title_takes_the_claim_with_it() {
 /// so the holder's claim goes and the report names it.
 #[test]
 fn inserted_pages_take_the_claim_with_them() {
-    let plan = operations(Part::One)
+    let plan = operations()
         .into_iter()
         .find(|(operation, ..)| *operation == "update InsertPages")
         .expect("the operation is listed")
@@ -509,8 +559,8 @@ fn run_two(first: &[u8], second: &[u8], plan: &Plan) -> (Report, Outputs) {
 }
 
 /// The plan `operations` lists under `name`.
-fn operation(part: Part, name: &str) -> Plan {
-    operations(part)
+fn operation(name: &str) -> Plan {
+    operations()
         .into_iter()
         .find(|(operation, ..)| *operation == name)
         .expect("the operation is listed")
@@ -550,13 +600,13 @@ fn split_merge_and_pages_keep_the_claim() {
     for part in [Part::One, Part::Two] {
         let input = claiming(part, "");
         for name in ["split", "pages --rotate"] {
-            let (report, outputs) = run(&input, &operation(part, name), false).expect("it runs");
+            let (report, outputs) = run(&input, &operation(name), false).expect("it runs");
             assert!(!outputs.is_empty(), "{name}");
             for (_, bytes) in &outputs {
                 kept(&report, bytes);
             }
         }
-        let (report, outputs) = run(&input, &operation(part, "merge"), true).expect("it merges");
+        let (report, outputs) = run(&input, &operation("merge"), true).expect("it merges");
         kept(&report, &outputs[0].1);
     }
 }
@@ -582,7 +632,7 @@ fn a_merge_declares_each_sources_language() {
     for part in [Part::One, Part::Two] {
         let english = fixture(part, "", "en-GB", "P");
         let german = fixture(part, "", "de-AT", "P");
-        let (report, outputs) = run_two(&english, &german, &operation(part, "merge"));
+        let (report, outputs) = run_two(&english, &german, &operation("merge"));
         let output = kept(&report, &outputs[0].1);
         let catalog = output.catalog().expect("a catalog");
         assert_eq!(
@@ -626,7 +676,7 @@ fn a_merge_of_different_parts_claims_neither() {
     let (report, outputs) = run_two(
         &claiming(Part::One, ""),
         &claiming(Part::Two, ""),
-        &operation(Part::One, "merge"),
+        &operation("merge"),
     );
     let output = Document::open(outputs[0].1.clone()).expect("it opens");
     assert_eq!(Claim::of(&output), None);
@@ -645,7 +695,7 @@ fn a_merge_of_both_kinds_of_heading_takes_the_claim() {
     let (report, outputs) = run_two(
         &fixture(Part::One, "", "en", "H"),
         &fixture(Part::One, "", "en", "H1"),
-        &operation(Part::One, "merge"),
+        &operation("merge"),
     );
     let output = Document::open(outputs[0].1.clone()).expect("it opens");
     assert_eq!(Claim::of(&output), None);
@@ -691,7 +741,7 @@ fn a_file_attached_on_a_page_is_filed_and_keeps_the_claim() {
     for part in [Part::One, Part::Two] {
         let (report, outputs) = run(
             &claiming(part, ""),
-            &operation(part, "attachments --attach --to-page"),
+            &operation("attachments --attach --to-page"),
             false,
         )
         .expect("it attaches");
@@ -703,4 +753,83 @@ fn a_file_attached_on_a_page_is_filed_and_keeps_the_claim() {
         assert!(annot.get("StructParent").is_some());
         assert!(annot.get("Contents").is_some());
     }
+}
+
+/// Review 2505's G5: a conversion whose every rewrite is neutral to ISO 14289 keeps the claim.
+/// The line-art fixture asks each target for its identification, an output intent for its
+/// `DeviceGray` and, at PDF/A-2, the extension schema describing `pdfuaid` (ISO 19005-2 section
+/// 6.6.2.3.2); none of them reads what ISO 14289 reads.
+#[test]
+fn an_archive_whose_every_rewrite_is_neutral_keeps_the_claim() {
+    for (part, targets) in [
+        (Part::One, vec!["archive 2b", "archive 2u", "archive 2a"]),
+        (Part::Two, vec!["archive 4"]),
+    ] {
+        let input = drawn(part);
+        for name in targets {
+            let (report, outputs) = run(&input, &operation(name), false).expect("it runs");
+            assert_eq!(outputs.len(), 1, "{name}: {:?}", report.refused);
+            if let Some(directory) = std::env::var_os("PDF_UA_ARCHIVE_ARTIFACTS") {
+                let path = std::path::Path::new(&directory).join(format!("line-{name}.pdf"));
+                std::fs::write(path, &outputs[0].1).expect("the artifact is written");
+            }
+            let output = kept(&report, &outputs[0].1);
+            let packet = Xmp::document(&output)
+                .expect("a packet")
+                .expect("a readable packet");
+            assert!(
+                packet
+                    .text("http://www.aiim.org/pdfa/ns/id/", "part")
+                    .is_some(),
+                "{name}: the conversion states its own identification beside the claim"
+            );
+        }
+    }
+}
+
+/// 2505-P09's second half: the claim is never carried into an output that does not meet the part.
+/// The line-art fixture with `/DisplayDocTitle` stated as `null`, which ISO 32000-2 §7.3.9 makes
+/// the entry absent, fails part 1 section 7.1; the archive's rewrites are neutral to the part, so
+/// the output would fail it the same way, and the claim goes with the reason named.
+#[test]
+fn an_archive_of_a_document_that_does_not_meet_its_part_takes_the_claim() {
+    let input = String::from_utf8(drawn(Part::One))
+        .expect("the fixture is text")
+        .replacen("/DisplayDocTitle true", "/DisplayDocTitle null", 1)
+        .into_bytes();
+    let read = Document::open(input.clone()).expect("it opens");
+    let claim = Claim::of(&read).expect("it claims part 1");
+    assert_ne!(pdfua::check(&read, &claim), Vec::new());
+    let (report, outputs) = run(&input, &operation("archive 2b"), false).expect("it runs");
+    assert_eq!(outputs.len(), 1, "{:?}", report.refused);
+    let output = Document::open(outputs[0].1.clone()).expect("it opens");
+    assert_eq!(Claim::of(&output), None);
+    let Settlement::Removed { because, .. } = &report.accessibility[0].settlement else {
+        panic!("{:?}", report.accessibility);
+    };
+    assert_eq!(because, &[Unshown::PartNotMet]);
+}
+
+/// ISO 14289-1 section 6.1: a part 1 file's version "may be any value from 1.0 to 1.7", and
+/// ISO 19005-4 asks for a PDF 2.0 header, so PDF/A-4 takes a part 1 claim with it, named.
+#[test]
+fn an_archive_to_pdf_a_4_takes_a_part_one_claim() {
+    let (report, outputs) =
+        run(&drawn(Part::One), &operation("archive 4"), false).expect("it runs");
+    assert_eq!(outputs.len(), 1, "{:?}", report.refused);
+    let output = Document::open(outputs[0].1.clone()).expect("it opens");
+    assert_eq!(Claim::of(&output), None);
+    let Settlement::Removed { because, .. } = &report.accessibility[0].settlement else {
+        panic!("{:?}", report.accessibility);
+    };
+    assert!(
+        because.iter().any(|reason| matches!(
+            reason,
+            Unshown::ArchivalRewrite {
+                rewrite: "file-header",
+                ..
+            }
+        )),
+        "{because:?}"
+    );
 }

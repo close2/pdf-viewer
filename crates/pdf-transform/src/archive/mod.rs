@@ -132,6 +132,7 @@
 //! keeps nothing. That is the price of the re-validation, and the re-validation is what the
 //! verdict rests on.
 
+mod accessibility;
 mod actions;
 mod actual_text;
 mod as_drawn;
@@ -185,6 +186,7 @@ mod protection;
 mod reader_resources;
 mod recovered;
 mod remedies;
+mod removed_structure;
 mod report;
 mod rewrite;
 mod roles;
@@ -641,7 +643,13 @@ fn run_pass(
     // here, and the identity conversion records nothing in the file's history.
     // A trailer naming no object conforms (§7.3.9 makes the key absent), but the copy would carry
     // the reference on into the archive; the rewrite writes no such key ([`copied_whole`]).
-    if input.verdict() == Verdict::Conforms && recovered_note.is_none() && copied_whole(document) {
+    // A copy carries the source's PDF/UA claim as it stands, so a claim the source does not meet
+    // goes through the conversion instead, which cuts it (ADR 4369).
+    if input.verdict() == Verdict::Conforms
+        && recovered_note.is_none()
+        && copied_whole(document)
+        && accessibility::unshown(document, &BTreeSet::new(), false, plan.target).is_empty()
+    {
         let (mut conversion, _, _) = decide_every_failure(
             plan,
             document,
@@ -1683,14 +1691,17 @@ enum Written {
 
 /// What became of the source's PDF/UA claim in the converted file, settled from the file itself.
 ///
-/// The packet's writer cuts ISO 14289's identification wherever it edits the packet
-/// (`prepare::metadata`), so a converted file claims PDF/UA only where its packet was carried as
-/// the source wrote it. That is the claim kept where the conversion changed nothing, and the
-/// third outcome where it changed something, which is refused rather than written (ADR 4346).
+/// The rewriter cuts ISO 14289's identification from the catalog's packet wherever
+/// [`accessibility::unshown`] names a reason, and keeps it where it names none (ADR 4369). So the
+/// output claims a part only where every rewrite is neutral to it and the source met it; this
+/// reads the claim back, holds a kept one to `pdf_model::pdfua::check` once more, and names the
+/// reasons of a removed one. `rewrites` are the first pass's, and the decisions are read beside
+/// them because a second pass folds its own into the conversion (`settle`).
 fn settle_claim(
     document: &Document,
     bytes: &[u8],
     conversion: &Conversion,
+    rewrites: &BTreeSet<Rewrite>,
 ) -> Result<pdf_model::pdfua::Settlement, Refusal> {
     use pdf_model::pdfua::{Claim, How, Settlement, Unshown};
     let Some(claim) = Claim::of(document) else {
@@ -1701,20 +1712,47 @@ fn settle_claim(
             "the converted file could not be read back for its PDF/UA identification: {error}"
         ))
     })?;
-    let changed = conversion.decided.iter().any(|decided| decided.changed > 0);
+    let mut rewrites = rewrites.clone();
+    rewrites.extend(
+        conversion
+            .decided
+            .iter()
+            .filter_map(|decided| decided.decision.rewrite()),
+    );
+    let because = accessibility::unshown(
+        document,
+        &rewrites,
+        !conversion.photographed.is_empty(),
+        conversion.target,
+    );
     match Claim::of(&output) {
         None => Ok(Settlement::Removed {
             claim,
-            because: vec![Unshown::ArchivalConversion],
+            because: if because.is_empty() {
+                // A pass whose packet carried no identification for a reason this list does not
+                // name: the packet is what it changed.
+                vec![Unshown::ArchivalRewrite {
+                    rewrite: Rewrite::IdentificationSchema.word(),
+                    reads: "the metadata packet, which carries the identification (ISO 14289-1 \
+                            and ISO 14289-2 clause 5)",
+                }]
+            } else {
+                because
+            },
             how: How::Identification,
         }),
-        Some(kept) if !changed => Ok(Settlement::Kept(kept)),
-        Some(kept) => Err(Refusal::Assembly(format!(
-            "the converted file would still claim {} after this conversion rewrote it, and the \
-             rewrites are not shown to keep the part; the claim could not be removed because the \
-             conversion did not edit the metadata packet",
-            kept.name()
-        ))),
+        Some(kept) => {
+            let unmet = pdf_model::pdfua::check(&output, &kept);
+            if because.is_empty() && unmet.is_empty() {
+                Ok(Settlement::Kept(kept))
+            } else {
+                Err(Refusal::Assembly(format!(
+                    "the converted file would still claim {} and does not meet it ({unmet:?}), or \
+                     made rewrites not shown to keep it ({because:?})",
+                    kept.name()
+                )))
+            }
+        }
     }
 }
 
@@ -2197,7 +2235,7 @@ fn apply_the_decisions(
         return Ok(Written::Refused(declined));
     }
 
-    let settlement = settle_claim(document, &bytes, conversion)?;
+    let settlement = settle_claim(document, &bytes, conversion, &wanted)?;
 
     let expanded = plan.names.expand(&Fill {
         ordinal: 1,

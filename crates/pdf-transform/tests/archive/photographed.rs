@@ -375,7 +375,7 @@ fn authorised_by(profile: &str, target: Target) -> Authorisations {
 }
 
 /// A plan converting to `target` under what `profile` authorises.
-fn printing(profile: &str, target: Target) -> pdf_transform::archive::ArchivePlan {
+pub(super) fn printing(profile: &str, target: Target) -> pdf_transform::archive::ArchivePlan {
     let mut plan = a_supplied_font(target, "NotThisFont", &[]);
     plan.authorised = authorised_by(profile, target);
     plan
@@ -898,6 +898,11 @@ fn fonts_photographed_around_are_bounded_and_the_next_keeps_its_refusal() {
 /// sequence, and the second's also names the first page's second sequence through a
 /// marked-content reference.
 fn a_tagged_document_with_a_fault_on_its_first_page(target: Target) -> Vec<u8> {
+    tagged_with_a_fault(target, super::Packet::Identification)
+}
+
+/// [`a_tagged_document_with_a_fault_on_its_first_page`], its catalog's packet `metadata`.
+pub(super) fn tagged_with_a_fault(target: Target, metadata: super::Packet) -> Vec<u8> {
     let kept = "/P <</MCID 0>> BDC BT /F1 12 Tf 10 100 Td (Kept) Tj ET EMC";
     let header = Conforming::part_two().header;
     Conforming {
@@ -932,6 +937,7 @@ fn a_tagged_document_with_a_fault_on_its_first_page(target: Target) -> Vec<u8> {
             "<< /Nums [0 [11 0 R 12 0 R] 1 [12 0 R]] >>".to_owned(),
         ],
         more_pages: vec![7],
+        metadata,
         ..Conforming::default()
     }
     .build()

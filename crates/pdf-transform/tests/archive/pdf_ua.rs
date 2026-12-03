@@ -1,0 +1,178 @@
+//! An archival conversion of a document claiming PDF/UA: what it does to the structure tree where
+//! it removes annotations, and what it says of the claim where it photographs a page (review 2505's
+//! P09 and P10, `doc/todo/81`).
+//!
+//! Each input states ISO 14289-1's identification beside the target's own (ISO 14289-1 clause 5),
+//! and `dc:title` (part 1 section 7.1). The structure is ISO 32000-2 §14.7's: elements naming
+//! content by marked-content identifier and annotations by object reference (§14.7.5.3), and the
+//! parent tree (§14.7.5.4) leading each back.
+
+use super::*;
+use pdf_model::pdfua::{self, Claim, Settlement, Unshown};
+use pdf_syntax::object::{Dictionary, Object};
+
+/// `identification(target)` with ISO 14289-1's identification and a `dc:title` beside it.
+fn claiming_part_one(target: Target) -> String {
+    identification(target).replacen(
+        "xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\">",
+        "xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" \
+         xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\" \
+         xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n<pdfuaid:part>1</pdfuaid:part>\n\
+         <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Links</rdf:li></rdf:Alt></dc:title>",
+        1,
+    )
+}
+
+/// One page drawing a line tagged `Figure`, with three `Link` annotations: object 9 hidden
+/// (`/F 2`), object 10 printed, object 14 never viewed (`/F 32`). The hidden one is the only
+/// content of the `Link` element 12; the one never viewed shares the element 13 with the printed
+/// one. Each annotation's `/StructParent` keys the parent tree's entry for its element.
+fn three_links(target: Target) -> Vec<u8> {
+    let base = match target {
+        Target::Two(_) => Conforming::part_two(),
+        Target::Four(_) => Conforming::default(),
+    };
+    Conforming {
+        target,
+        catalog: "/MarkInfo << /Marked true >> /StructTreeRoot 6 0 R /Lang (en) \
+                  /ViewerPreferences << /DisplayDocTitle true >>"
+            .to_owned(),
+        page: "/StructParents 0 /Tabs /S /Annots [9 0 R 10 0 R 14 0 R]".to_owned(),
+        contents: Some((
+            String::new(),
+            b"/Figure << /MCID 0 >> BDC 0 G 20 20 m 180 180 l S EMC".to_vec(),
+        )),
+        objects: vec![
+            "<< /Type /StructTreeRoot /K 7 0 R /ParentTree 8 0 R /ParentTreeNextKey 4 >>"
+                .to_owned(),
+            "<< /Type /StructElem /S /Document /P 6 0 R /K [11 0 R 12 0 R 13 0 R] >>".to_owned(),
+            "<< /Nums [0 [11 0 R] 1 12 0 R 2 13 0 R 3 13 0 R] >>".to_owned(),
+            "<< /Type /Annot /Subtype /Link /Rect [10 10 50 50] /F 2 /StructParent 1 \
+             /Contents (Hidden) /Border [0 0 0] >>"
+                .to_owned(),
+            "<< /Type /Annot /Subtype /Link /Rect [60 60 90 90] /F 4 /StructParent 2 \
+             /Contents (Shown) /Border [0 0 0] >>"
+                .to_owned(),
+            "<< /Type /StructElem /S /Figure /P 7 0 R /Pg 3 0 R /Alt (A line) /K 0 >>".to_owned(),
+            "<< /Type /StructElem /S /Link /P 7 0 R /Pg 3 0 R /K << /Type /OBJR /Obj 9 0 R >> >>"
+                .to_owned(),
+            "<< /Type /StructElem /S /Link /P 7 0 R /Pg 3 0 R /K [<< /Type /OBJR /Obj 10 0 R >> \
+             << /Type /OBJR /Obj 14 0 R >>] >>"
+                .to_owned(),
+            "<< /Type /Annot /Subtype /Link /Rect [100 100 120 120] /F 32 /StructParent 3 \
+             /Contents (Never viewed) /Border [0 0 0] >>"
+                .to_owned(),
+        ],
+        metadata: Packet::Stated(claiming_part_one(target)),
+        ..base
+    }
+    .build()
+}
+
+/// The items of an element's `/K`, each resolved.
+fn kids(document: &Document, element: &Dictionary) -> Vec<Object> {
+    match document.get_key(element, "K") {
+        Object::Array(items) => items.iter().map(|item| document.resolve(item)).collect(),
+        Object::Null => Vec::new(),
+        single => vec![document.resolve(&single)],
+    }
+}
+
+/// The annotation an object reference names, by its `/Contents`.
+fn named(document: &Document, reference: &Object) -> Option<String> {
+    let reference = reference.as_dict()?;
+    let annotation = document.resolve(reference.get("Obj")?);
+    let contents = document.get_key(annotation.as_dict()?, "Contents");
+    Some(String::from_utf8_lossy(contents.as_string()?).into_owned())
+}
+
+/// 2505-P10: ISO 32000-2 Table 358 makes an object reference's `/Obj` "\[t]he referenced object",
+/// so an annotation the archive removes from its page takes its object reference out of the tree,
+/// the element that held nothing else, and its parent-tree entry; ISO 14289-1 section 7.18.1 then
+/// reads the tree of what the page still shows.
+#[test]
+fn an_annotation_the_archive_removes_leaves_the_structure_tree_with_it() {
+    let target = Target::Two(Level::B);
+    let source = three_links(target);
+    let (report, output) = convert(
+        &source,
+        target,
+        Authorisations {
+            hidden_annotation: true,
+            ..Authorisations::default()
+        },
+    );
+    let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+    // veraPDF reads the output as evidence outside the tree, never as the test's verdict.
+    if let Some(directory) = std::env::var_os("PDF_UA_ARCHIVE_ARTIFACTS") {
+        let path = std::path::Path::new(&directory).join("three-links-2b.pdf");
+        std::fs::write(path, &output).expect("the artifact is written");
+    }
+    let held = Document::open_with_limits(output, Limits::DEFAULT).expect("it opens");
+    let catalog = held.catalog().expect("a catalog");
+    let root = held.resolve(&held.get_key(&catalog, "StructTreeRoot"));
+    let root = root.as_dict().expect("the structure tree is kept");
+    let document_element = held.resolve(&held.get_key(root, "K"));
+    let elements = kids(&held, document_element.as_dict().expect("an element"));
+    let types: Vec<String> = elements
+        .iter()
+        .map(|element| {
+            let element = element.as_dict().expect("an element");
+            String::from_utf8_lossy(
+                held.get_key(element, "S")
+                    .as_name()
+                    .expect("a type")
+                    .as_bytes(),
+            )
+            .into_owned()
+        })
+        .collect();
+    assert_eq!(types, ["Figure", "Link"], "the emptied Link element went");
+    let link = elements[1].as_dict().expect("an element");
+    let shown: Vec<Option<String>> = kids(&held, link)
+        .iter()
+        .map(|item| named(&held, item))
+        .collect();
+    assert_eq!(shown, [Some("Shown".to_owned())]);
+    // The parent tree keeps the keys of what is still drawn: the page's and the shown link's.
+    let parents = held.resolve(&held.get_key(root, "ParentTree"));
+    let Object::Array(numbers) = held.get_key(parents.as_dict().expect("a parent tree"), "Nums")
+    else {
+        panic!("the parent tree is one leaf, as the source's was");
+    };
+    let keys: Vec<i64> = numbers
+        .iter()
+        .step_by(2)
+        .filter_map(Object::as_integer)
+        .collect();
+    assert_eq!(keys, [0, 2]);
+    // Every rewrite the conversion made is neutral to the part, so the claim stays and is met.
+    let claim = Claim::of(&held).expect("the claim is kept");
+    assert_eq!(pdfua::check(&held, &claim), Vec::new());
+    assert!(matches!(
+        report.accessibility[0].settlement,
+        Settlement::Kept(_)
+    ));
+}
+
+/// 2505-P09: a photographed page's text is stated nowhere in the file (the page is photographed
+/// only where no reader can name it), so no alternate description of the photograph can be
+/// written without inventing it, and the elements that named the page's content are gone (ISO
+/// 14289-1 section 7.1, section 7.3). The claim goes, and the loss names the photograph.
+#[test]
+fn a_photographed_page_takes_the_claim_and_names_the_photograph() {
+    let target = Target::Two(Level::B);
+    let source =
+        photographed::tagged_with_a_fault(target, Packet::Stated(claiming_part_one(target)));
+    let (report, output) =
+        convert_with_plan(&source, &photographed::printing("as-if-printed", target));
+    let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+    assert_eq!(conversion(&report).photographed.len(), 1);
+    let held = Document::open_with_limits(output, Limits::DEFAULT).expect("it opens");
+    assert_eq!(Claim::of(&held), None, "the claim is not carried");
+    let Settlement::Removed { because, .. } = &report.accessibility[0].settlement else {
+        panic!("{:?}", report.accessibility);
+    };
+    assert!(because.contains(&Unshown::PagePhotographed), "{because:?}");
+}

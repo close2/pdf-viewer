@@ -43,10 +43,11 @@ use super::jpeg2000::Specifications;
 use super::prepare::{
     Amended, Appearances, Cleaned, DefaultCmyk, ExtraAppearanceStates, FieldAppearances,
     FieldsDescribed, ForbiddenAnnotations, Fresh, Headers, HiddenAnnotations, Intent, Metadata,
-    Prepared, Respelled, SchemasDescribed,
+    Prepared, Respelled, SchemasDescribed, metadata_stream,
 };
 use super::preserve::Composed;
 use super::reader_resources::ReaderResources;
+use super::removed_structure::RemovedStructure;
 use super::signatures::{ForeignHandlers, Signatures, Site};
 use super::sites::{
     self, AppearanceStates, ColorantEntries, CompletedOrders, DescriptorSets, PageResources,
@@ -2195,7 +2196,9 @@ pub(super) fn convert(
 ) -> Result<Converted, Refusal> {
     let root = crate::optimize::catalog_of(document)?;
     let sites = Sites::of(document, root, wanted);
-    let rewriter = Rewriter::of(document, target, wanted, sites, remedies, prepared);
+    let mut rewriter = Rewriter::of(document, target, wanted, sites, remedies, prepared);
+    rewriter.removed_structure = removed_structure(document, wanted, prepared)?;
+    rewriter.claim_cut = claim_cut(document, target, wanted, prepared);
     let mut applied = BTreeMap::new();
 
     let mut assembly = Assembly::new(vec![document]);
@@ -2239,6 +2242,50 @@ pub(super) fn convert(
     Ok(Converted { bytes, applied })
 }
 
+/// The annotations this conversion takes off their pages, and what the structure tree loses with
+/// them (`super::removed_structure`, review 2505's P10).
+fn removed_structure(
+    document: &Document,
+    wanted: &BTreeSet<Rewrite>,
+    prepared: &Prepared,
+) -> Result<RemovedStructure, Refusal> {
+    let mut removed = BTreeSet::new();
+    if wanted.contains(&Rewrite::ForbiddenAnnotationRemoved)
+        && let Ok(forbidden) = &prepared.forbidden_annotations
+    {
+        removed.extend(forbidden.at.iter().copied());
+    }
+    if (wanted.contains(&Rewrite::HiddenAnnotationRemoved)
+        || wanted.contains(&Rewrite::AnnotationFlagsByShape))
+        && let Ok(hidden) = &prepared.hidden_annotations
+    {
+        removed.extend(hidden.at.iter().copied());
+    }
+    RemovedStructure::of(document, removed).map_err(|reason| Refusal::Assembly(reason.to_owned()))
+}
+
+/// The catalog's metadata stream and why ISO 14289's identification is cut from it, where the
+/// document claims a part and this conversion does not show it keeps it (ADR 4369).
+fn claim_cut(
+    document: &Document,
+    target: Target,
+    wanted: &BTreeSet<Rewrite>,
+    prepared: &Prepared,
+) -> Option<(ObjectId, Vec<pdf_model::pdfua::Unshown>)> {
+    let photographed = prepared
+        .substitutes
+        .as_ref()
+        .is_ok_and(|substitutes| !substitutes.photographs.is_empty());
+    let because = super::accessibility::unshown(document, wanted, photographed, target);
+    if because.is_empty() {
+        return None;
+    }
+    // not a repair: a document with no catalog names no packet, and so claims nothing.
+    let catalog = document.catalog().ok()?;
+    let at = catalog.get("Metadata").and_then(Object::as_reference)?;
+    Some((at, because))
+}
+
 impl<'a> Rewriter<'a> {
     /// The rewriter for one conversion: what was wanted, and each preparation's result where it
     /// succeeded.
@@ -2265,6 +2312,8 @@ impl<'a> Rewriter<'a> {
             added: prepared.added(),
             intent: prepared.intent.as_ref().ok(),
             metadata: prepared.metadata.as_ref().ok(),
+            claim_cut: None,
+            removed_structure: RemovedStructure::default(),
             default_cmyk: prepared.default_cmyk.as_ref().ok(),
             default_rgb: prepared.default_rgb.as_ref().ok(),
             default_gray: prepared.default_gray.as_ref().ok(),
@@ -2618,7 +2667,15 @@ fn enter(
     // [`Spare`] is what keeps its number from colliding with one the source uses.
     if let Some(added) = rewriter.added.get(&id) {
         let placed = assembly.replace(0, id)?;
-        replaced.push((id, rewriter.define_in_added(id, added.clone(), applied)));
+        // An element or a parent-tree node another preparation wrote — the photographed page's
+        // pruned element, the rebuilt parent tree — loses what a removed annotation takes too.
+        let mut added = added.clone();
+        if let Object::Dictionary(dict) = &mut added {
+            rewriter
+                .removed_structure
+                .edit(rewriter.document, id, dict, false);
+        }
+        replaced.push((id, rewriter.define_in_added(id, added, applied)));
         queue.push_back(id);
         return Ok(Some(placed));
     }
@@ -3272,6 +3329,11 @@ struct Rewriter<'a> {
     intent: Option<&'a Intent>,
     /// The metadata stream to write, where one is being written.
     metadata: Option<&'a Metadata>,
+    /// The catalog's metadata stream, where ISO 14289's identification is cut from what is
+    /// written there, and why (`super::accessibility`, ADR 4369).
+    claim_cut: Option<(ObjectId, Vec<pdf_model::pdfua::Unshown>)>,
+    /// What the structure tree loses with the annotations this conversion removes (ADR 4371).
+    removed_structure: RemovedStructure,
     /// The `/DefaultCMYK` to write, where one is being written.
     default_cmyk: Option<&'a DefaultCmyk>,
     /// The `/DefaultRGB` to write, where one is being written (`doc/adr/2114`).
@@ -3471,6 +3533,66 @@ struct Rewriter<'a> {
 impl Rewriter<'_> {
     /// What becomes of one object.
     fn rewrite(
+        &self,
+        id: ObjectId,
+        value: &Object,
+        applied: &mut BTreeMap<Rewrite, usize>,
+    ) -> Rewritten {
+        let rewritten = self.rewrite_object(id, value, applied);
+        match &self.claim_cut {
+            Some((at, because)) if *at == id => self.without_the_claim(value, rewritten, because),
+            _ => rewritten,
+        }
+    }
+
+    /// What the structure tree loses with the annotations removed, written into `out`
+    /// (`super::removed_structure`).
+    fn take_the_removed_structure(&self, id: ObjectId, out: &mut Dictionary) -> bool {
+        self.removed_structure
+            .edit(self.document, id, out, id == self.sites.catalog)
+    }
+
+    /// The catalog's metadata stream as every other writer left it, with ISO 14289's
+    /// identification cut from its packet and every other byte kept (`pdf_model::pdfua`).
+    ///
+    /// The packet writers before this one write an unfiltered packet (`metadata_stream`); a
+    /// stream only re-encoded, or not rewritten at all, is read as the source decodes it.
+    fn without_the_claim(
+        &self,
+        source: &Object,
+        rewritten: Rewritten,
+        because: &[pdf_model::pdfua::Unshown],
+    ) -> Rewritten {
+        let (dict, packet) = match &rewritten {
+            Rewritten::Changed(Object::Stream(stream)) if stream.dict.get("Filter").is_none() => {
+                (stream.dict.clone(), stream.data.to_vec())
+            }
+            Rewritten::Changed(Object::Stream(stream)) => {
+                let Object::Stream(held) = source else {
+                    return rewritten;
+                };
+                let Some(packet) = self.document.decoded_stream_data(held) else {
+                    return rewritten;
+                };
+                (stream.dict.clone(), packet.to_vec())
+            }
+            Rewritten::Carried => {
+                let Object::Stream(held) = source else {
+                    return rewritten;
+                };
+                let Some(packet) = self.document.decoded_stream_data(held) else {
+                    return rewritten;
+                };
+                (held.dict.clone(), packet.to_vec())
+            }
+            Rewritten::Changed(_) => return rewritten,
+        };
+        let (packet, _) = pdf_model::pdfua::settle_packet(&packet, because);
+        Rewritten::Changed(metadata_stream(&dict, &packet))
+    }
+
+    /// [`Self::rewrite`]'s object, before the claim is settled.
+    fn rewrite_object(
         &self,
         id: ObjectId,
         value: &Object,
