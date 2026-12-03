@@ -1,6 +1,6 @@
 [package]
 name = "inherited-descriptors"
-description = "A confined helper's unsafe in one place: the first statement that closes every descriptor it inherited past the standard three (ADRs 1945, 3361), and the mapping of a stream's shared-memory ring (ADRs 3513, 3515)."
+description = "A confined helper's unsafe in one place: the first statement that closes every descriptor it inherited past the standard three (ADRs 1945, 3361), the mapping of a stream's shared-memory ring (ADRs 3513, 3515), and the close of a descriptor a decoder worker owns (ADR 4304)."
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true

@@ -3,10 +3,11 @@
 //! [`inherited_descriptors::keep_only_the_standard_descriptors`] is a safe function whose soundness
 //! rests on a position — `main`'s first statement, before anything owns a descriptor past the
 //! three — which no type can state. So this file states it, as `viewer-qt`'s `unsafe_position.rs`
-//! states its own crate's position: the crate lifts the denial once, on the close, whose one
-//! `unsafe` is the one call; every source in the tree that names the crate is a helper program
-//! whose root forbids `unsafe` and whose `main` calls it first, or the transport that maps a
-//! stream's ring; and the ring's mapping lifts it twice, once for each side's copy (ADR 3515).
+//! states its own crate's position: the crate lifts the denial twice, on the first statement's
+//! close and on [`inherited_descriptors::give_back`]'s, each `unsafe` the one call; every source in
+//! the tree that names the crate is a helper program whose root forbids `unsafe` and whose `main`
+//! calls it first, or one of [`MAPPERS`], which map shared memory or give a decoder's descriptor
+//! back; and the ring's mapping lifts it twice, once for each side's copy (ADR 3515).
 //!
 //! What the close *does* is asked of a running worker by `pdf-sandbox`'s
 //! `tests/inherited_descriptors.rs`.
