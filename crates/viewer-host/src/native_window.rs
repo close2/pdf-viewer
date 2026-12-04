@@ -584,6 +584,16 @@ impl WindowState {
         Self { archive, ..self }
     }
 
+    /// The same state, its document-chosen requests sent through the proxy `--proxy` configured,
+    /// each once a person agreed to it (`doc/questions/A1845`, ADR 4501).
+    #[must_use]
+    pub fn proxied(self, proxy: Option<crate::submit::reach::Proxy>) -> Self {
+        Self {
+            submitter: crate::submit::Submitter::through(proxy),
+            ..self
+        }
+    }
+
     /// The same state, its sounds played by `hearing`'s player: what the launch told the core
     /// (ADR 3417).
     #[must_use]

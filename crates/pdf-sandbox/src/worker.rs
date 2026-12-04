@@ -70,8 +70,8 @@ pub fn serve() -> Result<(), std::io::Error> {
                     protocol::encode_error(&format!("request kind {} is not defined", wire.kind))
                 }
             };
-            // Given back before the answer, so that the parent's write seal finds no mapping and no
-            // descriptor of this process left on it (`crate::region`).
+            // Given back before the answer, so that no descriptor of this process is left on the
+            // region the parent reads and keeps (`crate::region`).
             if let Some((object, _)) = region {
                 inherited_descriptors::give_back(object)?;
             }
@@ -104,7 +104,11 @@ fn answer_into(
     match answer(request, admitted) {
         Ok(decoded) => {
             let mut mapping = region.and_then(|(object, length)| {
-                inherited_descriptors::shared_mapping::Writer::map(object.as_raw_fd(), *length).ok()
+                inherited_descriptors::shared_mapping::Writer::map_populated(
+                    object.as_raw_fd(),
+                    *length,
+                )
+                .ok()
             });
             let response = protocol::encode_response_into(&decoded, mapping.as_mut());
             drop(mapping);

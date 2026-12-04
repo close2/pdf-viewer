@@ -80,6 +80,8 @@ pub struct Launch {
     anticipated: crate::Loading<(Viewer, Vec<Event>)>,
     /// The conversion `--archive` chose, kept for the window's archive key (ADR 1954).
     archive: Option<viewer_core::Archiving>,
+    /// The proxy `--proxy` configured, kept for the window's submitter (ADR 4501).
+    proxy: Option<crate::submit::reach::Proxy>,
     /// The reader's words for whom it believes, kept for the trusted lists' fetch (ADR 2886).
     trusting: crate::Trusting,
     /// The annotation author and the memo budget the words stated, which the window's dialogue
@@ -131,6 +133,7 @@ impl Launch {
         let ahead = crate::Ahead::page_sized();
         let drawing_ahead = ahead.clone();
         let archive = reader.archive.clone();
+        let proxy = reader.proxy.clone();
         let trusting = reader.trusting();
         let preferences = crate::Preferences::stated(&reader);
         let (refusals, refused) = match refusals {
@@ -188,6 +191,7 @@ impl Launch {
             ahead,
             anticipated,
             archive,
+            proxy,
             trusting,
             preferences,
             refused,
@@ -214,6 +218,7 @@ impl Launch {
             self.settings,
         )
         .archiving(self.archive)
+        .proxied(self.proxy)
         .trusting(self.trusting)
         .preferring(self.preferences)
         .heard_by(self.hearing)

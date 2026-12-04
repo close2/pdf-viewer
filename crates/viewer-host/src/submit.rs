@@ -68,6 +68,14 @@
 //! agreed to ([`Submitter::resend`]). A revocation location a certificate names is refused by
 //! name and never asked about, since nobody reading a document can judge a certification
 //! authority's address.
+//!
+//! **A proxy is used only where the reader configured one with [`reach::PROXY`]**
+//! (`doc/questions/A1845`, ADR 4501), and never from `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`. A
+//! proxy resolves the host on its own side, so through one the address check cannot be made: each
+//! submission, import and signature policy is then asked about with the proxy named as the address
+//! reached ([`Unreached::proxy`]), at every level but `refuse`, and sent through it only once the
+//! person agreed ([`reach::Reach::Proxied`]). A revocation location stays on the checked path
+//! without the proxy, refused at a reserved address as before.
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -136,6 +144,15 @@ pub enum TransmitError {
         url: String,
         /// Every address the host resolved to that was not admitted.
         found: Vec<reach::Found>,
+    },
+    /// Nothing was sent, because the request would go through the proxy the reader configured and
+    /// the person has not yet agreed to it ([`Unreached::question`]).
+    #[error("{url} was not sent: it would go through the proxy at {}", proxy.reached())]
+    Proxied {
+        /// The URL as composed.
+        url: String,
+        /// The proxy it would go through.
+        proxy: reach::Proxy,
     },
     /// The host did not resolve.
     #[error("{url} names a host that did not resolve: {why}")]
@@ -458,8 +475,11 @@ fn checked_agent(
         refusal,
     })?;
     let Some((reach, lookup)) = reach else {
-        return agent(secure, None);
+        return agent(secure, Through::Machine);
     };
+    if let reach::Reach::Proxied(proxy) = reach {
+        return agent(secure, Through::Proxy(proxy));
+    }
     // RFC 9110 sections 4.2.1 and 4.2.2: port 80 for `http` and 443 for `https` where none is
     // written.
     let port = port.unwrap_or(if secure { 443 } else { 80 });
@@ -474,7 +494,18 @@ fn checked_agent(
                 found,
             },
         })?;
-    agent(secure, Some(addresses))
+    agent(secure, Through::Pinned(addresses))
+}
+
+/// How an agent reaches the host a URL names.
+enum Through<'a> {
+    /// Connected to these addresses, which [`reach::resolve`] checked, through no proxy.
+    Pinned(Vec<std::net::SocketAddr>),
+    /// Through the proxy the reader configured and the person agreed to, which resolves the host.
+    Proxy(&'a reach::Proxy),
+    /// As the HTTP client does by itself, through any proxy this machine's environment names: a
+    /// trusted list's URL, which no document chose.
+    Machine,
 }
 
 /// What came back, with the body read to at most [`RESPONSE_LIMIT`] bytes.
@@ -514,14 +545,11 @@ fn answered(
 /// and an agent held from startup would read the trust store before page one — `CLAUDE.md` section
 /// 2's rule. The store is read only for `https`, which is the only scheme that needs it.
 ///
-/// `pinned` is the addresses [`reach::resolve`] checked: the agent connects to them and to nothing
-/// it resolves itself, and **through no proxy**, because a proxy resolves the name on its own side
-/// and the check would then be of an address nothing connects to (ADR 4436 prices this for a
-/// reader whose network requires one).
-fn agent(
-    secure: bool,
-    pinned: Option<Vec<std::net::SocketAddr>>,
-) -> Result<ureq::Agent, TransmitError> {
+/// [`Through::Pinned`] is the addresses [`reach::resolve`] checked: the agent connects to them and
+/// to nothing it resolves itself, and **through no proxy**, the environment's included, because a
+/// proxy resolves the name on its own side and the check would then be of an address nothing
+/// connects to (ADR 4436). [`Through::Proxy`] is the one proxy a person agreed to (ADR 4501).
+fn agent(secure: bool, through: Through<'_>) -> Result<ureq::Agent, TransmitError> {
     let mut config = ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
         .max_redirects(0)
@@ -550,13 +578,22 @@ fn agent(
                 .build(),
         );
     }
-    Ok(match pinned {
-        Some(addresses) => ureq::Agent::with_parts(
+    Ok(match through {
+        Through::Pinned(addresses) => ureq::Agent::with_parts(
             config.proxy(None).build(),
             ureq::unversioned::transport::DefaultConnector::default(),
             reach::Pinned(addresses),
         ),
-        None => config.build().new_agent(),
+        Through::Proxy(proxy) => {
+            let client = proxy.client().map_err(|error| {
+                TransmitError::Network(format!(
+                    "the proxy at {} could not be used: {error}",
+                    proxy.reached()
+                ))
+            })?;
+            config.proxy(Some(client)).build().new_agent()
+        }
+        Through::Machine => config.build().new_agent(),
     })
 }
 
@@ -616,13 +653,18 @@ struct Request {
 }
 
 /// A request stopped before anything was sent, because its host resolved to addresses that are
-/// not on the public internet: what [`Reply::Ask`] asks about (`doc/questions/A1755`, ADR 4436).
+/// not on the public internet (`doc/questions/A1755`, ADR 4436), or because it would go through the
+/// proxy the reader configured (`doc/questions/A1845`, ADR 4501): what [`Reply::Ask`] asks about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unreached {
     /// The request, kept whole to be sent again.
     request: Request,
-    /// The addresses the question names, which [`Submitter::resend`] then admits.
+    /// The addresses the question names, which [`Submitter::resend`] then admits; empty where the
+    /// request was stopped for its proxy.
     found: Vec<reach::Found>,
+    /// The proxy the question names as the address reached, which [`Submitter::resend`] then
+    /// sends through.
+    through: Option<reach::Proxy>,
 }
 
 impl Unreached {
@@ -642,6 +684,12 @@ impl Unreached {
     #[must_use]
     pub fn found(&self) -> &[reach::Found] {
         &self.found
+    }
+
+    /// The proxy the request would go through, where that is what stopped it.
+    #[must_use]
+    pub const fn proxy(&self) -> Option<&reach::Proxy> {
+        self.through.as_ref()
     }
 
     /// What the question's window is called by: the subject of the request it stopped.
@@ -671,8 +719,32 @@ impl Unreached {
     /// **Asked at every level but `refuse`**, `send` included, because the levels were set about
     /// servers on the internet: a document reaching this machine's own services or its local
     /// network is a different act, and at `warn` and `send` nobody would otherwise see the URL.
+    ///
+    /// Through a proxy, the question names **the proxy as the address reached**: this program
+    /// connects to it and to nothing else, and where the proxy sends the request is the proxy's
+    /// network's to decide, which is why it is asked every time rather than checked.
     #[must_use]
     pub fn question(&self) -> crate::restriction::Question {
+        if let Some(proxy) = &self.through {
+            return crate::restriction::Question {
+                reasons: format!(
+                    "{} {} through the proxy at {} — the address this program reaches. The proxy \
+                     looks up the host on its own network, so this program cannot tell whether it \
+                     leads to the public internet or to a service near the proxy.",
+                    self.act(),
+                    self.request.url,
+                    proxy.reached(),
+                ),
+                choice: format!(
+                    "This is asked whatever the level for sending to a server is, unless it is {}. \
+                     \"{}\" sends it through {} this once; \"{}\" sends nothing.",
+                    crate::policy::Submissions::Refuse.as_str(),
+                    crate::restriction::GO_AHEAD,
+                    proxy.reached(),
+                    crate::restriction::DO_NOT,
+                ),
+            };
+        }
         crate::restriction::Question {
             reasons: format!(
                 "{} {}, whose host is {} — on this machine or the network it is on, not on the \
@@ -701,6 +773,16 @@ impl Unreached {
     /// the reason the question could not be put.
     #[must_use]
     pub fn declined(&self, why: &str) -> crate::Said {
+        if let Some(proxy) = &self.through {
+            return crate::Said::with(
+                format!(
+                    "{} was not sent through the proxy at {} — {why}",
+                    self.request.url,
+                    proxy.reached()
+                ),
+                self.request.warned.as_ref(),
+            );
+        }
         crate::Said::with(
             format!(
                 "{} was not sent: its host is {} — {why}",
@@ -958,6 +1040,19 @@ impl Returned {
                         warned: self.warned,
                     },
                     found,
+                    through: None,
+                }))
+            }
+            (asked, Err(TransmitError::Proxied { url, proxy })) => {
+                Reply::Ask(Box::new(Unreached {
+                    request: Request {
+                        document: self.document,
+                        asked,
+                        url,
+                        warned: self.warned,
+                    },
+                    found: Vec::new(),
+                    through: Some(proxy),
                 }))
             }
             // Both halves are the policy module's, which says every outcome — a failure to
@@ -994,7 +1089,7 @@ impl Returned {
 /// follows up with [`Unreached::ended`].
 fn ends_unanswered(answer: &Result<Response, TransmitError>) -> bool {
     match answer {
-        Err(TransmitError::Reserved { .. }) => false,
+        Err(TransmitError::Reserved { .. } | TransmitError::Proxied { .. }) => false,
         Ok(response) => form_data(response).is_none(),
         Err(_) => true,
     }
@@ -1012,6 +1107,9 @@ pub struct Submitter {
     receiver: Receiver<Returned>,
     /// How many threads have not answered yet.
     outstanding: usize,
+    /// The proxy [`reach::PROXY`] configured, which every request but a revocation fetch is asked
+    /// about and then sent through; `None` by default (`doc/questions/A1845`).
+    proxy: Option<reach::Proxy>,
 }
 
 impl Default for Submitter {
@@ -1029,6 +1127,18 @@ impl Submitter {
             sender,
             receiver,
             outstanding: 0,
+            proxy: None,
+        }
+    }
+
+    /// A submitter that sends through `proxy`, the one [`reach::PROXY`] configured: each request
+    /// but a revocation fetch is asked about first, the proxy named as the address it reaches
+    /// (ADR 4501). `None` is [`Self::new`].
+    #[must_use]
+    pub fn through(proxy: Option<reach::Proxy>) -> Self {
+        Self {
+            proxy,
+            ..Self::new()
         }
     }
 
@@ -1170,9 +1280,14 @@ impl Submitter {
         unreached: Unreached,
         wake: Option<Box<dyn Fn() + Send>>,
     ) -> Result<(), String> {
-        let agreed = unreached.found.iter().map(|found| found.address).collect();
+        let reach = match unreached.through {
+            Some(proxy) => reach::Reach::Proxied(proxy),
+            None => {
+                reach::Reach::Agreed(unreached.found.iter().map(|found| found.address).collect())
+            }
+        };
         let url = unreached.request.url.clone();
-        self.start(unreached.request, reach::Reach::Agreed(agreed), wake)
+        self.start(unreached.request, reach, wake)
             .map_err(|error| format!("{url}: no thread to send it on: {error}"))
     }
 
@@ -1190,12 +1305,25 @@ impl Submitter {
             Asked::Policy(_) => "fetch-policy",
             Asked::Revocation => "fetch-revocation",
         };
+        // A request not yet agreed to goes no further than the question where a proxy is
+        // configured; a revocation location is never sent through it, and stays on the checked
+        // path where a reserved address is refused rather than asked about (ADR 4501).
+        let unasked_proxy =
+            if reach == reach::Reach::Public && !matches!(request.asked, Asked::Revocation) {
+                self.proxy.clone()
+            } else {
+                None
+            };
         std::thread::Builder::new()
             .name(name.to_owned())
             .spawn(move || {
-                let answer = match &request.asked {
-                    Asked::Submission(submission) => transmit(submission, &reach),
-                    Asked::Import(_) | Asked::Policy(_) | Asked::Revocation => {
+                let answer = match (&request.asked, unasked_proxy) {
+                    (_, Some(proxy)) => Err(TransmitError::Proxied {
+                        url: request.url.clone(),
+                        proxy,
+                    }),
+                    (Asked::Submission(submission), None) => transmit(submission, &reach),
+                    (Asked::Import(_) | Asked::Policy(_) | Asked::Revocation, None) => {
                         fetch(&request.url, &reach)
                     }
                 };
@@ -1282,8 +1410,21 @@ pub fn keep_answer(bytes: &[u8]) -> Result<std::path::PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Reply, Response, reply};
+    use super::{Reply, Response, Through, agent, reach, reply};
     use pdf_model::action::DataFormat;
+
+    /// The checked path's agent carries no proxy, whatever the environment's would have been
+    /// (`doc/questions/A1845`): `ureq`'s default reads `HTTP_PROXY` and its kin, and `proxy(None)`
+    /// replaces it. A configured proxy is the one the agent carries.
+    #[test]
+    fn only_a_configured_proxy_reaches_the_agent() {
+        let pinned = agent(false, Through::Pinned(vec![([192, 0, 2, 1], 80).into()]))
+            .expect("an http agent needs no trust store");
+        assert!(pinned.config().proxy().is_none());
+        let configured = reach::proxy("http://127.0.0.1:3128").expect("an http proxy");
+        let proxied = agent(false, Through::Proxy(&configured)).expect("an http agent");
+        assert_eq!(proxied.config().proxy().map(ureq::Proxy::port), Some(3128));
+    }
 
     fn answered(status: u16, media: Option<&str>, body: &[u8]) -> Response {
         Response {
