@@ -10,7 +10,7 @@ use crate::compose::premultiply;
 use crate::surface::ToDevice;
 use crate::{CpuRasterError, CpuRasterizer, HIGH_PRECISION_PIPELINE, convert, scan};
 
-mod centres;
+pub(crate) mod centres;
 
 /// Where and how an image is placed.
 ///

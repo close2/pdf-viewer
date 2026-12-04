@@ -54,7 +54,7 @@ pub(super) fn draw(
         return Ok(());
     };
     let corner = (placement.to_device.left, placement.to_device.top);
-    let Some(region) = Region::reached(on_page, corner, pixmap) else {
+    let Some(region) = Region::reached(on_page, corner, (pixmap.width(), pixmap.height())) else {
         return Ok(());
     };
     let Some(centred) = sampled(samples, on_page, region) else {
@@ -90,6 +90,77 @@ pub(super) fn draw(
         clip,
     );
     Ok(())
+}
+
+/// An unsmoothed image's samples as this module's `draw` puts them on a page's device grid: one straight RGBA
+/// sample a pixel, chosen by §10.7.4's pixel centre, over the pixels the image's unit square can
+/// reach, a pixel wider on every side.
+///
+/// A writer that must hand the image to a consumer whose resampling it cannot choose (a print
+/// job, RFC 0017) states these samples at whole pixels under the square as a clip, and the pixels
+/// its consumer draws are then the ones this renderer draws, by the same choice of sample.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceSamples {
+    /// The first page column the samples cover.
+    pub left: u32,
+    /// The first page row the samples cover.
+    pub top: u32,
+    /// Samples across.
+    pub width: u32,
+    /// Samples down.
+    pub height: u32,
+    /// Row-major straight RGBA8, top row first.
+    pub data: Vec<u8>,
+}
+
+/// `image` under the mark's matrix `mark` and the page's `page`, on a page `extent` pixels across
+/// and down, as [`DeviceSamples`]; `None` where the matrix has no inverse, the image is
+/// inconsistent, or no pixel of the page is reached.
+///
+/// It is `draw`'s own choice of sample (§10.7.4, ADR 2100), whatever
+/// [`pdf_render::Image::is_smoothed`] says of the placement: the caller asks it for the image the
+/// oracle draws by pixel centres.
+#[must_use]
+pub fn unsmoothed_on_device(
+    image: &pdf_render::Image,
+    mark: Transform,
+    page: Transform,
+    extent: (u32, u32),
+) -> Option<DeviceSamples> {
+    if !image.is_consistent() {
+        return None;
+    }
+    let to_device = ToDevice {
+        page,
+        extent,
+        top: 0,
+        left: 0,
+    };
+    let on_page = Affine::on_page(Placement { mark, to_device })?;
+    let region = Region::reached(on_page, (0, 0), extent)?;
+    let (width, height) = (region.width(), region.height());
+    let count = (width as usize).checked_mul(height as usize)?;
+    let mut centred = vec![[0_u8; 4]; count];
+    sampled_into(
+        image.data.as_chunks::<4>().0,
+        (image.width, image.height),
+        on_page,
+        region,
+        &mut centred,
+    );
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a whole page column and row, clamped to 0 and the extent by `reached`"
+    )]
+    let (left, top) = (region.columns.0 as u32, region.rows.0 as u32);
+    Some(DeviceSamples {
+        left,
+        top,
+        width,
+        height,
+        data: centred.into_flattened(),
+    })
 }
 
 /// The unit square onto the page's device grid, in `f64`: `x' = a·x + c·y + e`,
@@ -154,7 +225,7 @@ impl Region {
     fn reached(
         on_page: Affine,
         (left, top): (u32, u32),
-        pixmap: &tiny_skia::PixmapMut<'_>,
+        (across, down): (u32, u32),
     ) -> Option<Self> {
         let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|at| on_page.apply(at));
         let (mut low, mut high) = (corners[0], corners[0]);
@@ -165,11 +236,11 @@ impl Region {
         let (left, top) = (f64::from(left), f64::from(top));
         let columns = (
             (low.0.floor() - 1.0).max(left),
-            (high.0.ceil() + 1.0).min(left + f64::from(pixmap.width())),
+            (high.0.ceil() + 1.0).min(left + f64::from(across)),
         );
         let rows = (
             (low.1.floor() - 1.0).max(top),
-            (high.1.ceil() + 1.0).min(top + f64::from(pixmap.height())),
+            (high.1.ceil() + 1.0).min(top + f64::from(down)),
         );
         (columns.0 < columns.1 && rows.0 < rows.1).then_some(Self {
             columns,
@@ -225,12 +296,31 @@ fn sampled(
     on_page: Affine,
     region: Region,
 ) -> Option<tiny_skia::Pixmap> {
+    let mut centred = tiny_skia::Pixmap::new(region.width(), region.height())?;
+    sampled_into(
+        samples.pixels(),
+        (samples.width(), samples.height()),
+        on_page,
+        region,
+        centred.pixels_mut(),
+    );
+    Some(centred)
+}
+
+/// [`sampled`]'s choice of sample for each pixel of `region`, over samples of any kind: `source`
+/// holds `grid.0 × grid.1` of them row by row, and `centred` one a pixel of the region.
+fn sampled_into<T: Copy>(
+    source: &[T],
+    grid: (u32, u32),
+    on_page: Affine,
+    region: Region,
+    centred: &mut [T],
+) {
     let (width, height) = (region.width(), region.height());
-    let mut centred = tiny_skia::Pixmap::new(width, height)?;
     let [a, b, c, d] = on_page.linear;
     let [left, top] = on_page.offset;
     let determinant = on_page.determinant();
-    let (across, down) = (f64::from(samples.width()), f64::from(samples.height()));
+    let (across, down) = (f64::from(grid.0), f64::from(grid.1));
     // A coordinate on the sample grid to the index of the sample holding it. §8.9.4 gives each
     // sample one square unit with its upper-left corner at its own indices, and states no side for
     // a point on the edge two samples share; it is taken as the sample whose corner it is, as
@@ -248,10 +338,8 @@ fn sampled(
         let whole = at.clamp(0.0, (count - 1.0).max(0.0)) as u32;
         whole as usize
     };
-    let source = samples.pixels();
-    let stride = samples.width() as usize;
+    let stride = grid.0 as usize;
     let lines = centred
-        .pixels_mut()
         .chunks_exact_mut(width as usize)
         .zip(Region::centres(region.rows.0, height, top));
     // A centre's offset from the square's origin, `(x, y)`, goes onto the sample grid by the
@@ -310,5 +398,4 @@ fn sampled(
             }
         }
     }
-    Some(centred)
 }

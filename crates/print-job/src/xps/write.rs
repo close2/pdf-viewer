@@ -10,17 +10,23 @@
 //! number, unconverted. Inside it:
 //!
 //! - a **clip** is a `<Canvas>` whose `Clip` is a `PathGeometry` carrying the clip's own transform
-//!   and fill rule (sections 11.2.1, 14.3), one canvas per link of the list's clip chain, held open
-//!   across consecutive commands that share the chain (ADR 4423 point 4);
+//!   and fill rule (sections 11.2.1, 14.3), one canvas per link of the list's clip chain — a run of
+//!   rectangles each inside the last being one canvas, its innermost (ADR 4472) — held open across
+//!   consecutive commands that share the chain (ADR 4423 point 4);
 //! - a **group** — isolated, non-knockout, `Normal` — is a `<Canvas>` with an `Opacity`, written
 //!   even where it is 1 so that the reader knows the canvas for a group (ADR 4425 point 1): section
-//!   18.5 composes such a canvas on a transparent temporary surface, which is §11.4's isolated group;
+//!   18.5 composes such a canvas on a transparent temporary surface, which is §11.4's isolated group.
+//!   A group whose alpha is shape is written without its own clip where its elements are all
+//!   painted inside it (`classify::blit_clip`, ADR 4469);
 //! - an **alpha soft mask** is the `OpacityMask` of a canvas around the masked command, a
 //!   `VisualBrush` whose visual is the mask's commands at the page's own scale (sections 13.4, 13.8);
 //! - a **fill** or **stroke** is a `<Path>` whose `RenderTransform` is the command's transform, its
 //!   colour an opaque `#FFRRGGBB` and its alpha the path's `Opacity` (sections 11.1, 14.1, 15.2);
 //! - an **image** is a `<Path>` over the unit square with an `ImageBrush` of a PNG part (sections
-//!   9.1.5.2, 13.3), flipped so that the first row of samples is at the top, as §8.9.4 places it.
+//!   9.1.5.2, 13.3), flipped so that the first row of samples is at the top, as §8.9.4 places it:
+//!   the oracle's reduction of its samples where they are finer than the job (ADR 4471), and, where
+//!   the oracle draws it by §10.7.4's pixel centres, the pixels it draws at whole job pixels under
+//!   the image's square as a clip (ADR 4470).
 //!
 //! A path drawn more than once — every glyph the page repeats, since the list holds glyphs as
 //! outlines — is one `PathGeometry` in the page's resource dictionary, referenced per use (ADR 4422
@@ -45,7 +51,7 @@ use pdf_render::{
     PathCommand, Point, Raster, Rasterizer as _, Rect, SoftMaskId, Stroke, TargetSpec, Transform,
 };
 
-use super::classify::{self, Construct, Mitre};
+use super::classify::{self, Construct, Link, Mitre};
 use super::markup::{colour, fill_rule_name, matrix, path_data};
 use super::names;
 use super::zip::{self, Entry, ZipError};
@@ -385,7 +391,7 @@ impl<'a> PageWriter<'a> {
     /// clamped to the raster; the whole raster where the command cannot say.
     fn device_bounds(&self, command: &Command) -> [u32; 4] {
         let whole = [0, 0, self.target.width, self.target.height];
-        let Some(rect) = extent(command, self.target.transform) else {
+        let Some(rect) = classify::extent(command, self.target.transform) else {
             return whole;
         };
         let clamp = |value: f32, most: u32| -> u32 {
@@ -422,7 +428,7 @@ impl<'a> PageWriter<'a> {
         self.open_page(width, height);
         self.write_resources();
         self.open_root(height);
-        let mut stack: Vec<ClipId> = Vec::new();
+        let mut stack: Vec<Link> = Vec::new();
         for item in plan {
             match item {
                 Item::Vector(index) => {
@@ -593,13 +599,11 @@ impl<'a> PageWriter<'a> {
     }
 
     /// Writes one command inside the clip canvases `stack` holds open in the current scope.
-    fn command(&mut self, command: &Command, stack: &mut Vec<ClipId>) -> Result<(), WriteError> {
-        let chain = self.chain(command.clip())?;
-        if chain.iter().any(|id| {
-            self.list
-                .clip(*id)
-                .is_some_and(pdf_render::Clip::admits_nothing)
-        }) {
+    fn command(&mut self, command: &Command, stack: &mut Vec<Link>) -> Result<(), WriteError> {
+        let clip = classify::blit_clip(self.list, self.target.transform, command);
+        let chain = classify::links(self.list, self.target.transform, clip)
+            .ok_or(WriteError::Inconsistent(self.index))?;
+        if self.admits_nothing(clip) {
             // Nothing passes an empty clip, so nothing is written for it.
             return Ok(());
         }
@@ -609,9 +613,9 @@ impl<'a> PageWriter<'a> {
             .take_while(|(open, wanted)| open == wanted)
             .count();
         self.close_clips(stack, shared);
-        for id in chain.iter().skip(shared) {
-            self.open_clip(*id)?;
-            stack.push(*id);
+        for link in chain.iter().skip(shared) {
+            self.open_clip(link.written)?;
+            stack.push(*link);
         }
         if let Command::Group {
             commands,
@@ -655,23 +659,19 @@ impl<'a> PageWriter<'a> {
         Ok(())
     }
 
-    /// The clip chain from its outermost link to `clip`.
-    fn chain(&self, clip: Option<ClipId>) -> Result<Vec<ClipId>, WriteError> {
-        let mut chain = Vec::new();
+    /// Whether the chain ending at `clip` admits no point: one of its clips is empty.
+    fn admits_nothing(&self, clip: Option<ClipId>) -> bool {
         let mut at = clip;
         while let Some(id) = at {
-            let link = self
-                .list
-                .clip(id)
-                .ok_or(WriteError::Inconsistent(self.index))?;
-            chain.push(id);
-            at = link.parent;
-            if chain.len() > classify::DEEPEST_CANVAS {
-                return Err(WriteError::Inconsistent(self.index));
+            let Some(link) = self.list.clip(id) else {
+                return false;
+            };
+            if link.admits_nothing() {
+                return true;
             }
+            at = link.parent;
         }
-        chain.reverse();
-        Ok(chain)
+        false
     }
 
     fn open_clip(&mut self, id: ClipId) -> Result<(), WriteError> {
@@ -690,7 +690,7 @@ impl<'a> PageWriter<'a> {
         Ok(())
     }
 
-    fn close_clips(&mut self, stack: &mut Vec<ClipId>, keep: usize) {
+    fn close_clips(&mut self, stack: &mut Vec<Link>, keep: usize) {
         while stack.len() > keep {
             stack.pop();
             self.out.push_str("</Canvas>");
@@ -762,6 +762,15 @@ impl<'a> PageWriter<'a> {
                 alpha,
                 ..
             } => {
+                let placement = transform.then(self.target.transform);
+                if classify::by_centres(image, placement) {
+                    return self.image_by_centres(image, *transform, *alpha);
+                }
+                // More samples than the job has pixels for are the oracle's reduction of them
+                // first (ADR 4471): the samples the oracle filters, and no more than the printer
+                // places.
+                let reduced = image.area_averaged(placement);
+                let image = reduced.as_ref().unwrap_or(image);
                 let png = encode(image)?;
                 self.image_path(png, image.width, image.height, *transform, *alpha);
             }
@@ -826,6 +835,59 @@ impl<'a> PageWriter<'a> {
                 f64::from(stroke.dash_phase) / width
             );
         }
+    }
+
+    /// An image the oracle draws by §10.7.4's pixel centres, as the oracle's own samples at whole
+    /// job pixels under the image's square as a clip (ADR 4470).
+    ///
+    /// §10.7.4 colours each device pixel of an unsmoothed image by the sample its centre maps back
+    /// to; those are the samples written, one a pixel, so a consumer at the job's resolution has
+    /// nothing left to resample, and the square's edge is the clip's, drawn as any other.
+    fn image_by_centres(
+        &mut self,
+        image: &Image,
+        transform: Transform,
+        alpha: f32,
+    ) -> Result<(), WriteError> {
+        let extent = (self.target.width, self.target.height);
+        let Some(samples) =
+            render_cpu::unsmoothed_on_device(image, transform, self.target.transform, extent)
+        else {
+            // No inverse, or no pixel reached: the oracle draws nothing of it either.
+            return Ok(());
+        };
+        // The pixels' rectangle in page space: the unit square onto `width × height` pixels from
+        // (left, top), its first row at the top, then the job's matrix undone.
+        let on_device = Transform::new(
+            float(samples.width),
+            0.0,
+            0.0,
+            -float(samples.height),
+            float(samples.left),
+            float(samples.top.saturating_add(samples.height)),
+        );
+        let to_page = self
+            .target
+            .transform
+            .invert()
+            .ok_or(WriteError::Inconsistent(self.index))?;
+        let png = crate::image::encode(samples.width, samples.height, &samples.data)
+            .map_err(WriteError::Png)?;
+        let _ = write!(
+            self.out,
+            "<Canvas><Canvas.Clip><PathGeometry FillRule=\"NonZero\" Transform=\"{}\" Figures=\"M0,0 L1,0 L1,1 L0,1 Z\"/></Canvas.Clip>",
+            matrix(transform)
+        );
+        self.elements = self.elements.saturating_add(3);
+        self.image_path(
+            png,
+            samples.width,
+            samples.height,
+            on_device.then(to_page),
+            alpha,
+        );
+        self.out.push_str("</Canvas>");
+        Ok(())
     }
 
     /// An image part placed over the unit square of `transform`.
@@ -911,21 +973,6 @@ impl<'a> PageWriter<'a> {
 }
 
 /// A command's device extent; a group's is its elements' union.
-fn extent(command: &Command, to_device: Transform) -> Option<Rect> {
-    match command {
-        Command::Group { commands, .. } => commands
-            .iter()
-            .map(|inner| extent(inner, to_device))
-            .try_fold(None::<Rect>, |acc, rect| {
-                let rect = rect?;
-                Some(Some(acc.map_or(rect, |acc| acc.union(rect))))
-            })
-            .flatten(),
-        Command::Shaped { object, .. } => extent(object, to_device),
-        _ => command.device_bounds(to_device),
-    }
-}
-
 /// A pixel count as a coordinate: exact, since a raster's extent is below `MAX_EXTENT`, 2^24.
 #[expect(
     clippy::cast_precision_loss,

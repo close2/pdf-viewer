@@ -9,8 +9,8 @@
 //! construct the writer cannot state is never written as something else.
 
 use pdf_render::{
-    BlendMode, Command, DisplayList, Image, ImageSource, LineJoin, Paint, SoftMaskKind, Stroke,
-    TargetSpec,
+    BlendMode, ClipId, Command, DisplayList, Image, ImageSource, LineJoin, Paint, Rect,
+    SoftMaskKind, Stroke, TargetSpec,
 };
 
 use super::markup;
@@ -34,8 +34,9 @@ pub enum Construct {
     Overprint,
     /// A knockout group (§11.4.6).
     Knockout,
-    /// A clipped group whose alpha is shape (§11.6.4.3's alpha source flag): the oracle takes the
-    /// clip into the group as shape, and ECMA-388 has no way to say so (ADR 4450).
+    /// A clipped group whose alpha is shape (§11.6.4.3's alpha source flag) with an element painted
+    /// outside its clip: the oracle takes the clip into the group as shape, ECMA-388 has no way to
+    /// say so (ADR 4450), and the group's clip is the only one bounding that element (ADR 4469).
     AlphaIsShapeClipped,
     /// A non-isolated group (§11.4.5); ADR 4425 point 2's construction is not yet written.
     NonIsolatedGroup,
@@ -54,9 +55,6 @@ pub enum Construct {
     StrokeAdjustment,
     /// A dash array §8.4.3.6 draws no dash of: negative, or summing to zero.
     DegenerateDashes,
-    /// An image the oracle draws unsmoothed (§8.9.5.3's `/Interpolate false`, magnified); ADR
-    /// 4426 point 3's enlargement is not yet written.
-    UnsmoothedImage,
     /// An image whose samples are produced at the device's resolution (§11.6.5.2).
     DeviceGridImage,
     /// Coordinates past ECMA-388 section 18.2's ±10¹², not finite, or a geometry past its
@@ -89,7 +87,6 @@ impl Construct {
             Self::MitreLimit => "miter limit (§8.4.3.5)",
             Self::StrokeAdjustment => "stroke adjustment (§10.7.5)",
             Self::DegenerateDashes => "dash array drawing no dash (§8.4.3.6)",
-            Self::UnsmoothedImage => "image, /Interpolate false, magnified (§8.9.5.3)",
             Self::DeviceGridImage => "image on the device's grid (§11.6.5.2)",
             Self::PastTheLimits => "past ECMA-388 section 18.2's coordinate or point limits",
             Self::NestedTooDeep => "clip or group nesting past ECMA-388 section 18.2's 16",
@@ -130,7 +127,7 @@ impl Context<'_> {
     ///
     /// `depth` is the number of canvases already open around it.
     pub(crate) fn fallback(&self, command: &Command, depth: usize) -> Option<Construct> {
-        let clips = self.clip_depth(command.clip());
+        let clips = self.clip_depth(blit_clip(self.list, self.target.transform, command));
         let mut own = depth.saturating_add(clips);
         if let Some(mask) = command.mask() {
             let Some(mask) = self.list.soft_mask(mask) else {
@@ -179,7 +176,7 @@ impl Context<'_> {
                 transform,
                 alpha,
                 ..
-            } => self.image(image, *transform, *alpha),
+            } => self.image(image, *transform, *alpha, own),
             Command::Group {
                 commands,
                 alpha,
@@ -187,13 +184,15 @@ impl Context<'_> {
                 knockout,
                 alpha_is_shape,
                 blending,
-                clip,
                 ..
             } => {
                 if *knockout {
                     return Some(Construct::Knockout);
                 }
-                if *alpha_is_shape && clip.is_some() {
+                if *alpha_is_shape
+                    && *isolated
+                    && blit_clip(self.list, self.target.transform, command).is_some()
+                {
                     return Some(Construct::AlphaIsShapeClipped);
                 }
                 if blending.is_some() {
@@ -218,18 +217,10 @@ impl Context<'_> {
         }
     }
 
-    /// How many clip canvases the command's clip chain opens.
-    fn clip_depth(&self, clip: Option<pdf_render::ClipId>) -> usize {
-        let mut depth = 0_usize;
-        let mut at = clip;
-        while let Some(id) = at {
-            depth = depth.saturating_add(1);
-            at = self.list.clip(id).and_then(|clip| clip.parent);
-            if depth > DEEPEST_CANVAS {
-                break;
-            }
-        }
-        depth
+    /// How many clip canvases the command's clip chain opens, its rectangles merged ([`links`]).
+    fn clip_depth(&self, clip: Option<ClipId>) -> usize {
+        links(self.list, self.target.transform, clip)
+            .map_or(DEEPEST_CANVAS.saturating_add(1), |links| links.len())
     }
 
     /// Whether a path and its transform stay within section 18.2's limits.
@@ -276,6 +267,7 @@ impl Context<'_> {
         image: &ImageSource,
         transform: pdf_render::Transform,
         alpha: f32,
+        depth: usize,
     ) -> Option<Construct> {
         let ImageSource::Decoded(image) = image else {
             return Some(Construct::DeviceGridImage);
@@ -288,17 +280,239 @@ impl Context<'_> {
         {
             return Some(Construct::PastTheLimits);
         }
-        let read_back = Image {
-            interpolate: true,
-            ..image.clone()
-        };
-        let placement = transform.then(self.target.transform);
-        // A consumer resamples as it likes (ECMA-388 states no filter), and the read-back draws
-        // every image as smoothed; an image the oracle draws as flat samples is ADR 4426 point 3's
-        // construction, not this row.
-        (image.is_smoothed(placement) != read_back.is_smoothed(placement))
-            .then_some(Construct::UnsmoothedImage)
+        // An image the oracle draws by pixel centres is written as those pixels under the image's
+        // square as a clip (ADR 4470): one canvas more than its own clips.
+        (by_centres(image, transform.then(self.target.transform))
+            && depth.saturating_add(1) > DEEPEST_CANVAS)
+            .then_some(Construct::NestedTooDeep)
     }
+}
+
+/// The clip chain the writer opens around `command` itself: its own, except for an isolated
+/// group whose alpha is shape, every one of whose elements is already inside that clip, and no two
+/// of whose elements reach one pixel.
+///
+/// The oracle composes such a group's clip into the group as shape, `min(α, C)` (ADR 0492), and
+/// a consumer composes a canvas's clip as a product, `α·C`, with no way to be told otherwise
+/// (ADR 4450). Where every element is painted under a chain that passes through the group's clip,
+/// §8.5.4's two influences on the group's shape — "the clipping path in effect when each of the
+/// objects is painted and by the one in effect at the time the group's results are painted onto
+/// its backdrop" — are the same set twice, and §10.7.4's intersection of a set with itself is the
+/// set: the group's shape is already inside the clip, so the blit's clip adds nothing a page can
+/// show and is not written (ADR 4469).
+///
+/// On pixels the two agree only where one element reaches a pixel: an element's coverage under a
+/// chain through the clip is at most the clip's (ADR 0280's smallest coverage), so `min(α, C)` is
+/// `α` there, but two elements that both cover part of an edge pixel accumulate past the clip's
+/// coverage, which the oracle's `min` takes back and a consumer's unclipped group does not. Where
+/// two elements' pixels meet, the group stays the oracle's region.
+pub(crate) fn blit_clip(
+    list: &DisplayList,
+    to_device: pdf_render::Transform,
+    command: &Command,
+) -> Option<ClipId> {
+    let clip = command.clip()?;
+    match command {
+        Command::Group {
+            commands,
+            isolated: true,
+            alpha_is_shape: true,
+            ..
+        } if commands.iter().all(|element| inside(list, element, clip))
+            && apart(commands, to_device) =>
+        {
+            None
+        }
+        _ => Some(clip),
+    }
+}
+
+/// Whether no two of `commands` reach one pixel of the job, nor two elements of any group among
+/// them: their pixel boxes, a pixel wider on every side for anti-aliasing, do not meet.
+fn apart(commands: &[Command], to_device: pdf_render::Transform) -> bool {
+    let mut boxes: Vec<[f32; 4]> = Vec::with_capacity(commands.len());
+    for command in commands {
+        let nested = match command {
+            Command::Group { commands, .. } => Some(commands),
+            Command::Shaped { object, .. } => match object.as_ref() {
+                Command::Group { commands, .. } => Some(commands),
+                _ => None,
+            },
+            _ => None,
+        };
+        if nested.is_some_and(|inner| !apart(inner, to_device)) {
+            return false;
+        }
+        let Some(rect) = extent(command, to_device) else {
+            return false;
+        };
+        boxes.push([
+            rect.min.x.floor() - 1.0,
+            rect.min.y.floor() - 1.0,
+            rect.max.x.ceil() + 1.0,
+            rect.max.y.ceil() + 1.0,
+        ]);
+    }
+    // A sweep along x: each box meets only the boxes that begin before it ends.
+    boxes.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    for (index, held) in boxes.iter().enumerate() {
+        for other in boxes.iter().skip(index.saturating_add(1)) {
+            if other[0] >= held[2] {
+                break;
+            }
+            if other[1] < held[3] && held[1] < other[3] {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// The command's extent on the job's pixels, a group's the union of its elements'; `None` where a
+/// part of it cannot say.
+pub(crate) fn extent(command: &Command, to_device: pdf_render::Transform) -> Option<Rect> {
+    match command {
+        Command::Group { commands, .. } => commands
+            .iter()
+            .map(|inner| extent(inner, to_device))
+            .try_fold(None::<Rect>, |acc, rect| {
+                let rect = rect?;
+                Some(Some(acc.map_or(rect, |acc| acc.union(rect))))
+            })
+            .flatten(),
+        Command::Shaped { object, .. } => extent(object, to_device),
+        _ => command.device_bounds(to_device),
+    }
+}
+
+/// The most clips a chain is walked through. Each `W` adds one, so no clause bounds a chain;
+/// this bounds the walk, and a chain past it is the [`Construct::NestedTooDeep`] region it would
+/// be anyway, since its canvases could only fit section 18.2's sixteen as rectangles merged.
+const MOST_LINKS: usize = 4_096;
+
+/// One clip canvas the writer opens, for the run of the list's clip chain from `first`
+/// (outermost) to `last`: the list's clip `written`, which is the run's only clip, or the one of
+/// its axis-aligned rectangles that every other lies around.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Link {
+    pub(crate) first: ClipId,
+    pub(crate) last: ClipId,
+    pub(crate) written: ClipId,
+}
+
+/// The canvases that state the chain ending at `clip`, outermost first; `None` for a chain that
+/// names a clip the list does not hold or runs past [`MOST_LINKS`].
+///
+/// §8.5.4's clipping region is the intersection of every path in the chain, and where one
+/// axis-aligned rectangle lies inside the others, the intersection of the run is that rectangle:
+/// the others are written as nothing, and ECMA-388 section 18.2's sixteen nested canvases stop
+/// being reached by a stack of the page box, a form's `/BBox` and an annotation's rectangle (ADR
+/// 4472). The oracle agrees pixel for pixel: it composes a chain by the smallest coverage (ADR
+/// 0280), and a rectangle's coverage of any pixel is no larger than that of a rectangle around it.
+/// Rectangles that only cross are not merged — their intersection's corner covers a pixel by a
+/// product the oracle's smallest coverage does not draw — and a clip that is not one rectangle
+/// stays its own canvas.
+pub(crate) fn links(
+    list: &DisplayList,
+    to_device: pdf_render::Transform,
+    clip: Option<ClipId>,
+) -> Option<Vec<Link>> {
+    let mut chain = Vec::new();
+    let mut at = clip;
+    while let Some(id) = at {
+        if chain.len() >= MOST_LINKS {
+            return None;
+        }
+        chain.push(id);
+        at = list.clip(id)?.parent;
+    }
+    chain.reverse();
+    let mut links: Vec<Link> = Vec::new();
+    // The rectangle of the link being built, where it is a run of rectangles.
+    let mut inner: Option<Rect> = None;
+    for id in chain {
+        let rectangle = rectangle(list, to_device, id);
+        if let (Some(link), Some(held), Some(new)) = (links.last_mut(), inner, rectangle) {
+            if within(new, held) {
+                *link = Link {
+                    last: id,
+                    written: id,
+                    ..*link
+                };
+                inner = Some(new);
+                continue;
+            }
+            if within(held, new) {
+                link.last = id;
+                continue;
+            }
+        }
+        links.push(Link {
+            first: id,
+            last: id,
+            written: id,
+        });
+        inner = rectangle;
+    }
+    Some(links)
+}
+
+/// Whether `inner` lies inside `outer`, edges shared.
+fn within(inner: Rect, outer: Rect) -> bool {
+    outer.min.x <= inner.min.x
+        && outer.min.y <= inner.min.y
+        && inner.max.x <= outer.max.x
+        && inner.max.y <= outer.max.y
+}
+
+/// The clip `id` as one axis-aligned rectangle on the job's pixels, where it is one.
+fn rectangle(list: &DisplayList, to_device: pdf_render::Transform, id: ClipId) -> Option<Rect> {
+    let clip = list.clip(id)?;
+    pdf_render::device_rectangle(&clip.path, clip.transform.then(to_device))
+}
+
+/// Whether everything `command` paints is painted under a chain that passes through `clip`.
+fn inside(list: &DisplayList, command: &Command, clip: ClipId) -> bool {
+    if passes_through(list, command.clip(), clip) {
+        return true;
+    }
+    match command {
+        // A group's shape is the union of its elements' (§11.4.4, Table 140), so it lies inside
+        // the clip where each of them does.
+        Command::Group { commands, .. } => commands.iter().all(|c| inside(list, c, clip)),
+        Command::Shaped { object, .. } => inside(list, object, clip),
+        _ => false,
+    }
+}
+
+/// Whether the chain that ends at `from` has `clip` among its links.
+fn passes_through(list: &DisplayList, from: Option<ClipId>, clip: ClipId) -> bool {
+    let mut at = from;
+    let mut links = 0_usize;
+    while let Some(id) = at {
+        if id == clip {
+            return true;
+        }
+        links = links.saturating_add(1);
+        if links > DEEPEST_CANVAS {
+            return false;
+        }
+        at = list.clip(id).and_then(|link| link.parent);
+    }
+    false
+}
+
+/// Whether the oracle draws `image` under `placement` (the unit square onto the job's pixels) by
+/// §10.7.4's pixel centres where the read-back, which reads every image as smoothed, would not.
+///
+/// A consumer resamples as it likes — ECMA-388 states no filter — so such an image is written as
+/// the oracle's own samples at whole device pixels (ADR 4470) rather than as its source grid.
+pub(crate) fn by_centres(image: &Image, placement: pdf_render::Transform) -> bool {
+    let read_back = Image {
+        interpolate: true,
+        ..image.clone()
+    };
+    image.is_smoothed(placement) != read_back.is_smoothed(placement)
 }
 
 /// Only a solid colour is a brush this writer states (ECMA-388 section 13.2).
