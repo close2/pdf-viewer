@@ -22,7 +22,9 @@
 //!   `VisualBrush` whose visual is the mask's commands at the page's own scale (sections 13.4, 13.8);
 //! - a **fill** or **stroke** is a `<Path>` whose `RenderTransform` is the command's transform, its
 //!   colour an opaque `#FFRRGGBB` and its alpha the path's `Opacity` (sections 11.1, 14.1, 15.2);
-//! - an **image** is a `<Path>` over the unit square with an `ImageBrush` of a PNG part (sections
+//! - an **image** is a `<Path>` over the unit square with an `ImageBrush` of a PNG part — or, in a
+//!   job whose [`Options::jpeg_passthrough`] asks for it, of the document's own JPEG where
+//!   [`super::passthrough`] finds it qualifies (section 9.1.5.1, ADR 4493) — (sections
 //!   9.1.5.2, 13.3), flipped so that the first row of samples is at the top, as §8.9.4 places it:
 //!   the oracle's reduction of its samples where they are finer than the job (ADR 4471), and, where
 //!   the oracle draws it by §10.7.4's pixel centres, the pixels it draws at whole job pixels under
@@ -56,6 +58,7 @@ use pdf_render::{
 use super::classify::{self, Construct, Link, Mitre};
 use super::markup::{colour, fill_rule_name, matrix, path_data};
 use super::names;
+use super::passthrough::{ImageAsPng, ImagesPassed, Passed, Verdicts};
 use super::runs::{self, GlyphAsPath, GlyphsAsPaths, PageGlyphs, Run};
 use super::zip::{self, Entry, ZipError};
 use crate::ticket::Ticket;
@@ -72,6 +75,20 @@ pub struct PageToWrite<'a> {
     /// fills it names are written as glyph runs over fonts rebuilt from their outlines, so that
     /// the page keeps its text. Empty for a list whose glyphs are to stay paths.
     pub glyphs: &'a [pdf_render::GlyphMark],
+    /// Which of the list's images were decoded from a `DCTDecode` codestream, and that codestream
+    /// (ADR 4493): read only where [`Options::jpeg_passthrough`] asks. Empty for a list whose
+    /// images are all to be PNG.
+    pub images: &'a [pdf_render::ImageMark],
+}
+
+/// What a job asks of the writer beyond its pages and its ticket.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Write an image decoded from a `DCTDecode` codestream as that codestream, where it qualifies
+    /// and `pdf-sandbox` has decoded it once to exactly the oracle's samples
+    /// ([`super::passthrough`]); every other image stays PNG. Off by default: the owner's `A1835`
+    /// keeps a document's bytes away from the consumer's JPEG decoder unless a person asks.
+    pub jpeg_passthrough: bool,
 }
 
 /// A region the oracle drew because XPS markup could not state it (ADR 4427).
@@ -100,6 +117,9 @@ pub struct Written {
     pub fallbacks: Vec<Fallback>,
     /// How many glyphs went into runs, and which stayed paths, by reason (ADR 4480).
     pub glyphs: GlyphsAsPaths,
+    /// Where the job asked for JPEGs passed through, how many were and why the rest were not
+    /// (ADR 4493); empty where it did not ask.
+    pub images: ImagesPassed,
 }
 
 /// Why a package could not be written.
@@ -135,13 +155,17 @@ const MOST_RESOURCES: usize = 10_000;
 /// ECMA-388 section 18.2's Table 18–1: "Total number of elements per page", 1 000 000.
 const MOST_ELEMENTS: usize = 1_000_000;
 
-/// Writes `pages` as one XPS package with `ticket` as its job's `PrintTicket`.
+/// Writes `pages` as one XPS package with `ticket` as its job's `PrintTicket`, as `options` asks.
 ///
 /// # Errors
 ///
 /// [`WriteError`]: no pages, a list naming a table entry it does not hold, a fallback the oracle
 /// refused to draw, or a package past what a ZIP without ZIP64 states.
-pub fn write(pages: &[PageToWrite<'_>], ticket: &Ticket) -> Result<Written, WriteError> {
+pub fn write(
+    pages: &[PageToWrite<'_>],
+    ticket: &Ticket,
+    options: &Options,
+) -> Result<Written, WriteError> {
     if pages.is_empty() {
         return Err(WriteError::NoPages);
     }
@@ -153,12 +177,24 @@ pub fn write(pages: &[PageToWrite<'_>], ticket: &Ticket) -> Result<Written, Writ
     let (fonts, tables) = runs::collect(&marks);
     let mut glyphs = GlyphsAsPaths::default();
     let mut fonts_used = std::collections::BTreeSet::new();
+    let mut verdicts = Verdicts::new(options.jpeg_passthrough);
+    let mut passed = ImagesPassed::default();
     for ((index, page), table) in pages.iter().enumerate().zip(tables) {
         let number = index.saturating_add(1);
-        let written = PageWriter::page(index, page, &mut images, table, &fonts.parts)?;
+        let written = PageWriter::page(
+            index,
+            page,
+            (&mut images, &mut verdicts),
+            table,
+            &fonts.parts,
+        )?;
         glyphs.in_runs = glyphs.in_runs.saturating_add(written.in_runs);
         for (reason, count) in written.as_paths {
             glyphs.as_paths.push((index, reason, count));
+        }
+        passed.as_jpeg = passed.as_jpeg.saturating_add(written.as_jpeg);
+        for (reason, count) in written.as_png {
+            passed.as_png.push((index, reason, count));
         }
         let (width, height) = page_units(page.list);
         // Writing to a `String` cannot fail.
@@ -174,9 +210,9 @@ pub fn write(pages: &[PageToWrite<'_>], ticket: &Ticket) -> Result<Written, Writ
                 fonts_used.insert(*font);
             }
         }
-        for (name, png) in written.images {
+        for (name, data) in written.images {
             relationships.push((names::REQUIRED_RESOURCE, format!("/{name}")));
-            parts.push((Entry { name, data: png }, true));
+            parts.push((Entry { name, data }, true));
         }
         parts.push((
             Entry {
@@ -229,6 +265,7 @@ pub fn write(pages: &[PageToWrite<'_>], ticket: &Ticket) -> Result<Written, Writ
         package: zip::write(&package)?,
         fallbacks,
         glyphs,
+        images: passed,
     })
 }
 
@@ -282,6 +319,7 @@ fn content_types() -> String {
          <Default Extension=\"fdoc\" ContentType=\"application/vnd.ms-package.xps-fixeddocument+xml\"/>\
          <Default Extension=\"fpage\" ContentType=\"application/vnd.ms-package.xps-fixedpage+xml\"/>\
          <Default Extension=\"png\" ContentType=\"image/png\"/>\
+         <Default Extension=\"jpg\" ContentType=\"image/jpeg\"/>\
          <Default Extension=\"{}\" ContentType=\"{}\"/>\
          <Override PartName=\"{}\" ContentType=\"application/vnd.ms-printing.printticket+xml\"/>\
          </Types>",
@@ -324,6 +362,8 @@ struct WrittenPage {
     fonts: std::collections::BTreeSet<usize>,
     in_runs: usize,
     as_paths: Vec<(GlyphAsPath, usize)>,
+    as_jpeg: usize,
+    as_png: Vec<(ImageAsPng, usize)>,
 }
 
 /// What a run of the top-level commands becomes.
@@ -347,6 +387,15 @@ struct Shared {
     key: Option<usize>,
 }
 
+/// Which image writer an image part comes from.
+#[derive(Debug, Clone, Copy)]
+enum ImagePart {
+    /// Section 9.1.5.2's PNG of the oracle's samples (ADR 4426 point 2).
+    Png,
+    /// Section 9.1.5.1's JPEG, the document's codestream (ADR 4493).
+    Jpeg,
+}
+
 struct PageWriter<'a> {
     index: usize,
     list: &'a DisplayList,
@@ -354,6 +403,10 @@ struct PageWriter<'a> {
     out: String,
     images: Vec<(String, Vec<u8>)>,
     image_counter: &'a mut usize,
+    verdicts: &'a mut Verdicts,
+    image_marks: &'a [pdf_render::ImageMark],
+    as_jpeg: usize,
+    as_png: Vec<ImageAsPng>,
     fallbacks: Vec<Fallback>,
     shared: HashMap<u64, Vec<Shared>>,
     elements: usize,
@@ -368,7 +421,7 @@ impl<'a> PageWriter<'a> {
     fn page(
         index: usize,
         page: &PageToWrite<'a>,
-        image_counter: &'a mut usize,
+        (image_counter, verdicts): (&'a mut usize, &'a mut Verdicts),
         table: PageGlyphs,
         font_parts: &'a [(String, Vec<u8>)],
     ) -> Result<WrittenPage, WriteError> {
@@ -380,6 +433,10 @@ impl<'a> PageWriter<'a> {
             out: String::new(),
             images: Vec::new(),
             image_counter,
+            verdicts,
+            image_marks: page.images,
+            as_jpeg: 0,
+            as_png: Vec::new(),
             fallbacks: Vec::new(),
             shared: HashMap::new(),
             elements: 0,
@@ -406,6 +463,8 @@ impl<'a> PageWriter<'a> {
         if let Some(construct) = refused {
             *writer.image_counter = first_image;
             writer.images.clear();
+            writer.as_jpeg = 0;
+            writer.as_png.clear();
             writer.fallbacks.clear();
             writer.shared.clear();
             writer.elements = 0;
@@ -429,6 +488,12 @@ impl<'a> PageWriter<'a> {
         if unwritten > 0 {
             as_paths.insert(GlyphAsPath::NotAGlyphFill, unwritten);
         }
+        let mut as_png: std::collections::BTreeMap<ImageAsPng, usize> =
+            std::collections::BTreeMap::new();
+        for reason in &writer.as_png {
+            let count = as_png.entry(*reason).or_default();
+            *count = count.saturating_add(1);
+        }
         Ok(WrittenPage {
             markup: writer.out,
             images: writer.images,
@@ -436,6 +501,8 @@ impl<'a> PageWriter<'a> {
             fonts: writer.fonts,
             in_runs: writer.in_runs,
             as_paths: as_paths.into_iter().collect(),
+            as_jpeg: writer.as_jpeg,
+            as_png: as_png.into_iter().collect(),
         })
     }
 
@@ -896,15 +963,29 @@ impl<'a> PageWriter<'a> {
             } => {
                 let placement = transform.then(self.target.transform);
                 if classify::by_centres(image, placement) {
+                    self.png_for(ImageAsPng::ByCentres);
                     return self.image_by_centres(image, *transform, *alpha);
                 }
                 // More samples than the job has pixels for are the oracle's reduction of them
                 // first (ADR 4471): the samples the oracle filters, and no more than the printer
                 // places.
                 let reduced = image.area_averaged(placement);
+                if reduced.is_some() {
+                    self.png_for(ImageAsPng::Reduced);
+                } else if self.verdicts.asked() {
+                    match self.verdicts.of(image, self.image_marks) {
+                        Ok(passed) => {
+                            self.as_jpeg = self.as_jpeg.saturating_add(1);
+                            self.jpeg_path(&passed, *transform, *alpha);
+                            return Ok(());
+                        }
+                        Err(reason) => self.as_png.push(reason),
+                    }
+                }
                 let image = reduced.as_ref().unwrap_or(image);
                 let png = encode(image)?;
-                self.image_path(png, image.width, image.height, *transform, *alpha);
+                let viewbox = (f64::from(image.width), f64::from(image.height));
+                self.image_path(png, ImagePart::Png, viewbox, *transform, *alpha);
             }
             // The classification sent every other construct to a region.
             _ => return Err(WriteError::Inconsistent(self.index)),
@@ -1013,8 +1094,8 @@ impl<'a> PageWriter<'a> {
         self.elements = self.elements.saturating_add(3);
         self.image_path(
             png,
-            samples.width,
-            samples.height,
+            ImagePart::Png,
+            (f64::from(samples.width), f64::from(samples.height)),
             on_device.then(to_page),
             alpha,
         );
@@ -1022,16 +1103,39 @@ impl<'a> PageWriter<'a> {
         Ok(())
     }
 
-    /// An image part placed over the unit square of `transform`.
+    /// Counts an image a job that asked for JPEGs passed through wrote as PNG, and why.
+    fn png_for(&mut self, reason: ImageAsPng) {
+        if self.verdicts.asked() {
+            self.as_png.push(reason);
+        }
+    }
+
+    /// A qualifying codestream as a JPEG part, its `Viewbox` the frame at the resolution section
+    /// 9.1.5.1's precedence gives it (ADR 4493).
+    fn jpeg_path(&mut self, passed: &Passed, transform: Transform, alpha: f32) {
+        self.image_path(
+            passed.codestream.to_vec(),
+            ImagePart::Jpeg,
+            passed.facts.viewbox(),
+            transform,
+            alpha,
+        );
+    }
+
+    /// An image part placed over the unit square of `transform`, `viewbox` its extent in its own
+    /// coordinate space (section 13.4.1).
     fn image_path(
         &mut self,
-        png: Vec<u8>,
-        width: u32,
-        height: u32,
+        bytes: Vec<u8>,
+        kind: ImagePart,
+        (width, height): (f64, f64),
         transform: Transform,
         alpha: f32,
     ) {
-        let name = names::image(*self.image_counter);
+        let name = match kind {
+            ImagePart::Png => names::image(*self.image_counter),
+            ImagePart::Jpeg => names::jpeg_image(*self.image_counter),
+        };
         *self.image_counter = self.image_counter.saturating_add(1);
         let _ = write!(self.out, "<Path Data=\"M0,0 L1,0 L1,1 L0,1 Z\"");
         self.opacity_and_transform(alpha, transform);
@@ -1042,7 +1146,7 @@ impl<'a> PageWriter<'a> {
              TileMode=\"None\" Transform=\"1,0,0,-1,0,1\"/></Path.Fill></Path>"
         );
         self.elements = self.elements.saturating_add(3);
-        self.images.push((name, png));
+        self.images.push((name, bytes));
     }
 
     /// The oracle's raster of commands `0..=last` over `pixels`, placed where it stands.
@@ -1087,7 +1191,13 @@ impl<'a> PageWriter<'a> {
         let placement =
             Transform::new(float(width), 0.0, 0.0, -float(height), float(x0), float(y1))
                 .then(to_list);
-        self.image_path(png, width, height, placement, 1.0);
+        self.image_path(
+            png,
+            ImagePart::Png,
+            (f64::from(width), f64::from(height)),
+            placement,
+            1.0,
+        );
         let rect = Rect::from_corners(
             to_list.apply(Point::new(float(x0), float(y0))),
             to_list.apply(Point::new(float(x1), float(y1))),

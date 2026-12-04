@@ -347,8 +347,9 @@ seeds = {
 }
 for name, data in seeds.items():
     open(sys.argv[1] + "/" + name, "wb").write(data)' "$root/$t"
-        # A glyph run over an obfuscated font the writer rebuilt (ADR 4422), which only the
-        # writer can make: the seed is its own package.
+        # A glyph run over an obfuscated font the writer rebuilt (ADR 4422), and a JPEG part the
+        # writer passed through (ADR 4493), which only the writer can make: each seed is its own
+        # package.
         (cd "$tree" && cargo build -q -p print-job --example xps_seeds)
         "$(built)/debug/examples/xps_seeds" "$root/$t" > /dev/null
         ;;

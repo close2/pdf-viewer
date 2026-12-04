@@ -3642,3 +3642,147 @@ fn a_page_one_that_asks_its_host_is_anticipated_inside_an_exchange() {
     };
     assert!(!frames.is_empty(), "page one is on the screen");
 }
+
+/// One page of two lines of Helvetica, nothing else: a page every row of which an XPS writer states
+/// as markup, so its glyphs are the runs' to carry.
+fn text_page() -> Vec<u8> {
+    use std::fmt::Write as _;
+
+    let content = "BT /Helv 24 Tf 72 700 Td (Printed in confinement) Tj 0 -40 Td \
+                   (and written as runs) Tj ET";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+         /Resources << /Font << /Helv 5 0 R >> >> /Contents 4 0 R >>"
+            .to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_owned(),
+    ];
+    let mut out = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        let _ = write!(out, "{} 0 obj\n{body}\nendobj\n", index.saturating_add(1));
+    }
+    let xref = out.len();
+    let size = objects.len().saturating_add(1);
+    let _ = write!(out, "xref\n0 {size}\n0000000000 65535 f \n");
+    for offset in offsets {
+        let _ = writeln!(out, "{offset:010} 00000 n ");
+    }
+    let _ = write!(
+        out,
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    );
+    out.into_bytes()
+}
+
+/// ADR 4494: a page printed in the confined process crosses with its glyph marks, so that the XPS
+/// job written on this side states its text as glyph runs — as many as the same page printed here
+/// — and reads back within ADR 4448's bound.
+#[test]
+fn a_confined_print_writes_its_glyphs_as_runs_as_a_print_here_does() {
+    let sheet = viewer_core::Sheet {
+        media: None,
+        scale: 150.0 / 72.0,
+        page_scale: 1.0,
+    };
+    let mut confined = Confined::start().expect("a confined viewer starts");
+    let open = || Command::Open {
+        id: DOCUMENT,
+        bytes: text_page().into(),
+        password: None,
+        fragment: None,
+    };
+    let resize = || Command::Resize {
+        width: VIEWPORT.0,
+        height: VIEWPORT.1,
+        scale: 1.0,
+    };
+    confined.handle(&resize()).expect("a resize crosses");
+    confined.handle(&open()).expect("an open crosses");
+    confined
+        .handle(&Command::Print(viewer_core::Printing::Start(sheet)))
+        .expect("a print job crosses");
+    let Reply::PrintPage {
+        list,
+        glyphs,
+        images,
+        target,
+        ..
+    } = confined
+        .query(Query::PrintPage(0))
+        .expect("a print page crosses")
+    else {
+        panic!("a job is running, so page one prints");
+    };
+    let target = target.expect("page one fits 150 dpi");
+    // Not `drawn_here`, which replays an open as the committed note's.
+    let mut here = Viewer::new(VIEWPORT.0, VIEWPORT.1, 1.0);
+    let mut pending = vec![open(), resize()];
+    while let Some(command) = pending.pop() {
+        for event in here.handle(command) {
+            if let Event::NeedsRender(request) = event {
+                let raster = CpuRasterizer::new()
+                    .rasterize(&request.list, request.target)
+                    .expect("the CPU backend draws this page");
+                pending.push(Command::RenderReady {
+                    token: request.token,
+                    rendered: Rendered::Raster(raster),
+                });
+            }
+        }
+    }
+    let _: Vec<Event> = here
+        .handle(Command::Print(viewer_core::Printing::Start(sheet)))
+        .collect();
+    let Answer::PrintPage(printed_here) = here.query(Query::PrintPage(0)) else {
+        panic!("a job is running here too");
+    };
+    assert_eq!(
+        glyphs.len(),
+        printed_here.glyphs.len(),
+        "every mark crossed"
+    );
+    let write = |list: &pdf_render::DisplayList,
+                 glyphs: &[pdf_render::GlyphMark],
+                 images: &[pdf_render::ImageMark]| {
+        print_job::xps::write(
+            &[print_job::xps::PageToWrite {
+                list,
+                target,
+                glyphs,
+                images,
+            }],
+            &print_job::ticket::Ticket::default(),
+            &print_job::xps::Options::default(),
+        )
+        .expect("the page writes")
+    };
+    let confined_job = write(&list, &glyphs, &images);
+    let job_here = write(
+        &printed_here.list,
+        &printed_here.glyphs,
+        &printed_here.images,
+    );
+    assert!(
+        confined_job.glyphs.in_runs > 0,
+        "the page's text is runs: {} marks, {:?}, {:?}",
+        glyphs.len(),
+        confined_job.glyphs,
+        confined_job.fallbacks
+    );
+    assert_eq!(confined_job.glyphs, job_here.glyphs);
+    let read = print_job::xps::read(&confined_job.package, &print_job::xps::Limits::default())
+        .expect("the package reads back");
+    let compared = print_job::check::read_back(&list, &read[0], target).expect("both draw");
+    assert!(
+        compared.max_difference <= print_job::check::LEVEL_BOUND,
+        "{compared:?}"
+    );
+}

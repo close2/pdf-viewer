@@ -437,6 +437,9 @@ impl Interpreter<'_> {
                 // what makes the image's own antialiased edge take the clause's value rather than
                 // the composite of an already-transferred colour.
                 let image = picture.source(|image| image);
+                if !stencil && self.view.purpose() == crate::optional_content::Purpose::Print {
+                    self.note_image_mark(stream, &image);
+                }
                 let blend = self.image_blend(stencil, &stream.dict, resources, state);
                 let mark = self.list.command_count();
                 self.draw_mark(
@@ -466,6 +469,29 @@ impl Interpreter<'_> {
             Err(error) => self.note(Unsupported::Image {
                 name: format!("{name}: {error}"),
             }),
+        }
+    }
+
+    /// ADR 4493: the codestream behind an image decoded by §7.4.8's `DCTDecode`, beside the samples
+    /// the command shares, for a print job asked to pass a JPEG through. Under `Purpose::Print`
+    /// alone, so a page drawn for the screen pays one comparison an image for it.
+    ///
+    /// Recorded whatever the dictionary says beside the filter — its colour space, `/Decode`,
+    /// masks — because the job decides by decoding the codestream again and comparing, which is
+    /// the one test that answers for all of them at once.
+    #[cold]
+    fn note_image_mark(&mut self, stream: &pdf_syntax::Stream, image: &pdf_render::ImageSource) {
+        let pdf_render::ImageSource::Decoded(decoded) = image else {
+            return;
+        };
+        let Some(source) = self.document.image_stream(stream) else {
+            return;
+        };
+        if matches!(source.codec.as_deref(), Some(b"DCTDecode" | b"DCT")) {
+            self.image_marks.push(pdf_render::ImageMark {
+                samples: Arc::clone(&decoded.data),
+                codestream: source.data,
+            });
         }
     }
 

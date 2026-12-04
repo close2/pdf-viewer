@@ -4649,6 +4649,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "pdf-render",
+ "pdf-sandbox",
  "png",
  "raster-compare",
  "render-cpu",
@@ -6364,6 +6365,7 @@ dependencies = [
  "pdf-signature",
  "pdf-syntax",
  "png",
+ "print-job",
  "rayon",
  "render-cpu",
  "rustix 1.1.6",
@@ -6382,6 +6384,7 @@ dependencies = [
  "pdf-font",
  "pdf-model",
  "pdf-render",
+ "pdf-sandbox",
  "pdf-signature",
  "pdf-syntax",
  "pdfref",

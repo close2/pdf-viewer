@@ -425,15 +425,23 @@ pub(crate) fn encode_answer(answer: &Answer<'_>, marks: &Marks) -> Result<Vec<u8
         // *frame* from crossing twice while a reader scrolls, and a print job asks for each page
         // once. A refused target crosses as its absence, with the worker's own sentence among
         // the reports — see `viewer_core::PrintPage`.
+        // The side tables ride inside the list's own bytes, each mark an index into its tables,
+        // so that the host's marks hold the decoded list's `Arc`s (ADR 4494).
         Answer::PrintPage(page) => {
-            let bytes = display_list::encode(&page.list).map_err(|_| Uncarried {
-                message: "Answer::PrintPage",
-                reason: "the page's marks are one of the four `display_list::Uncodable` names \
+            let marked = display_list::Marked {
+                glyphs: page.glyphs.to_vec(),
+                images: page.images.to_vec(),
+                unmarked: page.unmarked_glyphs,
+            };
+            let bytes =
+                display_list::encode_marked(&page.list, &marked).map_err(|_| Uncarried {
+                    message: "Answer::PrintPage",
+                    reason: "the page's marks are one of the four `display_list::Uncodable` names \
                          this format does not carry, and a print page has no pixel arm to fall \
                          back to: a frame that cannot cross as marks crosses as the raster the \
                          confined process already drew, and a page at the printer's resolution \
                          is not drawn there at all",
-            })?;
+                })?;
             writer.u8(k::PRINT_PAGE).usize(page.page);
             match page.target {
                 Some(target) => {
@@ -724,12 +732,14 @@ pub(crate) fn decode_answer_reusing(
                     });
                 }
             };
-            let list = std::sync::Arc::new(display_list::decode(
-                reader.bytes("a print page's display list")?,
-            )?);
+            let (list, marked) =
+                display_list::decode_marked(reader.bytes("a print page's display list")?)?;
             Reply::PrintPage {
                 page,
-                list,
+                list: std::sync::Arc::new(list),
+                glyphs: marked.glyphs.into(),
+                images: marked.images.into(),
+                unmarked_glyphs: marked.unmarked,
                 target,
                 reports: reader.strings("a print page's reports")?,
                 fields: decode_fields(&mut reader)?,

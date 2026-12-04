@@ -1032,6 +1032,13 @@ pub struct PrintPage {
     /// 2): what lets a spool that states text, such as `print_job`'s XPS, write glyph runs that
     /// keep it.
     pub glyphs: std::sync::Arc<[pdf_render::GlyphMark]>,
+    /// Which of [`Self::list`]'s images were decoded from a `DCTDecode` codestream, and that
+    /// codestream (ADR 4493): what a spool asked to pass a JPEG through reads, after it has
+    /// decoded the codestream once more and found the same samples.
+    pub images: std::sync::Arc<[pdf_render::ImageMark]>,
+    /// How many glyphs the interpretation painted that [`Self::glyphs`] does not name, by why
+    /// (ADR 4495): a spool that states text says how much of the page's text it could not.
+    pub unmarked_glyphs: pdf_render::UnmarkedGlyphs,
     /// The raster to draw them onto, at the job's resolution.
     ///
     /// `None` where this page's marks would need more pixels than `crate::MAX_PIXELS` allows at

@@ -1,7 +1,8 @@
 //! Fuzzes `print_job::xps::read`, the reader of RFC 0017's XPS packages (ADR 4428 point 1).
 //!
-//! A package is bytes: an OPC ZIP of XML parts and PNG images, and the reader inflates, tokenizes
-//! and decodes all three. Beyond never panicking, two properties are under test:
+//! A package is bytes: an OPC ZIP of XML parts and PNG and JPEG images, and the reader inflates,
+//! tokenizes and decodes them, a JPEG part as far as its markers. Beyond never panicking, two
+//! properties are under test:
 //!
 //! - **The budget holds.** The reader is given small limits, so a deflate or PNG bomb is refused
 //!   by the count and not by the process running out of memory.
@@ -22,6 +23,9 @@ fuzz_target!(|bytes: &[u8]| {
         image_bytes: 1 << 22,
         elements: 20_000,
         depth: 64,
+        // A JPEG part is read as far as its markers: decoding it would start `pdf-sandbox`'s
+        // worker for every input, and the decoder is that crate's to fuzz.
+        decode_jpeg: false,
     };
     let Ok(lists) = read(bytes, &limits) else {
         return;

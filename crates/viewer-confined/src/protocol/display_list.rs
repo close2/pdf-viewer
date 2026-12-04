@@ -248,6 +248,136 @@ fn write_down(list: &DisplayList, budget: usize) -> Result<Vec<u8>, Uncodable> {
     Ok(writer.finish())
 }
 
+/// A print page's list with its side tables (ADR 4494): the glyphs it filled, the codestreams its
+/// images were decoded from, and the glyphs it painted unmarked.
+///
+/// **A mark crosses as an index into the list's own table**, never as a second copy of the outline
+/// or the samples: the mark names its command by the `Arc` it shares (`pdf_render::provenance`),
+/// and only an index into the table the decoder rebuilds hands the mark the very `Arc` the decoded
+/// command holds. A mark whose outline or samples the page's tables do not hold — one inside a
+/// companion list, which has tables of its own — is not written, and the reader of the other side
+/// has lost nothing by it: that fill is still a path, that image still a PNG.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Marked {
+    /// The page's glyph marks whose outlines the decoded list shares.
+    pub(crate) glyphs: Vec<pdf_render::GlyphMark>,
+    /// The page's image marks whose samples the decoded list shares.
+    pub(crate) images: Vec<pdf_render::ImageMark>,
+    /// The page's count of glyphs painted without a mark.
+    pub(crate) unmarked: pdf_render::UnmarkedGlyphs,
+}
+
+/// [`encode`], with `marked`'s side tables after the list, each mark an index into its tables.
+///
+/// # Errors
+///
+/// [`encode`]'s.
+pub(crate) fn encode_marked(list: &DisplayList, marked: &Marked) -> Result<Vec<u8>, Uncodable> {
+    let mut writer = Writer::new();
+    let tables = write_list(&mut writer, list, true, usize::MAX)?;
+    let glyphs: Vec<(u32, &pdf_render::GlyphMark)> = marked
+        .glyphs
+        .iter()
+        .filter_map(|mark| Some((tables.paths.index_of(&mark.outline)?, mark)))
+        .collect();
+    writer.usize(glyphs.len());
+    for (outline, mark) in glyphs {
+        writer.u32(outline);
+        write_transform(&mut writer, mark.transform);
+        writer
+            .u64(mark.font)
+            .u32(mark.code)
+            .f32(mark.advance)
+            .str(&mark.text);
+    }
+    let images: Vec<(u32, &pdf_render::ImageMark)> = marked
+        .images
+        .iter()
+        .filter_map(|mark| Some((tables.samples.index_of(&mark.samples)?, mark)))
+        .collect();
+    writer.usize(images.len());
+    for (samples, mark) in images {
+        writer.u32(samples).bytes(&mark.codestream);
+    }
+    let unmarked = marked.unmarked;
+    writer
+        .usize(unmarked.type3)
+        .usize(unmarked.stroked)
+        .usize(unmarked.clip_only);
+    Ok(writer.finish())
+}
+
+/// [`encode_marked`]'s inverse: the list, and its marks holding the decoded list's own `Arc`s.
+///
+/// # Errors
+///
+/// [`decode`]'s, and an index past the table it names.
+pub(crate) fn decode_marked(bytes: &[u8]) -> Result<(DisplayList, Marked), ProtocolError> {
+    let mut reader = Reader::new(bytes);
+    let (list, paths, samples) =
+        read_list_tables(&mut reader, true, &Shared::default(), &mut Read::default())?;
+    let glyphs = table(
+        &mut reader,
+        "a print page's glyph marks",
+        least::GLYPH_MARK,
+        |reader| {
+            let held = paths.len();
+            let at = at_least(index(reader, "a glyph mark's outline", held)?);
+            let outline = paths
+                .get(at)
+                .map(Arc::clone)
+                .ok_or(ProtocolError::OutOfTable {
+                    what: "a glyph mark's outline",
+                    index: at,
+                    held,
+                })?;
+            Ok(pdf_render::GlyphMark {
+                outline,
+                transform: read_transform(reader, "a glyph mark's transform")?,
+                font: reader.u64("a glyph mark's font")?,
+                code: reader.u32("a glyph mark's code")?,
+                advance: reader.f32("a glyph mark's advance")?,
+                text: reader.string("a glyph mark's text")?,
+            })
+        },
+    )?;
+    let images = table(
+        &mut reader,
+        "a print page's image marks",
+        least::IMAGE_MARK,
+        |reader| {
+            let held = samples.len();
+            let at = at_least(index(reader, "an image mark's samples", held)?);
+            let shared = samples
+                .get(at)
+                .map(Arc::clone)
+                .ok_or(ProtocolError::OutOfTable {
+                    what: "an image mark's samples",
+                    index: at,
+                    held,
+                })?;
+            Ok(pdf_render::ImageMark {
+                samples: shared,
+                codestream: reader.bytes("an image mark's codestream")?.into(),
+            })
+        },
+    )?;
+    let unmarked = pdf_render::UnmarkedGlyphs {
+        type3: reader.usize("a print page's Type 3 glyphs")?,
+        stroked: reader.usize("a print page's stroked glyphs")?,
+        clip_only: reader.usize("a print page's clip-only glyphs")?,
+    };
+    reader.end("a print page's marks")?;
+    Ok((
+        list,
+        Marked {
+            glyphs,
+            images,
+            unmarked,
+        },
+    ))
+}
+
 /// Reads one display list back.
 ///
 /// # Errors
@@ -404,6 +534,13 @@ impl<T: ?Sized> Default for Interned<T> {
 }
 
 impl<T: ?Sized> Interned<T> {
+    /// This object's index, where the table already holds it.
+    fn index_of(&self, value: &Arc<T>) -> Option<u32> {
+        self.at
+            .get(&(Arc::as_ptr(value).cast::<u8>() as usize))
+            .copied()
+    }
+
     /// This object's index, adding it to the table the first time it is seen.
     fn intern(&mut self, what: &'static str, value: &Arc<T>) -> Result<u32, Uncodable> {
         let identity = Arc::as_ptr(value).cast::<u8>() as usize;
@@ -658,7 +795,7 @@ fn write_list(
     list: &DisplayList,
     page: bool,
     budget: usize,
-) -> Result<(), Uncodable> {
+) -> Result<Tables, Uncodable> {
     // §11.7.5.2's channel is a second sequence of marks per run and this format has no shape
     // for one; a list that carries it crosses as pixels instead (`Uncodable::TransferChannel`),
     // drawn by the confined process's own CPU backend, which applies the clause.
@@ -780,7 +917,7 @@ fn write_list(
     if page {
         write_press_conversion(writer, list.press_conversion());
     }
-    Ok(())
+    Ok(tables)
 }
 
 /// The four shared tables, in the order the decoder needs them: nothing here names anything
@@ -1513,6 +1650,10 @@ fn blend_tag(blend: BlendMode) -> u8 {
 mod least {
     /// A path: its own step count.
     pub(super) const PATH: usize = 8;
+    /// A glyph mark: an outline index, a transform, a font, a code, an advance and a text's length.
+    pub(super) const GLYPH_MARK: usize = 4 + 24 + 8 + 4 + 4 + 8;
+    /// An image mark: a samples index and a codestream's length.
+    pub(super) const IMAGE_MARK: usize = 4 + 8;
     /// A length-prefixed run of samples.
     pub(super) const SAMPLES: usize = 8;
     /// A shading kind: a tag and the smallest body any of them has.
@@ -1548,6 +1689,20 @@ fn read_list(
     shared: &Shared,
     read: &mut Read,
 ) -> Result<DisplayList, ProtocolError> {
+    Ok(read_list_tables(reader, page, shared, read)?.0)
+}
+
+/// The outlines and the samples a list's commands share, in its tables' order.
+type ReadTables = (DisplayList, Vec<Arc<Path>>, Vec<Arc<[u8]>>);
+
+/// [`read_list`], with the list's path and sample tables beside it, for the marks that index them
+/// ([`decode_marked`]).
+fn read_list_tables(
+    reader: &mut Reader<'_>,
+    page: bool,
+    shared: &Shared,
+    read: &mut Read,
+) -> Result<ReadTables, ProtocolError> {
     let size = Size::new(
         reader.f32("a page's width")?,
         reader.f32("a page's height")?,
@@ -1620,7 +1775,7 @@ fn read_list(
     }
 
     read_blending(reader, &mut list, page, shared, read)?;
-    Ok(list)
+    Ok((list, paths, samples))
 }
 
 /// The page's blending shape [`write_list`] wrote after its commands — §11.4.7's pair, curve or

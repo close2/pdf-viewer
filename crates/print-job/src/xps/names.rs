@@ -41,6 +41,15 @@ pub(crate) fn image(index: usize) -> String {
     format!("Resources/Images/{index}.png")
 }
 
+/// The ending of every JPEG part's name: the extension section 9.1.5.1 recommends [S2.6], spelt
+/// exactly as the writer spells it, since the reader reads only the names the writer makes.
+pub(crate) const JPEG_ENDING: &str = ".jpg";
+
+/// The ZIP item name of the job's image `index` where it is a passed-through JPEG.
+pub(crate) fn jpeg_image(index: usize) -> String {
+    format!("Resources/Images/{index}{JPEG_ENDING}")
+}
+
 /// Table D–6's Restricted Font relationship, from the fixed document to each font whose `OS/2`
 /// `fsType` is "Preview & Print" (section 9.1.7.4, [M2.12]).
 pub(crate) const RESTRICTED_FONT: &str = "http://schemas.openxps.org/oxps/v1.0/restricted-font";

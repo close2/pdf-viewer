@@ -215,6 +215,8 @@ fn agree(replaced: &Interpretation, whole: &Interpretation, index: usize, at: Op
         language,
         text_layer,
         glyph_marks,
+        image_marks,
+        unmarked_glyphs,
         annotations,
         functions,
     } = replaced;
@@ -280,6 +282,14 @@ fn agree(replaced: &Interpretation, whole: &Interpretation, index: usize, at: Op
     assert_eq!(
         glyph_marks, &whole.glyph_marks,
         "the glyphs a print job writes as text, {where_}"
+    );
+    assert_eq!(
+        image_marks, &whole.image_marks,
+        "the codestreams a print job may pass through, {where_}"
+    );
+    assert_eq!(
+        unmarked_glyphs, &whole.unmarked_glyphs,
+        "the glyphs a print job cannot write as text, {where_}"
     );
     assert_eq!(
         annotations, &whole.annotations,

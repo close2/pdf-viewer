@@ -101,8 +101,10 @@ fn round_trip(list: &DisplayList) -> (Written, ReadBack) {
             list,
             target,
             glyphs: &[],
+            images: &[],
         }],
         &Ticket::default(),
+        &xps::Options::default(),
     )
     .expect("the page writes");
     let read = xps::read(&written.package, &Limits::default()).expect("the package reads back");
@@ -437,8 +439,10 @@ fn a_mark_missing_from_the_package_fails_the_check() {
             list: &empty,
             target,
             glyphs: &[],
+            images: &[],
         }],
         &Ticket::default(),
+        &xps::Options::default(),
     )
     .expect("the page writes");
     let read = xps::read(&written.package, &Limits::default()).expect("reads");
@@ -456,8 +460,10 @@ fn a_damaged_package_is_refused() {
             list: &list,
             target: target(&list),
             glyphs: &[],
+            images: &[],
         }],
         &Ticket::default(),
+        &xps::Options::default(),
     )
     .expect("the page writes");
     let mut damaged = written.package.clone();
@@ -680,8 +686,10 @@ fn an_image_finer_than_the_job_is_reduced_to_it() {
             list: &list,
             target,
             glyphs: &[],
+            images: &[],
         }],
         &Ticket::default(),
+        &xps::Options::default(),
     )
     .expect("writes");
     let read = xps::read(&written.package, &Limits::default()).expect("reads back");

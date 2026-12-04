@@ -828,3 +828,77 @@ fn a_print_page_carries_its_fields_across() {
     );
     assert_eq!(reports, page.reports);
 }
+
+/// Every path a list's fills share, nested groups included, by address.
+fn filled_outlines(commands: &[pdf_render::Command], into: &mut Vec<usize>) {
+    for command in commands {
+        match command {
+            pdf_render::Command::Fill { path, .. } => {
+                into.push(std::sync::Arc::as_ptr(path) as usize);
+            }
+            pdf_render::Command::Group { commands, .. } => filled_outlines(commands, into),
+            _ => {}
+        }
+    }
+}
+
+/// ADR 4494: a print page's glyph marks cross with it, each naming the decoded list's own outline,
+/// so that a spool on the host's side finds the fill a mark names by the `Arc` it shares, which is
+/// how `print_job::xps` matches them (`pdf_render::provenance`).
+#[test]
+fn a_print_page_carries_its_glyph_marks_across_holding_the_decoded_lists_outlines() {
+    let mut viewer = viewer_core::Viewer::new(400, 400, 1.0);
+    let _: Vec<Event> = viewer
+        .handle(Command::Open {
+            id: DocumentId(1),
+            bytes: a_filled_form().into(),
+            password: None,
+            fragment: None,
+        })
+        .collect();
+    let _: Vec<Event> = viewer
+        .handle(Command::Print(viewer_core::Printing::Start(
+            viewer_core::Sheet {
+                media: Some([0.0, 0.0, 595.0, 842.0]),
+                scale: 300.0 / 72.0,
+                page_scale: 1.0,
+            },
+        )))
+        .collect();
+    let answer = viewer.query(Query::PrintPage(0));
+    let Answer::PrintPage(page) = &answer else {
+        panic!("a job is running, so page one prints: {answer:?}");
+    };
+    assert!(
+        !page.glyphs.is_empty(),
+        "the field's value is filled glyphs, so the page marks them"
+    );
+    let encoded = encode_answer(&answer, &Marks::default()).expect("a print page crosses");
+    let Reply::PrintPage {
+        list,
+        glyphs,
+        images,
+        unmarked_glyphs,
+        ..
+    } = decode_answer(&encoded).expect("what was written reads back")
+    else {
+        panic!("a print page answer decodes as one");
+    };
+    let mut outlines = Vec::new();
+    filled_outlines(list.commands(), &mut outlines);
+    assert_eq!(glyphs.len(), page.glyphs.len(), "every mark crossed");
+    for (crossed, mark) in glyphs.iter().zip(page.glyphs.iter()) {
+        assert!(
+            outlines.contains(&(std::sync::Arc::as_ptr(&crossed.outline) as usize)),
+            "the crossed mark names a fill of the decoded list"
+        );
+        assert_eq!(*crossed.outline, *mark.outline);
+        assert_eq!(
+            (crossed.transform, crossed.font, crossed.code, &crossed.text),
+            (mark.transform, mark.font, mark.code, &mark.text)
+        );
+        assert_eq!(crossed.advance.to_bits(), mark.advance.to_bits());
+    }
+    assert_eq!(*images, *page.images);
+    assert_eq!(unmarked_glyphs, page.unmarked_glyphs);
+}
