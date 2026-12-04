@@ -1307,7 +1307,10 @@ mod tests {
     #[test]
     fn a_signature_dictionary_with_no_type_is_recognised_by_its_byte_range() {
         let mut signature = Dictionary::new();
-        signature.insert(Name::new(b"ByteRange".to_vec()), Object::Array(Vec::new()));
+        signature.insert(
+            Name::new(b"ByteRange".to_vec()),
+            Object::Array(Vec::new().into()),
+        );
         signature.insert(
             Name::new(b"Contents".to_vec()),
             Object::String(Arc::from([0u8].as_slice())),

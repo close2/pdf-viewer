@@ -250,7 +250,7 @@ fn reach<'s>(
             queue.push_back(*id);
         }
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 reach(
                     assembly,
                     document,

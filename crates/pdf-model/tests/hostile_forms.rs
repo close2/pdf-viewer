@@ -6,6 +6,11 @@
 //! `<value>` searched every open element for the field it belongs to, so a million unnamed
 //! `<fields>` around a million values was a million million steps in the host, on an import.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a fixture's object numbers are small sums"
+)]
+
 use std::time::Duration;
 
 use crate::hostile_shapes::{self, Bounds};
@@ -82,5 +87,101 @@ fn a_nameless_field_tree_named_twice_a_level_is_walked_once_and_cut_by_name() {
             let cuts: Vec<_> = document.cuts().iter().map(|cut| cut.bound.name).collect();
             assert_eq!(cuts, ["model/fdf-field-tree-depth"]);
         });
+    outcome.assert_within_bounds();
+}
+
+/// Ten seconds of processor time and 256 MiB live at once, counted: four times what one shared
+/// value and a handle per field takes, and gibibytes below a copy of it per field.
+fn counted() -> Bounds {
+    Bounds::new(Duration::from_secs(10), 256 << 20).counted_by(
+        crate::counting_allocator::count_from_here,
+        crate::counting_allocator::peak,
+    )
+}
+
+/// A page with one widget, object 5, at the bottom of a chain of fields numbered from 6 whose
+/// top is `top` and whose every link is `link(number, child)`; returns the file.
+fn under_a_chain(levels: usize, top: &str, link: impl Fn(usize, usize) -> String) -> Vec<u8> {
+    let first = 6;
+    let mut objects = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{first} 0 R] >> >>")
+            .into_bytes(),
+        b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
+        b"<< >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources 3 0 R /Annots [5 0 R] >>"
+            .to_vec(),
+        format!(
+            "<< /Type /Annot /Subtype /Widget /Rect [0 0 1 1] /Parent {} 0 R >>",
+            first + levels - 1
+        )
+        .into_bytes(),
+    ];
+    for level in 0..levels {
+        let number = first + level;
+        let child = if level + 1 == levels { 5 } else { number + 1 };
+        let parent = if level == 0 {
+            top.to_owned()
+        } else {
+            format!("/Parent {} 0 R", number - 1)
+        };
+        objects.push(format!("<< {parent} {} >>", link(number, child)).into_bytes());
+    }
+    hostile_shapes::file(&objects, 1, "")
+}
+
+/// 2496-B07: §12.7.4.1's inheritance down a chain of 4096 fields, whose top states an inline `/V`
+/// of 2^16 integers. Each level resolves its inheritable entries over its parent's, and each did
+/// so over a copy of the parent's — `/V` included — so the chain held 4096 copies of the array.
+/// Shared values make each level's copy one of handles; the chain stays unbounded (ADR 2448).
+#[test]
+fn an_inherited_value_is_shared_down_a_chain_not_copied_per_level() {
+    let value = (0..1 << 16)
+        .map(|item| format!("{item} "))
+        .collect::<Vec<_>>()
+        .concat();
+    let top = format!("/FT /Tx /T (top) /V [{value}]");
+    let bytes = under_a_chain(4096, &top, |_, child| format!("/Kids [{child} 0 R]"));
+    let outcome = hostile_shapes::in_a_child(counted(), move || {
+        let document = pdf_syntax::Document::open(bytes).expect("the table is exact");
+        let page = pdf_model::Pages::new(&document).get(0).expect("page one");
+        let view = pdf_model::view::ViewState::of(&document);
+        let fields = pdf_model::form::fields(&document, &page, &view);
+        assert_eq!(fields.len(), 1, "the one widget is one field");
+    });
+    println!("B07: peak {:?} bytes", outcome.peak);
+    outcome.assert_within_bounds();
+}
+
+/// 2496-B08: one parent whose `/Kids` names 2^16 widgets, every widget also listed in `/Fields`.
+/// The table's walk read each listed widget's ancestry by copying its parent, `/Kids` and all,
+/// so 2^16 entries copied 2^16 kids each — 2^32 objects, in the host. A shared parent is a
+/// handle per entry.
+#[test]
+fn a_parent_named_by_every_listed_widget_is_read_in_place() {
+    const WIDGETS: usize = 1 << 16;
+    let kids = (0..WIDGETS)
+        .map(|index| format!("{} 0 R", 4 + index))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut objects = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{kids}] >> >>").into_bytes(),
+        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+        format!("<< /FT /Btn /T (group) /Kids [{kids}] >>").into_bytes(),
+    ];
+    objects
+        .extend((0..WIDGETS).map(|_| {
+            b"<< /Type /Annot /Subtype /Widget /Rect [0 0 1 1] /Parent 3 0 R >>".to_vec()
+        }));
+    let bytes = hostile_shapes::file(&objects, 1, "");
+    let outcome = hostile_shapes::in_a_child(counted(), move || {
+        let document = pdf_syntax::Document::open(bytes).expect("the table is exact");
+        let table = pdf_model::view::widgets_by_field_name(&document);
+        assert_eq!(
+            table.get("group").map(Vec::len),
+            Some(WIDGETS),
+            "every widget is the group's"
+        );
+    });
+    println!("B08: peak {:?} bytes", outcome.peak);
     outcome.assert_within_bounds();
 }

@@ -358,7 +358,7 @@ impl<'a> Parser<'a> {
         }
 
         self.depth = self.depth.saturating_sub(1);
-        Ok(Object::Array(items))
+        Ok(Object::Array(crate::object::shared_items(items)))
     }
 
     /// Reads the entries of a dictionary whose `<<` has been consumed, keeping what it read.

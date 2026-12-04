@@ -608,7 +608,7 @@ fn layered_page(
     out.insert(name(b"Resources"), Object::Dictionary(resources));
     out.insert(name(b"Contents"), stream(contents, painting));
     if !annotations.is_empty() {
-        out.insert(name(b"Annots"), Object::Array(annotations));
+        out.insert(name(b"Annots"), Object::Array(annotations.into()));
     }
     Some(out)
 }

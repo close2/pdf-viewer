@@ -165,7 +165,7 @@ pub(super) fn written(
     let mut gains = Dictionary::new();
     gains.insert(
         Name::new(&b"DescendantFonts"[..]),
-        Object::Array(vec![Object::Reference(cid_font_at)]),
+        Object::Array(vec![Object::Reference(cid_font_at)].into()),
     );
     gains.insert(Name::new(&b"BaseFont"[..]), font_name);
     substitutes.described.insert(font_at, gains);

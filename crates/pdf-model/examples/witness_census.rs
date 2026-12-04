@@ -327,7 +327,7 @@ fn walk(
     match object {
         Object::Name(name) => note(name.as_bytes(), found),
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 walk(item, depth + 1, wanted, want_names, found);
             }
         }

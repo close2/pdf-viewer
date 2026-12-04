@@ -733,7 +733,7 @@ impl OptionalContent {
         // not a repair: an absent /OCGs is Null, the entry's absence, not a default value.
         let written = dictionary.get("OCGs").cloned().unwrap_or(Object::Null);
         let listed: Vec<Object> = match document.resolve(&written) {
-            Object::Array(array) => array,
+            Object::Array(array) => array.to_vec(),
             Object::Null => Vec::new(),
             _ => vec![written],
         };

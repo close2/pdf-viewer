@@ -156,9 +156,8 @@ impl Interpreter<'_> {
             // Already in hand: read the entry out of the table rather than copying the table
             // to do it. This is the common shape and it costs nothing.
             Object::Dictionary(table) => table.get_by_name(name).cloned(),
-            // The expensive shape, and [`Interpreter::resource_tables`] is why: a reference is
-            // resolved by *copying* the object out of the document's cache, so a page with one
-            // entry per operator pays the whole table per operator.
+            // The shape [`Interpreter::resource_tables`] serves: a reference is resolved through
+            // the document's cache lock once per table rather than once per operator.
             Object::Reference(id) => {
                 let id = *id;
                 if let Some(table) = self.resource_tables.borrow().get(&id) {

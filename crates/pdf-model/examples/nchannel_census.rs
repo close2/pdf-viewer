@@ -199,7 +199,7 @@ fn descend(document: &Document, object: &Object, depth: usize, says: &mut Says) 
             {
                 count(document, items, says);
             }
-            for item in items {
+            for item in items.iter() {
                 descend(document, item, depth.saturating_add(1), says);
             }
         }

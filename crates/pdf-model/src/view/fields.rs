@@ -834,7 +834,7 @@ fn in_the_fields_terms(
                     })
             };
             match value {
-                Object::Array(items) => Object::Array(items.into_iter().map(text_of).collect()),
+                Object::Array(items) => Object::Array(items.iter().cloned().map(text_of).collect()),
                 other => text_of(other),
             }
         }
@@ -1070,7 +1070,7 @@ pub(super) fn chosen(
         },
         // "If multiple items are selected, V is an array of such strings."
         _ => Entry {
-            value: Some(Object::Array(labels)),
+            value: Some(Object::Array(labels.into())),
             indices: Some(wanted),
             on: None,
         },

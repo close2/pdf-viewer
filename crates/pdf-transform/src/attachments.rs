@@ -842,22 +842,22 @@ fn file_on_page(
     match page.dict.get("Annots").cloned() {
         Some(Object::Reference(array_id)) => {
             let mut entries = match document.get(array_id) {
-                Object::Array(entries) => entries,
+                Object::Array(entries) => entries.to_vec(),
                 _ => Vec::new(),
             };
             entries.push(Object::Reference(annotation_id));
-            replacements.insert(array_id, Object::Array(entries));
+            replacements.insert(array_id, Object::Array(entries.into()));
         }
         other => {
             let mut entries = match other {
-                Some(Object::Array(entries)) => entries,
+                Some(Object::Array(entries)) => entries.to_vec(),
                 _ => Vec::new(),
             };
             entries.push(Object::Reference(annotation_id));
             let mut dict = page.dict.clone();
             dict.insert(
                 pdf_syntax::Name::new(&b"Annots"[..]),
-                Object::Array(entries),
+                Object::Array(entries.into()),
             );
             replacements.insert(page_id, Object::Dictionary(dict));
         }

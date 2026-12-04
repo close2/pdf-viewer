@@ -24,19 +24,22 @@ fn direct(object: &Object) -> Object {
 fn name_tree_lookup_uses_exact_bytes_and_distinguishes_prefixes() {
     let root = node(&[(
         "Names",
-        Object::Array(vec![
-            Object::String(b"A".to_vec().into()),
-            Object::Integer(3),
-            Object::String(b"a".to_vec().into()),
-            Object::Integer(1),
-            Object::String(b"a\0".to_vec().into()),
-            Object::Integer(2),
-            // UTF-8 "é" and the byte sequence for "e" plus combining acute.
-            Object::String(vec![0x65, 0xcc, 0x81].into()),
-            Object::Integer(5),
-            Object::String(vec![0xc3, 0xa9].into()),
-            Object::Integer(4),
-        ]),
+        Object::Array(
+            vec![
+                Object::String(b"A".to_vec().into()),
+                Object::Integer(3),
+                Object::String(b"a".to_vec().into()),
+                Object::Integer(1),
+                Object::String(b"a\0".to_vec().into()),
+                Object::Integer(2),
+                // UTF-8 "é" and the byte sequence for "e" plus combining acute.
+                Object::String(vec![0x65, 0xcc, 0x81].into()),
+                Object::Integer(5),
+                Object::String(vec![0xc3, 0xa9].into()),
+                Object::Integer(4),
+            ]
+            .into(),
+        ),
     )]);
 
     for (key, value) in [

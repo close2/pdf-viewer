@@ -236,7 +236,10 @@ fn given_glyphs(
     }
     // Each appended pair is a code with no name before it, so no code is named twice (§9.6.5.1).
     differences.extend(appended);
-    encoding.insert(Name::new(&b"Differences"[..]), Object::Array(differences));
+    encoding.insert(
+        Name::new(&b"Differences"[..]),
+        Object::Array(differences.into()),
+    );
     Some((Object::Dictionary(encoding), Object::Dictionary(procedures)))
 }
 

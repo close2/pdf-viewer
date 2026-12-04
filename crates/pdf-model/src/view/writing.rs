@@ -227,7 +227,7 @@ impl ViewState {
                         .filter_map(|index| i64::try_from(*index).ok())
                         .map(Object::Integer)
                         .collect();
-                    field.insert(Name::new(&b"I"[..]), Object::Array(entries));
+                    field.insert(Name::new(&b"I"[..]), Object::Array(entries.into()));
                 }
                 None => {
                     field.remove("I");
@@ -1021,19 +1021,19 @@ impl ViewState {
             match page.get("Annots").cloned() {
                 Some(Object::Reference(id)) => {
                     let mut entries = match update.current_object(document, id) {
-                        Object::Array(entries) => entries,
+                        Object::Array(entries) => entries.to_vec(),
                         _ => Vec::new(),
                     };
                     entries.push(Object::Reference(added.id));
-                    update.put(id, Object::Array(entries));
+                    update.put(id, Object::Array(entries.into()));
                 }
                 other => {
                     let mut entries = match other {
-                        Some(Object::Array(entries)) => entries,
+                        Some(Object::Array(entries)) => entries.to_vec(),
                         _ => Vec::new(),
                     };
                     entries.push(Object::Reference(added.id));
-                    page.insert(Name::new(&b"Annots"[..]), Object::Array(entries));
+                    page.insert(Name::new(&b"Annots"[..]), Object::Array(entries.into()));
                     update.put(added.page, Object::Dictionary(page));
                 }
             }
@@ -1218,7 +1218,7 @@ impl Update {
             // Table 224 makes the entry required: "(Required) An array of references to the
             // document's root fields (those with no ancestors in the field hierarchy)."
             // The parenthetical is what §12.7.4.2's row argues a recovery against.
-            form.insert(Name::new(&b"Fields"[..]), Object::Array(Vec::new()));
+            form.insert(Name::new(&b"Fields"[..]), Object::Array(Vec::new().into()));
             form
         });
         let (resources_id, resources) = held(self, form.get("DR"));
@@ -1890,7 +1890,8 @@ fn promote_streams(update: &mut Update, value: Object) -> Object {
         }
         Object::Array(items) => Object::Array(
             items
-                .into_iter()
+                .iter()
+                .cloned()
                 .map(|item| promote_streams(update, item))
                 .collect(),
         ),

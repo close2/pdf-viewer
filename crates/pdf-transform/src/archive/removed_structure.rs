@@ -186,7 +186,7 @@ impl RemovedStructure {
             if kept.is_empty() {
                 out.remove("K");
             } else {
-                out.insert(Name::new(&b"K"[..]), Object::Array(kept));
+                out.insert(Name::new(&b"K"[..]), Object::Array(kept.into()));
             }
             changed = true;
         }
@@ -215,7 +215,7 @@ impl RemovedStructure {
             _ => kids.clone(),
         };
         let items = match &resolved {
-            Object::Array(items) => items.as_slice(),
+            Object::Array(items) => &items[..],
             single => std::slice::from_ref(single),
         };
         let mut kept = Vec::with_capacity(items.len());
@@ -236,7 +236,7 @@ impl RemovedStructure {
                             if inner.is_empty() {
                                 element.remove("K");
                             } else {
-                                element.insert(Name::new(&b"K"[..]), Object::Array(inner));
+                                element.insert(Name::new(&b"K"[..]), Object::Array(inner.into()));
                             }
                             kept.push(Object::Dictionary(element));
                             changed = true;
@@ -269,10 +269,10 @@ impl Walk<'_> {
     /// One `/K`: whether anything in it goes, and whether everything in it goes.
     fn kids(&mut self, kids: &Object, depth: usize) -> Result<(bool, bool), &'static str> {
         let items = match kids {
-            Object::Array(items) => items.clone(),
+            Object::Array(items) => items.to_vec(),
             Object::Reference(at) => match self.document.get(*at) {
                 // A `/K` written as its own array object, which the holder's edit writes in place.
-                Object::Array(items) => items,
+                Object::Array(items) => items.to_vec(),
                 _ => vec![kids.clone()],
             },
             single => vec![single.clone()],
@@ -366,11 +366,11 @@ impl Walk<'_> {
                 kept.extend(pair.iter().cloned());
             }
             if changed {
-                out.insert(Name::new(&b"Nums"[..]), Object::Array(kept));
+                out.insert(Name::new(&b"Nums"[..]), Object::Array(kept.into()));
             }
         }
         if let Object::Array(kids) = self.document.get_key(node, "Kids") {
-            for kid in &kids {
+            for kid in kids.iter() {
                 let Object::Reference(at) = kid else {
                     continue;
                 };
@@ -404,7 +404,7 @@ impl Walk<'_> {
         {
             out.insert(
                 Name::new(&b"Limits"[..]),
-                Object::Array(vec![Object::Integer(*least), Object::Integer(*greatest)]),
+                Object::Array(vec![Object::Integer(*least), Object::Integer(*greatest)].into()),
             );
         }
         Ok(Some(out))

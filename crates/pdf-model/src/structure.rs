@@ -120,7 +120,7 @@ impl ParentTree {
         // §14.7.5.4 gives an *object* content item — has one sequence, so it reads as an array
         // of one rather than as nothing.
         let entries: Vec<Object> = match entry {
-            Object::Array(items) => items.clone(),
+            Object::Array(items) => items.to_vec(),
             element @ Object::Dictionary(_) => vec![element],
             _ => Vec::new(),
         };
@@ -362,13 +362,12 @@ impl Tree {
 
     /// One entry of a `/K`, in whichever of the four forms it takes.
     ///
-    /// # One resolution, and the dictionary is moved rather than copied
+    /// # One resolution, and the dictionary is moved rather than cloned
     ///
-    /// [`Document::resolve`] answers with an **owned** object, so every call is a deep copy of
-    /// whatever the document's cache holds — and for a `/K` entry naming a structure element that
-    /// is the element's whole dictionary, its own `/K` array included. This asked for three of
-    /// them per child: one to test for §14.7.5.1.1's bare integer, a second for the dictionary,
-    /// and a third where the entry turned out to be an element. It asks for one and moves it into
+    /// [`Document::resolve`] answers with an **owned** object, a handle sharing what the
+    /// document's cache holds (ADRs 4413 and 4414) that costs a lock and a reference count per
+    /// call. A child is resolved once — to test for §14.7.5.1.1's bare integer, to read the
+    /// dictionary, and to keep it where the entry is an element — and the answer is moved into
     /// [`Child::Element`].
     ///
     /// It is worth the paragraph because of where this function sits rather than because of the
@@ -3651,10 +3650,9 @@ impl Enclosing {
 /// before the parent's answer, the parent's `/ActualText` before its own — so the answer for an
 /// ancestor is the same whichever of its descendants' content items asks. Every marked-content
 /// sequence of a tagged page walks to the root, and every step of that walk is a
-/// [`Document::get`] of an ancestor, which hands back a copy of the whole dictionary with its
-/// `/K` array. On `PDF20_AN001-BPC.pdf`'s first page, 92 sequences each copying their chain
-/// cost 1.53 M of the first frame's 12.26 M instructions; held here, each ancestor is fetched
-/// once a page (ADR 3261).
+/// [`Document::get`] of an ancestor and a reading of its two entries. On `PDF20_AN001-BPC.pdf`'s
+/// first page that is 92 sequences each over their chain (ADR 3261 has the figures); held here,
+/// each ancestor is fetched and read once a page.
 ///
 /// Each answer is kept with the length of the chain it was read over, so that a walk reaching
 /// one past [`MAX_ANCESTRY`] in total is read again in full rather than answered with more of

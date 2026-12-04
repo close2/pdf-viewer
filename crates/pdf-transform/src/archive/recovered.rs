@@ -625,7 +625,7 @@ fn page_tree_root(kids: Vec<Object>) -> Dictionary {
         Name::new(&b"Count"[..]),
         Object::Integer(i64::try_from(kids.len()).unwrap_or(i64::MAX)),
     );
-    root.insert(Name::new(&b"Kids"[..]), Object::Array(kids));
+    root.insert(Name::new(&b"Kids"[..]), Object::Array(kids.into()));
     root
 }
 
@@ -754,10 +754,10 @@ fn carry(
         }
         Object::Array(items) => {
             let mut out = Vec::with_capacity(items.len());
-            for item in items {
+            for item in items.iter() {
                 out.push(carry(assembly, document, item, deeper)?);
             }
-            Object::Array(out)
+            Object::Array(out.into())
         }
         Object::Dictionary(dict) => {
             let mut out = Dictionary::new();

@@ -94,7 +94,7 @@ impl Walk {
                 if let Some(at) = icc_profile_of(document, items) {
                     self.judge(document, at);
                 }
-                for item in items {
+                for item in items.iter() {
                     self.visit(document, item, deeper);
                 }
             }

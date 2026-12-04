@@ -177,7 +177,7 @@ fn collect_fonts(document: &Document, object: &Object, into: &mut Vec<Dictionary
             }
         }
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 collect_fonts(document, item, into);
             }
         }

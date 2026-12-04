@@ -456,7 +456,8 @@ fn expand_names(
             Object::Name(name) => Object::Name(expand_filter(&name)),
             Object::Array(items) => Object::Array(
                 items
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(|item| match item {
                         Object::Name(name) => Object::Name(expand_filter(&name)),
                         other => other,
@@ -501,7 +502,8 @@ fn expand_names(
             },
             Object::Array(items) => Object::Array(
                 items
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(|item| match item {
                         Object::Name(name) => Object::Name(expand_space(&name)),
                         other => other,

@@ -100,11 +100,11 @@ pub(in crate::archive) fn planned(
     let cmap = embedded_cmap::cid_cmap_stream(&name, &info, 0, &identity_but_zero(cid))?;
     let mut widths = entries;
     widths.push(Object::Integer(i64::from(cid)));
-    widths.push(Object::Array(vec![zero_width]));
+    widths.push(Object::Array(vec![zero_width].into()));
     Some(FreshCid {
         cid,
         cmap,
-        widths: Object::Array(widths),
+        widths: Object::Array(widths.into()),
     })
 }
 
@@ -184,11 +184,11 @@ pub(in crate::archive) fn planned_for_invalid(
     let cmap = super::program_stream(Some(&dict), &restated, false)?;
     let mut widths = entries;
     widths.push(Object::Integer(i64::from(cid)));
-    widths.push(Object::Array(vec![zero_width]));
+    widths.push(Object::Array(vec![zero_width].into()));
     Some(FreshCid {
         cid,
         cmap,
-        widths: Object::Array(widths),
+        widths: Object::Array(widths.into()),
     })
 }
 
@@ -434,7 +434,7 @@ mod tests {
         let one = |cid: i64| {
             [
                 Object::Integer(cid),
-                Object::Array(vec![Object::Integer(500)]),
+                Object::Array(vec![Object::Integer(500)].into()),
             ]
         };
         let at_bound: Vec<Object> = (0..MOST_WIDTH_ENTRIES / 2)
@@ -462,7 +462,10 @@ mod tests {
             widths_of(&ranged, None, Clone::clone),
             Some((Object::Integer(250), 3))
         );
-        let later = [Object::Integer(3), Object::Array(vec![Object::Real(1.5)])];
+        let later = [
+            Object::Integer(3),
+            Object::Array(vec![Object::Real(1.5)].into()),
+        ];
         assert_eq!(
             widths_of(&later, Some(&Object::Integer(1280)), Clone::clone),
             Some((Object::Integer(1280), 3))
@@ -473,7 +476,7 @@ mod tests {
         );
         assert!(
             widths_of(
-                &[Object::Integer(-1), Object::Array(Vec::new())],
+                &[Object::Integer(-1), Object::Array(Vec::new().into())],
                 None,
                 Clone::clone
             )

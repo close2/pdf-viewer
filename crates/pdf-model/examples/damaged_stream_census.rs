@@ -511,7 +511,7 @@ fn who_names_what(document: &Document, pages: &pdf_model::Pages) -> BTreeMap<u32
         match page.dict.get("Contents") {
             Some(object @ Object::Reference(_)) => note(&mut named, object, Role::PageContents),
             Some(Object::Array(items)) => {
-                for item in items {
+                for item in items.iter() {
                     note(&mut named, item, Role::PageContents);
                 }
             }

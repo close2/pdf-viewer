@@ -753,15 +753,21 @@ fn device_n(tint: ObjectId, profile: ObjectId) -> Object {
         .into_iter()
         .map(|name| Object::Name(Name::new(name)))
         .collect();
-    Object::Array(vec![
-        Object::Name(Name::new(&b"DeviceN"[..])),
-        Object::Array(names),
-        Object::Array(vec![
-            Object::Name(Name::new(&b"ICCBased"[..])),
-            Object::Reference(profile),
-        ]),
-        Object::Reference(tint),
-    ])
+    Object::Array(
+        vec![
+            Object::Name(Name::new(&b"DeviceN"[..])),
+            Object::Array(names),
+            Object::Array(
+                vec![
+                    Object::Name(Name::new(&b"ICCBased"[..])),
+                    Object::Reference(profile),
+                ]
+                .into(),
+            ),
+            Object::Reference(tint),
+        ]
+        .into(),
+    )
 }
 
 /// Whether the source already states an output intent of its own.

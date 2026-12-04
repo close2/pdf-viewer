@@ -622,7 +622,7 @@ fn collect(
             }
         }
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 collect(item, depth.saturating_add(1), reached, queue);
             }
         }

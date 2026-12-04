@@ -221,7 +221,7 @@ impl ImageRecompressor {
             };
             let (filter, data) = match wrapped {
                 Some(deflated) => (
-                    Object::Array(vec![Object::Name(Name::new(&b"FlateDecode"[..])), codec]),
+                    Object::Array(vec![Object::Name(Name::new(&b"FlateDecode"[..])), codec].into()),
                     deflated,
                 ),
                 None => (codec, pending.jpeg),

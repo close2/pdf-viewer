@@ -264,7 +264,7 @@ fn collect_type0(document: &Document, object: &Object, into: &mut Vec<pdf_syntax
             }
         }
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 collect_type0(document, item, into);
             }
         }

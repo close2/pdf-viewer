@@ -392,7 +392,7 @@ fn names_any(value: &Object, halftones: &BTreeSet<ObjectId>, depth: usize) -> Op
     match value {
         Object::Reference(id) => Some(halftones.contains(id)),
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 if names_any(item, halftones, deeper)? {
                     return Some(true);
                 }

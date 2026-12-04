@@ -1004,7 +1004,7 @@ fn a_photographed_page_of_a_tagged_document_leaves_the_structure_tree_and_the_re
         let second = held.resolve(&paragraphs[1]);
         assert_eq!(
             held.get_key(second.as_dict().expect("an element"), "K"),
-            Object::Array(vec![Object::Integer(0)])
+            Object::Array(vec![Object::Integer(0)].into())
         );
         let every = Pages::new(&held).every();
         let page = |index: usize| every[index].as_ref().expect("a page").dict.clone();

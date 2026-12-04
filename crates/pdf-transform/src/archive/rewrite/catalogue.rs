@@ -91,7 +91,7 @@ impl Rewriter<'_> {
         {
             catalog.insert(
                 Name::new(&b"OutputIntents"[..]),
-                Object::Array(entries.clone()),
+                Object::Array(entries.clone().into()),
             );
             count(applied, Rewrite::SharedDestinationProfile);
             changed = true;
@@ -134,7 +134,7 @@ impl Rewriter<'_> {
             }
             catalog.insert(
                 Name::new(&b"OutputIntents"[..]),
-                Object::Array(entries.clone()),
+                Object::Array(entries.clone().into()),
             );
             changed = true;
         }
@@ -154,7 +154,10 @@ impl Rewriter<'_> {
             if supplied.is_none() {
                 entries.push(Object::Dictionary(intent_dictionary(intent)));
             }
-            catalog.insert(Name::new(&b"OutputIntents"[..]), Object::Array(entries));
+            catalog.insert(
+                Name::new(&b"OutputIntents"[..]),
+                Object::Array(entries.into()),
+            );
             changed = true;
         }
         changed
@@ -361,7 +364,7 @@ impl Rewriter<'_> {
                 .flat_map(<[Object]>::to_vec)
                 .collect();
             if kept.len() != names.len() {
-                out.insert(Name::new(&b"Names"[..]), Object::Array(kept));
+                out.insert(Name::new(&b"Names"[..]), Object::Array(kept.into()));
                 count(applied, Rewrite::EmbeddedFileRemoved);
                 changed = true;
             }
@@ -377,7 +380,7 @@ impl Rewriter<'_> {
                 Some(Object::Array(kids)) => {
                     let mut written = Vec::with_capacity(kids.len());
                     let mut any = false;
-                    for kid in kids {
+                    for kid in kids.iter().cloned() {
                         match kid {
                             Object::Dictionary(mut node) => {
                                 any |= Self::prune_name_tree(
@@ -392,7 +395,7 @@ impl Rewriter<'_> {
                         }
                     }
                     if any {
-                        out.insert(Name::new(key.as_bytes()), Object::Array(written));
+                        out.insert(Name::new(key.as_bytes()), Object::Array(written.into()));
                         changed = true;
                     }
                 }

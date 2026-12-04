@@ -517,7 +517,7 @@ fn visit(document: &Document, object: &Object, depth: usize, into: &mut Sighting
         Object::Stream(stream) => &stream.dict,
         Object::Array(items) => {
             underlying_space(document, items, into);
-            for item in items {
+            for item in items.iter() {
                 visit(document, item, depth + 1, into);
             }
             return;
@@ -809,7 +809,7 @@ fn filter_names(document: &Document, dict: &Dictionary) -> Vec<String> {
     };
     match &entry {
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 push(&document.resolve(item));
             }
         }

@@ -469,6 +469,9 @@ fn encoding_restated(
         differences.push(Object::Name(Name::new(name.as_slice())));
         next = code.checked_add(1);
     }
-    out.insert(Name::new(&b"Differences"[..]), Object::Array(differences));
+    out.insert(
+        Name::new(&b"Differences"[..]),
+        Object::Array(differences.into()),
+    );
     Some(Object::Dictionary(out))
 }

@@ -230,8 +230,8 @@ fn role_mapped_pdf_2_documents_are_written_inside_one_document() {
         panic!("the wrapper contains the two source Documents");
     };
     assert_eq!(children.len(), 2);
-    for child in children {
-        let element = merged.resolve(&child);
+    for child in children.iter() {
+        let element = merged.resolve(child);
         let element = element.as_dict().expect("source Document element");
         assert_eq!(
             element

@@ -125,7 +125,7 @@ fn collect(document: &Document, object: &Object, out: &mut Vec<Dictionary>, dept
             );
         }
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 collect(document, item, out, depth.saturating_add(1));
             }
         }

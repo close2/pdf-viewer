@@ -342,7 +342,7 @@ fn descend(document: &Document, object: &Object, depth: usize, says: &mut Says) 
         Object::Dictionary(dict) => dict,
         Object::Stream(stream) => &stream.dict,
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 descend(document, item, depth.saturating_add(1), says);
             }
             return;

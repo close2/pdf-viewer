@@ -854,7 +854,7 @@ impl<'d> Lender<'d> {
             queue: VecDeque::from([(stated.clone(), None)]),
         };
         if let Object::Array(annotations) = pdf_model::page_annots(document, page) {
-            for annotation in &annotations {
+            for annotation in annotations.iter() {
                 let Object::Dictionary(annotation) = document.resolve(annotation) else {
                     continue;
                 };
@@ -1004,7 +1004,7 @@ fn holds_a_stream(document: &Document, value: &Object) -> bool {
 fn read_names(document: &Document, object: &Object, into: &mut Names) {
     match object {
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 read_names(document, &document.resolve(item), into);
             }
         }
@@ -1119,7 +1119,7 @@ fn note(
 ) {
     match object {
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 note(item, Spot::Elsewhere, owner, resources, categories);
             }
         }

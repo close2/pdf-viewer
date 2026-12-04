@@ -564,7 +564,7 @@ fn written_font(
     }
     candidate.insert(
         Name::new(&b"DescendantFonts"[..]),
-        Object::Array(vec![Object::Dictionary(proof_descendant)]),
+        Object::Array(vec![Object::Dictionary(proof_descendant)].into()),
     );
     candidate
 }

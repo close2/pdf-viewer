@@ -195,7 +195,7 @@ pub(super) fn restated(
             } else if widths.len() > wanted {
                 entries.insert(
                     Name::new(&b"Widths"[..]),
-                    Object::Array(widths[..wanted].to_vec()),
+                    Object::Array(widths[..wanted].to_vec().into()),
                 );
             }
             if !entries.is_empty() {

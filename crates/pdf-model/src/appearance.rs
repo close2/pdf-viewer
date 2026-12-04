@@ -1985,7 +1985,7 @@ fn option_entry(option: &crate::form::Choice) -> Object {
     let text =
         |text: &str| Object::String(pdf_syntax::text_string::encode_text_string(text).into());
     match option.export.as_deref() {
-        Some(export) => Object::Array(vec![text(export), text(&option.label)]),
+        Some(export) => Object::Array(vec![text(export), text(&option.label)].into()),
         None => text(&option.label),
     }
 }

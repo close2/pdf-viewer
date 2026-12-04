@@ -666,7 +666,7 @@ fn measure(path: &Path) -> Counts {
             }
             let dict = match object {
                 Object::Array(items) => {
-                    pending.extend(items);
+                    pending.extend(items.iter().cloned());
                     continue;
                 }
                 Object::Dictionary(dict) => dict,

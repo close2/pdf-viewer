@@ -955,7 +955,7 @@ fn font_without_program(
                         .map_err(|error| Refusal::Assembly(error.to_string()))?;
                     array.push(Object::Reference(added));
                 }
-                Object::Array(array)
+                Object::Array(array.into())
             }
             _ => carry(assembly, document, value, 0),
         };
@@ -3098,7 +3098,7 @@ fn tally_references(object: &Object, counts: &mut HashMap<u32, usize>, depth: us
             *count = count.saturating_add(1);
         }
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 tally_references(item, counts, next);
             }
         }
@@ -4235,22 +4235,23 @@ fn restated_dict(
     }
     // A split's new element took `null` where each copy's sequence goes (ADR 3925).
     if !item.filled.is_empty()
-        && let Some(Object::Array(mut list)) = dict.remove("K")
+        && let Some(Object::Array(list)) = dict.remove("K")
     {
+        let mut list = list.to_vec();
         for (position, copied) in &item.filled {
             if let (Some(reference), Some(slot)) = (copy_of(copied), list.get_mut(*position)) {
                 *slot = traces::marked_content_reference(reference);
             }
         }
-        dict.insert(Name::new(&b"K"[..]), Object::Array(list));
+        dict.insert(Name::new(&b"K"[..]), Object::Array(list.into()));
     }
     if !item.kids_added.is_empty() {
         let mut kids = match dict.remove("Kids") {
-            Some(Object::Array(kids)) => kids,
+            Some(Object::Array(kids)) => kids.to_vec(),
             _ => Vec::new(),
         };
         kids.extend(item.kids_added.iter().copied().map(Object::Reference));
-        dict.insert(Name::new(&b"Kids"[..]), Object::Array(kids));
+        dict.insert(Name::new(&b"Kids"[..]), Object::Array(kids.into()));
     }
     // `parent_tree::with_pairs` wrote a directly held tree's `/Kids` into it as an array, so
     // the leaf's reference is added to that array, after every producer kid (ADR 3850).
@@ -4258,11 +4259,11 @@ fn restated_dict(
         && let Some(Object::Dictionary(mut tree)) = dict.remove("ParentTree")
     {
         let mut kids = match tree.remove("Kids") {
-            Some(Object::Array(kids)) => kids,
+            Some(Object::Array(kids)) => kids.to_vec(),
             _ => Vec::new(),
         };
         kids.extend(item.parent_tree_kids.iter().copied().map(Object::Reference));
-        tree.insert(Name::new(&b"Kids"[..]), Object::Array(kids));
+        tree.insert(Name::new(&b"Kids"[..]), Object::Array(kids.into()));
         dict.insert(Name::new(&b"ParentTree"[..]), Object::Dictionary(tree));
     }
     dict
@@ -4352,12 +4353,14 @@ impl Planned {
             let Ok(mcid) = usize::try_from(item.mcid) else {
                 continue;
             };
-            if entry.len() <= mcid {
-                entry.resize(mcid.saturating_add(1), Object::Null);
+            let mut slots = entry.to_vec();
+            if slots.len() <= mcid {
+                slots.resize(mcid.saturating_add(1), Object::Null);
             }
-            if let Some(slot) = entry.get_mut(mcid) {
+            if let Some(slot) = slots.get_mut(mcid) {
                 *slot = Object::Reference(item.element);
             }
+            *entry = slots.into();
         }
     }
 }
@@ -5250,10 +5253,11 @@ fn place_built(
         located::Built::Source(value) => privatise(assembly, document, value, private, 0),
         located::Built::Dict(values) => Object::Dictionary(entries(assembly, values)?),
         located::Built::Array(items) => Object::Array(
-            items
+            (items
                 .iter()
                 .map(|item| place_built(assembly, document, item, private))
-                .collect::<Result<Vec<_>, _>>()?,
+                .collect::<Result<Vec<_>, _>>()?)
+            .into(),
         ),
         located::Built::Stream(values, data) => {
             let mut dict = entries(assembly, values)?;
@@ -5665,10 +5669,13 @@ fn own_dictionary(
                 Name::new(&b"Range"[..]),
                 reals(&[-128.0, 127.0, -128.0, 127.0]),
             );
-            Some(Object::Array(vec![
-                Object::Name(Name::new(&b"Lab"[..])),
-                Object::Dictionary(parameters),
-            ]))
+            Some(Object::Array(
+                vec![
+                    Object::Name(Name::new(&b"Lab"[..])),
+                    Object::Dictionary(parameters),
+                ]
+                .into(),
+            ))
         }
         pdf_model::image::JpxSpace::Icc(profile) => {
             // §8.6.5.5: an `ICCBased` space is an array of the name and a stream whose `/N` is
@@ -5679,10 +5686,13 @@ fn own_dictionary(
                 Object::Integer(i64::try_from(layout.components).unwrap_or(i64::MAX)),
             );
             let placed = add_raw_stream(assembly, header, profile)?;
-            Some(Object::Array(vec![
-                Object::Name(Name::new(&b"ICCBased"[..])),
-                Object::Reference(placed),
-            ]))
+            Some(Object::Array(
+                vec![
+                    Object::Name(Name::new(&b"ICCBased"[..])),
+                    Object::Reference(placed),
+                ]
+                .into(),
+            ))
         }
     };
     if let Some(space) = space {
@@ -5807,7 +5817,7 @@ fn surviving_annotations(
             kept.push(carry(assembly, document, item, 0));
         }
     }
-    (!kept.is_empty()).then_some(Object::Array(kept))
+    (!kept.is_empty()).then_some(Object::Array(kept.into()))
 }
 
 /// One value with every reference copied into the assembly and restated in the output's

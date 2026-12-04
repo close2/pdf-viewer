@@ -129,11 +129,11 @@ fn reached(document: &Document, substitutes: &Substitutes) -> BTreeSet<ObjectId>
                 if let Some(Object::Array(items)) = substitutes.written.get(&id) {
                     pending.extend(items.iter().cloned());
                 } else if let Object::Array(items) = document.get(id) {
-                    pending.extend(items);
+                    pending.extend(items.iter().cloned());
                 }
             }
             Object::Dictionary(dict) => pending.extend(dict.iter().map(|(_, value)| value.clone())),
-            Object::Array(items) => pending.extend(items),
+            Object::Array(items) => pending.extend(items.iter().cloned()),
             Object::Stream(stream) => {
                 pending.extend(stream.dict.iter().map(|(_, value)| value.clone()));
             }

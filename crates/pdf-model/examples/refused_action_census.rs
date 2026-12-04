@@ -381,7 +381,7 @@ fn document_counts(path: &str) -> Counts {
                 break;
             }
             match object {
-                Object::Array(items) => pending.extend(items),
+                Object::Array(items) => pending.extend(items.iter().cloned()),
                 Object::Dictionary(dict) => {
                     if let Some(what) = xfdf_in(&document, &dict) {
                         counts.xfdf.entry(what).or_default().insert(name.clone());

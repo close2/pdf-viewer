@@ -398,7 +398,7 @@ fn time_and_scale(document: &Document, value: &Object) -> Option<(u64, Option<u3
         }
     };
     match value {
-        Object::Array(items) => match items.as_slice() {
+        Object::Array(items) => match &items[..] {
             [stated, units] => {
                 let units = document
                     .resolve(units)

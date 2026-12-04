@@ -1314,7 +1314,7 @@ fn walk_one(document: &Document, entry: &Object, walked: &mut Walked) {
     let next = action.get("Next").cloned().unwrap_or(Object::Null);
     match document.resolve(&next) {
         Object::Array(items) => {
-            for item in &items {
+            for item in items.iter() {
                 walk(document, item, walked);
             }
         }

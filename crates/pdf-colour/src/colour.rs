@@ -917,10 +917,13 @@ mod tests {
         .expect("a document with one dictionary in it");
         let space = ColourSpace::parse(
             &document,
-            &Object::Array(vec![
-                Object::Name(Name::new(b"CalCMYK".as_slice())),
-                Object::Dictionary(Dictionary::new()),
-            ]),
+            &Object::Array(
+                vec![
+                    Object::Name(Name::new(b"CalCMYK".as_slice())),
+                    Object::Dictionary(Dictionary::new()),
+                ]
+                .into(),
+            ),
             &Dictionary::new(),
         )
         .expect("§8.6.5.1 states what a CalCMYK space is");
@@ -2020,20 +2023,26 @@ mod tests {
                 .expect("§8.6.6.4 and §8.6.6.5 state these spaces")
         };
         let separation = |colourant: &str| {
-            parsed(Object::Array(vec![
-                name("Separation"),
-                name(colourant),
-                name("DeviceCMYK"),
-                Object::Reference(pdf_syntax::ObjectId::new(1, 0)),
-            ]))
+            parsed(Object::Array(
+                vec![
+                    name("Separation"),
+                    name(colourant),
+                    name("DeviceCMYK"),
+                    Object::Reference(pdf_syntax::ObjectId::new(1, 0)),
+                ]
+                .into(),
+            ))
         };
         let none = separation("None");
-        let nothing_but_none = parsed(Object::Array(vec![
-            name("DeviceN"),
-            Object::Array(vec![name("None"), name("None")]),
-            name("DeviceRGB"),
-            Object::Reference(pdf_syntax::ObjectId::new(2, 0)),
-        ]));
+        let nothing_but_none = parsed(Object::Array(
+            vec![
+                name("DeviceN"),
+                Object::Array(vec![name("None"), name("None")].into()),
+                name("DeviceRGB"),
+                Object::Reference(pdf_syntax::ObjectId::new(2, 0)),
+            ]
+            .into(),
+        ));
         let indexed = |base: ColourSpace| ColourSpace::Indexed {
             base: Box::new(base),
             lookup: vec![0.25, 1.0],

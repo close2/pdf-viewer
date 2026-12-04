@@ -577,7 +577,7 @@ fn metadata_entries(value: &Object, depth: usize, out: &mut BTreeSet<ObjectId>) 
     let deeper = depth.saturating_add(1);
     let dict = match value {
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 metadata_entries(item, deeper, out);
             }
             return;

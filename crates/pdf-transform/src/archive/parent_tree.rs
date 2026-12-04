@@ -396,7 +396,7 @@ impl Rebuilt {
                     *slot = claimants.named()?;
                 }
             }
-            rebuilt.take(*holder, Holds::Sequences, Object::Array(array));
+            rebuilt.take(*holder, Holds::Sequences, Object::Array(array.into()));
         }
         for (object, claimants) in &claims.objects {
             let value = document.get(*object);

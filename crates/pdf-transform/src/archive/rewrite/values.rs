@@ -104,7 +104,7 @@ impl Rewriter<'_> {
         let Some(Object::Array(mut descendants)) = out.remove("DescendantFonts") else {
             return false;
         };
-        let done = match descendants.first_mut() {
+        let done = match std::sync::Arc::make_mut(&mut descendants).first_mut() {
             Some(Object::Dictionary(descendant)) => {
                 info(descendant, written);
                 true
@@ -146,7 +146,7 @@ impl Rewriter<'_> {
                 && matches!(out.get("DescendantFonts"), Some(Object::Array(_)))
                 && let Some(Object::Array(mut descendants)) = out.remove("DescendantFonts")
             {
-                let retyped = match descendants.first_mut() {
+                let retyped = match std::sync::Arc::make_mut(&mut descendants).first_mut() {
                     Some(Object::Dictionary(descendant)) => {
                         as_cid_font_type2(descendant);
                         true
@@ -178,7 +178,10 @@ impl Rewriter<'_> {
             if rekeyed.widths.is_empty() {
                 out.remove("W");
             } else {
-                out.insert(Name::new(&b"W"[..]), Object::Array(rekeyed.widths.clone()));
+                out.insert(
+                    Name::new(&b"W"[..]),
+                    Object::Array(rekeyed.widths.clone().into()),
+                );
             }
         }
         true
@@ -743,7 +746,7 @@ impl Rewriter<'_> {
         match value {
             Object::Dictionary(dict) => self.restate_inside(dict, entry, depth, places, held),
             Object::Array(items) => {
-                for item in items {
+                for item in std::sync::Arc::make_mut(items).iter_mut() {
                     self.restate_value(
                         item,
                         entry,
@@ -1214,7 +1217,7 @@ fn referenced_in(value: &mut Object, direct: &[(Dictionary, ObjectId)], depth: u
     }
     match value {
         Object::Dictionary(dict) => referenced_in_dictionary(dict, direct, depth.saturating_add(1)),
-        Object::Array(items) => items
+        Object::Array(items) => std::sync::Arc::make_mut(items)
             .iter_mut()
             .map(|item| referenced_in(item, direct, depth.saturating_add(1)))
             .fold(0, usize::saturating_add),

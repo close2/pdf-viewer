@@ -925,7 +925,7 @@ impl Stated {
     fn of(entry: &Object) -> Option<Self> {
         match entry {
             Object::Reference(id) => Some(Self::Referred(*id)),
-            Object::Array(items) => match items.as_slice() {
+            Object::Array(items) => match &items[..] {
                 [Object::Name(family), Object::Reference(stream), ..]
                     if family.as_bytes() == b"ICCBased" =>
                 {

@@ -73,7 +73,7 @@ fn subset_names(bytes: Vec<u8>) -> BTreeSet<Vec<u8>> {
             Object::Dictionary(dict) => dict,
             Object::Stream(stream) => &stream.dict,
             Object::Array(items) => {
-                for item in items {
+                for item in items.iter() {
                     visit(item, names);
                 }
                 return;

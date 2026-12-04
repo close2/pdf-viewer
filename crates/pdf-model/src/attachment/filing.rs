@@ -329,7 +329,7 @@ pub fn tree_root(mut entries: Vec<(Vec<u8>, Object)>) -> Object {
         names_array.push(value);
     }
     let mut root = Dictionary::new();
-    root.insert(Name::new(&b"Names"[..]), Object::Array(names_array));
+    root.insert(Name::new(&b"Names"[..]), Object::Array(names_array.into()));
     Object::Dictionary(root)
 }
 

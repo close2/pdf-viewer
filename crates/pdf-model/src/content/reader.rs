@@ -2249,7 +2249,7 @@ fn dictionary_at(reader: &mut ContentReader<'_>, depth: usize) -> Dictionary {
         let value = match value {
             Value::End => break,
             Value::Dictionary => Object::Dictionary(dictionary_at(reader, depth.saturating_add(1))),
-            Value::Array => Object::Array(inline_array(reader, 0)),
+            Value::Array => Object::Array(inline_array(reader, 0).into()),
             Value::Object(object) => object,
             Value::NoObject => {
                 reader.note_repair(&crate::repair::INLINE_OBJECT_MALFORMED);
@@ -2295,7 +2295,7 @@ fn inline_array(reader: &mut ContentReader<'_>, depth: usize) -> Vec<Object> {
         });
         let value = match step {
             Value::End => break,
-            Value::Array => Object::Array(inline_array(reader, depth.saturating_add(1))),
+            Value::Array => Object::Array(inline_array(reader, depth.saturating_add(1)).into()),
             Value::Dictionary => Object::Dictionary(dictionary_at(reader, depth.saturating_add(1))),
             Value::Object(object) => object,
             Value::NoObject => {

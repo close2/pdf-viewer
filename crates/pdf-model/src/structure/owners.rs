@@ -428,7 +428,7 @@ impl Tree {
     /// most of the tagged corpus and ADR 0325's page-scoped walk never ran on it.
     fn parent_tree_array(&self, document: &Document, key: i64) -> Option<Vec<Object>> {
         match document.resolve(&self.parent_tree_entry(document, key)?) {
-            Object::Array(items) => Some(items),
+            Object::Array(items) => Some(items.to_vec()),
             _ => None,
         }
     }

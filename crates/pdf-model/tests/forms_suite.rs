@@ -37,6 +37,8 @@ mod forms_data;
 mod forms_values_read_back;
 mod forms_values_spec_audit;
 // Review 2498's harness C8 (ADR 4325), for the test that runs a hostile file in a child.
+#[path = "../../../tools/conformance/test-support/counting_allocator.rs"]
+mod counting_allocator;
 mod hostile_forms;
 #[path = "../../../tools/conformance/test-support/hostile_shapes.rs"]
 mod hostile_shapes;

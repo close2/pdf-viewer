@@ -74,7 +74,7 @@ impl Rewriter<'_> {
             changed = true;
         }
         if let Some(Object::Array(items)) = properties.get("Configs") {
-            let mut rebuilt = items.clone();
+            let mut rebuilt = items.to_vec();
             let mut any = false;
             for (index, item) in rebuilt.iter_mut().enumerate() {
                 if let (Some(name), Object::Dictionary(configuration)) =
@@ -88,7 +88,7 @@ impl Rewriter<'_> {
                 }
             }
             if any {
-                properties.insert(Name::new(&b"Configs"[..]), Object::Array(rebuilt));
+                properties.insert(Name::new(&b"Configs"[..]), Object::Array(rebuilt.into()));
                 changed = true;
             }
         }
@@ -110,7 +110,10 @@ impl Rewriter<'_> {
             return false;
         };
         if let Some(order) = orders.at.get(&id) {
-            out.insert(Name::new(&b"Order"[..]), Object::Array(order.clone()));
+            out.insert(
+                Name::new(&b"Order"[..]),
+                Object::Array(order.clone().into()),
+            );
             count(applied, Rewrite::OptionalContentOrder);
             return true;
         }

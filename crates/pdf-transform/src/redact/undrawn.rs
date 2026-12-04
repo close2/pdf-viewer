@@ -482,7 +482,7 @@ impl Search<'_> {
                 }
             }
             Object::Array(items) => {
-                for item in items {
+                for item in items.iter() {
                     self.reach(item, copies, next, seen);
                 }
             }

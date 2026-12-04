@@ -317,7 +317,10 @@ impl FontEdit {
             differences.push(Object::Integer(code));
             differences.push(Object::Name(Name::new(name.as_bytes())));
         }
-        encoding.insert(Name::new(&b"Differences"[..]), Object::Array(differences));
+        encoding.insert(
+            Name::new(&b"Differences"[..]),
+            Object::Array(differences.into()),
+        );
         entries.insert(Name::new(&b"Encoding"[..]), Object::Dictionary(encoding));
         entries
     }

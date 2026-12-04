@@ -84,13 +84,16 @@ impl Carry {
                 let Object::Array(items) = document.get_key(&root, "Namespaces") else {
                     continue;
                 };
-                items.into_iter().find(|item| {
-                    item.as_reference().is_some()
-                        && document.resolve(item).as_dict().is_some_and(|space| {
-                            pdf_model::structure::Namespace::read(document, space)
-                                .is_some_and(|space| space.name == STANDARD_NAMESPACE_2_0)
-                        })
-                })
+                items
+                    .iter()
+                    .find(|item| {
+                        item.as_reference().is_some()
+                            && document.resolve(item).as_dict().is_some_and(|space| {
+                                pdf_model::structure::Namespace::read(document, space)
+                                    .is_some_and(|space| space.name == STANDARD_NAMESPACE_2_0)
+                            })
+                    })
+                    .cloned()
             };
             if let Some(item) = listed {
                 return Ok(host.carry_value(at, &item));

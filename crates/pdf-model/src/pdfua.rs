@@ -746,7 +746,7 @@ fn filed_element(document: &Document, key: i64, annotation: ObjectId) -> Option<
     let element = element.as_dict()?.clone();
     let kids = match document.get_key(&element, "K") {
         Object::Array(items) => items,
-        other => vec![other],
+        other => vec![other].into(),
     };
     kids.iter()
         .any(|kid| {

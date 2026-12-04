@@ -275,7 +275,7 @@ pub(super) fn only_jpx(document: &Document, dict: &Dictionary) -> bool {
     let filter = document.get_key(dict, "Filter");
     match document.resolve(&filter) {
         Object::Name(name) => name.as_bytes() == b"JPXDecode",
-        Object::Array(items) => match items.as_slice() {
+        Object::Array(items) => match &items[..] {
             [only] => document
                 .resolve(only)
                 .as_name()

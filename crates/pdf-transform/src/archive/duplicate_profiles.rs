@@ -222,7 +222,7 @@ impl Walk<'_> {
                 if self.names_one(document, object) {
                     self.arrays = self.arrays.saturating_add(1);
                 }
-                for item in items {
+                for item in items.iter() {
                     self.visit(document, item, None, deeper);
                 }
             }
@@ -284,7 +284,7 @@ pub(super) fn write_device_cmyk(
                 *value = Object::Name(Name::new(&b"DeviceCMYK"[..]));
                 return 1;
             }
-            items
+            std::sync::Arc::make_mut(items)
                 .iter_mut()
                 .map(|item| write_device_cmyk(document, item, profiles, deeper))
                 .sum()

@@ -235,7 +235,10 @@ fn font_as_read(
                 Name::new(&b"Type"[..]),
                 Object::Name(Name::new(&b"Encoding"[..])),
             );
-            none.insert(Name::new(&b"Differences"[..]), Object::Array(Vec::new()));
+            none.insert(
+                Name::new(&b"Differences"[..]),
+                Object::Array(Vec::new().into()),
+            );
             written.insert(Name::new(&b"Encoding"[..]), Object::Dictionary(none));
             lines.push(format!(
                 "{label}: Encoding /{} written as an encoding dictionary assigning no code",
@@ -415,7 +418,7 @@ fn encoding_as_read(
                     .zip(items.iter())
                     .any(|(left, right)| *left != document.resolve(right))
             {
-                written.insert(Name::new(&b"Differences"[..]), Object::Array(read));
+                written.insert(Name::new(&b"Differences"[..]), Object::Array(read.into()));
                 changed.push("Differences written as the codes and names read".to_owned());
             }
         }

@@ -787,7 +787,7 @@ fn still_held(
                 }
                 pending.extend(dict.iter().map(|(_, value)| value.clone()));
             }
-            Object::Array(items) => pending.extend(items),
+            Object::Array(items) => pending.extend(items.iter().cloned()),
             Object::Stream(stream) => pending.push(Object::Dictionary(stream.dict.clone())),
             _ => {}
         }
@@ -1123,7 +1123,7 @@ fn image_stream(raster: &pdf_render::Raster, space: ObjectId) -> Option<Object> 
     );
     dict.insert(
         Name::new(&b"ColorSpace"[..]),
-        Object::Array(vec![name(b"ICCBased"), Object::Reference(space)]),
+        Object::Array(vec![name(b"ICCBased"), Object::Reference(space)].into()),
     );
     dict.insert(Name::new(&b"BitsPerComponent"[..]), Object::Integer(8));
     dict.insert(Name::new(&b"Filter"[..]), name(b"FlateDecode"));

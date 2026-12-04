@@ -1722,7 +1722,7 @@ impl Walk {
             let next = dict.get("Next").cloned().unwrap_or(Object::Null);
             match document.resolve(&next) {
                 Object::Array(items) => {
-                    for item in &items {
+                    for item in items.iter() {
                         self.push(document, item);
                     }
                 }
@@ -2058,13 +2058,13 @@ fn hide(document: &Document, dict: &Dictionary) -> Hide {
     // array form is the one shape that has to be resolved to be recognised at all.
     match &stated {
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 targets.extend(hide_target(item));
             }
         }
         other => match document.resolve(other) {
             Object::Array(items) => {
-                for item in &items {
+                for item in items.iter() {
                     targets.extend(hide_target(item));
                 }
             }

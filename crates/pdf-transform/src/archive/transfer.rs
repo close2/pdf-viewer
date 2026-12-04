@@ -374,7 +374,7 @@ fn references(value: &Object, queue: &mut VecDeque<ObjectId>) {
     match value {
         Object::Reference(id) => queue.push_back(*id),
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 references(item, queue);
             }
         }

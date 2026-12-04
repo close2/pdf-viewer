@@ -215,7 +215,7 @@ fn an_object_identifier_in_the_amended_grammar_reads_without_a_repair() {
     let object = parser.parse_object().expect("the array reads");
     assert_eq!(
         object,
-        Object::Array(vec![Object::Reference(ObjectId::new(1, 0))])
+        Object::Array(vec![Object::Reference(ObjectId::new(1, 0))].into())
     );
     assert!(parser.repairs().is_empty(), "{:?}", parser.repairs());
 }

@@ -268,7 +268,7 @@ impl ShortProfiles {
                     let in_default = key.is_some_and(is_default_space_key);
                     self.judge(document, reading, at, in_default);
                 }
-                for item in items {
+                for item in items.iter() {
                     self.visit(document, reading, item, None, deeper);
                 }
             }
@@ -470,7 +470,7 @@ fn families_in(
             _ => {}
         },
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 families_in(document, item, depth.saturating_add(1), out);
             }
         }
@@ -500,7 +500,7 @@ pub(super) fn write_alternates(
                 *value = alternate.clone();
                 return 1;
             }
-            items
+            std::sync::Arc::make_mut(items)
                 .iter_mut()
                 .map(|item| write_alternates(document, item, alternates, deeper))
                 .sum()

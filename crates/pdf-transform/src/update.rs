@@ -400,7 +400,7 @@ fn node_with(document: &Document, node: ObjectId, kids: Vec<Object>, count: i64)
         .as_dict()
         .cloned()
         .unwrap_or_else(Dictionary::new);
-    dict.insert(Name::new(&b"Kids"[..]), Object::Array(kids));
+    dict.insert(Name::new(&b"Kids"[..]), Object::Array(kids.into()));
     dict.insert(Name::new(&b"Count"[..]), Object::Integer(count));
     Object::Dictionary(dict)
 }
@@ -720,7 +720,7 @@ fn rebuild_labels(
         nums.push(Object::Dictionary(entry));
     }
     let mut tree = Dictionary::new();
-    tree.insert(Name::new(&b"Nums"[..]), Object::Array(nums));
+    tree.insert(Name::new(&b"Nums"[..]), Object::Array(nums.into()));
     // Where the tree is its own object, that object now reads differently and nothing else
     // moves. Where the catalog holds it inline, the *catalog* is what now reads differently, and
     // the tree is given a number of its own so that the next edit finds a reference here rather
@@ -1229,10 +1229,11 @@ impl<'a> Carry<'a> {
                 Object::Reference(id)
             }
             Object::Array(items) => Object::Array(
-                items
+                (items
                     .iter()
                     .map(|item| self.value(item, depth.saturating_add(1)))
-                    .collect::<Result<Vec<_>, _>>()?,
+                    .collect::<Result<Vec<_>, _>>()?)
+                .into(),
             ),
             Object::Dictionary(dict) => Object::Dictionary(self.dictionary(dict, depth)?),
             Object::Stream(stream) => {

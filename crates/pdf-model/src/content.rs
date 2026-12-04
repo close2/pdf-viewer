@@ -3128,24 +3128,22 @@ struct Interpreter<'a> {
     /// A resource **category table** — `/ExtGState`, `/Font`, `/XObject` — that a resource
     /// dictionary states as an indirect reference, resolved once per object.
     ///
-    /// # Why this exists, and it is quadratic without it
+    /// # Why this exists
     ///
-    /// `Document::get` hands back an *owned* object, so resolving `/Resources /ExtGState`
-    /// copies the whole category table out of the document's cache — every time. A page that
-    /// states one `/ExtGState` entry per `gs` operator therefore copies an *n*-entry
-    /// `BTreeMap` *n* times. `1284722.pdf` from the `SafeDocs` corpus is exactly that page:
-    /// **26 414 entries and 26 414 `gs` operators**, and 57% of its 108 G interpretation
-    /// instructions were cloning and dropping that map (`doc/todo/03` named it as the
-    /// population's next candidate at 11.1 s for 94 596 commands).
+    /// A page that states one `/ExtGState` entry per `gs` operator asks for the table once per
+    /// operator, and `Document::get` answers each time through the document's cache lock.
+    /// `1284722.pdf` from the `SafeDocs` corpus is that page — **26 414 entries and 26 414 `gs`
+    /// operators** — and its fetches were 57% of its interpretation's instructions while each was
+    /// a deep copy (`doc/todo/03`). The table's map is shared (ADR 4413), so a fetch is a lock and
+    /// a reference count, and this memo keeps even that to once per table.
     ///
     /// Keyed by [`ObjectId`] because that is what identifies the table: two resource
     /// dictionaries naming the same object name the same table, and a reference is the only
     /// thing that says so. A *direct* table needs no entry here at all — it is already in
     /// hand, and [`Interpreter::resource_entry`] reads it in place.
     ///
-    /// **What it costs is a second copy of each table** beside the document's own cache,
-    /// bounded by the number of distinct resource tables the page's forms reach. That is the
-    /// trade, and on the witness it is one copy of one map against 26 414 of them.
+    /// It holds one handle per distinct resource table the page's forms reach, each sharing the
+    /// document's own map.
     resource_tables: std::cell::RefCell<BTreeMap<ObjectId, Dictionary>>,
     /// An `ICCBased` colour space a `cs` or `CS` operator names, parsed once per stream.
     ///

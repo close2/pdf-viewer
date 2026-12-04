@@ -323,7 +323,7 @@ fn walk(
             walk_dictionary(document, keys, &stream.dict, depth, path, where_, counts);
         }
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 walk(
                     document,
                     keys,
@@ -477,7 +477,7 @@ fn content_streams(document: &Document) -> BTreeSet<ObjectId> {
             _ => {}
         }
         if let Object::Array(kids) = document.get_key(&node, "Kids") {
-            for kid in &kids {
+            for kid in kids.iter() {
                 if let Some(dict) = document.resolve(kid).as_dict() {
                     queue.push((dict.clone(), depth.saturating_add(1)));
                 }

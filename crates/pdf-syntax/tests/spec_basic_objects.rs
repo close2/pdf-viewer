@@ -46,13 +46,16 @@ fn numeric_examples_are_read_as_the_stated_integer_and_real_values() {
 fn heterogeneous_array_example_preserves_order_and_types() {
     assert_eq!(
         parsed(b"[549 3.14 false (Ralph) /SomeName]"),
-        Object::Array(vec![
-            Object::Integer(549),
-            Object::Real(3.14),
-            Object::Boolean(false),
-            Object::String(b"Ralph".to_vec().into()),
-            Object::Name(Name::new(b"SomeName".to_vec())),
-        ]),
+        Object::Array(
+            vec![
+                Object::Integer(549),
+                Object::Real(3.14),
+                Object::Boolean(false),
+                Object::String(b"Ralph".to_vec().into()),
+                Object::Name(Name::new(b"SomeName".to_vec())),
+            ]
+            .into()
+        ),
     );
 }
 
@@ -269,11 +272,14 @@ fn references_spelled_in_the_amended_grammar_read_without_a_repair() {
     let read = parser.parse_object();
     assert_eq!(
         read.ok(),
-        Some(Object::Array(vec![
-            Object::Reference(ObjectId::new(10, 0)),
-            Object::Reference(ObjectId::new(1, 20)),
-            Object::Reference(ObjectId::new(305, 65535)),
-        ]))
+        Some(Object::Array(
+            vec![
+                Object::Reference(ObjectId::new(10, 0)),
+                Object::Reference(ObjectId::new(1, 20)),
+                Object::Reference(ObjectId::new(305, 65535)),
+            ]
+            .into()
+        ))
     );
     assert!(parser.repairs().is_empty(), "{:?}", parser.repairs());
 }

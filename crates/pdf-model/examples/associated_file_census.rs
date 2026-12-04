@@ -195,7 +195,7 @@ fn walk(document: &Document, object: &Object, depth: usize, counts: &mut Counts)
     }
     match object {
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 walk(document, item, depth.saturating_add(1), counts);
             }
         }

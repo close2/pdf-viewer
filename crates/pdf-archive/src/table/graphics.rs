@@ -1083,7 +1083,7 @@ fn descend(
             } else {
                 Position::Anywhere
             };
-            for item in items {
+            for item in items.iter() {
                 descend(item, id, each, deeper, visit);
             }
             return;
@@ -1141,7 +1141,7 @@ fn collect_positions(
     let deeper = depth.saturating_add(1);
     let dict = match object {
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 collect_positions(document, item, deeper, found);
             }
             return;
@@ -1164,7 +1164,7 @@ fn collect_positions(
         found.insert(reference, Position::AnnotationArray);
     }
     if let Object::Array(annotations) = document.get_key(dict, "Annots") {
-        for value in &annotations {
+        for value in annotations.iter() {
             if let Some(reference) = value.as_reference() {
                 found.insert(reference, Position::Annotation);
             }
@@ -1236,7 +1236,7 @@ fn collect_halftone_references(
     let deeper = depth.saturating_add(1);
     let dict = match object {
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 collect_halftone_references(document, item, deeper, named);
             }
             return;
@@ -2310,7 +2310,7 @@ fn descend_for_family(
             }) {
                 visit(id, items);
             }
-            for item in items {
+            for item in items.iter() {
                 descend_for_family(document, item, id, family, deeper, visit);
             }
         }
@@ -2481,7 +2481,7 @@ fn collect_separations(
             if let Some(separation) = as_separation(document, items, id) {
                 found.push(separation);
             }
-            for item in items {
+            for item in items.iter() {
                 collect_separations(document, item, id, deeper, found);
             }
         }

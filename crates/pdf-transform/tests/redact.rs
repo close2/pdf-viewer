@@ -421,7 +421,7 @@ fn object_strings(object: &Object, out: &mut Vec<String>, depth: usize) {
             out.push(pdf_syntax::text_string(bytes));
         }
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 object_strings(item, out, depth + 1);
             }
         }
@@ -9506,7 +9506,7 @@ impl SplitOutput {
     /// The kids of `dict`'s `/K`, as written there: a single kid named by reference stays one.
     fn kids(dict: &pdf_syntax::object::Dictionary) -> Vec<Object> {
         match dict.get("K") {
-            Some(Object::Array(items)) => items.clone(),
+            Some(Object::Array(items)) => items.to_vec(),
             Some(other) => vec![other.clone()],
             None => Vec::new(),
         }

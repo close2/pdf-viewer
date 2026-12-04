@@ -94,9 +94,9 @@ fn children_of(document: &Document, dict: &Dictionary) -> Vec<Object> {
         return Vec::new();
     };
     match value {
-        Object::Array(items) => items.clone(),
+        Object::Array(items) => items.clone().to_vec(),
         Object::Reference(_) => match document.resolve(value) {
-            Object::Array(items) => items,
+            Object::Array(items) => items.to_vec(),
             _ => vec![value.clone()],
         },
         other => vec![other.clone()],
@@ -138,7 +138,7 @@ fn walk_pages(
         out.push(node.clone());
         return;
     };
-    for kid in &kids {
+    for kid in kids.iter() {
         if let Object::Dictionary(dict) = document.resolve(kid) {
             walk_pages(document, &dict, depth.saturating_add(1), visited, out);
         }
@@ -270,7 +270,7 @@ fn examine(document: &Document) -> Finding {
         else {
             continue;
         };
-        for annot in &annots {
+        for annot in annots.iter() {
             let Object::Dictionary(dict) = document.resolve(annot) else {
                 continue;
             };

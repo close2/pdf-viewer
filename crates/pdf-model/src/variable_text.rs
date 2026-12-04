@@ -1019,7 +1019,7 @@ fn with_differences(dict: &Dictionary, missing: &str) -> Option<Dictionary> {
     );
     encoding.insert(
         pdf_syntax::Name::new(b"Differences".to_vec()),
-        Object::Array(differences),
+        Object::Array(differences.into()),
     );
     let mut out = dict.clone();
     out.insert(
@@ -1225,7 +1225,7 @@ fn machine_font(
     descriptor.insert(key(b"Flags"), Object::Integer(4));
     descriptor.insert(
         key(b"FontBBox"),
-        Object::Array(metrics.bounding_box.map(number).to_vec()),
+        Object::Array(metrics.bounding_box.map(number).to_vec().into()),
     );
     descriptor.insert(key(b"ItalicAngle"), Object::Integer(0));
     descriptor.insert(key(b"Ascent"), number(metrics.ascent));
@@ -1254,7 +1254,7 @@ fn machine_font(
     let mut w = Vec::with_capacity(widths.len().saturating_mul(2));
     for (glyph, advance) in &widths {
         w.push(Object::Integer(i64::from(*glyph)));
-        w.push(Object::Array(vec![number(*advance)]));
+        w.push(Object::Array(vec![number(*advance)].into()));
     }
     let mut descendant = Dictionary::new();
     descendant.insert(key(b"Type"), name(b"Font"));
@@ -1269,7 +1269,7 @@ fn machine_font(
     descendant.insert(key(b"BaseFont"), name(MACHINE_FACE));
     descendant.insert(key(b"CIDSystemInfo"), Object::Dictionary(system));
     descendant.insert(key(b"FontDescriptor"), Object::Dictionary(descriptor));
-    descendant.insert(key(b"W"), Object::Array(w));
+    descendant.insert(key(b"W"), Object::Array(w.into()));
     if !cff {
         descendant.insert(key(b"CIDToGIDMap"), name(b"Identity"));
     }
@@ -1281,7 +1281,7 @@ fn machine_font(
     font.insert(key(b"Encoding"), name(b"Identity-H"));
     font.insert(
         key(b"DescendantFonts"),
-        Object::Array(vec![Object::Dictionary(descendant)]),
+        Object::Array(vec![Object::Dictionary(descendant)].into()),
     );
     font.insert(
         key(b"ToUnicode"),
@@ -1462,7 +1462,7 @@ fn stated_subset_names(document: &Document) -> BTreeSet<Vec<u8>> {
             Object::Dictionary(dict) => dict,
             Object::Stream(stream) => &stream.dict,
             Object::Array(items) => {
-                for item in items {
+                for item in items.iter() {
                     visit(item, depth, names);
                 }
                 return;
@@ -1626,7 +1626,8 @@ fn retagged_dictionary(dict: &mut Dictionary, to: [u8; 6], limits: pdf_syntax::L
             }
             (b"DescendantFonts", Object::Array(items)) => Object::Array(
                 items
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(|item| match item {
                         Object::Dictionary(mut inner) => {
                             retagged_dictionary(&mut inner, to, limits);
@@ -1824,7 +1825,7 @@ fn machine_font_for_a_file(font: &Dictionary) -> Result<Dictionary, String> {
     out.insert(key(b"BaseFont"), name(embedded.name.as_bytes()));
     out.insert(
         key(b"DescendantFonts"),
-        Object::Array(vec![Object::Dictionary(descendant)]),
+        Object::Array(vec![Object::Dictionary(descendant)].into()),
     );
     Ok(out)
 }
@@ -1885,7 +1886,7 @@ fn cff_font_for_a_file(
     out.insert(key(b"BaseFont"), name(&combined));
     out.insert(
         key(b"DescendantFonts"),
-        Object::Array(vec![Object::Dictionary(descendant)]),
+        Object::Array(vec![Object::Dictionary(descendant)].into()),
     );
     out
 }
@@ -4354,7 +4355,7 @@ mod tests {
         let mut before_font = font.clone();
         before_font.insert(
             Name::new(b"DescendantFonts".to_vec()),
-            Object::Array(vec![Object::Dictionary(before)]),
+            Object::Array(vec![Object::Dictionary(before)].into()),
         );
 
         let document = pdf_syntax::Document::empty();

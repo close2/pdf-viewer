@@ -349,7 +349,7 @@ fn decoded_contents(document: &Document) -> Vec<Vec<u8>> {
                 return out;
             };
             let parts = match document.get_key(&page.dict, "Contents") {
-                Object::Array(items) => items,
+                Object::Array(items) => items.to_vec(),
                 other => vec![other],
             };
             for part in &parts {

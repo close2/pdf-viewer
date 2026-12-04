@@ -342,7 +342,7 @@ impl Piece<'_> {
                     out.remove("V");
                 }
                 if let Some(kids) = self.form.kids_of(id) {
-                    out.insert(Name::new(&b"Kids"[..]), Object::Array(kids.to_vec()));
+                    out.insert(Name::new(&b"Kids"[..]), Object::Array(kids.to_vec().into()));
                 }
                 self.restate_structure_key(&mut out);
                 self.carry(&Object::Dictionary(out), 0)
@@ -460,7 +460,7 @@ impl Piece<'_> {
                 let _ = self.map(*id);
             }
             Object::Array(items) => {
-                for item in items {
+                for item in items.iter() {
                     self.reach(item, depth.saturating_add(1));
                 }
             }
@@ -991,7 +991,7 @@ fn assemble<'a>(
         Name::new(&b"Count"[..]),
         Object::Integer(i64::try_from(kids.len()).unwrap_or(i64::MAX)),
     );
-    node.insert(Name::new(&b"Kids"[..]), Object::Array(kids));
+    node.insert(Name::new(&b"Kids"[..]), Object::Array(kids.into()));
     piece
         .assembly
         .place(tree, Object::Dictionary(node))
@@ -1199,7 +1199,7 @@ fn carry_form(piece: &mut Piece<'_>, job: &Job<'_>, value: &Object) -> Object {
             if key == "CO" && kept.is_empty() {
                 edited.remove("CO");
             } else {
-                edited.insert(Name::new(key.as_bytes()), Object::Array(kept));
+                edited.insert(Name::new(key.as_bytes()), Object::Array(kept.into()));
             }
             changed = true;
         }
