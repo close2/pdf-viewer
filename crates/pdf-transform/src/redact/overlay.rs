@@ -23,6 +23,15 @@
 //! gave, and a form with the default identity matrix is translated by the corner alone. The
 //! annotation rectangle is `/Rect` normalised to its lower-left corner (§7.9.5), whether or not
 //! `/QuadPoints` chose the region.
+//!
+//! **In a tagged document the overlay is an artifact** (ADR 4431, review 2505's P07). The form is
+//! the redaction's mark, not content the structure tree describes, and ISO 14289-2 section
+//! 8.9.2.4.17 NOTE 1 names what it is: "the redaction artifact subtype specified in ISO
+//! 32000-2:2020, Table 363 and Table 385 does not apply to redaction annotations, but to redactions
+//! themselves (e.g. black boxes resulting from the application of redaction annotations to the
+//! document)". ISO 14289-1 section 7.1 asks that content which is not real content be marked as
+//! an artifact. Each `Do` is enclosed in [`super::marked::redaction_artifact`]'s
+//! sequence, which states nothing a reader sees, so no mark is composed.
 
 use std::fmt::Write as _;
 
@@ -327,6 +336,7 @@ fn drawn_after(
         );
     };
     let named = names(document, resources, overlays);
+    let artifact = tagged(document).then(|| super::marked::redaction_artifact(document));
     let mut out = Vec::with_capacity(
         edited
             .len()
@@ -340,13 +350,32 @@ fn drawn_after(
     }
     let removed_end = out.len();
     for (origin, (name, _)) in origins.iter().zip(&named) {
+        if let Some(artifact) = artifact {
+            out.extend_from_slice(artifact);
+            out.push(b'\n');
+        }
         let mut line = String::new();
         let _ = write!(line, "q 1 0 0 1 {origin} cm /");
         out.extend_from_slice(line.as_bytes());
         out.extend_from_slice(name);
         out.extend_from_slice(b" Do Q\n");
+        if artifact.is_some() {
+            out.extend_from_slice(b"EMC\n");
+        }
     }
     Drawn::Overlaid(out, named, removed_end)
+}
+
+/// Whether the document is tagged: its catalog states a structure tree root, or `/MarkInfo`
+/// `/Marked true` (ISO 32000-2 §14.7.1, Table 353).
+fn tagged(document: &Document) -> bool {
+    // not a repair: a document with no catalog states no structure.
+    let catalog = document.catalog().unwrap_or_default();
+    catalog.get("StructTreeRoot").is_some()
+        || document
+            .get_key(&catalog, "MarkInfo")
+            .as_dict()
+            .is_some_and(|info| matches!(document.get_key(info, "Marked"), Object::Boolean(true)))
 }
 
 /// What [`drawn_after`] made of a page's edited content.

@@ -153,6 +153,7 @@ impl Walk<'_> {
         let Some(bbox) = path.bbox else {
             return Ok(());
         };
+        self.painted = self.painted.saturating_add(1);
         // §8.5.3.1 and §8.5.3.2: which of the two marks this operator makes, and whether it
         // closes the current subpath first ("s … the same effect as the sequence h S").
         let (fill, stroked, closes) = match keyword {
@@ -242,6 +243,7 @@ impl Walk<'_> {
                 replacement.extend_from_slice(b"f\nQ\n");
             }
         }
+        self.took_whole(replacement.is_empty());
         // §8.5.4's boundary, re-stated after the marks it used to accompany. The producer's own
         // bytes for the whole path object, then `n`: the marks above were painted under the clip
         // already in force, and this sets the clip to its intersection with the path the producer

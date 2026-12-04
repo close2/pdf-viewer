@@ -73,6 +73,20 @@ fn drawn(part: Part) -> Vec<u8> {
 
 /// [`fixture`], with each page's marks.
 fn build(part: Part, annots: &str, lang: &str, kind: &str, marks: Marks) -> Vec<u8> {
+    build_with(part, (annots, lang, kind, marks), REDACT, &[])
+}
+
+/// Object 14, the `/Redact` annotation page 2 carries where `annots` names it: its region holds
+/// page 2's word.
+const REDACT: &str = "<< /Type /Annot /Subtype /Redact /Rect [15 90 120 120] /P 4 0 R >>";
+
+/// [`build`], with object 14 written as `redact` and `extra` written from object 16 on.
+fn build_with(
+    part: Part,
+    (annots, lang, kind, marks): (&str, &str, &str, Marks),
+    redact: &str,
+    extra: &[String],
+) -> Vec<u8> {
     let (header, identification) = match part {
         Part::One => ("%PDF-1.7", "<pdfuaid:part>1</pdfuaid:part>"),
         Part::Two => (
@@ -126,7 +140,7 @@ xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\">\
         Part::One => "",
         Part::Two => "/Namespaces [15 0 R] ",
     };
-    let objects = [
+    let mut objects = vec![
         format!(
             "<< /Type /Catalog /Pages 2 0 R /Metadata 5 0 R /StructTreeRoot 6 0 R /MarkInfo << \
              /Marked true >> /Lang ({lang}) /ViewerPreferences << /DisplayDocTitle true >> >>"
@@ -149,9 +163,10 @@ xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\">\
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
         "<< /Nums [0 [8 0 R] 1 [13 0 R]] >>".to_owned(),
         format!("<< /Type /StructElem /S /{kind} /P 7 0 R /Pg 4 0 R {alternate}/K 0 >>"),
-        "<< /Type /Annot /Subtype /Redact /Rect [15 90 120 120] /P 4 0 R >>".to_owned(),
+        redact.to_owned(),
         "<< /Type /Namespace /NS (http://iso.org/pdf2/ssn) >>".to_owned(),
     ];
+    objects.extend(extra.iter().cloned());
     let mut out = format!("{header}\n");
     let mut offsets = Vec::new();
     for (index, body) in objects.iter().enumerate() {
@@ -429,11 +444,25 @@ fn every_operation_keeps_the_claim_and_the_part_or_names_the_loss() {
                     drawn(part),
                 ));
             }
+            // A redaction keeps the claim where it takes a `Figure` whole, and takes the claim
+            // where it takes part of one (A1767).
+            if operation == "redact" {
+                for (taken, rect) in [("whole", "10 10 190 190"), ("in part", "10 10 100 100")] {
+                    let redact =
+                        format!("<< /Type /Annot /Subtype /Redact /Rect [{rect}] /P 4 0 R >>");
+                    runs.push((
+                        format!("{operation} of a Figure taken {taken}"),
+                        plan.clone(),
+                        second,
+                        figure_redacted(part, &redact),
+                    ));
+                }
+            }
             runs.push((operation.to_owned(), plan, second, claiming(part, annots)));
         }
         for (operation, plan, second, input) in runs {
             let operation = operation.as_str();
-            if operation != "redact" {
+            if !operation.starts_with("redact") {
                 let read = Document::open(input.clone()).expect("the fixture opens");
                 let claim = Claim::of(&read).expect("the fixture claims a part");
                 assert_eq!(
@@ -832,4 +861,173 @@ fn an_archive_to_pdf_a_4_takes_a_part_one_claim() {
         )),
         "{because:?}"
     );
+}
+
+/// Each page of `bytes`, its content stream decoded.
+fn page_contents(bytes: &[u8]) -> Vec<String> {
+    let document = Document::open(bytes.to_vec()).expect("the output opens");
+    let pages = pdf_model::Pages::new(&document);
+    (0..pages.len())
+        .map(|index| {
+            let page = pages.get(index).expect("a page");
+            let contents = document.get_key(&page.dict, "Contents");
+            let stream = contents.as_stream().cloned().expect("a content stream");
+            let data = document
+                .decoded_stream_data(&stream)
+                .expect("the content decodes");
+            String::from_utf8_lossy(&data).into_owned()
+        })
+        .collect()
+}
+
+/// The redaction of `input`, whose one output is answered with the report.
+fn redacted(input: &[u8]) -> (Report, Vec<u8>) {
+    let (report, outputs) = run(input, &operation("redact"), false).expect("redaction runs");
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let (_, bytes) = outputs.into_iter().next().expect("one output");
+    (report, bytes)
+}
+
+/// [`drawn`]'s two Figures, page 2's with the `/Redact` annotation `redact`.
+fn figure_redacted(part: Part, redact: &str) -> Vec<u8> {
+    build_with(part, ("14 0 R", "en", "Figure", Marks::Line), redact, &[])
+}
+
+/// A1767 and 2505-P08: a region holding every mark of page 2's `Figure` — the line from (20, 20) to
+/// (180, 180) — takes the element with its content. Its sequence is written again as an artifact
+/// (ISO 14289-2 section 8.9.2.4.17 NOTE 1), the `Document` keeps page 1's `Figure` alone, and the
+/// parent tree's entry for page 2 names nothing (ISO 32000-2 §14.7.5.4, §7.3.10), so the output
+/// keeps the claim and meets the part.
+#[test]
+fn a_figure_the_redaction_takes_whole_is_pruned_and_the_claim_kept() {
+    for part in [Part::One, Part::Two] {
+        let input = figure_redacted(
+            part,
+            "<< /Type /Annot /Subtype /Redact /Rect [10 10 190 190] /P 4 0 R >>",
+        );
+        let (report, bytes) = redacted(&input);
+        let output = kept(&report, &bytes);
+        let contents = page_contents(&bytes);
+        let page_two = contents.get(1).expect("page 2");
+        assert!(!page_two.contains("MCID"), "{page_two}");
+        assert!(page_two.contains("/Artifact"), "{page_two}");
+        let tree = pdf_model::structure::Tree::of(&output).expect("a tree");
+        let document_element = top_level(&output).into_iter().next().expect("a Document");
+        let figures: Vec<_> = tree
+            .children(&output, Some(&document_element))
+            .into_iter()
+            .filter(|child| matches!(child, pdf_model::structure::Child::Element(_)))
+            .collect();
+        assert_eq!(figures.len(), 1, "page 2's Figure is pruned");
+        let root = output
+            .catalog()
+            .ok()
+            .and_then(|catalog| {
+                output
+                    .get_key(&catalog, "StructTreeRoot")
+                    .as_dict()
+                    .cloned()
+            })
+            .expect("a root");
+        let parents = output.get_key(&root, "ParentTree");
+        let nums = output
+            .get_key(parents.as_dict().expect("a parent tree"), "Nums")
+            .as_array()
+            .map(<[_]>::to_vec)
+            .expect("the parent tree's pairs");
+        let entry = nums
+            .get(3)
+            .map(|entry| output.resolve(entry))
+            .expect("key 1");
+        let names_element = entry.as_array().is_some_and(|array| {
+            array
+                .iter()
+                .any(|item| output.resolve(item).as_dict().is_some())
+        });
+        assert!(!names_element, "key 1 names nothing: {entry:?}");
+    }
+}
+
+/// A1767 and 2505-P08: a region holding half of page 2's line takes part of what the `Figure`
+/// shows. Its `/Alt` described the removed half too, so it goes, and with it the claim, named:
+/// ISO 14289-1 section 7.3, "Figure tags shall include an alternative representation or
+/// replacement text".
+#[test]
+fn a_figure_the_redaction_takes_in_part_loses_its_description_and_the_claim() {
+    for part in [Part::One, Part::Two] {
+        let input = figure_redacted(
+            part,
+            "<< /Type /Annot /Subtype /Redact /Rect [10 10 100 100] /P 4 0 R >>",
+        );
+        let (report, bytes) = redacted(&input);
+        let output = Document::open(bytes.clone()).expect("it opens");
+        assert_eq!(Claim::of(&output), None, "the identification is removed");
+        let settled = report.accessibility.first().expect("a settlement");
+        assert!(
+            matches!(&settled.settlement, Settlement::Removed { because, .. }
+                if because == &vec![Unshown::FigureUndescribed]),
+            "{:?}",
+            settled.settlement
+        );
+        let loss = settled.settlement.loss().expect("a named loss");
+        assert!(loss.contains("ISO 14289-1 7.3"), "{loss}");
+        let document_element = top_level(&output).into_iter().next().expect("a Document");
+        let tree = pdf_model::structure::Tree::of(&output).expect("a tree");
+        let figures: Vec<_> = tree
+            .children(&output, Some(&document_element))
+            .into_iter()
+            .filter_map(|child| match child {
+                pdf_model::structure::Child::Element(element) => Some(element),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(figures.len(), 2, "both Figures stay");
+        let undescribed = figures
+            .iter()
+            .filter(|figure| figure.get("Alt").is_none())
+            .count();
+        assert_eq!(undescribed, 1, "page 2's Figure has no /Alt");
+    }
+}
+
+/// 2505-P07: Table 195's `/RO`, drawn over the emptied region, is the redaction's own mark, and
+/// ISO 14289-2 section 8.9.2.4.17 NOTE 1 says the artifact subtype `Redaction` applies "to
+/// redactions themselves (e.g. black boxes resulting from the application of redaction annotations
+/// to the document)". A part 2 file draws it as an artifact of that subtype (ISO 32000-2 Table 363,
+/// "PDF 2.0"), a part 1 file as an artifact with no property list, and both keep the claim.
+#[test]
+fn the_overlay_a_redaction_draws_is_an_artifact() {
+    let overlay = "0 g 0 0 105 30 re f";
+    let form = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 105 30] /Length {} >>\nstream\n{overlay}\n\
+         endstream",
+        overlay.len()
+    );
+    for (part, opens) in [
+        (Part::One, "/Artifact BMC"),
+        (
+            Part::Two,
+            "/Artifact <</Type /Pagination /Subtype /Redaction>> BDC",
+        ),
+    ] {
+        let input = build_with(
+            part,
+            ("14 0 R", "en", "P", Marks::Text),
+            "<< /Type /Annot /Subtype /Redact /Rect [15 90 120 120] /RO 16 0 R /P 4 0 R >>",
+            std::slice::from_ref(&form),
+        );
+        let (report, bytes) = redacted(&input);
+        let contents = page_contents(&bytes);
+        let page_two = contents.get(1).expect("page 2");
+        let drawn = page_two.find(" Do ").expect("the overlay is drawn");
+        let opened = page_two.rfind(opens).expect("an artifact opens before it");
+        assert!(opened < drawn, "{page_two}");
+        assert!(
+            page_two
+                .get(drawn..)
+                .is_some_and(|rest| rest.contains("EMC")),
+            "{page_two}"
+        );
+        kept(&report, &bytes);
+    }
 }

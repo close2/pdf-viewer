@@ -1472,6 +1472,11 @@ fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
     a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]
 }
 
+/// The box `region` holds every point of the box `inner`, edges included.
+fn holds(region: [f32; 4], inner: [f32; 4]) -> bool {
+    region[0] <= inner[0] && region[1] <= inner[1] && region[2] >= inner[2] && region[3] >= inner[3]
+}
+
 /// A page's content stream with the region's content removed, how many glyphs went, and which
 /// image `XObject`s the page's placements ask the removal to clear (§12.5.6.23).
 struct PageEdit {
@@ -2588,6 +2593,13 @@ struct Walk<'a> {
     described: usize,
     /// The index in the interpreter's text layer of each code the removal took.
     removed_codes: Vec<usize>,
+    /// How many marks other than glyphs the content painted: each path painted, each shading,
+    /// each image, inline or an `XObject` (`marked`, ADR 4429).
+    painted: usize,
+    /// How many of [`Self::painted`] the removal took whole: a path no piece of which survives
+    /// the cut (its replacement then holds no marks), and an image every sample of which the
+    /// region destroys.
+    painted_gone: usize,
 }
 
 impl<'a> Walk<'a> {
@@ -2653,6 +2665,8 @@ impl<'a> Walk<'a> {
             reached: Vec::new(),
             described: 0,
             removed_codes: Vec::new(),
+            painted: 0,
+            painted_gone: 0,
         }
     }
 
@@ -2747,6 +2761,7 @@ impl<'a> Walk<'a> {
                 Token::ArrayClose | Token::DictClose => {}
                 Token::Keyword(keyword) => {
                     if keyword == b"BI" {
+                        self.painted = self.painted.saturating_add(1);
                         self.inline_image(content, &mut lexer, start)?;
                     } else {
                         // §8.6.8's stroking colour is recorded as the **bytes** the producer
@@ -2778,11 +2793,12 @@ impl<'a> Walk<'a> {
                             }
                         }
                         if matches!(keyword, b"BDC" | b"BMC") {
-                            self.open_sequence(content, &operands);
+                            self.open_sequence(content, &operands, start);
                         } else if keyword == b"EMC" {
                             self.close_sequence()?;
                         }
                         if keyword == b"sh" {
+                            self.painted = self.painted.saturating_add(1);
                             if let Some(path) = self.path.as_mut() {
                                 path.interrupted = true;
                             }
@@ -3780,15 +3796,16 @@ enum Owned<'a> {
 /// The redacted file's PDF/UA claim, settled: the slot the catalog's packet is written into where
 /// the claim goes, with the packet without it, and what became of the claim.
 ///
-/// A file in which no page was redacted keeps what it claimed. The packet is a stream with no
+/// A file keeps what it claimed where `unshown` is empty: no page was redacted, or the structure
+/// tree was brought into line with every removal (`cut_traces`). The packet is a stream with no
 /// reference in it, so it is placed as written rather than carried.
 fn settle_claim(
     assembly: &mut Assembly<'_>,
     document: &Document,
     catalog: &Dictionary,
-    applied: &[AppliedPage],
+    unshown: &[pdfua::Unshown],
 ) -> Result<(Option<(ObjectId, Object)>, pdfua::Settlement), Refusal> {
-    if applied.is_empty() {
+    if unshown.is_empty() {
         return Ok((None, pdfua::carried(document)));
     }
     let Some(id) = catalog.get("Metadata").and_then(Object::as_reference) else {
@@ -3801,8 +3818,7 @@ fn settle_claim(
     let Some(packet) = document.decoded_stream_data(stream) else {
         return Ok((None, pdfua::Settlement::Unclaimed));
     };
-    let (bytes, settlement) =
-        pdfua::settle_packet(&packet, &[pdfua::Unshown::RedactedContentUnreconciled]);
+    let (bytes, settlement) = pdfua::settle_packet(&packet, unshown);
     if !matches!(settlement, pdfua::Settlement::Removed { .. }) {
         return Ok((None, settlement));
     }
@@ -3880,7 +3896,7 @@ fn write_document(
             .replace(0, page.page_id)
             .map_err(|error| Refusal::Assembly(error.to_string()))?;
     }
-    let (mut replaced, mut restated_slots, restated_tree, copy_keys, kept_appearances) =
+    let (mut replaced, mut restated_slots, restated_tree, copy_keys, kept_appearances, unshown) =
         cut_traces(&mut assembly, document, (root, &catalog), applied)?;
     // A structure tree root the catalog states directly, restated, is written into the catalog,
     // which is then replaced rather than copied (ADR 3845).
@@ -3952,11 +3968,11 @@ fn write_document(
             .map_err(|error| Refusal::Assembly(error.to_string()))?;
         unsigned_slots.push((slot, edited));
     }
-    // ISO 14289's claim, asked once (ADR 4346): a redacted page has lost content, and may have an
-    // overlay drawn, that the structure tree is not brought into line with (2505-P07; Q1767 asks
-    // what a wholly removed Figure does), so a claiming document's packet takes a slot of its own
-    // and crosses without the identification.
-    let (metadata_slot, settlement) = settle_claim(&mut assembly, document, &catalog, applied)?;
+    // ISO 14289's claim, asked once (ADR 4346): the structure tree was brought into line with
+    // what the removal took, and the overlay drawn as an artifact (ADR 4429, ADR 4431), so the
+    // claim goes only where the restated structure is not shown to keep the part, and then the
+    // catalog's packet takes a slot of its own and crosses without the identification.
+    let (metadata_slot, settlement) = settle_claim(&mut assembly, document, &catalog, &unshown)?;
     let Slots {
         replacements,
         private,
@@ -4270,6 +4286,7 @@ type Cut = (
     Option<traces::Restated>,
     Vec<((usize, usize), i64)>,
     Vec<String>,
+    Vec<pdfua::Unshown>,
 );
 
 /// What [`key_placement_copies`] restates of the structure tree.
@@ -4478,8 +4495,11 @@ fn key_placement_copies(
 /// reserves a slot for each field and structure element that described what was removed, to be
 /// restated without it (`traces`, ADR 3725). Taken before the closure walk, which both cut.
 ///
-/// Answers every source object this replaced, the redacted pages' included, and each slot with
-/// what goes into it.
+/// An element the removal emptied is written as the null object too, so that the parent tree's
+/// entries naming it name nothing (`traces::emptied`, ADR 4429).
+///
+/// Answers every source object this replaced, the redacted pages' included, each slot with what
+/// goes into it, and what of ISO 14289 the restated structure cannot be shown to keep.
 fn cut_traces(
     assembly: &mut Assembly<'_>,
     document: &Document,
@@ -4496,14 +4516,7 @@ fn cut_traces(
     gone.dedup();
     let gone_set: HashSet<ObjectId> = gone.iter().copied().collect();
     let mut replaced: HashSet<ObjectId> = applied.iter().map(|page| page.page_id).collect();
-    for id in &gone {
-        if replaced.contains(id) || assembly.copied(0, *id).is_some() {
-            continue;
-        }
-        let slot = assembly.replace(0, *id).map_err(assembly_error)?;
-        assembly.place(slot, Object::Null).map_err(assembly_error)?;
-        replaced.insert(*id);
-    }
+    written_null(assembly, &gone, &mut replaced)?;
     let items: Vec<traces::Item> = applied
         .iter()
         .flat_map(|page| {
@@ -4539,6 +4552,16 @@ fn cut_traces(
         (&keyed_copies, document.xref().next_object_number()),
     );
     restated.extend(elements.restated);
+    written_null(assembly, &elements.pruned, &mut replaced)?;
+    // A described element kept without its description, and an element split for a form's
+    // copies, whose new elements this verb does not show meet the part (A1767, ADR 4430).
+    let unshown: Vec<pdfua::Unshown> = [
+        (!elements.undescribed.is_empty()).then_some(pdfua::Unshown::FigureUndescribed),
+        (!elements.moved.is_empty()).then_some(pdfua::Unshown::RedactedContentUnreconciled),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     if let Some(planned) = planned.as_mut() {
         planned.name_new_elements(applied, &elements.moved);
     }
@@ -4560,9 +4583,42 @@ fn cut_traces(
         restated_slots.push((slot, item));
     }
     if !place_leaf(assembly, &mut keyed, node, (&mut restated_slots, &mut tree))? {
-        return Ok((replaced, restated_slots, tree, Vec::new(), kept_appearances));
+        return Ok((
+            replaced,
+            restated_slots,
+            tree,
+            Vec::new(),
+            kept_appearances,
+            unshown,
+        ));
     }
-    Ok((replaced, restated_slots, tree, keyed.keys, kept_appearances))
+    Ok((
+        replaced,
+        restated_slots,
+        tree,
+        keyed.keys,
+        kept_appearances,
+        unshown,
+    ))
+}
+
+/// Writes each of `ids` as the null object, where no other replacement or copy took it first.
+fn written_null(
+    assembly: &mut Assembly<'_>,
+    ids: &[ObjectId],
+    replaced: &mut HashSet<ObjectId>,
+) -> Result<(), Refusal> {
+    let assembly_error =
+        |error: pdf_syntax::serialize::AssemblyError| Refusal::Assembly(error.to_string());
+    for id in ids {
+        if replaced.contains(id) || assembly.copied(0, *id).is_some() {
+            continue;
+        }
+        let slot = assembly.replace(0, *id).map_err(assembly_error)?;
+        assembly.place(slot, Object::Null).map_err(assembly_error)?;
+        replaced.insert(*id);
+    }
+    Ok(())
 }
 
 /// Gives the parent tree's new leaf a slot and its reference a place after every producer kid:

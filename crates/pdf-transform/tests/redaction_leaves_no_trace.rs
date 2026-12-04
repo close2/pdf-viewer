@@ -552,11 +552,12 @@ fn an_xfa_resource_whose_places_cannot_be_found_goes_whole() {
 
 /// §14.7.2 Table 355 lets a structure element's `/K` hold a kid written directly as a dictionary,
 /// which has no object of its own; the element marking the removed sequence is written that way
-/// inside the document element here, and is restated inside it.
+/// inside the document element here, and is restated inside it. It states an `/ID`, so the
+/// element stays though the removal took all it marked (ADR 4429: the `/IDTree` names it).
 #[test]
 fn a_structure_element_written_directly_in_its_parent_is_restated_there() {
     let mut objects = fixture_objects("name");
-    let span = objects[9].clone();
+    let span = objects[9].replace("/S /Span ", "/S /Span /ID (kept) ");
     objects[23] = objects[23].replace("10 0 R", &span);
     objects[9] = "null".to_owned();
     objects[22] = "<< /Nums [0 [6 0 R null]] >>".to_owned();
@@ -597,11 +598,14 @@ fn a_structure_element_written_directly_in_its_parent_is_restated_there() {
 /// `/K` hold a kid written directly. Here the catalog states the root directly, the document
 /// element is written directly in the root's `/K`, and the element marking the removed sequence
 /// directly in the document element's: both are restated inside the root, which the catalog is
-/// written with (ADR 3845).
+/// written with (ADR 3845). The span states an `/ID`, so it stays though the removal took all it
+/// marked (ADR 4429).
 #[test]
 fn a_structure_tree_root_the_catalog_states_directly_is_restated_there() {
     let mut objects = fixture_objects("name");
-    let span = objects[9].replace("/P 24 0 R ", "");
+    let span = objects[9]
+        .replace("/P 24 0 R ", "")
+        .replace("/S /Span ", "/S /Span /ID (kept) ");
     let document = objects[23]
         .replace("/P 9 0 R ", "")
         .replace("10 0 R", &span);
@@ -700,4 +704,36 @@ fn a_replacement_part_of_whose_content_was_removed_is_written_nowhere() {
         "the outline that repeats the whole replacement is not named: {:#?}",
         report.warnings
     );
+}
+
+/// ADR 4429: an element written directly in its parent's `/K` whose every content item the
+/// removal took, and which states no `/ID`, is taken out of that `/K`; its sequence is written as
+/// an artifact, so no `/MCID` 1 is left on the page for anything to name.
+#[test]
+fn a_direct_element_the_removal_emptied_is_taken_out_of_its_parent() {
+    let mut objects = fixture_objects("name");
+    let span = objects[9].clone();
+    objects[23] = objects[23].replace("10 0 R", &span);
+    objects[9] = "null".to_owned();
+    objects[22] = "<< /Nums [0 [6 0 R null]] >>".to_owned();
+    let (report, out) = redact(assemble(&objects, "/Info 27 0 R"));
+    assert!(
+        report.departures.iter().any(|departure| departure
+            .detail
+            .contains("structure element 24 written without 1 kid(s) of its /K")),
+        "no departure names the pruning: {:#?}",
+        report.departures
+    );
+    let document = Document::open_with_limits(out, Limits::DEFAULT).expect("it opens");
+    let catalog = document.catalog().expect("a catalog");
+    let root = document.get_key(&catalog, "StructTreeRoot");
+    let top = document.get_key(root.as_dict().expect("a root"), "K");
+    let top = match top {
+        Object::Array(items) => document.resolve(&items[0]),
+        other => other,
+    };
+    let Object::Array(kids) = document.get_key(top.as_dict().expect("the document"), "K") else {
+        panic!("the document element's /K is an array");
+    };
+    assert_eq!(kids.len(), 1, "only the P is left: {kids:?}");
 }
