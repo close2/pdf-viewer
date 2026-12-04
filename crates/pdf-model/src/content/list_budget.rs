@@ -52,8 +52,9 @@
 //! `shading::Cache::mesh_bytes_held` (ADR 2546). The presses are also refused one by one at admission, by
 //! `Presses::within`, so that a press which would not fit is never sampled.
 //!
-//! Image samples are not charged here: they are shared through an `Arc` by every copy, and
-//! `MAX_SAMPLES` already bounds what one image may decode. What is charged is an estimate of the
+//! Image samples are not charged to this line: they are shared through an `Arc` by every copy, and
+//! each distinct raster is charged once to its own line of the page's resident account
+//! (`super::resident`, ADR 4486), which this bound's check asks beside it. What is charged is an estimate of the
 //! allocation, not the allocator's own count, and it is a function of the document alone, which
 //! is what lets the refusal be the same on every machine — `interpret` stays a pure function of
 //! the bytes (`CLAUDE.md`, "`pdf_syntax::Document` stays immutable").
@@ -67,15 +68,19 @@ use pdf_render::{ClipId, Command, Paint};
 use super::Interpreter;
 use super::report::Unsupported;
 
-/// Most bytes one interpretation may keep: its display list and its readback (ADRs 1507, 1810).
+/// Most bytes one interpretation may keep in its display list and its readback (ADRs 1507, 1810):
+/// the cap of the list's line in the page's resident account (ADR 4485, `super::resident`).
 ///
 /// **The value is the confined worker's, and it is half of it.** The worker that interprets a
 /// page runs under `pdf_sandbox`'s `INTERPRETER_ADDRESS_SPACE_LIMIT` of 4 GiB, which is the
 /// machine's answer to "is this a resource problem": a list that fits under it can be drawn, and
 /// one that does not kills the worker. Two gibibytes leaves the other half for what is alive
 /// beside the list at its largest — the frame or the encoded list that crosses to the host (ADR
-/// 0607), or a second interpretation where a check keeps two — so a page the worker could have
-/// shown is never refused here, and a page it could not is refused by name before the kill.
+/// 0607), or a second interpretation where a check keeps two. What else the page keeps alive beside
+/// the list — its rasters, its fonts, its colour tables and its saved states — is not left to that
+/// half: it is charged to the same account as the list, whose total is the worker's ceiling less a
+/// stated headroom ([`super::resident::RESIDENT_BYTES`]), so a page the worker could not hold is
+/// refused by name before the kill whichever of them fills it.
 ///
 /// **What it admits, measured.** The project owner's A1 engineering drawing,
 /// `demo_heavy_engineering_A1.pdf` (28 992 250 operators in one stream, 4 408 405 commands),
@@ -408,7 +413,15 @@ impl Interpreter<'_> {
             .bytes_held()
             .unwrap_or(0)
             .saturating_add(self.shadings.mesh_bytes_held());
-        if !budget.passes(presses, more) {
+        // The list's line and the rest of the page's resident account, asked together: the list
+        // keeps its own cap, and every line together keeps the account's total (ADR 4485).
+        // The account holds back its own share for the other pieces of a divided read, so the
+        // list's line here is this piece's own charge (ADR 1880).
+        let lines = self
+            .resident
+            .own_lines(budget.charged.saturating_add(more), presses);
+        let list_spent = budget.passes(presses, more);
+        if !list_spent && !self.resident.passes(lines) {
             return false;
         }
         // Spent stays spent: every operator after this one, in this stream and in every stream
@@ -416,10 +429,14 @@ impl Interpreter<'_> {
         self.list_budget.next_check = 0;
         if !budget.reported {
             self.list_budget.reported = true;
-            self.note(Unsupported::ListBytes {
-                charged: budget.charged.saturating_add(presses).saturating_add(more),
-                bound: MAX_LIST_BYTES,
-            });
+            if list_spent {
+                self.note(Unsupported::ListBytes {
+                    charged: budget.charged.saturating_add(presses).saturating_add(more),
+                    bound: MAX_LIST_BYTES,
+                });
+            } else {
+                self.refuse_resident(lines);
+            }
         }
         true
     }

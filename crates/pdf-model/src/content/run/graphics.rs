@@ -37,6 +37,9 @@ impl Interpreter<'_> {
             // --- graphics state ---
             Operator::Save => {
                 if stack.len() < MAX_STATE_DEPTH {
+                    // What the copy holds is a line of the page's resident account until a `Q`
+                    // or the stream's end gives it back (review 2491, Q09; ADR 4488).
+                    self.charge_saved_state(state.saved_bytes());
                     stack.push((state.clone(), text_object.matrix, text_object.line));
                 } else {
                     self.note(Unsupported::LimitReached {
@@ -46,6 +49,7 @@ impl Interpreter<'_> {
             }
             Operator::Restore => {
                 if let Some((previous, matrix, line)) = stack.pop() {
+                    self.release_saved_state(previous.saved_bytes());
                     if previous.alpha_is_shape != state.alpha_is_shape {
                         self.note_alpha_source(previous.alpha_is_shape);
                     }

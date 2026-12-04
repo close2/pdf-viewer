@@ -198,9 +198,43 @@ pub struct ToUnicode {
     unread: Vec<Box<str>>,
     /// How many entries this map and its base read past.
     unread_count: usize,
+    /// [`Self::resident_bytes`], counted the first time it is asked: no public method changes a
+    /// table once [`Self::parse_on`] has returned it, and a page asks at every `Tf`.
+    resident: std::sync::OnceLock<usize>,
 }
 
 impl ToUnicode {
+    /// What this table holds, in bytes, estimated from its lengths: each single mapping's key and
+    /// text, each range, each unread line, and the table it extends (ADR 4487).
+    ///
+    /// Reported for a caller that keeps fonts and charges what they hold — `pdf_model`'s font
+    /// cache and its page's resident account (the project owner's `doc/questions/A1719`); this
+    /// crate never holds that account.
+    #[must_use]
+    pub fn resident_bytes(&self) -> usize {
+        *self.resident.get_or_init(|| self.count_resident_bytes())
+    }
+
+    /// [`Self::resident_bytes`], counted.
+    fn count_resident_bytes(&self) -> usize {
+        let singles = self.singles.values().fold(0_usize, |total, text| {
+            total
+                .saturating_add(size_of::<((u32, u8), Box<str>)>())
+                .saturating_add(text.len())
+        });
+        let unread = self.unread.iter().fold(0_usize, |total, line| {
+            total
+                .saturating_add(size_of::<Box<str>>())
+                .saturating_add(line.len())
+        });
+        singles
+            .saturating_add(self.ranges.len().saturating_mul(size_of::<Span>()))
+            .saturating_add(unread)
+            .saturating_add(self.base.as_deref().map_or(0, |base| {
+                size_of::<Self>().saturating_add(base.resident_bytes())
+            }))
+    }
+
     /// Parses a `/ToUnicode` `CMap` stream that builds on nothing.
     ///
     /// A malformed `CMap` yields whatever was understood before the damage rather than

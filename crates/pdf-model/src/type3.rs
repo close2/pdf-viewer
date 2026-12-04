@@ -232,6 +232,28 @@ pub struct Type3Font {
 }
 
 impl Type3Font {
+    /// What this font holds, in bytes, estimated from the lengths that make it: itself, its
+    /// encoding, its `/CharProcs` and `/Resources` dictionaries' entries, its widths and its
+    /// `/ToUnicode` (the project owner's `doc/questions/A1719`, ADR 4487).
+    ///
+    /// **A Type 3 font is charged what it keeps**, not nothing: a document of a million of them,
+    /// each named once, otherwise keeps a million `/CharProcs` copies under a budget that saw
+    /// none (review 2492, U06). Each dictionary entry is charged at its own size, which counts a
+    /// reference — what `/CharProcs` holds — exactly and a nested direct object at its shell.
+    #[must_use]
+    pub fn resident_bytes(&self) -> usize {
+        let entry = size_of::<(Name, Object)>();
+        let dictionaries = self
+            .char_procs
+            .len()
+            .saturating_add(self.resources.as_ref().map_or(0, Dictionary::len));
+        size_of::<Self>()
+            .saturating_add(self.encoding.len().saturating_mul(size_of::<(u8, Name)>()))
+            .saturating_add(dictionaries.saturating_mul(entry))
+            .saturating_add(self.widths.len().saturating_mul(size_of::<f32>()))
+            .saturating_add(self.to_unicode.resident_bytes())
+    }
+
     /// Reads a Type 3 font dictionary.
     ///
     /// # Errors

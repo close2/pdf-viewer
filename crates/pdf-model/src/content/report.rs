@@ -121,6 +121,18 @@ pub enum Unsupported {
         /// The bound, `MAX_LIST_BYTES`.
         bound: usize,
     },
+    /// What the page kept alive at once — its list, its rasters, its fonts, its colour tables and
+    /// its saved states — passed the resident account's total, and the run stopped (ADR 4485).
+    ///
+    /// The worker that interprets a page has one ceiling, so the page's residents are asked against
+    /// one account taken from it (the project owner's `doc/questions/A1745`). Every line is
+    /// carried, so the sentence a host words can say which of them filled it.
+    ResidentBytes {
+        /// Each line's charge when the run stopped, the refused charge included.
+        lines: super::resident::ResidentLines,
+        /// The account's total, `RESIDENT_BYTES`.
+        total: u64,
+    },
     /// A text object whose glyphs should have knocked one another out (§9.3.8).
     ///
     /// `Tk`'s initial value is true, which makes a text object a non-isolated knockout
@@ -830,6 +842,10 @@ pub struct Interpretation {
     /// other field: a page rebuilt from a checkpoint charges what the whole interpretation did
     /// (`tests/replacement.rs` holds the two equal).
     pub list_bytes: usize,
+    /// What this interpretation charged to each line of its resident account (ADR 4485): the
+    /// figures [`Unsupported::ResidentBytes`]'s total is asked against, the state stacks' at the
+    /// most they held. A function of the document, as [`Self::list_bytes`] is.
+    pub resident: super::resident::ResidentLines,
     /// How many operators the run dispatched, over every content stream it read — the page's,
     /// and each form, glyph description, tiling cell and soft-mask group as often as it was read.
     ///

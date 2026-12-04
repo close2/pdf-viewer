@@ -49,6 +49,14 @@ impl<T> Default for Runs<T> {
 }
 
 impl<T: Copy> Runs<T> {
+    /// What these runs hold, in bytes, from their lengths (ADR 4487).
+    pub(crate) fn resident_bytes(&self) -> usize {
+        self.runs
+            .len()
+            .saturating_mul(size_of::<Run>())
+            .saturating_add(self.values.len().saturating_mul(size_of::<T>()))
+    }
+
     /// The value stated for `key`, or `None` where no statement covers it.
     pub(crate) fn get(&self, key: u32) -> Option<T> {
         let after = self.runs.partition_point(|run| run.first <= key);

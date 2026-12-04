@@ -221,6 +221,18 @@ struct Mapping {
 }
 
 impl Mapping {
+    /// What this mapping holds, in bytes, from its lengths (ADR 4487).
+    fn resident_bytes(&self) -> usize {
+        self.singles
+            .len()
+            .saturating_mul(size_of::<(u32, u32)>())
+            .saturating_add(
+                self.ranges
+                    .len()
+                    .saturating_mul(size_of::<(u32, u32, u32)>()),
+            )
+    }
+
     /// The selector a code maps to, or `None` where this mapping says nothing about it.
     ///
     /// `consecutive` is what separates the two kinds of range a `CMap` may state. A
@@ -340,6 +352,17 @@ pub struct CMap {
 }
 
 impl CMap {
+    /// What this `CMap` holds beside itself, in bytes, from its lengths: its codespace ranges and
+    /// every length's mappings and `notdef` mappings (ADR 4487). Reported for the caller that
+    /// charges a loaded font's resident size; this crate keeps no account.
+    #[must_use]
+    pub fn resident_bytes(&self) -> usize {
+        self.mappings.iter().chain(&self.notdef).fold(
+            self.codespace.len().saturating_mul(size_of::<Codespace>()),
+            |total, mapping| total.saturating_add(mapping.resident_bytes()),
+        )
+    }
+
     /// The `Identity-H` and `Identity-V` mapping of §9.7.5.2 Table 116.
     ///
     /// > It maps 2-byte character codes ranging from 0 to 65,535 to the same 2-byte CID value

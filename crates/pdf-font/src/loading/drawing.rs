@@ -216,12 +216,19 @@ impl LoadedFont {
     /// The refusal is cached beside the outlines because it is the same answer to the same
     /// question: a program evaluated once per distinct glyph, whatever it said.
     fn drawing(&self, placed: Placed) -> Result<Option<Arc<Path>>, OutlineRefused> {
-        if let Some(cached) = outlines(&self.outlines).get(&placed) {
+        if let Some(cached) = outlines(&self.outlines).glyphs.get(&placed) {
             return cached.clone();
         }
         let built = self.build_outline(placed);
-        outlines(&self.outlines).insert(placed, built.clone());
+        let mut cache = outlines(&self.outlines);
+        keep_outline(&mut cache, placed, &built, super::MAX_OUTLINE_BYTES);
         built
+    }
+
+    /// How many bytes of outlines this font keeps, counted as each was kept (review 2492, U05).
+    #[must_use]
+    pub fn outline_bytes(&self) -> usize {
+        outlines(&self.outlines).bytes
     }
 
     /// The refusal of glyph `glyph`, whose charstring reaches `defect`, with `.notdef` to be drawn
@@ -750,5 +757,75 @@ mod tests {
             without_point_contours(path(&commands)).commands(),
             commands.as_slice()
         );
+    }
+}
+
+/// Keeps one glyph's outline in `cache` unless that would take what it holds past `bound`, in
+/// which case the outline is the caller's to draw and drop ([`super::MAX_OUTLINE_BYTES`], ADR
+/// 4487). A second thread that built the same glyph meanwhile finds it kept and keeps nothing.
+fn keep_outline(
+    cache: &mut super::OutlineCache,
+    placed: Placed,
+    built: &Result<Option<Arc<Path>>, OutlineRefused>,
+    bound: usize,
+) {
+    if cache.glyphs.contains_key(&placed) {
+        return;
+    }
+    let bytes = super::outline_entry_bytes(built);
+    let held = cache.bytes.saturating_add(bytes);
+    if held > bound {
+        return;
+    }
+    cache.bytes = held;
+    cache.glyphs.insert(placed, built.clone());
+}
+
+#[cfg(test)]
+mod outline_bound_tests {
+    use super::{Face, LoadedFont, Path, Placed, keep_outline};
+    use crate::cmap::Code;
+    use crate::fixture::font_dictionary;
+    use pdf_render::{PathCommand, Point};
+    use std::sync::Arc;
+
+    /// Review 2492's U05: a font keeps outlines up to its byte bound and no further, and the
+    /// count is the bytes of what it kept. A glyph past the bound is the caller's to draw.
+    #[test]
+    fn outlines_past_the_per_font_bound_are_drawn_and_not_kept() {
+        let mut path = Path::new();
+        path.push(PathCommand::MoveTo(Point::new(0.0, 0.0)));
+        for step in 0..1000_u16 {
+            path.push(PathCommand::LineTo(Point::new(f32::from(step), 1.0)));
+        }
+        let built = Ok(Some(Arc::new(path)));
+        let each = super::super::outline_entry_bytes(&built);
+        let mut cache = super::super::OutlineCache::default();
+        for glyph in 0..10_u16 {
+            let placed = Placed {
+                face: Face::Own,
+                glyph,
+            };
+            keep_outline(&mut cache, placed, &built, each * 3);
+        }
+        assert_eq!(cache.glyphs.len(), 3, "three fit under the bound");
+        assert_eq!(cache.bytes, each * 3, "and the count is theirs");
+    }
+
+    /// The control, on a real font: drawing glyphs grows what the font reports it holds by what it
+    /// kept, and the resident figure carries the program and the outlines both (ADR 4487).
+    #[test]
+    fn drawn_outlines_are_counted_in_what_a_font_holds() {
+        let (document, dict) = font_dictionary("/BaseFont /Helvetica");
+        let font = LoadedFont::load(&document, &dict, "F1").expect("a standard font loads");
+        let before = font.resident_bytes();
+        assert_eq!(font.outline_bytes(), 0, "nothing drawn, nothing kept");
+        assert!(before >= font.program_bytes(), "the program is held");
+        for code in b'A'..=b'Z' {
+            let _ = font.outline(Code::single_byte(code));
+        }
+        let kept = font.outline_bytes();
+        assert!(kept > 0, "twenty-six outlines are kept");
+        assert_eq!(font.resident_bytes(), before + kept);
     }
 }

@@ -62,6 +62,7 @@ mod path;
 mod pattern;
 pub mod reader;
 mod report;
+mod resident;
 mod resources;
 mod run;
 mod text;
@@ -77,6 +78,7 @@ pub use report::{
     Interpretation, MarkedSpan, ObjectItem, ObjectSpan, Placed, Shortfall, StreamSyntaxFault,
     UnnamedCodes, Unsupported, named_sequences,
 };
+pub use resident::{RESIDENT_BYTES, RESIDENT_HEADROOM, ResidentLines};
 
 /// Deepest nesting of `q`/`Q` that will be tracked.
 ///
@@ -1671,6 +1673,7 @@ impl<'a> Interpreter<'a> {
             operations: 0,
             reach_scanned: 0,
             list_budget: list_budget::ListBudget::default(),
+            resident: resident::Resident::default(),
             forms: markless::FormVerdicts::default(),
             fonts: BTreeMap::new(),
             layout_fonts: crate::variable_text::LayoutFonts::sharing(document, across),
@@ -1857,6 +1860,7 @@ impl<'a> Interpreter<'a> {
             operations,
             reach_scanned,
             list_budget,
+            resident,
             text,
             described,
             replaced_elements,
@@ -1921,6 +1925,7 @@ impl<'a> Interpreter<'a> {
             operations: *operations,
             reach_scanned: *reach_scanned,
             list_budget: *list_budget,
+            resident: resident.clone(),
             text: text.clone(),
             described: described.clone(),
             replaced_elements: replaced_elements.clone(),
@@ -1979,6 +1984,7 @@ impl<'a> Interpreter<'a> {
             operations,
             reach_scanned,
             list_budget,
+            resident,
             text,
             described,
             replaced_elements,
@@ -2029,6 +2035,7 @@ impl<'a> Interpreter<'a> {
         self.operations = operations;
         self.reach_scanned = reach_scanned;
         self.list_budget = list_budget;
+        self.resident = resident;
         self.text = text;
         self.described = described;
         self.replaced_elements = replaced_elements;
@@ -2117,6 +2124,8 @@ struct Checkpoint {
     reach_scanned: usize,
     /// See [`Interpreter::list_budget`].
     list_budget: list_budget::ListBudget,
+    /// See [`Interpreter::resident`].
+    resident: resident::Resident,
     /// The readback so far, which every span below is an offset into.
     text: String,
     /// See [`Interpretation::described`].
@@ -2731,6 +2740,20 @@ fn finished(document: &Document, mut interpreter: Interpreter<'_>) -> Interpreta
         separation,
         text: interpreter.text,
         list_bytes: interpreter.list_budget.charged(),
+        resident: {
+            let mut lines = interpreter.resident.own_lines(
+                interpreter.list_budget.charged(),
+                interpreter
+                    .presses
+                    .bytes_held()
+                    // not a repair: a poisoned table of this reader's own is reported where it is
+                    // met, and its figure is read as nothing, as `list_past` reads it.
+                    .unwrap_or(0)
+                    .saturating_add(interpreter.shadings.mesh_bytes_held()),
+            );
+            lines.state_stacks = interpreter.resident.states_peak();
+            lines
+        },
         operators: interpreter.operations,
         glyphs: interpreter.glyphs,
         codes_without_a_glyph: interpreter.codes_without_a_glyph,
@@ -3057,6 +3080,9 @@ struct Interpreter<'a> {
     reach_scanned: usize,
     /// Bytes charged to [`Self::list`], against `list_budget::MAX_LIST_BYTES` (ADR 1507).
     list_budget: list_budget::ListBudget,
+    /// The page's resident account beside the list's line: its rasters, fonts and saved states
+    /// (ADR 4485, `resident`).
+    resident: resident::Resident,
     /// Which forms a `Do` need not read, decided once each for this interpretation (ADR 4075,
     /// ADR 4076). A cache of answers that depend on the document alone, so it is not part of a
     /// checkpoint: a piece that starts without it decides the same forms the same way.

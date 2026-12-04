@@ -124,6 +124,11 @@ impl Interpreter<'_> {
                 // the new font, which nothing in the file states (ADR 0303, ADR 3355).
                 if let Some(name) = name_at(operands, 0) {
                     (state.text.font, state.text.owed_font_report) = self.font(resources, &name);
+                    // What the font holds is a line of the page's resident account; a font
+                    // that passes its total stops the run at the next operator (ADR 4487).
+                    if let Some(font) = state.text.font.clone() {
+                        let _refused = self.charge_font(&font);
+                    }
                     // The trace's label rather than the lookup's key: §7.3.5's "the bytes
                     // making up the name are never treated as text" binds the second, and
                     // `font` above has them.

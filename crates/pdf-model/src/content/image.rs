@@ -440,6 +440,11 @@ impl Interpreter<'_> {
                 if !stencil && self.view.purpose() == crate::optional_content::Purpose::Print {
                     self.note_image_mark(stream, &image);
                 }
+                // The page's resident account charges each distinct raster once, and refuses the
+                // page by name where this one passes its total (A1715, ADR 4486).
+                if self.charge_raster(&image) {
+                    return;
+                }
                 let blend = self.image_blend(stencil, &stream.dict, resources, state);
                 let mark = self.list.command_count();
                 self.draw_mark(
@@ -683,9 +688,14 @@ impl Interpreter<'_> {
         transform: Transform,
         under: Option<SoftMaskId>,
     ) -> Option<SoftMaskId> {
+        let image: pdf_render::ImageSource = image.into();
+        // A stencil's raster is kept by the mask as an image's is by its command (ADR 4486).
+        if self.charge_raster(&image) {
+            return None;
+        }
         let mask = pdf_render::SoftMask {
             commands: vec![Command::Image {
-                image: image.into(),
+                image,
                 transform,
                 alpha: 1.0,
                 clip: None,

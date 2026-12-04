@@ -457,6 +457,24 @@ pdf_syntax::bound_classes! {
         "stored bytes of text strings decoded for display, per read of one field's options or \
          value, one outline or one thread list",
         "the text string that would pass the allowance, and the entries after it, are not read";
+    /// Bytes one interpretation keeps alive at once — its list, rasters, fonts, colour tables and
+    /// saved states — against the account taken from the confined worker's ceiling (ADR 4485,
+    /// review 2498's R13).
+    RESIDENT_BYTES = "model/resident-bytes",
+        "bytes kept alive at once, per interpretation of one page",
+        "the page's content past the operator whose charge passed the account is not drawn";
+}
+
+/// The cut of [`RESIDENT_BYTES`]: an interpretation at `at` asked `spent` bytes of an account of
+/// `limit` (ADR 4485). Made here, beside the class, so that the interpreter, which logs only
+/// repair classes by name, names no bound class.
+pub(crate) const fn resident_cut(at: pdf_syntax::Site, spent: u64, limit: u64) -> pdf_syntax::Cut {
+    pdf_syntax::Cut {
+        bound: &RESIDENT_BYTES,
+        at,
+        spent,
+        limit,
+    }
 }
 
 #[cfg(test)]

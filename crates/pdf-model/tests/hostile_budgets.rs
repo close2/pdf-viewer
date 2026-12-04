@@ -2326,3 +2326,215 @@ fn marked_content_nested_inside_the_bound_is_read() {
         "200 nested sections are inside the bound"
     );
 }
+
+/// An image `XObject` numbered `number` of `side` x `side` `DeviceGray` zeros, deflated and carried
+/// as hexadecimal so the body stays text.
+fn zero_image(number: usize, side: usize) -> String {
+    use std::io::Write as _;
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    let row = vec![0_u8; side];
+    for _ in 0..side {
+        encoder
+            .write_all(&row)
+            .expect("writing to a vector cannot fail");
+    }
+    let deflated = encoder
+        .finish()
+        .expect("finishing into a vector cannot fail");
+    let mut hex = String::with_capacity(deflated.len() * 2 + 1);
+    for byte in deflated {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex.push('>');
+    format!(
+        "{number} 0 obj\n<< /Type /XObject /Subtype /Image /Width {side} /Height {side} \
+         /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} \
+         /Filter [/ASCIIHexDecode /FlateDecode] >>\nstream\n{hex}\nendstream\nendobj\n",
+        hex.len()
+    )
+}
+
+/// A page drawing `count` distinct images of `side` x `side` samples, each `draws` times.
+fn page_of_images(count: usize, side: usize, draws: usize) -> Document {
+    let mut content = String::new();
+    let mut names = String::new();
+    let mut objects = String::new();
+    for index in 0..count {
+        let number = index + 5;
+        let _ = write!(names, "/Im{index} {number} 0 R ");
+        objects.push_str(&zero_image(number, side));
+        for _ in 0..draws {
+            let _ = writeln!(content, "q 10 0 0 10 0 0 cm /Im{index} Do Q");
+        }
+    }
+    page(&content, &format!("<< /XObject << {names}>> >>"), &objects)
+}
+
+/// Review 2491's Q04, its control: one image drawn ten thousand times is one raster, so the page's
+/// resident account charges it once (the project owner's `doc/questions/A1715`, ADR 4486) — its
+/// RGBA samples, four bytes each — and the page draws every one of the ten thousand.
+#[test]
+fn one_image_drawn_ten_thousand_times_is_charged_once() {
+    const SIDE: usize = 64;
+    let document = page_of_images(1, SIDE, 10_000);
+    let page = pdf_model::Pages::new(&document)
+        .get(0)
+        .expect("the fixture has a page");
+    let interpretation = pdf_model::interpret(&document, &page);
+    assert_eq!(
+        interpretation.resident.rasters,
+        SIDE * SIDE * 4,
+        "one raster, charged once"
+    );
+    assert_eq!(
+        interpretation.display_list.command_count(),
+        10_000,
+        "every draw is on the page"
+    );
+    assert_eq!(format!("{:?}", interpretation.unsupported), "[]");
+}
+
+/// Review 2491's Q04: sixteen distinct 8192 x 8192 images, a few hundred kilobytes of Flate, are
+/// four gibibytes of RGBA, which the confined worker cannot hold beside anything. Each distinct
+/// raster is charged to the page's resident account once (A1715), and the image whose charge
+/// passes the account's total — the worker's ceiling less a raster's headroom, ADR 4485 — is refused
+/// by name and recorded as a cut on the document's channel (A1746). Run in a child under three and
+/// a half gibibytes, counted (review 2498's harness C8): without the account every raster is kept
+/// and the child's allocation is refused, which is the worker's kill replayed.
+#[test]
+fn distinct_large_images_past_the_account_are_refused_by_name() {
+    const SIDE: usize = 8192;
+    let bounds = crate::hostile_shapes::Bounds::new(std::time::Duration::from_secs(120), 7 << 29)
+        .counted_by(
+            crate::counting_allocator::count_from_here,
+            crate::counting_allocator::peak,
+        );
+    let outcome = crate::hostile_shapes::in_a_child(bounds, || {
+        let document = page_of_images(16, SIDE, 1);
+        let page = pdf_model::Pages::new(&document)
+            .get(0)
+            .expect("the fixture has a page");
+        let interpretation = pdf_model::interpret(&document, &page);
+        let refused = interpretation
+            .unsupported
+            .iter()
+            .find_map(|report| match report {
+                pdf_model::Unsupported::ResidentBytes { lines, total } => Some((*lines, *total)),
+                _ => None,
+            });
+        let (lines, total) = refused.expect("the account's refusal is named");
+        assert_eq!(total, pdf_model::RESIDENT_BYTES);
+        assert!(lines.total() > total, "refused past its total: {lines:?}");
+        let each = SIDE * SIDE * 4;
+        assert!(
+            lines.rasters >= 11 * each && lines.rasters <= 12 * each,
+            "the rasters filled the account and no more: {lines:?}"
+        );
+        assert!(
+            document
+                .cuts()
+                .iter()
+                .any(|cut| cut.bound.name == "model/resident-bytes"),
+            "the cut is on the document's channel"
+        );
+    });
+    outcome.assert_within_bounds();
+}
+
+/// Review 2491's Q09: a `q` copies the graphics state by value, and a dash array of 65 000 entries
+/// makes each copy a quarter of a mebibyte, so 256 `q`s of it hold 64 MiB that no budget saw. The saved states are
+/// a line of the page's resident account (ADR 4488): what they hold at their most is charged, and
+/// given back at their `Q`s.
+#[test]
+fn saved_graphics_states_are_a_line_of_the_resident_account() {
+    // Inside `MAX_OPERANDS` with the phase beside it, so the whole array is the dash.
+    const ENTRIES: usize = 65_000;
+    const SAVES: usize = 256;
+    let mut content = String::from("[");
+    for _ in 0..ENTRIES {
+        content.push_str("1 ");
+    }
+    content.push_str("] 0 d\n");
+    content.push_str(&"q\n".repeat(SAVES));
+    content.push_str(&"Q\n".repeat(SAVES));
+    content.push_str("0 0 m 10 10 l S\n");
+    let document = page(&content, "<< >>", "");
+    let page = pdf_model::Pages::new(&document)
+        .get(0)
+        .expect("the fixture has a page");
+    let interpretation = pdf_model::interpret(&document, &page);
+    let dash = ENTRIES * 4;
+    assert!(
+        interpretation.resident.state_stacks >= SAVES * dash,
+        "every saved copy's dash array is charged: {:?}",
+        interpretation.resident
+    );
+    assert!(
+        interpretation.resident.state_stacks < (SAVES + 2) * (dash + 4096),
+        "and nothing else of that size: {:?}",
+        interpretation.resident
+    );
+}
+
+/// Review 2492's U06: a Type 3 font was charged nothing by the document's font cache, so a
+/// document naming a thousand of them, one a page, kept a thousand. Each is charged what it holds
+/// (the project owner's `doc/questions/A1719`, ADR 4487), and the cache's figure is every kept
+/// font's resident size and stays under its budget.
+#[test]
+fn type3_fonts_are_charged_what_they_hold_by_the_font_cache() {
+    const PAGES: usize = 1_000;
+    let mut body = String::from("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    let mut kids = String::new();
+    let mut objects = String::new();
+    for index in 0..PAGES {
+        let page = 3 + index * 3;
+        let _ = write!(kids, "{page} 0 R ");
+        let content = "BT /F 12 Tf (a) Tj ET";
+        let _ = write!(
+            objects,
+            "{page} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] \
+             /Resources << /Font << /F {} 0 R >> >> /Contents {} 0 R >>\nendobj\n\
+             {} 0 obj\n<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] \
+             /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a {} 0 R >> \
+             /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] \
+             /Resources << >> >>\nendobj\n\
+             {} 0 obj\n<< /Length {} >>\nstream\n{content}\nendstream\nendobj\n",
+            page + 1,
+            page + 2,
+            page + 1,
+            page + 2,
+            page + 2,
+            content.len()
+        );
+    }
+    // The glyph procedure and the page's contents share an object here: the fixture is about
+    // what the cache keeps, and a procedure that shows text in its own font is refused as a
+    // cycle without touching that.
+    let _ = write!(
+        body,
+        "2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {PAGES} >>\nendobj\n{objects}"
+    );
+    let document = assemble(&body, Limits::DEFAULT);
+    // A budget of 64 KiB rather than `FONT_BUDGET`, as `FontCache::with_budget` exists to allow:
+    // what is asked is whether a Type 3 font is charged at all, and a thousand pages answer it.
+    let cache = pdf_model::FontCache::with_budget(64 << 10);
+    let state = pdf_model::view::ViewState::of(&document);
+    let pages = pdf_model::Pages::new(&document);
+    for index in 0..PAGES {
+        let page = pages.get(index).expect("the page exists");
+        let _ = pdf_model::content::interpret_with_fonts(&document, &page, &state, &cache);
+    }
+    let report = cache.report();
+    assert!(
+        report.misses >= PAGES as u64,
+        "every page loaded its own font"
+    );
+    assert!(
+        report.bytes > 0 && report.bytes <= report.budget,
+        "the kept fonts are charged and held to the budget: {report:?}"
+    );
+    assert!(
+        report.fonts < PAGES,
+        "a font charged what it holds is evicted like any other: {report:?}"
+    );
+}

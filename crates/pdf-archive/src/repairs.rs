@@ -370,6 +370,7 @@ pub static CUTS: &[&str] = &[
     "model/fdf-field-tree-entries",
     "model/optional-content-order-depth",
     "model/optional-content-order-entries",
+    "model/resident-bytes",
     "model/structure-destination-depth",
     "model/structure-destination-entries",
     "model/visibility-expression-depth",
