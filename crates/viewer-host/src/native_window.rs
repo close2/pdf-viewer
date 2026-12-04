@@ -2789,6 +2789,10 @@ pub trait NativeWindow {
                     }
                 }
                 crate::submit::Reply::Say(note) => self.speak(&note),
+                crate::submit::Reply::Ask(unreached) => {
+                    let words = unreached.question();
+                    self.ask(Asked::Reach { unreached }, &words);
+                }
             }
             if let Some(command) = follow_up {
                 self.dispatch(command);

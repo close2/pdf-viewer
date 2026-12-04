@@ -2,7 +2,9 @@
 //! names, and handed to the document's validation (ADRs 4197, 4202).
 //!
 //! The server is a `std::net::TcpListener` bound to `127.0.0.1:0` and read by hand, as
-//! `fetch_import.rs`'s is, so nothing reaches the network. The document, its root and the CRL the
+//! `fetch_import.rs`'s is, so nothing reaches the network; a revocation fetch itself refuses the
+//! loopback (`doc/questions/A1755`), so the listener answers only the fetch a test makes with the
+//! loopback agreed to. The document, its root and the CRL the
 //! root issued are `viewer-core`'s `fixtures/fetched_revocation/`, made by its `generate.sh`.
 
 #![expect(
@@ -16,7 +18,8 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 use viewer_core::{Answer, Command, DocumentId, Query, Viewer};
-use viewer_host::submit::{Asked, Reply, Returned, Submitter};
+use viewer_host::submit::reach::Reach;
+use viewer_host::submit::{Asked, Reply, Response, Returned, Submitter};
 
 const SIGNED: &[u8] =
     include_bytes!("../../viewer-core/tests/fixtures/fetched_revocation/signed.pdf");
@@ -106,17 +109,16 @@ fn viewer() -> Viewer {
     viewer
 }
 
-/// The GET reaches the server, a 2xx body is handed on as the document's material, and the
-/// sentence says so.
+/// A 2xx body is handed on as the document's material, and the sentence says so.
+///
+/// The answer is built as the fetch returns it: a location a certificate names is never fetched
+/// from this machine (`doc/questions/A1755`), so no listener a test can open is one a revocation
+/// fetch reaches, and the fetch itself is `viewer_host::submit::fetch`'s, which `submit.rs` and
+/// `fetch_import.rs` exercise against one.
 #[test]
-fn a_crl_on_a_server_is_fetched_and_handed_to_the_document_that_asked() {
-    let (base, server) = serve_once("200 OK", CRL.to_vec());
-    let url = format!("{base}/root.crl");
-    let returned = fetched(&url);
-    assert_eq!(
-        server.join().expect("the server ran"),
-        "GET /root.crl HTTP/1.1"
-    );
+fn a_crl_answer_is_handed_to_the_document_that_asked() {
+    let url = "http://crl.example.test/root.crl".to_owned();
+    let returned = answered(&url, 200, CRL.to_vec());
     assert_eq!(returned.asked, Asked::Revocation);
     let Some(Command::RevocationMaterial {
         document,
@@ -142,13 +144,53 @@ fn a_crl_on_a_server_is_fetched_and_handed_to_the_document_that_asked() {
 /// A server that answers 404 hands nothing on.
 #[test]
 fn a_refusal_hands_nothing_on() {
-    let (base, server) = serve_once("404 Not Found", Vec::new());
-    let returned = fetched(&format!("{base}/root.crl"));
-    server.join().expect("the server ran");
+    let returned = answered("http://crl.example.test/root.crl", 404, Vec::new());
     assert!(
         returned.follow_up().is_none(),
         "a 404 is said, and nothing is read from it"
     );
+}
+
+/// A location on this machine is refused by name, at the fetch, whatever the level was, and is
+/// never asked about (`doc/questions/A1755`): nothing reaches the listener, nothing is handed on,
+/// and the sentence names the address's class.
+#[test]
+fn a_location_on_this_machine_is_refused_by_name() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("the loopback takes a listener");
+    let port = listener.local_addr().expect("a bound port").port();
+    let returned = fetched(&format!("http://127.0.0.1:{port}/root.crl"));
+    listener
+        .set_nonblocking(true)
+        .expect("the listener is polled");
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+        "nothing was sent to the loopback"
+    );
+    assert!(returned.follow_up().is_none());
+    let Reply::Say(said) = returned.reply() else {
+        panic!("a refused location is said, never asked about");
+    };
+    let said = said.to_string();
+    assert!(
+        said.contains("refused") && said.contains("a loopback address"),
+        "{said}"
+    );
+}
+
+/// What a fetch from `url` returns when the server answered `status` with `body`.
+fn answered(url: &str, status: u16, body: Vec<u8>) -> Returned {
+    Returned {
+        document: DOCUMENT,
+        asked: Asked::Revocation,
+        url: url.to_owned(),
+        warned: None,
+        answer: Ok(Response {
+            status,
+            media_type: Some("application/pkix-crl".to_owned()),
+            location: None,
+            body,
+        }),
+    }
 }
 
 /// The whole route: the document's locations asked, the CRL fetched from a server, and the answer
@@ -166,7 +208,10 @@ fn a_fetched_crl_leaves_nothing_wanted() {
         .expect("the distribution point")
         .clone();
     let (base, server) = serve_once("200 OK", CRL.to_vec());
-    let answer = viewer_host::submit::fetch(&format!("{base}/root.crl"));
+    // The test's listener stands in for the authority's server, agreed to as a person agrees to
+    // a reserved address; the hand-back is what is under test.
+    let loopback = Reach::Agreed(vec![std::net::Ipv4Addr::LOCALHOST.into()]);
+    let answer = viewer_host::submit::fetch(&format!("{base}/root.crl"), &loopback);
     server.join().expect("the server ran");
     let returned = Returned {
         document: DOCUMENT,

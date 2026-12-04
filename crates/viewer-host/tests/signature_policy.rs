@@ -30,7 +30,8 @@ use viewer_host::policy::{
     fetch_signature_policy, may_fetch_signature_policy, signature_policy_declined,
     signature_policy_handed,
 };
-use viewer_host::submit::Reply;
+use viewer_host::submit::reach::Reach;
+use viewer_host::submit::{Reply, Returned, Submitter};
 use viewer_host::{Sending, Submissions};
 
 /// The policy document the loopback serves: a one-page PDF, as the policy the corpus's thirteen
@@ -113,7 +114,7 @@ fn a_policy_document_whose_copy_hashes_to_the_signed_digest_is_bound_and_shown()
         may_fetch_signature_policy(&policy, Submissions::Send),
         Sending::Send
     );
-    let Reply::Document { bytes, note } = fetch_signature_policy(&policy, None) else {
+    let Reply::Document { bytes, note } = fetch_signature_policy(&policy, &loopback(), None) else {
         panic!("a bound PDF is opened beside the document");
     };
     assert_eq!(
@@ -142,7 +143,7 @@ fn a_copy_that_differs_by_one_octet_is_said_and_not_shown() {
     altered[1] ^= 0x01;
     let (base, server) = serve_once("200 OK", "application/pdf", altered);
     let policy = published(&format!("{base}/politica_de_firma.pdf"));
-    let Reply::Say(note) = fetch_signature_policy(&policy, None) else {
+    let Reply::Say(note) = fetch_signature_policy(&policy, &loopback(), None) else {
         panic!("a copy that does not hash to the signed digest is not opened");
     };
     let _ = server.join();
@@ -213,7 +214,7 @@ fn a_policy_url_outside_the_fetched_schemes_is_refused_at_every_level() {
 fn a_server_that_answers_not_found_returns_no_copy() {
     let (base, server) = serve_once("404 Not Found", "text/html", b"<p>gone</p>".to_vec());
     let policy = published(&format!("{base}/politica_de_firma.pdf"));
-    let Reply::Say(note) = fetch_signature_policy(&policy, None) else {
+    let Reply::Say(note) = fetch_signature_policy(&policy, &loopback(), None) else {
         panic!("a 404 opens nothing");
     };
     let _ = server.join();
@@ -235,7 +236,7 @@ fn a_named_specification_is_said_where_a_copy_does_not_match() {
     let (base, server) = serve_once("200 OK", "application/pdf", altered);
     let mut policy = published(&format!("{base}/politica_de_firma.pdf"));
     policy.specification = Some(Specification::ObjectIdentifier("1.2.3.6".to_owned()));
-    let Reply::Say(note) = fetch_signature_policy(&policy, None) else {
+    let Reply::Say(note) = fetch_signature_policy(&policy, &loopback(), None) else {
         panic!("a copy that does not hash to the signed digest is not opened");
     };
     let _ = server.join();
@@ -300,7 +301,7 @@ const ANSWERED_WITHIN: std::time::Duration = std::time::Duration::from_mins(1);
 /// channel returned, so the test looks once the answer is there rather than on a timer of its own
 /// (ADR 1800).
 fn fetch_policy_woken(
-    submitter: &mut viewer_host::submit::Submitter,
+    submitter: &mut Submitter,
     policy: PublishedPolicy,
 ) -> std::sync::mpsc::Receiver<()> {
     let (wake, woken) = std::sync::mpsc::channel();
@@ -319,16 +320,13 @@ fn fetch_policy_woken(
 }
 
 /// The one answer the wake on `woken` says has arrived.
-fn collected(
-    submitter: &mut viewer_host::submit::Submitter,
-    woken: &std::sync::mpsc::Receiver<()>,
-) -> viewer_host::submit::Returned {
+fn collected(submitter: &mut Submitter, woken: &std::sync::mpsc::Receiver<()>) -> Returned {
     woken
         .recv_timeout(ANSWERED_WITHIN)
         .expect("the loopback answers and the fetch wakes the window");
     let [returned] = <[_; 1]>::try_from(submitter.collect())
         .expect("the wake comes after the answer is on the channel, and there is one");
-    returned
+    agreed(submitter, returned)
 }
 
 /// The window's path rather than the function's: `Submitter::fetch_policy` puts the GET on a
@@ -339,7 +337,7 @@ fn collected(
 fn a_window_s_fetch_of_a_policy_is_collected_as_its_bound_copy() {
     let (base, server) = serve_once("200 OK", "application/pdf", POLICY.to_vec());
     let policy = published(&format!("{base}/politica_de_firma.pdf"));
-    let mut submitter = viewer_host::submit::Submitter::new();
+    let mut submitter = Submitter::new();
     let woken = fetch_policy_woken(&mut submitter, policy);
     assert_eq!(
         submitter.interval(),
@@ -367,7 +365,7 @@ fn a_window_s_fetch_of_a_policy_is_collected_as_its_bound_copy() {
 fn a_window_s_fetch_of_a_policy_that_is_not_found_is_said() {
     let (base, server) = serve_once("404 Not Found", "text/html", b"<p>no</p>".to_vec());
     let policy = published(&format!("{base}/politica_de_firma.pdf"));
-    let mut submitter = viewer_host::submit::Submitter::new();
+    let mut submitter = Submitter::new();
     let woken = fetch_policy_woken(&mut submitter, policy);
     let returned = collected(&mut submitter, &woken);
     let _ = server.join();
@@ -558,10 +556,7 @@ fn opened_and_published(url: &str) -> (viewer_core::Viewer, Vec<String>, Publish
 }
 
 /// What the document's validation says once the window hands it what the server answered.
-fn enforced_from(
-    viewer: &mut viewer_core::Viewer,
-    returned: &viewer_host::submit::Returned,
-) -> Vec<String> {
+fn enforced_from(viewer: &mut viewer_core::Viewer, returned: &Returned) -> Vec<String> {
     let command = returned
         .follow_up()
         .expect("a 2xx answer to a policy fetch is handed on");
@@ -599,7 +594,7 @@ fn a_policy_the_window_fetched_is_enforced_by_the_document_s_validation() {
             may_fetch_signature_policy(&policy, Submissions::Send),
             Sending::Send
         );
-        let mut submitter = viewer_host::submit::Submitter::new();
+        let mut submitter = Submitter::new();
         let woken = fetch_policy_woken(&mut submitter, policy);
         let returned = collected(&mut submitter, &woken);
         let _ = server.join();
@@ -698,4 +693,46 @@ fn at_refuse_the_policy_is_not_fetched_and_the_note_says_none_was_enforced() {
         Err(std::io::ErrorKind::WouldBlock),
         "nothing connected"
     );
+}
+
+/// The test's listener is on the loopback, which a window asks about before anything is sent
+/// (`doc/questions/A1755`): answered here as a person agreeing would, by sending it again to the
+/// address the question named, and the second answer waited for at its own wake.
+fn agreed(submitter: &mut Submitter, returned: Returned) -> Returned {
+    if !matches!(
+        returned.answer,
+        Err(viewer_host::submit::TransmitError::Reserved { .. })
+    ) {
+        return returned;
+    }
+    let unreached = match returned.reply() {
+        Reply::Ask(unreached) => Some(unreached),
+        _ => None,
+    }
+    .expect("a reserved address is asked about");
+    assert!(
+        unreached.question().reasons.contains("a loopback address"),
+        "the question names the class"
+    );
+    let (wake, woken) = std::sync::mpsc::channel();
+    submitter
+        .resend(
+            *unreached,
+            Some(Box::new(move || {
+                // A test that already failed has dropped the receiver, and nobody is owed a wake.
+                let _ = wake.send(());
+            })),
+        )
+        .expect("a thread to send on");
+    woken
+        .recv_timeout(ANSWERED_WITHIN)
+        .expect("the loopback answers once agreed to");
+    let [returned] = <[_; 1]>::try_from(submitter.collect())
+        .expect("the wake comes after the answer is on the channel, and there is one");
+    returned
+}
+
+/// The loopback agreed to, as [`agreed`] agrees to it for a window.
+fn loopback() -> Reach {
+    Reach::Agreed(vec![std::net::Ipv4Addr::LOCALHOST.into()])
 }

@@ -89,6 +89,18 @@ const MAX_SINGLES: usize = 1 << 16;
 /// those files crossed it is now said rather than silent (ADR 0971).
 const MAX_RANGES: usize = 1 << 14;
 
+/// The longest destination a `/ToUnicode` entry may state, in bytes: ISO 32000-2 §9.10.3's own
+/// figure, printed for both operators.
+///
+/// > dstString may be a string of up to 512 bytes.
+///
+/// The clause says nothing of a longer one, and reading that silence is a choice (A1720): such a
+/// destination is refused whole and named in [`ToUnicode::unread`], so the code is left to
+/// §9.10.2's next method. Keeping its first 512 bytes would present cut text as whole, and
+/// keeping all of it would let one map hold whatever a stream decodes to, which a sequence range
+/// then copies once per code (ADR 4435).
+pub const MAX_DESTINATION_BYTES: usize = 512;
+
 /// Bounds the descriptions [`ToUnicode::unread`] keeps of the entries a map read past.
 ///
 /// A report names the entries a restatement drops, and a map whose every entry is damaged would
@@ -353,7 +365,9 @@ impl ToUnicode {
                 index = index.saturating_add(1);
                 continue;
             };
-            if let (Some(code), Some(text)) = (code_of(source), text_of(target)) {
+            if target.len() > MAX_DESTINATION_BYTES {
+                self.read_past(|| refused("beginbfchar", source, target));
+            } else if let (Some(code), Some(text)) = (code_of(source), text_of(target)) {
                 self.insert_single(code, text);
             } else {
                 self.read_past(|| format!("beginbfchar {} {}", hex(source), hex(target)));
@@ -398,6 +412,10 @@ impl ToUnicode {
 
             match operands.get(index.saturating_add(2)) {
                 // `<lo> <hi> <dst>`: consecutive characters from `dst`.
+                Some(Token::String(target)) if target.len() > MAX_DESTINATION_BYTES => {
+                    self.read_past(|| format!("{}{}", source(), refused("", &[], target)));
+                    index = index.saturating_add(3);
+                }
                 Some(Token::String(target)) => {
                     if let Some(first) = scalar_of(target) {
                         // A `<hi>` below its `<lo>` states no span at all, which is the file
@@ -436,7 +454,15 @@ impl ToUnicode {
                                 if code > high {
                                     break;
                                 }
-                                if let Some(text) = text_of(target) {
+                                if target.len() > MAX_DESTINATION_BYTES {
+                                    self.read_past(|| {
+                                        format!(
+                                            "{} [at {code:X}]{}",
+                                            source(),
+                                            refused("", &[], target)
+                                        )
+                                    });
+                                } else if let Some(text) = text_of(target) {
                                     self.insert_single((code, length), text);
                                 } else {
                                     self.read_past(|| {
@@ -648,6 +674,22 @@ impl ToUnicode {
             && self.ranges.is_empty()
             && self.base.as_ref().is_none_or(|base| base.is_empty())
     }
+}
+
+/// How [`ToUnicode::unread`] names an entry refused under [`MAX_DESTINATION_BYTES`]: the operator
+/// and source code where the caller has them, and the destination by its length rather than its
+/// bytes, so the report stays as short as the bound it names.
+fn refused(operator: &str, source: &[u8], target: &[u8]) -> String {
+    let head = if operator.is_empty() {
+        String::new()
+    } else {
+        format!("{operator} {}", hex(source))
+    };
+    format!(
+        "{head}: a destination of {} bytes, past the {MAX_DESTINATION_BYTES} ISO 32000-2 §9.10.3 \
+         allows",
+        target.len()
+    )
 }
 
 /// A `CMap` string as the file's hexadecimal form, `<` and `>` included, for a report.
@@ -1116,6 +1158,35 @@ mod code_length_tests {
         assert_eq!(text(&map, sized(0x43, 1)).as_deref(), Some("c"));
         assert_eq!(map.char_for(sized(0x42, 1)), Some('b'));
         assert!(map.states(sized(0x42, 1)));
+    }
+
+    /// §9.10.3 bounds every destination: in `beginbfchar` "dstString may be a string of up to 512
+    /// bytes", and of `beginbfrange` "\[t]he value of dstString can be a string of up to 512
+    /// bytes". A longer one is refused by name, whole, in each of the three statements, and the
+    /// code is left to §9.10.2's next method (A1720); one exactly on the bound is read.
+    #[test]
+    fn a_destination_past_512_bytes_is_refused_by_name_and_maps_nothing() {
+        let long = "0041".repeat(257);
+        for statement in [
+            format!("1 beginbfchar\n<01> <{long}>\nendbfchar\n"),
+            format!("1 beginbfrange\n<01> <01> [<{long}>]\nendbfrange\n"),
+            format!("1 beginbfrange\n<01> <03> <{long}>\nendbfrange\n"),
+        ] {
+            let map = ToUnicode::parse(statement.as_bytes());
+            assert!(!map.states(sized(1, 1)), "{statement:.40}");
+            assert!(!map.states(sized(2, 1)), "{statement:.40}");
+            assert!(map.damaged(), "{statement:.40}");
+            assert_eq!(map.unread_count(), 1, "{statement:.40}");
+            let named = map.unread().first().map_or("", AsRef::as_ref);
+            assert!(
+                named.contains("514 bytes") && named.contains("512"),
+                "{named:.200}"
+            );
+        }
+        let fits = "0041".repeat(256);
+        let map = ToUnicode::parse(format!("1 beginbfchar\n<01> <{fits}>\nendbfchar\n").as_bytes());
+        assert!(!map.damaged());
+        assert_eq!(text(&map, sized(1, 1)).map(|t| t.len()), Some(256));
     }
 
     /// §9.10.3: "the last byte of the string shall be incremented for each consecutive code",

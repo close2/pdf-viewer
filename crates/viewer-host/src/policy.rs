@@ -1019,13 +1019,16 @@ pub fn asked_to_fetch_policy(
 /// `crate::submit::fetch`'s client, checks and bounds, so a window calls this off its event thread
 /// for that module's reason. Asked first, at [`may_fetch_signature_policy`]: a window that has not
 /// had [`Sending::Send`] or [`Sending::Warn`] from it does not call this. `warned` is the
-/// [`Sending::Warn`] sentence, where the level gave one.
+/// [`Sending::Warn`] sentence, where the level gave one. It goes only where `reach` admits
+/// (`doc/questions/A1755`); a reserved address it stops at is said here, where
+/// [`crate::submit::Submitter::fetch_policy`] asks about it.
 #[must_use]
 pub fn fetch_signature_policy(
     policy: &pdf_signature::policy::PublishedPolicy,
+    reach: &crate::submit::reach::Reach,
     warned: Option<&crate::Warning>,
 ) -> crate::submit::Reply {
-    signature_policy_fetched(policy, crate::submit::fetch(&policy.url), warned)
+    signature_policy_fetched(policy, crate::submit::fetch(&policy.url, reach), warned)
 }
 
 /// What a fetch of a signature policy's document comes to: the document, opened beside this one,

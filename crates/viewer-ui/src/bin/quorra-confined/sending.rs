@@ -85,6 +85,18 @@ impl Host {
         }
     }
 
+    /// Sends a request again to the reserved addresses the person agreed to
+    /// (`doc/questions/A1755`); a thread that could not start ends it as a no would.
+    pub(crate) fn resend(&mut self, unreached: viewer_host::submit::Unreached) {
+        let ended = unreached.ended();
+        if let Err(sentence) = self.submitter.resend(unreached, None) {
+            eprintln!("note: {sentence}");
+            if let Some(command) = ended {
+                self.dispatch(command);
+            }
+        }
+    }
+
     /// Puts an import's GET on a `fetch-import` thread of its own, and says where it went.
     pub(crate) fn start_fetch(
         &mut self,
@@ -139,6 +151,10 @@ impl Host {
                     }
                 }
                 viewer_host::submit::Reply::Say(note) => eprintln!("{note}"),
+                viewer_host::submit::Reply::Ask(unreached) => {
+                    let words = unreached.question();
+                    self.put_the_question(Asked::Reach { unreached }, &words);
+                }
             }
             if let Some(command) = follow_up {
                 self.dispatch(command);

@@ -152,6 +152,7 @@ fn fetched(document: DocumentId, url: &str) -> Returned {
         .expect("the loopback answers and the fetch wakes the window");
     let [returned] = <[_; 1]>::try_from(submitter.collect())
         .expect("the wake comes after the answer is on the channel, and there is one");
+    let returned = agreed(&mut submitter, returned);
     assert!(submitter.interval().is_none(), "and stops once it is in");
     returned
 }
@@ -347,4 +348,41 @@ fn an_error_status_imports_nothing() {
     };
     assert!(said.words().contains("answered 404"), "{said}");
     assert!(said.words().ends_with("nothing was imported"), "{said}");
+}
+
+/// The test's listener is on the loopback, which a window asks about before anything is sent
+/// (`doc/questions/A1755`): answered here as a person agreeing would, by sending it again to the
+/// address the question named, and the second answer waited for at its own wake.
+fn agreed(submitter: &mut Submitter, returned: Returned) -> Returned {
+    if !matches!(
+        returned.answer,
+        Err(viewer_host::submit::TransmitError::Reserved { .. })
+    ) {
+        return returned;
+    }
+    let unreached = match returned.reply() {
+        Reply::Ask(unreached) => Some(unreached),
+        _ => None,
+    }
+    .expect("a reserved address is asked about");
+    assert!(
+        unreached.question().reasons.contains("a loopback address"),
+        "the question names the class"
+    );
+    let (wake, woken) = std::sync::mpsc::channel();
+    submitter
+        .resend(
+            *unreached,
+            Some(Box::new(move || {
+                // A test that already failed has dropped the receiver, and nobody is owed a wake.
+                let _ = wake.send(());
+            })),
+        )
+        .expect("a thread to send on");
+    woken
+        .recv_timeout(ANSWERED_WITHIN)
+        .expect("the loopback answers once agreed to");
+    let [returned] = <[_; 1]>::try_from(submitter.collect())
+        .expect("the wake comes after the answer is on the channel, and there is one");
+    returned
 }

@@ -705,6 +705,36 @@ impl App {
         }
     }
 
+    /// The question [`viewer_host::submit::Reply::Ask`] put, answered: a yes sends the request
+    /// again to the reserved addresses it named, a no says so (`doc/questions/A1755`).
+    fn reach_answered(&mut self, unreached: viewer_host::submit::Unreached, proceed: bool) {
+        let follow_up = unreached.ended();
+        if proceed {
+            let wake = self.waker.clone().map(|waker| -> Box<dyn Fn() + Send> {
+                Box::new(move || {
+                    // A loop that has already exited has nobody to wake, and the answer it would
+                    // have read is one nobody is owed.
+                    let _ = waker.send_event(());
+                })
+            });
+            let Err(sentence) = self.submitter.resend(unreached, wake) else {
+                return;
+            };
+            println!("note: {sentence}");
+        } else {
+            println!(
+                "{}",
+                unreached.declined(&format!(
+                    "you answered \"{}\"",
+                    viewer_host::restriction::DO_NOT
+                ))
+            );
+        }
+        if let Some(command) = follow_up {
+            self.dispatch(command);
+        }
+    }
+
     /// Every server's answer that has arrived: imported, opened beside, or said (ADR 1291).
     pub(crate) fn take_the_answers(&mut self) {
         // A conversion's thread wakes this loop the same way, and its report is said here
@@ -751,6 +781,10 @@ impl App {
                     }
                 }
                 viewer_host::submit::Reply::Say(note) => println!("{note}"),
+                viewer_host::submit::Reply::Ask(unreached) => {
+                    let words = unreached.question();
+                    self.put_a_question(crate::app::Pending::Reach { unreached }, &words);
+                }
             }
             if let Some(command) = follow_up {
                 self.dispatch(command);
@@ -1387,6 +1421,9 @@ impl App {
             crate::app::Pending::Policy { document, policy } => {
                 self.policy_answered(document, *policy, proceed);
             }
+            // A reserved address: a yes sends it to the addresses named, a no says so and ends a
+            // submission as a cancelled one (`doc/questions/A1755`).
+            crate::app::Pending::Reach { unreached } => self.reach_answered(*unreached, proceed),
             crate::app::Pending::TrustedLists { references } => {
                 self.trusted_lists_answered(references, proceed);
             }
