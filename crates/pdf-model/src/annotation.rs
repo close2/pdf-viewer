@@ -79,6 +79,10 @@ pub(crate) struct Appearance {
     /// the stored bytes and leaves every other sequence byte-identical, so the sequences a
     /// marked-content reference can name are still the file's (see `crate::appearance::spliced`).
     pub source: Option<ObjectId>,
+    /// The appearance state the stream was selected by (Table 170's subdictionary key `/AS`
+    /// chose), or `None` for a stream that is the whole of `/N` and for a construction. ADR 4340's
+    /// first check reads it for a toggling button, whose value is a state rather than text.
+    pub state: Option<String>,
     /// `AA` from §12.5.5: maps the appearance's own coordinates into the page's default
     /// user space, so that its bounding box covers the annotation's `/Rect`.
     pub transform: Transform,
@@ -1246,8 +1250,8 @@ fn decided(
         return decision;
     }
 
-    let (source, stored, by_state) = match stored_appearance(document, annotation, view) {
-        Normal::Stream(source, stream, by_state) => (source, stream, by_state),
+    let (source, stored, state) = match stored_appearance(document, annotation, view) {
+        Normal::Stream(source, stream, state) => (source, stream, state),
         Normal::Absent => {
             // Table 167's `Invisible` row is the whole of what a reader owes an annotation whose
             // type this document does not define, and both of its sentences are answered here.
@@ -1376,7 +1380,7 @@ fn decided(
     // repair only of a stream `/AS` did not select from states: a button's.
     let splice = if crate::appearance::regenerates(document, annotation, &subtype, view.value) {
         Some(Splice::Regenerate)
-    } else if !by_state
+    } else if state.is_none()
         && crate::appearance::repairs(document, annotation, &subtype, &stored, view.value)
     {
         Some(Splice::Repair)
@@ -1415,6 +1419,7 @@ fn decided(
             blend: blend_mode(document, annotation),
             content,
             source,
+            state,
             damaged,
         }),
         owed,
@@ -1621,6 +1626,7 @@ fn construct(
             // A construction is this program's bytes: there is no object for Table 357's
             // `/Stm` to name.
             source: None,
+            state: None,
             // Written here from the annotation's own entries, so there is no stream that could
             // have been short of anything.
             damaged: None,
@@ -1778,9 +1784,10 @@ enum Normal {
     /// an indirect reference, which is the only way Table 357's `/Stm` can name it back
     /// (§14.7.5.2). `None` for a stream written directly into the dictionary.
     ///
-    /// The flag says whether `/AS` selected it from a state subdictionary (Table 170), which
-    /// §12.7.5.2 gives a button's states and ADR 4342's repair is never for.
-    Stream(Option<ObjectId>, Arc<Stream>, bool),
+    /// The third field is the state `/AS` selected it by from a state subdictionary (Table 170),
+    /// which §12.7.5.2 gives a button's states and ADR 4342's repair is never for; `None` where
+    /// `/N` is a stream.
+    Stream(Option<ObjectId>, Arc<Stream>, Option<String>),
     /// No `/AP`, no `/N`, or a `/N` that is neither a stream nor a state dictionary.
     Absent,
     /// `/N` is a state dictionary and `/AS` selected nothing from it.
@@ -1858,7 +1865,7 @@ fn stored_appearance(
     };
 
     if let Some(stream) = normal.as_stream() {
-        return Normal::Stream(entry.as_reference(), Arc::clone(stream), false);
+        return Normal::Stream(entry.as_reference(), Arc::clone(stream), None);
     }
     let Some(states) = normal.as_dict() else {
         return Normal::Absent;
@@ -1876,6 +1883,7 @@ fn stored_appearance(
     let Some(selected) = selected else {
         return Normal::NoState;
     };
+    let state_name = String::from_utf8_lossy(&selected).into_owned();
     let state = states.get_by_name(&Name::new(selected)).cloned();
     let resolved = state
         .as_ref()
@@ -1884,7 +1892,7 @@ fn stored_appearance(
         Some(stream) => Normal::Stream(
             state.as_ref().and_then(Object::as_reference),
             Arc::clone(stream),
-            true,
+            Some(state_name),
         ),
         None => Normal::StateNotDefined,
     }

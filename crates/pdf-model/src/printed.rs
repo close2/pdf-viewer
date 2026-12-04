@@ -5,7 +5,8 @@
 //! where nobody would see it, because there is no screen to compare the paper with. So the check
 //! reads what the print interpretation placed and draws nothing: for each widget §12.5.3's Table
 //! 167 prints and whose field holds a value, the glyphs its own appearance painted inside its
-//! clip must read back as that value.
+//! clip must read back as that value. A check box or radio button holds a state and not text,
+//! so for its widgets the check reads which appearance state's stream was drawn.
 //!
 //! What is read is [`Interpretation::annotations`] over [`Interpretation::text_layer`], which is
 //! the readback selection already uses (ADR 4341). Nothing in the display list says which
@@ -31,9 +32,13 @@ pub struct FieldOnPaper {
     /// The widget annotation whose appearance was read.
     pub widget: ObjectId,
     /// What the field says now, as §12.7.4.3 lays it out: the characters of a text field, the
-    /// bullets of a password field, the chosen option's text of a choice field.
+    /// bullets of a password field, the chosen option's text of a choice field. For a check box
+    /// or radio button widget, the appearance state its value gives it: its on state's name, or
+    /// §12.7.5.2.3's `Off`.
     pub expected: String,
-    /// What the widget's appearance painted inside its clip, in the order it placed it.
+    /// What the widget's appearance painted inside its clip, in the order it placed it; for a
+    /// toggling button, the name of the appearance state whose stream was drawn, empty where none
+    /// was.
     pub printed: String,
     /// How the two compare.
     pub verdict: Verdict,
@@ -103,9 +108,11 @@ impl FieldOnPaper {
 ///
 /// `view` is the state the page was interpreted under, which for a print job is
 /// `Purpose::Print`'s; `interpretation` is that page's. A widget Table 167 does not print under
-/// `view`, one §8.11.3.3's `/OC` hides, and a field with no text value — a button selects an
-/// appearance and a signature holds a dictionary — is not asked: nothing of it is owed to the
-/// paper as characters.
+/// `view`, one §8.11.3.3's `/OC` hides, and a field with no value to show — a push button, a
+/// signature, which holds a dictionary — is not asked. A check box or radio button widget is
+/// asked for the appearance state its value selects (§12.7.5.2.3, §12.7.5.2.4), where its `/AP`
+/// states an on state; one with none has its appearance constructed from the same value, and
+/// nothing on the page could say otherwise.
 #[must_use]
 pub fn check(
     document: &Document,
@@ -115,6 +122,13 @@ pub fn check(
 ) -> Vec<FieldOnPaper> {
     let mut found = Vec::new();
     for field in crate::form::fields(document, page, view) {
+        if matches!(
+            field.control,
+            Control::CheckBox { .. } | Control::RadioButton { .. }
+        ) {
+            found.extend(states_on_paper(document, &field, view, interpretation));
+            continue;
+        }
         let Some(expected) = expected_text(&field) else {
             continue;
         };
@@ -140,6 +154,65 @@ pub fn check(
                 printed,
             });
         }
+    }
+    found
+}
+
+/// Each printed widget of a toggling button against the appearance state its value selects.
+///
+/// §12.7.5.2.3: the box's states are "defined by an appearance stream in the appearance
+/// dictionary of the field's widget annotation", so a checked box is on paper exactly where its
+/// on state's stream was drawn, and an unchecked one where it was not.
+fn states_on_paper(
+    document: &Document,
+    field: &FormField,
+    view: &ViewState,
+    interpretation: &Interpretation,
+) -> Vec<FieldOnPaper> {
+    let mut found = Vec::new();
+    for widget in &field.widgets {
+        let Some(on_state) = &widget.on_state else {
+            continue;
+        };
+        let shown = document.get(widget.annotation);
+        let Some(dict) = shown.as_dict() else {
+            continue;
+        };
+        if !crate::annotation::displayed(document, dict, view.annotation(widget.annotation)) {
+            continue;
+        }
+        let printed = interpretation
+            .annotations
+            .iter()
+            .filter(|marks| marks.object == Some(widget.annotation))
+            .find_map(|marks| marks.state.clone())
+            // not a repair: no state drawn is what the check reports, as the empty printed state
+            // the verdict below reads, and not a value standing in for the file's.
+            .unwrap_or_default();
+        let verdict = if widget.on {
+            if printed == *on_state {
+                Verdict::Printed
+            } else if printed.is_empty() {
+                Verdict::Missing
+            } else {
+                Verdict::Different
+            }
+        } else if printed == *on_state {
+            Verdict::Different
+        } else {
+            Verdict::Printed
+        };
+        found.push(FieldOnPaper {
+            field: field.name.qualified.clone(),
+            widget: widget.annotation,
+            expected: if widget.on {
+                on_state.clone()
+            } else {
+                String::from_utf8_lossy(crate::appearance::OFF).into_owned()
+            },
+            printed,
+            verdict,
+        });
     }
     found
 }

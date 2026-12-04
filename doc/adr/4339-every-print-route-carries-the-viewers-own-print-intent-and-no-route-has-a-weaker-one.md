@@ -1,6 +1,6 @@
 # 4339 — Every print route carries the viewer's own print intent, and no route has a weaker one
 
-Session 2504. Status: **accepted**. It binds RFC 0017's library, its executable and its C ABI to
+Session 2504. Status: **accepted**, and amended in session 2519 by ADR 4421 (the section below). It binds RFC 0017's library, its executable and its C ABI to
 what RFC 0004 built for the windows. Context: RFC 0004 §4 (the print intent); ADRs 1179, 1180, 1203
 and 1204; ADR 3910 (the spool carries no invented mark); ADR 4337 point 1.
 
@@ -46,3 +46,20 @@ for printing. The pdfium defect of ADR 4337 was a second path of exactly this ki
 - A dynamic XFA form, a refused annotation or a lost field is the same loss in the window and in
   the library. The library differs only in what it does with the loss, which is ADR 4337 point 5's
   silent default.
+
+## Amendment, session 2519: the XPS route
+
+`doc/questions/A1762` made native XPS the route (ADR 4421). It carries this ADR's print intent
+because it is written from the same thing:
+- **Point 1 holds unchanged.** The XPS writer reads `Query::PrintPage`'s display list under
+  `Purpose::Print` and nothing else, so §8.11.4.5's `Print` event, Table 167, `/FixedPrint`, the
+  print boundary, the view state's field values and Table 22's bits are decided before it writes.
+- **Point 2 holds unchanged**, and Table 147's entries also become the package's PrintTicket
+  (ECMA-388 section 9.1.9): copies, duplex and paper.
+- **Point 3 is replaced.** The page is the display list as XPS, mapped by RFC 0017 §3.5; `render-cpu`
+  draws only fallback elements, regions and pages (ADR 4427) and `--raster`. A vector page is
+  admitted by ADR 4428's check 3, not page by page against a smaller raster.
+- **Point 4 holds, read for XPS**: the package holds what the list holds, as paths, glyph runs,
+  images and brushes, plus n-up and scaling as each sheet's outer `RenderTransform`, which is
+  `viewer_host::printing::placed`. A fallback image is the oracle's pixels and no mark of its own.
+

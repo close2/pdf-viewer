@@ -165,6 +165,7 @@ impl Interpreter<'_> {
             clip: appearance
                 .bbox
                 .map(|bbox| clip_box(bbox, appearance.transform.then(base))),
+            state: appearance.state.clone(),
         });
         self.recording_marks = true;
         self.draw_appearance(appearance, base, page_resources);
@@ -420,6 +421,7 @@ impl Interpreter<'_> {
         let appearance = crate::annotation::Appearance {
             content: crate::annotation::Content::Stored(Arc::clone(&form.form)),
             source: None,
+            state: None,
             transform: crate::media::form_placement(bbox, matrix, rect, form.fit),
             bbox: Some(bbox),
             fill_alpha: 1.0,
