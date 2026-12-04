@@ -1444,7 +1444,7 @@ fn for_each_value(
     let deeper = depth.saturating_add(1);
     match object {
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 visit(None, item);
                 for_each_value(item, deeper, bound, visit);
             }
@@ -2030,7 +2030,7 @@ fn for_each_bound_name(
     match object {
         Object::Array(items) => {
             colourants_of_a_colour_space(document, items, visit);
-            for item in items {
+            for item in items.iter() {
                 for_each_bound_name(document, item, deeper, visit);
             }
         }
@@ -2286,9 +2286,9 @@ pub(crate) fn hexadecimal_spans(exam: &Examination<'_>) -> Vec<HexadecimalSpan> 
         // pages share, so it is kept rather than resolved away.
         let items = match document.resolve(&listed) {
             Object::Array(items) => items,
-            _ => vec![listed],
+            _ => vec![listed].into(),
         };
-        for item in &items {
+        for item in items.iter() {
             if let Some(id) = item.as_reference()
                 && !seen.insert(id)
             {
@@ -3108,7 +3108,7 @@ mod tests {
         let object = Object::Dictionary(dictionary(&[
             (
                 "Kids",
-                Object::Array(vec![Object::Integer(1), Object::Integer(2)]),
+                Object::Array(vec![Object::Integer(1), Object::Integer(2)].into()),
             ),
             ("Name", Object::Name(Name::new(b"Bare".to_vec()))),
         ]));

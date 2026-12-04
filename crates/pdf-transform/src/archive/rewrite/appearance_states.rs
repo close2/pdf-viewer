@@ -181,7 +181,7 @@ impl Rewriter<'_> {
         if let Some(Object::Array(items)) = properties.get("Configs") {
             let mut rebuilt = Vec::with_capacity(items.len());
             let mut any = false;
-            for item in items {
+            for item in items.iter() {
                 match item {
                     Object::Dictionary(configuration) => {
                         let mut configuration = configuration.clone();
@@ -195,7 +195,7 @@ impl Rewriter<'_> {
                 }
             }
             if any {
-                properties.insert(Name::new(&b"Configs"[..]), Object::Array(rebuilt));
+                properties.insert(Name::new(&b"Configs"[..]), Object::Array(rebuilt.into()));
                 changed = true;
             }
         }

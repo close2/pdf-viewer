@@ -120,7 +120,10 @@ pub(super) fn renamed(
         written.push(Object::Integer(i64::from(*code)));
         written.push(Object::Name(Name::new(name.as_bytes())));
     }
-    encoding.insert(Name::new(&b"Differences"[..]), Object::Array(written));
+    encoding.insert(
+        Name::new(&b"Differences"[..]),
+        Object::Array(written.into()),
+    );
     let encoding = Object::Dictionary(encoding);
     let mut dict = dict.clone();
     dict.insert(Name::new(&b"Encoding"[..]), encoding.clone());
@@ -453,10 +456,13 @@ mod tests {
         );
         assert_eq!(
             encoding.get("Differences"),
-            Some(&Object::Array(vec![
-                Object::Integer(173),
-                Object::Name(Name::new(&b"softhyphen"[..]))
-            ]))
+            Some(&Object::Array(
+                vec![
+                    Object::Integer(173),
+                    Object::Name(Name::new(&b"softhyphen"[..]))
+                ]
+                .into()
+            ))
         );
         assert!(pdf_font::encoding::is_listed("softhyphen"));
         assert!(pdf_font::encoding::is_listed("nonbreakingspace"));
@@ -493,11 +499,14 @@ mod tests {
         encoding.insert(Name::new(&b"BaseEncoding"[..]), win_ansi());
         encoding.insert(
             Name::new(&b"Differences"[..]),
-            Object::Array(vec![
-                Object::Integer(172),
-                Object::Name(Name::new(&b"logicalnot"[..])),
-                Object::Name(Name::new(&b"hyphen"[..])),
-            ]),
+            Object::Array(
+                vec![
+                    Object::Integer(172),
+                    Object::Name(Name::new(&b"logicalnot"[..])),
+                    Object::Name(Name::new(&b"hyphen"[..])),
+                ]
+                .into(),
+            ),
         );
         assert!(
             renamed(

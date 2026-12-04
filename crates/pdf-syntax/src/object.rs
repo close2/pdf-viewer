@@ -182,22 +182,75 @@ impl std::fmt::Display for Name {
 /// non-deterministic order would make golden-image and fuzz-crash reproduction
 /// unreliable. A `BTreeMap` also keeps worst-case lookup logarithmic on hostile input,
 /// where a hash map could be driven into collisions.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Dictionary(BTreeMap<Name, Object>);
+///
+/// # Why the map is behind an `Arc`
+///
+/// ISO 32000-2 §7.3.10 makes an indirect object one object that any number of references may
+/// name, and a file chooses that number. [`crate::Document::get`] hands out what its cache holds,
+/// so a dictionary that owned its map made every reference a deep copy of it: one dictionary of
+/// k entries named k times held k² entries at once (review 2498's shape R04, construction C1).
+/// Sharing the map makes a clone a reference-count increment, so k references to one object
+/// cost k handles and one map. [`Self::insert`] and [`Self::remove`] copy on write — the map is
+/// copied only if another handle still shares it — so a caller that edits its dictionary sees
+/// value semantics exactly as before, and no other holder sees the edit. ADR 4413.
+///
+/// An empty dictionary holds no map at all (`None`), so it costs no allocation: the invariant is
+/// that the field is `Some` only around a non-empty map, which [`Self::remove`] restores when it
+/// takes the last entry, and every reader sees [`EMPTY_MAP`] in its place (ADR 4416).
+#[derive(Clone, Default)]
+pub struct Dictionary(Option<Arc<BTreeMap<Name, Object>>>);
+
+/// The one empty array every parsed `[]` shares, so that an empty array costs a reference count
+/// rather than an allocation of its own `Arc` (ADR 4416).
+static EMPTY_ARRAY: std::sync::LazyLock<Arc<[Object]>> = std::sync::LazyLock::new(|| Arc::new([]));
+
+/// `items` as the array variant's slice, sharing [`EMPTY_ARRAY`] where there are none.
+pub(crate) fn shared_items(items: Vec<Object>) -> Arc<[Object]> {
+    if items.is_empty() {
+        Arc::clone(&EMPTY_ARRAY)
+    } else {
+        items.into()
+    }
+}
+
+/// What an empty [`Dictionary`] reads as: one map for every empty dictionary, built at compile
+/// time, so that the empty case is a pointer rather than an allocation.
+static EMPTY_MAP: BTreeMap<Name, Object> = BTreeMap::new();
+
+impl PartialEq for Dictionary {
+    fn eq(&self, other: &Self) -> bool {
+        self.map() == other.map()
+    }
+}
+
+impl std::fmt::Debug for Dictionary {
+    /// The map's own rendering, as when the dictionary owned it, so that a `Debug` digest of
+    /// anything holding a dictionary does not depend on how the map is held.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Dictionary").field(self.map()).finish()
+    }
+}
 
 impl Dictionary {
     /// Creates an empty dictionary.
     #[must_use]
     pub fn new() -> Self {
-        Self(BTreeMap::new())
+        Self::default()
+    }
+
+    /// The entries, or [`EMPTY_MAP`] where there are none.
+    fn map(&self) -> &BTreeMap<Name, Object> {
+        // not a repair: `None` is how an empty dictionary is held, so its entries are none.
+        self.0.as_deref().unwrap_or(&EMPTY_MAP)
     }
 
     /// Inserts a key, returning the previous value if the key was already present.
     ///
     /// A duplicate key is malformed but occurs in real files; the specification does not
-    /// say which wins, and the returned value lets a caller notice and decide.
+    /// say which wins, and the returned value lets a caller notice and decide. The map is copied
+    /// first if another handle shares it (copy on write, ADR 4413).
     pub fn insert(&mut self, key: Name, value: Object) -> Option<Object> {
-        self.0.insert(key, value)
+        Arc::make_mut(self.0.get_or_insert_with(Arc::default)).insert(key, value)
     }
 
     /// Looks up a key by name.
@@ -206,7 +259,7 @@ impl Dictionary {
     /// what keeps the hottest path in the program allocation-free; the impl carries the number.
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&Object> {
-        self.0.get(key.as_bytes())
+        self.map().get(key.as_bytes())
     }
 
     /// Removes a key, returning its value if it was present.
@@ -214,9 +267,19 @@ impl Dictionary {
     /// Nothing in this crate removes an entry — a parsed dictionary is what the file says. The
     /// caller is §12.3.4, where the standard itself takes entries away: a thumbnail image's
     /// dictionary keeps five of Table 87's entries and "all of the other entries … shall be
-    /// ignored if present".
+    /// ignored if present". The map is copied first if another handle shares it and the key is
+    /// present (copy on write, ADR 4413); removing an absent key copies nothing.
     pub fn remove(&mut self, key: &str) -> Option<Object> {
-        self.0.remove(key.as_bytes())
+        let shared = self.0.as_mut()?;
+        if !shared.contains_key(key.as_bytes()) {
+            return None;
+        }
+        let map = Arc::make_mut(shared);
+        let removed = map.remove(key.as_bytes());
+        if map.is_empty() {
+            self.0 = None;
+        }
+        removed
     }
 
     /// Looks up a key by an already-constructed name.
@@ -225,24 +288,24 @@ impl Dictionary {
     /// on every entry.
     #[must_use]
     pub fn get_by_name(&self, key: &Name) -> Option<&Object> {
-        self.0.get(key)
+        self.map().get(key)
     }
 
     /// Returns the number of entries.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.map().len()
     }
 
     /// Returns `true` if the dictionary has no entries.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.map().is_empty()
     }
 
     /// Iterates over the entries in key order.
     pub fn iter(&self) -> impl Iterator<Item = (&Name, &Object)> {
-        self.0.iter()
+        self.map().iter()
     }
 }
 
@@ -289,8 +352,11 @@ pub enum Object {
     String(Arc<[u8]>),
     /// A name.
     Name(Name),
-    /// An array.
-    Array(Vec<Object>),
+    /// An array, shared rather than owned for the reason [`Dictionary`] shares its map: one
+    /// indirect array named k times is one array and k handles (ISO 32000-2 §7.3.10; ADR 4414).
+    /// An array a caller builds is a `Vec` turned into this with `into()`, and one it edits is
+    /// copied out with `to_vec()`, so a value the document holds is never changed through it.
+    Array(Arc<[Object]>),
     /// A dictionary.
     Dictionary(Dictionary),
     /// A stream.
@@ -493,5 +559,50 @@ mod tests {
         assert_eq!(dict.remove("Type"), Some(Object::Integer(3)));
         assert_eq!(dict.get("Type"), None);
         assert_eq!(dict.get("TypeX"), Some(&Object::Integer(4)));
+    }
+
+    /// A clone shares its map (ADR 4413), so the value semantics a caller relies on rest on copy
+    /// on write: an edit through one handle — an insert, or a removal of a present key — is never
+    /// seen through another, in either direction.
+    #[test]
+    fn an_edit_through_one_handle_is_not_seen_through_another() {
+        let mut original = Dictionary::new();
+        original.insert(Name::new(*b"Type"), Object::Name(Name::new(*b"Page")));
+        original.insert(Name::new(*b"Rotate"), Object::Integer(90));
+        let shared = original.clone();
+
+        let mut inserted = shared.clone();
+        inserted.insert(Name::new(*b"Rotate"), Object::Integer(180));
+        let mut removed = shared.clone();
+        assert_eq!(
+            removed.remove("Type"),
+            Some(Object::Name(Name::new(*b"Page")))
+        );
+        assert_eq!(removed.remove("Absent"), None);
+        original.insert(Name::new(*b"UserUnit"), Object::Integer(2));
+
+        assert_eq!(shared.get("Rotate"), Some(&Object::Integer(90)));
+        assert!(shared.get("Type").is_some());
+        assert_eq!(shared.get("UserUnit"), None);
+        assert_eq!(shared.len(), 2);
+        assert_eq!(inserted.get("Rotate"), Some(&Object::Integer(180)));
+        assert_eq!(removed.get("Type"), None);
+        assert_eq!(removed.len(), 1);
+        assert_eq!(original.len(), 3);
+    }
+
+    /// An empty dictionary holds no map (ADR 4416), so emptiness reached by removal must read
+    /// exactly as emptiness from the start: equal, empty, and rendered alike.
+    #[test]
+    fn a_dictionary_emptied_by_removal_is_the_empty_dictionary() {
+        let mut dict = Dictionary::new();
+        dict.insert(Name::new(*b"Type"), Object::Integer(1));
+        assert_eq!(dict.remove("Type"), Some(Object::Integer(1)));
+        assert!(dict.is_empty());
+        assert_eq!(dict.len(), 0);
+        assert_eq!(dict, Dictionary::new());
+        assert_eq!(format!("{dict:?}"), format!("{:?}", Dictionary::new()));
+        assert_eq!(format!("{dict:?}"), "Dictionary({})");
+        assert_eq!(dict.iter().count(), 0);
     }
 }

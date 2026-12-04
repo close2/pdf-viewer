@@ -791,7 +791,7 @@ fn relocation_streams(
     match original {
         Object::Reference(_) => contents.push(original.clone()),
         Object::Array(parts) => {
-            for part in parts {
+            for part in parts.iter() {
                 if part.as_reference().is_none() {
                     return Err(Because::NotBuiltYet(CONTENTS_NOT_REFERENCED));
                 }
@@ -806,7 +806,7 @@ fn relocation_streams(
     contents.push(Object::Reference(closing_at));
     Ok((
         vec![(prepend_at, prepend), (closing_at, closing)],
-        Object::Array(contents),
+        Object::Array(contents.into()),
     ))
 }
 
@@ -1411,7 +1411,10 @@ fn encoded_by_name(wanted: &BTreeSet<char>) -> Option<EncodedByName> {
         Name::new(&b"BaseEncoding"[..]),
         Object::Name(Name::new(&b"WinAnsiEncoding"[..])),
     );
-    encoding.insert(Name::new(&b"Differences"[..]), Object::Array(differences));
+    encoding.insert(
+        Name::new(&b"Differences"[..]),
+        Object::Array(differences.into()),
+    );
     Some(EncodedByName {
         encoding: Object::Dictionary(encoding),
         codes,
@@ -1648,7 +1651,7 @@ fn font_dictionary(
     );
     dict.insert(Name::new(&b"FirstChar"[..]), Object::Integer(first.into()));
     dict.insert(Name::new(&b"LastChar"[..]), Object::Integer(last.into()));
-    dict.insert(Name::new(&b"Widths"[..]), Object::Array(widths));
+    dict.insert(Name::new(&b"Widths"[..]), Object::Array(widths.into()));
     dict.insert(
         Name::new(&b"FontDescriptor"[..]),
         Object::Reference(descriptor),
@@ -2051,12 +2054,15 @@ fn page_dictionary(
         .and_then(|catalog| catalog.get("Pages").and_then(Object::as_reference))
         .ok_or(Because::NotBuiltYet(NO_PAGE_TO_MEASURE))?;
     let box_of = || {
-        Object::Array(vec![
-            Object::Integer(0),
-            Object::Integer(0),
-            Object::Real(f64::from(width)),
-            Object::Real(f64::from(height)),
-        ])
+        Object::Array(
+            vec![
+                Object::Integer(0),
+                Object::Integer(0),
+                Object::Real(f64::from(width)),
+                Object::Real(f64::from(height)),
+            ]
+            .into(),
+        )
     };
     let mut fonts = Dictionary::new();
     fonts.insert(Name::new(&b"PreservedText"[..]), Object::Reference(face.at));
@@ -2239,7 +2245,7 @@ impl NumberTree {
             .count();
         nums.truncate(kept.saturating_mul(2));
         self.root
-            .insert(Name::new(&b"Nums"[..]), Object::Array(nums));
+            .insert(Name::new(&b"Nums"[..]), Object::Array(nums.into()));
         self.last = nums_last(document, &self.root);
         true
     }
@@ -2301,7 +2307,7 @@ impl NumberTree {
                 .as_array()
                 .map_or_default(<[Object]>::to_vec);
             nums.extend(flat);
-            out.insert(Name::new(&b"Nums"[..]), Object::Array(nums));
+            out.insert(Name::new(&b"Nums"[..]), Object::Array(nums.into()));
             return Ok(out);
         };
         let leaf = spare
@@ -2310,13 +2316,13 @@ impl NumberTree {
         let mut node = Dictionary::new();
         node.insert(
             Name::new(&b"Limits"[..]),
-            Object::Array(vec![Object::Integer(least), Object::Integer(greatest)]),
+            Object::Array(vec![Object::Integer(least), Object::Integer(greatest)].into()),
         );
-        node.insert(Name::new(&b"Nums"[..]), Object::Array(flat));
+        node.insert(Name::new(&b"Nums"[..]), Object::Array(flat.into()));
         written.push((leaf, Object::Dictionary(node)));
         let mut extended = kids;
         extended.push(Object::Reference(leaf));
-        out.insert(Name::new(&b"Kids"[..]), Object::Array(extended));
+        out.insert(Name::new(&b"Kids"[..]), Object::Array(extended.into()));
         // Table 37 does not permit a `/Limits` on the root; where a producer wrote one anyway it
         // is widened to the new greatest key rather than left saying the tree ends earlier.
         if let Some(first) = document
@@ -2326,7 +2332,7 @@ impl NumberTree {
         {
             out.insert(
                 Name::new(&b"Limits"[..]),
-                Object::Array(vec![first, Object::Integer(greatest)]),
+                Object::Array(vec![first, Object::Integer(greatest)].into()),
             );
         }
         Ok(out)

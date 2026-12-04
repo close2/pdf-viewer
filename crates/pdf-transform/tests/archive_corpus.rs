@@ -352,7 +352,9 @@ fn every_stated_width(document: &Document, only: Option<&BTreeSet<u32>>) -> Vec<
                     && let Some(count) = last.checked_sub(first).and_then(|n| n.checked_add(1))
                     && let Ok(count) = usize::try_from(count)
                 {
-                    items.truncate(count);
+                    let mut kept = items.to_vec();
+                    kept.truncate(count);
+                    *items = kept.into();
                 }
                 // §9.7.4.3's `/W` is a list of independent statements, each one CID range's
                 // widths, so it is compared statement by statement: a CID the conversion gives a
@@ -500,7 +502,7 @@ fn reached_after_photographing(source: &Document, photographed: &[usize]) -> BTr
                 pending.push(value);
             }
             Object::Dictionary(dict) => pending.extend(dict.iter().map(|(_, value)| value.clone())),
-            Object::Array(items) => pending.extend(items),
+            Object::Array(items) => pending.extend(items.iter().cloned()),
             Object::Stream(stream) => pending.push(Object::Dictionary(stream.dict.clone())),
             _ => {}
         }

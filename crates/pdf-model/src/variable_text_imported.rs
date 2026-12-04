@@ -48,7 +48,8 @@ impl SubsetNames {
             }
             Object::Array(items) => Object::Array(
                 items
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(|item| self.imported(document, item, depth))
                     .collect(),
             ),
@@ -133,7 +134,7 @@ mod tests {
         font.insert(Name::new(b"BaseFont".to_vec()), name(&combined));
         font.insert(
             Name::new(b"DescendantFonts".to_vec()),
-            Object::Array(vec![Object::Dictionary(descendant)]),
+            Object::Array(vec![Object::Dictionary(descendant)].into()),
         );
         font
     }

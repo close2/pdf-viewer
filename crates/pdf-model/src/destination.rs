@@ -547,11 +547,11 @@ fn search_structure(
     // without its array, which Table 355 allows by typing `/K` as "(various)".
     let kids = match &kids {
         Object::Array(items) => items.clone(),
-        Object::Null => Vec::new(),
-        single => vec![single.clone()],
+        Object::Null => Vec::new().into(),
+        single => vec![single.clone()].into(),
     };
 
-    for kid in &kids {
+    for kid in kids.iter() {
         let found = walk.enter(kid.as_reference(), |walk| {
             kid_page(document, kid, own_page, walk)
         });

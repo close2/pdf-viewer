@@ -154,12 +154,15 @@ impl Derived {
                 self.written.insert(id, function);
                 Object::Reference(id)
             };
-            let written = Object::Array(vec![
-                Object::Name(Name::new(&b"Separation"[..])),
-                Object::Name(Name::new(colourant.to_vec())),
-                source.alternate.clone(),
-                transform,
-            ]);
+            let written = Object::Array(
+                vec![
+                    Object::Name(Name::new(&b"Separation"[..])),
+                    Object::Name(Name::new(colourant.to_vec())),
+                    source.alternate.clone(),
+                    transform,
+                ]
+                .into(),
+            );
             self.by_name
                 .insert(colourant.to_vec(), (source, written.clone()));
             array = Some(written);
@@ -188,9 +191,9 @@ fn spaces_using(
             if is_devicen(document, items)
                 && names_of(document, items).iter().any(|n| n == colourant)
             {
-                found.push(items.clone());
+                found.push(items.clone().to_vec());
             }
-            for item in items {
+            for item in items.iter() {
                 spaces_using(document, item, colourant, deeper, found);
             }
         }
@@ -466,7 +469,7 @@ fn sampled_slice(
     );
     function.insert(
         Name::new(&b"Size"[..]),
-        Object::Array(vec![Object::Integer(i64::from(kept))]),
+        Object::Array(vec![Object::Integer(i64::from(kept))].into()),
     );
     function.insert(
         Name::new(&b"BitsPerSample"[..]),

@@ -17,6 +17,7 @@ mod counting_allocator;
 #[path = "../../../tools/conformance/test-support/hostile_shapes.rs"]
 mod hostile_shapes;
 
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use hostile_shapes::Bounds;
@@ -123,4 +124,109 @@ fn an_index_total_past_the_largest_integer_does_not_panic() {
         "/W [1 2 1] /Index [0 9223372036854775807 0 9223372036854775807 \
          0 9223372036854775807]",
     ));
+}
+
+/// What one value of `2^16` entries, named `2^16` times and every answer kept, may hold at once:
+/// the value once and a handle per answer, a few mebibytes; a copy per answer is `2^32` entries.
+const ONE_VALUE_AND_ITS_HANDLES: usize = 64 << 20;
+
+/// How many entries the shared value has, and how many times it is fetched.
+const SHARED: usize = 1 << 16;
+
+/// Fetches object 3 of `bytes` [`SHARED`] times and keeps every answer, in a child bounded by
+/// [`ONE_VALUE_AND_ITS_HANDLES`], and checks each answer is a `kind` of [`SHARED`] entries.
+fn every_answer_kept(bytes: Vec<u8>, kind: &'static str) {
+    let bounds = Bounds::new(Duration::from_secs(10), ONE_VALUE_AND_ITS_HANDLES).counted_by(
+        counting_allocator::count_from_here,
+        counting_allocator::peak,
+    );
+    let outcome = hostile_shapes::in_a_child(bounds, move || {
+        let document = Document::open(bytes).expect("the table is exact, so the file opens");
+        let answers: Vec<Object> = (0..SHARED)
+            .map(|_| document.get(ObjectId::new(3, 0)))
+            .collect();
+        for answer in &answers {
+            let entries = match answer {
+                Object::Dictionary(dictionary) => dictionary.len(),
+                Object::Array(items) => items.len(),
+                _ => 0,
+            };
+            assert_eq!((answer.type_name(), entries), (kind, SHARED));
+        }
+    });
+    println!("{kind}: peak {:?} bytes", outcome.peak);
+    outcome.assert_within_bounds();
+}
+
+/// Review 2498's R04 and its construction C1: one indirect dictionary of `2^16` entries, fetched
+/// `2^16` times and every answer kept.
+///
+/// ISO 32000-2 §7.3.10: "Any object in a PDF file may be labelled as an indirect object", which
+/// "gives the object a unique object identifier by which other objects can refer to it" — one
+/// object, named by as many references as the file writes. `Document::get` answers from its cache,
+/// so an answer that copied the dictionary made k references hold k copies; an answer that
+/// shares it holds one dictionary and k handles (ADR 4413).
+#[test]
+fn a_dictionary_named_many_times_is_held_once() {
+    let entries: String = (0..SHARED).fold(String::new(), |mut entries, key| {
+        let _ = write!(entries, "/K{key} {key} ");
+        entries
+    });
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+        format!("<< {entries}>>").into_bytes(),
+    ];
+    every_answer_kept(hostile_shapes::file(&objects, 1, ""), "dictionary");
+}
+
+/// R04 and C1 for the other container: one indirect array of `2^16` integers, fetched `2^16`
+/// times and every answer kept, under the same §7.3.10 reading (ADR 4414).
+#[test]
+fn an_array_named_many_times_is_held_once() {
+    let items: String = (0..SHARED).fold(String::new(), |mut items, item| {
+        let _ = write!(items, "{item} ");
+        items
+    });
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+        format!("[ {items}]").into_bytes(),
+    ];
+    every_answer_kept(hostile_shapes::file(&objects, 1, ""), "array");
+}
+
+/// 2490-N09: Table 23's `/Recipients`, 2^16 references to one string of a mebibyte.
+///
+/// The public-key handler reads the recipient lists before it asks for a certificate, and it read
+/// each entry as a copy of the string's bytes: 64 GiB from a file of under two mebibytes. Each
+/// entry is the one string's shared bytes now (ADR 4415). Whether the file then opens — no
+/// certificate is offered — is not what is asked; what it holds while answering is.
+#[test]
+fn a_recipient_string_named_many_times_is_held_once() {
+    let recipients = (0..SHARED).map(|_| "3 0 R").collect::<Vec<_>>().join(" ");
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+        format!("({})", "a".repeat(1 << 20)).into_bytes(),
+        format!(
+            "<< /Filter /Adobe.PubSec /SubFilter /adbe.pkcs7.s4 /V 2 /Length 128 \
+             /Recipients [{recipients}] >>"
+        )
+        .into_bytes(),
+    ];
+    let bytes = hostile_shapes::file(&objects, 1, "/Encrypt 4 0 R /ID [<00> <00>]");
+    let outcome = hostile_shapes::in_a_child(bounds_of(ONE_VALUE_AND_ITS_HANDLES), move || {
+        let _ = Document::open(bytes);
+    });
+    println!("recipients: peak {:?} bytes", outcome.peak);
+    outcome.assert_within_bounds();
+}
+
+/// Ten seconds of processor time and `memory` bytes live at once, counted.
+fn bounds_of(memory: usize) -> Bounds {
+    Bounds::new(Duration::from_secs(10), memory).counted_by(
+        counting_allocator::count_from_here,
+        counting_allocator::peak,
+    )
 }

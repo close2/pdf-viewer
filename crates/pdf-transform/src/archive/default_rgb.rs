@@ -143,10 +143,13 @@ pub(super) fn prepare(
     let missing = Because::NotBuiltYet(NO_SPARE_OBJECT);
     let profile = spare.take(document).ok_or(missing)?;
     let at = spare.take(document).ok_or(missing)?;
-    let icc_based = Object::Array(vec![
-        Object::Name(Name::new(&b"ICCBased"[..])),
-        Object::Reference(profile),
-    ]);
+    let icc_based = Object::Array(
+        vec![
+            Object::Name(Name::new(&b"ICCBased"[..])),
+            Object::Reference(profile),
+        ]
+        .into(),
+    );
     Ok(DefaultRgb {
         space: at,
         written: [

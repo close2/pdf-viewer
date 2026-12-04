@@ -773,7 +773,7 @@ pub(crate) fn selected(document: &Document, field: &Field, options: &[Choice]) -
     match field.value.as_ref() {
         Some(Object::String(bytes)) => wanted.extend(text.decode(bytes, site)),
         Some(Object::Array(values)) => {
-            for value in values {
+            for value in values.iter() {
                 if let Some(bytes) = document.resolve(value).as_string() {
                     match text.decode(bytes, site) {
                         Some(label) => wanted.push(label),

@@ -88,7 +88,7 @@ fn scan(document: &Document, object: &Object, depth: usize, found: &mut Vec<Stri
                     },
                 );
             }
-            for item in items {
+            for item in items.iter() {
                 scan(document, item, depth.saturating_add(1), found);
             }
         }

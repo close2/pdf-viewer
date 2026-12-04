@@ -186,7 +186,7 @@ fn descend(
     let Object::Array(kids) = resolve(node.get("Kids").unwrap_or(&Object::Null)) else {
         return None;
     };
-    for kid in &kids {
+    for kid in kids.iter() {
         // A `/Kids` entry "shall be an array of indirect references", so a cycle is possible
         // and is bounded here by object number rather than by depth alone.
         if let Object::Reference(id) = kid
@@ -367,7 +367,7 @@ fn collect<T>(
     let Object::Array(kids) = resolve(node.get("Kids").unwrap_or(&Object::Null)) else {
         return;
     };
-    for kid in &kids {
+    for kid in kids.iter() {
         if let Object::Reference(id) = kid
             && !visited.insert(id.number)
         {
@@ -417,14 +417,20 @@ mod tests {
     fn names() -> Dictionary {
         let leaf = |low: &str, high: &str, pairs: Vec<Object>| {
             Object::Dictionary(node(&[
-                ("Limits", Object::Array(vec![string(low), string(high)])),
-                ("Names", Object::Array(pairs)),
+                (
+                    "Limits",
+                    Object::Array(vec![string(low), string(high)].into()),
+                ),
+                ("Names", Object::Array(pairs.into())),
             ]))
         };
         let branch = |low: &str, high: &str, kids: Vec<Object>| {
             Object::Dictionary(node(&[
-                ("Limits", Object::Array(vec![string(low), string(high)])),
-                ("Kids", Object::Array(kids)),
+                (
+                    "Limits",
+                    Object::Array(vec![string(low), string(high)].into()),
+                ),
+                ("Kids", Object::Array(kids.into())),
             ]))
         };
         let pair = |key: &str, value: i64| vec![string(key), Object::Integer(value)];
@@ -435,24 +441,27 @@ mod tests {
         };
         node(&[(
             "Kids",
-            Object::Array(vec![
-                branch(
-                    "aa",
-                    "ad",
-                    vec![
-                        leaf("aa", "ab", two("aa", 1, "ab", 2)),
-                        leaf("ac", "ad", two("ac", 3, "ad", 4)),
-                    ],
-                ),
-                branch(
-                    "ba",
-                    "bd",
-                    vec![
-                        leaf("ba", "bb", two("ba", 5, "bb", 6)),
-                        leaf("bc", "bd", two("bc", 7, "bd", 8)),
-                    ],
-                ),
-            ]),
+            Object::Array(
+                vec![
+                    branch(
+                        "aa",
+                        "ad",
+                        vec![
+                            leaf("aa", "ab", two("aa", 1, "ab", 2)),
+                            leaf("ac", "ad", two("ac", 3, "ad", 4)),
+                        ],
+                    ),
+                    branch(
+                        "ba",
+                        "bd",
+                        vec![
+                            leaf("ba", "bb", two("ba", 5, "bb", 6)),
+                            leaf("bc", "bd", two("bc", 7, "bd", 8)),
+                        ],
+                    ),
+                ]
+                .into(),
+            ),
         )])
     }
 
@@ -496,10 +505,13 @@ mod tests {
     fn limits_narrow_the_search_and_their_absence_widens_it() {
         let unlimited = node(&[(
             "Kids",
-            Object::Array(vec![Object::Dictionary(node(&[(
-                "Names",
-                Object::Array(vec![string("only"), Object::Integer(9)]),
-            )]))]),
+            Object::Array(
+                vec![Object::Dictionary(node(&[(
+                    "Names",
+                    Object::Array(vec![string("only"), Object::Integer(9)].into()),
+                )]))]
+                .into(),
+            ),
         )]);
         assert_eq!(
             lookup(&unlimited, &TreeKey::Name(b"only"), &direct),
@@ -509,13 +521,19 @@ mod tests {
 
         let lying = node(&[(
             "Kids",
-            Object::Array(vec![Object::Dictionary(node(&[
-                ("Limits", Object::Array(vec![string("a"), string("b")])),
-                (
-                    "Names",
-                    Object::Array(vec![string("zzz"), Object::Integer(9)]),
-                ),
-            ]))]),
+            Object::Array(
+                vec![Object::Dictionary(node(&[
+                    (
+                        "Limits",
+                        Object::Array(vec![string("a"), string("b")].into()),
+                    ),
+                    (
+                        "Names",
+                        Object::Array(vec![string("zzz"), Object::Integer(9)].into()),
+                    ),
+                ]))]
+                .into(),
+            ),
         )]);
         assert_eq!(
             lookup(&lying, &TreeKey::Name(b"zzz"), &direct),
@@ -530,18 +548,22 @@ mod tests {
     /// the start of the next one — so this asserts the order and not only the membership.
     #[test]
     fn a_number_trees_pairs_come_back_in_order() {
-        let leaf = |pairs: Vec<Object>| Object::Dictionary(node(&[("Nums", Object::Array(pairs))]));
+        let leaf =
+            |pairs: Vec<Object>| Object::Dictionary(node(&[("Nums", Object::Array(pairs.into()))]));
         let root = node(&[(
             "Kids",
-            Object::Array(vec![
-                leaf(vec![
-                    Object::Integer(0),
-                    string("i"),
-                    Object::Integer(4),
-                    string("1"),
-                ]),
-                leaf(vec![Object::Integer(7), string("A-8")]),
-            ]),
+            Object::Array(
+                vec![
+                    leaf(vec![
+                        Object::Integer(0),
+                        string("i"),
+                        Object::Integer(4),
+                        string("1"),
+                    ]),
+                    leaf(vec![Object::Integer(7), string("A-8")]),
+                ]
+                .into(),
+            ),
         )]);
 
         let pairs = number_pairs(&root, &direct);
@@ -575,14 +597,17 @@ mod tests {
     fn a_null_key_yields_nothing_and_leaves_its_neighbours_paired() {
         let names = node(&[(
             "Names",
-            Object::Array(vec![
-                string("aa"),
-                Object::Integer(1),
-                Object::Null,
-                Object::Integer(2),
-                string("ac"),
-                Object::Integer(3),
-            ]),
+            Object::Array(
+                vec![
+                    string("aa"),
+                    Object::Integer(1),
+                    Object::Null,
+                    Object::Integer(2),
+                    string("ac"),
+                    Object::Integer(3),
+                ]
+                .into(),
+            ),
         )]);
         assert_eq!(
             name_pairs(&names, &direct),
@@ -600,14 +625,17 @@ mod tests {
 
         let nums = node(&[(
             "Nums",
-            Object::Array(vec![
-                Object::Integer(0),
-                string("i"),
-                Object::Null,
-                string("skipped"),
-                Object::Integer(7),
-                string("A-8"),
-            ]),
+            Object::Array(
+                vec![
+                    Object::Integer(0),
+                    string("i"),
+                    Object::Null,
+                    string("skipped"),
+                    Object::Integer(7),
+                    string("A-8"),
+                ]
+                .into(),
+            ),
         )]);
         assert_eq!(
             number_pairs(&nums, &direct),
@@ -627,12 +655,12 @@ mod tests {
 
         let root = node(&[(
             "Kids",
-            Object::Array(vec![Object::Reference(ObjectId::new(1, 0))]),
+            Object::Array(vec![Object::Reference(ObjectId::new(1, 0))].into()),
         )]);
         let cyclic = |object: &Object| match object {
             Object::Reference(_) => Object::Dictionary(node(&[(
                 "Kids",
-                Object::Array(vec![Object::Reference(ObjectId::new(1, 0))]),
+                Object::Array(vec![Object::Reference(ObjectId::new(1, 0))].into()),
             )])),
             other => other.clone(),
         };

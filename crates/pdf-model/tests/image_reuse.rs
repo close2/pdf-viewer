@@ -700,10 +700,13 @@ fn a_raster_is_not_shared_across_black_points() {
         "ColorSpace",
         Object::Dictionary(dict(vec![(
             "CS0",
-            Object::Array(vec![
-                name("ICCBased"),
-                Object::Reference(pdf_syntax::ObjectId::new(4, 0)),
-            ]),
+            Object::Array(
+                vec![
+                    name("ICCBased"),
+                    Object::Reference(pdf_syntax::ObjectId::new(4, 0)),
+                ]
+                .into(),
+            ),
         )])),
     )]);
     let mut cache = RasterCache::default();

@@ -245,7 +245,7 @@ fn walk<T>(
             // The element itself, unresolved, where it is not an array: its reference is what
             // `seen` is keyed on.
             let candidates: Vec<Object> = match document.resolve(row) {
-                Object::Array(items) => items.clone(),
+                Object::Array(items) => items.to_vec(),
                 _ => vec![row.clone()],
             };
             for child in candidates {

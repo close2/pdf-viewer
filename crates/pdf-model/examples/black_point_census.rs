@@ -59,7 +59,7 @@ fn black_point(document: &Document, dict: &pdf_syntax::Dictionary) -> Option<(St
     };
     let mut shown = Vec::new();
     let mut raised = false;
-    for item in &items {
+    for item in items.iter() {
         match document.resolve(item) {
             Object::Integer(value) => {
                 raised |= value != 0;
@@ -103,7 +103,7 @@ fn scan(
                     }
                 }
             }
-            for item in items {
+            for item in items.iter() {
                 scan(
                     document,
                     item,

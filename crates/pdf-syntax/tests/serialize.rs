@@ -455,10 +455,7 @@ fn two_sources_are_renumbered_into_one_file() {
     );
     pages.insert(
         Name::new(&b"Kids"[..]),
-        Object::Array(vec![
-            Object::Reference(page_one),
-            Object::Reference(page_two),
-        ]),
+        Object::Array(vec![Object::Reference(page_one), Object::Reference(page_two)].into()),
     );
     pages.insert(Name::new(&b"Count"[..]), Object::Integer(2));
     assembly.place(tree, Object::Dictionary(pages)).unwrap();

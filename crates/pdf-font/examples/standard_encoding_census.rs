@@ -203,7 +203,10 @@ fn spelled_out(document: &Document, font: &Dictionary, site: Site) -> Dictionary
     if let Some(own) = document.get_key(&encoding, "Differences").as_array() {
         differences.extend(own.iter().cloned());
     }
-    encoding.insert(Name::new(&b"Differences"[..]), Object::Array(differences));
+    encoding.insert(
+        Name::new(&b"Differences"[..]),
+        Object::Array(differences.into()),
+    );
     let mut font = font.clone();
     font.insert(Name::new(&b"Encoding"[..]), Object::Dictionary(encoding));
     font

@@ -391,9 +391,11 @@ fn streams_numbered(
             }
             Object::Array(items) => Object::Array(
                 items
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(|item| within(document, spare, written, item))
-                    .collect::<Result<_, _>>()?,
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into(),
             ),
             other => other,
         })
@@ -676,12 +678,15 @@ pub(in crate::archive) fn nothing_drawn(document: &Document, widget: &Dictionary
     );
     dict.insert(
         Name::new(&b"BBox"[..]),
-        Object::Array(vec![
-            Object::Integer(0),
-            Object::Integer(0),
-            Object::Real(width),
-            Object::Real(height),
-        ]),
+        Object::Array(
+            vec![
+                Object::Integer(0),
+                Object::Integer(0),
+                Object::Real(width),
+                Object::Real(height),
+            ]
+            .into(),
+        ),
     );
     dict.insert(Name::new(&b"Length"[..]), Object::Integer(0));
     Object::Stream(std::sync::Arc::new(Stream {

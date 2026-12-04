@@ -124,7 +124,7 @@ fn encoded_contents(document: &Document, index: usize) -> Option<Vec<u8>> {
     match document.get_key(&page.dict, "Contents") {
         Object::Stream(stream) => out.extend_from_slice(&stream.data),
         Object::Array(items) => {
-            for item in &items {
+            for item in items.iter() {
                 if let Some(stream) = document.resolve(item).as_stream() {
                     out.extend_from_slice(&stream.data);
                 }
@@ -1537,7 +1537,7 @@ fn two_pdf_2_0_documents_are_written_inside_one() {
     let catalog = merged.catalog().expect("a catalog");
     let root_ref = catalog.get("StructTreeRoot").cloned();
     assert_eq!(wrapper.get("P").cloned(), root_ref, "its /P is the root");
-    for child in &children {
+    for child in children.iter() {
         let element = merged.resolve(child);
         let element = element.as_dict().expect("an element");
         assert!(tree.in_pdf_2_0_namespace(&merged, element));

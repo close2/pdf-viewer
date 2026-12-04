@@ -545,13 +545,16 @@ fn every_object_type_survives_being_written_and_read() {
     );
     dict.insert(
         Name::new(&b"Array"[..]),
-        Object::Array(vec![
-            Object::Integer(1),
-            Object::Reference(ObjectId {
-                number: 2,
-                generation: 0,
-            }),
-        ]),
+        Object::Array(
+            vec![
+                Object::Integer(1),
+                Object::Reference(ObjectId {
+                    number: 2,
+                    generation: 0,
+                }),
+            ]
+            .into(),
+        ),
     );
 
     let document = Document::open(classic()).unwrap();

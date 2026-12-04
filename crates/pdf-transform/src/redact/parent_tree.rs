@@ -147,7 +147,7 @@ pub(super) fn extend(
             })
             .collect();
         keys.push((copy.at, next));
-        pairs.push((next, Object::Array(value)));
+        pairs.push((next, Object::Array(value.into())));
         next = next.saturating_add(1);
     }
     (!pairs.is_empty()).then_some(Extension { keys, pairs, next })
@@ -171,13 +171,13 @@ pub(super) fn with_pairs(
         let mut leaf = Dictionary::new();
         leaf.insert(
             Name::new(&b"Limits"[..]),
-            Object::Array(vec![Object::Integer(least), Object::Integer(greatest)]),
+            Object::Array(vec![Object::Integer(least), Object::Integer(greatest)].into()),
         );
-        leaf.insert(Name::new(&b"Nums"[..]), Object::Array(flat));
+        leaf.insert(Name::new(&b"Nums"[..]), Object::Array(flat.into()));
         // Written into the root's own dictionary even where the producer stated the array
         // through a reference: the root is rewritten either way, and the shared array is not.
         let mut out = tree.clone();
-        out.insert(Name::new(&b"Kids"[..]), Object::Array(kids.to_vec()));
+        out.insert(Name::new(&b"Kids"[..]), Object::Array(kids.to_vec().into()));
         return (out, Some(leaf));
     }
     let mut out = tree.clone();
@@ -186,6 +186,6 @@ pub(super) fn with_pairs(
         .as_array()
         .map_or_default(<[Object]>::to_vec);
     nums.extend(flat);
-    out.insert(Name::new(&b"Nums"[..]), Object::Array(nums));
+    out.insert(Name::new(&b"Nums"[..]), Object::Array(nums.into()));
     (out, None)
 }

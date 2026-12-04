@@ -118,9 +118,9 @@ fn within(value: &Object, through: &[Entry], name: &Name) -> Option<Object> {
                 return None;
             };
             let inner = within(items.get(*at)?, rest, name)?;
-            let mut out = items.clone();
+            let mut out = items.to_vec();
             *out.get_mut(*at)? = inner;
-            Some(Object::Array(out))
+            Some(Object::Array(out.into()))
         }
         _ => None,
     }

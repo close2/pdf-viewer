@@ -401,7 +401,7 @@ fn read_group(document: &Document, stream: &Stream, inherited: &str) -> Group {
                             .insert(String::from_utf8_lossy(name.as_bytes()).into_owned());
                     }
                     Object::Array(items) => {
-                        for item in &items {
+                        for item in items.iter() {
                             if let Object::Name(name) = document.resolve(item) {
                                 group
                                     .blends

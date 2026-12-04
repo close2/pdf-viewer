@@ -2723,7 +2723,7 @@ fn reach(
             enter(rewriter, assembly, *id, replaced, applied, queue)?;
         }
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 reach(rewriter, assembly, item, deeper, replaced, applied, queue)?;
             }
         }
@@ -3705,7 +3705,7 @@ impl Rewriter<'_> {
             && self.sites.direct_annotations.contains(&id)
             && let Object::Array(items) = &mut out
         {
-            changed |= self.flag_direct_annotations(items, applied);
+            changed |= self.flag_direct_annotations(std::sync::Arc::make_mut(items), applied);
         }
         if changed {
             Rewritten::Changed(out)
@@ -4450,12 +4450,12 @@ fn decode_parms(dict: &Dictionary, filters: usize) -> Option<Vec<Object>> {
         Some(Object::Dictionary(parms)) if filters <= 1 => {
             Some(vec![Object::Dictionary(parms.clone())])
         }
-        Some(Object::Array(items)) if items.len() == filters => Some(items.clone()),
+        Some(Object::Array(items)) if items.len() == filters => Some(items.clone().to_vec()),
         // A shorter array is read by `pdf_syntax`'s chain as no parameters for each stage it does
         // not reach, so those stages were decoded without any, and the entries written here say
         // the same (`doc/adr/3473`).
         Some(Object::Array(items)) if items.len() < filters => {
-            let mut padded = items.clone();
+            let mut padded = items.to_vec();
             padded.resize(filters, Object::Null);
             Some(padded)
         }
@@ -4531,7 +4531,7 @@ fn filter_names_spelled_out(dict: &Dictionary) -> Option<Dictionary> {
             if !any {
                 return None;
             }
-            Object::Array(spelled)
+            Object::Array(spelled.into())
         }
         _ => return None,
     };
@@ -4557,14 +4557,14 @@ fn with_flate(
     if let (1, Some(only)) = (filters.len(), filters.first()) {
         out.insert(Name::new(&b"Filter"[..]), only.clone());
     } else {
-        out.insert(Name::new(&b"Filter"[..]), Object::Array(filters));
+        out.insert(Name::new(&b"Filter"[..]), Object::Array(filters.into()));
     }
     // Table 5: `/DecodeParms` holds "either the parameter dictionary for that filter, or the
     // null object if that filter has no parameters", and is absent where no filter has any. The
     // `FlateDecode` written here never has parameters, because the predictor the source may
     // have used was reversed by the decode.
     if kept.iter().any(|value| *value != Object::Null) {
-        out.insert(Name::new(&b"DecodeParms"[..]), Object::Array(kept));
+        out.insert(Name::new(&b"DecodeParms"[..]), Object::Array(kept.into()));
     } else {
         out.remove("DecodeParms");
     }

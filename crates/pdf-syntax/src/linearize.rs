@@ -551,7 +551,7 @@ fn collect(
             }
         }
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 collect(item, via, count, deeper, out, embedded);
             }
         }
@@ -1158,7 +1158,7 @@ fn thread_beads(objects: &mut [Object], root: usize, pages: &[usize]) {
         if let Some(Object::Dictionary(dict)) = objects.get_mut(page)
             && dict.get("B").is_none()
         {
-            dict.insert(Name::new(&b"B"[..]), Object::Array(beads));
+            dict.insert(Name::new(&b"B"[..]), Object::Array(beads.into()));
         }
     }
 }
@@ -3010,11 +3010,7 @@ fn cross_reference_stream(number: u32, mut dict: Dictionary, data: &[u8]) -> Vec
     );
     dict.insert(
         Name::new(&b"W"[..]),
-        Object::Array(vec![
-            Object::Integer(1),
-            Object::Integer(4),
-            Object::Integer(2),
-        ]),
+        Object::Array(vec![Object::Integer(1), Object::Integer(4), Object::Integer(2)].into()),
     );
     dict.insert(
         Name::new(&b"Length"[..]),
@@ -3223,15 +3219,18 @@ fn variable_parts(
     );
     trailer.insert(
         Name::new(&b"ID"[..]),
-        Object::Array(vec![permanent, identifier]),
+        Object::Array(vec![permanent, identifier].into()),
     );
     let first_bytes = if streams_form {
         trailer.insert(
             Name::new(&b"Index"[..]),
-            Object::Array(vec![
-                Object::Integer(i64::from(parameters_number)),
-                Object::Integer(i64::try_from(first_count).unwrap_or(i64::MAX)),
-            ]),
+            Object::Array(
+                vec![
+                    Object::Integer(i64::from(parameters_number)),
+                    Object::Integer(i64::try_from(first_count).unwrap_or(i64::MAX)),
+                ]
+                .into(),
+            ),
         );
         cross_reference_stream(
             parameters_number.saturating_add(1),
@@ -3685,7 +3684,7 @@ mod tests {
             // 3: an untyped embedded file stream.
             stream(vec![]),
             // 4: §7.11.4.2's related files array: a string, then an embedded file stream.
-            Object::Array(vec![Object::String(Arc::from(&b"a.txt"[..])), to(5)]),
+            Object::Array(vec![Object::String(Arc::from(&b"a.txt"[..])), to(5)].into()),
             // 5: an untyped related file's stream.
             stream(vec![]),
             // 6: a stream stating `/Type /EmbeddedFile` that no file specification names.

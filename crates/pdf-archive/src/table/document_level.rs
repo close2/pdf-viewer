@@ -545,7 +545,7 @@ fn for_each_embedded_file_specification(
             }
             Object::Stream(stream) => &stream.dict,
             Object::Array(items) => {
-                for item in items {
+                for item in items.iter() {
                     in_place_specifications(document, item, id, false, 0, &mut visit);
                 }
                 continue;
@@ -589,7 +589,7 @@ fn in_place_specifications(
     let deeper = depth.saturating_add(1);
     match value {
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 in_place_specifications(document, item, holder, in_af, deeper, visit);
             }
         }
@@ -1197,7 +1197,7 @@ fn group_references(value: &Object, at: GroupStanding, depth: usize, out: &mut B
             return;
         }
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 group_references(item, at, deeper, out);
             }
             return;

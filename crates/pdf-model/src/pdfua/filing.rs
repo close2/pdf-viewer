@@ -282,7 +282,7 @@ fn adopt(
     element: ObjectId,
 ) {
     let mut kids = match parent.get("K").map(resolve) {
-        Some(Object::Array(items)) => items,
+        Some(Object::Array(items)) => items.to_vec(),
         Some(Object::Null) | None => Vec::new(),
         Some(_) => parent.get("K").cloned().into_iter().collect(),
     };
@@ -293,7 +293,7 @@ fn adopt(
         })
         .map_or(kids.len(), |index| index.saturating_add(1));
     kids.insert(at, Object::Reference(element));
-    parent.insert(name("K"), Object::Array(kids));
+    parent.insert(name("K"), Object::Array(kids.into()));
 }
 
 /// The parent tree with `key` naming `element`, and the new leaf to write where the tree's root has
@@ -309,25 +309,25 @@ fn add_entry(
     let entry = [Object::Integer(key), Object::Reference(element)];
     let Some(leaf_id) = leaf_id else {
         let mut nums = match parent_tree.get("Nums").map(resolve) {
-            Some(Object::Array(items)) => items,
+            Some(Object::Array(items)) => items.to_vec(),
             _ => Vec::new(),
         };
         nums.extend(entry);
-        parent_tree.insert(name("Nums"), Object::Array(nums));
+        parent_tree.insert(name("Nums"), Object::Array(nums.into()));
         return None;
     };
     let mut leaf = Dictionary::new();
-    leaf.insert(name("Nums"), Object::Array(entry.to_vec()));
+    leaf.insert(name("Nums"), Object::Array(entry.to_vec().into()));
     leaf.insert(
         name("Limits"),
-        Object::Array(vec![Object::Integer(key), Object::Integer(key)]),
+        Object::Array(vec![Object::Integer(key), Object::Integer(key)].into()),
     );
     let mut kids = match parent_tree.get("Kids").map(resolve) {
-        Some(Object::Array(items)) => items,
+        Some(Object::Array(items)) => items.to_vec(),
         _ => Vec::new(),
     };
     kids.push(Object::Reference(leaf_id));
-    parent_tree.insert(name("Kids"), Object::Array(kids));
+    parent_tree.insert(name("Kids"), Object::Array(kids.into()));
     Some((leaf_id, leaf))
 }
 

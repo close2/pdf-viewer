@@ -315,7 +315,7 @@ fn strings(object: &Object, path: &str, hits: &mut Vec<String>, depth: usize) {
             hits.extend(found.into_iter().take(1));
         }
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 strings(item, &format!("{path}[]"), hits, depth.saturating_add(1));
             }
         }

@@ -264,7 +264,7 @@ fn collect_descendants(
                 }
             }
             Object::Array(items) => {
-                for item in items {
+                for item in items.iter() {
                     walk(document, item, true, into);
                 }
             }

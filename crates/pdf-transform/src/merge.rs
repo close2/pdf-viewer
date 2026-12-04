@@ -599,7 +599,7 @@ impl Merge<'_> {
                 let _ = self.map(from, *id);
             }
             Object::Array(items) => {
-                for item in items {
+                for item in items.iter() {
                     self.reach(from, item, depth.saturating_add(1));
                 }
             }
@@ -658,7 +658,7 @@ impl Merge<'_> {
                     out.remove("V");
                 }
                 if let Some(kids) = self.forms.get(from).and_then(|form| form.kids_of(id)) {
-                    out.insert(Name::new(&b"Kids"[..]), Object::Array(kids.to_vec()));
+                    out.insert(Name::new(&b"Kids"[..]), Object::Array(kids.to_vec().into()));
                 }
                 self.restate_structure_key(from, &mut out);
                 self.carry(from, &Object::Dictionary(out), 0)
@@ -1518,7 +1518,7 @@ fn page_tree(pages: &[PlacedPage]) -> Object {
         Name::new(&b"Count"[..]),
         Object::Integer(i64::try_from(kids.len()).unwrap_or(i64::MAX)),
     );
-    node.insert(Name::new(&b"Kids"[..]), Object::Array(kids));
+    node.insert(Name::new(&b"Kids"[..]), Object::Array(kids.into()));
     Object::Dictionary(node)
 }
 
@@ -1820,7 +1820,7 @@ fn duplicate_annotations(
     }) else {
         return out;
     };
-    for item in &items {
+    for item in items.iter() {
         let Some(id) = item.as_reference() else {
             continue;
         };
@@ -2348,14 +2348,17 @@ fn merge_optional_content(
         ("AS", layers.automatic),
     ] {
         if !items.is_empty() {
-            default.insert(Name::new(key.as_bytes()), Object::Array(items));
+            default.insert(Name::new(key.as_bytes()), Object::Array(items.into()));
         }
     }
     let mut out = Dictionary::new();
-    out.insert(Name::new(&b"OCGs"[..]), Object::Array(layers.groups));
+    out.insert(Name::new(&b"OCGs"[..]), Object::Array(layers.groups.into()));
     out.insert(Name::new(&b"D"[..]), Object::Dictionary(default));
     if !layers.configs.is_empty() {
-        out.insert(Name::new(&b"Configs"[..]), Object::Array(layers.configs));
+        out.insert(
+            Name::new(&b"Configs"[..]),
+            Object::Array(layers.configs.into()),
+        );
     }
     Some(Object::Dictionary(out))
 }
@@ -2604,7 +2607,7 @@ fn merge_form(
     }
     let mut out = Dictionary::new();
     // "( Required ) An array of references to the document's root fields".
-    out.insert(Name::new(&b"Fields"[..]), Object::Array(form.roots));
+    out.insert(Name::new(&b"Fields"[..]), Object::Array(form.roots.into()));
     for (key, (_, value)) in &form.singles {
         out.insert(Name::new(key.as_bytes()), value.clone());
     }
@@ -2635,7 +2638,10 @@ fn merge_form(
         );
     }
     if !form.calculation.is_empty() {
-        out.insert(Name::new(&b"CO"[..]), Object::Array(form.calculation));
+        out.insert(
+            Name::new(&b"CO"[..]),
+            Object::Array(form.calculation.into()),
+        );
     }
     if !form.default_resources.is_empty() {
         let mut resources = Dictionary::new();
@@ -3064,7 +3070,7 @@ pub(crate) fn page_labels(labels: &[PageLabels], order: &[(usize, usize)]) -> Op
         nums.push(Object::Dictionary(entry));
     }
     let mut root = Dictionary::new();
-    root.insert(Name::new(&b"Nums"[..]), Object::Array(nums));
+    root.insert(Name::new(&b"Nums"[..]), Object::Array(nums.into()));
     Some(Object::Dictionary(root))
 }
 

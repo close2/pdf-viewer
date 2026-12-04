@@ -361,7 +361,7 @@ fn proved_for_every_font(
         }
         candidate.insert(
             Name::new(&b"DescendantFonts"[..]),
-            Object::Array(vec![Object::Dictionary(proof_descendant.clone())]),
+            Object::Array(vec![Object::Dictionary(proof_descendant.clone())].into()),
         );
         LoadedFont::load(document, &candidate, "").is_ok_and(|after| {
             !after.is_substituted() && proved(before, &after, codes.values(), (given, fresh_cid))

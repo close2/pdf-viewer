@@ -402,7 +402,7 @@ impl Planned {
                     }
                 }
             }
-            pairs.push((*key, Object::Array(sequences)));
+            pairs.push((*key, Object::Array(sequences.into())));
         }
         // The keys were handed out from past the tree's greatest, in order, so they extend it
         // wherever its keys are held (`doc/adr/2672`).
@@ -462,7 +462,7 @@ fn grouping(root: ObjectId, kids: Vec<Object>) -> Object {
     );
     dict.insert(Name::new(&b"S"[..]), Object::Name(Name::new(&b"Part"[..])));
     dict.insert(Name::new(&b"P"[..]), Object::Reference(root));
-    dict.insert(Name::new(&b"K"[..]), Object::Array(kids));
+    dict.insert(Name::new(&b"K"[..]), Object::Array(kids.into()));
     Object::Dictionary(dict)
 }
 
@@ -490,7 +490,7 @@ fn paragraph(parent: ObjectId, line: &[Reference]) -> Object {
     );
     dict.insert(Name::new(&b"S"[..]), Object::Name(Name::new(&b"P"[..])));
     dict.insert(Name::new(&b"P"[..]), Object::Reference(parent));
-    dict.insert(Name::new(&b"K"[..]), Object::Array(kids));
+    dict.insert(Name::new(&b"K"[..]), Object::Array(kids.into()));
     Object::Dictionary(dict)
 }
 
@@ -560,12 +560,12 @@ impl Described {
                 // beside the object itself, which its kids' `/P` still name.
                 let stated = out.get("K").cloned().unwrap_or(Object::Null);
                 let mut kids = match document.resolve(&stated) {
-                    Object::Array(items) => items,
+                    Object::Array(items) => items.to_vec(),
                     Object::Null => Vec::new(),
                     _ => vec![stated],
                 };
                 kids.extend(self.tops.iter().cloned());
-                out.insert(Name::new(&b"K"[..]), Object::Array(kids));
+                out.insert(Name::new(&b"K"[..]), Object::Array(kids.into()));
             }
             out.insert(
                 Name::new(&b"ParentTreeNextKey"[..]),

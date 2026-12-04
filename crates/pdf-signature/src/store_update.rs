@@ -165,7 +165,7 @@ pub fn extended(document: &Document, supplied: &Supplied<'_>) -> Result<Extended
         }
         *count = written.len();
         if !written.is_empty() {
-            store.insert(Name::new(key.as_bytes()), Object::Array(entries));
+            store.insert(Name::new(key.as_bytes()), Object::Array(entries.into()));
         }
     }
     if counts.iter().all(|count| *count == 0) {

@@ -332,8 +332,8 @@ impl Document {
             ),
             Object::Array(items) => Object::Array(
                 items
-                    .into_iter()
-                    .map(|item| self.decrypt_value(encryption, id, item))
+                    .iter()
+                    .map(|item| self.decrypt_value(encryption, id, item.clone()))
                     .collect(),
             ),
             Object::Dictionary(dict) => {
@@ -493,7 +493,7 @@ impl Document {
             Object::Array(items) => items
                 .iter()
                 .map(|item| self.encrypt_value(encryption, id, item, metadata))
-                .collect::<Option<Vec<_>>>()
+                .collect::<Option<Arc<[_]>>>()
                 .map(Object::Array),
             Object::Dictionary(dict) => self
                 .encrypt_dict(encryption, id, dict, metadata)

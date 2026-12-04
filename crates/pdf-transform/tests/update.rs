@@ -783,7 +783,7 @@ fn with_own_crypt_filter(encrypted: &[u8]) -> Vec<u8> {
     let mut dict = stream.dict.clone();
     dict.insert(
         Name::new(&b"Filter"[..]),
-        Object::Array(vec![Object::Name(Name::new(&b"Crypt"[..]))]),
+        Object::Array(vec![Object::Name(Name::new(&b"Crypt"[..]))].into()),
     );
     let mut parms = Dictionary::new();
     parms.insert(
@@ -792,7 +792,7 @@ fn with_own_crypt_filter(encrypted: &[u8]) -> Vec<u8> {
     );
     dict.insert(
         Name::new(&b"DecodeParms"[..]),
-        Object::Array(vec![Object::Dictionary(parms)]),
+        Object::Array(vec![Object::Dictionary(parms)].into()),
     );
     let replacement = Object::Stream(std::sync::Arc::new(Stream {
         dict,

@@ -1879,7 +1879,7 @@ fn validation_material(current: &Document) -> BTreeSet<u32> {
 /// The object numbers an array's elements name, for [`validation_material`]'s one level of reach.
 fn referenced(object: &Object, into: &mut BTreeSet<u32>) {
     if let Object::Array(items) = object {
-        for item in items {
+        for item in items.iter() {
             if let Object::Reference(id) = item {
                 into.insert(id.number);
             }
@@ -2151,7 +2151,7 @@ fn page_content(document: &Document, page: &Dictionary) -> Option<Vec<u8>> {
             }
         }
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 let resolved = document.resolve(item);
                 let Object::Stream(stream) = &resolved else {
                     return None;

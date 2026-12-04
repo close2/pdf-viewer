@@ -131,7 +131,7 @@ impl Rewriter<'_> {
             changed = true;
         }
         if let Some(kids) = nodes.kids_at(id) {
-            out.insert(Name::new(&b"Kids"[..]), Object::Array(kids.to_vec()));
+            out.insert(Name::new(&b"Kids"[..]), Object::Array(kids.to_vec().into()));
             count(applied, Rewrite::PageTreeRestated);
             changed = true;
         }
@@ -243,7 +243,7 @@ impl Rewriter<'_> {
         if kept.is_empty() {
             out.remove("Annots");
         } else {
-            out.insert(Name::new(&b"Annots"[..]), Object::Array(kept));
+            out.insert(Name::new(&b"Annots"[..]), Object::Array(kept.into()));
         }
         true
     }
@@ -290,7 +290,7 @@ impl Rewriter<'_> {
             .as_integer()
             .unwrap_or(0);
         let gained = i64::try_from(composed.pages.len()).unwrap_or(0);
-        node.insert(Name::new(&b"Kids"[..]), Object::Array(kids));
+        node.insert(Name::new(&b"Kids"[..]), Object::Array(kids.into()));
         node.insert(
             Name::new(&b"Count"[..]),
             Object::Integer(was.saturating_add(gained)),

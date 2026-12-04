@@ -535,7 +535,7 @@ fn field_value(stated: &Object, encoding: &Encoding) -> Result<Option<Object>, R
                 other => Ok(other.clone()),
             })
             .collect::<Result<Vec<Object>, Refusal>>()
-            .map(|items| Some(Object::Array(items))),
+            .map(|items| Some(Object::Array(items.into()))),
         Object::Null => Ok(None),
         other => Ok(Some(other.clone())),
     }
@@ -1259,7 +1259,7 @@ fn carry(
         Object::Array(items) => items
             .iter()
             .map(|item| carry(document, item, budget, depth.saturating_add(1)))
-            .collect::<Option<Vec<Object>>>()
+            .collect::<Option<std::sync::Arc<[Object]>>>()
             .map(Object::Array),
         Object::Dictionary(dict) => {
             carry_dictionary(document, dict, budget, depth).map(Object::Dictionary)

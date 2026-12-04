@@ -582,7 +582,7 @@ impl Builder<'_, '_> {
                     .collect();
                 match paths {
                     Some(paths) if !paths.is_empty() => {
-                        self.put("InkList", Object::Array(paths));
+                        self.put("InkList", Object::Array(paths.into()));
                     }
                     _ => owe(self.owed, malformed("inklist")),
                 }
@@ -722,7 +722,7 @@ impl Builder<'_, '_> {
             let filters: Vec<Object> = filters.split(',').map(|f| name(f.trim())).collect();
             let filter = match <[Object; 1]>::try_from(filters) {
                 Ok([one]) => one,
-                Err(many) => Object::Array(many),
+                Err(many) => Object::Array(many.into()),
             };
             dict.insert(Name::new(&b"Filter"[..]), filter);
         }
@@ -885,10 +885,9 @@ impl Builder<'_, '_> {
             self.put(
                 "LE",
                 // not a repair: Tables 178 and 181, `/LE`: "Default value: [/None /None]."
-                Object::Array(vec![
-                    name(head.unwrap_or("None")),
-                    name(tail.unwrap_or("None")),
-                ]),
+                Object::Array(
+                    vec![name(head.unwrap_or("None")), name(tail.unwrap_or("None"))].into(),
+                ),
             );
         }
     }

@@ -274,7 +274,7 @@ impl Subject<'_> {
             dict.insert(key.clone(), value.clone());
         }
         dict.insert(Name::new(&b"P"[..]), parent);
-        dict.insert(Name::new(&b"K"[..]), Object::Array(list));
+        dict.insert(Name::new(&b"K"[..]), Object::Array(list.into()));
         let detail = if touched {
             "a new structure element without the descriptions of the content the removal reached"
         } else {
@@ -324,7 +324,7 @@ pub(super) fn insert_after(
     let mut list = kids(document, container);
     let at = position.checked_add(1).filter(|at| *at <= list.len())?;
     list.insert(at, Object::Reference(id));
-    container.insert(Name::new(&b"K"[..]), Object::Array(list));
+    container.insert(Name::new(&b"K"[..]), Object::Array(list.into()));
     Some(())
 }
 

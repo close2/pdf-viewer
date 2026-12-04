@@ -223,13 +223,12 @@ impl Document {
     /// Looks up one key **inside** an indirect object, without copying the rest of it.
     ///
     /// [`Self::get`] hands back a clone of the whole object, because that is the only thing a
-    /// value behind a lock can be handed back as. Where a caller wants one entry of a large
-    /// dictionary that is only a step on the way to somewhere else, the copy is the cost.
+    /// value behind a lock can be handed back as. A dictionary's or an array's clone shares what
+    /// the cache holds (ADRs 4413 and 4414), so the clone is a reference count; what this still
+    /// saves is that count's increment and decrement and the clone of the object's outer value.
     /// ISO 32000-2 §7.7.3.2's `/Kids` is "an array of indirect references", so a page tree's
-    /// walk steps over its neighbours, and asking each of them for Table 30's `/Count` through
-    /// `get` deep-copies a page dictionary — its `/Annots`, its `/Resources`, all of it — to
-    /// read one number. Over one sweep of ISO 32000-2 that was 17.1% of the whole search;
-    /// ADR 0330 has the A/B.
+    /// walk steps over its neighbours and asks each of them for Table 30's `/Count`, and that
+    /// is where a fetch of one entry pays. ADR 0330 has the A/B.
     ///
     /// `None` says the object is **not a dictionary**, which is a different answer from
     /// [`Object::Null`] and is why this returns an `Option` where [`Self::get_key`] does not:

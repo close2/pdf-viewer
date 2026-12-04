@@ -90,7 +90,7 @@ fn decoded_contents(document: &Document) -> Vec<Vec<u8>> {
                 .get_key_of(id, "Contents")
                 .map(|value| document.resolve(&value));
             let parts = match contents {
-                Some(Object::Array(items)) => items,
+                Some(Object::Array(items)) => items.to_vec(),
                 Some(other) => vec![other],
                 None => Vec::new(),
             };

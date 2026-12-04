@@ -1448,7 +1448,7 @@ pub struct PointData {
 /// another type is read as the empty array, and logged.
 fn required_array(document: &Document, dict: &Dictionary, key: &str) -> Vec<Object> {
     if let Object::Array(items) = document.get_key(dict, key) {
-        return items;
+        return items.to_vec();
     }
     // The site is the whole file: a measure dictionary is read without its object.
     document.record_repair(

@@ -288,7 +288,7 @@ impl Restatement {
             None => {}
         }
         contents.push(Object::Reference(closing));
-        out.insert(Name::new(&b"Contents"[..]), Object::Array(contents));
+        out.insert(Name::new(&b"Contents"[..]), Object::Array(contents.into()));
     }
 }
 

@@ -33,6 +33,7 @@ use pdf_pki::key::PrivateKey;
 use pdf_pki::x509;
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 use super::{CryptFilters, Encryption, Handler, Method, Permissions, crypt_filters, key_length};
 use crate::error::{SyntaxError, SyntaxResult};
@@ -262,7 +263,7 @@ struct RecipientLists {
     /// The crypt filters, as [`crypt_filters`] reads them.
     filters: CryptFilters,
     /// Each recipient list, in array order: §7.6.5.3 digests them in that order.
-    lists: Vec<Vec<u8>>,
+    lists: Vec<Arc<[u8]>>,
     /// Table 27's `/EncryptMetadata`.
     encrypt_metadata: bool,
     /// The file encryption key's length, in bytes.
@@ -282,7 +283,7 @@ struct RecipientLists {
 /// second (ADR 2959).
 struct StringLists {
     /// Each recipient list, in array order.
-    lists: Vec<Vec<u8>>,
+    lists: Vec<Arc<[u8]>>,
     /// The filter's key length, in bytes, by its `/CFM`.
     length: usize,
 }
@@ -338,7 +339,7 @@ struct OwnList {
     /// The filter's key in `/CF`, which a stream's `/Crypt` decode parameters name.
     name: Name,
     /// The one CMS object.
-    list: Vec<u8>,
+    list: Arc<[u8]>,
     /// The filter's own key length, in bytes, by its `/CFM` as for the document's filter.
     length: usize,
 }
@@ -397,10 +398,7 @@ fn filter_lists(
             continue;
         }
         let shown = other.as_bytes().escape_ascii();
-        let Some(list) = get_in(&dict, "Recipients", resolve)
-            .as_string()
-            .map(<[u8]>::to_vec)
-        else {
+        let Object::String(list) = get_in(&dict, "Recipients", resolve) else {
             return Err(unsupported(format!(
                 "the crypt filter /{shown} is neither the one /StmF or /StrF names nor carries a \
                  single CMS object in /Recipients, and Table 27 makes the entry an array only for \
@@ -533,11 +531,18 @@ fn get_in(dict: &Dictionary, key: &str, resolve: &dyn Fn(&Object) -> Object) -> 
 }
 
 /// An array of strings as their bytes, or `None` where it is not one.
-fn byte_strings(object: &Object, resolve: &dyn Fn(&Object) -> Object) -> Option<Vec<Vec<u8>>> {
+///
+/// Each entry is the string's own shared bytes rather than a copy: Table 23's `/Recipients` may
+/// name one indirect string from every entry (§7.3.10), and a copy per entry made 2^16 references
+/// to one mebibyte 64 GiB (review 2490, N09; ADR 4415).
+fn byte_strings(object: &Object, resolve: &dyn Fn(&Object) -> Object) -> Option<Vec<Arc<[u8]>>> {
     object
         .as_array()?
         .iter()
-        .map(|item| resolve(item).as_string().map(<[u8]>::to_vec))
+        .map(|item| match resolve(item) {
+            Object::String(bytes) => Some(bytes),
+            _ => None,
+        })
         .collect()
 }
 
@@ -545,7 +550,7 @@ fn byte_strings(object: &Object, resolve: &dyn Fn(&Object) -> Object) -> Option<
 ///
 /// Table 23 and Table 27 both settle the order: "if a recipient appears in more than one list,
 /// the permissions used shall be those in the first matching list".
-fn scan(lists: &[Vec<u8>], recipient: &RecipientKey) -> SyntaxResult<Vec<u8>> {
+fn scan(lists: &[Arc<[u8]>], recipient: &RecipientKey) -> SyntaxResult<Vec<u8>> {
     let certificate = recipient.certificate()?;
     let mut unreadable = 0usize;
     for list in lists {
@@ -623,13 +628,13 @@ fn permissions(flags: u32, sub_filter: SubFilter) -> Permissions {
 /// SHA-256 for the 256-bit key and SHA-1 otherwise, by the sentence above the list.
 pub(super) fn file_key(
     seed: &[u8],
-    lists: &[Vec<u8>],
+    lists: &[Arc<[u8]>],
     metadata_plaintext: bool,
     length: usize,
 ) -> Vec<u8> {
     fn digest<D: Digest>(
         seed: &[u8],
-        lists: &[Vec<u8>],
+        lists: &[Arc<[u8]>],
         metadata_plaintext: bool,
         length: usize,
     ) -> Vec<u8> {

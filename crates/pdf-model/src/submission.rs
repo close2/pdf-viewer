@@ -1883,19 +1883,19 @@ fn fdf(
     // Table 246's `/ID`: "taken from the ID entry in the file's trailer dictionary", where that
     // trailer states §14.4's pair of strings.
     if let Some(Object::Array(identifier)) = document.trailer().get("ID")
-        && let [first, second] = identifier.as_slice()
+        && let [first, second] = &identifier[..]
         && first.as_string().is_some()
         && second.as_string().is_some()
     {
         fdf.insert(
             Name::new(&b"ID"[..]),
-            Object::Array(vec![first.clone(), second.clone()]),
+            Object::Array(vec![first.clone(), second.clone()].into()),
         );
     }
     if !carried.annotations.is_empty() {
         fdf.insert(
             Name::new(&b"Annots"[..]),
-            Object::Array(carried.annotations.clone()),
+            Object::Array(carried.annotations.clone().into()),
         );
     }
 
@@ -2011,7 +2011,7 @@ fn xfdf(document: &Document, entries: &[Entry], owed: &mut Vec<String>) -> Vec<u
     // entry, which Table 246 in turn takes "from the ID entry in the file's trailer dictionary" —
     // the same pair, the same condition and the same §14.4 meaning as the `/ID` [`fdf`] writes.
     if let Some(Object::Array(identifier)) = document.trailer().get("ID")
-        && let [first, second] = identifier.as_slice()
+        && let [first, second] = &identifier[..]
         && let (Some(original), Some(modified)) = (first.as_string(), second.as_string())
     {
         let _ = writeln!(

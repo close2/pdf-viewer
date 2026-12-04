@@ -12,7 +12,7 @@ fn a_collection_value_outside_table_47_is_refused_by_name() {
         "odd".to_owned(),
         Value {
             // An array is not the text string, date string or number Table 47 describes.
-            data: pdf_syntax::Object::Array(vec![pdf_syntax::Object::Integer(1)]),
+            data: pdf_syntax::Object::Array(vec![pdf_syntax::Object::Integer(1)].into()),
             prefix: None,
         },
     );

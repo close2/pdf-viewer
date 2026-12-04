@@ -501,7 +501,7 @@ fn unwalked(document: &Document, page: &Dictionary, resources: &Dictionary) -> u
         }
     }
     if let Object::Array(annotations) = entry(document, page, "Annots") {
-        for annotation in &annotations {
+        for annotation in annotations.iter() {
             if let Object::Dictionary(dict) = document.resolve(annotation)
                 && dict.get("AP").is_some()
             {

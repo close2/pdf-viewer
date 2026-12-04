@@ -449,9 +449,9 @@ fn children_of(document: &Document, dict: &Dictionary) -> Vec<Object> {
         return Vec::new();
     };
     match value {
-        Object::Array(items) => items.clone(),
+        Object::Array(items) => items.clone().to_vec(),
         Object::Reference(_) => match document.resolve(value) {
-            Object::Array(items) => items,
+            Object::Array(items) => items.to_vec(),
             _ => vec![value.clone()],
         },
         other => vec![other.clone()],

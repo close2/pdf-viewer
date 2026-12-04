@@ -389,7 +389,7 @@ fn encoded_contents(document: &Document, index: usize) -> Option<Vec<u8>> {
     match document.get_key(&page.dict, "Contents") {
         Object::Stream(stream) => out.extend_from_slice(&stream.data),
         Object::Array(items) => {
-            for item in &items {
+            for item in items.iter() {
                 if let Some(stream) = document.resolve(item).as_stream() {
                     out.extend_from_slice(&stream.data);
                 }

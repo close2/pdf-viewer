@@ -157,7 +157,7 @@ impl Walk<'_> {
             return Ok(None);
         };
         let items = match kids {
-            Object::Array(items) => items.as_slice(),
+            Object::Array(items) => &items[..],
             single => std::slice::from_ref(single),
         };
         let mut kept = Vec::with_capacity(items.len());
@@ -179,7 +179,7 @@ impl Walk<'_> {
         if kept.is_empty() {
             pruned.remove("K");
         } else {
-            pruned.insert(Name::new(&b"K"[..]), Object::Array(kept));
+            pruned.insert(Name::new(&b"K"[..]), Object::Array(kept.into()));
         }
         Ok(Some(pruned))
     }
@@ -310,7 +310,7 @@ fn appearances_of(document: &Document, page: ObjectId) -> BTreeSet<ObjectId> {
     let Object::Array(annotations) = pdf_model::page_annots(document, &page) else {
         return named;
     };
-    for annotation in &annotations {
+    for annotation in annotations.iter() {
         let Object::Dictionary(annotation) = document.resolve(annotation) else {
             continue;
         };

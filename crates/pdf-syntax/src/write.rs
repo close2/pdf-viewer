@@ -995,13 +995,9 @@ fn cross_reference_stream(
     );
     dict.insert(
         Name::new(&b"W"[..]),
-        Object::Array(vec![
-            Object::Integer(1),
-            Object::Integer(4),
-            Object::Integer(2),
-        ]),
+        Object::Array(vec![Object::Integer(1), Object::Integer(4), Object::Integer(2)].into()),
     );
-    dict.insert(Name::new(&b"Index"[..]), Object::Array(index));
+    dict.insert(Name::new(&b"Index"[..]), Object::Array(index.into()));
     dict.insert(Name::new(&b"Root"[..]), section.root.clone());
     dict.insert(
         Name::new(&b"Prev"[..]),
@@ -1075,10 +1071,7 @@ fn identify(document: &crate::Document, trailer: &mut Dictionary, so_far: &[u8])
     let changing = Object::String(digest.to_vec().into());
     trailer.insert(
         Name::new(&b"ID"[..]),
-        Object::Array(vec![
-            permanent.unwrap_or_else(|| changing.clone()),
-            changing,
-        ]),
+        Object::Array(vec![permanent.unwrap_or_else(|| changing.clone()), changing].into()),
     );
 }
 

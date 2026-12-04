@@ -302,7 +302,7 @@ fn restate_the_elements(
                 match document.get(id) {
                     Object::Dictionary(dict) => (Some(id), dict),
                     Object::Array(items) => {
-                        pending.extend(items);
+                        pending.extend(items.iter().cloned());
                         continue;
                     }
                     _ => continue,
@@ -310,7 +310,7 @@ fn restate_the_elements(
             }
             Object::Dictionary(dict) => (None, dict),
             Object::Array(items) => {
-                pending.extend(items);
+                pending.extend(items.iter().cloned());
                 continue;
             }
             _ => continue,

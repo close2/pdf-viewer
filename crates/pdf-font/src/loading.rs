@@ -1360,7 +1360,7 @@ pub fn without_program(document: &Document, dict: &Dictionary) -> Option<Diction
     let mut font = dict.clone();
     font.insert(
         name_of("DescendantFonts"),
-        Object::Array(vec![Object::Dictionary(dropped(&descendant)?)]),
+        Object::Array(vec![Object::Dictionary(dropped(&descendant)?)].into()),
     );
     Some(font)
 }

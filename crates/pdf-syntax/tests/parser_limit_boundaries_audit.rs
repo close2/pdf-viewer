@@ -28,7 +28,7 @@ fn complete_array_at_capacity_succeeds_and_one_more_item_names_the_limit() {
     let value = Parser::with_limits(b"[1 true]", limits()).parse_object();
     assert_eq!(
         value.expect("two-item array is within the configured limit"),
-        Object::Array(vec![Object::Integer(1), Object::Boolean(true)])
+        Object::Array(vec![Object::Integer(1), Object::Boolean(true)].into())
     );
     rejects_for(b"[1 true null]", "max_array_len");
 }
@@ -54,7 +54,7 @@ fn closed_nested_arrays_distinguish_depth_limit_from_unexpected_end() {
         .expect("four closed nested arrays are within the depth limit");
     let mut expected = Object::Integer(0);
     for _ in 0..4 {
-        expected = Object::Array(vec![expected]);
+        expected = Object::Array(vec![expected].into());
     }
     assert_eq!(value, expected);
     rejects_for(b"[[[[[0]]]]]", "max_depth");

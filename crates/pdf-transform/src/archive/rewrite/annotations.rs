@@ -76,21 +76,22 @@ impl Rewriter<'_> {
         if out.get("Border").is_none() && out.get("BS").is_none() {
             out.insert(
                 Name::new(&b"Border"[..]),
-                Object::Array(vec![
-                    Object::Integer(0),
-                    Object::Integer(0),
-                    Object::Integer(0),
-                ]),
+                Object::Array(
+                    vec![Object::Integer(0), Object::Integer(0), Object::Integer(0)].into(),
+                ),
             );
         }
         if let Some(page) = page {
             // §12.3.2.2's Table 151: `[page /Fit]`, the whole page in the window.
             out.insert(
                 Name::new(&b"Dest"[..]),
-                Object::Array(vec![
-                    Object::Reference(*page),
-                    Object::Name(Name::new(&b"Fit"[..])),
-                ]),
+                Object::Array(
+                    vec![
+                        Object::Reference(*page),
+                        Object::Name(Name::new(&b"Fit"[..])),
+                    ]
+                    .into(),
+                ),
             );
         }
         true
@@ -232,9 +233,9 @@ impl Rewriter<'_> {
             && self.sites.direct_annotations.contains(&id)
             && let Some(Object::Array(items)) = out.get("Annots").cloned()
         {
-            let mut items = items;
+            let mut items = items.to_vec();
             if self.flag_direct_annotations(&mut items, applied) {
-                out.insert(Name::new(&b"Annots"[..]), Object::Array(items));
+                out.insert(Name::new(&b"Annots"[..]), Object::Array(items.into()));
                 changed = true;
             }
         }

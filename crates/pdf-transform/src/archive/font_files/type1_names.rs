@@ -100,7 +100,7 @@ pub(super) fn encoding(
         }
         encoding.insert(
             Name::new(&b"Differences"[..]),
-            Object::Array(differences.clone()),
+            Object::Array(differences.clone().into()),
         );
         let encoding = Object::Dictionary(encoding);
         let mut retyped = dict.clone();

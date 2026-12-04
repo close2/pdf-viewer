@@ -739,7 +739,7 @@ impl Walk<'_> {
             // action dictionaries that shall be performed in order", so both shapes become the
             // same list.
             let each = match self.document.resolve(next) {
-                Object::Array(items) => items,
+                Object::Array(items) => items.to_vec(),
                 _ => vec![next.clone()],
             };
             for item in &each {
@@ -911,7 +911,7 @@ fn flatten(document: &Document, next: Option<&Object>) -> Vec<Object> {
         return Vec::new();
     };
     match document.resolve(next) {
-        Object::Array(items) => items,
+        Object::Array(items) => items.to_vec(),
         _ => vec![next.clone()],
     }
 }
@@ -921,7 +921,7 @@ fn shape(mut actions: Vec<Object>) -> Option<Object> {
     match actions.len() {
         0 => None,
         1 => actions.pop(),
-        _ => Some(Object::Array(actions)),
+        _ => Some(Object::Array(actions.into())),
     }
 }
 

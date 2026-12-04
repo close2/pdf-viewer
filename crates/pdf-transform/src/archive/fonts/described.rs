@@ -771,7 +771,7 @@ fn keep_stated_widths(document: &Document, dict: &Dictionary, entries: &mut Dict
             *slot = document.resolve(entry);
         }
     }
-    entries.insert(Name::new(&b"Widths"[..]), Object::Array(written));
+    entries.insert(Name::new(&b"Widths"[..]), Object::Array(written.into()));
 }
 
 /// Writes `/FirstChar`, `/LastChar` and `/Widths` into `entries` from the advances `source` is laid
@@ -790,7 +790,7 @@ fn state_widths(entries: &mut Dictionary, laid_out: &dyn Fn(Code) -> f32) {
     let (first, last, widths) = laid_out_widths(laid_out);
     entries.insert(Name::new(&b"FirstChar"[..]), Object::Integer(first.into()));
     entries.insert(Name::new(&b"LastChar"[..]), Object::Integer(last.into()));
-    entries.insert(Name::new(&b"Widths"[..]), Object::Array(widths));
+    entries.insert(Name::new(&b"Widths"[..]), Object::Array(widths.into()));
 }
 
 /// One font's descriptor, program and widths, prepared and proved.
@@ -1441,7 +1441,10 @@ pub(super) fn restated_encoding(
         );
     }
     if !differences.is_empty() {
-        encoding.insert(Name::new(&b"Differences"[..]), Object::Array(differences));
+        encoding.insert(
+            Name::new(&b"Differences"[..]),
+            Object::Array(differences.into()),
+        );
     }
     encoding
 }
@@ -1522,7 +1525,7 @@ pub(super) fn loaded_as_written(
         Name::new(&b"Type"[..]),
         Object::Name(Name::new(&b"Pages"[..])),
     );
-    pages.insert(Name::new(&b"Kids"[..]), Object::Array(Vec::new()));
+    pages.insert(Name::new(&b"Kids"[..]), Object::Array(Vec::new().into()));
     pages.insert(Name::new(&b"Count"[..]), Object::Integer(0));
     let pages_at = assembly.add(Object::Dictionary(pages)).map_err(unproved)?;
     let mut catalog = Dictionary::new();

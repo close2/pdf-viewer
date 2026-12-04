@@ -132,7 +132,7 @@ impl Walk<'_> {
                 }
             }
             Object::Array(items) => {
-                for item in items {
+                for item in items.iter() {
                     self.note_inline_object(item, page, None, depth.saturating_add(1));
                 }
             }

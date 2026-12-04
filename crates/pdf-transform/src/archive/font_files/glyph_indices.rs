@@ -288,7 +288,7 @@ fn widths(drawn: &[(u16, f32)]) -> Result<Vec<Object>, Because> {
             _ => {
                 if let Some((first, list)) = run.take() {
                     out.push(Object::Integer(i64::from(first)));
-                    out.push(Object::Array(list));
+                    out.push(Object::Array(list.into()));
                 }
                 run = Some((glyph, vec![width]));
             }
@@ -297,7 +297,7 @@ fn widths(drawn: &[(u16, f32)]) -> Result<Vec<Object>, Because> {
     }
     if let Some((first, list)) = run {
         out.push(Object::Integer(i64::from(first)));
-        out.push(Object::Array(list));
+        out.push(Object::Array(list.into()));
     }
     Ok(out)
 }

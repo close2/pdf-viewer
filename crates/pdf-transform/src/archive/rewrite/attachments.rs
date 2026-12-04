@@ -64,10 +64,10 @@ impl Rewriter<'_> {
                 let mut out: Option<Vec<Object>> = None;
                 for (index, item) in items.iter().enumerate() {
                     if let Some(replacement) = self.completed_in_place(item, applied, deeper) {
-                        out.get_or_insert_with(|| items.clone())[index] = replacement;
+                        out.get_or_insert_with(|| items.clone().to_vec())[index] = replacement;
                     }
                 }
-                out.map(Object::Array)
+                out.map(|replaced| Object::Array(replaced.into()))
             }
             Object::Dictionary(dict) => {
                 let replacements: Vec<(Name, Object)> = dict
@@ -245,7 +245,7 @@ impl Rewriter<'_> {
             associated.push(Object::Reference(*specification));
             count(applied, Rewrite::PreservedAsAttachment);
         }
-        catalog.insert(Name::new(&b"AF"[..]), Object::Array(associated));
+        catalog.insert(Name::new(&b"AF"[..]), Object::Array(associated.into()));
         true
     }
 
@@ -294,7 +294,7 @@ impl Rewriter<'_> {
             if kept.is_empty() {
                 out.remove("AF");
             } else {
-                out.insert(Name::new(&b"AF"[..]), Object::Array(kept));
+                out.insert(Name::new(&b"AF"[..]), Object::Array(kept.into()));
             }
             count(applied, Rewrite::EmbeddedFileRemoved);
             changed = true;
@@ -365,16 +365,18 @@ fn forget_in_place(
                     }
                 }
                 changed |= kept.len() != before;
-                *items = kept;
+                *items = kept.into();
             }
             (b"AF", Object::Array(items)) => {
                 let before = items.len();
-                items.retain(|item| {
+                let mut remaining = items.to_vec();
+                remaining.retain(|item| {
                     !item
                         .as_dict()
                         .is_some_and(|specification| carries_one_of(document, specification, files))
                 });
-                changed |= items.len() != before;
+                changed |= remaining.len() != before;
+                *items = remaining.into();
                 // As for a referenced one: an `/AF` with nothing left says what an absent
                 // one says, so the entry goes.
                 if items.is_empty() {
@@ -403,9 +405,11 @@ fn forget_below(
         return false;
     }
     match value {
-        Object::Array(items) => items.iter_mut().fold(false, |changed, item| {
-            forget_below(document, item, files, depth.saturating_add(1)) | changed
-        }),
+        Object::Array(items) => std::sync::Arc::make_mut(items)
+            .iter_mut()
+            .fold(false, |changed, item| {
+                forget_below(document, item, files, depth.saturating_add(1)) | changed
+            }),
         Object::Dictionary(dict) => forget_in_place(document, dict, files, depth),
         _ => false,
     }

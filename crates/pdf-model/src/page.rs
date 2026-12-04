@@ -67,10 +67,11 @@ struct Walk {
     path: BTreeSet<ObjectId>,
     /// Each resource dictionary this walk has resolved through a reference, by the object it is.
     ///
-    /// §7.8.3 lets many pages name one resource dictionary by reference, and resolving it hands
-    /// back a copy of the whole of it, so a copy kept per page multiplies the dictionary by the
-    /// pages naming it. Every node naming the object shares the one copy instead (ADR 2588). It
-    /// holds at most one entry per node visited, so `MAX_NODES_VISITED` bounds it with the walk.
+    /// §7.8.3 lets many pages name one resource dictionary by reference, and every node naming
+    /// the object shares one handle to it (ADR 2588): the dictionary's own map is shared already
+    /// (ADR 4413), and this keeps the page's `Arc<Dictionary>` one allocation per object rather
+    /// than one per page. It holds at most one entry per node visited, so `MAX_NODES_VISITED`
+    /// bounds it with the walk.
     resources: BTreeMap<ObjectId, Option<Arc<Dictionary>>>,
 }
 

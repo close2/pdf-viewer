@@ -216,7 +216,7 @@ impl GraphicsStateReach {
         let deeper = depth.saturating_add(1);
         let dict = match object {
             Object::Array(items) => {
-                for item in items {
+                for item in items.iter() {
                     self.walk(document, id, item, deeper);
                 }
                 return;
@@ -330,7 +330,7 @@ impl BlendModes {
         let deeper = depth.saturating_add(1);
         let dict = match value {
             Object::Array(items) => {
-                for item in items {
+                for item in items.iter() {
                     self.of(document, item, deeper);
                 }
                 return;
@@ -922,7 +922,7 @@ fn copy_weight(value: &Object, cap: usize) -> usize {
         match value {
             Object::String(bytes) => weight = weight.saturating_add(bytes.len()),
             Object::Name(name) => weight = weight.saturating_add(name.as_bytes().len()),
-            Object::Array(items) => pending.extend(items),
+            Object::Array(items) => pending.extend(items.iter()),
             Object::Dictionary(dict) => {
                 for (key, value) in dict.iter() {
                     weight = weight.saturating_add(key.as_bytes().len());
@@ -1379,7 +1379,7 @@ fn direct_fonts_edited(
             }
             (b"DescendantFonts", Object::Array(items)) => {
                 elements_edited(items.iter(), edit, written_out, deeper)
-                    .map(|(items, count)| (Object::Array(items), count))
+                    .map(|(items, count)| (Object::Array(items.into()), count))
             }
             _ => edited_inside(value, edit, written_out, deeper),
         };
@@ -1445,7 +1445,7 @@ fn edited_inside(
             let mut edited = 0_usize;
             let mut changed = false;
             let mut out = Vec::with_capacity(items.len());
-            for item in items {
+            for item in items.iter() {
                 match edited_inside(item, edit, written_out, depth.saturating_add(1)) {
                     Some((item, count)) => {
                         edited = edited.saturating_add(count);
@@ -1455,7 +1455,7 @@ fn edited_inside(
                     None => out.push(item.clone()),
                 }
             }
-            changed.then_some((Object::Array(out), edited))
+            changed.then_some((Object::Array(out.into()), edited))
         }
         _ => None,
     }
@@ -1580,7 +1580,7 @@ pub(super) fn completed_orders(document: &Document) -> Result<CompletedOrders, B
     if !unlisted.is_empty() {
         let mut completed = listed;
         completed.extend(unlisted);
-        rebuilt.insert(Name::new(&b"OCGs"[..]), Object::Array(completed));
+        rebuilt.insert(Name::new(&b"OCGs"[..]), Object::Array(completed.into()));
         any_direct = true;
     }
     for key in ["D", "Configs"] {
@@ -1592,7 +1592,7 @@ pub(super) fn completed_orders(document: &Document) -> Result<CompletedOrders, B
             (_, Object::Array(items)) => {
                 let mut out = Vec::with_capacity(items.len());
                 let mut changed = false;
-                for item in items {
+                for item in items.iter() {
                     match one_configuration(document, item, &groups, &mut found) {
                         Some(value) => {
                             out.push(value);
@@ -1601,7 +1601,7 @@ pub(super) fn completed_orders(document: &Document) -> Result<CompletedOrders, B
                         None => out.push(item.clone()),
                     }
                 }
-                changed.then_some(Object::Array(out))
+                changed.then_some(Object::Array(out.into()))
             }
             (_, entry) => {
                 // A `/Configs` stated as another object. Every configuration it names by
@@ -1801,7 +1801,7 @@ pub(super) fn automatic_states(document: &Document) -> Result<AutomaticStates, B
         match (key, entry) {
             ("D", entry) => any_direct |= one_automatic_state(document, entry, &mut found),
             (_, Object::Array(items)) => {
-                for item in items {
+                for item in items.iter() {
                     any_direct |= one_automatic_state(document, item, &mut found);
                 }
             }
@@ -1884,7 +1884,7 @@ fn one_configuration(
         return None;
     }
     let mut out = configuration.clone();
-    out.insert(Name::new(&b"Order"[..]), Object::Array(completed));
+    out.insert(Name::new(&b"Order"[..]), Object::Array(completed.into()));
     Some(Object::Dictionary(out))
 }
 
@@ -2201,7 +2201,10 @@ pub(super) fn type3_notdef_renames(
                 _ => item,
             })
             .collect();
-        encoding.insert(Name::new(&b"Differences"[..]), Object::Array(renamed));
+        encoding.insert(
+            Name::new(&b"Differences"[..]),
+            Object::Array(renamed.into()),
+        );
         if let Some(procedure) = procedures.remove(".notdef") {
             procedures.insert(Name::new(fresh.as_bytes()), procedure);
         }
@@ -2344,8 +2347,8 @@ fn with_differences(
     let mut codes: BTreeMap<u32, Object> = BTreeMap::new();
     if let Object::Array(stated) = document.get_key(&encoding, "Differences") {
         let mut next: Option<u32> = None;
-        for item in stated {
-            match document.resolve(&item) {
+        for item in stated.iter() {
+            match document.resolve(item) {
                 Object::Integer(start) => next = u32::try_from(start).ok(),
                 Object::Name(name) => {
                     let code = next?;
@@ -2364,7 +2367,7 @@ fn with_differences(
         array.push(Object::Integer(i64::from(code)));
         array.push(name);
     }
-    encoding.insert(Name::new(&b"Differences"[..]), Object::Array(array));
+    encoding.insert(Name::new(&b"Differences"[..]), Object::Array(array.into()));
     Some(Object::Dictionary(encoding))
 }
 
@@ -2814,7 +2817,7 @@ fn descend_for_separations(
             if let Some(name) = separation_colourant(document, items) {
                 found(name, Object::Array(items.clone()));
             }
-            for item in items {
+            for item in items.iter() {
                 descend_for_separations(document, item, deeper, found);
             }
         }
@@ -2918,10 +2921,12 @@ fn place_in_value(
             if depth >= MAX_ENTRY_DEPTH {
                 return false;
             }
-            let mut changed = place_in_devicen(document, items, entries, placed);
-            for item in items {
+            let mut owned = items.to_vec();
+            let mut changed = place_in_devicen(document, &mut owned, entries, placed);
+            for item in &mut owned {
                 changed |= place_in_value(document, item, entries, depth.saturating_add(1), placed);
             }
+            *items = owned.into();
             changed
         }
         _ => false,
@@ -3043,7 +3048,7 @@ fn collect_separation_uses(
             if let Some(use_) = as_separation_use(document, items) {
                 found.push(use_);
             }
-            for item in items {
+            for item in items.iter() {
                 collect_separation_uses(document, item, deeper, found);
             }
         }
@@ -3132,10 +3137,12 @@ fn agree_in_value(
             if depth >= MAX_ENTRY_DEPTH {
                 return false;
             }
-            let mut changed = agree_one_separation(document, items, agreed, reached);
-            for item in items {
+            let mut owned = items.to_vec();
+            let mut changed = agree_one_separation(document, &mut owned, agreed, reached);
+            for item in &mut owned {
                 changed |= agree_in_value(document, item, agreed, depth.saturating_add(1), reached);
             }
+            *items = owned.into();
             changed
         }
         _ => false,
@@ -3481,7 +3488,7 @@ fn in_place_specifications(
     let deeper = depth.saturating_add(1);
     match value {
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 in_place_specifications(document, item, deeper, visit);
             }
         }
@@ -3533,7 +3540,7 @@ fn holding(
     for key in ["EmbeddedFiles", "Kids"] {
         match dict.get(key) {
             Some(Object::Array(kids)) => {
-                for kid in kids {
+                for kid in kids.iter() {
                     holding(
                         document,
                         kid,

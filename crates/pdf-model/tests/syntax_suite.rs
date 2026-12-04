@@ -55,6 +55,7 @@ mod sampled_function_extent;
 mod save_with_nothing_to_write;
 mod saving;
 mod shared_resources;
+mod shared_values;
 mod stream_faults_by_name;
 mod text_strings_spec_audit;
 mod trees_rectangles_audit;

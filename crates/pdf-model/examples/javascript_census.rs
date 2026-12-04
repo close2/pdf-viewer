@@ -536,7 +536,7 @@ fn scripts_from(document: &Document, entry: &Object, site: &'static str, into: &
         }
         let resolved = document.resolve(&object);
         match resolved {
-            Object::Array(items) => pending.extend(items),
+            Object::Array(items) => pending.extend(items.iter().cloned()),
             Object::Dictionary(dict) => {
                 push_script(document, &dict, site, into);
                 if let Some(next) = dict.get("Next") {
@@ -669,7 +669,7 @@ fn scripts_in(document: &Document) -> (Vec<Found>, bool) {
                 break;
             }
             match object {
-                Object::Array(items) => pending.extend(items),
+                Object::Array(items) => pending.extend(items.iter().cloned()),
                 Object::Dictionary(dict) => {
                     visit(document, &dict, &mut found, &mut any_action);
                     pending.extend(dict.iter().map(|(_, value)| value.clone()));

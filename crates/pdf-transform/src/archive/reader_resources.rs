@@ -851,18 +851,21 @@ fn empty_font(procedure: ObjectId) -> Object {
     dict.insert(name(b"Subtype"), Object::Name(name(b"Type3")));
     dict.insert(
         name(b"FontBBox"),
-        Object::Array(vec![Object::Integer(0); 4]),
+        Object::Array(vec![Object::Integer(0); 4].into()),
     );
     dict.insert(
         name(b"FontMatrix"),
-        Object::Array(vec![
-            Object::Real(0.001),
-            Object::Integer(0),
-            Object::Integer(0),
-            Object::Real(0.001),
-            Object::Integer(0),
-            Object::Integer(0),
-        ]),
+        Object::Array(
+            vec![
+                Object::Real(0.001),
+                Object::Integer(0),
+                Object::Integer(0),
+                Object::Real(0.001),
+                Object::Integer(0),
+                Object::Integer(0),
+            ]
+            .into(),
+        ),
     );
     let mut procedures = Dictionary::new();
     procedures.insert(name(EMPTY_GLYPH), Object::Reference(procedure));
@@ -871,13 +874,13 @@ fn empty_font(procedure: ObjectId) -> Object {
     encoding.insert(name(b"Type"), Object::Name(name(b"Encoding")));
     let mut differences = vec![Object::Integer(0)];
     differences.extend(std::iter::repeat_n(Object::Name(name(EMPTY_GLYPH)), 256));
-    encoding.insert(name(b"Differences"), Object::Array(differences));
+    encoding.insert(name(b"Differences"), Object::Array(differences.into()));
     dict.insert(name(b"Encoding"), Object::Dictionary(encoding));
     dict.insert(name(b"FirstChar"), Object::Integer(0));
     dict.insert(name(b"LastChar"), Object::Integer(255));
     dict.insert(
         name(b"Widths"),
-        Object::Array(vec![Object::Integer(0); 256]),
+        Object::Array(vec![Object::Integer(0); 256].into()),
     );
     Object::Dictionary(dict)
 }
@@ -917,7 +920,7 @@ fn empty_form() -> Object {
     );
     dict.insert(
         Name::new(&b"BBox"[..]),
-        Object::Array(vec![Object::Integer(0); 4]),
+        Object::Array(vec![Object::Integer(0); 4].into()),
     );
     dict.insert(
         Name::new(&b"Resources"[..]),

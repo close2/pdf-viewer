@@ -963,7 +963,7 @@ fn for_each_field(document: &Document, mut visit: impl FnMut(&Where, &Dictionary
         return;
     };
     let mut seen = BTreeSet::new();
-    for root in &roots {
+    for root in roots.iter() {
         descend_field(document, root, 0, &mut seen, &mut visit);
     }
 }
@@ -991,7 +991,7 @@ fn descend_field(
     let place = entry.as_reference().map_or_else(Where::file, Where::object);
     visit(&place, dictionary);
     if let Object::Array(kids) = document.get_key(dictionary, "Kids") {
-        for kid in &kids {
+        for kid in kids.iter() {
             descend_field(document, kid, depth.saturating_add(1), seen, visit);
         }
     }
@@ -1214,7 +1214,7 @@ fn descend_action(
     };
     match document.resolve(next) {
         Object::Array(items) => {
-            for item in &items {
+            for item in items.iter() {
                 descend_action(document, item, &here, depth.saturating_add(1), seen, visit);
             }
         }

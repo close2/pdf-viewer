@@ -475,7 +475,7 @@ impl Walk<'_> {
             Object::Array(items) => {
                 let mut any = false;
                 let mut out = Vec::with_capacity(items.len());
-                for item in &items {
+                for item in items.iter() {
                     let one = self.build_function_2in(item, domain, &to_display)?;
                     any |= one.is_some();
                     out.push(one.unwrap_or_else(|| Built::Source(item.clone())));
@@ -586,7 +586,7 @@ impl Walk<'_> {
         }
         let object = self.document.resolve(entry);
         if let Object::Array(items) = &object {
-            for item in items {
+            for item in items.iter() {
                 self.count_function_nodes(item, depth, nodes);
             }
             return;
@@ -619,7 +619,7 @@ impl Walk<'_> {
         if let Object::Array(items) = &object {
             let mut any = false;
             let mut out = Vec::with_capacity(items.len());
-            for item in items {
+            for item in items.iter() {
                 let one = self.build_function(item, used, kept, room)?;
                 any |= one.is_some();
                 out.push(one.unwrap_or_else(|| Built::Source(item.clone())));

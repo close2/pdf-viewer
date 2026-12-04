@@ -659,7 +659,7 @@ pub(super) fn drawing_nothing() -> Object {
     );
     dict.insert(
         Name::new(&b"BBox"[..]),
-        Object::Array(vec![Object::Integer(0); 4]),
+        Object::Array(vec![Object::Integer(0); 4].into()),
     );
     dict.insert(Name::new(&b"Length"[..]), Object::Integer(0));
     Object::Stream(std::sync::Arc::new(Stream {

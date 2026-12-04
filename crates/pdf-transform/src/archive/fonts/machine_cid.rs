@@ -807,7 +807,7 @@ fn proved(
     }
     font.insert(
         Name::new(&b"DescendantFonts"[..]),
-        Object::Array(vec![Object::Reference(cid_font_at)]),
+        Object::Array(vec![Object::Reference(cid_font_at)].into()),
     );
     let font_at = assembly.add(Object::Dictionary(font)).map_err(unproved)?;
     let mut pages = Dictionary::new();
@@ -815,7 +815,7 @@ fn proved(
         Name::new(&b"Type"[..]),
         Object::Name(Name::new(&b"Pages"[..])),
     );
-    pages.insert(Name::new(&b"Kids"[..]), Object::Array(Vec::new()));
+    pages.insert(Name::new(&b"Kids"[..]), Object::Array(Vec::new().into()));
     pages.insert(Name::new(&b"Count"[..]), Object::Integer(0));
     let pages_at = assembly.add(Object::Dictionary(pages)).map_err(unproved)?;
     let mut catalog = Dictionary::new();

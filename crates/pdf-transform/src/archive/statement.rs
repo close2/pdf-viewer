@@ -946,7 +946,7 @@ fn pages_naming_within(
             references_in(value, &mut pending, &mut visits, 0)?;
         }
         if let Object::Array(annotations) = pdf_model::page_annots(document, &page.dict) {
-            for annotation in &annotations {
+            for annotation in annotations.iter() {
                 let annotation = match annotation {
                     Object::Reference(id) => document.get(*id),
                     direct => direct.clone(),
@@ -1015,7 +1015,7 @@ fn references_in(
             }
         }
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 references_in(item, into, visits, below)?;
             }
         }

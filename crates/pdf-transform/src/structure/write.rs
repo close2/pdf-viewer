@@ -47,7 +47,7 @@ impl Carry {
             host.place_object(wrapper.id, self.wrapper_element(wrapper));
         }
         if !tops.is_empty() {
-            root.insert(Name::new(&b"K"[..]), Object::Array(tops));
+            root.insert(Name::new(&b"K"[..]), Object::Array(tops.into()));
         }
         if let Some(tree) = parent_tree {
             root.insert(Name::new(&b"ParentTree"[..]), tree);
@@ -84,14 +84,17 @@ impl Carry {
             // it shall be the only node in the tree" — and the keys go in sorted, which is what
             // the clause requires of each node's `/Names` array.
             let mut node = Dictionary::new();
-            node.insert(Name::new(&b"Names"[..]), Object::Array(ids));
+            node.insert(Name::new(&b"Names"[..]), Object::Array(ids.into()));
             root.insert(Name::new(&b"IDTree"[..]), Object::Dictionary(node));
         }
         for (entry, items) in &self.lists {
             if items.is_empty() {
                 continue;
             }
-            root.insert(Name::new(entry.as_bytes()), Object::Array(items.clone()));
+            root.insert(
+                Name::new(entry.as_bytes()),
+                Object::Array(items.clone().into()),
+            );
         }
         host.place_object(self.root, Object::Dictionary(root));
         self.report(warnings);
@@ -150,7 +153,7 @@ impl Carry {
                         _ => Vec::new(),
                     };
                     if !kept.is_empty() {
-                        out.insert(key.clone(), Object::Array(kept));
+                        out.insert(key.clone(), Object::Array(kept.into()));
                     }
                 }
                 _ => {
@@ -212,7 +215,7 @@ impl Carry {
                 }
             }
         }
-        out.insert(Name::new(&b"K"[..]), Object::Array(children));
+        out.insert(Name::new(&b"K"[..]), Object::Array(children.into()));
         Object::Dictionary(out)
     }
 
@@ -239,7 +242,7 @@ impl Carry {
             .filter_map(|key| self.placed.get(key).copied())
             .map(Object::Reference)
             .collect();
-        out.insert(Name::new(&b"K"[..]), Object::Array(children));
+        out.insert(Name::new(&b"K"[..]), Object::Array(children.into()));
         Object::Dictionary(out)
     }
 
@@ -293,7 +296,7 @@ impl Carry {
                         })
                         .collect(),
                 ),
-                _ => Object::Array(vec![self.element_reference(*at, &value)]),
+                _ => Object::Array(vec![self.element_reference(*at, &value)].into()),
             };
             nums.push((*new, mapped));
         }
@@ -316,7 +319,7 @@ impl Carry {
             array.push(value);
         }
         let mut node = Dictionary::new();
-        node.insert(Name::new(&b"Nums"[..]), Object::Array(array));
+        node.insert(Name::new(&b"Nums"[..]), Object::Array(array.into()));
         self.orphaned_items = self.orphaned_items.saturating_add(orphaned);
         Some(Object::Dictionary(node))
     }

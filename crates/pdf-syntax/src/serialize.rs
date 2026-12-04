@@ -1277,10 +1277,10 @@ impl<'e> Protected<'e> {
             }
             Object::Array(items) => {
                 let mut out = Vec::with_capacity(items.len());
-                for item in items {
+                for item in items.iter() {
                     out.push(self.value(assembly, id, item, depth.saturating_add(1), tally)?);
                 }
-                Ok(Object::Array(out))
+                Ok(Object::Array(out.into()))
             }
             Object::Dictionary(dict) => Ok(Object::Dictionary(
                 self.dictionary_of(assembly, id, dict, depth, tally)?,
@@ -2125,7 +2125,7 @@ fn recompressed(
     if let (1, Some(only)) = (filters.len(), filters.first()) {
         dict.insert(Name::new(&b"Filter"[..]), only.clone());
     } else {
-        dict.insert(Name::new(&b"Filter"[..]), Object::Array(filters));
+        dict.insert(Name::new(&b"Filter"[..]), Object::Array(filters.into()));
     }
     // Table 5: `/DecodeParms` is an array with "either the parameter dictionary for that
     // filter, or the null object if that filter has no parameters", and it is absent where no
@@ -2133,7 +2133,7 @@ fn recompressed(
     // predictor the source may have used was reversed by the decode, so the bytes deflated
     // here are the unpredicted ones.
     if parms.iter().any(|value| *value != Object::Null) {
-        dict.insert(Name::new(&b"DecodeParms"[..]), Object::Array(parms));
+        dict.insert(Name::new(&b"DecodeParms"[..]), Object::Array(parms.into()));
     } else {
         dict.remove("DecodeParms");
     }
@@ -2206,7 +2206,7 @@ fn parms_objects(dict: &Dictionary, filters: usize) -> Option<Vec<Object>> {
         Some(Object::Dictionary(parms)) if filters <= 1 => {
             Some(vec![Object::Dictionary(parms.clone())])
         }
-        Some(Object::Array(items)) if items.len() == filters => Some(items.clone()),
+        Some(Object::Array(items)) if items.len() == filters => Some(items.to_vec()),
         _ => None,
     }
 }
@@ -2354,20 +2354,26 @@ fn cross_reference_stream<W: Write>(
     );
     dict.insert(
         Name::new(&b"W"[..]),
-        Object::Array(vec![
-            Object::Integer(1),
-            Object::Integer(4),
-            // At most four, from `third_field_width`.
-            Object::Integer(i64::try_from(third).unwrap_or(4)),
-        ]),
+        Object::Array(
+            vec![
+                Object::Integer(1),
+                Object::Integer(4),
+                // At most four, from `third_field_width`.
+                Object::Integer(i64::try_from(third).unwrap_or(4)),
+            ]
+            .into(),
+        ),
     );
     // One subsection, 0 to the stream's own number inclusive.
     dict.insert(
         Name::new(&b"Index"[..]),
-        Object::Array(vec![
-            Object::Integer(0),
-            Object::Integer(i64::from(number).saturating_add(1)),
-        ]),
+        Object::Array(
+            vec![
+                Object::Integer(0),
+                Object::Integer(i64::from(number).saturating_add(1)),
+            ]
+            .into(),
+        ),
     );
     dict.insert(
         Name::new(&b"Length"[..]),
@@ -2506,7 +2512,7 @@ fn identify(trailer: &mut Dictionary, permanent: Option<&[u8]>, digest: [u8; 16]
     );
     trailer.insert(
         Name::new(&b"ID"[..]),
-        Object::Array(vec![permanent, changing]),
+        Object::Array(vec![permanent, changing].into()),
     );
 }
 
@@ -2628,11 +2634,20 @@ pub fn carried_stream_dictionary(source: &Document, dict: &Dictionary) -> Dictio
     let rest = |entries: &[Object]| entries.get(1..).unwrap_or_default().to_vec();
     match (&filter, &parms) {
         (Object::Array(stages), Object::Array(entries)) if stages.len() > 1 => {
-            out.insert(Name::new(&b"Filter"[..]), Object::Array(rest(stages)));
-            out.insert(Name::new(&b"DecodeParms"[..]), Object::Array(rest(entries)));
+            out.insert(
+                Name::new(&b"Filter"[..]),
+                Object::Array(rest(stages).into()),
+            );
+            out.insert(
+                Name::new(&b"DecodeParms"[..]),
+                Object::Array(rest(entries).into()),
+            );
         }
         (Object::Array(stages), _) if stages.len() > 1 => {
-            out.insert(Name::new(&b"Filter"[..]), Object::Array(rest(stages)));
+            out.insert(
+                Name::new(&b"Filter"[..]),
+                Object::Array(rest(stages).into()),
+            );
             out.remove("DecodeParms");
         }
         _ => {

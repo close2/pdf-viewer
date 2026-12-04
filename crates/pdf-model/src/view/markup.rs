@@ -328,7 +328,7 @@ impl ViewState {
                     .collect(),
             ),
         );
-        dict.insert(Name::new(&b"QuadPoints"[..]), Object::Array(points));
+        dict.insert(Name::new(&b"QuadPoints"[..]), Object::Array(points.into()));
         dict.insert(
             Name::new(&b"C"[..]),
             Object::Array(

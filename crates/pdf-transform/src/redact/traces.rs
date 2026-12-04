@@ -208,12 +208,12 @@ pub(super) fn add_references(
 ) {
     at_path(dict, path, &mut |element| {
         let mut list = match element.remove("K") {
-            Some(Object::Array(items)) => items,
+            Some(Object::Array(items)) => items.to_vec(),
             Some(Object::Null) | None => Vec::new(),
             Some(single) => vec![single],
         };
         list.extend(references.iter().copied().map(marked_content_reference));
-        element.insert(Name::new(&b"K"[..]), Object::Array(list));
+        element.insert(Name::new(&b"K"[..]), Object::Array(list.into()));
         Some(())
     });
 }
@@ -442,9 +442,9 @@ pub(super) struct Copied {
 /// object and not a dictionary written in the holder.
 fn kids(document: &Document, dict: &Dictionary) -> Vec<Object> {
     match dict.get("K") {
-        Some(Object::Array(items)) => items.clone(),
+        Some(Object::Array(items)) => items.clone().to_vec(),
         Some(Object::Reference(id)) => match document.get(*id) {
-            Object::Array(items) => items,
+            Object::Array(items) => items.to_vec(),
             Object::Null => Vec::new(),
             _ => vec![Object::Reference(*id)],
         },
@@ -531,7 +531,7 @@ fn at_path<T>(
     };
     let mut k = dict.remove("K")?;
     let kid = match &mut k {
-        Object::Array(items) => items.get_mut(*first),
+        Object::Array(items) => std::sync::Arc::make_mut(items).get_mut(*first),
         single @ Object::Dictionary(_) if *first == 0 => Some(single),
         _ => None,
     };
@@ -1394,7 +1394,7 @@ fn take_kids(document: &Document, element: &mut Dictionary, positions: &[usize])
     if list.is_empty() {
         element.remove("K");
     } else {
-        element.insert(Name::new(&b"K"[..]), Object::Array(list));
+        element.insert(Name::new(&b"K"[..]), Object::Array(list.into()));
     }
 }
 
@@ -1673,7 +1673,7 @@ pub(super) fn survivors(
                 queue.push_back((resolved, path, 0, false));
             }
             Object::Array(items) => {
-                for item in &items {
+                for item in items.iter() {
                     queue.push_back((item.clone(), path.element(), next, false));
                 }
             }

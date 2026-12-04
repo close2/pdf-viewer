@@ -195,7 +195,7 @@ fn references(value: &Object, out: &mut Vec<ObjectId>, depth: usize) {
     match value {
         Object::Reference(id) => out.push(*id),
         Object::Array(items) => {
-            for item in items {
+            for item in items.iter() {
                 references(item, out, next);
             }
         }

@@ -429,7 +429,7 @@ fn carried_and_unlisted(
                         queue.push_back(*next);
                     }
                 }
-                Object::Array(items) => pending.extend(items),
+                Object::Array(items) => pending.extend(items.iter()),
                 Object::Dictionary(entries) => pending.extend(entries.iter().map(|(_, v)| v)),
                 Object::Stream(stream) => pending.extend(stream.dict.iter().map(|(_, v)| v)),
                 _ => {}

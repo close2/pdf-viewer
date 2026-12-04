@@ -732,7 +732,7 @@ fn held_fonts(
                 }
             }
             ("DescendantFonts", Some(Object::Array(items))) => {
-                for element in items {
+                for element in items.iter() {
                     positioned_font(document, element, object, population);
                 }
             }
@@ -1148,7 +1148,7 @@ fn descendant_fonts_holds_one_cidfont(exam: &Examination<'_>, findings: &mut Fin
         }
         let fault = match document.get_key(&used.dict, "DescendantFonts") {
             Object::Null => "a Type 0 font states no DescendantFonts".to_owned(),
-            Object::Array(items) => match items.as_slice() {
+            Object::Array(items) => match &items[..] {
                 [only] => match document.resolve(only) {
                     Object::Dictionary(dict) => match subtype(document, &dict).as_deref() {
                         Some("CIDFontType0" | "CIDFontType2") => continue,

@@ -167,7 +167,7 @@ impl Walk<'_> {
             leading: State::INITIAL_LEADING,
             ..State::default()
         };
-        for annotation in &annotations {
+        for annotation in annotations.iter() {
             let Object::Dictionary(annotation) = self.document.resolve(annotation) else {
                 continue;
             };
