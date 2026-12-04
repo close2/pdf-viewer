@@ -82,6 +82,7 @@ use std::collections::BTreeSet;
 
 use pdf_syntax::{Dictionary, Document, Object, ObjectId};
 
+use crate::displayed_text::DisplayedText;
 use crate::page::Pages;
 
 /// Most threads read from one document.
@@ -172,16 +173,28 @@ impl Articles {
         };
         let mut visited = BTreeSet::new();
         let mut budget = MAX_BEADS;
-        Self {
-            threads: threads
-                .iter()
-                .take(MAX_THREADS)
-                .filter_map(|entry| {
-                    let id = entry.as_reference()?;
-                    read_thread(document, id, &mut visited, &mut budget)
-                })
-                .collect(),
+        // A thread `/Threads` names twice is read once, and every title is charged to one
+        // allowance for the list: 1024 entries naming one thread decoded its title 1024 times
+        // (review 2497, D06; ADR 4455).
+        let mut read = BTreeSet::new();
+        let mut text = DisplayedText::new();
+        let mut out = Vec::new();
+        for entry in threads.iter().take(MAX_THREADS) {
+            let Some(id) = entry.as_reference() else {
+                continue;
+            };
+            if !read.insert(id) {
+                continue;
+            }
+            if let Some(thread) = read_thread(document, id, &mut visited, &mut budget, &mut text) {
+                out.push(thread);
+            }
+            if text.is_cut() {
+                break;
+            }
         }
+        let _ = text.end(document);
+        Self { threads: out }
     }
 
     /// Whether the document states any article at all.
@@ -300,6 +313,7 @@ fn read_thread(
     id: ObjectId,
     visited: &mut BTreeSet<ObjectId>,
     budget: &mut usize,
+    text: &mut DisplayedText,
 ) -> Option<Thread> {
     let thread = document.get(id);
     let thread = thread.as_dict()?;
@@ -308,9 +322,15 @@ fn read_thread(
         .as_dict()
         .map(|information| document.get_key(information, "Title"))
         .and_then(|title| match title {
-            Object::String(bytes) => Some(pdf_syntax::text_string(&bytes)),
+            Object::String(bytes) => Some(text.decode(&bytes, pdf_syntax::Site::Object(id))),
             _ => None,
         });
+    // A title past the allowance ends the list before this thread (`Threads::read`).
+    let title = match title {
+        Some(None) => return None,
+        Some(Some(title)) => Some(title),
+        None => None,
+    };
     let mut beads = Vec::new();
     let mut next = thread.get("F").and_then(Object::as_reference);
     while let Some(bead) = next {

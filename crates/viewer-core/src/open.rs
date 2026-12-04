@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use pdf_model::content::{Interpretation, Placed};
-use pdf_model::outline::Outline;
+use pdf_model::outline::{Outline, Sections};
 use pdf_model::page_label::PageLabels;
 use pdf_model::view::ViewState;
 use pdf_model::{Page, Pages};
@@ -100,6 +100,10 @@ pub(crate) struct Open {
     /// the opening announcement states a section only where the outline has already been read
     /// (ADRs 0890, 1543).
     pub(crate) page_indices: OnceLock<BTreeMap<ObjectId, usize>>,
+    /// The outline's items by the page each names, resolved once from [`Self::outline`] and
+    /// [`Self::page_indices`]: a page turn's section is then a lookup, where it resolved every
+    /// item's destination on every turn (review 2497, D11; ADR 4460).
+    pub(crate) sections: OnceLock<Sections>,
     /// How many pages, counting §12.7.8.3.3's imported template pages after the document's own.
     pub(crate) page_count: usize,
     /// Which page is showing, zero-based.
@@ -1254,6 +1258,7 @@ impl Open {
             labels,
             outline: OnceLock::new(),
             page_indices: OnceLock::new(),
+            sections: OnceLock::new(),
             page_count,
             page_index,
             layout,
@@ -1460,11 +1465,13 @@ impl Preparation {
         let outline = Outline::read(&self.document, &pages);
         let indices = pages.indices();
         drop(pages);
+        let sections = outline.sections(&self.document, &indices);
         Prepared {
             id: self.id,
             document: self.document,
             outline,
             indices,
+            sections,
         }
     }
 }
@@ -1481,6 +1488,8 @@ pub struct Prepared {
     pub(crate) outline: Outline,
     /// §7.7.3's page tree, placed.
     pub(crate) indices: BTreeMap<ObjectId, usize>,
+    /// The outline's items by page (ADR 4460).
+    pub(crate) sections: Sections,
 }
 
 #[cfg(test)]

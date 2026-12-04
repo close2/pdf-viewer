@@ -31,6 +31,7 @@ use std::collections::BTreeMap;
 use pdf_syntax::{Dictionary, Document, Object, ObjectId};
 
 use crate::destination::Destination;
+use crate::displayed_text::DisplayedText;
 use crate::page::Pages;
 
 /// Deepest nesting followed.
@@ -142,10 +143,17 @@ impl Outline {
         let Some(root) = root.as_dict() else {
             return Self::default();
         };
-        let mut visited = std::collections::BTreeSet::new();
-        let mut budget = MAX_ITEMS;
+        let mut reading = Reading {
+            visited: std::collections::BTreeSet::new(),
+            budget: MAX_ITEMS,
+            // One allowance on the titles' bytes for the whole outline: a `/Title` may name one
+            // string every item shares (review 2497, D06; ADR 4455).
+            text: DisplayedText::new(),
+        };
+        let items = level(document, pages, root, 0, &mut reading);
+        let _ = reading.text.end(document);
         Self {
-            items: level(document, pages, root, 0, &mut visited, &mut budget),
+            items,
             stated_count: document.get_key(root, "Count").as_integer(),
             language: crate::structure::document_language(document),
         }
@@ -219,6 +227,8 @@ impl Outline {
         indices: &BTreeMap<ObjectId, usize>,
         index: usize,
     ) -> Option<&str> {
+        // The title is borrowed from `self`, so the walk is the same as `Sections::read`'s and
+        // keeps its title rather than a copy.
         fn walk<'a>(
             items: &'a [Item],
             document: &Document,
@@ -242,6 +252,66 @@ impl Outline {
         walk(&self.items, document, indices, index, &mut best);
         best.map(|(_, title)| title)
     }
+
+    /// Every item's page resolved once, for [`Sections::at`] to answer each page turn by a
+    /// lookup.
+    ///
+    /// [`Self::section_at_with`] resolves the destination of every item, each a name looked up in
+    /// `/Dests` or a name tree, and a viewer asks it on every turn; 65 536 items naming
+    /// destinations made each turn as dear as the outline (review 2497, D11; review 2498, R07).
+    /// The answer is a function of the file, so a caller that keeps a `Sections` beside the
+    /// outline and the page index pays the resolution once. ADR 4460.
+    #[must_use]
+    pub fn sections(&self, document: &Document, indices: &BTreeMap<ObjectId, usize>) -> Sections {
+        fn walk(
+            items: &[Item],
+            document: &Document,
+            indices: &BTreeMap<ObjectId, usize>,
+            by_page: &mut BTreeMap<usize, String>,
+        ) {
+            for item in items {
+                if let Some(page) = item
+                    .destination
+                    .and_then(|destination| destination.page_index_with(document, indices))
+                {
+                    // The later item in reading order wins a page two items name, as
+                    // `section_at_with`'s `page >= at` keeps it.
+                    by_page.insert(page, item.title.clone());
+                }
+                walk(&item.children, document, indices, by_page);
+            }
+        }
+        let mut by_page = BTreeMap::new();
+        walk(&self.items, document, indices, &mut by_page);
+        Sections { by_page }
+    }
+}
+
+/// An outline's items by the page each names, read once by [`Outline::sections`] (ADR 4460).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sections {
+    /// The title of the last item, in reading order, that names each page some item names.
+    by_page: BTreeMap<usize, String>,
+}
+
+impl Sections {
+    /// [`Outline::section_at_with`]'s answer for page `index`, by a lookup: the title of the item
+    /// naming the latest page at or before it.
+    #[must_use]
+    pub fn at(&self, index: usize) -> Option<&str> {
+        self.by_page
+            .range(..=index)
+            .next_back()
+            .map(|(_, title)| title.as_str())
+    }
+}
+
+/// What one outline read carries from item to item: the items entered, how many more it may
+/// enter, and the allowance on their titles.
+struct Reading {
+    visited: std::collections::BTreeSet<u32>,
+    budget: usize,
+    text: DisplayedText,
 }
 
 /// Reads one level's linked list, from a node whose `/First` starts it.
@@ -250,8 +320,7 @@ fn level(
     pages: &Pages<'_>,
     parent: &Dictionary,
     depth: usize,
-    visited: &mut std::collections::BTreeSet<u32>,
-    budget: &mut usize,
+    reading: &mut Reading,
 ) -> Vec<Item> {
     if depth > MAX_DEPTH {
         return Vec::new();
@@ -259,18 +328,26 @@ fn level(
     let mut items = Vec::new();
     let mut next = parent.get("First").and_then(Object::as_reference);
     while let Some(id) = next {
-        if *budget == 0 || !visited.insert(id.number) {
+        if reading.budget == 0 || !reading.visited.insert(id.number) {
             // Either the file is asking for more items than any outline has, or its `/Next`
             // chain points back at something already read. Both end the level rather than the
             // whole outline: what was read before is still the document's own list.
             break;
         }
-        *budget = budget.saturating_sub(1);
+        reading.budget = reading.budget.saturating_sub(1);
         let item = document.get(id);
         let Some(item) = item.as_dict() else {
             break;
         };
-        items.push(read_item(document, pages, id, item, depth, visited, budget));
+        // A title past the allowance ends the outline there: the items read keep their place,
+        // and the cut is recorded once the read ends.
+        let Some(read) = read_item(document, pages, id, item, depth, reading) else {
+            break;
+        };
+        items.push(read);
+        if reading.text.is_cut() {
+            break;
+        }
         next = item.get("Next").and_then(Object::as_reference);
     }
     items
@@ -283,9 +360,8 @@ fn read_item(
     id: ObjectId,
     dict: &Dictionary,
     depth: usize,
-    visited: &mut std::collections::BTreeSet<u32>,
-    budget: &mut usize,
-) -> Item {
+    reading: &mut Reading,
+) -> Option<Item> {
     let count = document.get_key(dict, "Count").as_integer();
     // Table 151: `/F` is "Default value: 0"; one of another type is read as that default.
     let stated_flags = document.get_key(dict, "F");
@@ -299,13 +375,21 @@ fn read_item(
         0
     });
     let (title, title_languages) = match document.get_key(dict, "Title") {
-        Object::String(bytes) => (
-            document.text_string(&bytes, pdf_syntax::Site::Object(id)),
-            pdf_syntax::text_string_languages(&bytes),
-        ),
+        Object::String(bytes) => {
+            if !reading
+                .text
+                .admits(bytes.len(), pdf_syntax::Site::Object(id))
+            {
+                return None;
+            }
+            (
+                document.text_string(&bytes, pdf_syntax::Site::Object(id)),
+                pdf_syntax::text_string_languages(&bytes),
+            )
+        }
         _ => (String::new(), Vec::new()),
     };
-    Item {
+    Some(Item {
         id,
         title,
         title_languages,
@@ -316,15 +400,8 @@ fn read_item(
         italic: flags & 1 != 0,
         bold: flags & 2 != 0,
         colour: colour(document, id, dict),
-        children: level(
-            document,
-            pages,
-            dict,
-            depth.saturating_add(1),
-            visited,
-            budget,
-        ),
-    }
+        children: level(document, pages, dict, depth.saturating_add(1), reading),
+    })
 }
 
 /// Table 151's `/Dest`, or the destination inside `/A`'s go-to action.

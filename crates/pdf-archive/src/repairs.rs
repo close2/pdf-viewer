@@ -363,6 +363,7 @@ pub static CUTS: &[&str] = &[
     "colour/function-tree-functions",
     "font/cmap-chain-depth",
     "font/cmap-chain-entries",
+    "model/displayed-text-bytes",
     "model/fdf-embedded-bytes",
     "model/fdf-embedded-files",
     "model/fdf-field-tree-depth",

@@ -576,15 +576,13 @@ fn form_focus(
     if left.is_none() && reached.is_none() {
         return;
     }
-    let table = pdf_model::view::widgets_by_field_name(&open.document);
-    // Each widget's field, with the on value that names an exclusion group's field (ADR 2698).
+    // Each widget's field, with the on value that names an exclusion group's field (ADR 2698):
+    // a lookup in the index kept beside the document, never a walk of every page's `/Annots` per
+    // focus change (review 2496, B09; ADR 4458).
     let named = |widget: Option<ObjectId>| {
-        let widget = widget?;
-        let (name, widgets) = table
-            .iter()
-            .find(|(_, widgets)| widgets.contains(&widget))?;
-        let on = pdf_model::form::button_on_value(&open.document, widgets, widget);
-        Some((name.clone(), on))
+        let (name, widgets) = pdf_model::view::field_of_widget(&open.document, widget?)?;
+        let on = pdf_model::form::button_on_value(&open.document, &widgets, widget?);
+        Some((name, on))
     };
     let (left, reached) = (named(left), named(reached));
     let (left_pair, reached_pair) = (borrowed(left.as_ref()), borrowed(reached.as_ref()));
@@ -637,10 +635,7 @@ fn form_pointer(open: &mut Open, widget: ObjectId, event: FormPointer) {
     if !is_widget(&open.document, widget) {
         return;
     }
-    let Some((field, widgets)) = pdf_model::view::widgets_by_field_name(&open.document)
-        .into_iter()
-        .find(|(_, widgets)| widgets.contains(&widget))
-    else {
+    let Some((field, widgets)) = pdf_model::view::field_of_widget(&open.document, widget) else {
         return;
     };
     // A radio button's widget names its exclusion group's field by its on value (ADR 2698).

@@ -542,7 +542,9 @@ impl Tree {
             artifacts,
             objects,
         } = spans;
-        let walk = self.walk(document);
+        // The walk made once per document (ADR 4462); the items are copied as the walk's own
+        // were moved, one pass of this range.
+        let walk = self.with_walk(document, |walked| walked.walk.clone());
         if walk.truncated {
             return None;
         }
@@ -654,10 +656,28 @@ impl Tree {
     /// The cut is answered beside the children so that [`Self::walk`] can report it as
     /// [`Reading::truncated`]: §14.7.2 sets no limit on an element's fan-out, so a reading that
     /// stopped at this reader's bound is a prefix of the tree and has to say so.
+    ///
+    /// **A reference is resolved only where it names something not already reached** (review
+    /// 2497, D02). A child is resolved into an owned dictionary, so a `/K` naming one element
+    /// 65 536 times, whose own `/K` names another 65 536 times, copied the second 2^32 times in
+    /// one call — 160 GiB from a megabyte of file. §14.7.2 makes the hierarchy a tree, in which
+    /// no object is a child twice: a reference this `/K` has already named, or one in `entered`
+    /// — the elements the caller's walk has already entered — is passed over unresolved, and the
+    /// walk reads each element once. ADR 4461.
     pub(super) fn bounded_children(
         &self,
         document: &Document,
         element: Option<&Dictionary>,
+    ) -> (Vec<(Child, Option<ObjectId>)>, bool) {
+        self.bounded_children_past(document, element, &BTreeSet::new())
+    }
+
+    /// [`Self::bounded_children`], passing over the references in `entered`.
+    pub(super) fn bounded_children_past(
+        &self,
+        document: &Document,
+        element: Option<&Dictionary>,
+        entered: &BTreeSet<ObjectId>,
     ) -> (Vec<(Child, Option<ObjectId>)>, bool) {
         // not a repair: the tree's root stands for the element the caller did not name, not a value
         // the file states.
@@ -669,7 +689,13 @@ impl Tree {
         match &kids {
             Object::Array(items) => {
                 cut = items.len() > MAX_CHILDREN;
+                let mut named = BTreeSet::new();
                 for item in items.iter().take(MAX_CHILDREN) {
+                    if let Some(id) = item.as_reference()
+                        && (entered.contains(&id) || !named.insert(id))
+                    {
+                        continue;
+                    }
                     if let Some(child) = Self::child(document, item, page) {
                         out.push((child, item.as_reference()));
                     }
@@ -1951,6 +1977,7 @@ pub enum Nonstandard {
 }
 
 /// Where [`Tree::walk_role_map`] ended.
+#[derive(Clone)]
 struct RoleMapEnd {
     /// The name the walk answers with.
     name: String,

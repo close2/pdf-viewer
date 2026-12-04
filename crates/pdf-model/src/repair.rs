@@ -450,6 +450,13 @@ pdf_syntax::bound_classes! {
     STRUCTURE_DESTINATION_DEPTH = "model/structure-destination-depth",
         "levels of /K descended, per search for one destination's page",
         "the structure elements deeper than the bound are not searched for the page";
+    /// Stored bytes of the text strings one host-side read decodes for a person to read — one
+    /// field's `/Opt` or `/V`, one outline's titles, one `/Threads` list's titles (the owner's
+    /// `doc/questions/A1743`, ADR 4455; review 2498, R12).
+    DISPLAYED_TEXT_BYTES = "model/displayed-text-bytes",
+        "stored bytes of text strings decoded for display, per read of one field's options or \
+         value, one outline or one thread list",
+        "the text string that would pass the allowance, and the entries after it, are not read";
 }
 
 #[cfg(test)]

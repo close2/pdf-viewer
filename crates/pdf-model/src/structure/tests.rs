@@ -606,10 +606,12 @@ fn a_structure_tree_that_points_at_itself_terminates() {
         "<< /Type /StructElem /S /Sect /K [5 0 R] >>",
     ]);
     let tree = Tree::of(&doc).expect("a structure tree root");
+    // Two: 6's `/K` names 5, which the walk has already entered, and §14.7.2's tree has no
+    // object that is a child twice, so the reference is passed over rather than listed (ADR 4461).
     assert_eq!(
         tree.walk(&doc).items.len(),
-        3,
-        "each element is entered once"
+        2,
+        "each element is entered once and listed once"
     );
 
     let untagged = document(&[

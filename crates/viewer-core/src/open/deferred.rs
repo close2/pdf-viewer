@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use pdf_model::Pages;
-use pdf_model::outline::Outline;
+use pdf_model::outline::{Outline, Sections};
 use pdf_syntax::ObjectId;
 
 use super::{Open, Preparation, Prepared};
@@ -47,14 +47,16 @@ impl Open {
     /// announcement asks: a section is not worth the outline and the whole page tree in front of
     /// page one (ADR 1543).
     pub(crate) fn section_at(&self, index: usize, read: bool) -> Option<String> {
-        let (outline, indices) = if read {
-            (self.outline(), self.page_indices())
-        } else {
-            (self.outline.get()?, self.page_indices.get()?)
-        };
-        outline
-            .section_at_with(&self.document, indices, index)
-            .map(ToOwned::to_owned)
+        if !read && (self.outline.get().is_none() || self.page_indices.get().is_none()) {
+            return None;
+        }
+        self.sections().at(index).map(ToOwned::to_owned)
+    }
+
+    /// The outline's items by page, resolved once (ADR 4460).
+    pub(crate) fn sections(&self) -> &Sections {
+        self.sections
+            .get_or_init(|| self.outline().sections(&self.document, self.page_indices()))
     }
 
     /// What this document says about itself, worded once and kept.
@@ -103,10 +105,14 @@ impl Open {
             return false;
         }
         let Prepared {
-            outline, indices, ..
+            outline,
+            indices,
+            sections,
+            ..
         } = prepared;
         self.outline.get_or_init(|| outline);
         self.page_indices.get_or_init(|| indices);
+        self.sections.get_or_init(|| sections);
         true
     }
 }

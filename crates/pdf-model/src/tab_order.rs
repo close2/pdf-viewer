@@ -45,6 +45,8 @@
 //! Measured over the corpus: 61 documents state `/Tabs` on one of their first 50 pages — 95 pages
 //! `/S`, 10 `/R`, 5 `/W`, and none `/C` or `/A`.
 
+use std::collections::BTreeSet;
+
 use pdf_syntax::{Document, ObjectId};
 
 use crate::structure::{Child, Tree};
@@ -342,13 +344,17 @@ fn structure(document: &Document, annots: &[ObjectId], page_id: ObjectId) -> Vec
         return annots.to_vec();
     };
     let mut out: Vec<ObjectId> = Vec::new();
+    // Sets rather than scans of the page's annotations per item: the tree's items times the
+    // page's annotations was 4 × 10^9 comparisons for one page (review 2497, D09).
+    let on_page: BTreeSet<ObjectId> = annots.iter().copied().collect();
+    let mut placed: BTreeSet<ObjectId> = BTreeSet::new();
     // A truncated reading costs nothing here that the clause does not already permit: an
     // annotation the tree does not reach falls through to the array order below, "determined in
     // a manner of the interactive PDF processor's choosing".
     for child in tree.logical_order(document, page_id).items {
         if let Child::Object { object, .. } = child
-            && annots.contains(&object)
-            && !out.contains(&object)
+            && on_page.contains(&object)
+            && placed.insert(object)
         {
             out.push(object);
         }
@@ -359,7 +365,7 @@ fn structure(document: &Document, annots: &[ObjectId], page_id: ObjectId) -> Vec
     let missed: Vec<ObjectId> = annots
         .iter()
         .copied()
-        .filter(|id| !out.contains(id))
+        .filter(|id| !placed.contains(id))
         .collect();
     out.extend(missed);
     out

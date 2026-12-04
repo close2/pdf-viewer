@@ -39,6 +39,8 @@
 //! stating Table 175's `/Open true`, and that one's popup already states its own — so the pair of
 //! fixtures below differ only in the rule, which is trap 8's shape.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use pdf_syntax::{Dictionary, Document, ObjectId};
 
 mod rich;
@@ -293,11 +295,14 @@ pub fn popups(document: &Document, page: &Page, view: &crate::view::ViewState) -
         read_windows.push((popup, host, depth));
     }
 
-    let shown: Vec<ObjectId> = read_windows
+    // Sets and an index rather than a scan of the page's windows per reply: a page of P replies
+    // would otherwise cost P² comparisons, and P is a length the file states (review 2496, B11).
+    let shown: BTreeSet<ObjectId> = read_windows
         .iter()
         .map(|(popup, _, _)| popup.annotation)
         .collect();
     let mut out: Vec<Popup> = Vec::new();
+    let mut position: BTreeMap<ObjectId, usize> = BTreeMap::new();
     let mut folded: Vec<(ObjectId, Comment, bool)> = Vec::new();
     let candidates = read_windows
         .into_iter()
@@ -327,14 +332,18 @@ pub fn popups(document: &Document, page: &Page, view: &crate::view::ViewState) -
             )),
             // A reply that states no window has none to keep: it is shown in its thread or not at
             // all, since displaying it individually is what the clause forbids.
-            None if stands_alone => out.push(popup),
+            None if stands_alone => {
+                // The first window for an annotation is the one a reply folds into.
+                position.entry(popup.annotation).or_insert(out.len());
+                out.push(popup);
+            }
             None => {}
         }
     }
     // Deepest last, `/Annots` order within a depth — which `sort_by_key` keeps, being stable.
     folded.sort_by_key(|(_, comment, _)| comment.depth);
     for (host, comment, open) in folded {
-        let Some(window) = out.iter_mut().find(|window| window.annotation == host) else {
+        let Some(window) = position.get(&host).and_then(|at| out.get_mut(*at)) else {
             continue;
         };
         // Table 186's `/Open` of a folded reply opens the thread's window, by

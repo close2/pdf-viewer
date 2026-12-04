@@ -634,7 +634,11 @@ read_calls = 22 .. 26
 # Moved for ADR 3262: 272.1 to 282.5 thousand from bf59984d, the tree the band was taken on, to this
 # one (the object-stream reader and the open's audit checks), this file's rule around the second
 # figure.
-open_kinstructions = 279 .. 286
+# Moved for ADRs 4458 to 4460: 270.533 to 270.558 thousand in two consecutive runs of the branch of
+# round 2524 rebased on main on 2026-12-04, the field table, the page tree's read and the outline's
+# sections kept beside the document, so page one reads the page tree and the field table once; this
+# file's rule.
+open_kinstructions = 267 .. 274
 # What the program's sequence to page one's render request executes in this program's own object
 # (ADR 2944): the open, page one interpreted, and the first `Resize` at `quorra`'s 800 x 1000
 # window, rayon's pool at one thread. 3266.7 to 3266.8 thousand in four children of HEAD built by Rust
@@ -643,7 +647,9 @@ open_kinstructions = 279 .. 286
 # Moved for ADR 3262: 3266.7 to 3340.3 thousand from bf59984d, the tree the band was taken on, to
 # this one (the open below, a borrowed face's outline cache, ToUnicode's code lengths), this file's
 # rule around the second figure.
-frame_kinstructions = 3306 .. 3374
+# Moved for ADRs 4458 to 4460: 3282.734 to 3282.759 thousand in the same two runs, for the open's
+# reason; this file's rule.
+frame_kinstructions = 3249 .. 3316
 script_first_run_kinstructions = none
 why = "the population's missing case: large **and** signed. Three megabytes, one page, and a §12.8 signature — so opening it used to read 1304 KiB in 118 calls and execute 47.6 M instructions, against the 99 KiB, 26 calls and 1.80 M that page one actually needs. None of the other four rows is signed, so none of them could see it (round 1027, ADR 1044)"
 
@@ -678,7 +684,11 @@ read_calls = 29 .. 33
 # Moved for ADR 3262: 396.8 to 404.9 thousand from bf59984d, the tree the band was taken on, to this
 # one (the object-stream reader and the open's audit checks), this file's rule around the second
 # figure.
-open_kinstructions = 400 .. 409
+# Moved for ADRs 4458 to 4460: 393.760 to 393.785 thousand in two consecutive runs of the branch of
+# round 2524 rebased on main on 2026-12-04, the field table, the page tree's read and the outline's
+# sections kept beside the document, so page one reads the page tree and the field table once; this
+# file's rule.
+open_kinstructions = 389 .. 398
 # What the program's sequence to page one's render request executes in this program's own object
 # (ADR 2944): the open, page one interpreted, and the first `Resize` at `quorra`'s 800 x 1000
 # window, rayon's pool at one thread. 3094.7 to 3094.8 thousand in four children of HEAD on
@@ -686,7 +696,9 @@ open_kinstructions = 400 .. 409
 # Moved for ADR 3262: 3079.6 to 3150.5 thousand from bf59984d, the tree the band was taken on, to
 # this one (the whole AGL algorithm's `lookup_char`, a borrowed face's outline cache), this file's
 # rule around the second figure.
-frame_kinstructions = 3118 .. 3183
+# Moved for ADRs 4458 to 4460: 3111.610 thousand in the same two runs, for the open's reason; this
+# file's rule.
+frame_kinstructions = 3080 .. 3143
 # What the open sequence's first run executes in its own object (ADR 3934): the realm constructed
 # with the bridge installed and `0;` run, collected inside that function alone in
 # `pdf-script-worker`'s example `script_first_run`. 1449.3 thousand in five runs of HEAD on

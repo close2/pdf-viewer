@@ -17,8 +17,8 @@
 //! available memory.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use pdf_syntax::{Damage, Dictionary, Document, Object, ObjectId, Site};
 
@@ -846,7 +846,7 @@ pub struct Pages<'a> {
     ///
     /// Empty for every document whose tree yields a page, which is every well-formed file —
     /// see [`Pages::new`] for why this exists, what it costs and where it declines to run.
-    scanned: Vec<Recovered>,
+    scanned: Arc<[Recovered]>,
     /// How many walks of the tree [`Self::index_of`] and [`Self::indices`] have begun, which
     /// [`Self::searches`] answers.
     ///
@@ -861,8 +861,46 @@ impl<'a> Pages<'a> {
     ///
     /// Reads only the catalogue and the root of the page tree; individual pages are found
     /// when asked for.
+    ///
+    /// **What it reads is read once per document.** The count, the believed flag's descent and
+    /// the recovery scan are a function of the bytes alone, and a file decides whether they cost
+    /// a lookup or a walk of every object — a tree leading nowhere made every page arriving on
+    /// screen and every thumbnail scan the whole file again (review 2497, D03; review 2498, R07).
+    /// So they are kept in [`Document::derived`] as the field inheritance is (ADR 2448), and a
+    /// second `Pages::new` costs a lookup and a copy of the root. ADR 4459.
     #[must_use]
     pub fn new(document: &'a Document) -> Self {
+        let read = document.derived::<PageTreeRead>();
+        let read = read.0.get_or_init(|| Read::of(document));
+        Self {
+            document,
+            root: read.root.clone(),
+            root_id: read.root_id,
+            count: read.count,
+            boundaries: read.boundaries,
+            scanned: Arc::clone(&read.scanned),
+            searches: AtomicUsize::new(0),
+        }
+    }
+}
+
+/// What [`Pages::new`] reads of one document, kept beside it (ADR 4459).
+#[derive(Default)]
+struct PageTreeRead(OnceLock<Read>);
+
+/// The catalogue's page tree as [`Pages::new`] reads it: [`Pages`]' own fields but the document.
+struct Read {
+    root: Option<Dictionary>,
+    root_id: Option<ObjectId>,
+    count: usize,
+    boundaries: Boundaries,
+    scanned: Arc<[Recovered]>,
+}
+
+impl Read {
+    /// Reads the catalogue, the root of the page tree, and — where the tree yields no page —
+    /// the recovery scan.
+    fn of(document: &Document) -> Self {
         let catalog = document.catalog().ok();
         if catalog.is_none() {
             document.record_repair(&repair::CATALOG_UNREADABLE, Site::WholeFile);
@@ -1003,7 +1041,6 @@ impl<'a> Pages<'a> {
         }
 
         Self {
-            document,
             root,
             root_id,
             // The recovery's own length where it found pages, and the tree's number where it
@@ -1018,11 +1055,12 @@ impl<'a> Pages<'a> {
                 view: (preferences.view_area, preferences.view_clip),
                 print: (preferences.print_area, preferences.print_clip),
             },
-            scanned,
-            searches: AtomicUsize::new(0),
+            scanned: scanned.into(),
         }
     }
+}
 
+impl Pages<'_> {
     /// How many times this tree has been searched for a page's index: one for each
     /// [`Self::index_of`] and each [`Self::indices`], however far the walk went.
     ///
