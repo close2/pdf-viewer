@@ -2016,6 +2016,7 @@ dependencies = [
  "pdf-signature",
  "pdf-syntax",
  "pdf-vfs",
+ "print-job",
  "raster-gpu",
  "viewer-confined",
  "viewer-core",
@@ -2187,6 +2188,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "print-job"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "pdf-render",
+ "png",
+ "raster-compare",
+ "render-cpu",
+ "thiserror",
+ "xmlparser",
+]
+
+[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2247,6 +2261,14 @@ name = "range-alloc"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
+
+[[package]]
+name = "raster-compare"
+version = "0.1.0"
+dependencies = [
+ "pdf-render",
+ "thiserror",
+]
 
 [[package]]
 name = "raster-gpu"

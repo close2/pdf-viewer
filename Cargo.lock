@@ -4644,6 +4644,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "print-job"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "pdf-render",
+ "png",
+ "raster-compare",
+ "render-cpu",
+ "thiserror 2.0.21",
+ "xmlparser",
+]
+
+[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6372,6 +6385,7 @@ dependencies = [
  "pdf-signature",
  "pdf-syntax",
  "pdfref",
+ "print-job",
  "rayon",
  "render-cpu",
  "test-scenes",

@@ -1,0 +1,981 @@
+//! The print display list written as an XPS package (ECMA-388, first edition), by RFC 0017 §3.5's
+//! table.
+//!
+//! # The shape of a page
+//!
+//! A `FixedPage` holds one root `<Canvas>` whose `RenderTransform` takes the list's space — ISO
+//! 32000-2's default user space, points with y up — to section 10.3's page units, 1/96 inch with y
+//! down, and whose `Clip` is the list's content clip (§14.11.2.1). Every command is then written
+//! in the list's own coordinates under that one transform, so a number in the markup is the list's
+//! number, unconverted. Inside it:
+//!
+//! - a **clip** is a `<Canvas>` whose `Clip` is a `PathGeometry` carrying the clip's own transform
+//!   and fill rule (sections 11.2.1, 14.3), one canvas per link of the list's clip chain, held open
+//!   across consecutive commands that share the chain (ADR 4423 point 4);
+//! - a **group** — isolated, non-knockout, `Normal` — is a `<Canvas>` with an `Opacity`, written
+//!   even where it is 1 so that the reader knows the canvas for a group (ADR 4425 point 1): section
+//!   18.5 composes such a canvas on a transparent temporary surface, which is §11.4's isolated group;
+//! - an **alpha soft mask** is the `OpacityMask` of a canvas around the masked command, a
+//!   `VisualBrush` whose visual is the mask's commands at the page's own scale (sections 13.4, 13.8);
+//! - a **fill** or **stroke** is a `<Path>` whose `RenderTransform` is the command's transform, its
+//!   colour an opaque `#FFRRGGBB` and its alpha the path's `Opacity` (sections 11.1, 14.1, 15.2);
+//! - an **image** is a `<Path>` over the unit square with an `ImageBrush` of a PNG part (sections
+//!   9.1.5.2, 13.3), flipped so that the first row of samples is at the top, as §8.9.4 places it.
+//!
+//! A path drawn more than once — every glyph the page repeats, since the list holds glyphs as
+//! outlines — is one `PathGeometry` in the page's resource dictionary, referenced per use (ADR 4422
+//! point 4; section 14.2), within section 18.2's 10 000 resources.
+//!
+//! # Fallbacks
+//!
+//! A top-level command any part of which [`Construct`] names is the oracle's raster of every command
+//! up to and including it, over its bounding box at the job's resolution, placed opaque where it
+//! stood, with the commands after it written over it (ADR 4427 point 1's *region*). Consecutive such
+//! commands share one region. A page whose regions cover more than half of it, or whose list carries
+//! a state the oracle applies to everything (`classify::page_state`), is one raster of the page.
+//! Each is a [`Fallback`] in the answer, so the job's report names it (ADR 4427 point 2).
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::hash::{Hash as _, Hasher as _};
+use std::sync::Arc;
+
+use pdf_render::{
+    ClipId, Command, DisplayList, FillRule, Image, ImageSource, LineCap, LineJoin, Paint, Path,
+    PathCommand, Point, Raster, Rasterizer as _, Rect, SoftMaskId, Stroke, TargetSpec, Transform,
+};
+
+use super::classify::{self, Construct, Mitre};
+use super::markup::{colour, fill_rule_name, matrix, path_data};
+use super::names;
+use super::zip::{self, Entry, ZipError};
+use crate::ticket::Ticket;
+
+/// One page of a job: its print display list and the raster the job would draw it onto.
+#[derive(Debug, Clone, Copy)]
+pub struct PageToWrite<'a> {
+    /// The page's marks under the print intent (ADR 4339 point 1).
+    pub list: &'a DisplayList,
+    /// The job's resolution, at which fallbacks are drawn and against which a stroke's thinness
+    /// and an image's magnification are judged.
+    pub target: TargetSpec,
+}
+
+/// A region the oracle drew because XPS markup could not state it (ADR 4427).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fallback {
+    /// Which page of the job, zero-based.
+    pub page: usize,
+    /// The region in the page's default user space, in points.
+    pub rect: Rect,
+    /// The first construct inside it that forced it, by RFC 0017 §3.5's row.
+    pub construct: Construct,
+    /// Whether this is the whole page as one raster.
+    pub whole_page: bool,
+    /// Its size at the job's resolution, in pixels.
+    pub pixels: u64,
+    /// The bytes its PNG part costs.
+    pub bytes: usize,
+}
+
+/// A written package and what of it is the oracle's raster.
+#[derive(Debug, Clone)]
+pub struct Written {
+    /// The package: an OPC ZIP archive of XPS parts.
+    pub package: Vec<u8>,
+    /// Every fallback in it, in page order.
+    pub fallbacks: Vec<Fallback>,
+}
+
+/// Why a package could not be written.
+#[derive(Debug, thiserror::Error)]
+pub enum WriteError {
+    /// A job of no pages has nothing to print (ECMA-388 section 10.2: a fixed document holds at
+    /// least one page).
+    #[error("a job of no pages")]
+    NoPages,
+    /// A command names a clip or soft mask the list does not hold.
+    #[error("page {0}: a command names a clip or mask the list does not hold")]
+    Inconsistent(usize),
+    /// The oracle could not draw a fallback.
+    #[error("page {page}: the oracle could not draw a fallback: {reason}")]
+    Raster {
+        /// Which page.
+        page: usize,
+        /// The rasteriser's own words.
+        reason: String,
+    },
+    /// A fallback's PNG could not be encoded.
+    #[error("a PNG part could not be encoded: {0}")]
+    Png(String),
+    /// The archive could not be written.
+    #[error(transparent)]
+    Zip(#[from] ZipError),
+}
+
+/// ECMA-388 section 18.2's Table 18–1: "Total number of elements in all resource dictionaries of an
+/// individual page", 10 000.
+const MOST_RESOURCES: usize = 10_000;
+
+/// ECMA-388 section 18.2's Table 18–1: "Total number of elements per page", 1 000 000.
+const MOST_ELEMENTS: usize = 1_000_000;
+
+/// Writes `pages` as one XPS package with `ticket` as its job's `PrintTicket`.
+///
+/// # Errors
+///
+/// [`WriteError`]: no pages, a list naming a table entry it does not hold, a fallback the oracle
+/// refused to draw, or a package past what a ZIP without ZIP64 states.
+pub fn write(pages: &[PageToWrite<'_>], ticket: &Ticket) -> Result<Written, WriteError> {
+    if pages.is_empty() {
+        return Err(WriteError::NoPages);
+    }
+    let mut parts: Vec<(Entry, bool)> = Vec::new();
+    let mut fallbacks = Vec::new();
+    let mut document = format!("<FixedDocument xmlns=\"{}\">", names::NAMESPACE);
+    let mut images = 0_usize;
+    for (index, page) in pages.iter().enumerate() {
+        let number = index.saturating_add(1);
+        let written = PageWriter::page(index, page, &mut images)?;
+        let (width, height) = page_units(page.list);
+        // Writing to a `String` cannot fail.
+        let _ = write!(
+            document,
+            "<PageContent Source=\"{}\" Width=\"{width}\" Height=\"{height}\"/>",
+            names::page(number)
+        );
+        let mut relationships = Vec::new();
+        for (name, png) in written.images {
+            relationships.push((names::REQUIRED_RESOURCE, format!("/{name}")));
+            parts.push((Entry { name, data: png }, true));
+        }
+        parts.push((
+            Entry {
+                name: names::page(number).trim_start_matches('/').to_owned(),
+                data: written.markup.into_bytes(),
+            },
+            false,
+        ));
+        if !relationships.is_empty() {
+            parts.push((
+                Entry {
+                    name: names::page_relationships(number),
+                    data: relationships_part(&relationships).into_bytes(),
+                },
+                false,
+            ));
+        }
+        fallbacks.extend(written.fallbacks);
+    }
+    document.push_str("</FixedDocument>");
+    let sequence = format!(
+        "<FixedDocumentSequence xmlns=\"{}\"><DocumentReference Source=\"{}\"/>\
+         </FixedDocumentSequence>",
+        names::NAMESPACE,
+        names::DOCUMENT
+    );
+    let mut package = vec![
+        (part(names::CONTENT_TYPES, content_types()), false),
+        (
+            part(
+                names::ROOT_RELATIONSHIPS,
+                relationships_part(&[(names::START_PART, names::SEQUENCE.to_owned())]),
+            ),
+            false,
+        ),
+        (part(names::SEQUENCE, sequence), false),
+        (
+            part(
+                names::SEQUENCE_RELATIONSHIPS,
+                relationships_part(&[(names::PRINT_TICKET, names::TICKET.to_owned())]),
+            ),
+            false,
+        ),
+        (part(names::TICKET, ticket.markup()), false),
+        (part(names::DOCUMENT, document), false),
+    ];
+    package.extend(parts);
+    Ok(Written {
+        package: zip::write(&package)?,
+        fallbacks,
+    })
+}
+
+fn part(name: &str, text: String) -> Entry {
+    Entry {
+        name: name.trim_start_matches('/').to_owned(),
+        data: text.into_bytes(),
+    }
+}
+
+/// ECMA-376 Part 2's content types part: one default per extension this writer uses, and the
+/// ticket's own type, since `.xml` names nothing.
+fn content_types() -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+         <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
+         <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+         <Default Extension=\"fdseq\" ContentType=\"application/vnd.ms-package.xps-fixeddocumentsequence+xml\"/>\
+         <Default Extension=\"fdoc\" ContentType=\"application/vnd.ms-package.xps-fixeddocument+xml\"/>\
+         <Default Extension=\"fpage\" ContentType=\"application/vnd.ms-package.xps-fixedpage+xml\"/>\
+         <Default Extension=\"png\" ContentType=\"image/png\"/>\
+         <Override PartName=\"{}\" ContentType=\"application/vnd.ms-printing.printticket+xml\"/>\
+         </Types>",
+        names::TICKET
+    )
+}
+
+fn relationships_part(relationships: &[(&str, String)]) -> String {
+    let mut out = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+         <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+    );
+    for (index, (kind, target)) in relationships.iter().enumerate() {
+        let _ = write!(
+            out,
+            "<Relationship Id=\"R{index}\" Type=\"{kind}\" Target=\"{target}\"/>"
+        );
+    }
+    out.push_str("</Relationships>");
+    out
+}
+
+/// The page's size in section 10.3's units, 1/96 inch, as `f64` so that the reader's conversion
+/// back to points returns the list's `f32` exactly.
+fn page_units(list: &DisplayList) -> (f64, f64) {
+    (
+        f64::from(list.page_size.width) * names::UNITS_PER_POINT,
+        f64::from(list.page_size.height) * names::UNITS_PER_POINT,
+    )
+}
+
+/// One page's markup, its PNG parts and its fallbacks.
+struct WrittenPage {
+    markup: String,
+    images: Vec<(String, Vec<u8>)>,
+    fallbacks: Vec<Fallback>,
+}
+
+/// What a run of the top-level commands becomes.
+enum Item {
+    /// The command at this index, as markup.
+    Vector(usize),
+    /// The oracle's raster of everything through `last`, over `pixels` (device x0, y0, x1, y1).
+    Region {
+        last: usize,
+        construct: Construct,
+        pixels: [u32; 4],
+    },
+}
+
+/// A geometry the page states once in its resource dictionary.
+#[derive(Clone, PartialEq)]
+struct Shared {
+    path: Arc<Path>,
+    rule: FillRule,
+    uses: usize,
+    key: Option<usize>,
+}
+
+struct PageWriter<'a> {
+    index: usize,
+    list: &'a DisplayList,
+    target: TargetSpec,
+    out: String,
+    images: Vec<(String, Vec<u8>)>,
+    image_counter: &'a mut usize,
+    fallbacks: Vec<Fallback>,
+    shared: HashMap<u64, Vec<Shared>>,
+    elements: usize,
+}
+
+impl<'a> PageWriter<'a> {
+    fn page(
+        index: usize,
+        page: &PageToWrite<'a>,
+        image_counter: &'a mut usize,
+    ) -> Result<WrittenPage, WriteError> {
+        let first_image = *image_counter;
+        let mut writer = PageWriter {
+            index,
+            list: page.list,
+            target: page.target,
+            out: String::new(),
+            images: Vec::new(),
+            image_counter,
+            fallbacks: Vec::new(),
+            shared: HashMap::new(),
+            elements: 0,
+        };
+        let plan = match classify::page_state(page.list) {
+            Some(construct) => Err(construct),
+            None => writer.plan(),
+        };
+        let refused = match plan {
+            Ok(plan) => {
+                if writer.vector_page(&plan)? {
+                    None
+                } else {
+                    Some(Construct::PastTheLimits)
+                }
+            }
+            Err(construct) => Some(construct),
+        };
+        if let Some(construct) = refused {
+            *writer.image_counter = first_image;
+            writer.images.clear();
+            writer.fallbacks.clear();
+            writer.shared.clear();
+            writer.elements = 0;
+            writer.out.clear();
+            writer.whole_page(construct)?;
+        }
+        Ok(WrittenPage {
+            markup: writer.out,
+            images: writer.images,
+            fallbacks: writer.fallbacks,
+        })
+    }
+
+    /// The top-level commands as vectors and regions, or the construct that makes the whole page
+    /// one raster because its regions cover more than half of it (ADR 4427 point 1).
+    fn plan(&self) -> Result<Vec<Item>, Construct> {
+        let context = classify::Context {
+            list: self.list,
+            target: self.target,
+        };
+        let mut plan: Vec<Item> = Vec::new();
+        let mut covered = 0_u64;
+        for (index, command) in self.list.commands().iter().enumerate() {
+            let Some(construct) = context.fallback(command, 1) else {
+                plan.push(Item::Vector(index));
+                continue;
+            };
+            let bounds = self.device_bounds(command);
+            if let Some(Item::Region { last, pixels, .. }) = plan.last_mut()
+                && last.checked_add(1) == Some(index)
+            {
+                *last = index;
+                *pixels = union(*pixels, bounds);
+                continue;
+            }
+            plan.push(Item::Region {
+                last: index,
+                construct,
+                pixels: bounds,
+            });
+        }
+        for item in &plan {
+            if let Item::Region { pixels, .. } = item {
+                covered = covered.saturating_add(area(*pixels));
+            }
+        }
+        let page = u64::from(self.target.width).saturating_mul(u64::from(self.target.height));
+        if covered.saturating_mul(2) > page {
+            let construct = plan.iter().find_map(|item| match item {
+                Item::Region { construct, .. } => Some(*construct),
+                Item::Vector(_) => None,
+            });
+            return Err(construct.unwrap_or(Construct::PastTheLimits));
+        }
+        Ok(plan)
+    }
+
+    /// The command's extent in the job's pixels, a pixel wider on each side for anti-aliasing,
+    /// clamped to the raster; the whole raster where the command cannot say.
+    fn device_bounds(&self, command: &Command) -> [u32; 4] {
+        let whole = [0, 0, self.target.width, self.target.height];
+        let Some(rect) = extent(command, self.target.transform) else {
+            return whole;
+        };
+        let clamp = |value: f32, most: u32| -> u32 {
+            let value = value.clamp(0.0, float(most));
+            // In 0..=most after the clamp, and `most` is a raster extent below 2^24.
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "clamped to 0..=most above"
+            )]
+            let pixels = value as u32;
+            pixels
+        };
+        [
+            clamp((rect.min.x - 1.0).floor(), self.target.width),
+            clamp((rect.min.y - 1.0).floor(), self.target.height),
+            clamp((rect.max.x + 1.0).ceil(), self.target.width),
+            clamp((rect.max.y + 1.0).ceil(), self.target.height),
+        ]
+    }
+
+    /// Writes the page from its plan; `false` where the markup passed section 18.2's element count
+    /// and the page must be one raster instead.
+    fn vector_page(&mut self, plan: &[Item]) -> Result<bool, WriteError> {
+        for item in plan {
+            if let Item::Vector(index) = item
+                && let Some(command) = self.list.commands().get(*index)
+            {
+                self.count_geometry(command);
+            }
+        }
+        self.assign_keys();
+        let (width, height) = page_units(self.list);
+        self.open_page(width, height);
+        self.write_resources();
+        self.open_root(height);
+        let mut stack: Vec<ClipId> = Vec::new();
+        for item in plan {
+            match item {
+                Item::Vector(index) => {
+                    if let Some(command) = self.list.commands().get(*index) {
+                        self.command(command, &mut stack)?;
+                    }
+                }
+                Item::Region {
+                    last,
+                    construct,
+                    pixels,
+                } => {
+                    self.close_clips(&mut stack, 0);
+                    self.region(*last, *construct, *pixels, false)?;
+                }
+            }
+        }
+        self.close_clips(&mut stack, 0);
+        self.out.push_str("</Canvas></FixedPage>");
+        Ok(self.elements <= MOST_ELEMENTS)
+    }
+
+    /// The whole page as one raster.
+    fn whole_page(&mut self, construct: Construct) -> Result<(), WriteError> {
+        let (width, height) = page_units(self.list);
+        self.open_page(width, height);
+        self.open_root(height);
+        let last = self.list.commands().len().saturating_sub(1);
+        let pixels = [0, 0, self.target.width, self.target.height];
+        self.region(last, construct, pixels, true)?;
+        self.out.push_str("</Canvas></FixedPage>");
+        Ok(())
+    }
+
+    fn open_page(&mut self, width: f64, height: f64) {
+        let _ = write!(
+            self.out,
+            "<FixedPage xmlns=\"{}\" xmlns:x=\"{}\" xml:lang=\"und\" Width=\"{width}\" Height=\"{height}\">",
+            names::NAMESPACE,
+            names::KEY_NAMESPACE
+        );
+        self.elements = self.elements.saturating_add(1);
+    }
+
+    /// The root canvas: the list's space into page units, and the content clip.
+    fn open_root(&mut self, height: f64) {
+        let scale = names::UNITS_PER_POINT;
+        let _ = write!(
+            self.out,
+            "<Canvas RenderTransform=\"{scale},0,0,{},0,{height}\">",
+            -scale
+        );
+        self.elements = self.elements.saturating_add(1);
+        if let Some(clip) = self.list.content_clip() {
+            let mut path = Path::new();
+            path.push(PathCommand::MoveTo(clip.min));
+            path.push(PathCommand::LineTo(Point::new(clip.max.x, clip.min.y)));
+            path.push(PathCommand::LineTo(clip.max));
+            path.push(PathCommand::LineTo(Point::new(clip.min.x, clip.max.y)));
+            path.push(PathCommand::Close);
+            let _ = write!(
+                self.out,
+                "<Canvas.Clip><PathGeometry Figures=\"{}\"/></Canvas.Clip>",
+                path_data(&path, None)
+            );
+            self.elements = self.elements.saturating_add(1);
+        }
+    }
+
+    /// Counts each path's uses, so that one drawn twice becomes a resource.
+    fn count_geometry(&mut self, command: &Command) {
+        if let Some(mask) = command.mask().and_then(|id| self.list.soft_mask(id)) {
+            for inner in &mask.commands {
+                self.count_geometry(inner);
+            }
+        }
+        match command {
+            Command::Fill {
+                path, fill_rule, ..
+            } => self.note(path, *fill_rule),
+            Command::Stroke { path, .. } => self.note(path, FillRule::EvenOdd),
+            Command::Group { commands, .. } => {
+                for inner in commands {
+                    self.count_geometry(inner);
+                }
+            }
+            Command::Shaped { object, .. } => self.count_geometry(object),
+            _ => {}
+        }
+    }
+
+    fn note(&mut self, path: &Arc<Path>, rule: FillRule) {
+        let entries = self.shared.entry(digest(path)).or_default();
+        if let Some(found) = entries
+            .iter_mut()
+            .find(|entry| entry.rule == rule && *entry.path == **path)
+        {
+            found.uses = found.uses.saturating_add(1);
+        } else {
+            entries.push(Shared {
+                path: Arc::clone(path),
+                rule,
+                uses: 1,
+                key: None,
+            });
+        }
+    }
+
+    fn assign_keys(&mut self) {
+        let mut next = 0_usize;
+        let mut buckets: Vec<&mut Vec<Shared>> = self.shared.values_mut().collect();
+        // A stable order, so that the same list writes the same bytes.
+        buckets.sort_by_key(|bucket| bucket.first().map(|entry| entry.path.commands().len()));
+        for bucket in buckets {
+            for entry in bucket.iter_mut() {
+                if entry.uses > 1 && next < MOST_RESOURCES {
+                    entry.key = Some(next);
+                    next = next.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    fn write_resources(&mut self) {
+        let mut keyed: Vec<(usize, String)> = self
+            .shared
+            .values()
+            .flatten()
+            .filter_map(|entry| {
+                entry.key.map(|key| {
+                    (
+                        key,
+                        format!(
+                            "<PathGeometry x:Key=\"P{key}\" FillRule=\"{}\" Figures=\"{}\"/>",
+                            fill_rule_name(entry.rule),
+                            path_data(&entry.path, None)
+                        ),
+                    )
+                })
+            })
+            .collect();
+        if keyed.is_empty() {
+            return;
+        }
+        keyed.sort_by_key(|(key, _)| *key);
+        self.out
+            .push_str("<FixedPage.Resources><ResourceDictionary>");
+        for (_, markup) in &keyed {
+            self.out.push_str(markup);
+        }
+        self.out
+            .push_str("</ResourceDictionary></FixedPage.Resources>");
+        self.elements = self.elements.saturating_add(keyed.len().saturating_add(2));
+    }
+
+    /// The `Data` of a path: its resource where it has one, else the geometry inline.
+    fn data(&self, path: &Arc<Path>, rule: FillRule, inline_rule: Option<FillRule>) -> String {
+        let key = self.shared.get(&digest(path)).and_then(|bucket| {
+            bucket
+                .iter()
+                .find(|entry| entry.rule == rule && *entry.path == **path)
+                .and_then(|entry| entry.key)
+        });
+        match key {
+            Some(key) => format!("{{StaticResource P{key}}}"),
+            None => path_data(path, inline_rule),
+        }
+    }
+
+    /// Writes one command inside the clip canvases `stack` holds open in the current scope.
+    fn command(&mut self, command: &Command, stack: &mut Vec<ClipId>) -> Result<(), WriteError> {
+        let chain = self.chain(command.clip())?;
+        if chain.iter().any(|id| {
+            self.list
+                .clip(*id)
+                .is_some_and(pdf_render::Clip::admits_nothing)
+        }) {
+            // Nothing passes an empty clip, so nothing is written for it.
+            return Ok(());
+        }
+        let shared = stack
+            .iter()
+            .zip(&chain)
+            .take_while(|(open, wanted)| open == wanted)
+            .count();
+        self.close_clips(stack, shared);
+        for id in chain.iter().skip(shared) {
+            self.open_clip(*id)?;
+            stack.push(*id);
+        }
+        if let Command::Group {
+            commands,
+            alpha,
+            mask,
+            ..
+        } = command
+        {
+            let _ = write!(self.out, "<Canvas Opacity=\"{alpha}\">");
+            self.elements = self.elements.saturating_add(1);
+            if let Some(mask) = mask {
+                self.mask(*mask)?;
+            }
+            self.scope(commands)?;
+            self.out.push_str("</Canvas>");
+            return Ok(());
+        }
+        if let Command::Shaped { object, .. } = command {
+            return self.command(object, stack);
+        }
+        let masked = command.mask();
+        if let Some(mask) = masked {
+            self.out.push_str("<Canvas>");
+            self.elements = self.elements.saturating_add(1);
+            self.mask(mask)?;
+        }
+        self.element(command)?;
+        if masked.is_some() {
+            self.out.push_str("</Canvas>");
+        }
+        Ok(())
+    }
+
+    /// Commands in a scope of their own: a group's elements, or a mask's.
+    fn scope(&mut self, commands: &[Command]) -> Result<(), WriteError> {
+        let mut stack = Vec::new();
+        for command in commands {
+            self.command(command, &mut stack)?;
+        }
+        self.close_clips(&mut stack, 0);
+        Ok(())
+    }
+
+    /// The clip chain from its outermost link to `clip`.
+    fn chain(&self, clip: Option<ClipId>) -> Result<Vec<ClipId>, WriteError> {
+        let mut chain = Vec::new();
+        let mut at = clip;
+        while let Some(id) = at {
+            let link = self
+                .list
+                .clip(id)
+                .ok_or(WriteError::Inconsistent(self.index))?;
+            chain.push(id);
+            at = link.parent;
+            if chain.len() > classify::DEEPEST_CANVAS {
+                return Err(WriteError::Inconsistent(self.index));
+            }
+        }
+        chain.reverse();
+        Ok(chain)
+    }
+
+    fn open_clip(&mut self, id: ClipId) -> Result<(), WriteError> {
+        let clip = self
+            .list
+            .clip(id)
+            .ok_or(WriteError::Inconsistent(self.index))?;
+        let _ = write!(
+            self.out,
+            "<Canvas><Canvas.Clip><PathGeometry FillRule=\"{}\" Transform=\"{}\" Figures=\"{}\"/></Canvas.Clip>",
+            fill_rule_name(clip.fill_rule),
+            matrix(clip.transform),
+            path_data(&clip.path, None)
+        );
+        self.elements = self.elements.saturating_add(3);
+        Ok(())
+    }
+
+    fn close_clips(&mut self, stack: &mut Vec<ClipId>, keep: usize) {
+        while stack.len() > keep {
+            stack.pop();
+            self.out.push_str("</Canvas>");
+        }
+    }
+
+    /// An alpha soft mask as the enclosing canvas's `OpacityMask`: a visual brush of its commands,
+    /// mapped one to one onto the page (sections 13.4.1, 13.8).
+    fn mask(&mut self, id: SoftMaskId) -> Result<(), WriteError> {
+        let mask = self
+            .list
+            .soft_mask(id)
+            .ok_or(WriteError::Inconsistent(self.index))?;
+        let size = self.list.page_size;
+        let box_ = format!("0,0,{},{}", size.width, size.height);
+        let _ = write!(
+            self.out,
+            "<Canvas.OpacityMask><VisualBrush Viewbox=\"{box_}\" ViewboxUnits=\"Absolute\" \
+             Viewport=\"{box_}\" ViewportUnits=\"Absolute\" TileMode=\"None\"><VisualBrush.Visual><Canvas>"
+        );
+        self.elements = self.elements.saturating_add(4);
+        let commands = mask.commands.clone();
+        self.scope(&commands)?;
+        self.out
+            .push_str("</Canvas></VisualBrush.Visual></VisualBrush></Canvas.OpacityMask>");
+        Ok(())
+    }
+
+    /// A fill, a stroke or an image as a `<Path>`.
+    fn element(&mut self, command: &Command) -> Result<(), WriteError> {
+        self.elements = self.elements.saturating_add(1);
+        match command {
+            Command::Fill {
+                path,
+                transform,
+                fill_rule,
+                paint: Paint::Solid(color),
+                ..
+            } => {
+                if path.commands().is_empty() {
+                    return Ok(());
+                }
+                let (fill, alpha) = colour(*color);
+                let data = self.data(path, *fill_rule, Some(*fill_rule));
+                let _ = write!(self.out, "<Path Data=\"{data}\" Fill=\"{fill}\"");
+                self.opacity_and_transform(alpha, *transform);
+                self.out.push_str("/>");
+            }
+            Command::Stroke {
+                path,
+                transform,
+                stroke,
+                paint: Paint::Solid(color),
+                ..
+            } => {
+                if path.commands().is_empty() {
+                    return Ok(());
+                }
+                let (fill, alpha) = colour(*color);
+                let data = self.data(path, FillRule::EvenOdd, None);
+                let _ = write!(self.out, "<Path Data=\"{data}\" Stroke=\"{fill}\"");
+                self.pen(path, stroke);
+                self.opacity_and_transform(alpha, *transform);
+                self.out.push_str("/>");
+            }
+            Command::Image {
+                image: ImageSource::Decoded(image),
+                transform,
+                alpha,
+                ..
+            } => {
+                let png = encode(image)?;
+                self.image_path(png, image.width, image.height, *transform, *alpha);
+            }
+            // The classification sent every other construct to a region.
+            _ => return Err(WriteError::Inconsistent(self.index)),
+        }
+        Ok(())
+    }
+
+    fn opacity_and_transform(&mut self, alpha: f32, transform: Transform) {
+        if alpha < 1.0 {
+            let _ = write!(self.out, " Opacity=\"{alpha}\"");
+        }
+        if transform != Transform::IDENTITY {
+            let _ = write!(self.out, " RenderTransform=\"{}\"", matrix(transform));
+        }
+    }
+
+    /// ECMA-388 section 18.6's pen from §8.4.3's line parameters (ADR 4423).
+    fn pen(&mut self, path: &Path, stroke: &Stroke) {
+        let cap = match stroke.cap {
+            LineCap::Butt => "Flat",
+            LineCap::Round => "Round",
+            LineCap::Square => "Square",
+        };
+        let join = match (stroke.join, classify::mitre(path, stroke)) {
+            (LineJoin::Miter, Mitre::Bevelled) | (LineJoin::Bevel, _) => "Bevel",
+            (LineJoin::Miter, _) => "Miter",
+            (LineJoin::Round, _) => "Round",
+        };
+        let _ = write!(
+            self.out,
+            " StrokeThickness=\"{}\" StrokeStartLineCap=\"{cap}\" StrokeEndLineCap=\"{cap}\" \
+             StrokeDashCap=\"{cap}\" StrokeLineJoin=\"{join}\"",
+            stroke.width
+        );
+        if join == "Miter" {
+            let _ = write!(
+                self.out,
+                " StrokeMiterLimit=\"{}\"",
+                stroke.miter_limit.max(1.0)
+            );
+        }
+        if !stroke.dash_array.is_empty() {
+            // Section 18.6.4 states dashes in multiples of the thickness, §8.4.3.6 in user-space
+            // units: each is divided by the width, in `f64` so that the reader's product returns
+            // the list's `f32`. `pdf-model` hands over an even array, an odd one already stated
+            // twice (§8.4.3.6's cycle); an odd one from elsewhere is doubled the same way.
+            let width = f64::from(stroke.width);
+            let mut lengths: Vec<f32> = stroke.dash_array.clone();
+            if lengths.len() % 2 == 1 {
+                lengths.extend_from_slice(&stroke.dash_array);
+            }
+            let dashes: Vec<String> = lengths
+                .iter()
+                .map(|length| (f64::from(*length) / width).to_string())
+                .collect();
+            let _ = write!(
+                self.out,
+                " StrokeDashArray=\"{}\" StrokeDashOffset=\"{}\"",
+                dashes.join(" "),
+                f64::from(stroke.dash_phase) / width
+            );
+        }
+    }
+
+    /// An image part placed over the unit square of `transform`.
+    fn image_path(
+        &mut self,
+        png: Vec<u8>,
+        width: u32,
+        height: u32,
+        transform: Transform,
+        alpha: f32,
+    ) {
+        let name = names::image(*self.image_counter);
+        *self.image_counter = self.image_counter.saturating_add(1);
+        let _ = write!(self.out, "<Path Data=\"M0,0 L1,0 L1,1 L0,1 Z\"");
+        self.opacity_and_transform(alpha, transform);
+        let _ = write!(
+            self.out,
+            "><Path.Fill><ImageBrush ImageSource=\"/{name}\" Viewbox=\"0,0,{width},{height}\" \
+             ViewboxUnits=\"Absolute\" Viewport=\"0,0,1,1\" ViewportUnits=\"Absolute\" \
+             TileMode=\"None\" Transform=\"1,0,0,-1,0,1\"/></Path.Fill></Path>"
+        );
+        self.elements = self.elements.saturating_add(3);
+        self.images.push((name, png));
+    }
+
+    /// The oracle's raster of commands `0..=last` over `pixels`, placed where it stands.
+    fn region(
+        &mut self,
+        last: usize,
+        construct: Construct,
+        pixels: [u32; 4],
+        whole_page: bool,
+    ) -> Result<(), WriteError> {
+        let [x0, y0, x1, y1] = pixels;
+        let width = x1.saturating_sub(x0);
+        let height = y1.saturating_sub(y0);
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        let mut prefix = self.list.clone();
+        prefix.split_off_commands(last.saturating_add(1));
+        let target = TargetSpec {
+            width,
+            height,
+            transform: self
+                .target
+                .transform
+                .then(Transform::translate(-float(x0), -float(y0))),
+        };
+        let raster = render_cpu::CpuRasterizer::new()
+            .rasterize(&prefix, target)
+            .map_err(|error| WriteError::Raster {
+                page: self.index,
+                reason: error.to_string(),
+            })?;
+        let png = encode_raster(&raster)?;
+        let bytes = png.len();
+        let to_list = self
+            .target
+            .transform
+            .invert()
+            .ok_or(WriteError::Inconsistent(self.index))?;
+        // The unit square onto the device rectangle, its first row at the top (§8.9.4), then back
+        // into the list's space.
+        let placement =
+            Transform::new(float(width), 0.0, 0.0, -float(height), float(x0), float(y1))
+                .then(to_list);
+        self.image_path(png, width, height, placement, 1.0);
+        let rect = Rect::from_corners(
+            to_list.apply(Point::new(float(x0), float(y0))),
+            to_list.apply(Point::new(float(x1), float(y1))),
+        );
+        self.fallbacks.push(Fallback {
+            page: self.index,
+            rect,
+            construct,
+            whole_page,
+            pixels: u64::from(width).saturating_mul(u64::from(height)),
+            bytes,
+        });
+        Ok(())
+    }
+}
+
+/// A command's device extent; a group's is its elements' union.
+fn extent(command: &Command, to_device: Transform) -> Option<Rect> {
+    match command {
+        Command::Group { commands, .. } => commands
+            .iter()
+            .map(|inner| extent(inner, to_device))
+            .try_fold(None::<Rect>, |acc, rect| {
+                let rect = rect?;
+                Some(Some(acc.map_or(rect, |acc| acc.union(rect))))
+            })
+            .flatten(),
+        Command::Shaped { object, .. } => extent(object, to_device),
+        _ => command.device_bounds(to_device),
+    }
+}
+
+/// A pixel count as a coordinate: exact, since a raster's extent is below `MAX_EXTENT`, 2^24.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a raster extent is at most 2^24, which f32 holds exactly"
+)]
+fn float(pixels: u32) -> f32 {
+    pixels as f32
+}
+
+fn union(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
+}
+
+fn area(pixels: [u32; 4]) -> u64 {
+    u64::from(pixels[2].saturating_sub(pixels[0]))
+        .saturating_mul(u64::from(pixels[3].saturating_sub(pixels[1])))
+}
+
+/// A hash of a path's numbers, for finding its repeats.
+fn digest(path: &Path) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for command in path.commands() {
+        std::mem::discriminant(command).hash(&mut hasher);
+        let mut point = |p: &Point| {
+            p.x.to_bits().hash(&mut hasher);
+            p.y.to_bits().hash(&mut hasher);
+        };
+        match command {
+            PathCommand::MoveTo(p) | PathCommand::LineTo(p) => point(p),
+            PathCommand::CurveTo(a, b, c) => {
+                point(a);
+                point(b);
+                point(c);
+            }
+            PathCommand::Close => {}
+        }
+    }
+    hasher.finish()
+}
+
+/// The decoded samples as PNG (ADR 4426 point 2), through [`crate::image::encode`].
+fn encode(image: &Image) -> Result<Vec<u8>, WriteError> {
+    crate::image::encode(image.width, image.height, &image.data).map_err(WriteError::Png)
+}
+
+fn encode_raster(raster: &Raster) -> Result<Vec<u8>, WriteError> {
+    crate::image::encode(raster.width, raster.height, &raster.data).map_err(WriteError::Png)
+}

@@ -158,9 +158,40 @@ fn page_one(viewer: &Viewer) -> Box<PrintPage> {
     }
 }
 
-/// Page one of `bytes`, printed after `edits`.
+/// Page one of `bytes`, printed after `edits`, and held to check 3's read-back half.
 fn printed(bytes: Vec<u8>, edits: Vec<Edit>) -> Box<PrintPage> {
-    page_one(&printing(bytes, edits))
+    let page = page_one(&printing(bytes, edits));
+    read_back(&page);
+    page
+}
+
+/// ADR 4428 point 1: the page written as an XPS package, read back and drawn, is the oracle's page
+/// within `print_job::check`'s derived bound of one level a channel, and every mark the oracle drew
+/// — every glyph check 1 found among them — is on it. The printed page holds glyphs as outlines,
+/// so the package states them as shared geometry and needs no fallback.
+fn read_back(page: &PrintPage) {
+    let target = page
+        .target
+        .expect("a 300 × 300 page fits the job's resolution");
+    let written = print_job::xps::write(
+        &[print_job::xps::PageToWrite {
+            list: &page.list,
+            target,
+        }],
+        &print_job::ticket::Ticket::default(),
+    )
+    .expect("the page writes as XPS");
+    assert!(
+        written.fallbacks.is_empty(),
+        "a form's page is exact rows only: {:?}",
+        written.fallbacks
+    );
+    let read = print_job::xps::read(&written.package, &print_job::xps::Limits::default())
+        .expect("the package reads back");
+    let compared =
+        print_job::check::read_back(&page.list, &read[0], target).expect("both pages draw");
+    assert!(compared.within_bound(), "{compared:?}");
+    assert!(compared.keeps_every_mark(), "{compared:?}");
 }
 
 /// The one field on the page, which must have been checked.

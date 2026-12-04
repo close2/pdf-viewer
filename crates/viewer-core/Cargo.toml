@@ -30,6 +30,9 @@ md-5.workspace = true
 # The census floors and ceilings, each printed beside the population it bounds (ADR 1075).
 gate-ratchet.workspace = true
 render-cpu.workspace = true
+# Check 3's read-back half over ADR 4340's fixtures: each printed page written as XPS and read back
+# (`tests/print_field_values.rs`, ADR 4428).
+print-job.workspace = true
 test-scenes.workspace = true
 # The accessibility census walks every page of every document this project holds; rule 4 forbids
 # this crate threads it was not handed, and a test that runs it over a corpus is not the crate.
