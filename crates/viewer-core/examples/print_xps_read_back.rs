@@ -23,35 +23,50 @@
 )]
 
 use pdf_render::Rasterizer as _;
+use print_job::job::{Decision, Level, Loss, Mode};
 use render_cpu::CpuRasterizer;
 use viewer_core::{
     Answer, Command, DocumentId, Event, PrintPage, Printing, Query, Rendered, Sheet, Viewer,
 };
 
-/// The file, the resolution and the writer's options the command line names.
-fn arguments() -> (String, f32, print_job::xps::Options) {
+/// The file, the resolution, the writer's options and the reader's level for losses
+/// (`--restrictions off|warn|ask|on`, RFC 0017 §4.2) the command line names.
+fn arguments() -> (String, f32, print_job::xps::Options, Option<Level>) {
     let (flags, arguments): (Vec<String>, Vec<String>) = std::env::args()
         .skip(1)
         .partition(|argument| argument.starts_with("--"));
     let options = print_job::xps::Options {
         jpeg_passthrough: flags.iter().any(|flag| flag == "--jpeg-passthrough"),
     };
-    assert!(
-        flags.iter().all(|flag| flag == "--jpeg-passthrough"),
-        "the one flag is --jpeg-passthrough: {flags:?}"
-    );
+    let mut level = None;
+    for flag in &flags {
+        level = match flag.as_str() {
+            "--jpeg-passthrough" => level,
+            "--restrictions=off" => Some(Level::Off),
+            "--restrictions=warn" => Some(Level::Warn),
+            "--restrictions=ask" => Some(Level::Ask),
+            "--restrictions=on" => Some(Level::On),
+            _ => {
+                eprintln!(
+                    "the flags are --jpeg-passthrough and --restrictions=off|warn|ask|on: {flags:?}"
+                );
+                // RFC 0017 §4.2's status 2, usage.
+                std::process::exit(2);
+            }
+        };
+    }
     let dpi: f32 = arguments.get(1).map_or(300.0, |dpi| {
         dpi.parse().expect("a resolution in dots per inch")
     });
-    let path = arguments
-        .into_iter()
-        .next()
-        .expect("usage: print_xps_read_back <file.pdf> [dpi] [--jpeg-passthrough]");
-    (path, dpi, options)
+    let path = arguments.into_iter().next().expect(
+        "usage: print_xps_read_back <file.pdf> [dpi] [--jpeg-passthrough] \
+             [--restrictions=off|warn|ask|on]",
+    );
+    (path, dpi, options, level)
 }
 
 fn main() {
-    let (path, dpi, options) = arguments();
+    let (path, dpi, options, level) = arguments();
     let bytes = std::fs::read(&path).expect("the file reads");
     let mut viewer = Viewer::new(800, 800, 1.0);
     let events: Vec<Event> = viewer
@@ -75,6 +90,7 @@ fn main() {
     while let Answer::PrintPage(page) = viewer.query(Query::PrintPage(pages.len())) {
         pages.push(page);
     }
+    refuse_a_loss(&pages, level);
     let to_write: Vec<print_job::xps::PageToWrite<'_>> = pages
         .iter()
         .map(|page| print_job::xps::PageToWrite {
@@ -138,6 +154,39 @@ fn main() {
         written.glyphs.as_paths
     );
     unmarked_and_passed(&pages, &written, options);
+}
+
+/// ADR 4337 point 5: this job is silent, so a loss with no level stated refuses it whole, before
+/// anything is written, with RFC 0017 §4.2's status; a stated level prints and says each loss.
+fn refuse_a_loss(pages: &[Box<PrintPage>], level: Option<Level>) {
+    let losses: Vec<Loss> = pages
+        .iter()
+        .flat_map(|page| {
+            page.losses().into_iter().map(|sentence| Loss {
+                page: page.page,
+                sentence,
+            })
+        })
+        .collect();
+    match print_job::job::decide(losses, level, Mode::Silent) {
+        Decision::Print { said, warned } => {
+            for loss in &said {
+                println!("printed with a loss ({level:?}): {}", loss.sentence);
+            }
+            if warned && !said.is_empty() {
+                println!("{} losses printed at --restrictions=warn", said.len());
+            }
+        }
+        Decision::Ask(losses) | Decision::Refuse(losses) => {
+            for loss in &losses {
+                println!("refused: {}", loss.sentence);
+            }
+            println!(
+                "a silent job refuses a page missing a mark; --restrictions=warn prints it anyway"
+            );
+            std::process::exit(if level == Some(Level::On) { 4 } else { 5 });
+        }
+    }
 }
 
 /// The glyphs the interpretation painted unmarked (ADR 4495) and, where the job asked, the images

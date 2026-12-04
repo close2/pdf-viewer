@@ -2,6 +2,7 @@
 
 pub mod classify;
 mod font;
+mod gradient;
 mod markup;
 mod names;
 pub mod passthrough;

@@ -454,6 +454,7 @@ pub(crate) fn encode_answer(answer: &Answer<'_>, marks: &Marks) -> Result<Vec<u8
             }
             writer.bytes(&bytes).strings(&page.reports);
             encode_fields(&mut writer, &page.fields);
+            writer.strings(&page.annotations_lost);
         }
         Answer::PrintSize(size) => {
             writer.u8(k::PRINT_SIZE).f32(size.width).f32(size.height);
@@ -743,6 +744,7 @@ pub(crate) fn decode_answer_reusing(
                 target,
                 reports: reader.strings("a print page's reports")?,
                 fields: decode_fields(&mut reader)?,
+                annotations_lost: reader.strings("a print page's lost annotations")?,
             }
         }
         k::PROPERTIES => {

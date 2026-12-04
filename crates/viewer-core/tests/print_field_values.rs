@@ -25,6 +25,7 @@ use std::fmt::Write as _;
 use pdf_model::printed::{FieldOnPaper, Verdict};
 use pdf_model::view::Entered;
 use pdf_render::Rasterizer;
+use print_job::job::{Decision, Level, Loss, Mode, decide};
 use render_cpu::CpuRasterizer;
 use viewer_core::{
     Answer, Command, DocumentId, Edit, Event, PrintPage, Printing, Query, Rendered, Sheet, Viewer,
@@ -765,4 +766,95 @@ fn pdfium_932s_shape_a_filled_form_prints_every_value() {
         ]
     );
     assert!(saying(&page, "field ").is_empty(), "{:?}", page.reports);
+}
+
+/// ADR 4337 point 5's losses of a printed page, as a job asks for them.
+fn losses(page: &PrintPage) -> Vec<Loss> {
+    page.losses()
+        .into_iter()
+        .map(|sentence| Loss {
+            page: page.page,
+            sentence,
+        })
+        .collect()
+}
+
+/// ADR 4337 point 5: a silent job — nobody to ask — refuses a page missing an annotation Table 167
+/// prints, by default, and names it; a level the reader states prints it and says so.
+#[test]
+fn a_silent_job_refuses_an_annotation_it_cannot_draw_unless_told_otherwise() {
+    let page = printed(
+        form(
+            "",
+            "",
+            "6 0 R",
+            &[format!(
+                "<< /Type /Annot /Subtype /Stamp /F {PRINT} /Rect [20 20 120 60] /Name /Draft >>"
+            )],
+        ),
+        Vec::new(),
+    );
+    let lost = losses(&page);
+    assert_eq!(lost.len(), 1, "{:?}", page.reports);
+    assert!(
+        lost[0]
+            .sentence
+            .contains("page 1: an annotation (object 6)"),
+        "{lost:?}"
+    );
+    assert_eq!(
+        decide(lost.clone(), None, Mode::Silent),
+        Decision::Refuse(lost.clone())
+    );
+    assert_eq!(
+        decide(lost.clone(), Some(Level::Warn), Mode::Silent),
+        Decision::Print {
+            said: lost,
+            warned: true
+        }
+    );
+}
+
+/// ADR 4337 point 5 over ADR 4340's first check: a field whose appearance shows other text than
+/// its value (§12.5.5) is a loss, and a silent job refuses it by default.
+#[test]
+fn a_silent_job_refuses_a_field_the_first_check_did_not_find() {
+    let page = printed(
+        form(
+            "",
+            "6 0 R",
+            "6 0 R",
+            &[
+                text_field("name", "/V (Value) /AP << /N 7 0 R >>"),
+                appearance("/Tx BMC BT /Helv 12 Tf 2 10 Td (Other) Tj ET EMC"),
+            ],
+        ),
+        Vec::new(),
+    );
+    let lost = losses(&page);
+    assert_eq!(lost.len(), 1, "{:?}", page.reports);
+    assert!(
+        lost[0].sentence.contains("field name (object 6, page 1)"),
+        "{lost:?}"
+    );
+    assert_eq!(
+        decide(lost.clone(), None, Mode::Silent),
+        Decision::Refuse(lost)
+    );
+}
+
+/// A page whose every field printed with its value has no loss, and a silent job prints it.
+#[test]
+fn a_silent_job_prints_a_page_with_no_loss() {
+    let page = printed(
+        form("", "6 0 R", "6 0 R", &[text_field("name", "/V (Jane Doe)")]),
+        Vec::new(),
+    );
+    assert_eq!(
+        decide(losses(&page), None, Mode::Silent),
+        Decision::Print {
+            said: Vec::new(),
+            warned: false
+        }
+    );
 }

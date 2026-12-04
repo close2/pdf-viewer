@@ -310,11 +310,19 @@ fn print_page(open: &Open, index: usize, sheet: crate::Sheet) -> Option<crate::P
         &open.view,
         &read.interpretation,
     );
+    // ADR 4337 point 5 counts these by kind, so they are kept apart from the sentences beside them.
+    let page_number = index.saturating_add(1);
+    let annotations_lost: Vec<String> = read
+        .interpretation
+        .unsupported
+        .iter()
+        .filter(|item| matches!(item, pdf_model::Unsupported::Annotation { .. }))
+        .map(|item| format!("page {page_number}: {}", crate::report::describe(item)))
+        .collect();
     let glyphs = Arc::from(read.interpretation.glyph_marks);
     let images = Arc::from(read.interpretation.image_marks);
     let unmarked_glyphs = read.interpretation.unmarked_glyphs;
     let list = Arc::new(read.interpretation.display_list);
-    let page_number = index.saturating_add(1);
     let mut reports: Vec<String> = read
         .reports
         .into_iter()
@@ -340,6 +348,7 @@ fn print_page(open: &Open, index: usize, sheet: crate::Sheet) -> Option<crate::P
         target,
         reports,
         fields,
+        annotations_lost,
         press: pdf_model::output_intent::press_on_page(&open.document, index),
         after_drawing,
     })

@@ -1,7 +1,9 @@
 //! Writes `xps_read`'s glyph-run seed: a package whose page is one `<Glyphs>` run over a font
 //! `print_job::xps::write` rebuilt from the run's outlines and obfuscated (ADR 4422), which the
 //! fuzzer could not assemble from markup alone; and its JPEG seed, a page whose image is a JPEG
-//! part the writer passed through (ADR 4493), so the fuzzer starts at the reader's marker scan.
+//! part the writer passed through (ADR 4493), so the fuzzer starts at the reader's marker scan;
+//! and its gradient seed, a page of one linear and one radial gradient brush (ADR 4509), so the
+//! fuzzer starts inside the stops and the brushes' geometry.
 //!
 //! The JPEG is this program's own ramp, encoded and decoded in this process (`pdf_sandbox`'s
 //! `Isolation::InProcess`): no document's bytes are involved, and a seed writer need not find the
@@ -19,8 +21,8 @@ use std::sync::Arc;
 
 use pdf_render::paint::{BlendMode, Color, Image, ImageSource, Paint, SampleAlpha};
 use pdf_render::{
-    Command, DisplayList, FillRule, GlyphMark, ImageMark, Path, PathCommand, Point, Size,
-    TargetSpec, Transform,
+    Command, DisplayList, FillRule, GlyphMark, ImageMark, Path, PathCommand, Point, Ramp, Shading,
+    ShadingKind, Size, Stop, TargetSpec, Transform,
 };
 use print_job::ticket::Ticket;
 use print_job::xps::{self, PageToWrite};
@@ -87,6 +89,81 @@ fn main() {
     .expect("the page writes");
     std::fs::write(format!("{directory}/glyph-run"), written.package).expect("the seed writes");
     std::fs::write(format!("{directory}/jpeg-part"), jpeg_seed()).expect("the seed writes");
+    std::fs::write(format!("{directory}/gradients"), gradient_seed()).expect("the seed writes");
+}
+
+/// A page of an axial shading under a shear and a radial one with an unextended start, each
+/// written as a gradient brush.
+fn gradient_seed() -> Vec<u8> {
+    let mut list = DisplayList::new(Size::new(64.0, 32.0));
+    let ramp = Ramp {
+        stops: [
+            (0.0, Color::rgb(0.9, 0.1, 0.2)),
+            (0.5, Color::rgb(0.2, 0.8, 0.3)),
+            (1.0, Color::rgb(0.1, 0.2, 0.9)),
+        ]
+        .into_iter()
+        .map(|(at, colour)| Stop { at, colour })
+        .collect(),
+    };
+    let kinds = [
+        ShadingKind::Axial {
+            start: Point::new(4.0, 4.0),
+            end: Point::new(28.0, 20.0),
+            ramp: ramp.clone(),
+            extend: (true, false),
+        },
+        ShadingKind::Radial {
+            start: Point::new(46.0, 16.0),
+            start_radius: 3.0,
+            end: Point::new(48.0, 16.0),
+            end_radius: 14.0,
+            ramp,
+            extend: (false, true),
+        },
+    ];
+    for (kind, (x, transform)) in kinds.into_iter().zip([
+        (0.0, Transform::new(1.0, 0.2, 0.3, 1.0, 0.0, 0.0)),
+        (32.0, Transform::IDENTITY),
+    ]) {
+        let mut path = Path::new();
+        path.push(PathCommand::MoveTo(Point::new(x, 0.0)));
+        for (px, py) in [(x + 32.0, 0.0), (x + 32.0, 32.0), (x, 32.0)] {
+            path.push(PathCommand::LineTo(Point::new(px, py)));
+        }
+        path.push(PathCommand::Close);
+        list.push(Command::Fill {
+            path: Arc::new(path),
+            transform: Transform::IDENTITY,
+            fill_rule: FillRule::NonZero,
+            paint: Paint::Shading(Arc::new(Shading {
+                kind: Arc::new(kind),
+                transform,
+                background: None,
+                anti_alias: false,
+            })),
+            clip: None,
+            mask: None,
+            blend: BlendMode::Normal,
+        });
+    }
+    let target = TargetSpec::for_page(&list, 1.0, 1 << 20).expect("a small page has a target");
+    let written = xps::write(
+        &[PageToWrite {
+            list: &list,
+            target,
+            glyphs: &[],
+            images: &[],
+        }],
+        &Ticket::default(),
+        &xps::Options::default(),
+    )
+    .expect("the page writes");
+    assert!(
+        written.fallbacks.is_empty(),
+        "the seed's gradients are brushes"
+    );
+    written.package
 }
 
 /// A page of one 16 × 8 image passed through as a JPEG part.

@@ -28,6 +28,7 @@
 
 pub mod check;
 mod image;
+pub mod job;
 mod jpeg;
 pub mod ticket;
 pub mod xps;

@@ -116,6 +116,16 @@ pub(crate) fn parse_colour(text: &str, opacity: f32) -> Result<Color, SyntaxErro
     })
 }
 
+/// A gradient stop's `#AARRGGBB` (section 15.2), its alpha times the path's `opacity`.
+pub(crate) fn parse_stop_colour(text: &str, opacity: f32) -> Result<Color, SyntaxError> {
+    let (alpha, rest) = match (text.strip_prefix("#FF"), text.strip_prefix("#00")) {
+        (Some(rest), _) => (opacity, rest),
+        (None, Some(rest)) => (0.0, rest),
+        _ => return Err(syntax("a stop colour", text)),
+    };
+    parse_colour(&format!("#FF{rest}"), alpha)
+}
+
 /// The number of points a path states, which section 18.2 bounds per geometry.
 pub(crate) fn point_count(path: &Path) -> usize {
     path.commands()

@@ -172,7 +172,7 @@ pub fn write(
     let mut parts: Vec<(Entry, bool)> = Vec::new();
     let mut fallbacks = Vec::new();
     let mut document = format!("<FixedDocument xmlns=\"{}\">", names::NAMESPACE);
-    let mut images = 0_usize;
+    let mut images = ImageParts::default();
     let marks: Vec<&[pdf_render::GlyphMark]> = pages.iter().map(|page| page.glyphs).collect();
     let (fonts, tables) = runs::collect(&marks);
     let mut glyphs = GlyphsAsPaths::default();
@@ -210,9 +210,8 @@ pub fn write(
                 fonts_used.insert(*font);
             }
         }
-        for (name, data) in written.images {
+        for name in written.images {
             relationships.push((names::REQUIRED_RESOURCE, format!("/{name}")));
-            parts.push((Entry { name, data }, true));
         }
         parts.push((
             Entry {
@@ -260,6 +259,7 @@ pub fn write(
         (part(names::DOCUMENT, document), false),
     ];
     package.extend(parts);
+    package.extend(images.entries());
     fonts_parts(&mut package, fonts.parts, &fonts_used);
     Ok(Written {
         package: zip::write(&package)?,
@@ -353,10 +353,62 @@ fn page_units(list: &DisplayList) -> (f64, f64) {
     )
 }
 
-/// One page's markup, its PNG parts and its fallbacks.
+/// The job's image parts, one for each distinct image whatever the pages that paint it (ADR 4511).
+///
+/// An image is its part's bytes — the PNG of the samples the oracle places, or the document's own
+/// codestream — so two uses are one part exactly where they would write the same bytes. The digest
+/// is `DefaultHasher::new`'s, whose keys are fixed, and a digest's parts are compared byte for byte.
+#[derive(Default)]
+struct ImageParts {
+    parts: Vec<(String, Vec<u8>)>,
+    by_digest: HashMap<u64, Vec<usize>>,
+}
+
+impl ImageParts {
+    /// The part holding `bytes`, made where none does yet.
+    fn name_for(&mut self, bytes: Vec<u8>, kind: ImagePart) -> String {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        let digest = hasher.finish();
+        let known = self.by_digest.entry(digest).or_default();
+        if let Some(name) = known.iter().find_map(|index| {
+            self.parts
+                .get(*index)
+                .filter(|(_, data)| *data == bytes)
+                .map(|(name, _)| name.clone())
+        }) {
+            return name;
+        }
+        let index = self.parts.len();
+        let name = match kind {
+            ImagePart::Png => names::image(index),
+            ImagePart::Jpeg => names::jpeg_image(index),
+        };
+        known.push(index);
+        self.parts.push((name.clone(), bytes));
+        name
+    }
+
+    /// The parts as the package's entries, in the order they were made.
+    fn entries(self) -> impl Iterator<Item = (Entry, bool)> {
+        self.parts
+            .into_iter()
+            .map(|(name, data)| (Entry { name, data }, true))
+    }
+
+    /// Forgets the parts made since there were `count`: a page that became one raster.
+    fn truncate(&mut self, count: usize) {
+        self.parts.truncate(count);
+        for indices in self.by_digest.values_mut() {
+            indices.retain(|index| *index < count);
+        }
+    }
+}
+
+/// One page's markup, the image parts it names and its fallbacks.
 struct WrittenPage {
     markup: String,
-    images: Vec<(String, Vec<u8>)>,
+    images: Vec<String>,
     fallbacks: Vec<Fallback>,
     /// The job's fonts its runs name.
     fonts: std::collections::BTreeSet<usize>,
@@ -401,8 +453,8 @@ struct PageWriter<'a> {
     list: &'a DisplayList,
     target: TargetSpec,
     out: String,
-    images: Vec<(String, Vec<u8>)>,
-    image_counter: &'a mut usize,
+    images: Vec<String>,
+    image_parts: &'a mut ImageParts,
     verdicts: &'a mut Verdicts,
     image_marks: &'a [pdf_render::ImageMark],
     as_jpeg: usize,
@@ -421,18 +473,18 @@ impl<'a> PageWriter<'a> {
     fn page(
         index: usize,
         page: &PageToWrite<'a>,
-        (image_counter, verdicts): (&'a mut usize, &'a mut Verdicts),
+        (image_parts, verdicts): (&'a mut ImageParts, &'a mut Verdicts),
         table: PageGlyphs,
         font_parts: &'a [(String, Vec<u8>)],
     ) -> Result<WrittenPage, WriteError> {
-        let first_image = *image_counter;
+        let first_image = image_parts.parts.len();
         let mut writer = PageWriter {
             index,
             list: page.list,
             target: page.target,
             out: String::new(),
             images: Vec::new(),
-            image_counter,
+            image_parts,
             verdicts,
             image_marks: page.images,
             as_jpeg: 0,
@@ -461,7 +513,7 @@ impl<'a> PageWriter<'a> {
             Err(construct) => Some(construct),
         };
         if let Some(construct) = refused {
-            *writer.image_counter = first_image;
+            writer.image_parts.truncate(first_image);
             writer.images.clear();
             writer.as_jpeg = 0;
             writer.as_png.clear();
@@ -704,10 +756,17 @@ impl<'a> PageWriter<'a> {
 
     fn assign_keys(&mut self) {
         let mut next = 0_usize;
-        let mut buckets: Vec<&mut Vec<Shared>> = self.shared.values_mut().collect();
-        // A stable order, so that the same list writes the same bytes.
-        buckets.sort_by_key(|bucket| bucket.first().map(|entry| entry.path.commands().len()));
-        for bucket in buckets {
+        let mut buckets: Vec<(&u64, &mut Vec<Shared>)> = self.shared.iter_mut().collect();
+        // A total order, so that the same list writes the same bytes: the map's own order is
+        // seeded afresh for every map, and two outlines of one length used to fall in it
+        // (ADR 4510). The digest is `DefaultHasher::new`'s, whose keys are fixed.
+        buckets.sort_by_key(|(digest, bucket)| {
+            (
+                bucket.first().map(|entry| entry.path.commands().len()),
+                **digest,
+            )
+        });
+        for (_, bucket) in buckets {
             for entry in bucket.iter_mut() {
                 if entry.uses > 1 && next < MOST_RESOURCES {
                     entry.key = Some(next);
@@ -938,6 +997,28 @@ impl<'a> PageWriter<'a> {
                 self.opacity_and_transform(alpha, *transform);
                 self.out.push_str("/>");
             }
+            // §8.7.4.5.3 and §8.7.4.5.4 as gradient brushes (ADR 4509); the classification
+            // admitted this one, so the brush exists.
+            Command::Fill {
+                path,
+                transform,
+                fill_rule,
+                paint: Paint::Shading(shading),
+                ..
+            } => {
+                if path.commands().is_empty() {
+                    return Ok(());
+                }
+                let brush = super::gradient::brush(shading, *transform)
+                    .map_err(|_| WriteError::Inconsistent(self.index))?;
+                let data = self.data(path, *fill_rule, Some(*fill_rule));
+                let _ = write!(self.out, "<Path Data=\"{data}\"");
+                self.opacity_and_transform(brush.alpha, *transform);
+                self.out.push('>');
+                self.out.push_str(&brush.markup);
+                self.out.push_str("</Path>");
+                self.elements = self.elements.saturating_add(brush.elements);
+            }
             Command::Stroke {
                 path,
                 transform,
@@ -1132,11 +1213,7 @@ impl<'a> PageWriter<'a> {
         transform: Transform,
         alpha: f32,
     ) {
-        let name = match kind {
-            ImagePart::Png => names::image(*self.image_counter),
-            ImagePart::Jpeg => names::jpeg_image(*self.image_counter),
-        };
-        *self.image_counter = self.image_counter.saturating_add(1);
+        let name = self.image_parts.name_for(bytes, kind);
         let _ = write!(self.out, "<Path Data=\"M0,0 L1,0 L1,1 L0,1 Z\"");
         self.opacity_and_transform(alpha, transform);
         let _ = write!(
@@ -1146,7 +1223,9 @@ impl<'a> PageWriter<'a> {
              TileMode=\"None\" Transform=\"1,0,0,-1,0,1\"/></Path.Fill></Path>"
         );
         self.elements = self.elements.saturating_add(3);
-        self.images.push((name, bytes));
+        if !self.images.contains(&name) {
+            self.images.push(name);
+        }
     }
 
     /// The oracle's raster of commands `0..=last` over `pixels`, placed where it stands.

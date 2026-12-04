@@ -72,7 +72,6 @@ What is built today, from a census of the tree:
 What is owed:
 - page and object numbers in the loss sentences;
 - ADR 4338 point 3's repair;
-- the silent-default refusal;
 - ADR 4340's four checks. **No test today prints a page holding a typed field value**, so check
   1 and its fixtures come first in section 6;
 - possibly the display list's per-annotation provenance, which check 1 needs. Phase 1 measures
@@ -612,7 +611,7 @@ broker's `unsafe` sees pixels and settings only.
 
 | phase | what | where it runs |
 |---|---|---|
-| **1** | ADR 4340 checks 1 and 2, the loss sentences with page and object, ADR 4338 point 3's repair (round 2506, built). Left: a button's state in check 1, `PrintPage::fields` across `viewer-confined`, ADR 4337's silent-job refusal | this VM |
+| **1** | ADR 4340 checks 1 and 2, the loss sentences with page and object, ADR 4338 point 3's repair (round 2506, built). Left: a button's state in check 1, `PrintPage::fields` across `viewer-confined`; ADR 4337's silent-job refusal is built (ADR 4512) | this VM |
 | **2** | **the XPS writer.** A `print-job` crate that writes a package from the print display list by section 3.5's table, rebuilt fonts included; the report's fallback lines; `xps::read` and check 3's read-back half; `--dry-run` and `--raster` on Linux. Then `print-windows`' silent mode over the Print Document Package API, and CI on `windows-latest` printing to "Microsoft Print to PDF" (check 3's Windows half) | this VM, then CI |
 | 3 | `--choose` (`PrintDlgEx`), `--wait`, the GDI raster transport for `--raster --route gdi`, `--max-spool` against XGC on v3 queues, the C ABI and the .NET host's print through it | CI, and the owner's machine for v3 |
 | 4 | a confined `print-job` worker: job object, AppContainer, win32k off. `doc/todo/35`'s Windows half | Windows |

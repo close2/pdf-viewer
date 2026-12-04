@@ -817,7 +817,10 @@ fn a_print_page_carries_its_fields_across() {
     );
     let encoded = encode_answer(&answer, &Marks::default()).expect("a print page crosses");
     let Reply::PrintPage {
-        fields, reports, ..
+        fields,
+        reports,
+        annotations_lost,
+        ..
     } = decode_answer(&encoded).expect("what was written reads back")
     else {
         panic!("a print page answer decodes as one");
@@ -827,6 +830,7 @@ fn a_print_page_carries_its_fields_across() {
         "the check's verdicts changed on the way through"
     );
     assert_eq!(reports, page.reports);
+    assert_eq!(annotations_lost, page.annotations_lost);
 }
 
 /// Every path a list's fills share, nested groups included, by address.

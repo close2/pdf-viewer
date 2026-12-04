@@ -25,8 +25,13 @@ pub const DEEPEST_CANVAS: usize = 16;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Construct {
-    /// A shading as a fill's paint (§8.7.4.5): gradient brushes are ADR 4424's, not yet written.
+    /// A shading no gradient brush states (§8.7.4.5): a function-based, sampled or mesh shading,
+    /// a radial one whose circles form a cone or keep one radius, one with `/Background` or
+    /// `/AntiAlias`, one whose alpha varies, or any shading as a stroke's paint (ADRs 4424, 4509).
     Shading,
+    /// An axial or radial shading whose ramp no 100 stops follow within a quarter of a level
+    /// (ECMA-388 section 18.2; ADR 4509).
+    GradientStops,
     /// A blend mode other than `Normal` (§11.3.5): ECMA-388 section 18.5 composes by the
     /// painter's model alone.
     BlendMode,
@@ -76,6 +81,7 @@ impl Construct {
     pub fn row(self) -> &'static str {
         match self {
             Self::Shading => "shading (ISO 32000-2 §8.7.4.5)",
+            Self::GradientStops => "gradient past ECMA-388 section 18.2's 100 stops (§8.7.4.5)",
             Self::BlendMode => "blend mode other than Normal (§11.3.5)",
             Self::Overprint => "overprint (§11.7.4)",
             Self::Knockout => "knockout group (§11.4.6)",
@@ -161,7 +167,10 @@ impl Context<'_> {
                 transform,
                 paint,
                 ..
-            } => Self::geometry(path, *transform).or_else(|| solid(paint)),
+            } => Self::geometry(path, *transform).or_else(|| match paint {
+                Paint::Shading(shading) => super::gradient::brush(shading, *transform).err(),
+                _ => solid(paint),
+            }),
             Command::Stroke {
                 path,
                 transform,
