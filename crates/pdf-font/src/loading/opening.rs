@@ -25,7 +25,6 @@ use crate::substituted::{
 use crate::truetype::{ignored_encoding_names, truetype_code_table};
 use crate::vertical::Downward;
 use pdf_syntax::{Dictionary, Document, Object};
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 impl LoadedFont {
@@ -187,7 +186,7 @@ impl LoadedFont {
             // says so: a simple font's descriptor has no glyph classes to override anything for.
             class_of: Decision::default(),
             classes: Vec::new(),
-            outlines: Mutex::new(BTreeMap::new()),
+            outlines: Mutex::new(super::OutlineCache::default()),
             stood_in: std::sync::atomic::AtomicBool::new(false),
             clean_subrs: Mutex::default(),
             codes_by_character: OnceLock::new(),
@@ -423,7 +422,7 @@ impl LoadedFont {
             stretch: NO_STRETCH,
             class_of,
             classes,
-            outlines: Mutex::new(BTreeMap::new()),
+            outlines: Mutex::new(super::OutlineCache::default()),
             stood_in: std::sync::atomic::AtomicBool::new(false),
             clean_subrs: Mutex::default(),
             codes_by_character: OnceLock::new(),

@@ -29,6 +29,43 @@ impl LoadedFont {
         self.data.len()
     }
 
+    /// What this font holds now, in bytes: what its load made ([`Self::loaded_bytes`]) and the
+    /// outlines it has kept since, which grow as glyphs are drawn and stop at
+    /// [`crate::MAX_OUTLINE_BYTES`] (ADR 4487).
+    ///
+    /// Reported for `pdf_model`'s font cache, which charges it (the project owner's
+    /// `doc/questions/A1719`); this crate keeps no account.
+    #[must_use]
+    pub fn resident_bytes(&self) -> usize {
+        self.loaded_bytes().saturating_add(self.outline_bytes())
+    }
+
+    /// What this font's load made, in bytes: the font itself, its program, its composite `CMap`,
+    /// its `/ToUnicode` and the collection's, and its widths (ADR 4487).
+    ///
+    /// A function of the font dictionary alone, unlike [`Self::resident_bytes`], whose outlines
+    /// depend on which glyphs every reader of this font drew before; that is why a page's
+    /// resident account charges this. Estimated from the lengths that make each part, never the
+    /// allocator's count. The program is counted whole although an embedded program's bytes may
+    /// be the decoded-stream cache's allocation too, which errs towards refusing sooner.
+    #[must_use]
+    pub fn loaded_bytes(&self) -> usize {
+        let mapping = match &self.mapping {
+            CodeMapping::Composite { cmap, .. } => cmap.resident_bytes(),
+            _ => 0,
+        };
+        size_of::<Self>()
+            .saturating_add(self.data.len())
+            .saturating_add(mapping)
+            .saturating_add(self.to_unicode.resident_bytes())
+            .saturating_add(
+                self.collection
+                    .as_ref()
+                    .map_or(0, crate::tounicode::ToUnicode::resident_bytes),
+            )
+            .saturating_add(self.widths.resident_bytes())
+    }
+
     /// The `cmap` subtables the embedded program carries, as platform and encoding ID pairs.
     ///
     /// ISO 32000-2 §9.6.5.4 names the subtables it uses by exactly those two numbers, and so

@@ -171,6 +171,11 @@ impl Interpreter<'_> {
         // malformed stream can show: `operands_before` is what turns this into that slice.
         let mut pending: Vec<Object> = Vec::new();
         let mut machine = Machine::begin(from);
+        // The stream's initial state is one more copy, and the states a piece begins with are its
+        // own to hold: both are lines of the page's resident account while this run lasts (ADR
+        // 4488), and given back however it ends.
+        let initial = machine.state.saved_bytes();
+        self.charge_saved_state(initial.saturating_add(machine.saved_bytes()));
         // How many `[` are open. An array is *one* operand, so nothing inside it is an
         // operator; see the keyword arm below.
         let mut array_depth = 0usize;
@@ -232,6 +237,7 @@ impl Interpreter<'_> {
             // or in any stream enclosing this one.
             if self.operations >= self.list_budget.next_check() {
                 if self.list_spent(machine.state.stroke.dash_array.len()) || self.abandoned() {
+                    self.release_saved_state(initial.saturating_add(machine.saved_bytes()));
                     return None;
                 }
                 // The window's figure rides the same check, so it costs the loop nothing between
@@ -308,6 +314,7 @@ impl Interpreter<'_> {
             pending.clear();
         }
 
+        self.release_saved_state(initial.saturating_add(machine.saved_bytes()));
         Some(machine.into_leftover())
     }
 

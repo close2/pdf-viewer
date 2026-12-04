@@ -1265,6 +1265,7 @@ fn not_drawn_whole(report: &Unsupported) -> &'static str {
     match report {
         Unsupported::LimitReached { .. }
         | Unsupported::ListBytes { .. }
+        | Unsupported::ResidentBytes { .. }
         | Unsupported::Content {
             issue: ContentIssue::TooLarge { .. } | ContentIssue::TokenTooLong { .. },
         } => NOT_DRAWN_PAST_A_BOUND,

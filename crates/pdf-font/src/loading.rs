@@ -39,8 +39,45 @@ pub use drawing::{InstructionsFailed, OutlineRefused};
 pub use substitution::UnreachedCode;
 
 /// Each glyph asked for: its outline, `None` for one with nothing to draw, or the evaluator's
-/// refusal of its program ([`LoadedFont::outline_refusal`]).
-type OutlineCache = BTreeMap<Placed, Result<Option<Arc<Path>>, OutlineRefused>>;
+/// refusal of its program ([`LoadedFont::outline_refusal`]) — and what that holds.
+#[derive(Debug, Default)]
+struct OutlineCache {
+    glyphs: BTreeMap<Placed, Result<Option<Arc<Path>>, OutlineRefused>>,
+    /// The bytes the entries hold, counted as each is inserted ([`outline_entry_bytes`]).
+    bytes: usize,
+}
+
+/// Most bytes of outlines one font keeps (review 2492, U05; ADR 4487).
+///
+/// A glyph's outline is bounded only by its evaluator's budget, and a subroutine fan-out reaches
+/// hundreds of thousands of segments in one glyph, so a cache bounded in entries is not bounded:
+/// a CFF of a few kilobytes whose 65 535 glyphs each fan out held terabytes. Past this figure a
+/// glyph's outline is built, drawn and dropped rather than kept, so the font stays correct and
+/// what it holds stays bounded; the cost is that a glyph past it is built again at its next use.
+///
+/// **Sixty-four mebibytes, which no page of text approaches.** A page of 5 000 distinct glyphs at
+/// a hundred segments each — a dense CJK page — holds about twenty, so the bound keeps every
+/// glyph such a page draws and is a sixteenth of what one decode may hold before it is charged
+/// (`pdf_model::RESIDENT_HEADROOM`), which is the room a font grows in between the selections that
+/// charge it to its page's resident account.
+pub const MAX_OUTLINE_BYTES: usize = 64 << 20;
+
+/// What one kept outline costs: the entry, and the path's counts and segments behind its `Arc`.
+fn outline_entry_bytes(built: &Result<Option<Arc<Path>>, OutlineRefused>) -> usize {
+    let entry = size_of::<(Placed, Result<Option<Arc<Path>>, OutlineRefused>)>();
+    match built {
+        Ok(Some(path)) => entry
+            .saturating_add(size_of::<Path>())
+            .saturating_add(size_of::<[usize; 2]>())
+            .saturating_add(
+                path.commands()
+                    .len()
+                    .saturating_mul(size_of::<PathCommand>()),
+            ),
+        Ok(None) => entry,
+        Err(refused) => entry.saturating_add(refused.reason.len()),
+    }
+}
 #[cfg(test)]
 mod empty_slot_tests;
 mod findings;
@@ -1217,7 +1254,7 @@ impl LoadedFont {
             supplied_widths: stated.supplied_widths,
             reader_chosen: CodeSet::default(),
             notdef_advanced: CodeSet::default(),
-            outlines: Mutex::new(BTreeMap::new()),
+            outlines: Mutex::new(OutlineCache::default()),
             stood_in: AtomicBool::new(false),
             clean_subrs: Mutex::default(),
             codes_by_character: OnceLock::new(),

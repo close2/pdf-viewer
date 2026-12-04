@@ -131,16 +131,24 @@ impl Font {
         }
     }
 
-    /// What [`FONT_BUDGET`] charges for keeping this font, in bytes.
-    ///
-    /// A Type 3 font has no program — §9.6.4 makes its glyphs content streams the interpreter
-    /// runs — so what it retains is the `/CharProcs` dictionary rather than a face, and it is
-    /// charged nothing here. The budget is a bound on font *programs*, and inventing a number
-    /// for the other kind would make the constant mean two things.
-    fn program_bytes(&self) -> usize {
+    /// What this font holds now, in bytes: its program and everything built beside it, as
+    /// `pdf-font` and [`crate::type3::Type3Font`] report it (the project owner's
+    /// `doc/questions/A1719`, ADR 4487). What [`FONT_BUDGET`] charges.
+    pub(super) fn resident_bytes(&self) -> usize {
         match self {
-            Self::Program(font) => font.program_bytes(),
-            Self::Type3(_) => 0,
+            Self::Program(font) => font.resident_bytes(),
+            Self::Type3(font) => font.resident_bytes(),
+        }
+    }
+
+    /// What this font's load made, in bytes: [`Self::resident_bytes`] less a program font's
+    /// kept outlines, which depend on what earlier interpretations through the same
+    /// [`FontCache`] drew (ADR 4487). What the page's resident account charges, so that its
+    /// refusal is a function of the document.
+    pub(super) fn loaded_bytes(&self) -> usize {
+        match self {
+            Self::Program(font) => font.loaded_bytes(),
+            Self::Type3(font) => font.resident_bytes(),
         }
     }
 }
@@ -169,9 +177,22 @@ pub(super) enum FontKey {
     NullSubstitute,
 }
 
-/// How many bytes of font program one open document's [`FontCache`] may hold.
+/// How many bytes one open document's [`FontCache`] may hold, charged at each kept font's resident
+/// size ([`pdf_font::LoadedFont::resident_bytes`], [`crate::type3::Type3Font::resident_bytes`]).
 ///
-/// **2 MiB, and both halves of that are derived rather than chosen**, in the form
+/// **What it charges is what a font holds** (the project owner's `doc/questions/A1719`, ADR 4487):
+/// its program, its code tables, `CMap` and `/ToUnicode`, a Type 3 font's dictionaries, and the
+/// outlines it keeps, charged again as they grow. It charged the program alone until review 2492's
+/// U06 found the rest unbounded beside it — a Type 3 font was charged nothing and never evicted,
+/// so a document of a million of them, each named once, kept a million.
+///
+/// **4 MiB of what is held, which is the 2 MiB of program the measurement below chose.** That
+/// measurement charged programs and found the process paying about as much again beside them —
+/// "+2.0 MB" of resident memory at 2 MiB of program, the widths, `CMap`s and outlines this
+/// charge now counts — so 4 MiB of resident bytes holds the fonts 2 MiB of program held, and stays
+/// inside the owner's band below. The table and its argument are the program charge's:
+///
+/// **2 MiB of program, and both halves of that are derived rather than chosen**, in the form
 /// `pdf_syntax::DECODED_BUDGET` states its own. `examples/font_cache_budget` is the instrument
 /// for both halves; it runs the real cache over a real page sequence at each budget rather than
 /// simulating one, and prints the process's own high-water resident memory beside each row.
@@ -207,7 +228,7 @@ pub(super) enum FontKey {
 /// budget and nothing else: the charge tracks the process here and understates it by about half
 /// one doubling later. A bound whose accounting stops being true above it is a bound to stay
 /// below. ADR 0710.
-pub const FONT_BUDGET: usize = 2 * 1024 * 1024;
+pub const FONT_BUDGET: usize = 4 * 1024 * 1024;
 
 /// Fonts loaded out of one open document, kept across interpretations of its pages.
 ///
@@ -320,12 +341,8 @@ struct Kept {
 #[derive(Debug)]
 struct Entry {
     font: Font,
-    /// The decoded font program's length, which is what [`FONT_BUDGET`] bounds.
-    ///
-    /// The term that dominates and the only one that is exactly knowable at this point: the
-    /// widths, the `CMap`s and the outlines a font builds beside its program are smaller and
-    /// grow after the charge is taken. What they add is not estimated here but *measured*, as
-    /// peak resident memory over a sweep at this budget — ADR 0710 has the figure.
+    /// The font's resident size when it was last kept or found, which is what [`FONT_BUDGET`]
+    /// bounds; taken again at every lookup, because its outlines grow after it is kept (ADR 4487).
     bytes: usize,
     used: u64,
 }
@@ -339,7 +356,7 @@ struct Entry {
 pub struct FontCacheReport {
     /// How many fonts are held.
     pub fonts: usize,
-    /// How many bytes of font program that is.
+    /// How many bytes the fonts held, at their resident size (ADR 4487).
     pub bytes: usize,
     /// The ceiling those bytes are held under, which is [`FONT_BUDGET`] for every document.
     pub budget: usize,
@@ -453,16 +470,26 @@ impl FontCache {
         kept.bind(document);
         kept.clock = kept.clock.saturating_add(1);
         let clock = kept.clock;
+        // What a kept font holds grows as its outlines are drawn, so its charge is taken again
+        // here and the cache evicts others, least recently used first, to hold it (ADR 4487).
         let found = kept.fonts.get_mut(key).map(|entry| {
             entry.used = clock;
-            entry.font.clone()
+            let grown = entry.font.resident_bytes();
+            let before = std::mem::replace(&mut entry.bytes, grown);
+            (entry.font.clone(), before, grown)
         });
-        if found.is_some() {
-            kept.hits = kept.hits.saturating_add(1);
-        } else {
+        let Some((font, before, grown)) = found else {
             kept.misses = kept.misses.saturating_add(1);
+            return None;
+        };
+        kept.hits = kept.hits.saturating_add(1);
+        kept.bytes = kept.bytes.saturating_sub(before).saturating_add(grown);
+        while kept.bytes > kept.budget && kept.fonts.len() > 1 {
+            if !kept.evict() {
+                break;
+            }
         }
-        found
+        Some(font)
     }
 
     /// Keeps a loaded font, dropping least-recently-used entries until it fits.
@@ -471,7 +498,7 @@ impl FontCache {
     /// cache to hold one entry the next insertion would drop — `pdf_syntax::DecodedStreams`
     /// declines an oversized decode for the same reason, and ADR 0586 argues it.
     fn keep(&self, document: &Document, key: FontKey, font: &Font) {
-        let bytes = font.program_bytes();
+        let bytes = font.resident_bytes();
         let mut kept = self.kept();
         kept.bind(document);
         if bytes > kept.budget {
@@ -754,6 +781,10 @@ impl Interpreter<'_> {
             } else {
                 self.load_font(Some(FontKey::Referenced(id)), font_dict.as_ref(), &name)
             };
+            // Charged as a `Tf`'s font is (ADR 4487).
+            if let Some(font) = state.text.font.clone() {
+                let _refused = self.charge_font(&font);
+            }
             state.text.size = narrow(size);
         } else {
             // A `/Font` this crate cannot read as the clause states it is reported rather

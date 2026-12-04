@@ -1184,6 +1184,7 @@ struct PieceRun {
     segments_without_a_current_point: usize,
     reach_scanned: usize,
     budget: super::list_budget::ListBudget,
+    resident: super::resident::Resident,
     view_dependent: bool,
     magnified_tiling: bool,
 }
@@ -1207,6 +1208,7 @@ impl Interpreter<'_> {
             .collect();
         let readings = self.readings;
         self.list_budget = super::list_budget::ListBudget::for_piece(count, 0);
+        self.resident.hold_back_for(count);
         let (send, arrived) = std::sync::mpsc::channel();
         // A read ahead's cancel and its claim on the memo reach the pieces' threads as well as
         // this one (ADR 4227).
@@ -1348,6 +1350,7 @@ impl Interpreter<'_> {
             self.text_cursor = readback.text_cursor;
             self.text_operations = readback.text_operations;
         }
+        self.resident.absorb(run.resident);
         self.list_budget.absorb(
             run.budget,
             returned,
@@ -1520,6 +1523,7 @@ fn run_piece(
         }
     }
     piece.list_budget = super::list_budget::ListBudget::for_piece(count, seeded);
+    piece.resident.hold_back_for(count);
     piece.hidden = composed.hiding();
     let mut reader = ContentReader::piece(piece_bytes, from, of);
     let leftover = piece
@@ -1559,6 +1563,7 @@ fn run_piece(
         segments_without_a_current_point: piece.segments_without_a_current_point,
         reach_scanned: piece.reach_scanned,
         budget: piece.list_budget,
+        resident: piece.resident,
         view_dependent: piece.view_dependent,
         magnified_tiling: piece.magnified_tiling,
         readings: piece.readings,

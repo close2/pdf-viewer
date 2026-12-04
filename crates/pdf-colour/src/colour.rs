@@ -323,6 +323,62 @@ pub enum Tints {
 }
 
 impl Tints {
+    /// What these tints hold beside themselves, in bytes: a tint transform's numbers, or the
+    /// process mapping's entries (ADR 4488). Reported for the caller that charges a saved
+    /// graphics state; this crate keeps no account (the project owner's `doc/questions/A1745`).
+    #[must_use]
+    pub fn resident_bytes(&self) -> usize {
+        match self {
+            Self::Transform(transform) => size_of::<Function>()
+                .saturating_add(transform.held_values().saturating_mul(size_of::<f32>())),
+            Self::Process(from) => from.len().saturating_mul(size_of::<Option<usize>>()),
+            Self::GreyAsBlack => 0,
+        }
+    }
+}
+
+impl ColourSpace {
+    /// What this space holds beside itself, in bytes, from the lengths that make it: an
+    /// `Indexed` lookup table, a tint transform's numbers, and the spaces it owns rather than
+    /// shares (ADR 4488).
+    ///
+    /// A graphics state owns its colour spaces by value, so a `q` that saves one copies all of
+    /// this (review 2491, Q09); `pdf_model` charges it to the page's resident account while the
+    /// state is saved. What an `Arc` shares — a profile, a name list — is copied as a count and
+    /// charged nothing here.
+    #[must_use]
+    pub fn resident_bytes(&self) -> usize {
+        let boxed = |space: &Self| size_of::<Self>().saturating_add(space.resident_bytes());
+        match self {
+            Self::Indexed { base, lookup, .. } => {
+                boxed(base).saturating_add(lookup.len().saturating_mul(size_of::<f32>()))
+            }
+            Self::Separation {
+                alternate, tints, ..
+            } => boxed(alternate).saturating_add(tints.resident_bytes()),
+            Self::Simulated { process, spots, .. } => spots.iter().fold(
+                process
+                    .as_deref()
+                    .map_or(0, boxed)
+                    .saturating_add(spots.len().saturating_mul(size_of::<Option<Self>>())),
+                |total, spot| total.saturating_add(spot.as_ref().map_or(0, Self::resident_bytes)),
+            ),
+            Self::IccAlternate { alternate, .. } => boxed(alternate),
+            Self::Pattern { base, .. } => base.as_deref().map_or(0, boxed),
+            Self::Gray
+            | Self::Rgb
+            | Self::Cmyk
+            | Self::Lab { .. }
+            | Self::CalGray { .. }
+            | Self::CalRgb { .. }
+            | Self::AllColourants
+            | Self::NoColourant { .. }
+            | Self::Icc { .. } => 0,
+        }
+    }
+}
+
+impl Tints {
     /// The alternate space's components for one colour in the space these tints belong to.
     #[must_use]
     pub fn eval(&self, values: &[f32]) -> Vec<f32> {

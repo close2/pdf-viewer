@@ -143,6 +143,20 @@ pub(crate) fn describe(item: &Unsupported) -> String {
              {bound} (MAX_LIST_BYTES), so it stopped and part of what the document asked for is \
              not on it"
         ),
+        // The account's lines are named, so the sentence says which of the page's residents
+        // filled the worker's share rather than only that something did (ADR 4485).
+        Unsupported::ResidentBytes { lines, total } => format!(
+            "the page kept {} bytes alive at once where this program allows {total} \
+             (RESIDENT_BYTES) — {} of drawing and text, {} of images, {} of fonts, {} of colour \
+             tables and {} of saved graphics states — so it stopped and part of what the document \
+             asked for is not on it",
+            lines.total(),
+            lines.list,
+            lines.rasters,
+            lines.fonts,
+            lines.colour_tables,
+            lines.state_stacks
+        ),
         Unsupported::NestingCycle { stream } => format!(
             "{stream} draws itself again from inside itself, so the page stopped it at this \
              program's MAX_FORM_DEPTH bound and part of what it asked for is not on it"

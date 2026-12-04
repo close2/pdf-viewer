@@ -726,6 +726,7 @@ fn whose_defect(report: &Unsupported) -> Option<(Whose, &'static str)> {
         ),
         Unsupported::LimitReached { .. }
         | Unsupported::ListBytes { .. }
+        | Unsupported::ResidentBytes { .. }
         | Unsupported::SpotColourantsWithoutAPlane { .. } => {
             (Whose::NeitherOne, "a bound this program set")
         }

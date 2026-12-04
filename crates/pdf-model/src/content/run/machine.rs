@@ -120,6 +120,13 @@ impl Machine {
         }
     }
 
+    /// What the states `q` saved hold, as the page's resident account charged each (ADR 4488).
+    pub(super) fn saved_bytes(&self) -> usize {
+        self.stack.iter().fold(0_usize, |total, (state, _, _)| {
+            total.saturating_add(state.saved_bytes())
+        })
+    }
+
     /// What the run left open where its stream ran out.
     pub(super) fn into_leftover(self) -> Leftover {
         Leftover {

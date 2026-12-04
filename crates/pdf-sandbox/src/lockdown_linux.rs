@@ -55,6 +55,7 @@
 //! the Landlock domain and inside the seccomp filter, which is the weaker of the two arrangements
 //! and not one this crate offers.
 
+use crate::INTERPRETER_ADDRESS_SPACE_LIMIT;
 use crate::lockdown::{Confinement, LandlockLevel, LockdownError, Profile, SystemCalls};
 use landlock::{
     ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible as _, RulesetAttr as _,
@@ -73,17 +74,6 @@ use seccompiler::{
 /// ever reach: crossing it aborts the worker, which the parent reports as an undecodable
 /// image.
 const ADDRESS_SPACE_LIMIT: u64 = 1 << 30;
-
-/// Ceiling on an interpreter's address space, in bytes.
-///
-/// Four times the decoder's, and the multiplier is derived rather than chosen. A rasteriser is
-/// asked for a whole page at a whole magnification, and `viewer_core`'s own `MAX_PIXELS` bounds
-/// one at 2²⁸ pixels — which is [`ADDRESS_SPACE_LIMIT`] exactly, in RGBA, for the raster alone.
-/// Beside it live the document's bytes, the display list, the glyph outlines and a rasteriser's
-/// scratch sheet on every core, so a ceiling equal to the pixel budget would refuse pages the
-/// viewer permits. Four gibibytes leaves room for all of that and is still a bound: a document
-/// that reaches it has asked for more than any page needs.
-const INTERPRETER_ADDRESS_SPACE_LIMIT: u64 = 4 << 30;
 
 /// Ceiling on a script worker's address space, in bytes.
 ///

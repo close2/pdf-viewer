@@ -107,6 +107,22 @@ mod region;
 pub mod untrusted;
 mod worker;
 
+/// Ceiling on an interpreter's address space, in bytes.
+///
+/// Four times the decoder's, and the multiplier is derived rather than chosen. A rasteriser is
+/// asked for a whole page at a whole magnification, and `viewer_core`'s own `MAX_PIXELS` bounds
+/// one at 2²⁸ pixels — which is the decoder's ceiling exactly, in RGBA, for the raster alone.
+/// Beside it live the document's bytes, the display list, the glyph outlines and a rasteriser's
+/// scratch sheet on every core, so a ceiling equal to the pixel budget would refuse pages the
+/// viewer permits. Four gibibytes leaves room for all of that and is still a bound: a document
+/// that reaches it has asked for more than any page needs.
+///
+/// Public because what runs under it divides it: `pdf_model`'s resident account takes its total
+/// from this figure less a stated headroom (ADR 4485), so that a page the worker cannot hold is
+/// refused by name before the kernel ends the worker. Installed on Linux only; elsewhere it is the
+/// figure the account is derived from all the same.
+pub const INTERPRETER_ADDRESS_SPACE_LIMIT: u64 = 4 << 30;
+
 // The processor-time allowance a host waits for a confined worker's answer under (ADR 3133), public
 // because `pdf-media-worker`'s host waits for its worker the way this crate waits for its own.
 pub use clock::{Allowance, Ended};
