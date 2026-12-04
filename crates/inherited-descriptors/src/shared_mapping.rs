@@ -46,6 +46,21 @@ impl Reader {
         Ok(Self { map })
     }
 
+    /// [`Self::map`], with every page of the mapping faulted in by the kernel before this returns
+    /// (`MAP_POPULATE`), for a mapping read whole at once: one walk of the object's pages in the
+    /// kernel instead of a fault a page as the copy reaches it (ADR 4502).
+    ///
+    /// # Errors
+    ///
+    /// The kernel's, where the mapping is refused.
+    pub fn map_populated(object: BorrowedFd<'_>, length: usize) -> io::Result<Self> {
+        let map = memmap2::MmapOptions::new()
+            .len(length)
+            .populate()
+            .map_raw_read_only(object.as_raw_fd())?;
+        Ok(Self { map })
+    }
+
     /// The mapping's length in bytes.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -108,6 +123,20 @@ impl Writer {
     /// The kernel's, where the mapping is refused.
     pub fn map(object: RawFd, length: usize) -> io::Result<Self> {
         let map = memmap2::MmapOptions::new().len(length).map_raw(object)?;
+        Ok(Self { map })
+    }
+
+    /// [`Self::map`], with every page of the mapping allocated and faulted in by the kernel before
+    /// this returns (`MAP_POPULATE`), for a mapping written whole at once (ADR 4502).
+    ///
+    /// # Errors
+    ///
+    /// The kernel's, where the mapping is refused.
+    pub fn map_populated(object: RawFd, length: usize) -> io::Result<Self> {
+        let map = memmap2::MmapOptions::new()
+            .len(length)
+            .populate()
+            .map_raw(object)?;
         Ok(Self { map })
     }
 

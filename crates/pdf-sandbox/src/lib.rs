@@ -69,9 +69,10 @@
 //! dependencies carry it (ADR 2138), and `zune-jpeg`, which decodes `DCTDecode`, carries `unsafe`
 //! of its own — so a process that turns the worker off runs that code over a document's bytes in
 //! itself. `pdf-model` runs `zune-jpeg` in place whatever the flag says, through
-//! [`jpeg::decode_in_place`]: the worker decodes in bands on threads and answers through a region
-//! (ADRs 4303, 4304, 4321), and that route measured outside the page turn's bands, so what is built
-//! next is `doc/questions/Q1727` (ADR 4323).
+//! [`jpeg::decode_in_place`]: the worker decodes in bands on threads and answers through a region it
+//! keeps across requests (ADRs 4303, 4304, 4321, 4503), and that route still measures outside the
+//! page turn's bands (ADRs 4323, 4504). `doc/questions/A1727` orders what is built next: the decode
+//! written straight into the region, then a small pool of workers.
 //!
 //! # The one encoder
 //!
@@ -491,6 +492,10 @@ struct Connection {
     #[cfg(not(unix))]
     pending: Vec<u8>,
     confinement: Confinement,
+    /// The region kept from the last request that had one, sent again beside the next while it is
+    /// large enough, so that its pages are allocated once (`region`, ADR 4503).
+    #[cfg(target_os = "linux")]
+    kept: Option<region::Region>,
 }
 
 /// A handle to the sandboxed decoder.
@@ -780,6 +785,8 @@ impl Connection {
             threads,
             from_worker,
             confinement: Confinement::NONE,
+            #[cfg(target_os = "linux")]
+            kept: None,
         };
         // Windows: the pipe moves onto a thread that owns it, because a read has to be
         // interruptible and only a channel's own timeout can interrupt one here.
@@ -872,18 +879,18 @@ impl Connection {
         let allowance = Allowance::start_on(self.child.id(), bounds.processor, self.threads);
 
         #[cfg(target_os = "linux")]
-        let region = Self::region_for(request, bounds)?;
+        let region = self.region_for(request, bounds)?;
         #[cfg(target_os = "linux")]
         let encoded = protocol::encode_request_beside(
             request,
-            region.as_ref().map_or(0, |region| {
-                u64::try_from(region.length()).unwrap_or(u64::MAX)
-            }),
+            region
+                .as_ref()
+                .map_or(0, |(_, asked)| u64::try_from(*asked).unwrap_or(u64::MAX)),
         );
         #[cfg(not(target_os = "linux"))]
         let encoded = protocol::encode_request(request);
         #[cfg(target_os = "linux")]
-        let sent = self.send(&encoded, region.as_ref());
+        let sent = self.send(&encoded, region.as_ref().map(|(region, _)| region));
         #[cfg(not(target_os = "linux"))]
         let sent = self
             .to_worker
@@ -910,6 +917,12 @@ impl Connection {
         self.read_exactly(&mut payload, &allowance)?;
         let expected = JpegAnswer::of(request);
         if !shape.in_region {
+            // An answer framed on the pipe — a refusal, or a bulk past its region — leaves the
+            // region as it was, and it is kept for the next request.
+            #[cfg(target_os = "linux")]
+            if let Some((region, _)) = region.filter(|(region, _)| region.is_kept()) {
+                self.kept = Some(region);
+            }
             let decoded = protocol::parse_response(shape, &payload)?;
             if let Some(expected) = expected {
                 expected.holds_decoded(&decoded)?;
@@ -917,7 +930,7 @@ impl Connection {
             return Ok(decoded);
         }
         #[cfg(target_os = "linux")]
-        if let Some(region) = region {
+        if let Some((region, asked)) = region {
             let (head, bulk) = protocol::region_length(&payload)?;
             // Held to the request before the region is mapped or a byte of it read.
             if let Some(expected) = expected {
@@ -931,23 +944,31 @@ impl Connection {
                 };
                 expected.holds(grid, components, bulk)?;
             }
-            return protocol::parse_response_with(shape, head, Some(region.take(bulk)?));
+            let samples = region.take(asked, bulk)?;
+            if region.is_kept() {
+                self.kept = Some(region);
+            }
+            return protocol::parse_response_with(shape, head, Some(samples));
         }
         Err(SandboxError::Malformed {
             detail: "an answer in a region to a request sent with none".to_owned(),
         })
     }
 
-    /// The region a request's raster goes back in, or `None` where it is answered through the
-    /// pipe (ADR 4304): a `DCTDecode` frame's, sized from its header to what the parent will
-    /// accept, the most a raster of that grid can take. JBIG2 and JPEG 2000 answers stay on the
-    /// pipe, the measurement having asked nothing of them yet; the protocol carries the bulk of
-    /// any answer, so moving one is this function's alone.
+    /// The region a request's raster goes back in, with the bytes of it the answer may fill, or
+    /// `None` where it is answered through the pipe (ADR 4304): a `DCTDecode` frame's, sized from
+    /// its header to what the parent will accept, the most a raster of that grid can take. JBIG2
+    /// and JPEG 2000 answers stay on the pipe, the measurement having asked nothing of them yet;
+    /// the protocol carries the bulk of any answer, so moving one is this function's alone.
+    ///
+    /// The kept region is taken where it is large enough, and a new one made where it is not,
+    /// which replaces it once read (ADR 4503).
     #[cfg(target_os = "linux")]
     fn region_for(
+        &mut self,
         request: &Request<'_>,
         bounds: Bounds,
-    ) -> Result<Option<region::Region>, SandboxError> {
+    ) -> Result<Option<(region::Region, usize)>, SandboxError> {
         let Request::Jpeg { data, output, .. } = request else {
             return Ok(None);
         };
@@ -958,7 +979,10 @@ impl Connection {
         else {
             return Ok(None);
         };
-        region::Region::create(length).map(Some)
+        match self.kept.take() {
+            Some(kept) if kept.capacity() >= length => Ok(Some((kept, length))),
+            _ => region::Region::create(length).map(|made| Some((made, length))),
+        }
     }
 
     /// Writes a request, the region's descriptor beside its first bytes where there is one.

@@ -14,9 +14,10 @@
 //! dictionary decides: the colour key, the matte, the colour space.
 //!
 //! **`pdf-model` still decodes in place, through [`decode_in_place`]**, because the crossing measured
-//! outside the page turn's bands (ADRs 4283, 4323). The worker decodes in the same bands on a pool of
-//! its own, every frame cut at its rows where it has no restart intervals, and answers through a
-//! sealed region (ADRs 4303, 4304, 4321); what is built next is `doc/questions/Q1727`.
+//! outside the page turn's bands (ADRs 4283, 4323, 4504). The worker decodes in the same bands on a
+//! pool of its own, every frame cut at its rows where it has no restart intervals, and answers
+//! through a region it keeps across requests (ADRs 4303, 4304, 4321, 4503); what is built next is
+//! the decode written straight into that region, then the pool `doc/questions/A1727` names.
 
 pub(crate) mod cut;
 pub(crate) mod restart;
@@ -1163,7 +1164,8 @@ pub(crate) fn worker_samples(data: &[u8]) -> Option<u64> {
 
 /// Decodes `data` in this process under [`crate::REQUEST_TIMEOUT`] of a kept thread's processor
 /// time ([`crate::run_here_within`]), in bands where its markers admit them: the route `pdf-model`
-/// takes for every `DCTDecode` image until `doc/questions/Q1727` is answered (ADRs 4283, 4323).
+/// takes for every `DCTDecode` image until the worker's route measures inside the turn's bands
+/// (`doc/questions/A1727`; ADRs 4283, 4323, 4504).
 ///
 /// The same decode the worker runs, with no copy of the codestream: the thread shares `data`. A
 /// caller that is one of `rayon`'s threads runs the pool's other work while it waits, because the

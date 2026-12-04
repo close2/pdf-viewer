@@ -74,6 +74,10 @@ pub struct ReaderWords {
     /// The bytes [`DOCUMENT_MEMO`] named, the last one typed where it was typed twice; `None`
     /// where it was not, which is `pdf_model::content::MEMO_BUDGET` (ADR 4171).
     pub document_memo: Option<usize>,
+    /// The proxy [`crate::submit::reach::PROXY`] named, the last one typed where it was typed
+    /// twice: the requests a document chooses go through it once a person agreed to each. Not a
+    /// command sent at launch — the window's submitter holds it (`doc/questions/A1845`, ADR 4501).
+    pub proxy: Option<crate::submit::reach::Proxy>,
 }
 
 /// The word a person types to be named on the annotations they add — ISO 32000-2 §12.5.6.2,
@@ -172,9 +176,9 @@ impl ReaderWords {
          [--scripts off|ask|warn|on] [--archive <target>:<profile>] \
          [--archive-profiles <dir>] [--recipient-certificate <file>] \
          [--recipient-key <file>] [--accept-phased-out-suites] [--real-time-revocation] \
-         [--annotation-author <name>] [--document-memo <MiB>]";
+         [--annotation-author <name>] [--document-memo <MiB>] [--proxy <http://host:port>]";
 
-    /// Takes `word` if it is one of the seventeen, reading the value after it from `rest`.
+    /// Takes `word` if it is one of the eighteen, reading the value after it from `rest`.
     ///
     /// `Ok(false)` where `word` is none of them, which leaves it to the window's own parser.
     ///
@@ -255,6 +259,12 @@ impl ReaderWords {
                 .map(|value| value.into().to_string_lossy().into_owned())
                 .ok_or_else(|| format!("{SCRIPTS} wants one of off, ask, warn, on"))?;
             self.scripts = scripts(&level)?;
+        } else if word == crate::submit::reach::PROXY {
+            let value = rest
+                .next()
+                .map(|value| value.into().to_string_lossy().into_owned())
+                .ok_or_else(|| format!("{} wants http://host:port", crate::submit::reach::PROXY))?;
+            self.proxy = Some(crate::submit::reach::proxy(&value)?);
         } else if word == ANNOTATION_AUTHOR {
             self.annotation_author = Some(
                 rest.next()
@@ -527,6 +537,34 @@ mod tests {
         assert!(complaint.contains("off, ask, warn, on"), "{complaint}");
         let complaint = read(&["--scripts"]).expect_err("a level is wanted");
         assert!(complaint.contains("--scripts wants"), "{complaint}");
+    }
+
+    /// The proxy word keeps the last proxy typed for the window's submitter and sends no command;
+    /// only an `http` or `https` proxy is taken (`doc/questions/A1845`, ADR 4501).
+    #[test]
+    fn the_proxy_word_is_kept_for_the_submitter_and_sends_no_command() {
+        let (words, left) = read(&[
+            "--proxy",
+            "http://first.example:3128",
+            "doc.pdf",
+            "--proxy",
+            "http://127.0.0.1:8080",
+        ])
+        .expect("two proxies");
+        assert_eq!(
+            words
+                .proxy
+                .as_ref()
+                .map(crate::submit::reach::Proxy::reached),
+            Some("127.0.0.1:8080")
+        );
+        assert_eq!(left, ["doc.pdf"]);
+        assert_eq!(words.commands().commands.len(), 7);
+        assert!(read(&["doc.pdf"]).expect("a document").0.proxy.is_none());
+        let complaint = read(&["--proxy", "socks4://127.0.0.1:1080"]).expect_err("not http");
+        assert!(complaint.starts_with("--proxy socks4"), "{complaint}");
+        let complaint = read(&["--proxy"]).expect_err("a proxy is wanted");
+        assert!(complaint.contains("--proxy wants"), "{complaint}");
     }
 
     /// The memo word takes whole mebibytes, the last typed wins, `0` is a budget of none, and

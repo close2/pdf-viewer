@@ -511,6 +511,15 @@ nothing. Step 66 of `tools/drive-windows.sh` serves one from the drive's loopbac
 fetches the copy itself and hands it to `quorra_event_policy_bind`, which says the same sentence
 (ADR 1753), and to `quorra_policy_copy`, which has its constraints enforced (ADR 3169).
 
+**A form sent, an import fetched and a policy fetched go through a proxy only where `--proxy
+http://host:port` names one** (`doc/questions/A1845`, ADR 4501). `HTTP_PROXY`, `HTTPS_PROXY` and
+`ALL_PROXY` are not read for a URL a document chose: without the word, the host is resolved here and
+an address on this machine or its network is asked about first (ADR 4436). With it, every such
+request is asked about first at every level but `refuse`, the question naming the proxy as the
+address reached, since the proxy resolves the host on its own side; a revocation location a
+certificate names never goes through it. `quorra`, `quorra-gtk` and `quorra-qt` read the word;
+`quorra-confined` takes it and sends nothing.
+
 **A measured point on a geospatial map is written in the file's display system** (Table 269's
 `/DCS`, ADR 1678): beside its latitude and longitude, in degrees where `/DCS` is geographic and as an
 easting and a northing in the system's own unit, to two places, where it is projected — in all four

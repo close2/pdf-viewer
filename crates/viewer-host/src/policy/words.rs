@@ -58,6 +58,9 @@ pub enum ReaderWord {
     /// [`DOCUMENT_MEMO`]: what each open document may keep of the images and profiles it read,
     /// in whole mebibytes, `0` for none (ADR 4171).
     DocumentMemo,
+    /// [`crate::submit::reach::PROXY`]: the proxy the requests a document chooses go through, an
+    /// `http://` or `https://` URI, replacing one stated before (ADR 4501).
+    Proxy,
 }
 
 impl ReaderWord {
@@ -75,6 +78,7 @@ impl ReaderWord {
             Self::RecipientKey => RECIPIENT_KEY,
             Self::AnnotationAuthor => crate::reader::ANNOTATION_AUTHOR,
             Self::DocumentMemo => DOCUMENT_MEMO,
+            Self::Proxy => crate::submit::reach::PROXY,
         }
     }
 }

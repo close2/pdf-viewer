@@ -95,6 +95,69 @@ impl std::fmt::Display for Found {
     }
 }
 
+/// The word a reader types to send the requests a document chooses through a proxy: `--proxy
+/// http://host:port` (`doc/questions/A1845`, ADR 4501).
+///
+/// **This program's own setting, and only it.** The `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`
+/// variables are not read for a request a document chose: a proxy resolves the host on its own
+/// side, so the address check this module makes would be of an address nothing connects to, and a
+/// variable is something this machine set for every program rather than something the reader said
+/// to this one. Unset by default, which is the checked path with no proxy at all.
+pub const PROXY: &str = "--proxy";
+
+/// A proxy the reader configured with [`PROXY`]: an HTTP `CONNECT` proxy, reached in the clear
+/// (`http://`) or over TLS (`https://`).
+///
+/// **Only those two schemes**, because each names the target to the proxy by its name and lets the
+/// proxy resolve it. A SOCKS4 proxy takes an address, which would put a lookup of this machine's
+/// own back under a request that then goes unchecked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proxy {
+    /// The URI as the reader wrote it, which is what the HTTP client is built from.
+    written: String,
+    /// `host:port`, with the scheme's port where none was written: what the question names as the
+    /// address reached. The credentials a URI may carry are not in it.
+    reached: String,
+}
+
+impl Proxy {
+    /// `host:port`: the address a request through this proxy reaches.
+    #[must_use]
+    pub fn reached(&self) -> &str {
+        &self.reached
+    }
+
+    /// The HTTP client's proxy, as [`proxy`] checked it could be built.
+    pub(crate) fn client(&self) -> Result<ureq::Proxy, ureq::Error> {
+        ureq::Proxy::new(&self.written)
+    }
+}
+
+/// The proxy [`PROXY`]'s value names, or the sentence that refuses it.
+///
+/// # Errors
+///
+/// The sentence to print where the value is not an `http://` or `https://` URI with a host.
+pub fn proxy(value: &str) -> Result<Proxy, String> {
+    let refused = |why: &str| {
+        format!("{PROXY} {value}: {why}; it wants http://host:port or https://host:port")
+    };
+    let scheme = value
+        .split_once("://")
+        .map(|(scheme, _)| scheme.to_ascii_lowercase());
+    if !matches!(scheme.as_deref(), Some("http" | "https")) {
+        return Err(refused("not an http or https proxy"));
+    }
+    let client = ureq::Proxy::new(value).map_err(|_| refused("not a URI with a host"))?;
+    if client.host().is_empty() {
+        return Err(refused("names no host"));
+    }
+    Ok(Proxy {
+        written: value.to_owned(),
+        reached: format!("{}:{}", client.host(), client.port()),
+    })
+}
+
 /// Where one transmission may connect.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reach {
@@ -104,6 +167,10 @@ pub enum Reach {
     /// The public internet and these addresses, which the person agreed to after a question that
     /// named each one's class (`crate::submit::Unreached::question`).
     Agreed(Vec<IpAddr>),
+    /// Through the proxy the reader configured, which the person agreed to after a question that
+    /// named it as the address reached (`doc/questions/A1845`, ADR 4501). The host is not
+    /// resolved here: the proxy resolves it on its own side.
+    Proxied(Proxy),
 }
 
 impl Reach {
