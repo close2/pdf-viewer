@@ -28,9 +28,11 @@
 //!   the oracle draws it by §10.7.4's pixel centres, the pixels it draws at whole job pixels under
 //!   the image's square as a clip (ADR 4470).
 //!
-//! A path drawn more than once — every glyph the page repeats, since the list holds glyphs as
-//! outlines — is one `PathGeometry` in the page's resource dictionary, referenced per use (ADR 4422
-//! point 4; section 14.2), within section 18.2's 10 000 resources.
+//! A glyph the interpretation's side table names ([`PageToWrite::glyphs`]) is a glyph of a
+//! `<Glyphs>` run over a font rebuilt from the list's outlines, so that the page keeps its text
+//! ([`super::runs`], ADRs 4422 and 4477 to 4480). Any other path drawn more than once — a glyph the
+//! table does not name, a repeated mark — is one `PathGeometry` in the page's resource dictionary,
+//! referenced per use (section 14.2), within section 18.2's 10 000 resources.
 //!
 //! # Fallbacks
 //!
@@ -54,6 +56,7 @@ use pdf_render::{
 use super::classify::{self, Construct, Link, Mitre};
 use super::markup::{colour, fill_rule_name, matrix, path_data};
 use super::names;
+use super::runs::{self, GlyphAsPath, GlyphsAsPaths, PageGlyphs, Run};
 use super::zip::{self, Entry, ZipError};
 use crate::ticket::Ticket;
 
@@ -65,6 +68,10 @@ pub struct PageToWrite<'a> {
     /// The job's resolution, at which fallbacks are drawn and against which a stroke's thinness
     /// and an image's magnification are judged.
     pub target: TargetSpec,
+    /// Which of the list's fills are glyphs, of which font and character (ADR 4422 point 2): the
+    /// fills it names are written as glyph runs over fonts rebuilt from their outlines, so that
+    /// the page keeps its text. Empty for a list whose glyphs are to stay paths.
+    pub glyphs: &'a [pdf_render::GlyphMark],
 }
 
 /// A region the oracle drew because XPS markup could not state it (ADR 4427).
@@ -91,6 +98,8 @@ pub struct Written {
     pub package: Vec<u8>,
     /// Every fallback in it, in page order.
     pub fallbacks: Vec<Fallback>,
+    /// How many glyphs went into runs, and which stayed paths, by reason (ADR 4480).
+    pub glyphs: GlyphsAsPaths,
 }
 
 /// Why a package could not be written.
@@ -140,9 +149,17 @@ pub fn write(pages: &[PageToWrite<'_>], ticket: &Ticket) -> Result<Written, Writ
     let mut fallbacks = Vec::new();
     let mut document = format!("<FixedDocument xmlns=\"{}\">", names::NAMESPACE);
     let mut images = 0_usize;
-    for (index, page) in pages.iter().enumerate() {
+    let marks: Vec<&[pdf_render::GlyphMark]> = pages.iter().map(|page| page.glyphs).collect();
+    let (fonts, tables) = runs::collect(&marks);
+    let mut glyphs = GlyphsAsPaths::default();
+    let mut fonts_used = std::collections::BTreeSet::new();
+    for ((index, page), table) in pages.iter().enumerate().zip(tables) {
         let number = index.saturating_add(1);
-        let written = PageWriter::page(index, page, &mut images)?;
+        let written = PageWriter::page(index, page, &mut images, table, &fonts.parts)?;
+        glyphs.in_runs = glyphs.in_runs.saturating_add(written.in_runs);
+        for (reason, count) in written.as_paths {
+            glyphs.as_paths.push((index, reason, count));
+        }
         let (width, height) = page_units(page.list);
         // Writing to a `String` cannot fail.
         let _ = write!(
@@ -151,6 +168,12 @@ pub fn write(pages: &[PageToWrite<'_>], ticket: &Ticket) -> Result<Written, Writ
             names::page(number)
         );
         let mut relationships = Vec::new();
+        for font in &written.fonts {
+            if let Some((name, _)) = fonts.parts.get(*font) {
+                relationships.push((names::REQUIRED_RESOURCE, name.clone()));
+                fonts_used.insert(*font);
+            }
+        }
         for (name, png) in written.images {
             relationships.push((names::REQUIRED_RESOURCE, format!("/{name}")));
             parts.push((Entry { name, data: png }, true));
@@ -201,10 +224,44 @@ pub fn write(pages: &[PageToWrite<'_>], ticket: &Ticket) -> Result<Written, Writ
         (part(names::DOCUMENT, document), false),
     ];
     package.extend(parts);
+    fonts_parts(&mut package, fonts.parts, &fonts_used);
     Ok(Written {
         package: zip::write(&package)?,
         fallbacks,
+        glyphs,
     })
+}
+
+/// Each font a page names, obfuscated (section 9.1.7.3) and named from the fixed document by a
+/// Restricted Font relationship, as its `OS/2` table's "Preview & Print" `fsType` requires
+/// (section 9.1.7.4 [M2.12]; ADR 4478). A font only regions drew from is not written.
+fn fonts_parts(
+    package: &mut Vec<(Entry, bool)>,
+    fonts: Vec<(String, Vec<u8>)>,
+    used: &std::collections::BTreeSet<usize>,
+) {
+    let mut restricted = Vec::new();
+    for (index, (name, bytes)) in fonts.into_iter().enumerate() {
+        if used.contains(&index) {
+            restricted.push((names::RESTRICTED_FONT, name.clone()));
+            package.push((
+                Entry {
+                    name: name.trim_start_matches('/').to_owned(),
+                    data: bytes,
+                },
+                false,
+            ));
+        }
+    }
+    if !restricted.is_empty() {
+        package.push((
+            Entry {
+                name: names::DOCUMENT_RELATIONSHIPS.to_owned(),
+                data: relationships_part(&restricted).into_bytes(),
+            },
+            false,
+        ));
+    }
 }
 
 fn part(name: &str, text: String) -> Entry {
@@ -225,8 +282,11 @@ fn content_types() -> String {
          <Default Extension=\"fdoc\" ContentType=\"application/vnd.ms-package.xps-fixeddocument+xml\"/>\
          <Default Extension=\"fpage\" ContentType=\"application/vnd.ms-package.xps-fixedpage+xml\"/>\
          <Default Extension=\"png\" ContentType=\"image/png\"/>\
+         <Default Extension=\"{}\" ContentType=\"{}\"/>\
          <Override PartName=\"{}\" ContentType=\"application/vnd.ms-printing.printticket+xml\"/>\
          </Types>",
+        names::FONT_EXTENSION,
+        names::OBFUSCATED_FONT,
         names::TICKET
     )
 }
@@ -260,6 +320,10 @@ struct WrittenPage {
     markup: String,
     images: Vec<(String, Vec<u8>)>,
     fallbacks: Vec<Fallback>,
+    /// The job's fonts its runs name.
+    fonts: std::collections::BTreeSet<usize>,
+    in_runs: usize,
+    as_paths: Vec<(GlyphAsPath, usize)>,
 }
 
 /// What a run of the top-level commands becomes.
@@ -293,6 +357,11 @@ struct PageWriter<'a> {
     fallbacks: Vec<Fallback>,
     shared: HashMap<u64, Vec<Shared>>,
     elements: usize,
+    table: PageGlyphs,
+    font_parts: &'a [(String, Vec<u8>)],
+    run: Option<Run>,
+    fonts: std::collections::BTreeSet<usize>,
+    in_runs: usize,
 }
 
 impl<'a> PageWriter<'a> {
@@ -300,6 +369,8 @@ impl<'a> PageWriter<'a> {
         index: usize,
         page: &PageToWrite<'a>,
         image_counter: &'a mut usize,
+        table: PageGlyphs,
+        font_parts: &'a [(String, Vec<u8>)],
     ) -> Result<WrittenPage, WriteError> {
         let first_image = *image_counter;
         let mut writer = PageWriter {
@@ -312,6 +383,11 @@ impl<'a> PageWriter<'a> {
             fallbacks: Vec::new(),
             shared: HashMap::new(),
             elements: 0,
+            table,
+            font_parts,
+            run: None,
+            fonts: std::collections::BTreeSet::new(),
+            in_runs: 0,
         };
         let plan = match classify::page_state(page.list) {
             Some(construct) => Err(construct),
@@ -333,13 +409,33 @@ impl<'a> PageWriter<'a> {
             writer.fallbacks.clear();
             writer.shared.clear();
             writer.elements = 0;
+            writer.run = None;
+            writer.fonts.clear();
+            writer.in_runs = 0;
             writer.out.clear();
             writer.whole_page(construct)?;
+        }
+        let mut as_paths: std::collections::BTreeMap<GlyphAsPath, usize> =
+            std::collections::BTreeMap::new();
+        for reason in &writer.table.refused {
+            let count = as_paths.entry(*reason).or_default();
+            *count = count.saturating_add(1);
+        }
+        let unwritten = writer
+            .table
+            .named
+            .saturating_sub(writer.table.refused.len())
+            .saturating_sub(writer.in_runs);
+        if unwritten > 0 {
+            as_paths.insert(GlyphAsPath::NotAGlyphFill, unwritten);
         }
         Ok(WrittenPage {
             markup: writer.out,
             images: writer.images,
             fallbacks: writer.fallbacks,
+            fonts: writer.fonts,
+            in_runs: writer.in_runs,
+            as_paths: as_paths.into_iter().collect(),
         })
     }
 
@@ -506,6 +602,8 @@ impl<'a> PageWriter<'a> {
             }
         }
         match command {
+            // A glyph a run carries is no geometry of the page's.
+            Command::Fill { .. } if self.table.glyph_of(command, true).is_some() => {}
             Command::Fill {
                 path, fill_rule, ..
             } => self.note(path, *fill_rule),
@@ -607,6 +705,17 @@ impl<'a> PageWriter<'a> {
             // Nothing passes an empty clip, so nothing is written for it.
             return Ok(());
         }
+        let glyph = self.table.glyph_of(command, false);
+        if let Some(glyph) = glyph.as_ref()
+            && stack.as_slice() == chain.as_slice()
+            && let Some(run) = self.run.as_mut()
+        {
+            let scale = f64::from(self.target.transform.max_stretch());
+            if run.extend(glyph.clone(), command, scale).is_ok() {
+                return Ok(());
+            }
+        }
+        self.flush_run();
         let shared = stack
             .iter()
             .zip(&chain)
@@ -616,6 +725,12 @@ impl<'a> PageWriter<'a> {
         for link in chain.iter().skip(shared) {
             self.open_clip(link.written)?;
             stack.push(*link);
+        }
+        if let Some(glyph) = glyph
+            && let Some(run) = Run::start(glyph, command)
+        {
+            self.run = Some(run);
+            return Ok(());
         }
         if let Command::Group {
             commands,
@@ -659,6 +774,22 @@ impl<'a> PageWriter<'a> {
         Ok(())
     }
 
+    /// Writes the run being gathered, if any, as a `<Glyphs>` element.
+    fn flush_run(&mut self) {
+        let Some(run) = self.run.take() else {
+            return;
+        };
+        // The run's font is an index `runs::collect` gave out of this same list, so it is
+        // always there.
+        let Some((part, _)) = self.font_parts.get(run.font()) else {
+            return;
+        };
+        self.out.push_str(&run.markup(part));
+        self.elements = self.elements.saturating_add(1);
+        self.in_runs = self.in_runs.saturating_add(run.len());
+        self.fonts.insert(run.font());
+    }
+
     /// Whether the chain ending at `clip` admits no point: one of its clips is empty.
     fn admits_nothing(&self, clip: Option<ClipId>) -> bool {
         let mut at = clip;
@@ -691,6 +822,7 @@ impl<'a> PageWriter<'a> {
     }
 
     fn close_clips(&mut self, stack: &mut Vec<Link>, keep: usize) {
+        self.flush_run();
         while stack.len() > keep {
             stack.pop();
             self.out.push_str("</Canvas>");

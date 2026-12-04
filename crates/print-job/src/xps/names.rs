@@ -40,3 +40,22 @@ pub(crate) fn page_relationships(number: usize) -> String {
 pub(crate) fn image(index: usize) -> String {
     format!("Resources/Images/{index}.png")
 }
+
+/// Table D–6's Restricted Font relationship, from the fixed document to each font whose `OS/2`
+/// `fsType` is "Preview & Print" (section 9.1.7.4, [M2.12]).
+pub(crate) const RESTRICTED_FONT: &str = "http://schemas.openxps.org/oxps/v1.0/restricted-font";
+
+/// Table D–4's content type of an obfuscated font part (section 9.1.7.3 step 3).
+pub(crate) const OBFUSCATED_FONT: &str = "application/vnd.ms-package.obfuscated-opentype";
+
+/// The extension section 9.1.7.3 step 2 recommends for an obfuscated font, by which the content
+/// types part gives every font part [`OBFUSCATED_FONT`].
+pub(crate) const FONT_EXTENSION: &str = "odttf";
+
+/// The ZIP item name of the fixed document's relationships part.
+pub(crate) const DOCUMENT_RELATIONSHIPS: &str = "Documents/1/_rels/FixedDocument.fdoc.rels";
+
+/// The part name of a font whose last segment is `segment` (`font::part_segment`).
+pub(crate) fn font(segment: &str) -> String {
+    format!("/Resources/Fonts/{segment}")
+}

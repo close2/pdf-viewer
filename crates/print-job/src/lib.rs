@@ -18,8 +18,10 @@
 //! ```
 //!
 //! No byte of the document is in the package: images are PNG of decoded samples (`image`'s one
-//! writer) and colours the oracle's sRGB ([`xps`]'s one colour writer), so that `Q1835`'s answer,
-//! whichever it is, attaches to one function each (ADR 4426).
+//! writer), colours the oracle's sRGB ([`xps`]'s one colour writer), so that `Q1835`'s answer,
+//! whichever it is, attaches to one function each (ADR 4426), and text is glyph runs over fonts this
+//! crate rebuilds from the outlines the oracle fills, never the document's font programs (ADR
+//! 4422).
 #![forbid(unsafe_code)]
 
 pub mod check;

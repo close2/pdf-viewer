@@ -154,6 +154,7 @@ fn differences(replaced: &Interpretation, whole: &Interpretation) -> Vec<&'stati
         measured_xobjects,
         language,
         text_layer,
+        glyph_marks,
         annotations,
         functions,
     } = replaced;
@@ -210,6 +211,10 @@ fn differences(replaced: &Interpretation, whole: &Interpretation) -> Vec<&'stati
     );
     differs(language == &whole.language, "§14.9.2.3's /Lang");
     differs(text_layer == &whole.text_layer, "where the codes sit");
+    differs(
+        glyph_marks == &whole.glyph_marks,
+        "the glyphs a print job writes as text",
+    );
     differs(
         annotations == &whole.annotations,
         "which glyphs each annotation placed",

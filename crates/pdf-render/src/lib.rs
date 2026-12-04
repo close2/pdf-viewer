@@ -41,6 +41,7 @@ pub mod outline;
 pub mod paint;
 pub mod press_conversion;
 pub mod program;
+pub mod provenance;
 pub mod reach;
 pub mod repeat;
 pub mod selection;
@@ -97,6 +98,7 @@ pub use paint::{
 };
 pub use press_conversion::{InkCube, PressConversion, split as split_onto_press};
 pub use program::{ProgramOperator, ProgramRange, ProgramStep, ShadingProgram};
+pub use provenance::GlyphMark;
 pub use reach::MarkBounds;
 pub use repeat::{Cell, Mark, Repeats, Tiles, repeated_subpaths, without_subpaths};
 pub use selection::{Indexed, Selection, Window};

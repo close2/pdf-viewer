@@ -386,6 +386,36 @@ impl Interpreter<'_> {
         }
     }
 
+    /// ADR 4422 point 2: the glyph just filled, its font and its readback, for a print job to
+    /// write as text. Under `Purpose::Print` alone, so a page drawn for the screen pays one
+    /// comparison a glyph for it.
+    #[cold]
+    fn note_glyph_mark(
+        &mut self,
+        show: &ShowString<'_>,
+        program: &LoadedFont,
+        at: &CodeAt,
+        outline: &std::sync::Arc<pdf_render::Path>,
+    ) {
+        let text = match at.read {
+            None => String::new(),
+            // not a repair: the piece this reader pushed for the code a moment ago, not a value
+            // the file states.
+            Some(_) if show.reversing => show.pieces.last().cloned().unwrap_or_default(),
+            // not a repair: a slice of the text this reader accumulated, not a value the file
+            // states.
+            Some(_) => self.text.get(at.start..).unwrap_or_default().to_owned(),
+        };
+        self.glyph_marks.push(pdf_render::GlyphMark {
+            outline: std::sync::Arc::clone(outline),
+            transform: at.transform,
+            font: std::ptr::from_ref(program) as usize as u64,
+            code: at.code.value(),
+            advance: show.font.advance(at.code),
+            text,
+        });
+    }
+
     /// Step three for a code of an outline font: its outline, or one of the four reasons it
     /// has none.
     fn draw_program_code(
@@ -398,7 +428,6 @@ impl Interpreter<'_> {
     ) {
         let (state, paints, painting) = (show.state, show.paints, show.painting);
         let (code, transform, glyph_to_user) = (at.code, at.transform, at.glyph_to_user);
-        let coverage = &mut show.coverage;
 
         if let Some(outline) = program.outline(code) {
             self.show_program_glyph(
@@ -408,6 +437,10 @@ impl Interpreter<'_> {
                 text,
                 painting,
             );
+            if painting.fills && self.view.purpose() == crate::optional_content::Purpose::Print {
+                self.note_glyph_mark(show, program, at, &outline);
+            }
+            let coverage = &mut show.coverage;
             coverage.drawn = coverage.drawn.saturating_add(1);
             // The mark may be `.notdef` standing in for a glyph the evaluator would draw wrong,
             // which the page says at its end like any refusal (ADR 4027).

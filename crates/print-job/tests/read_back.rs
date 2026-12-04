@@ -96,8 +96,15 @@ fn fill(path: Path, rule: FillRule, paint: Paint) -> Command {
 /// Writes the page, reads it back, and compares; returns what was written and the comparison.
 fn round_trip(list: &DisplayList) -> (Written, ReadBack) {
     let target = target(list);
-    let written =
-        xps::write(&[PageToWrite { list, target }], &Ticket::default()).expect("the page writes");
+    let written = xps::write(
+        &[PageToWrite {
+            list,
+            target,
+            glyphs: &[],
+        }],
+        &Ticket::default(),
+    )
+    .expect("the page writes");
     let read = xps::read(&written.package, &Limits::default()).expect("the package reads back");
     assert_eq!(read.len(), 1);
     assert_eq!(read[0].page_size, list.page_size);
@@ -429,6 +436,7 @@ fn a_mark_missing_from_the_package_fails_the_check() {
         &[PageToWrite {
             list: &empty,
             target,
+            glyphs: &[],
         }],
         &Ticket::default(),
     )
@@ -447,6 +455,7 @@ fn a_damaged_package_is_refused() {
         &[PageToWrite {
             list: &list,
             target: target(&list),
+            glyphs: &[],
         }],
         &Ticket::default(),
     )
@@ -670,6 +679,7 @@ fn an_image_finer_than_the_job_is_reduced_to_it() {
         &[PageToWrite {
             list: &list,
             target,
+            glyphs: &[],
         }],
         &Ticket::default(),
     )

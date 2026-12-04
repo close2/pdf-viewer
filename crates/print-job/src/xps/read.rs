@@ -90,6 +90,34 @@ pub enum ReadError {
     /// A page's clip or soft mask table is full.
     #[error("a page's clip or mask table is full")]
     Table,
+    /// A font part (ADR 4422).
+    #[error("the font {part} does not read: {reason}")]
+    Font {
+        /// Which part.
+        part: String,
+        /// What the font reader said.
+        reason: crate::xps::FontError,
+    },
+}
+
+/// One glyph of a `<Glyphs>` run read back: the text its cluster carries and where it stands.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadGlyph {
+    /// The UTF-16 code units of `UnicodeString` its cluster maps to it, empty for a glyph after
+    /// the first of its cluster and for a run with no `UnicodeString`.
+    pub text: String,
+    /// The centre of the glyph's outline (its origin where the outline is empty), in the list's
+    /// space: where check 1 asks whether a field's text stands inside the field.
+    pub centre: pdf_render::Point,
+}
+
+/// A page read back: its list, and the text of its glyph runs in the order the page drew them.
+#[derive(Debug, Clone)]
+pub struct ReadPage {
+    /// The page's commands.
+    pub list: DisplayList,
+    /// Every glyph of every `<Glyphs>` run on it.
+    pub glyphs: Vec<ReadGlyph>,
 }
 
 /// A part's XML as a tree: the element's local name (with any `x:` prefix kept, as `x:Key`),
@@ -139,6 +167,18 @@ impl Element {
 /// [`ReadError`]: a container, part, element, attribute or image the writer does not make, or a
 /// package past `limits`.
 pub fn read(bytes: &[u8], limits: &Limits) -> Result<Vec<DisplayList>, ReadError> {
+    Ok(read_pages(bytes, limits)?
+        .into_iter()
+        .map(|page| page.list)
+        .collect())
+}
+
+/// [`read()`], with each page's glyph runs' text beside its list.
+///
+/// # Errors
+///
+/// As [`read()`]'s.
+pub fn read_pages(bytes: &[u8], limits: &Limits) -> Result<Vec<ReadPage>, ReadError> {
     let parts: HashMap<String, Vec<u8>> = zip::read(bytes, limits.package_bytes)?
         .into_iter()
         .map(|entry| (format!("/{}", entry.name), entry.data))
@@ -164,6 +204,44 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Vec<DisplayList>, ReadError
         .ok_or_else(|| ReadError::Missing("a DocumentReference".to_owned()))?;
     let document = part(&resolve(&sequence_name, document_name))?;
     let document_name = resolve(&sequence_name, document_name);
+    let fonts: std::cell::RefCell<HashMap<String, Arc<super::font::ReadFont>>> =
+        std::cell::RefCell::default();
+    let font = |name: &str| -> Result<Arc<super::font::ReadFont>, ReadError> {
+        if let Some(found) = fonts.borrow().get(name) {
+            return Ok(Arc::clone(found));
+        }
+        let font_error = |reason| ReadError::Font {
+            part: name.to_owned(),
+            reason,
+        };
+        let mut data = parts
+            .get(name)
+            .ok_or_else(|| ReadError::Missing(name.to_owned()))?
+            .clone();
+        // Section 9.1.7.3's consumer step 1 reads the content type; this writer gives every font
+        // part the obfuscated type by its extension, and a package that says otherwise is not
+        // its own.
+        let types = part(names::CONTENT_TYPES)?;
+        let obfuscated = types.children.iter().any(|entry| {
+            entry.name == "Default"
+                && entry.attribute("Extension") == Some(names::FONT_EXTENSION)
+                && entry.attribute("ContentType") == Some(names::OBFUSCATED_FONT)
+        });
+        let guid = super::font::guid_of(name)
+            .filter(|_| obfuscated && name.ends_with(names::FONT_EXTENSION))
+            .ok_or_else(|| {
+                font_error(crate::xps::FontError(
+                    "a part name that is not an obfuscated font's",
+                ))
+            })?;
+        // Section 9.1.7.3's consumer step 2c.
+        super::font::obfuscate(&mut data, guid);
+        let read = Arc::new(super::font::read(&data, limits.elements).map_err(font_error)?);
+        fonts
+            .borrow_mut()
+            .insert(name.to_owned(), Arc::clone(&read));
+        Ok(read)
+    };
     let mut lists = Vec::new();
     for content in &document.children {
         if content.name != "PageContent" {
@@ -179,7 +257,8 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Vec<DisplayList>, ReadError
             crate::image::decode(data, limits.image_bytes)
                 .map_err(|reason| ReadError::Image { part: name, reason })
         };
-        lists.push(PageReader::read(&page, &images)?);
+        let page_fonts = |uri: &str| font(&resolve(&page_name, uri));
+        lists.push(PageReader::read(&page, &images, &page_fonts)?);
     }
     Ok(lists)
 }
@@ -226,16 +305,15 @@ fn parse(name: &str, data: &[u8], limits: &Limits) -> Result<Element, ReadError>
                 value,
                 ..
             } => {
-                if value.as_str().contains('&') {
-                    return Err(xml_error("an entity reference".to_owned()));
-                }
+                let value = markup::unescape(value.as_str())
+                    .ok_or_else(|| xml_error("an entity reference".to_owned()))?;
                 let key = if prefix.is_empty() {
                     local.as_str().to_owned()
                 } else {
                     format!("{}:{}", prefix.as_str(), local.as_str())
                 };
                 if let Some(element) = stack.last_mut() {
-                    element.attributes.push((key, value.as_str().to_owned()));
+                    element.attributes.push((key, value));
                 }
             }
             xmlparser::Token::ElementEnd { end, .. } => {
@@ -268,14 +346,23 @@ fn parse(name: &str, data: &[u8], limits: &Limits) -> Result<Element, ReadError>
 /// Decodes an image part by its `ImageSource`.
 type Images<'a> = dyn Fn(&str) -> Result<(u32, u32, Vec<u8>), ReadError> + 'a;
 
+/// Reads a font part by a run's `FontUri`.
+type Fonts<'a> = dyn Fn(&str) -> Result<Arc<super::font::ReadFont>, ReadError> + 'a;
+
 struct PageReader<'a> {
     list: DisplayList,
     resources: HashMap<String, (FillRule, Arc<Path>)>,
     images: &'a Images<'a>,
+    fonts: &'a Fonts<'a>,
+    glyphs: Vec<ReadGlyph>,
 }
 
 impl<'a> PageReader<'a> {
-    fn read(page: &Element, images: &'a Images<'a>) -> Result<DisplayList, ReadError> {
+    fn read(
+        page: &Element,
+        images: &'a Images<'a>,
+        fonts: &'a Fonts<'a>,
+    ) -> Result<ReadPage, ReadError> {
         if page.name != "FixedPage" {
             return Err(ReadError::Unexpected(page.name.clone()));
         }
@@ -296,6 +383,8 @@ impl<'a> PageReader<'a> {
             list: DisplayList::new(Size::new(points("Width")?, points("Height")?)),
             resources: HashMap::new(),
             images,
+            fonts,
+            glyphs: Vec::new(),
         };
         let mut root = None;
         for child in &page.children {
@@ -335,7 +424,10 @@ impl<'a> PageReader<'a> {
         for command in commands {
             reader.list.push(command);
         }
-        Ok(reader.list)
+        Ok(ReadPage {
+            list: reader.list,
+            glyphs: reader.glyphs,
+        })
     }
 
     fn resources(&mut self, element: &Element) -> Result<(), ReadError> {
@@ -397,6 +489,7 @@ impl<'a> PageReader<'a> {
     ) -> Result<(), ReadError> {
         match element.name.as_str() {
             "Path" => out.push(self.path(element, clip, None)?),
+            "Glyphs" => self.glyph_run(element, clip, out)?,
             "Canvas" if element.attribute("Opacity").is_some() => {
                 element.only(&["Opacity"])?;
                 let alpha = number(element.required("Opacity")?)?;
@@ -437,6 +530,110 @@ impl<'a> PageReader<'a> {
                 }
             }
             other => return Err(ReadError::Unexpected(other.to_owned())),
+        }
+        Ok(())
+    }
+
+    /// A `<Glyphs>` run back into one fill per glyph, by the construction `runs` states: each
+    /// glyph's outline from the font part, its transform the run's `RenderTransform` times the em
+    /// size with y flipped back, moved along the baseline by the advances before it.
+    fn glyph_run(
+        &mut self,
+        element: &Element,
+        clip: Option<ClipId>,
+        out: &mut Vec<Command>,
+    ) -> Result<(), ReadError> {
+        element.only(&[
+            "FontUri",
+            "FontRenderingEmSize",
+            "OriginX",
+            "OriginY",
+            "RenderTransform",
+            "Fill",
+            "Opacity",
+            "UnicodeString",
+            "Indices",
+        ])?;
+        if element.required("OriginX")? != "0" || element.required("OriginY")? != "0" {
+            return Err(ReadError::Unexpected(
+                "a run whose origin is not its transform's".to_owned(),
+            ));
+        }
+        let font = (self.fonts)(element.required("FontUri")?)?;
+        let em: f64 = element
+            .required("FontRenderingEmSize")?
+            .parse()
+            .map_err(|_| markup::syntax("an em size", "FontRenderingEmSize"))?;
+        if !em.is_normal() || em < 0.0 {
+            return Err(ReadError::Syntax(markup::syntax(
+                "an em size",
+                "FontRenderingEmSize",
+            )));
+        }
+        let render = parse_matrix(element.required("RenderTransform")?)?;
+        let opacity = element.attribute("Opacity").map_or(Ok(1.0), number)?;
+        let paint = Paint::Solid(parse_colour(element.required("Fill")?, opacity)?);
+        let unicode: Vec<u16> = element
+            .attribute("UnicodeString")
+            .map_or("", |text| text.strip_prefix("{}").unwrap_or(text))
+            .encode_utf16()
+            .collect();
+        let has_text = element.attribute("UnicodeString").is_some();
+        let mut along = 0.0_f64;
+        let mut units = unicode.iter();
+        let mut left_in_cluster = 0_usize;
+        for (index, entry) in element.required("Indices")?.split(';').enumerate() {
+            let bad = || ReadError::Syntax(markup::syntax("a glyph index", entry));
+            let (cluster, glyph, advance) = glyph_mapping(entry).ok_or_else(bad)?;
+            if cluster.is_some() && left_in_cluster > 0 {
+                return Err(bad());
+            }
+            let outline = font.outlines.get(glyph).ok_or_else(bad)?;
+            // The cluster this glyph opens, or the one it continues.
+            let mut text = String::new();
+            if left_in_cluster == 0 {
+                let (code_units, glyphs) = cluster.unwrap_or((1, 1));
+                if has_text {
+                    let taken: Vec<u16> = units.by_ref().take(code_units).copied().collect();
+                    if taken.len() != code_units {
+                        return Err(bad());
+                    }
+                    text = String::from_utf16(&taken).map_err(|_| bad())?;
+                }
+                left_in_cluster = glyphs;
+            } else if cluster.is_some() {
+                return Err(bad());
+            }
+            left_in_cluster = left_in_cluster.saturating_sub(1);
+            let transform = glyph_transform(render, em, along);
+            let centre = centre_of(outline, transform);
+            self.glyphs.push(ReadGlyph { text, centre });
+            if !outline.commands().is_empty() {
+                out.push(Command::Fill {
+                    path: Arc::clone(outline),
+                    transform,
+                    fill_rule: FillRule::NonZero,
+                    paint: paint.clone(),
+                    clip,
+                    mask: None,
+                    blend: BlendMode::Normal,
+                });
+            }
+            if !advance.is_empty() {
+                let step: f64 = advance.parse().map_err(|_| bad())?;
+                if !step.is_finite() || step < 0.0 {
+                    return Err(bad());
+                }
+                along += step / 100.0;
+            }
+            if index >= markup::MOST_POINTS {
+                return Err(ReadError::PastLimits("a glyph run".to_owned()));
+            }
+        }
+        if left_in_cluster > 0 || units.next().is_some() {
+            return Err(ReadError::Unexpected(
+                "a run whose clusters do not cover its text".to_owned(),
+            ));
         }
         Ok(())
     }
@@ -649,6 +846,61 @@ fn pen(element: &Element) -> Result<Stroke, ReadError> {
         dash_array,
         dash_phase,
     })
+}
+
+/// A cluster mapping `(code units, glyphs)` where one is stated, a glyph index and its advance.
+type GlyphMapping<'a> = (Option<(usize, usize)>, usize, &'a str);
+
+/// A glyph's transform from its run's: `RenderTransform` times the em size with y flipped back,
+/// moved `along` ems down the baseline (`runs` states the construction).
+fn glyph_transform(render: Transform, em: f64, along: f64) -> Transform {
+    let [m11, m12, m21, m22] = [render.a, render.b, render.c, render.d].map(f64::from);
+    let x = along * em;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the writer's f32s, scaled by a power of two and moved along the baseline"
+    )]
+    let transform = Transform::new(
+        (m11 * em) as f32,
+        (m12 * em) as f32,
+        (-m21 * em) as f32,
+        (-m22 * em) as f32,
+        (f64::from(render.e) + m11 * x) as f32,
+        (f64::from(render.f) + m12 * x) as f32,
+    );
+    transform
+}
+
+/// Where check 1 places a glyph: the centre of its outline's box, or its origin where it has none.
+fn centre_of(outline: &Path, transform: Transform) -> pdf_render::Point {
+    outline
+        .hull()
+        .map_or(pdf_render::Point::new(transform.e, transform.f), |hull| {
+            transform.apply(pdf_render::Point::new(
+                f32::midpoint(hull.min.x, hull.max.x),
+                f32::midpoint(hull.min.y, hull.max.y),
+            ))
+        })
+}
+
+/// One entry of section 12.1.3's `Indices` as the writer states it: an optional cluster mapping
+/// `(k:n)` of nonzero counts, a glyph index, and an optional advance.
+fn glyph_mapping(entry: &str) -> Option<GlyphMapping<'_>> {
+    let (cluster, rest) = match entry.strip_prefix('(') {
+        Some(rest) => {
+            let (inside, rest) = rest.split_once(')')?;
+            let (code_units, glyphs) = inside.split_once(':').unwrap_or((inside, "1"));
+            let code_units: usize = code_units.parse().ok()?;
+            let glyphs: usize = glyphs.parse().ok()?;
+            if code_units == 0 || glyphs == 0 {
+                return None;
+            }
+            (Some((code_units, glyphs)), rest)
+        }
+        None => (None, entry),
+    };
+    let (glyph, advance) = rest.split_once(',').unwrap_or((rest, ""));
+    Some((cluster, glyph.parse().ok()?, advance))
 }
 
 #[cfg(test)]

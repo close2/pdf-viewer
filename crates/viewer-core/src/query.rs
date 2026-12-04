@@ -1028,6 +1028,10 @@ pub struct PrintPage {
     pub page: usize,
     /// Its marks, resolution-independent.
     pub list: std::sync::Arc<pdf_render::DisplayList>,
+    /// Which of [`Self::list`]'s fills are glyphs, of which font and character (ADR 4422 point
+    /// 2): what lets a spool that states text, such as `print_job`'s XPS, write glyph runs that
+    /// keep it.
+    pub glyphs: std::sync::Arc<[pdf_render::GlyphMark]>,
     /// The raster to draw them onto, at the job's resolution.
     ///
     /// `None` where this page's marks would need more pixels than `crate::MAX_PIXELS` allows at

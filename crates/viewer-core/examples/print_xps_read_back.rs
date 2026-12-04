@@ -7,8 +7,9 @@
 //! ```
 //!
 //! Prints one line a page — its fallbacks' area and constructs, the read-back's largest channel
-//! difference and the oracle's inked pixels it lost — then the package's size in bytes and the
-//! fallback area as a share of the document's pixels. The resolution defaults to 300 dpi, the
+//! difference, the oracle's inked pixels it lost, and check 1 on the read-back's text (ADR 4422)
+//! — then the package's size in bytes, the fallback area as a share of the document's pixels, and
+//! the glyphs written as runs and those that stayed paths, by reason. The resolution defaults to 300 dpi, the
 //! column RFC 0017 §2.3 prices the raster routes at.
 #![expect(
     clippy::expect_used,
@@ -60,17 +61,18 @@ fn main() {
         .map(|page| print_job::xps::PageToWrite {
             list: &page.list,
             target: page.target.expect("the page fits the job's resolution"),
+            glyphs: &page.glyphs,
         })
         .collect();
     let written = print_job::xps::write(&to_write, &print_job::ticket::Ticket::default())
         .expect("the job writes");
-    let read = print_job::xps::read(&written.package, &print_job::xps::Limits::default())
+    let read = print_job::xps::read_pages(&written.package, &print_job::xps::Limits::default())
         .expect("the package reads back");
     let mut all_pixels = 0_u64;
     let mut fallback_pixels = 0_u64;
     for (index, (page, back)) in to_write.iter().zip(&read).enumerate() {
-        let compared =
-            print_job::check::read_back(page.list, back, page.target).expect("both pages draw");
+        let compared = print_job::check::read_back(page.list, &back.list, page.target)
+            .expect("both pages draw");
         let fallbacks: Vec<_> = written
             .fallbacks
             .iter()
@@ -93,9 +95,10 @@ fn main() {
             })
             .collect();
         let fields = pages[index].fields.len();
+        let text_lost = text_lost(&pages[index], back);
         println!(
             "page {}: fallback {area} px of {} ({:.1} %) {constructs:?}; read-back max {} \
-             differing {} inked {} lost {}; fields checked {fields}",
+             differing {} inked {} lost {}; fields checked {fields}, text lost {text_lost:?}",
             index.saturating_add(1),
             compared.pixels,
             100.0 * area as f64 / compared.pixels.max(1) as f64,
@@ -106,12 +109,30 @@ fn main() {
         );
     }
     println!(
-        "package {} bytes; fallback {:.2} % of {} px; {} pages",
+        "package {} bytes; fallback {:.2} % of {} px; {} pages; glyphs in runs {}, as paths {:?}",
         written.package.len(),
         100.0 * fallback_pixels as f64 / all_pixels.max(1) as f64,
         all_pixels,
-        read.len()
+        read.len(),
+        written.glyphs.in_runs,
+        written.glyphs.as_paths
     );
+}
+
+/// Check 1 on the read-back (ADR 4481): each text field's printed text against the package's
+/// glyph runs inside its widget's box.
+fn text_lost(page: &PrintPage, back: &print_job::xps::ReadPage) -> Vec<print_job::check::TextLost> {
+    let texts: Vec<print_job::check::FieldText<'_>> = page
+        .fields
+        .iter()
+        .filter(|field| field.is_text)
+        .map(|field| print_job::check::FieldText {
+            name: &field.field,
+            printed: &field.printed,
+            area: field.area,
+        })
+        .collect();
+    print_job::check::text_kept(&back.glyphs, &texts)
 }
 
 /// Answers whatever renders the events asked for, so that the viewer holds a frame.
