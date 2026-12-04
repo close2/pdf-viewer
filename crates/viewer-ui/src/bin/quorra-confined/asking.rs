@@ -62,6 +62,12 @@ pub(crate) enum Asked {
         /// the largest thing a question holds by far.
         handed: Box<viewer_host::Handed>,
     },
+    /// A request whose host resolved to an address on this machine or its network, which a `yes`
+    /// sends again to those addresses (`doc/questions/A1755`, ADR 4436).
+    Reach {
+        /// The request, and the addresses the question names.
+        unreached: Box<viewer_host::submit::Unreached>,
+    },
     /// Table Annex O.4's `fdf`, or §12.7.6.4's file, named by an absolute URI, which a `yes`
     /// fetches (ADR 2076).
     Fetch {
@@ -194,6 +200,12 @@ impl Host {
                 );
                 self.dispatch(Command::Unanswered { document });
             }
+            Asked::Reach { unreached } => {
+                eprintln!("{}", unreached.declined(why));
+                if let Some(command) = unreached.ended() {
+                    self.dispatch(command);
+                }
+            }
             Asked::Fetch { url, .. } => {
                 eprintln!("{}", viewer_host::fetch_note(&url, Some(why)));
                 self.dispatch(Command::Supply {
@@ -269,6 +281,13 @@ impl Host {
                     viewer_host::policy::submission_note(&submission, Some(&you_did_not()))
                 );
                 self.dispatch(Command::Unanswered { document });
+            }
+            Asked::Reach { unreached } if proceed => self.resend(*unreached),
+            Asked::Reach { unreached } => {
+                eprintln!("{}", unreached.declined(&you_did_not()));
+                if let Some(command) = unreached.ended() {
+                    self.dispatch(command);
+                }
             }
             Asked::Fetch { document, url } if proceed => self.start_fetch(document, url, None),
             Asked::Fetch { url, .. } => {

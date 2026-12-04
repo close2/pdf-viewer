@@ -55,10 +55,25 @@
 //! [`transmit`] and by `crate::policy::may_submit` alike: rudimentary rather than a full URL
 //! grammar, each bound written beside the constant that holds it, and each failure a
 //! [`UrlRefusal`] that names the check.
+//!
+//! # Where the request may go
+//!
+//! **A URL a document chose is not let reach this machine or its network unasked**
+//! (`doc/questions/A1755`, ADR 4436). After [`check_url`], the host is resolved and every address
+//! it resolved to is checked against the reserved blocks [`reach::reserved`] names — loopback,
+//! link-local, private, unspecified and the registries' other special-purpose blocks — and the
+//! connection is made to exactly the addresses checked. A submission, an import and a signature
+//! policy that would reach one are not sent; the window asks about the address by its class
+//! ([`Reply::Ask`]), at every level but `refuse`, and sends again only to the addresses the person
+//! agreed to ([`Submitter::resend`]). A revocation location a certificate names is refused by
+//! name and never asked about, since nobody reading a document can judge a certification
+//! authority's address.
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
+
+pub mod reach;
 
 use pdf_model::action::DataFormat;
 use pdf_model::submission::{Method, Submission};
@@ -111,12 +126,40 @@ pub enum TransmitError {
         /// The check it failed.
         refusal: UrlRefusal,
     },
+    /// The host resolved to an address [`reach::Reach`] does not admit, so nothing was sent.
+    #[error(
+        "{url} was not sent: its host is {}, not an address on the public internet",
+        said(found)
+    )]
+    Reserved {
+        /// The URL as composed.
+        url: String,
+        /// Every address the host resolved to that was not admitted.
+        found: Vec<reach::Found>,
+    },
+    /// The host did not resolve.
+    #[error("{url} names a host that did not resolve: {why}")]
+    Unresolved {
+        /// The URL as composed.
+        url: String,
+        /// The resolver's reason.
+        why: String,
+    },
     /// This machine's trust store could not be read, so no server could be believed.
     #[error("this machine's certificate store could not be read: {0}")]
     TrustStore(String),
     /// The request did not complete: no connection, a TLS refusal, a timeout, an answer too large.
     #[error("{0}")]
     Network(String),
+}
+
+/// The addresses a [`TransmitError::Reserved`] names, joined for its sentence.
+fn said(found: &[reach::Found]) -> String {
+    found
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<String>>()
+        .join(" and ")
 }
 
 /// Which of [`check_url`]'s checks a URL failed, by name.
@@ -201,6 +244,12 @@ pub enum UrlRefusal {
 ///
 /// The [`UrlRefusal`] naming the first check the URL failed.
 pub fn check_url(url: &str) -> Result<(), UrlRefusal> {
+    checked_authority(url).map(|_| ())
+}
+
+/// [`check_url`]'s checks, answering the host as written (an IPv6 literal with its brackets) and
+/// the port where one is written.
+fn checked_authority(url: &str) -> Result<(&str, Option<u16>), UrlRefusal> {
     let after_scheme = url
         .split_once(':')
         .map_or("", |(_, after_scheme)| after_scheme);
@@ -215,20 +264,26 @@ pub fn check_url(url: &str) -> Result<(), UrlRefusal> {
     if authority.contains('%') {
         return Err(UrlRefusal::PercentEncoded);
     }
-    let port = if let Some(bracketed) = authority.strip_prefix('[') {
+    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
         let (literal, after) = bracketed
             .split_once(']')
             .ok_or_else(|| UrlRefusal::Ipv6(bracketed.to_owned()))?;
         literal
             .parse::<std::net::Ipv6Addr>()
             .map_err(|_| UrlRefusal::Ipv6(literal.to_owned()))?;
+        let host = authority
+            .get(..literal.len().saturating_add(2))
+            .unwrap_or(authority);
         if after.is_empty() {
-            None
+            (host, None)
         } else {
-            Some(
-                after
-                    .strip_prefix(':')
-                    .ok_or_else(|| UrlRefusal::Port(after.to_owned()))?,
+            (
+                host,
+                Some(
+                    after
+                        .strip_prefix(':')
+                        .ok_or_else(|| UrlRefusal::Port(after.to_owned()))?,
+                ),
             )
         }
     } else {
@@ -237,15 +292,19 @@ pub fn check_url(url: &str) -> Result<(), UrlRefusal> {
             None => (authority, None),
         };
         check_name(host)?;
-        port
+        (host, port)
     };
+    let mut number = None;
     if let Some(port) = port {
         // `u16::from_str` admits a leading `+`, which is no port RFC 3986 section 3.2.3 writes.
         let digits =
             !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit());
-        if !digits || port.parse::<u16>().is_err() {
-            return Err(UrlRefusal::Port(port.to_owned()));
-        }
+        number = Some(
+            port.parse::<u16>()
+                .ok()
+                .filter(|_| digits)
+                .ok_or_else(|| UrlRefusal::Port(port.to_owned()))?,
+        );
     }
     if remainder
         .chars()
@@ -253,7 +312,7 @@ pub fn check_url(url: &str) -> Result<(), UrlRefusal> {
     {
         return Err(UrlRefusal::Control);
     }
-    Ok(())
+    Ok((host, number))
 }
 
 /// [`check_url`]'s checks on a host written as a name.
@@ -307,12 +366,30 @@ pub struct Response {
 /// choice: no OpenSSL, and the certificates a person trusts are their setting rather than a list
 /// this program ships.
 ///
+/// **It goes only where `reach` admits** (`doc/questions/A1755`): the host is resolved, every
+/// address is checked, and the connection is made to those addresses and no others.
+///
 /// # Errors
 ///
-/// [`TransmitError`], where nothing was answered. An answer with any status is a [`Response`]: a
+/// [`TransmitError`], where nothing was answered — [`TransmitError::Reserved`] where the host
+/// resolved to an address `reach` does not admit. An answer with any status is a [`Response`]: a
 /// `404` is something the server *said*.
-pub fn transmit(submission: &Submission) -> Result<Response, TransmitError> {
-    let agent = checked_agent(&submission.url)?;
+pub fn transmit(submission: &Submission, reach: &reach::Reach) -> Result<Response, TransmitError> {
+    transmit_through(submission, reach, &reach::system_lookup)
+}
+
+/// [`transmit`], with the host resolved by `lookup` rather than the system's resolver — the seam a
+/// test resolves a name to an address of its choosing through.
+///
+/// # Errors
+///
+/// As [`transmit`].
+pub fn transmit_through(
+    submission: &Submission,
+    reach: &reach::Reach,
+    lookup: &reach::Lookup,
+) -> Result<Response, TransmitError> {
+    let agent = checked_agent(&submission.url, Some((reach, lookup)))?;
     let sent = match submission.method {
         Method::Get => agent.get(&submission.url).call(),
         Method::Post => agent
@@ -331,16 +408,43 @@ pub fn transmit(submission: &Submission) -> Result<Response, TransmitError> {
 /// the same bounds, and a server that answers more than a form's data could be is refused by name
 /// rather than read without end.
 ///
+/// It goes only where `reach` admits, as [`transmit`] does.
+///
 /// # Errors
 ///
 /// [`TransmitError`], where nothing was answered or the answer was over the bound.
-pub fn fetch(url: &str) -> Result<Response, TransmitError> {
-    answered(checked_agent(url)?.get(url).call())
+pub fn fetch(url: &str, reach: &reach::Reach) -> Result<Response, TransmitError> {
+    fetch_through(url, reach, &reach::system_lookup)
+}
+
+/// [`fetch`], with the host resolved by `lookup`, for [`transmit_through`]'s reason.
+///
+/// # Errors
+///
+/// As [`fetch`].
+pub fn fetch_through(
+    url: &str,
+    reach: &reach::Reach,
+    lookup: &reach::Lookup,
+) -> Result<Response, TransmitError> {
+    answered(checked_agent(url, Some((reach, lookup)))?.get(url).call())
+}
+
+/// [`fetch`] for a trusted list, whose URL is not a document's: the European Commission's list of
+/// lists, or a list that signed list names (`crate::trusted_list_fetch`). `doc/questions/A1755`
+/// is about the URLs a document chooses, so a list's host is resolved and connected to as the
+/// HTTP client does by itself, through any proxy this machine names.
+pub(crate) fn fetch_list(url: &str) -> Result<Response, TransmitError> {
+    answered(checked_agent(url, None)?.get(url).call())
 }
 
 /// The agent for one URL, after the scheme and [`check_url`] — the last place either guarantee can
-/// be made, for `crate::policy::open_uri`'s reason.
-fn checked_agent(url: &str) -> Result<ureq::Agent, TransmitError> {
+/// be made, for `crate::policy::open_uri`'s reason — and, where `reach` is given, after its host
+/// resolved to addresses `reach` admits, which the agent is then pinned to.
+fn checked_agent(
+    url: &str,
+    reach: Option<(&reach::Reach, &reach::Lookup)>,
+) -> Result<ureq::Agent, TransmitError> {
     let scheme = url
         .split_once(':')
         .map(|(scheme, _)| scheme.to_ascii_lowercase());
@@ -349,11 +453,28 @@ fn checked_agent(url: &str) -> Result<ureq::Agent, TransmitError> {
         Some("http") => false,
         _ => return Err(TransmitError::Scheme(url.to_owned())),
     };
-    check_url(url).map_err(|refusal| TransmitError::Url {
+    let (host, port) = checked_authority(url).map_err(|refusal| TransmitError::Url {
         url: url.to_owned(),
         refusal,
     })?;
-    agent(secure)
+    let Some((reach, lookup)) = reach else {
+        return agent(secure, None);
+    };
+    // RFC 9110 sections 4.2.1 and 4.2.2: port 80 for `http` and 443 for `https` where none is
+    // written.
+    let port = port.unwrap_or(if secure { 443 } else { 80 });
+    let addresses =
+        reach::resolve(host, port, reach, lookup).map_err(|unresolved| match unresolved {
+            reach::Unresolved::Lookup(why) => TransmitError::Unresolved {
+                url: url.to_owned(),
+                why,
+            },
+            reach::Unresolved::Reserved(found) => TransmitError::Reserved {
+                url: url.to_owned(),
+                found,
+            },
+        })?;
+    agent(secure, Some(addresses))
 }
 
 /// What came back, with the body read to at most [`RESPONSE_LIMIT`] bytes.
@@ -392,7 +513,15 @@ fn answered(
 /// Built per submission rather than held, because a submission is a rare act off the launch path
 /// and an agent held from startup would read the trust store before page one — `CLAUDE.md` section
 /// 2's rule. The store is read only for `https`, which is the only scheme that needs it.
-fn agent(secure: bool) -> Result<ureq::Agent, TransmitError> {
+///
+/// `pinned` is the addresses [`reach::resolve`] checked: the agent connects to them and to nothing
+/// it resolves itself, and **through no proxy**, because a proxy resolves the name on its own side
+/// and the check would then be of an address nothing connects to (ADR 4436 prices this for a
+/// reader whose network requires one).
+fn agent(
+    secure: bool,
+    pinned: Option<Vec<std::net::SocketAddr>>,
+) -> Result<ureq::Agent, TransmitError> {
     let mut config = ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
         .max_redirects(0)
@@ -421,7 +550,14 @@ fn agent(secure: bool) -> Result<ureq::Agent, TransmitError> {
                 .build(),
         );
     }
-    Ok(config.build().new_agent())
+    Ok(match pinned {
+        Some(addresses) => ureq::Agent::with_parts(
+            config.proxy(None).build(),
+            ureq::unversioned::transport::DefaultConnector::default(),
+            reach::Pinned(addresses),
+        ),
+        None => config.build().new_agent(),
+    })
 }
 
 /// RFC 9110 section 8.3.1's `type/subtype`, lower-cased, with any parameter dropped.
@@ -459,6 +595,133 @@ pub enum Reply {
     },
     /// Say this, and do nothing else — told where the level's warning is in it.
     Say(crate::Said),
+    /// Nothing was sent, because the host resolved to an address on this machine or its network:
+    /// put [`Unreached::question`] to the person, at every level but `refuse` — the level was
+    /// already asked and this is the separate question `doc/questions/A1755` owes — and then
+    /// [`Submitter::resend`] it, or say [`Unreached::declined`].
+    Ask(Box<Unreached>),
+}
+
+/// One request as its thread is started with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Request {
+    /// The document that asked.
+    document: DocumentId,
+    /// Which request it is.
+    asked: Asked,
+    /// Where it goes.
+    url: String,
+    /// The level's warning, where it gave one.
+    warned: Option<crate::Warning>,
+}
+
+/// A request stopped before anything was sent, because its host resolved to addresses that are
+/// not on the public internet: what [`Reply::Ask`] asks about (`doc/questions/A1755`, ADR 4436).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unreached {
+    /// The request, kept whole to be sent again.
+    request: Request,
+    /// The addresses the question names, which [`Submitter::resend`] then admits.
+    found: Vec<reach::Found>,
+}
+
+impl Unreached {
+    /// The document that asked.
+    #[must_use]
+    pub const fn document(&self) -> DocumentId {
+        self.request.document
+    }
+
+    /// Where it was to go.
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.request.url
+    }
+
+    /// The addresses the host resolved to that are not on the public internet.
+    #[must_use]
+    pub fn found(&self) -> &[reach::Found] {
+        &self.found
+    }
+
+    /// What the question's window is called by: the subject of the request it stopped.
+    #[must_use]
+    pub const fn subject(&self) -> crate::Subject {
+        match self.request.asked {
+            Asked::Submission(_) => crate::Subject::Submission,
+            Asked::Import(_) => crate::Subject::Fetch,
+            Asked::Policy(_) => crate::Subject::Policy,
+            Asked::Revocation => crate::Subject::Revocation,
+        }
+    }
+
+    /// What the act was, in the words its question and its refusal use.
+    fn act(&self) -> &'static str {
+        match self.request.asked {
+            Asked::Submission(_) => "This document's form would be sent to",
+            Asked::Import(_) => "This document's import would fetch form data from",
+            Asked::Policy(_) => "This document's signature policy would be fetched from",
+            Asked::Revocation => "A certificate's revocation status would be fetched from",
+        }
+    }
+
+    /// The question a window puts before sending: each address by its class and its block, and
+    /// what the two answers do.
+    ///
+    /// **Asked at every level but `refuse`**, `send` included, because the levels were set about
+    /// servers on the internet: a document reaching this machine's own services or its local
+    /// network is a different act, and at `warn` and `send` nobody would otherwise see the URL.
+    #[must_use]
+    pub fn question(&self) -> crate::restriction::Question {
+        crate::restriction::Question {
+            reasons: format!(
+                "{} {}, whose host is {} — on this machine or the network it is on, not on the \
+                 public internet. A document that reaches such an address can reach a service \
+                 that trusts it because it is local.",
+                self.act(),
+                self.request.url,
+                said(&self.found),
+            ),
+            choice: format!(
+                "This is asked whatever the level for sending to a server is, unless it is {}. \
+                 \"{}\" sends it to {} this once; \"{}\" sends nothing.",
+                crate::policy::Submissions::Refuse.as_str(),
+                crate::restriction::GO_AHEAD,
+                if self.found.len() == 1 {
+                    "that address"
+                } else {
+                    "those addresses"
+                },
+                crate::restriction::DO_NOT,
+            ),
+        }
+    }
+
+    /// What a window says when the request is not sent after all: `why` is the person's no, or
+    /// the reason the question could not be put.
+    #[must_use]
+    pub fn declined(&self, why: &str) -> crate::Said {
+        crate::Said::with(
+            format!(
+                "{} was not sent: its host is {} — {why}",
+                self.request.url,
+                said(&self.found)
+            ),
+            self.request.warned.as_ref(),
+        )
+    }
+
+    /// The command that ends the request where it is not sent, if one does: a submission not sent
+    /// is a cancelled one, whose `postSubmit` the form still runs (XFA 3.3 page 389, ADR 2764).
+    #[must_use]
+    pub const fn ended(&self) -> Option<viewer_core::Command> {
+        match self.request.asked {
+            Asked::Submission(_) => Some(viewer_core::Command::Unanswered {
+                document: self.request.document,
+            }),
+            Asked::Import(_) | Asked::Policy(_) | Asked::Revocation => None,
+        }
+    }
 }
 
 /// The media types an FDF answer may arrive under.
@@ -588,8 +851,10 @@ pub fn fetched(
 /// Which request a [`Returned`] answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
-    /// §12.7.6.2's submission, whose answer [`reply`] reads.
-    Submission,
+    /// §12.7.6.2's submission, whose answer [`reply`] reads. It travels with the request so that
+    /// one stopped at a reserved address can be sent again once the person agrees
+    /// ([`Submitter::resend`]).
+    Submission(Box<Submission>),
     /// A fetched import, in the format its URI's name says, whose answer [`fetched`] reads.
     Import(DataFormat),
     /// A signature policy's published copy, whose answer
@@ -658,10 +923,11 @@ impl Returned {
                     material: response.body.clone(),
                 }
             }),
-            (Asked::Submission, Ok(response)) if form_data(response).is_some() => None,
-            (Asked::Submission, _) => Some(viewer_core::Command::Unanswered {
-                document: self.document,
-            }),
+            (Asked::Submission(_), answer) => {
+                ends_unanswered(answer).then_some(viewer_core::Command::Unanswered {
+                    document: self.document,
+                })
+            }
             (Asked::Policy(_) | Asked::Revocation, Err(_)) | (Asked::Import(_), _) => None,
         }
     }
@@ -670,6 +936,30 @@ impl Returned {
     #[must_use]
     pub fn reply(self) -> Reply {
         match (self.asked, self.answer) {
+            // A revocation location is refused at a reserved address and never asked about:
+            // nobody reading a document can judge a certification authority's address
+            // (`doc/questions/A1755`).
+            (Asked::Revocation, Err(TransmitError::Reserved { url, found })) => {
+                Reply::Say(crate::Said::with(
+                    format!(
+                        "revocation: {url} was refused: its host is {}, and a location a \
+                         certificate names is never fetched from this machine or its network",
+                        said(&found)
+                    ),
+                    self.warned.as_ref(),
+                ))
+            }
+            (asked, Err(TransmitError::Reserved { url, found })) => {
+                Reply::Ask(Box::new(Unreached {
+                    request: Request {
+                        document: self.document,
+                        asked,
+                        url,
+                        warned: self.warned,
+                    },
+                    found,
+                }))
+            }
             // Both halves are the policy module's, which says every outcome — a failure to
             // connect included — in the one sentence that ends by saying where the policy's
             // constraints are enforced from.
@@ -681,11 +971,13 @@ impl Returned {
                 &answer,
                 self.warned.as_ref(),
             )),
-            (Asked::Submission, Ok(response)) => reply(&self.url, response, self.warned.as_ref()),
+            (Asked::Submission(_), Ok(response)) => {
+                reply(&self.url, response, self.warned.as_ref())
+            }
             (Asked::Import(format), Ok(response)) => {
                 fetched(&self.url, format, response, self.warned.as_ref())
             }
-            (Asked::Submission, Err(error)) => Reply::Say(crate::Said::plain(format!(
+            (Asked::Submission(_), Err(error)) => Reply::Say(crate::Said::plain(format!(
                 "submit-form: {} was not answered — {error}",
                 self.url
             ))),
@@ -694,6 +986,17 @@ impl Returned {
                 self.url
             ))),
         }
+    }
+}
+
+/// Whether a submission's answer ends it unanswered: every answer but form data, except a stop at
+/// a reserved address, which has not ended — [`Reply::Ask`]'s question decides, and its no
+/// follows up with [`Unreached::ended`].
+fn ends_unanswered(answer: &Result<Response, TransmitError>) -> bool {
+    match answer {
+        Err(TransmitError::Reserved { .. }) => false,
+        Ok(response) => form_data(response).is_none(),
+        Err(_) => true,
     }
 }
 
@@ -744,27 +1047,18 @@ impl Submitter {
         warned: Option<crate::Warning>,
         wake: Option<Box<dyn Fn() + Send>>,
     ) -> Result<(), String> {
-        let sender = self.sender.clone();
-        std::thread::Builder::new()
-            .name("submit-form".to_owned())
-            .spawn(move || {
-                let answer = transmit(&submission);
-                // A window that has closed has no receiver, and an answer nobody can read is one
-                // nobody is owed: the discard is the window's absence rather than a lost error.
-                let _ = sender.send(Returned {
-                    document,
-                    asked: Asked::Submission,
-                    url: submission.url,
-                    warned,
-                    answer,
-                });
-                if let Some(wake) = wake {
-                    wake();
-                }
-            })
-            .map_err(|error| format!("submit-form: no thread to send it on: {error}"))?;
-        self.outstanding = self.outstanding.saturating_add(1);
-        Ok(())
+        let url = submission.url.clone();
+        self.start(
+            Request {
+                document,
+                asked: Asked::Submission(Box::new(submission)),
+                url,
+                warned,
+            },
+            reach::Reach::Public,
+            wake,
+        )
+        .map_err(|error| format!("submit-form: no thread to send it on: {error}"))
     }
 
     /// Fetches one import's form data on a `fetch-import` thread of its own — [`Self::send`]'s
@@ -782,26 +1076,17 @@ impl Submitter {
         wake: Option<Box<dyn Fn() + Send>>,
     ) -> Result<(), String> {
         let format = pdf_model::action::data_format(&url);
-        let sender = self.sender.clone();
-        std::thread::Builder::new()
-            .name("fetch-import".to_owned())
-            .spawn(move || {
-                let answer = fetch(&url);
-                // The window's absence, as in `send`.
-                let _ = sender.send(Returned {
-                    document,
-                    asked: Asked::Import(format),
-                    url,
-                    warned,
-                    answer,
-                });
-                if let Some(wake) = wake {
-                    wake();
-                }
-            })
-            .map_err(|error| format!("import-data: no thread to fetch it on: {error}"))?;
-        self.outstanding = self.outstanding.saturating_add(1);
-        Ok(())
+        self.start(
+            Request {
+                document,
+                asked: Asked::Import(format),
+                url,
+                warned,
+            },
+            reach::Reach::Public,
+            wake,
+        )
+        .map_err(|error| format!("import-data: no thread to fetch it on: {error}"))
     }
 
     /// Fetches a signature policy's published copy on a `fetch-policy` thread of its own —
@@ -822,31 +1107,21 @@ impl Submitter {
         warned: Option<crate::Warning>,
         wake: Option<Box<dyn Fn() + Send>>,
     ) -> Result<(), String> {
-        let sender = self.sender.clone();
         let identifier = policy.identifier.clone();
-        std::thread::Builder::new()
-            .name("fetch-policy".to_owned())
-            .spawn(move || {
-                let answer = fetch(&policy.url);
-                // The window's absence, as in `send`.
-                let _ = sender.send(Returned {
-                    document,
-                    url: policy.url.clone(),
-                    asked: Asked::Policy(Box::new(policy)),
-                    warned,
-                    answer,
-                });
-                if let Some(wake) = wake {
-                    wake();
-                }
-            })
-            .map_err(|error| {
-                format!(
-                    "signature policy {identifier}: no thread to fetch its document on: {error}"
-                )
-            })?;
-        self.outstanding = self.outstanding.saturating_add(1);
-        Ok(())
+        let url = policy.url.clone();
+        self.start(
+            Request {
+                document,
+                asked: Asked::Policy(Box::new(policy)),
+                url,
+                warned,
+            },
+            reach::Reach::Public,
+            wake,
+        )
+        .map_err(|error| {
+            format!("signature policy {identifier}: no thread to fetch its document on: {error}")
+        })
     }
 
     /// Fetches the revocation material at one location a certificate names on a `fetch-revocation`
@@ -854,7 +1129,9 @@ impl Submitter {
     /// and handed to the document that asked, whichever is in front when it arrives (ADR 4202).
     ///
     /// Asked first, at [`crate::revocation_fetch::may_fetch_revocation`]; `warned` is its
-    /// [`crate::policy::Sending::Warn`] sentence, where the level gave one.
+    /// [`crate::policy::Sending::Warn`] sentence, where the level gave one. **Always at
+    /// [`reach::Reach::Public`]**: a location that resolves to a reserved address is refused by
+    /// name and never asked about (`doc/questions/A1755`), so no [`Unreached`] is made of one.
     ///
     /// # Errors
     ///
@@ -866,25 +1143,75 @@ impl Submitter {
         warned: Option<crate::Warning>,
         wake: Option<Box<dyn Fn() + Send>>,
     ) -> Result<(), String> {
-        let sender = self.sender.clone();
         let named = url.clone();
+        self.start(
+            Request {
+                document,
+                asked: Asked::Revocation,
+                url,
+                warned,
+            },
+            reach::Reach::Public,
+            wake,
+        )
+        .map_err(|error| format!("revocation: no thread to fetch {named} on: {error}"))
+    }
+
+    /// Sends a request again after the person agreed to the reserved addresses its host resolved
+    /// to ([`Reply::Ask`]): to the public internet and **those addresses**, and no other reserved
+    /// address — so a name whose record changed since the question is asked about again rather
+    /// than followed (`doc/questions/A1755`).
+    ///
+    /// # Errors
+    ///
+    /// The sentence to say where no thread could be started, in which case nothing was sent.
+    pub fn resend(
+        &mut self,
+        unreached: Unreached,
+        wake: Option<Box<dyn Fn() + Send>>,
+    ) -> Result<(), String> {
+        let agreed = unreached.found.iter().map(|found| found.address).collect();
+        let url = unreached.request.url.clone();
+        self.start(unreached.request, reach::Reach::Agreed(agreed), wake)
+            .map_err(|error| format!("{url}: no thread to send it on: {error}"))
+    }
+
+    /// Starts one request's thread, named for what it asks, and counts it outstanding.
+    fn start(
+        &mut self,
+        request: Request,
+        reach: reach::Reach,
+        wake: Option<Box<dyn Fn() + Send>>,
+    ) -> std::io::Result<()> {
+        let sender = self.sender.clone();
+        let name = match request.asked {
+            Asked::Submission(_) => "submit-form",
+            Asked::Import(_) => "fetch-import",
+            Asked::Policy(_) => "fetch-policy",
+            Asked::Revocation => "fetch-revocation",
+        };
         std::thread::Builder::new()
-            .name("fetch-revocation".to_owned())
+            .name(name.to_owned())
             .spawn(move || {
-                let answer = fetch(&url);
-                // The window's absence, as in `send`.
+                let answer = match &request.asked {
+                    Asked::Submission(submission) => transmit(submission, &reach),
+                    Asked::Import(_) | Asked::Policy(_) | Asked::Revocation => {
+                        fetch(&request.url, &reach)
+                    }
+                };
+                // A window that has closed has no receiver, and an answer nobody can read is one
+                // nobody is owed: the discard is the window's absence rather than a lost error.
                 let _ = sender.send(Returned {
-                    document,
-                    asked: Asked::Revocation,
-                    url,
-                    warned,
+                    document: request.document,
+                    asked: request.asked,
+                    url: request.url,
+                    warned: request.warned,
                     answer,
                 });
                 if let Some(wake) = wake {
                     wake();
                 }
-            })
-            .map_err(|error| format!("revocation: no thread to fetch {named} on: {error}"))?;
+            })?;
         self.outstanding = self.outstanding.saturating_add(1);
         Ok(())
     }

@@ -46,6 +46,12 @@ pub(crate) enum Pending {
         /// The request exactly as `pdf_model::submission::compose` made it.
         submission: Box<pdf_model::submission::Submission>,
     },
+    /// A request whose host resolved to an address on this machine or its network, answered by
+    /// sending it again to those addresses (`doc/questions/A1755`, ADR 4436).
+    Reach {
+        /// The request, and the addresses the question names.
+        unreached: Box<viewer_host::submit::Unreached>,
+    },
     /// An import's form data named by an absolute URI, answered by fetching it (ADR 1527).
     Fetch {
         /// The document that asked, which is where the answer is imported.

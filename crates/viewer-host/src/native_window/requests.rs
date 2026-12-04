@@ -126,6 +126,12 @@ pub enum Asked {
     },
     /// Table 29's `/PageMode /FullScreen`, answered by presenting full screen (ADR 3991).
     FullScreen,
+    /// A request whose host resolved to an address on this machine or its network, answered by
+    /// sending it again to those addresses (`doc/questions/A1755`, ADR 4436).
+    Reach {
+        /// The request, and the addresses the question names.
+        unreached: Box<crate::submit::Unreached>,
+    },
     /// RFC 0008 section 6.3's one question per document, answered by
     /// `viewer_core::Command::AnswerScripts` (ADR 1616).
     Scripts {
@@ -152,6 +158,7 @@ impl Asked {
             Self::Media { .. } => crate::Subject::Media,
             Self::Import { .. } => crate::Subject::Import,
             Self::FullScreen => crate::Subject::FullScreen,
+            Self::Reach { unreached } => unreached.subject(),
         }
     }
 }
@@ -267,19 +274,29 @@ pub(super) fn answer<W: NativeWindow + ?Sized>(window: &mut W, about: Asked, pro
         // Clause 13: the act is the host's own, starting this machine's player on a file a document
         // supplied, so the answer decides whether it is handed over at all (ADR 3201).
         Asked::Media { id, handed } => media_answered(window, id, handed, proceed),
-        // §12.7.6.4's file and Table 29's full screen, the two acts ADR 3991 gave levels to, and
-        // the two fetches a reader starts with a key (ADRs 2886, 4216).
+        // §12.7.6.4's file and Table 29's full screen (ADR 3991), the two fetches a reader starts
+        // with a key (ADRs 2886, 4216) and the question about a reserved address (ADR 4436).
         about @ (Asked::Import { .. }
         | Asked::FullScreen
         | Asked::TrustedLists { .. }
-        | Asked::Revocation { .. }) => acted(window, about, proceed),
-        Asked::LaunchedDocument { name, path } => {
-            if proceed {
-                window.hand_launched_over(&name, &path, None);
-            } else {
-                window.say(&crate::remote_declined(Purpose::LaunchDocument, &name));
-            }
-        }
+        | Asked::Revocation { .. }
+        | Asked::Reach { .. }) => acted(window, about, proceed),
+        Asked::LaunchedDocument { name, path } => launched_answered(window, &name, &path, proceed),
+    }
+}
+
+/// §12.6.4.6's launched document answered: a `yes` hands it to this machine's own handler, a `no`
+/// says it was not (ADR 2171).
+fn launched_answered<W: NativeWindow + ?Sized>(
+    window: &mut W,
+    name: &str,
+    path: &Path,
+    proceed: bool,
+) {
+    if proceed {
+        window.hand_launched_over(name, path, None);
+    } else {
+        window.say(&crate::remote_declined(Purpose::LaunchDocument, name));
     }
 }
 
@@ -635,6 +652,42 @@ fn fetch_import<W: NativeWindow + ?Sized>(
     }
 }
 
+/// The question about a reserved address answered: a yes sends the request again to the addresses
+/// it named, a no says so and ends the request (`doc/questions/A1755`).
+fn reach_answered<W: NativeWindow + ?Sized>(
+    window: &mut W,
+    unreached: crate::submit::Unreached,
+    proceed: bool,
+) {
+    if proceed {
+        resend(window, unreached);
+    } else {
+        window.speak(
+            &unreached.declined(&format!("you answered \"{}\"", crate::restriction::DO_NOT)),
+        );
+        if let Some(command) = unreached.ended() {
+            window.dispatch(command);
+        }
+    }
+}
+
+/// Sends a request again to the reserved addresses the person agreed to, looked for as every
+/// answer is; a thread that could not start ends the request as a no would.
+fn resend<W: NativeWindow + ?Sized>(window: &mut W, unreached: crate::submit::Unreached) {
+    let first = !window.state().looking();
+    let follow_up = unreached.ended();
+    if let Err(sentence) = window.state_mut().submitter.resend(unreached, None) {
+        window.say(&sentence);
+        if let Some(command) = follow_up {
+            window.dispatch(command);
+        }
+        return;
+    }
+    if first {
+        window.look_for_answers();
+    }
+}
+
 /// Puts the GET on a `fetch-import` thread of its own, looked for as a submission's answer is.
 fn start_fetch<W: NativeWindow + ?Sized>(
     window: &mut W,
@@ -712,6 +765,9 @@ fn acted<W: NativeWindow + ?Sized>(window: &mut W, about: Asked, proceed: bool) 
             document,
             locations,
         } => revocation_answered(window, document, locations, proceed),
+        // A reserved address: a yes sends the request to the addresses named, a no says so and
+        // ends a submission as a cancelled one (`doc/questions/A1755`).
+        Asked::Reach { unreached } => reach_answered(window, *unreached, proceed),
         _ => {}
     }
 }

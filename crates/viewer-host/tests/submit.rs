@@ -27,6 +27,7 @@ use pdf_model::submission::{Method, Submission, compose};
 use pdf_model::view::ViewState;
 use pdf_syntax::{Document, Object, ObjectId};
 use viewer_core::{Command, DocumentId, Event, Viewer};
+use viewer_host::submit::reach::{AddressClass, Reach};
 use viewer_host::submit::{Reply, Submitter, TransmitError, UrlRefusal, check_url, transmit};
 use viewer_host::{ActLevel, Restrictions, Row, Sending, Submissions, may_submit};
 
@@ -175,7 +176,7 @@ fn each_format_reaches_the_server_as_it_was_composed() {
     for (flags, method, media_type) in cases {
         let (url, server) = serve_once("text/plain", b"received".to_vec());
         let submission = composed(&url, flags);
-        let answer = transmit(&submission).expect("the loopback answers");
+        let answer = transmit(&submission, &loopback()).expect("the loopback answers");
         let arrived = server.join().expect("the server thread returns");
 
         assert_eq!(arrived.method, method, "flags {flags}");
@@ -239,7 +240,7 @@ fn a_scheme_outside_http_is_refused_before_the_level_is_read() {
             assert_eq!(answer, &answers[0], "{url}: the level decided nothing");
         }
         assert!(matches!(
-            transmit(&submission),
+            transmit(&submission, &Reach::Public),
             Err(TransmitError::Scheme(_))
         ));
     }
@@ -355,9 +356,8 @@ fn an_fdf_answer_is_imported_into_the_document_that_sent_the_form() {
     );
     woken
         .recv_timeout(ANSWERED_WITHIN)
-        .expect("the loopback answers and the submission wakes the window");
-    let [returned] = <[_; 1]>::try_from(submitter.collect())
-        .expect("the wake comes after the answer is on the channel, and there is one");
+        .expect("the loopback is found and the submission wakes the window");
+    let returned = agreed_to_the_loopback(&mut submitter, &url);
     assert!(submitter.interval().is_none(), "and stops once it is in");
     let _ = server.join().expect("the server thread returns");
 
@@ -458,7 +458,7 @@ fn a_malformed_host_is_refused_by_name_before_the_tls_stack() {
             };
             assert!(sentence.contains(&named), "{url} at {level:?}: {sentence}");
         }
-        match transmit(&submission) {
+        match transmit(&submission, &Reach::Public) {
             Err(TransmitError::Url { refusal: got, .. }) => assert_eq!(got, refusal, "{url}"),
             other => panic!("{url}: refused by the client too: {other:?}"),
         }
@@ -484,7 +484,7 @@ fn a_plain_host_still_reaches_the_listener() {
     assert_eq!(check_url(&url), Ok(()));
     let submission = composed(&url, 1 << 2);
     assert_eq!(may_submit(&submission, Submissions::Send), Sending::Send);
-    let answer = transmit(&submission).expect("the loopback answers");
+    let answer = transmit(&submission, &loopback()).expect("the loopback answers");
     let _ = server.join().expect("the server thread returns");
     assert_eq!(answer.status, 200);
 }
@@ -548,6 +548,7 @@ fn endings() -> Vec<(
 #[test]
 fn a_submission_that_brought_no_form_data_ends_unanswered() {
     use viewer_host::submit::{Asked, Returned};
+    let submission = || Asked::Submission(Box::new(composed("https://example.org/form", 1 << 2)));
     let returned = |asked: Asked, answer| Returned {
         document: DocumentId(3),
         asked,
@@ -556,7 +557,7 @@ fn a_submission_that_brought_no_form_data_ends_unanswered() {
         answer,
     };
     for (said, answer, imported) in endings() {
-        let follow_up = returned(Asked::Submission, answer).follow_up();
+        let follow_up = returned(submission(), answer).follow_up();
         assert_eq!(
             matches!(
                 follow_up,
@@ -571,11 +572,225 @@ fn a_submission_that_brought_no_form_data_ends_unanswered() {
     // The window's reading of the same answers agrees: what ends unanswered is what is not
     // handed to `Command::Respond`.
     for (said, answer, imported) in endings() {
-        let reply = returned(Asked::Submission, answer).reply();
+        let reply = returned(submission(), answer).reply();
         assert_eq!(matches!(reply, Reply::Import { .. }), imported, "{said}");
     }
     for (said, answer, _) in endings() {
         let follow_up = returned(Asked::Import(DataFormat::Fdf), answer).follow_up();
         assert!(follow_up.is_none(), "an import's {said}: {follow_up:?}");
     }
+}
+
+/// The loopback is this machine: nothing was sent, and the window asks first, naming the address's
+/// class and the URL (`doc/questions/A1755`), whatever the level was. Agreed to as a person would,
+/// the request is sent again and its answer is waited for at its own wake.
+fn agreed_to_the_loopback(submitter: &mut Submitter, url: &str) -> viewer_host::submit::Returned {
+    let [stopped] = <[_; 1]>::try_from(submitter.collect()).expect("one stopped request");
+    assert!(
+        stopped.follow_up().is_none(),
+        "the question has not been answered yet"
+    );
+    let unreached = match stopped.reply() {
+        Reply::Ask(unreached) => Some(unreached),
+        _ => None,
+    }
+    .expect("a request to the loopback is asked about");
+    let question = unreached.question();
+    assert!(
+        question.reasons.contains("a loopback address") && question.reasons.contains(url),
+        "{}",
+        question.reasons
+    );
+    let (wake, woken) = std::sync::mpsc::channel();
+    submitter
+        .resend(
+            *unreached,
+            Some(Box::new(move || {
+                // A test that already failed has dropped the receiver, and nobody is owed a wake.
+                let _ = wake.send(());
+            })),
+        )
+        .expect("a thread to send on");
+    woken
+        .recv_timeout(ANSWERED_WITHIN)
+        .expect("the loopback answers once agreed to");
+    <[_; 1]>::try_from(submitter.collect())
+        .map(|[returned]| returned)
+        .expect("the wake comes after the answer is on the channel, and there is one")
+}
+
+/// The listener a test opens is on the loopback, so a test that means to reach it agrees to it as
+/// a person answering [`Reply::Ask`] would.
+fn loopback() -> Reach {
+    Reach::Agreed(vec![std::net::Ipv4Addr::LOCALHOST.into()])
+}
+
+/// Whether nothing connected to `listener`.
+fn nothing_arrived(listener: &TcpListener) -> bool {
+    listener
+        .set_nonblocking(true)
+        .expect("the listener is polled");
+    matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+}
+
+/// The class a refused request named, where it was refused for its address.
+fn refused_as(
+    answer: Result<viewer_host::submit::Response, TransmitError>,
+) -> Option<AddressClass> {
+    match answer {
+        Err(TransmitError::Reserved { found, .. }) => {
+            found.first().map(|found| found.reserved.class)
+        }
+        _ => None,
+    }
+}
+
+/// `doc/questions/A1755`: a URL a document chose does not reach this machine unasked — a literal
+/// loopback address is stopped before anything is sent, and nothing reaches the listener.
+#[test]
+fn a_loopback_literal_is_not_sent_unasked() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("the loopback takes a listener");
+    let port = listener.local_addr().expect("a bound port").port();
+    let submission = composed(&format!("http://127.0.0.1:{port}/cgi"), 1 << 2);
+    assert_eq!(
+        refused_as(transmit(&submission, &Reach::Public)),
+        Some(AddressClass::Loopback)
+    );
+    assert!(nothing_arrived(&listener));
+}
+
+/// `localhost` is judged by the address it resolves to, as every name is.
+#[test]
+fn localhost_is_judged_by_its_address() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("the loopback takes a listener");
+    let port = listener.local_addr().expect("a bound port").port();
+    let url = format!("http://localhost:{port}/form.fdf");
+    assert_eq!(
+        refused_as(viewer_host::submit::fetch(&url, &Reach::Public)),
+        Some(AddressClass::Loopback)
+    );
+    assert!(nothing_arrived(&listener));
+}
+
+/// An IPv6 literal in brackets is checked as its address.
+#[test]
+fn an_ipv6_loopback_literal_is_not_sent_unasked() {
+    assert_eq!(
+        refused_as(viewer_host::submit::fetch(
+            "http://[::1]:9/form.fdf",
+            &Reach::Public
+        )),
+        Some(AddressClass::Loopback)
+    );
+    assert_eq!(
+        refused_as(viewer_host::submit::fetch(
+            "http://[::ffff:127.0.0.1]:9/form.fdf",
+            &Reach::Public
+        )),
+        Some(AddressClass::Loopback)
+    );
+}
+
+/// A private-range literal is stopped before a connection is tried, and the refusal says which
+/// block it is in.
+#[test]
+fn a_private_literal_is_refused_by_its_class() {
+    let answer = viewer_host::submit::fetch("http://10.255.255.1/form.fdf", &Reach::Public);
+    let said = answer
+        .as_ref()
+        .map_err(ToString::to_string)
+        .err()
+        .unwrap_or_default();
+    assert!(said.contains("a private address (10.0.0.0/8"), "{said}");
+    assert_eq!(refused_as(answer), Some(AddressClass::Private));
+}
+
+/// A name a resolver maps to a private address is stopped on the address, through the seam a
+/// window's resolver is replaced at; no network is consulted.
+#[test]
+fn a_name_resolving_to_a_private_address_is_not_sent() {
+    let resolver = |_: &str, port| Ok(vec![std::net::SocketAddr::from(([192, 168, 4, 4], port))]);
+    let submission = composed("https://intranet.example.test/cgi", 1 << 2);
+    assert_eq!(
+        refused_as(viewer_host::submit::transmit_through(
+            &submission,
+            &Reach::Public,
+            &resolver
+        )),
+        Some(AddressClass::Private)
+    );
+    let answer = viewer_host::submit::fetch_through(
+        "http://intranet.example.test/a.fdf",
+        &Reach::Public,
+        &resolver,
+    );
+    assert_eq!(refused_as(answer), Some(AddressClass::Private));
+}
+
+/// A redirect is not followed, so one pointing at a reserved address reaches nothing: the answer
+/// is said with where it pointed, and only the agreed listener was contacted.
+#[test]
+fn a_redirect_to_a_reserved_address_is_not_followed() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("the loopback takes a listener");
+    let port = listener.local_addr().expect("a bound port").port();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("one connection arrives");
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().expect("the stream clones"))
+            .read_line(&mut line)
+            .expect("a request line");
+        stream
+            .write_all(
+                b"HTTP/1.1 302 Found\r\nLocation: http://10.0.0.1/form.fdf\r\n\
+                  Content-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .expect("the answer is written");
+    });
+    let url = format!("http://127.0.0.1:{port}/form.fdf");
+    let answer = viewer_host::submit::fetch(&url, &loopback()).expect("the loopback answers");
+    server.join().expect("the server thread returns");
+    assert_eq!(answer.status, 302);
+    assert_eq!(answer.location.as_deref(), Some("http://10.0.0.1/form.fdf"));
+}
+
+/// A person who declines the question ends a submission as a cancelled one, and is told which
+/// address it was not sent to.
+#[test]
+fn a_declined_reserved_address_ends_the_submission_unanswered() {
+    let resolver = |_: &str, port| {
+        Ok(vec![std::net::SocketAddr::from((
+            [169, 254, 169, 254],
+            port,
+        ))])
+    };
+    let submission = composed("http://metadata.example.test/cgi", 1 << 2);
+    let answer = viewer_host::submit::transmit_through(&submission, &Reach::Public, &resolver);
+    let returned = viewer_host::submit::Returned {
+        document: DocumentId(5),
+        asked: viewer_host::submit::Asked::Submission(Box::new(submission)),
+        url: "http://metadata.example.test/cgi".to_owned(),
+        warned: None,
+        answer,
+    };
+    let Reply::Ask(unreached) = returned.reply() else {
+        panic!("a link-local address is asked about");
+    };
+    assert!(
+        unreached
+            .question()
+            .reasons
+            .contains("a link-local address (169.254.0.0/16")
+    );
+    assert!(matches!(
+        unreached.ended(),
+        Some(Command::Unanswered {
+            document: DocumentId(5)
+        })
+    ));
+    assert!(
+        unreached
+            .declined("you answered no")
+            .to_string()
+            .contains("169.254.169.254")
+    );
 }

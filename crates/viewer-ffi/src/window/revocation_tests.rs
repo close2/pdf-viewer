@@ -6,9 +6,9 @@
 //! The document is `viewer-core`'s `fixtures/fetched_revocation_loopback/`, whose signer's
 //! certificate names a distribution point and a responder on this machine's loopback at a fixed
 //! port; its `generate.sh` (beside `fetched_revocation/`) made it with keys it discarded. The
-//! server is a `TcpListener` bound to that port and read by hand, so nothing reaches the network.
+//! server is a `TcpListener` bound to that port, which nothing reaches: a revocation location on this
+//! machine is refused (`doc/questions/A1755`).
 
-use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 
@@ -20,11 +20,6 @@ const SIGNED: &[u8] =
     include_bytes!("../../../viewer-core/tests/fixtures/fetched_revocation_loopback/signed.pdf");
 const ROOT: &[u8] =
     include_bytes!("../../../viewer-core/tests/fixtures/fetched_revocation_loopback/root.der");
-const CRL: &[u8] =
-    include_bytes!("../../../viewer-core/tests/fixtures/fetched_revocation_loopback/crl.der");
-const OCSP: &[u8] = include_bytes!(
-    "../../../viewer-core/tests/fixtures/fetched_revocation_loopback/ocsp-response.der"
-);
 /// Where the fixture's certificate says its status is published.
 const SERVER: &str = "127.0.0.1:47391";
 const DISTRIBUTION_POINT: &str = "http://127.0.0.1:47391/root.crl";
@@ -90,45 +85,6 @@ fn answered(window: &mut Window) -> Vec<String> {
     panic!("the fetches did not come back: {said:?}");
 }
 
-/// The fixture's server: `connections` requests, each answered with the CRL or the response its
-/// path asks for, and the request lines handed back.
-fn serve(connections: usize) -> std::thread::JoinHandle<Vec<String>> {
-    let listener = TcpListener::bind(SERVER).expect("the fixture's port is free on the loopback");
-    std::thread::spawn(move || {
-        let mut lines = Vec::new();
-        for _ in 0..connections {
-            let (stream, _) = listener.accept().expect("a connection arrives");
-            let mut reader = BufReader::new(stream.try_clone().expect("the stream clones"));
-            let mut line = String::new();
-            reader.read_line(&mut line).expect("a request line");
-            loop {
-                let mut header = String::new();
-                reader.read_line(&mut header).expect("a header line");
-                if header.trim_end().is_empty() {
-                    break;
-                }
-            }
-            let (media, body) = if line.starts_with("GET /root.crl ") {
-                ("application/pkix-crl", CRL)
-            } else {
-                ("application/ocsp-response", OCSP)
-            };
-            let mut stream = stream;
-            // A client that refused the answer part-way closes the connection; the write that
-            // fails is that refusal arriving rather than a fault in the test.
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: {media}\r\nContent-Length: {}\r\n\
-                 Connection: close\r\n\r\n",
-                body.len()
-            );
-            let _ = stream.write_all(body);
-            lines.push(line.trim_end().to_owned());
-        }
-        lines
-    })
-}
-
 fn remove(base: &Path) {
     std::fs::remove_dir_all(base).expect("the fixture is removed");
 }
@@ -172,56 +128,34 @@ fn ask_names_every_location_and_a_no_fetches_nothing() {
     remove(&base);
 }
 
-/// `send` fetches both locations from the loopback, each answer is handed to the document, and
-/// Ctrl + Shift + R then writes the document with its store extended: the producer's bytes first,
-/// and the fetched material in the store after them.
+/// `send` fetches nothing from this machine: both locations the fixture's certificate names are on
+/// the loopback, and a revocation location there is refused by name at every level, never asked
+/// about (`doc/questions/A1755`). Nothing reaches the listener, and each refusal names the
+/// address's class. What fetched material does to the store is `viewer-core`'s
+/// `tests/fetched_revocation.rs`, which hands it over as a window would.
 #[test]
-fn send_fetches_and_the_save_writes_the_store() {
-    let server = serve(2);
-    let (mut window, path, base) = window("send", Submissions::Send);
+fn send_refuses_a_location_on_this_machine_by_name() {
+    let listener = TcpListener::bind(SERVER).expect("the fixture's port is free on the loopback");
+    let (mut window, _path, base) = window("send", Submissions::Send);
     assert_eq!(press(&mut window), (ActKind::Nothing, 0.0));
     let said = answered(&mut window);
-    let mut lines = server.join().expect("the server ran");
-    lines.sort();
-    assert_eq!(lines.len(), 2, "{lines:?}");
+    listener
+        .set_nonblocking(true)
+        .expect("the listener is polled");
     assert!(
-        lines[0].starts_with("GET /responder/"),
-        "Appendix A.1's GET: {lines:?}"
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+        "nothing was sent to the loopback"
     );
-    assert_eq!(lines[1], "GET /root.crl HTTP/1.1");
+    let refused: Vec<&String> = said
+        .iter()
+        .filter(|line| line.contains("was refused") && line.contains("a loopback address"))
+        .collect();
+    assert_eq!(refused.len(), 2, "{said:?}");
     assert!(
-        said.iter()
+        !said
+            .iter()
             .any(|line| line.contains("handed to the document's validation")),
         "{said:?}"
-    );
-
-    window.press(
-        Key::R,
-        Modifiers {
-            shift: true,
-            ctrl: true,
-        },
-    );
-    let (said, _) = owed(&mut window);
-    assert!(
-        said.iter()
-            .any(|line| line.contains("document security store")),
-        "{said:?}"
-    );
-    // Beside the document as `<stem>.edited.pdf`, never over it (`viewer_host::saving::saved`).
-    let written = std::fs::read(path.with_file_name("signed.edited.pdf")).expect("the saved file");
-    assert_eq!(
-        std::fs::read(&path).expect("the document"),
-        SIGNED,
-        "the document itself is not written over"
-    );
-    assert!(written.starts_with(SIGNED), "§7.5.6: appended");
-    let store = pdf_signature::signature::security_store(
-        &pdf_syntax::Document::open(written).expect("the saved file reads"),
-    );
-    assert!(
-        !(store.revocation_lists.is_empty() && store.ocsp_responses.is_empty()),
-        "the store holds what was fetched"
     );
     remove(&base);
 }

@@ -532,6 +532,14 @@ impl Events {
                 viewer_host::submit::Reply::Document { note, .. } => (true, note.into_words()),
                 viewer_host::submit::Reply::Say(note)
                 | viewer_host::submit::Reply::Import { note, .. } => (false, note.into_words()),
+                // The copy is already in hand, so no address was resolved and none can stop it;
+                // the arm is the enum's completeness, said as what it would mean.
+                viewer_host::submit::Reply::Ask(unreached) => (
+                    false,
+                    unreached
+                        .declined("the copy was not fetched from it")
+                        .into_words(),
+                ),
             },
         )
     }

@@ -391,12 +391,36 @@ fn one_answer() -> (String, std::thread::JoinHandle<String>) {
 }
 
 /// The answers that come back within ten seconds, collected as the loop collects them.
+///
+/// The test's listener is on the loopback, so the first thing back is the question about the
+/// address (`doc/questions/A1755`): it goes on the card as `take_the_answers` puts it there, the
+/// card names the class, and Enter agrees, as a person would.
 fn answers_of(host: &mut Host) -> usize {
     let began = Instant::now();
     let mut arrived = 0usize;
     while host.submitter.interval().is_some() && began.elapsed().as_secs() < 10 {
         std::thread::sleep(viewer_host::submit::LOOK);
-        arrived = arrived.saturating_add(host.submitter.collect().len());
+        for returned in host.submitter.collect() {
+            if !matches!(
+                returned.answer,
+                Err(viewer_host::submit::TransmitError::Reserved { .. })
+            ) {
+                arrived = arrived.saturating_add(1);
+                continue;
+            }
+            let viewer_host::submit::Reply::Ask(unreached) = returned.reply() else {
+                panic!("a request to the loopback is asked about");
+            };
+            let words = unreached.question();
+            assert!(
+                words.reasons.contains("a loopback address"),
+                "{}",
+                words.reasons
+            );
+            host.put_the_question(super::asking::Asked::Reach { unreached }, &words);
+            assert!(host.question.shown, "the address's question is up");
+            host.press(&Key::Named(NamedKey::Enter));
+        }
     }
     arrived
 }

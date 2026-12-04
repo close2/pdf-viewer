@@ -7,7 +7,7 @@
 //! renderer names no path and opens no socket, and it is handed the lists as it was before, read
 //! from the directory by [`crate::policy::trusted_lists`]. What to fetch, and what is kept, are
 //! `pdf_signature::trusted_list::refresh`'s, which is handed this module's transport; this module
-//! asks the level, makes the GETs through [`crate::submit::fetch`] — its bounds, its scheme and
+//! asks the level, makes the GETs through `crate::submit::fetch_list` — its bounds, its scheme and
 //! address checks, its rule that a redirect is not followed — and persists the answer.
 //!
 //! **The level is [`Submissions`]', as ADR 1728's fetch of a signature policy's copy is**: a GET to
@@ -146,7 +146,7 @@ pub fn fetch_trusted_lists(
     references: &[String],
     warned: Option<&crate::Warning>,
 ) -> Vec<crate::Said> {
-    let mut obtain = |uri: &str| obtained(crate::submit::fetch(uri));
+    let mut obtain = |uri: &str| obtained(crate::submit::fetch_list(uri));
     warned_first(
         warned.cloned(),
         refresh_trusted_lists(directory, at, references, &mut obtain),
@@ -393,11 +393,11 @@ impl Refresher {
         warned: Option<crate::Warning>,
         wake: Option<Box<dyn Fn() + Send>>,
     ) -> Result<(), String> {
-        let transport: Transport = Box::new(|uri: &str| obtained(crate::submit::fetch(uri)));
+        let transport: Transport = Box::new(|uri: &str| obtained(crate::submit::fetch_list(uri)));
         self.start_with(trusting, at, references, warned, transport, wake)
     }
 
-    /// [`Self::start`] through `transport` rather than [`crate::submit::fetch`], which is how a
+    /// [`Self::start`] through `transport` rather than `crate::submit::fetch_list`, which is how a
     /// test serves lists signed with its own keys at the locations they name.
     ///
     /// # Errors
