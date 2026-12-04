@@ -367,6 +367,10 @@ impl Interpreter<'_> {
                     // added to the clipping path."
                     if fills || strokes {
                         self.glyphs = self.glyphs.saturating_add(1);
+                        if self.view.purpose() == crate::optional_content::Purpose::Print {
+                            self.unmarked_glyphs.type3 =
+                                self.unmarked_glyphs.type3.saturating_add(1);
+                        }
                         self.draw_type3_glyph(type3, code.value(), state, transform);
                         if painting.knockout_can_show {
                             // A Type 3 glyph's ink is whatever its description painted,
@@ -416,6 +420,17 @@ impl Interpreter<'_> {
         });
     }
 
+    /// ADR 4495: a glyph of an outline font whose stroke or clip the side table does not carry,
+    /// counted by why, under `Purpose::Print` alone like [`Self::note_glyph_mark`].
+    fn note_unmarked_glyph(&mut self, painting: GlyphPainting) {
+        let unmarked = &mut self.unmarked_glyphs;
+        if painting.strokes {
+            unmarked.stroked = unmarked.stroked.saturating_add(1);
+        } else if !painting.fills && painting.clipping {
+            unmarked.clip_only = unmarked.clip_only.saturating_add(1);
+        }
+    }
+
     /// Step three for a code of an outline font: its outline, or one of the four reasons it
     /// has none.
     fn draw_program_code(
@@ -437,8 +452,11 @@ impl Interpreter<'_> {
                 text,
                 painting,
             );
-            if painting.fills && self.view.purpose() == crate::optional_content::Purpose::Print {
-                self.note_glyph_mark(show, program, at, &outline);
+            if self.view.purpose() == crate::optional_content::Purpose::Print {
+                if painting.fills {
+                    self.note_glyph_mark(show, program, at, &outline);
+                }
+                self.note_unmarked_glyph(painting);
             }
             let coverage = &mut show.coverage;
             coverage.drawn = coverage.drawn.saturating_add(1);

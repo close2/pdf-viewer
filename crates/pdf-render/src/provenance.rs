@@ -1,5 +1,7 @@
 //! Which fills of a display list are glyphs, and of which font and character: the side table a
-//! print job reads to state text as text (ADR 4422 point 2).
+//! print job reads to state text as text (ADR 4422 point 2). Beside it, which images were decoded
+//! from a JPEG codestream and what that codestream is ([`ImageMark`], ADR 4493), and how many
+//! glyphs painted without entering the table ([`UnmarkedGlyphs`], ADR 4495).
 //!
 //! Beside the list rather than in it, because a rasteriser has no use for it: a [`Command`] stays
 //! what a backend draws, and a page interpreted for the screen carries none of this. A print
@@ -33,4 +35,45 @@ pub struct GlyphMark {
     pub advance: f32,
     /// The code's readback (§9.10.2), empty where nothing names it.
     pub text: String,
+}
+
+/// One image a print interpretation drew from a `DCTDecode` codestream (ISO 32000-2 §7.4.8): the
+/// codestream beside the samples it was decoded to, so that a print job asked to pass a JPEG
+/// through can find the bytes behind an image command (ADR 4493).
+///
+/// Named by identity as [`GlyphMark`] is, and for the same reason: the samples the command's
+/// `Image` shares — the same `Arc` — and not an index. The mark says only where the samples came
+/// from; whether the codestream decodes to exactly them is the reader's to establish, since a
+/// colour space, a `/Decode` array, a mask or a stated `/ColorTransform` may each have made the
+/// samples something the bare codestream does not say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageMark {
+    /// The samples the image command shares: the same `Arc`, so a reader matches it by pointer.
+    pub samples: Arc<[u8]>,
+    /// The `DCTDecode` filter's input: the codestream after any filter before it in the chain.
+    pub codestream: Arc<[u8]>,
+}
+
+/// The glyphs a print interpretation painted that never entered its side table of
+/// [`GlyphMark`]s, by why (ADR 4495): each stays whatever the list draws it as, a path or a group,
+/// and this is the count a report names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UnmarkedGlyphs {
+    /// Glyphs of a Type 3 font (§9.6.4), whose descriptions paint as any content stream does.
+    pub type3: usize,
+    /// Glyphs stroked under §9.3.6's rendering modes 1, 2, 5 and 6: the stroke stays a path, and
+    /// in modes 2 and 6 the fill beside it is marked.
+    pub stroked: usize,
+    /// Glyphs under mode 7, which adds the outline to the clip and paints nothing of its own.
+    pub clip_only: usize,
+}
+
+impl UnmarkedGlyphs {
+    /// Every glyph counted, whatever its reason.
+    #[must_use]
+    pub fn total(&self) -> usize {
+        self.type3
+            .saturating_add(self.stroked)
+            .saturating_add(self.clip_only)
+    }
 }

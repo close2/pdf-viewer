@@ -38,6 +38,10 @@ pub struct Limits {
     pub elements: usize,
     /// The deepest element nesting one part may hold.
     pub depth: usize,
+    /// Whether a JPEG part a job passed through (ADR 4493) is decoded, by `pdf-sandbox` as the
+    /// writer validated it. A reader that cannot start the sandbox's worker — a fuzzer — sets it
+    /// false, and a JPEG part is then read as far as its markers and refused.
+    pub decode_jpeg: bool,
 }
 
 impl Default for Limits {
@@ -49,6 +53,7 @@ impl Default for Limits {
             image_bytes: 1 << 30,
             elements: 1_000_000,
             depth: 256,
+            decode_jpeg: true,
         }
     }
 }
@@ -249,18 +254,62 @@ pub fn read_pages(bytes: &[u8], limits: &Limits) -> Result<Vec<ReadPage>, ReadEr
         }
         let page_name = resolve(&document_name, content.required("Source")?);
         let page = part(&page_name)?;
-        let images = |source: &str| -> Result<(u32, u32, Vec<u8>), ReadError> {
+        let images = |source: &str| -> Result<ReadImage, ReadError> {
             let name = resolve(&page_name, source);
             let data = parts
                 .get(&name)
                 .ok_or_else(|| ReadError::Missing(name.clone()))?;
-            crate::image::decode(data, limits.image_bytes)
-                .map_err(|reason| ReadError::Image { part: name, reason })
+            if name.ends_with(names::JPEG_ENDING) {
+                return read_jpeg(data, limits)
+                    .map_err(|reason| ReadError::Image { part: name, reason });
+            }
+            let (width, height, rgba) = crate::image::decode(data, limits.image_bytes)
+                .map_err(|reason| ReadError::Image { part: name, reason })?;
+            Ok(ReadImage {
+                width,
+                height,
+                rgba,
+                viewbox: (f64::from(width), f64::from(height)),
+            })
         };
         let page_fonts = |uri: &str| font(&resolve(&page_name, uri));
         lists.push(PageReader::read(&page, &images, &page_fonts)?);
     }
     Ok(lists)
+}
+
+/// An image part's samples and the extent its `Viewbox` must state (section 13.4.1).
+#[derive(Debug)]
+struct ReadImage {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    viewbox: (f64, f64),
+}
+
+/// A JPEG part a job passed through, read as the writer validated it: its markers by
+/// [`crate::jpeg::facts`], which the writer qualified it by, then its samples by `pdf-sandbox`.
+fn read_jpeg(data: &[u8], limits: &Limits) -> Result<ReadImage, String> {
+    let facts = crate::jpeg::facts(data).map_err(|refused| format!("{refused:?}"))?;
+    let bytes = u64::from(facts.width)
+        .saturating_mul(u64::from(facts.height))
+        .saturating_mul(4);
+    if bytes > u64::try_from(limits.image_bytes).unwrap_or(u64::MAX) {
+        return Err("an image past the budget".to_owned());
+    }
+    if !limits.decode_jpeg {
+        return Err("a JPEG part, which these limits do not decode".to_owned());
+    }
+    let (width, height, rgba) = crate::jpeg::decode_confined(data)?;
+    if (width, height) != (facts.width, facts.height) {
+        return Err("a frame its markers do not state".to_owned());
+    }
+    Ok(ReadImage {
+        width,
+        height,
+        rgba,
+        viewbox: facts.viewbox(),
+    })
 }
 
 /// A part name relative to the part `from` names, as OPC resolves a relative reference.
@@ -344,7 +393,7 @@ fn parse(name: &str, data: &[u8], limits: &Limits) -> Result<Element, ReadError>
 }
 
 /// Decodes an image part by its `ImageSource`.
-type Images<'a> = dyn Fn(&str) -> Result<(u32, u32, Vec<u8>), ReadError> + 'a;
+type Images<'a> = dyn Fn(&str) -> Result<ReadImage, ReadError> + 'a;
 
 /// Reads a font part by a run's `FontUri`.
 type Fonts<'a> = dyn Fn(&str) -> Result<Arc<super::font::ReadFont>, ReadError> + 'a;
@@ -730,8 +779,13 @@ impl<'a> PageReader<'a> {
             .child("Path.Fill")
             .and_then(|fill| fill.child("ImageBrush"))
             .ok_or_else(|| ReadError::Unexpected("a path with no brush".to_owned()))?;
-        let (width, height, data) = (self.images)(brush.required("ImageSource")?)?;
-        if brush.required("Viewbox")? != format!("0,0,{width},{height}") {
+        let ReadImage {
+            width,
+            height,
+            rgba: data,
+            viewbox,
+        } = (self.images)(brush.required("ImageSource")?)?;
+        if brush.required("Viewbox")? != format!("0,0,{},{}", viewbox.0, viewbox.1) {
             return Err(ReadError::Unexpected(
                 "a viewbox not the image's own".to_owned(),
             ));

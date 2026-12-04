@@ -155,6 +155,8 @@ fn differences(replaced: &Interpretation, whole: &Interpretation) -> Vec<&'stati
         language,
         text_layer,
         glyph_marks,
+        image_marks,
+        unmarked_glyphs,
         annotations,
         functions,
     } = replaced;
@@ -215,6 +217,8 @@ fn differences(replaced: &Interpretation, whole: &Interpretation) -> Vec<&'stati
         glyph_marks == &whole.glyph_marks,
         "the glyphs a print job writes as text",
     );
+    differs(image_marks == &whole.image_marks, "the print codestreams");
+    differs(unmarked_glyphs == &whole.unmarked_glyphs, "unmarked glyphs");
     differs(
         annotations == &whole.annotations,
         "which glyphs each annotation placed",

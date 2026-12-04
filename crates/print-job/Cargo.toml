@@ -14,6 +14,7 @@ raster-compare.workspace = true
 thiserror.workspace = true
 flate2.workspace = true
 png.workspace = true
+pdf-sandbox.workspace = true
 xmlparser.workspace = true
 
 [lints]

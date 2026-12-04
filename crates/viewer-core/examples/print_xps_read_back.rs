@@ -3,14 +3,17 @@
 //! phase 2 measures section 2.2's samples with it).
 //!
 //! ```text
-//! cargo run --release -p viewer-core --example print_xps_read_back -- <file.pdf> [dpi]
+//! cargo run --release -p viewer-core --example print_xps_read_back -- <file.pdf> [dpi] [--jpeg-passthrough]
 //! ```
 //!
 //! Prints one line a page — its fallbacks' area and constructs, the read-back's largest channel
 //! difference, the oracle's inked pixels it lost, and check 1 on the read-back's text (ADR 4422)
 //! — then the package's size in bytes, the fallback area as a share of the document's pixels, and
-//! the glyphs written as runs and those that stayed paths, by reason. The resolution defaults to 300 dpi, the
-//! column RFC 0017 §2.3 prices the raster routes at.
+//! the glyphs written as runs and those that stayed paths, by reason, and those the interpretation
+//! painted unmarked (ADR 4495). The resolution defaults to 300 dpi, the column RFC 0017 §2.3 prices
+//! the raster routes at. `--jpeg-passthrough` asks the writer to pass `DCTDecode` codestreams
+//! through where they qualify (ADR 4493), and the last line counts those that did and why the rest
+//! did not.
 #![expect(
     clippy::expect_used,
     clippy::print_stdout,
@@ -25,14 +28,30 @@ use viewer_core::{
     Answer, Command, DocumentId, Event, PrintPage, Printing, Query, Rendered, Sheet, Viewer,
 };
 
-fn main() {
-    let mut arguments = std::env::args().skip(1);
-    let path = arguments
-        .next()
-        .expect("usage: print_xps_read_back <file.pdf> [dpi]");
-    let dpi: f32 = arguments.next().map_or(300.0, |dpi| {
+/// The file, the resolution and the writer's options the command line names.
+fn arguments() -> (String, f32, print_job::xps::Options) {
+    let (flags, arguments): (Vec<String>, Vec<String>) = std::env::args()
+        .skip(1)
+        .partition(|argument| argument.starts_with("--"));
+    let options = print_job::xps::Options {
+        jpeg_passthrough: flags.iter().any(|flag| flag == "--jpeg-passthrough"),
+    };
+    assert!(
+        flags.iter().all(|flag| flag == "--jpeg-passthrough"),
+        "the one flag is --jpeg-passthrough: {flags:?}"
+    );
+    let dpi: f32 = arguments.get(1).map_or(300.0, |dpi| {
         dpi.parse().expect("a resolution in dots per inch")
     });
+    let path = arguments
+        .into_iter()
+        .next()
+        .expect("usage: print_xps_read_back <file.pdf> [dpi] [--jpeg-passthrough]");
+    (path, dpi, options)
+}
+
+fn main() {
+    let (path, dpi, options) = arguments();
     let bytes = std::fs::read(&path).expect("the file reads");
     let mut viewer = Viewer::new(800, 800, 1.0);
     let events: Vec<Event> = viewer
@@ -62,9 +81,10 @@ fn main() {
             list: &page.list,
             target: page.target.expect("the page fits the job's resolution"),
             glyphs: &page.glyphs,
+            images: &page.images,
         })
         .collect();
-    let written = print_job::xps::write(&to_write, &print_job::ticket::Ticket::default())
+    let written = print_job::xps::write(&to_write, &print_job::ticket::Ticket::default(), &options)
         .expect("the job writes");
     let read = print_job::xps::read_pages(&written.package, &print_job::xps::Limits::default())
         .expect("the package reads back");
@@ -117,6 +137,35 @@ fn main() {
         written.glyphs.in_runs,
         written.glyphs.as_paths
     );
+    unmarked_and_passed(&pages, &written, options);
+}
+
+/// The glyphs the interpretation painted unmarked (ADR 4495) and, where the job asked, the images
+/// passed through and why the rest were not (ADR 4493).
+fn unmarked_and_passed(
+    pages: &[Box<PrintPage>],
+    written: &print_job::xps::Written,
+    options: print_job::xps::Options,
+) {
+    let unmarked = pages
+        .iter()
+        .fold(pdf_render::UnmarkedGlyphs::default(), |sum, page| {
+            pdf_render::UnmarkedGlyphs {
+                type3: sum.type3.saturating_add(page.unmarked_glyphs.type3),
+                stroked: sum.stroked.saturating_add(page.unmarked_glyphs.stroked),
+                clip_only: sum.clip_only.saturating_add(page.unmarked_glyphs.clip_only),
+            }
+        });
+    println!(
+        "glyphs unmarked: Type 3 {}, stroked {}, clip only {}",
+        unmarked.type3, unmarked.stroked, unmarked.clip_only
+    );
+    if options.jpeg_passthrough {
+        println!(
+            "images as JPEG {}, as PNG {:?}",
+            written.images.as_jpeg, written.images.as_png
+        );
+    }
 }
 
 /// Check 1 on the read-back (ADR 4481): each text field's printed text against the package's

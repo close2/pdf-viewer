@@ -765,6 +765,16 @@ pub enum Reply {
         page: usize,
         /// Its marks, resolution-independent.
         list: Arc<DisplayList>,
+        /// Which of `list`'s fills are glyphs, each holding the decoded list's own outline, so
+        /// that a spool on this side writes text as glyph runs — see
+        /// [`viewer_core::PrintPage::glyphs`] (ADR 4494).
+        glyphs: Arc<[pdf_render::GlyphMark]>,
+        /// Which of `list`'s images were decoded from a `DCTDecode` codestream, and that
+        /// codestream — see [`viewer_core::PrintPage::images`].
+        images: Arc<[pdf_render::ImageMark]>,
+        /// The glyphs painted without a mark, by why — see
+        /// [`viewer_core::PrintPage::unmarked_glyphs`].
+        unmarked_glyphs: pdf_render::UnmarkedGlyphs,
         /// The raster to draw them onto at the job's resolution, where one could be made.
         target: Option<pdf_render::TargetSpec>,
         /// What could not be drawn on it, already worded.

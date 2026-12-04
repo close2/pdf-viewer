@@ -1690,6 +1690,8 @@ impl<'a> Interpreter<'a> {
             word_gaps: text::WordGaps::default(),
             text_layer: Vec::new(),
             glyph_marks: Vec::new(),
+            image_marks: Vec::new(),
+            unmarked_glyphs: pdf_render::UnmarkedGlyphs::default(),
             annotation_marks: Vec::new(),
             annotation_drawing: None,
             recording_marks: false,
@@ -1871,6 +1873,8 @@ impl<'a> Interpreter<'a> {
             text_cursor,
             text_layer,
             glyph_marks,
+            image_marks,
+            unmarked_glyphs,
             inferred_separators,
             word_gaps,
             stream,
@@ -1933,6 +1937,8 @@ impl<'a> Interpreter<'a> {
             text_cursor: *text_cursor,
             text_layer: text_layer.clone(),
             glyph_marks: glyph_marks.clone(),
+            image_marks: image_marks.clone(),
+            unmarked_glyphs: *unmarked_glyphs,
             inferred_separators: *inferred_separators,
             word_gaps: word_gaps.clone(),
             stream: *stream,
@@ -1989,6 +1995,8 @@ impl<'a> Interpreter<'a> {
             text_cursor,
             text_layer,
             glyph_marks,
+            image_marks,
+            unmarked_glyphs,
             inferred_separators,
             word_gaps,
             stream,
@@ -2037,6 +2045,8 @@ impl<'a> Interpreter<'a> {
         self.text_cursor = text_cursor;
         self.text_layer = text_layer;
         self.glyph_marks = glyph_marks;
+        self.image_marks = image_marks;
+        self.unmarked_glyphs = unmarked_glyphs;
         self.inferred_separators = inferred_separators;
         self.word_gaps = word_gaps;
         self.stream = stream;
@@ -2148,6 +2158,10 @@ struct Checkpoint {
     text_layer: Vec<Placed>,
     /// See [`Interpretation::glyph_marks`].
     glyph_marks: Vec<pdf_render::GlyphMark>,
+    /// See [`Interpretation::image_marks`].
+    image_marks: Vec<pdf_render::ImageMark>,
+    /// See [`Interpretation::unmarked_glyphs`].
+    unmarked_glyphs: pdf_render::UnmarkedGlyphs,
     /// See [`Interpreter::inferred_separators`].
     inferred_separators: usize,
     /// See [`Interpreter::word_gaps`]: the steps the content half measured, which the
@@ -2734,6 +2748,8 @@ fn finished(document: &Document, mut interpreter: Interpreter<'_>) -> Interpreta
         language,
         text_layer: interpreter.text_layer,
         glyph_marks: interpreter.glyph_marks,
+        image_marks: interpreter.image_marks,
+        unmarked_glyphs: interpreter.unmarked_glyphs,
         annotations: interpreter.annotation_marks,
         functions: crate::function::Watched::default(),
     }
@@ -3321,6 +3337,10 @@ struct Interpreter<'a> {
     text_layer: Vec<Placed>,
     /// See [`Interpretation::glyph_marks`]: pushed under `Purpose::Print` alone.
     glyph_marks: Vec<pdf_render::GlyphMark>,
+    /// See [`Interpretation::image_marks`]: pushed under `Purpose::Print` alone.
+    image_marks: Vec<pdf_render::ImageMark>,
+    /// See [`Interpretation::unmarked_glyphs`]: counted under `Purpose::Print` alone.
+    unmarked_glyphs: pdf_render::UnmarkedGlyphs,
     /// See [`Interpretation::annotations`]: pushed by the annotation pass alone,
     /// which runs after any `Checkpoint` is taken, so a checkpoint never holds one.
     annotation_marks: Vec<AnnotationMarks>,

@@ -17,14 +17,17 @@
 //!   render-cpu (oracle) ◄── check::read_back ──► render-cpu (read-back)
 //! ```
 //!
-//! No byte of the document is in the package: images are PNG of decoded samples (`image`'s one
-//! writer), colours the oracle's sRGB ([`xps`]'s one colour writer), so that `Q1835`'s answer,
-//! whichever it is, attaches to one function each (ADR 4426), and text is glyph runs over fonts this
-//! crate rebuilds from the outlines the oracle fills, never the document's font programs (ADR
-//! 4422).
+//! No byte of the document is in the package unless a person asks: images are PNG of decoded
+//! samples (`image`'s writer), colours the oracle's sRGB ([`xps`]'s one colour writer, ADR 4426),
+//! and text is glyph runs over fonts this crate rebuilds from the outlines the oracle fills, never
+//! the document's font programs (ADR 4422). The owner's answer to `Q1835` adds one opt-in exception,
+//! [`xps::Options::jpeg_passthrough`]: a `DCTDecode` codestream whose markers say what this writer
+//! can state, and which `pdf-sandbox` has decoded once to exactly the oracle's samples, is written
+//! as itself ([`xps::passthrough`], ADR 4493).
 #![forbid(unsafe_code)]
 
 pub mod check;
 mod image;
+mod jpeg;
 pub mod ticket;
 pub mod xps;

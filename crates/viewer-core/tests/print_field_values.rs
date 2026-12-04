@@ -179,8 +179,10 @@ fn read_back(page: &PrintPage) {
             list: &page.list,
             target,
             glyphs: &page.glyphs,
+            images: &[],
         }],
         &print_job::ticket::Ticket::default(),
+        &print_job::xps::Options::default(),
     )
     .expect("the page writes as XPS");
     assert!(

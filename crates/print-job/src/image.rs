@@ -2,8 +2,8 @@
 //!
 //! An image leaves this tree as PNG of the samples the oracle decoded, never as the document's
 //! own bytes, so that Windows' image decoders, which run outside this tree's confinement, see only
-//! bytes this tree wrote (ADR 4421 point 5). Should the owner's answer to `Q1835` pass a JPEG
-//! through, it is this module's second writer, chosen per image, and nothing else changes.
+//! bytes this tree wrote (ADR 4421 point 5). The one exception is a person's to ask for, the
+//! owner's answer to `Q1835`: [`crate::jpeg`] is the second writer, chosen per image (ADR 4493).
 //!
 //! A raster with no transparent sample is written as RGB, a third smaller, and read back as RGBA
 //! with every alpha 255, which is the same samples. No `pHYs` chunk is written, so a consumer takes

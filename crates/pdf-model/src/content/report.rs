@@ -1058,6 +1058,14 @@ pub struct Interpretation {
     /// outlines, so that the paper keeps its text. Recorded under `Purpose::Print` alone, like
     /// [`Self::annotations`], and empty on a page interpreted for the screen.
     pub glyph_marks: Vec<pdf_render::GlyphMark>,
+    /// Every image this interpretation drew from a `DCTDecode` codestream, with that codestream
+    /// (ADR 4493; `pdf_render::provenance`): what a print job asked to pass a JPEG through reads.
+    /// Recorded under `Purpose::Print` alone, like [`Self::glyph_marks`].
+    pub image_marks: Vec<pdf_render::ImageMark>,
+    /// How many glyphs this interpretation painted without a mark in [`Self::glyph_marks`], by
+    /// why (ADR 4495): Type 3 glyphs, stroked glyphs and clip-only glyphs. Counted under
+    /// `Purpose::Print` alone, and zero on a page interpreted for the screen.
+    pub unmarked_glyphs: pdf_render::UnmarkedGlyphs,
     /// Every type 4 function the interpretation parsed, still watched after it returned
     /// ([`Self::function_faults_after_drawing`]).
     pub functions: crate::function::Watched,

@@ -96,8 +96,10 @@ fn round_trip(list: &DisplayList, marks: &[GlyphMark]) -> (Written, ReadPage) {
             list,
             target,
             glyphs: marks,
+            images: &[],
         }],
         &Ticket::default(),
+        &xps::Options::default(),
     )
     .expect("the page writes");
     let mut read =
