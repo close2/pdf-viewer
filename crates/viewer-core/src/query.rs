@@ -1061,6 +1061,10 @@ pub struct PrintPage {
     /// reads only the sentences still says it. Here as values as well, for a job whose silent
     /// default refuses a loss (ADR 4337) and for the fixtures that prove the check.
     pub fields: Vec<pdf_model::printed::FieldOnPaper>,
+    /// The annotations Table 167 prints on this page that were not drawn, or drawn in part, each
+    /// worded with the page and its object number (ADR 4337 point 4) as it stands among
+    /// [`Self::reports`]: a job's losses by their kind rather than by their wording.
+    pub annotations_lost: Vec<String>,
     /// The press the page is drawn through, where its output intent names a four-component
     /// profile: what a spool that carries CMYK converts the page into (§14.11.5's Table 401, "the
     /// output transformation uses the profile's 'from CIE' information"; ADR 3909).
@@ -1073,6 +1077,24 @@ pub struct PrintPage {
 }
 
 impl PrintPage {
+    /// What ADR 4337 point 5 counts as lost on this page, worded with the page and the object: each
+    /// annotation it should print and did not draw ([`Self::annotations_lost`]), and each field
+    /// whose value ADR 4340's first check did not find ([`pdf_model::printed::FieldOnPaper::is_loss`]).
+    /// A field its own rectangle clipped is said among [`Self::reports`] and is not a loss.
+    #[must_use]
+    pub fn losses(&self) -> Vec<String> {
+        self.annotations_lost
+            .iter()
+            .cloned()
+            .chain(
+                self.fields
+                    .iter()
+                    .filter(|field| field.is_loss())
+                    .filter_map(|field| field.sentence(self.page)),
+            )
+            .collect()
+    }
+
     /// ISO 32000-2 §7.10.5.3's errors the sheet's draw met that [`Self::reports`] does not say,
     /// worded as the screen words them; a host asks once it has drawn [`Self::list`].
     ///

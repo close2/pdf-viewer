@@ -126,7 +126,6 @@ impl PageGlyphs {
 
 /// One font of the job as it is collected.
 struct Collecting {
-    key: u64,
     glyphs: Vec<FontGlyph>,
     texts: Vec<Option<String>>,
     by_code: HashMap<u32, Vec<u16>>,
@@ -156,7 +155,6 @@ pub(crate) fn collect(pages: &[&[GlyphMark]]) -> (JobFonts, Vec<PageGlyphs>) {
             }
             let index = *by_key.entry(mark.font).or_insert_with(|| {
                 fonts.push(Collecting {
-                    key: mark.font,
                     glyphs: Vec::new(),
                     texts: Vec::new(),
                     by_code: HashMap::new(),
@@ -224,7 +222,9 @@ pub(crate) fn collect(pages: &[&[GlyphMark]]) -> (JobFonts, Vec<PageGlyphs>) {
             &format!("PrintFont{}", index.saturating_add(1)),
             &collected.glyphs,
         );
-        let guid = guid(&bytes, collected.key);
+        // The font's place in the job, never `GlyphMark::font`, which is an address and differs
+        // from run to run (ADR 4510).
+        let guid = guid(&bytes, index);
         font::obfuscate(&mut bytes, guid);
         job.parts
             .push((names::font(&font::part_segment(guid)), bytes));
@@ -233,10 +233,11 @@ pub(crate) fn collect(pages: &[&[GlyphMark]]) -> (JobFonts, Vec<PageGlyphs>) {
 }
 
 /// Section 9.1.7.3 step 1's 128-bit number, "Instead of a true GUID, a 128-bit random number MAY
-/// be used": two hashes of the font, so that one job writes the same bytes every time.
-fn guid(font: &[u8], key: u64) -> [u8; 16] {
+/// be used": two hashes of the font and its place in the job, so that one job writes the same
+/// bytes every time.
+fn guid(font: &[u8], place: usize) -> [u8; 16] {
     let mut out = [0_u8; 16];
-    for (half, salt) in out.chunks_mut(8).zip([0x5eed_u64, key]) {
+    for (half, salt) in out.chunks_mut(8).zip([0x5eed_usize, place]) {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         salt.hash(&mut hasher);
         font.hash(&mut hasher);

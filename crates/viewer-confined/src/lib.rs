@@ -783,6 +783,10 @@ pub enum Reply {
         /// that the side holding the printer can refuse a job for a loss by its verdict rather
         /// than by reading the sentences in `reports` (ADR 4337 point 5).
         fields: Vec<pdf_model::printed::FieldOnPaper>,
+        /// The annotations the page should print and did not draw, each with the page and the
+        /// object, so that a silent job here refuses by their kind (ADR 4337 point 5) — see
+        /// [`viewer_core::PrintPage::annotations_lost`].
+        annotations_lost: Vec<String>,
     },
     /// §12.9's measurement of a traced path, formatted as the document states.
     ///

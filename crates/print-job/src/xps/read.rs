@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use pdf_render::paint::{BlendMode, Image, ImageSource, SampleAlpha};
 use pdf_render::{
-    Clip, ClipId, Command, DisplayList, FillRule, LineCap, LineJoin, Paint, Path, Rect, Size,
-    SoftMask, SoftMaskId, SoftMaskKind, Stroke, Transform,
+    Clip, ClipId, Command, DisplayList, FillRule, LineCap, LineJoin, Paint, Path, Point, Ramp,
+    Rect, Shading, ShadingKind, Size, SoftMask, SoftMaskId, SoftMaskKind, Stop, Stroke, Transform,
 };
 
 use super::markup::{self, SyntaxError, parse_colour, parse_matrix, parse_path_data};
@@ -113,7 +113,7 @@ pub struct ReadGlyph {
     pub text: String,
     /// The centre of the glyph's outline (its origin where the outline is empty), in the list's
     /// space: where check 1 asks whether a field's text stands inside the field.
-    pub centre: pdf_render::Point,
+    pub centre: Point,
 }
 
 /// A page read back: its list, and the text of its glyph runs in the order the page drew them.
@@ -775,9 +775,22 @@ impl<'a> PageReader<'a> {
             });
         }
         element.only(&["Data", "Opacity", "RenderTransform"])?;
-        let brush = element
+        let fill = element
             .child("Path.Fill")
-            .and_then(|fill| fill.child("ImageBrush"))
+            .ok_or_else(|| ReadError::Unexpected("a path with no brush".to_owned()))?;
+        if let Some(shading) = gradient(fill, transform, alpha)? {
+            return Ok(Command::Fill {
+                path,
+                transform,
+                fill_rule: rule.unwrap_or(FillRule::EvenOdd),
+                paint: Paint::Shading(Arc::new(shading)),
+                clip,
+                mask,
+                blend: BlendMode::Normal,
+            });
+        }
+        let brush = fill
+            .child("ImageBrush")
             .ok_or_else(|| ReadError::Unexpected("a path with no brush".to_owned()))?;
         let ReadImage {
             width,
@@ -830,6 +843,135 @@ impl<'a> PageReader<'a> {
         let (rule, path) = parse_path_data(text)?;
         Ok((rule, Arc::new(path)))
     }
+}
+
+/// A `LinearGradientBrush` or `RadialGradientBrush` as the shading section 18.3 draws it
+/// (`super::gradient`'s construction read backwards, ADR 4509), or `None` for another brush.
+///
+/// `transform` is the path's `RenderTransform`, `alpha` its `Opacity`. Section 18.3.2 step 8
+/// measures an axial gradient's perpendiculars after every transform, so its points are taken into
+/// the list's space and the shading placed there, the path's transform undone; section 18.3.3's
+/// ellipses from a radius of 0 at `GradientOrigin` are §8.7.4.5.4's circles with a first radius of
+/// 0. `Pad` extends both ends.
+fn gradient(
+    fill: &Element,
+    transform: Transform,
+    alpha: f32,
+) -> Result<Option<Shading>, ReadError> {
+    let (brush, radial) = match (
+        fill.child("LinearGradientBrush"),
+        fill.child("RadialGradientBrush"),
+    ) {
+        (Some(brush), None) => (brush, false),
+        (None, Some(brush)) => (brush, true),
+        _ => return Ok(None),
+    };
+    let geometry: &[&str] = if radial {
+        &[
+            "Center",
+            "GradientOrigin",
+            "RadiusX",
+            "RadiusY",
+            "Transform",
+        ]
+    } else {
+        &["StartPoint", "EndPoint"]
+    };
+    let allowed: Vec<&str> = ["MappingMode", "SpreadMethod", "ColorInterpolationMode"]
+        .into_iter()
+        .chain(geometry.iter().copied())
+        .collect();
+    brush.only(&allowed)?;
+    for (name, value) in [
+        ("MappingMode", "Absolute"),
+        ("SpreadMethod", "Pad"),
+        ("ColorInterpolationMode", "SRgbLinearInterpolation"),
+    ] {
+        if brush.required(name)? != value {
+            return Err(ReadError::Unexpected(format!(
+                "<{}> with {name}",
+                brush.name
+            )));
+        }
+    }
+    let ramp = gradient_stops(brush, alpha)?;
+    let point = |name: &str| -> Result<Point, ReadError> {
+        match markup::numbers(brush.required(name)?).as_deref() {
+            Some(&[x, y]) => Ok(Point::new(x, y)),
+            _ => Err(ReadError::Unexpected(format!(
+                "<{}> with {name}",
+                brush.name
+            ))),
+        }
+    };
+    let (kind, placed) = if radial {
+        let radius = number(brush.required("RadiusX")?)?;
+        // The writer states one radius twice, so the two are the same number exactly.
+        if number(brush.required("RadiusY")?)?.to_bits() != radius.to_bits() {
+            return Err(ReadError::Unexpected(
+                "an elliptical radial gradient".to_owned(),
+            ));
+        }
+        let placed = brush
+            .attribute("Transform")
+            .map_or(Ok(Transform::IDENTITY), parse_matrix)?;
+        (
+            ShadingKind::Radial {
+                start: point("GradientOrigin")?,
+                start_radius: 0.0,
+                end: point("Center")?,
+                end_radius: radius,
+                ramp,
+                extend: (true, true),
+            },
+            placed,
+        )
+    } else {
+        let undo = transform.invert().ok_or_else(|| {
+            ReadError::Unexpected("a gradient under a singular transform".to_owned())
+        })?;
+        (
+            ShadingKind::Axial {
+                start: transform.apply(point("StartPoint")?),
+                end: transform.apply(point("EndPoint")?),
+                ramp,
+                extend: (true, true),
+            },
+            undo,
+        )
+    };
+    Ok(Some(Shading {
+        kind: Arc::new(kind),
+        transform: placed,
+        background: None,
+        anti_alias: false,
+    }))
+}
+
+/// A gradient brush's `GradientStops`, each stop's alpha times the path's `alpha`.
+fn gradient_stops(brush: &Element, alpha: f32) -> Result<Ramp, ReadError> {
+    let stops_name = format!("{}.GradientStops", brush.name);
+    let listed = brush
+        .child(&stops_name)
+        .ok_or_else(|| ReadError::Missing(stops_name.clone()))?;
+    let mut stops = Vec::with_capacity(listed.children.len());
+    for stop in &listed.children {
+        if stop.name != "GradientStop" {
+            return Err(ReadError::Unexpected(stop.name.clone()));
+        }
+        stop.only(&["Color", "Offset"])?;
+        stops.push(Stop {
+            at: number(stop.required("Offset")?)?,
+            colour: markup::parse_stop_colour(stop.required("Color")?, alpha)?,
+        });
+    }
+    if stops.is_empty() {
+        return Err(ReadError::Missing("a gradient stop".to_owned()));
+    }
+    let ramp = Ramp {
+        stops: stops.into(),
+    };
+    Ok(ramp)
 }
 
 fn number(text: &str) -> Result<f32, ReadError> {
@@ -926,11 +1068,11 @@ fn glyph_transform(render: Transform, em: f64, along: f64) -> Transform {
 }
 
 /// Where check 1 places a glyph: the centre of its outline's box, or its origin where it has none.
-fn centre_of(outline: &Path, transform: Transform) -> pdf_render::Point {
+fn centre_of(outline: &Path, transform: Transform) -> Point {
     outline
         .hull()
-        .map_or(pdf_render::Point::new(transform.e, transform.f), |hull| {
-            transform.apply(pdf_render::Point::new(
+        .map_or(Point::new(transform.e, transform.f), |hull| {
+            transform.apply(Point::new(
                 f32::midpoint(hull.min.x, hull.max.x),
                 f32::midpoint(hull.min.y, hull.max.y),
             ))

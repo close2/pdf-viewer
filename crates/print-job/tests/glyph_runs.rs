@@ -280,3 +280,29 @@ fn an_open_outline_stays_a_path_and_is_named() {
     );
     assert_eq!(text(&page), "oo");
 }
+
+/// ADR 4510: `GlyphMark::font` is a grouping key the interpretation takes from an address, so it
+/// differs from run to run; the package must not. The same marks under another key write the same
+/// bytes.
+#[test]
+fn a_fonts_key_does_not_reach_the_package() {
+    let mut list = DisplayList::new(Size::new(200.0, 100.0));
+    let mut marks = Vec::new();
+    let wide = Arc::new(outline(0.6));
+    line(
+        &mut list,
+        &mut marks,
+        &[(&wide, 0.65, "H"), (&wide, 0.65, "H")],
+        [12.0, 0.0, 0.0, 12.0],
+        (20.0, 50.0),
+    );
+    let (first, _) = round_trip(&list, &marks);
+    for mark in &mut marks {
+        mark.font = 0x7fff_1234_5678;
+    }
+    let (second, _) = round_trip(&list, &marks);
+    assert!(
+        first.package == second.package,
+        "the font's key reached the bytes"
+    );
+}
