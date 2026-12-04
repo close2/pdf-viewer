@@ -957,8 +957,10 @@ pub struct PageStructure {
     /// structure has not been read for this page yet, or its structure reaches nothing here — and
     /// only the first is the one ADR 0214's sentence makes. ADR 1393.
     pub tagging: Tagging,
-    /// An untagged page's text, in the order the page draws it or in its article threads' order,
-    /// and `None` on every other page (`doc/questions/A1193`, ADR 3993).
+    /// The text of a page no logical structure reaches — an untagged page, or a tagged
+    /// document's page its structure leaves out ([`Tagging::Unreached`]) — in the order the page
+    /// draws it or in its article threads' order, and `None` on every other page
+    /// (`doc/questions/A1193` and A1675, ADRs 3993 and 4464).
     ///
     /// **Two orders the standard itself defines, and neither is a guess.** §14.8.2.5.1:
     ///
@@ -968,9 +970,11 @@ pub struct PageStructure {
     /// and §12.4.3's article threads state the order of the beads a story runs through. A page
     /// whose catalog states no `/StructTreeRoot` states no *logical* order, and this answer
     /// claims none: it carries no element, no role and no paragraph, only lines of the glyphs the
-    /// page drew, which are what a sighted reader selects and copies from the same page.
+    /// page drew, which are what a sighted reader selects and copies from the same page. A page
+    /// a document's structure does not reach is in the same position: the structure states no
+    /// order for it, so the drawing order stands beside none the author gave.
     ///
-    /// `None` also on an untagged page not yet interpreted, whose text is not known yet.
+    /// `None` also on a page not yet interpreted, whose text is not known yet.
     pub drawn: Option<crate::DrawnText>,
 }
 

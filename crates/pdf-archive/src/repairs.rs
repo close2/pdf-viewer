@@ -373,6 +373,7 @@ pub static CUTS: &[&str] = &[
     "model/structure-destination-entries",
     "model/visibility-expression-depth",
     "model/visibility-expression-entries",
+    "syntax/refused-decode-bytes",
 ];
 
 /// What a cut means to a verdict: the requirements were judged over a reading that stopped at one

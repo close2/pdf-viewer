@@ -114,6 +114,15 @@ impl Document {
         if let Some(held) = write(&self.decoded).get(encoded, &chain, limits.max_stream_len) {
             return held;
         }
+        // **Past the document's allowance for thrown-away work, a chain is refused before it
+        // runs** (`doc/questions/A1711`, ADR 4463). Whether a chain will be refused is known only
+        // by running it — `TooLarge` is answered at the bound — so the chain the allowance stops
+        // is every one the memo does not already hold. A valid document never gets here: its
+        // decodes succeed, and a success is never charged.
+        if let Some(cut) = read(&self.refused_decodes).exhausted {
+            self.record_cut(cut);
+            return Err(StreamRefusal::Cut(cut));
+        }
 
         let mut data: Arc<[u8]> = Arc::clone(encoded);
         // The *first* damage in the chain is the one kept, because it is the one that caused
@@ -153,6 +162,19 @@ impl Document {
         // without this. ADR 0437.
         if let Some(why) = refused {
             write(&self.decoded).refuse(encoded, chain, &why, limits.max_stream_len);
+            // `TooLarge` under a bound smaller than the document's is not a refusal of the file
+            // but [`Self::nested_content_source`]'s routing probe, whose stream a window then
+            // reads; only a refusal the document's own bound or the file's data made is charged.
+            let probe = matches!(
+                why,
+                StreamRefusal::Filter {
+                    why: crate::filter::FilterRefusal::TooLarge { .. },
+                    ..
+                }
+            ) && limits.max_stream_len < self.limits.max_stream_len;
+            if !probe {
+                self.charge_refused_decode(budget.spent());
+            }
             return Err(why);
         }
         // A stream is handed here without its object, so the site is the file: what a reader
@@ -164,6 +186,31 @@ impl Document {
         let decoded = Decoded { data, damage };
         write(&self.decoded).put(encoded, chain, &decoded);
         Ok(decoded)
+    }
+
+    /// Charges `bytes` a refused chain decoded and threw away to this document's allowance, and
+    /// records the cut where it runs out (`doc/questions/A1711`, ADR 4463).
+    ///
+    /// The chain that crosses the figure keeps its own refusal, which is what happened to it; the
+    /// cut is what happens to the chains after it, so it is recorded once, here, and every chain
+    /// [`Self::chain_over`] refuses with it records it again only as the same site.
+    fn charge_refused_decode(&self, bytes: usize) {
+        // not a repair: a count of this reader's own output, which saturates rather than wraps.
+        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+        let cut = {
+            let mut account = write(&self.refused_decodes);
+            if account.exhausted.is_some() {
+                return;
+            }
+            match account.allowance.charge(bytes, Site::WholeFile) {
+                Ok(()) => return,
+                Err(cut) => {
+                    account.exhausted = Some(cut);
+                    cut
+                }
+            }
+        };
+        self.record_cut(cut);
     }
 
     /// What this document's decoded-stream cache is holding, and how it has been used.

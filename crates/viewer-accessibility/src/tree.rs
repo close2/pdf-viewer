@@ -98,7 +98,11 @@
 //! **A tagged document's page with no elements says something else** (ADR 1393): the document
 //! states a structure (§14.7.2) and none of it reaches this page, and where its `/MarkInfo` claims
 //! a tagged PDF (§14.8.1) the sentence says the producer left the page's content out. The untagged
-//! sentence is kept for the document that states none, because only of that one is it true.
+//! sentence is kept for the document that states none, because only of that one is it true. **The
+//! page's text follows that sentence all the same**, in the order an untagged page's does and with
+//! the same disclaimer (`doc/questions/A1675`, ADR 4464): the structure states nothing of this
+//! page, so the drawing order stands beside no order the author gave, and the sentence before it
+//! still says what the document left out.
 //!
 //! **Its fields are published all the same** (ADR 1369), after that sentence and as siblings of
 //! it: each widget annotation as the control its §12.7.5 field type is, named by Table 226's
@@ -626,8 +630,9 @@ fn widget_nodes(
     elements(&widgets, None, band.widgets(), out, allocated)
 }
 
-/// What a page with no elements publishes in place of §14.7's: one sentence saying why, and its
-/// widget annotations (ADR 1369).
+/// What a page with no elements publishes in place of §14.7's: one sentence saying why, the
+/// page's text where no structure reaches it (ADRs 3993 and 4464), and its widget annotations
+/// (ADR 1369).
 fn unstructured(
     view: &PageView,
     drawn: Option<&viewer_core::DrawnText>,
@@ -638,14 +643,29 @@ fn unstructured(
 ) {
     let id = band.element(0);
     let mut sentence = Node::new(Role::Label);
-    let drawn = drawn.filter(|_| view.tagging == viewer_core::Tagging::Untagged);
-    say(
-        &mut sentence,
-        drawn.map_or_else(
-            || silence(view.tagging),
-            |text| in_drawing_order(text.order),
+    // An untagged page and a tagged document's page its structure does not reach both publish
+    // their text (`doc/questions/A1193` and A1675, ADRs 3993 and 4464); a page not read yet has
+    // none to give, and `Reached` arrives here only with an empty list.
+    let drawn = drawn.filter(|_| {
+        matches!(
+            view.tagging,
+            viewer_core::Tagging::Untagged | viewer_core::Tagging::Unreached { .. }
+        )
+    });
+    let said = match drawn {
+        None => silence(view.tagging).to_owned(),
+        Some(text) if view.tagging == viewer_core::Tagging::Untagged => {
+            format!("{NO_STRUCTURE}; {}", in_drawing_order(text.order))
+        }
+        // ADR 1393's sentence first, unchanged, because it is about the document and stays true;
+        // the order the text follows in is said after it, with the same disclaimer.
+        Some(text) => format!(
+            "{}; {}",
+            silence(view.tagging),
+            in_drawing_order(text.order)
         ),
-    );
+    };
+    say(&mut sentence, &said);
     out.push((id, sentence));
     roots.push(id);
     // **The page's text, as runs directly under the page node** (`doc/questions/A1193`, ADR
@@ -702,21 +722,24 @@ fn silence(tagging: viewer_core::Tagging) -> &'static str {
     }
 }
 
-/// What an untagged page says before its text, in this program's words: that the document states
-/// no logical structure, which order the text is in instead, and that the author did not state it
-/// as a reading order (`doc/questions/A1193`, ADR 3993).
+/// What an untagged document says of itself before its page's text: that it states no logical
+/// structure (ADR 3993).
+const NO_STRUCTURE: &str = "this document states no logical structure (ISO 32000-2 §14.7)";
+
+/// Which order a page's published text is in, and that the author did not state it as a reading
+/// order, in this program's words — said after the sentence about the document, of an untagged
+/// page (`doc/questions/A1193`, ADR 3993) and of a tagged document's page its structure does not
+/// reach (`doc/questions/A1675`, ADR 4464) alike.
 const fn in_drawing_order(order: viewer_core::DrawnOrder) -> &'static str {
     match order {
         viewer_core::DrawnOrder::PageContent => {
-            "this document states no logical structure (ISO 32000-2 §14.7); the page's text \
-             follows in the order the page draws it, §14.8.2.5.1's page content order, which the \
-             document's author did not state as a reading order"
+            "the page's text follows in the order the page draws it, §14.8.2.5.1's page content \
+             order, which the document's author did not state as a reading order"
         }
         viewer_core::DrawnOrder::ArticleThreads => {
-            "this document states no logical structure (ISO 32000-2 §14.7); the page's text \
-             follows in the order of the document's article threads (§12.4.3), bead by bead, and \
-             then what no bead covers in the order the page draws it; neither is a reading order \
-             the author stated for the page"
+            "the page's text follows in the order of the document's article threads (§12.4.3), \
+             bead by bead, and then what no bead covers in the order the page draws it; neither \
+             is a reading order the author stated for the page"
         }
     }
 }

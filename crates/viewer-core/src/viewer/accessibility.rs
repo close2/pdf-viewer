@@ -54,9 +54,15 @@ impl Viewer {
                     ),
                     None => (Vec::new(), Vec::new(), crate::Tagging::Unread),
                 };
-                let drawn = (tagging == crate::Tagging::Untagged)
-                    .then(|| self.drawn_text(open, on_screen))
-                    .flatten();
+                // A page no structure reaches has its text published as an untagged one does:
+                // the document's structure states nothing of this page, so the drawing order
+                // stands beside no order the author gave (`doc/questions/A1675`, ADR 4464).
+                let drawn = matches!(
+                    tagging,
+                    crate::Tagging::Untagged | crate::Tagging::Unreached { .. }
+                )
+                .then(|| self.drawn_text(open, on_screen))
+                .flatten();
                 PageStructure {
                     page: on_screen.page,
                     nodes,
@@ -68,8 +74,10 @@ impl Viewer {
             .collect()
     }
 
-    /// An untagged page's text, in §12.4.3's article order where a thread has beads on the page
-    /// and in §14.8.2.5.1's page content order otherwise (`doc/questions/A1193`, ADR 3993).
+    /// An untagged page's text, or the text of a tagged document's page its structure does not
+    /// reach, in §12.4.3's article order where a thread has beads on the page and in
+    /// §14.8.2.5.1's page content order otherwise (`doc/questions/A1193` and A1675, ADRs 3993
+    /// and 4464).
     ///
     /// **What a bead covers is decided by where the glyph is**, because a bead's `/R` is "\[a]
     /// rectangle specifying the location of this bead on the page in default user space" and
@@ -87,11 +95,17 @@ impl Viewer {
     ) -> Option<crate::DrawnText> {
         let page = on_screen.page;
         let readback = open.readback(page)?;
+        // **Only the artifacts a producer declared are left out.** §14.8.2.2.2's other sentence,
+        // "Any content that is not included in the structure tree is an artifact", makes every
+        // glyph of a page no structure reaches an artifact in a document whose `/MarkInfo` claims
+        // §14.8 — which is the whole of this page, and is the defect ADR 1393's sentence names
+        // before the text. The owner's `doc/questions/A1675` publishes that text under that
+        // sentence (ADR 4464); an untagged document has no artifact by absence at all.
         let authored = |start: usize| {
-            !readback
-                .artifacts
-                .iter()
-                .any(|artifact| artifact.range.contains(&start))
+            !readback.artifacts.iter().any(|artifact| {
+                artifact.found == pdf_model::content::ArtifactSource::Declared
+                    && artifact.range.contains(&start)
+            })
         };
         let glyphs: Vec<(usize, usize, (f32, f32))> = readback
             .placed

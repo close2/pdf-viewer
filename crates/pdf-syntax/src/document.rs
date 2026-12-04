@@ -106,6 +106,52 @@ const ENDSTREAM_WINDOW: usize = 32;
 /// [`CompressedRecovery::beyond_the_budget`] says how many streams it did not.
 pub const RECOVERY_DECODE_BUDGET: usize = 64 * 1024 * 1024;
 
+/// How many times [`Limits::max_stream_len`] one document's refused filter chains may decode
+/// before a chain not already decoded is refused without being run (the owner's
+/// `doc/questions/A1711`, ADR 4463).
+///
+/// **Four, because the figure has one floor and no ceiling that a valid document reaches.** The
+/// charge is only what a *refused* chain decoded, and a refusal decodes anything only where it is
+/// [`FilterRefusal::TooLarge`] — a stream past the bound, a gibibyte by default — or where an
+/// earlier stage of its chain emitted bytes a later one found corrupt; a decode that succeeds, or
+/// that keeps a damaged prefix, is never charged. So the floor is one bound, below which a single
+/// oversized stream would stop every other decode in its file; four leaves room for a few such
+/// streams, which a file may carry for its own reasons, and holds a file of k bombs to five
+/// bounds of thrown-away work in place of k.
+pub const REFUSED_DECODE_MULTIPLE: u64 = 4;
+
+/// One document's account of decodes it ran and refused, and whether it has run out
+/// (`doc/questions/A1711`, ADR 4463).
+///
+/// **The one allowance in this crate scoped to the document**, and ADR 4394's reasons against
+/// that scope do not reach it: it charges only work a refusal threw away, so the large valid
+/// document review 2498 had in mind never pays; it is a parameter of no reader, because every
+/// chain is run in one place ([`Document::chain_over`]); and it is written only on the path a
+/// refusal takes, so the turn path of a valid file reads one uncontended lock and writes none.
+#[derive(Debug)]
+struct RefusedDecodes {
+    /// [`REFUSED_DECODE_MULTIPLE`] times the per-chain bound, in bytes.
+    allowance: crate::Allowance,
+    /// The cut that exhausted it, once one has: every chain not already decoded is then refused
+    /// with it.
+    exhausted: Option<Cut>,
+}
+
+impl RefusedDecodes {
+    /// A fresh account under `limits`.
+    fn under(limits: Limits) -> Self {
+        // not a repair: a bound this reader was given, which saturates rather than wraps.
+        let bound = u64::try_from(limits.max_stream_len).unwrap_or(u64::MAX);
+        Self {
+            allowance: crate::Allowance::new(
+                &crate::repair::REFUSED_DECODE_BYTES,
+                bound.saturating_mul(REFUSED_DECODE_MULTIPLE),
+            ),
+            exhausted: None,
+        }
+    }
+}
+
 /// An open PDF file.
 ///
 /// Holds the bytes and resolves objects on demand. Cheap to open and cheap to clone the
@@ -181,6 +227,10 @@ pub struct Document {
     lost_to_damage: RwLock<LostToDamage>,
     /// §7.4's filter chain already run, under [`DECODED_BUDGET`]. See [`DecodedStreams`].
     decoded: RwLock<DecodedStreams>,
+    /// What this document's refused filter chains have decoded and thrown away, against
+    /// [`REFUSED_DECODE_MULTIPLE`] times the per-chain bound (`doc/questions/A1711`, ADR 4463).
+    /// See [`RefusedDecodes`].
+    refused_decodes: RwLock<RefusedDecodes>,
     /// What entering §7.5.7's compressed objects into a rebuilt table found, and did not.
     ///
     /// Default for every document whose cross-reference information the file itself supplied,
@@ -400,6 +450,7 @@ impl Document {
             padded: RwLock::new(BTreeMap::new()),
             lost_to_damage: RwLock::new(LostToDamage::default()),
             decoded: RwLock::new(DecodedStreams::with_budget(DECODED_BUDGET)),
+            refused_decodes: RwLock::new(RefusedDecodes::under(limits)),
             recovered_compressed: CompressedRecovery::default(),
             encryption: None,
             encrypt_object: None,
@@ -604,6 +655,11 @@ pub enum StreamRefusal {
         /// What it answered.
         why: FilterRefusal,
     },
+    /// No filter was run: this document's refused chains had already decoded
+    /// [`REFUSED_DECODE_MULTIPLE`] times the per-chain bound and thrown it away, so a chain not
+    /// already decoded is refused by name before it runs (`doc/questions/A1711`, ADR 4463). The
+    /// cut is the one recorded on the document's channel.
+    Cut(Cut),
 }
 
 /// How a caller is to read a stream's decoded bytes, from [`Document::stream_source`].

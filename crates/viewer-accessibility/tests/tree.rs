@@ -1808,6 +1808,91 @@ fn an_untagged_page_in_article_order_says_so() {
     );
 }
 
+/// **A tagged document's page its structure does not reach publishes its text too**, after the
+/// sentence ADR 1393 gives it and with the same disclaimer an untagged page's carries
+/// (`doc/questions/A1675`, extending A1193): §14.8.2.5.1's page content order, or §12.4.3's article
+/// order, which the author did not state as a reading order, and no node between the runs and the
+/// page. Where the catalog's `/MarkInfo` claims a tagged PDF (§14.8.1), the sentence still says the
+/// producer left the page's content out.
+#[test]
+fn a_tagged_documents_unreached_page_publishes_its_text_in_the_order_the_page_draws_it() {
+    for (marked, order, says, disclaims) in [
+        (
+            true,
+            viewer_core::DrawnOrder::PageContent,
+            "14.8.2.5.1",
+            "did not state",
+        ),
+        (
+            false,
+            viewer_core::DrawnOrder::PageContent,
+            "14.8.2.5.1",
+            "did not state",
+        ),
+        (
+            true,
+            viewer_core::DrawnOrder::ArticleThreads,
+            "article threads (§12.4.3)",
+            "neither is a reading order the author stated",
+        ),
+    ] {
+        let drawn = viewer_core::DrawnText {
+            order,
+            lines: vec![drawn_line("Later", 100.0), drawn_line("Sooner", 900.0)],
+        };
+        let update = tree::build_drawn(
+            &DocumentView {
+                window: "a window",
+                document: "a document",
+                pages: 1,
+                viewport: (800.0, 1000.0),
+                origin: (0.0, 0.0),
+                shown: &[PageView {
+                    tagging: viewer_core::Tagging::Unreached { marked },
+                    ..view(&[], &[])
+                }],
+            },
+            &[Some(&drawn)],
+        );
+        let page = node(&update, NodeId(2)).clone();
+        let below: Vec<Node> = page
+            .children()
+            .iter()
+            .map(|id| node(&update, *id).clone())
+            .collect();
+        assert_eq!(
+            below.len(),
+            3,
+            "the sentence and one run per line: {below:?}"
+        );
+        let sentence = below[0].value().unwrap_or_default();
+        // ADR 1393's sentence comes first and is unchanged: it is about the document.
+        assert!(
+            !sentence.contains("states no logical structure"),
+            "{sentence}"
+        );
+        assert_eq!(
+            sentence.contains("left out of its structure"),
+            marked,
+            "{sentence}"
+        );
+        assert!(sentence.contains(says), "{sentence}");
+        assert!(sentence.contains(disclaims), "{sentence}");
+        let runs: Vec<(Role, Option<&str>)> = below[1..]
+            .iter()
+            .map(|run| (run.role(), run.value()))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                (Role::TextRun, Some("Later")),
+                (Role::TextRun, Some("Sooner"))
+            ]
+        );
+        assert!(page.supports_action(Action::SetTextSelection));
+    }
+}
+
 /// Every string an update carries, with the node it is on: label, value, description and language.
 fn strings(update: &accesskit::TreeUpdate) -> Vec<(NodeId, String)> {
     let mut out = Vec::new();
