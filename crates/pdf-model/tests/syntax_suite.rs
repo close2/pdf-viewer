@@ -36,6 +36,7 @@ mod fresh_copy_save;
 mod function_faults;
 mod hostile_budgets;
 mod hostile_functions;
+mod hostile_host_reads;
 mod hostile_walks;
 mod indirect_annotation_values_spec_audit;
 mod indirect_differences_spec_audit;

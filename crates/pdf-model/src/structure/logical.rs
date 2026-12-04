@@ -4,7 +4,8 @@
 //! gives. `Tree::logical_range`, the range of one element's text, stays in the root beside the
 //! entry points it calls these through (ADR 2046).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use pdf_syntax::{Dictionary, Document, ObjectId};
 
@@ -34,22 +35,40 @@ impl Tree {
     /// anywhere in its ancestry has left the page unstated rather than said "not this page".
     #[must_use]
     pub fn logical_order(&self, document: &Document, page: ObjectId) -> Reading<Child> {
-        let walk = self.walk(document);
-        Reading {
-            items: walk
-                .items
-                .into_iter()
-                .filter_map(|(_, child)| match child {
-                    // An element is not a content item; the walk returns both and only the
-                    // leaves are ordered content.
-                    Child::MarkedContent { page: at, .. } | Child::Object { page: at, .. } => {
-                        at.is_none_or(|at| at == page).then_some(child)
-                    }
-                    Child::Element(_) => None,
-                })
-                .collect(),
-            truncated: walk.truncated,
-        }
+        self.with_walk(document, |walked| {
+            // An element is not a content item; the walk returns both and only the leaves are
+            // ordered content, which the index holds by page — a content item stating no page
+            // is on every page's list.
+            let on_page = walked
+                .leaves
+                .get(&Some(page))
+                .map_or(&[][..], Vec::as_slice);
+            let unpaged = walked.leaves.get(&None).map_or(&[][..], Vec::as_slice);
+            let mut positions: Vec<usize> =
+                Vec::with_capacity(on_page.len().saturating_add(unpaged.len()));
+            positions.extend_from_slice(on_page);
+            positions.extend_from_slice(unpaged);
+            positions.sort_unstable();
+            Reading {
+                items: positions
+                    .into_iter()
+                    .filter_map(|at| walked.walk.items.get(at).map(|(_, child)| child.clone()))
+                    .collect(),
+                truncated: walked.walk.truncated,
+            }
+        })
+    }
+
+    /// Runs `answer` over [`Self::walk`], made once per document and indexed by page.
+    ///
+    /// **One walk of the tree per document, not one per page-scoped question** (review 2497,
+    /// D09; review 2498, R07). Every page's reading order, tab order and logical text walked the
+    /// whole tree — up to `MAX_ELEMENTS` items — to answer for one page, on every Tab press and
+    /// for every page of a copy. The walk is a function of the bytes and [`Tree::of`] is the only
+    /// tree a document has, so it is kept in [`Document::derived`] (ADR 2448). ADR 4462.
+    pub(super) fn with_walk<R>(&self, document: &Document, answer: impl FnOnce(&Walked) -> R) -> R {
+        let memo = document.derived::<WalkMemo>();
+        answer(memo.0.get_or_init(|| Walked::of(self.walk(document))))
     }
 
     /// A page's readback, rearranged into §14.8.2.5.1's logical content order.
@@ -146,7 +165,7 @@ impl Tree {
         out: &mut Walk,
         seen: &mut BTreeSet<ObjectId>,
     ) {
-        let (children, cut) = self.bounded_children(document, element);
+        let (children, cut) = self.bounded_children_past(document, element, seen);
         // Both bounds are this reader's, not §14.7.2's, which sets none: an element at the
         // depth bound that still has children, or a `/K` array longer than `MAX_CHILDREN`,
         // leaves a prefix of the tree, and the walk says so.
@@ -171,5 +190,30 @@ impl Tree {
                 self.descend(document, Some(&dict), depth.saturating_add(1), out, seen);
             }
         }
+    }
+}
+
+/// [`Tree::with_walk`]'s memo, beside the document.
+#[derive(Default)]
+struct WalkMemo(OnceLock<Walked>);
+
+/// The tree walked once: the walk, and its content items' positions by the page each states.
+pub(super) struct Walked {
+    /// [`Tree::walk`]'s answer.
+    pub(super) walk: Walk,
+    /// The positions in `walk` of the content items, by `/Pg`; `None` for those stating none.
+    leaves: BTreeMap<Option<ObjectId>, Vec<usize>>,
+}
+
+impl Walked {
+    /// Indexes `walk`'s content items by page.
+    fn of(walk: Walk) -> Self {
+        let mut leaves: BTreeMap<Option<ObjectId>, Vec<usize>> = BTreeMap::new();
+        for (at, (_, child)) in walk.items.iter().enumerate() {
+            if let Child::MarkedContent { page, .. } | Child::Object { page, .. } = child {
+                leaves.entry(*page).or_default().push(at);
+            }
+        }
+        Self { walk, leaves }
     }
 }

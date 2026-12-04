@@ -42,12 +42,13 @@
 //! being looked at rather than for every page. A host asks when a page appears, not at pointer
 //! speed — [`crate::view::field_at`] is the question a pointer asks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use pdf_syntax::{Dictionary, Document, Object, ObjectId};
+use pdf_syntax::{Dictionary, Document, Object, ObjectId, Site};
 
 use crate::Page;
 use crate::appearance::{self, Field, FieldKind};
+use crate::displayed_text::DisplayedText;
 use crate::view::{FieldName, ViewState};
 
 /// One of §12.7's fields, with the widgets of it that are on the page asked about.
@@ -440,11 +441,7 @@ pub fn fields(document: &Document, page: &Page, view: &ViewState) -> Vec<FormFie
 /// A [`std::collections::BTreeSet`] rather than a list because the interpreter asks about one
 /// annotation at a time, in `/Annots` order, and this is asked once per page.
 #[must_use]
-pub fn delegated_widgets(
-    document: &Document,
-    page: &Page,
-    view: &ViewState,
-) -> std::collections::BTreeSet<ObjectId> {
+pub fn delegated_widgets(document: &Document, page: &Page, view: &ViewState) -> BTreeSet<ObjectId> {
     fields(document, page, view)
         .iter()
         .filter(|field| field.control.is_delegable())
@@ -700,45 +697,58 @@ pub(crate) fn options(document: &Document, field: &Field) -> Vec<Choice> {
     let Some(items) = stated.as_array() else {
         return Vec::new();
     };
-    items
-        .iter()
-        .map(|item| {
-            let resolved = document.resolve(item);
-            match &resolved {
-                Object::Array(pair) => {
-                    let text = |index: usize| {
-                        pair.get(index)
-                            .map(|entry| document.resolve(entry))
-                            .and_then(|entry| entry.as_string().map(pdf_syntax::text_string))
-                    };
-                    let (export, label) = (text(0), text(1));
-                    // Table 234: an element of `/Opt` is "either a text string representing one
-                    // of the available options or an array consisting of two text strings". A
-                    // pair that is not two is read as the strings it holds, the export standing
-                    // for a missing name (`FIELD_ENTRY_UNUSABLE`).
-                    if pair.len() != 2 || export.is_none() || label.is_none() {
-                        field_entry_unusable(document);
-                    }
-                    Choice {
-                        label: label.or_else(|| export.clone()).unwrap_or_default(),
-                        export,
-                    }
+    // One allowance for the read: an element may name one shared string, which `Document::get`
+    // shares and the decoding does not (review 2496, B05; ADR 4455). Past it the list stops.
+    let mut text = DisplayedText::new();
+    let site = Site::WholeFile;
+    let mut out = Vec::new();
+    for item in items {
+        let resolved = document.resolve(item);
+        let choice = match &resolved {
+            Object::Array(pair) => {
+                let mut text_at = |index: usize| {
+                    pair.get(index)
+                        .map(|entry| document.resolve(entry))
+                        .and_then(|entry| {
+                            entry.as_string().and_then(|bytes| text.decode(bytes, site))
+                        })
+                };
+                let (export, label) = (text_at(0), text_at(1));
+                if text.is_cut() {
+                    break;
                 }
-                other => {
-                    // An element of neither shape is read as an option with no name
-                    // (`FIELD_ENTRY_UNUSABLE`).
-                    let label = other.as_string().map(pdf_syntax::text_string);
-                    if label.is_none() {
-                        field_entry_unusable(document);
-                    }
-                    Choice {
-                        export: None,
-                        label: label.unwrap_or_default(),
-                    }
+                // Table 234: an element of `/Opt` is "either a text string representing one
+                // of the available options or an array consisting of two text strings". A
+                // pair that is not two is read as the strings it holds, the export standing
+                // for a missing name (`FIELD_ENTRY_UNUSABLE`).
+                if pair.len() != 2 || export.is_none() || label.is_none() {
+                    field_entry_unusable(document);
+                }
+                Choice {
+                    label: label.or_else(|| export.clone()).unwrap_or_default(),
+                    export,
                 }
             }
-        })
-        .collect()
+            other => {
+                // An element of neither shape is read as an option with no name
+                // (`FIELD_ENTRY_UNUSABLE`).
+                let label = other.as_string().and_then(|bytes| text.decode(bytes, site));
+                if text.is_cut() {
+                    break;
+                }
+                if label.is_none() {
+                    field_entry_unusable(document);
+                }
+                Choice {
+                    export: None,
+                    label: label.unwrap_or_default(),
+                }
+            }
+        };
+        out.push(choice);
+    }
+    let _ = text.end(document);
+    out
 }
 
 /// Which options §12.7.5.4 says the value names.
@@ -756,21 +766,28 @@ pub(crate) fn options(document: &Document, field: &Field) -> Vec<Choice> {
 /// disagree the clause is explicit and the value wins: *if the item(s) identified by this entry
 /// differ from those in the V entry of the field dictionary … the V entry shall be used.*
 pub(crate) fn selected(document: &Document, field: &Field, options: &[Choice]) -> Vec<usize> {
+    // The value's strings under the allowance its options take (review 2496, B05; ADR 4455).
+    let mut text = DisplayedText::new();
+    let site = Site::WholeFile;
     let mut wanted: Vec<String> = Vec::new();
     match field.value.as_ref() {
-        Some(Object::String(bytes)) => wanted.push(pdf_syntax::text_string(bytes)),
+        Some(Object::String(bytes)) => wanted.extend(text.decode(bytes, site)),
         Some(Object::Array(values)) => {
             for value in values {
                 if let Some(bytes) = document.resolve(value).as_string() {
-                    wanted.push(pdf_syntax::text_string(bytes));
+                    match text.decode(bytes, site) {
+                        Some(label) => wanted.push(label),
+                        None => break,
+                    }
                 }
             }
         }
         // "The default value of V is null , indicating that no item is currently selected."
         _ => return Vec::new(),
     }
+    let _ = text.end(document);
 
-    let indices: Vec<usize> = field
+    let indices: BTreeSet<usize> = field
         .chain()
         .into_iter()
         .map(|source| document.get_key(source, "I"))
@@ -794,35 +811,64 @@ pub(crate) fn selected(document: &Document, field: &Field, options: &[Choice]) -
         })
         .unwrap_or_default();
 
-    let mut out: Vec<usize> = Vec::new();
+    // The options indexed by label once, each label's occurrences in order with a cursor into
+    // them and into the ones `/I` names, so that a value costs a lookup rather than a scan of
+    // every option — the scan made W values over M options with W = M = |/I| cubic, in sizes a
+    // 150-kilobyte file states (review 2496, B06; review 2498, R08). An occurrence is chosen only
+    // through its own label, so a cursor that has passed a chosen one never needs it again.
+    let mut by_label: BTreeMap<&str, Occurrences> = BTreeMap::new();
+    for (index, option) in options.iter().enumerate() {
+        let entry = by_label.entry(option.label.as_str()).or_default();
+        entry.every.push(index);
+        if indices.contains(&index) {
+            entry.identified.push(index);
+        }
+    }
+    let mut out: BTreeSet<usize> = BTreeSet::new();
     for label in &wanted {
-        let matches: Vec<usize> = options
-            .iter()
-            .enumerate()
-            .filter(|(_, option)| option.label == *label)
-            .map(|(index, _)| index)
-            .collect();
+        let Some(occurrences) = by_label.get_mut(label.as_str()) else {
+            continue;
+        };
         // The tie the clause names `/I` for, and the only case it is allowed to decide. Each
         // value takes an occurrence no earlier value took, so a `/V` naming one label twice
         // selects both of the items `/I` identifies rather than one of them twice (ADR 2979).
-        let unchosen = |index: &usize| !out.contains(index);
-        let chosen = if matches.len() > 1 {
-            matches
-                .iter()
-                .copied()
-                .find(|index| indices.contains(index) && unchosen(index))
-                .or_else(|| matches.iter().copied().find(unchosen))
+        let chosen = if occurrences.every.len() > 1 {
+            first_unchosen(
+                &occurrences.identified,
+                &mut occurrences.identified_from,
+                &out,
+            )
+            .or_else(|| first_unchosen(&occurrences.every, &mut occurrences.every_from, &out))
         } else {
-            matches.first().copied()
+            occurrences.every.first().copied()
         };
-        if let Some(index) = chosen
-            && !out.contains(&index)
-        {
-            out.push(index);
+        if let Some(index) = chosen {
+            out.insert(index);
         }
     }
-    out.sort_unstable();
-    out
+    out.into_iter().collect()
+}
+
+/// One label's occurrences among a choice field's options, for [`selected`]: every one, and the
+/// ones Table 234's `/I` identifies, each in option order with a cursor past the ones taken.
+#[derive(Default)]
+struct Occurrences {
+    every: Vec<usize>,
+    every_from: usize,
+    identified: Vec<usize>,
+    identified_from: usize,
+}
+
+/// The first of `indices` from `*from` on that `chosen` does not hold, moving `*from` past the
+/// ones it does: each is passed once over the whole selection.
+fn first_unchosen(indices: &[usize], from: &mut usize, chosen: &BTreeSet<usize>) -> Option<usize> {
+    while let Some(index) = indices.get(*from) {
+        if !chosen.contains(index) {
+            return Some(*index);
+        }
+        *from = from.saturating_add(1);
+    }
+    None
 }
 
 /// An inheritable integer entry, taken from the nearest ancestor that states it.
@@ -856,10 +902,7 @@ pub(crate) fn inherited_number(
 /// dictionaries and not their objects.
 #[cold]
 pub(crate) fn field_entry_unusable(document: &Document) {
-    document.record_repair(
-        &crate::repair::FIELD_ENTRY_UNUSABLE,
-        pdf_syntax::Site::WholeFile,
-    );
+    document.record_repair(&crate::repair::FIELD_ENTRY_UNUSABLE, Site::WholeFile);
 }
 
 #[cfg(test)]

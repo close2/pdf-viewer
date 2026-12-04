@@ -1267,8 +1267,13 @@ fn walk(
                 {
                     continue;
                 }
-                if let Some(id) = id {
-                    reached.insert(id);
+                // An element reached a second time is not entered again: §14.7.2 makes the
+                // hierarchy a tree, and a file that names one element from many parents would
+                // otherwise have it expanded once per path (review 2497, D02; ADR 4461).
+                if let Some(id) = id
+                    && !reached.insert(id)
+                {
+                    continue;
                 }
                 // §14.9.2.3's hierarchy: the innermost stated `/Lang` wins, and an element that
                 // states none inherits what encloses it. §14.9.2.2's empty identifier is a

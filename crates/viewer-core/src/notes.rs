@@ -235,8 +235,8 @@ pub(crate) fn about(
     // no page `pdf_model::Pages` finds them by Table 31's `/Type /Page` instead, in ascending
     // object number. Every page shown is the file's; which pages and in what order is this
     // reader's, and a scan shown as if it were a tree is a recovery said by nobody (trap 5).
-    // `Pages::new` is a catalogue lookup and, where the tree is believed, one descent, and this
-    // function is off the open path, so the question costs the launch nothing (ADR 1533).
+    // `Pages::new` reads the tree once per document and is a lookup after that (ADR 4459), and
+    // this function is off the open path, so the question costs the launch nothing (ADR 1533).
     if let Some(found) = pdf_model::Pages::new(document).found_by_scanning() {
         notes.push(format!(
             "this file's page tree leads to no page (§7.7.3), so its {found} page(s) were found by \

@@ -6,6 +6,7 @@
 //! foreign and `MathML` namespaces (§14.8.6.3) sit together.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, OnceLock};
 
 use pdf_syntax::{Dictionary, Document, Name, Object, ObjectId};
 
@@ -14,6 +15,17 @@ use super::{
     MAX_DEPTH, MAX_ELEMENTS, MappedRole, Namespace, Nonstandard, RoleMapEnd,
     STANDARD_NAMESPACE_2_0, StandardType, Tree, UnenclosedMathml, permitted_namespace, standard_in,
 };
+
+/// What [`Tree::walk_role_map`] keeps beside a document (ADR 4462): the root's `/RoleMap`
+/// resolved, and each walk's end by the type and the namespace's reference.
+#[derive(Default)]
+struct RoleMaps {
+    root_map: OnceLock<Object>,
+    ends: Mutex<RoleMapEnds>,
+}
+
+/// Each role-map walk's end, by the element's `/S` and its `/NS` reference.
+type RoleMapEnds = BTreeMap<(Name, Option<ObjectId>), Option<RoleMapEnd>>;
 
 impl Tree {
     /// The element's structure type, mapped through §14.7.3's `/RoleMap` where one applies.
@@ -82,8 +94,50 @@ impl Tree {
     ///
     /// [`MAX_DEPTH`] still bounds a chain of distinct names, which no NOTE permits and which only
     /// a file built to exhaust a reader states.
+    ///
+    /// **Walked once per type and namespace a document states, and the root's `/RoleMap`
+    /// resolved once per document** (review 2497, D08's time; review 2498, R07). The answer is a
+    /// function of the element's `/S` and `/NS` and of the maps, all the file's own, and it was
+    /// walked afresh for every element of every question — a 64-step chain through a map of 2^20
+    /// entries, resolved at each step, for each of a page's 8192 elements. The memo lives in
+    /// [`Document::derived`] (ADR 2448), keyed by the name and the namespace's reference; an
+    /// element whose `/NS` is written inline has no identity to key by and is walked. ADR 4462.
     fn walk_role_map(&self, document: &Document, element: &Dictionary) -> Option<RoleMapEnd> {
+        let memo = document.derived::<RoleMaps>();
         let first = document.get_key(element, "S").as_name()?.clone();
+        let key = match element.get("NS") {
+            None => Some((first.clone(), None)),
+            Some(Object::Reference(id)) => Some((first.clone(), Some(*id))),
+            Some(_) => None,
+        };
+        // not a repair: a memo poisoned by a panic elsewhere is not asked, and the walk is made
+        //   again; nothing the file states is read in its place.
+        if let Some(key) = &key
+            && let Some(found) = memo
+                .ends
+                .lock()
+                .ok()
+                .and_then(|ends| ends.get(key).cloned())
+        {
+            return found;
+        }
+        let end = self.walk_role_map_from(document, element, first, &memo);
+        if let Some(key) = key
+            && let Ok(mut ends) = memo.ends.lock()
+        {
+            ends.insert(key, end.clone());
+        }
+        end
+    }
+
+    /// [`Self::walk_role_map`]'s walk, from the element's own `/S`.
+    fn walk_role_map_from(
+        &self,
+        document: &Document,
+        element: &Dictionary,
+        first: Name,
+        memo: &RoleMaps,
+    ) -> Option<RoleMapEnd> {
         // The element's own namespace, if it states one. `None` means §14.8.6.1's default
         // standard structure namespace, which is where the root's `/RoleMap` applies.
         let mut chain: Vec<(Name, Option<Dictionary>)> =
@@ -95,9 +149,15 @@ impl Tree {
             };
             // §14.8.6.2 decides which of the two maps is consulted, and nothing else does:
             // an element in an explicit namespace is mapped by that namespace's own.
+            let held;
             let map = match namespace {
-                Some(space) => document.get_key(space, "RoleMapNS"),
-                None => document.get_key(&self.root, "RoleMap"),
+                Some(space) => {
+                    held = document.get_key(space, "RoleMapNS");
+                    &held
+                }
+                None => memo
+                    .root_map
+                    .get_or_init(|| document.get_key(&self.root, "RoleMap")),
             };
             // The key is the element's own `/S`, which is a name the document states, so it
             // is probed as bytes — §7.3.5's exact binary match (ADR 0439).

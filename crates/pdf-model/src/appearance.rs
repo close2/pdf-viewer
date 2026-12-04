@@ -4447,15 +4447,32 @@ fn list_box_options(
         .into_iter()
         .filter_map(|option| option.checked_sub(top))
         .collect();
+    // The rows joined only as far as variable text can lay any of them out: past `MAX_CODES`
+    // codes it lays out nothing more, so characters beyond four times that many — a generous
+    // margin for a character that encodes to no code — would be copied and measured to be
+    // dropped, and a row of a mebibyte was (review 2496, B05). Past the margin the value is still
+    // longer than `MAX_CODES`, so its truncation is still reported.
+    let room = variable_text::MAX_CODES.saturating_mul(4);
+    let mut shown = String::new();
+    let mut characters = 0_usize;
     // not a repair: a slice bound of the options held, kept inside them by the bound above, not a
     // value the file states.
-    let shown = options
-        .get(top..)
-        .unwrap_or_default()
-        .iter()
-        .map(|option| one_row(&option.label))
-        .collect::<Vec<String>>()
-        .join("\n");
+    for option in options.get(top..).unwrap_or_default() {
+        if characters >= room {
+            break;
+        }
+        if !shown.is_empty() {
+            shown.push('\n');
+            characters = characters.saturating_add(1);
+        }
+        for character in one_row(&option.label)
+            .chars()
+            .take(room.saturating_sub(characters))
+        {
+            shown.push(character);
+            characters = characters.saturating_add(1);
+        }
+    }
     Some((shown, selected))
 }
 

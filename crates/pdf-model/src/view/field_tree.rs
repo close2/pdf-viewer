@@ -8,6 +8,7 @@
 //! one path and not only round a loop (ADR 2448).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use pdf_syntax::{Dictionary, Document, Name, Object, ObjectId};
 
@@ -104,27 +105,23 @@ pub(crate) fn field_table_on_page(
 }
 
 /// The field table: `/Fields` walked, then the roots it omits recovered where `omitted` says.
+///
+/// **The walks are kept beside the document, not repeated per question** (review 2496, B09;
+/// review 2498, R07). The table is a function of the bytes alone, and it was rebuilt from nothing
+/// on every frame, every pointer event and every focus change — `Omitted::EveryPage` walking every
+/// page's `/Annots` each time. So `/Fields`' own walk and the every-page table are each made once,
+/// in [`Document::derived`] as `Lineages` is (ADR 2448), and a page's recovery starts from a copy
+/// of the first. ADR 4458.
 pub(crate) fn field_table(
     document: &Document,
     omitted: Omitted<'_>,
 ) -> BTreeMap<String, Vec<ObjectId>> {
-    let mut out = BTreeMap::new();
-    let Ok(catalog) = document.catalog() else {
-        return out;
+    let tables = document.derived::<FieldTables>();
+    let listed = tables.listed.get_or_init(|| listed_table(document));
+    let Some((form, listed_out, listed_seen)) = listed.as_ref() else {
+        return BTreeMap::new();
     };
-    let form = document.get_key(&catalog, "AcroForm");
-    let Some(form) = form.as_dict() else {
-        return out;
-    };
-    let fields = document.get_key(form, "Fields");
-    let Some(fields) = fields.as_array().map(<[Object]>::to_vec) else {
-        return out;
-    };
-    let mut seen = BTreeSet::new();
-    for field in &fields {
-        let inherited = ancestry(document, field);
-        walk(document, field, inherited.as_deref(), &mut out, &mut seen);
-    }
+    let (mut out, mut seen) = (listed_out.clone(), listed_seen.clone());
     match omitted {
         Omitted::Listed => {}
         Omitted::OnPage(page) => recover_omitted(document, page, &mut out, &mut seen),
@@ -151,22 +148,89 @@ pub(crate) fn field_table(
             }
         }
         Omitted::EveryPage => {
-            let pages = crate::page::Pages::new(document);
-            let mut in_order: Vec<(usize, ObjectId)> = pages
-                .indices()
-                .into_iter()
-                .map(|(id, index)| (index, id))
-                .collect();
-            in_order.sort_unstable();
-            for (_, id) in in_order {
-                let object = document.get(id);
-                if let Some(page) = object.as_dict() {
-                    recover_omitted(document, page, &mut out, &mut seen);
-                }
-            }
+            return tables
+                .every_page
+                .get_or_init(|| {
+                    let pages = crate::page::Pages::new(document);
+                    let mut in_order: Vec<(usize, ObjectId)> = pages
+                        .indices()
+                        .into_iter()
+                        .map(|(id, index)| (index, id))
+                        .collect();
+                    in_order.sort_unstable();
+                    for (_, id) in in_order {
+                        let object = document.get(id);
+                        if let Some(page) = object.as_dict() {
+                            recover_omitted(document, page, &mut out, &mut seen);
+                        }
+                    }
+                    out
+                })
+                .clone();
         }
     }
     out
+}
+
+/// The field whose widgets include `widget`, under [`widgets_by_field_name`]'s name, with every
+/// widget of it; `None` for a widget no field reaches.
+///
+/// An index from widget to name made once beside the every-page table, so that a focus change
+/// costs a lookup rather than a scan of every field (review 2496, B09). Where two names reach one
+/// widget the first in name order answers, as a scan of the table in its order would.
+#[must_use]
+pub fn field_of_widget(document: &Document, widget: ObjectId) -> Option<(String, Vec<ObjectId>)> {
+    let tables = document.derived::<FieldTables>();
+    if tables.every_page.get().is_none() {
+        // Made by the table's own route, which a reentrant `get_or_init` here could not call.
+        let _ = field_table(document, Omitted::EveryPage);
+    }
+    let table = tables.every_page.get()?;
+    let index = tables.by_widget.get_or_init(|| {
+        let mut index = BTreeMap::new();
+        for (name, widgets) in table {
+            for widget in widgets {
+                index.entry(*widget).or_insert_with(|| name.clone());
+            }
+        }
+        index
+    });
+    let name = index.get(&widget)?;
+    Some((name.clone(), table.get(name)?.clone()))
+}
+
+/// The field tables kept beside one document: a function of its bytes alone (ADR 2448, 4458).
+#[derive(Default)]
+pub(crate) struct FieldTables {
+    /// `/Fields` walked: the interactive form dictionary, the table and the fields entered;
+    /// `None` for a document with no `/Fields` array.
+    listed: OnceLock<Option<(Dictionary, FieldTable, BTreeSet<ObjectId>)>>,
+    /// [`Omitted::EveryPage`]'s table.
+    every_page: OnceLock<FieldTable>,
+    /// Each widget's field name in `every_page`, for [`field_of_widget`].
+    by_widget: OnceLock<BTreeMap<ObjectId, String>>,
+}
+
+/// A field table: each fully qualified name and the widgets under it.
+type FieldTable = BTreeMap<String, Vec<ObjectId>>;
+
+/// `/Fields` walked once: the form dictionary, the table and the set of fields entered.
+fn listed_table(document: &Document) -> Option<(Dictionary, FieldTable, BTreeSet<ObjectId>)> {
+    // not a repair: an unreadable catalog declines (None), the answer for a document with no
+    //   `/AcroForm`; the catalog's own failure is recorded where the page tree reads it
+    //   (CATALOG_UNREADABLE).
+    let catalog = document.catalog().ok()?;
+    let form = document.get_key(&catalog, "AcroForm");
+    let form = form.as_dict()?.clone();
+    let fields = document.get_key(&form, "Fields");
+    let fields = fields.as_array().map(<[Object]>::to_vec)?;
+    let mut out = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    for field in &fields {
+        let inherited = ancestry(document, field);
+        walk(document, field, inherited.as_deref(), &mut out, &mut seen);
+    }
+    Some((form, out, seen))
 }
 
 /// Walks every root `/Fields` omits that one page's widgets climb to (ADR 1653).

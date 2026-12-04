@@ -38,6 +38,7 @@ pub use pdf_colour::colour;
 pub mod colourants;
 pub mod content;
 pub mod destination;
+pub mod displayed_text;
 pub mod document_part;
 pub mod file_spec;
 pub mod form;
