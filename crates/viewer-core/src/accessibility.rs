@@ -769,20 +769,22 @@ impl AccessibilityNode {
     }
 }
 
-/// The text of a page that states no logical structure, as [`crate::PageStructure::drawn`]
-/// carries it (`doc/questions/A1193`, ADR 3993).
+/// The text of a page no logical structure reaches, as [`crate::PageStructure::drawn`] carries it
+/// (`doc/questions/A1193` and A1675, ADRs 3993 and 4464).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrawnText {
     /// Which of the two orders the standard defines the lines are in.
     pub order: DrawnOrder,
     /// The lines, in that order, each a [`TextLine`] in the device pixels every
-    /// [`AccessibilityNode::quads`] is in. §14.8.2.2's artifacts are left out, for the reason a
-    /// tagged page's are: §14.8.2.2.1 sets them apart from the author's real content, and a
-    /// marked artifact says so of itself whether or not the document is tagged.
+    /// [`AccessibilityNode::quads`] is in. §14.8.2.2's declared artifacts are left out, for the
+    /// reason a tagged page's are: §14.8.2.2.1 sets them apart from the author's real content, and
+    /// a marked artifact says so of itself whether or not the document is tagged. An artifact only
+    /// by absence from the structure is not: on a page no structure reaches that is every glyph,
+    /// and the sentence before the text names it as content the producer left out (ADR 4464).
     pub lines: Vec<TextLine>,
 }
 
-/// Which order an untagged page's [`DrawnText`] is in.
+/// Which order a page's [`DrawnText`] is in.
 ///
 /// **Closed**, for `doc/ui-boundary.md`'s reason, and each variant is a clause rather than a
 /// heuristic: nothing here sorts by position, so a producer that drew its columns out of order is

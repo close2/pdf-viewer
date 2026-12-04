@@ -123,15 +123,23 @@ fn an_untagged_page_a_thread_covers_publishes_its_text_in_article_order() {
     assert_eq!(spoken(&structure), ["Sooner", "Later"]);
 }
 
-/// A document that states a structure gets no drawing-order text beside it: the author's order is
-/// §14.7's, and a second order would be put where a person expects that one.
+/// A tagged document's page its structure does not reach publishes its text in the order the page
+/// draws it, as an untagged page's does (`doc/questions/A1675`, extending A1193): the document
+/// states a structure, but none of it is this page's, so there is no author's order for a second
+/// order to stand beside.
 #[test]
-fn a_tagged_page_publishes_no_drawing_order_text() {
-    let structure = answered(page(
-        "/StructTreeRoot 6 0 R /MarkInfo << /Marked true >>",
-        "",
-        &["<< /Type /StructTreeRoot >>"],
-    ));
-    assert_ne!(structure.tagging, Tagging::Untagged);
-    assert_eq!(structure.drawn, None);
+fn a_tagged_documents_unreached_page_publishes_its_text_in_page_content_order() {
+    for (catalog, marked) in [
+        ("/StructTreeRoot 6 0 R /MarkInfo << /Marked true >>", true),
+        ("/StructTreeRoot 6 0 R", false),
+    ] {
+        let structure = answered(page(catalog, "", &["<< /Type /StructTreeRoot >>"]));
+        assert_eq!(structure.tagging, Tagging::Unreached { marked });
+        assert!(structure.nodes.is_empty(), "no element is invented");
+        assert_eq!(
+            structure.drawn.as_ref().map(|drawn| drawn.order),
+            Some(DrawnOrder::PageContent)
+        );
+        assert_eq!(spoken(&structure), ["Later", "Sooner"]);
+    }
 }

@@ -1111,6 +1111,11 @@ fn undecodable(refusal: &StreamRefusal) -> String {
                  not admit"
             ),
         },
+        StreamRefusal::Cut(cut) => format!(
+            "no §7.4 filter was run: this document's refused filter chains had already decoded \
+             and thrown away {} bytes, and {}",
+            cut.limit, cut.bound.not_read
+        ),
     }
 }
 

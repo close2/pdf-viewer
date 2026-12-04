@@ -495,6 +495,16 @@ classes! {
          3, was read by the revision's own algorithms";
 }
 
+crate::bound_classes! {
+    /// Bytes inflated by §7.4 filter chains that were then refused, per document: the work a
+    /// decompression bomb buys, which a decode that succeeds never charges (the owner's
+    /// `doc/questions/A1711`, ADR 4463).
+    REFUSED_DECODE_BYTES = "syntax/refused-decode-bytes",
+        "bytes decoded by filter chains that were then refused, per document",
+        "no filter chain not already decoded is run, and each stream asked for after it is \
+         refused by name";
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

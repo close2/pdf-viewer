@@ -332,6 +332,9 @@ struct Census {
     untagged_drawn: usize,
     untagged_threaded: usize,
     untagged_drawn_characters: usize,
+    /// Pages of tagged documents that no structure reaches whose text is published the same way
+    /// (`doc/questions/A1675`, ADR 4464).
+    unreached_drawn: usize,
     /// Untagged pages publishing at least one widget annotation, and how many widgets in all.
     ///
     /// ADR 1369's capability: a field on an untagged page is a control a client can press, named
@@ -449,31 +452,43 @@ impl Census {
         self.untagged_drawn_characters = self
             .untagged_drawn_characters
             .saturating_add(from.untagged_drawn_characters);
+        self.unreached_drawn = self.unreached_drawn.saturating_add(from.unreached_drawn);
     }
 
-    /// An untagged page's text in drawing order, counted, and checked for the two ways it could be
-    /// wrong: text on a page that states a structure, which would put a second order beside the
-    /// author's, and a line whose characters and text disagree (ADR 3993).
-    fn drawn(&mut self, drawn: &[viewer_core::DrawnText], tagged: bool, where_: &str) {
+    /// A page's text in drawing order, counted, and checked for the two ways it could be wrong:
+    /// text on a page the document's structure reaches, which would put a second order beside the
+    /// author's, and a line whose characters and text disagree (ADRs 3993 and 4464).
+    fn drawn(
+        &mut self,
+        drawn: &[viewer_core::DrawnText],
+        tagged: bool,
+        reached: bool,
+        where_: &str,
+    ) {
         let Some(text) = drawn.first() else {
             return;
         };
-        if tagged {
+        if tagged && reached {
             self.invented.push((
                 where_.to_owned(),
-                "a page of a document with a /StructTreeRoot answered with drawing-order text"
-                    .to_owned(),
+                "a page a document's structure reaches answered with drawing-order text".to_owned(),
             ));
             return;
         }
-        self.untagged_drawn = self.untagged_drawn.saturating_add(1);
-        if text.order == viewer_core::DrawnOrder::ArticleThreads {
-            self.untagged_threaded = self.untagged_threaded.saturating_add(1);
+        if tagged {
+            self.unreached_drawn = self.unreached_drawn.saturating_add(1);
+        } else {
+            self.untagged_drawn = self.untagged_drawn.saturating_add(1);
+            if text.order == viewer_core::DrawnOrder::ArticleThreads {
+                self.untagged_threaded = self.untagged_threaded.saturating_add(1);
+            }
         }
         for line in &text.lines {
-            self.untagged_drawn_characters = self
-                .untagged_drawn_characters
-                .saturating_add(line.characters.len());
+            if !tagged {
+                self.untagged_drawn_characters = self
+                    .untagged_drawn_characters
+                    .saturating_add(line.characters.len());
+            }
             let stated: usize = line
                 .characters
                 .iter()
@@ -483,7 +498,7 @@ impl Census {
                 self.inconsistent_lines.push((
                     where_.to_owned(),
                     format!(
-                        "an untagged page's line's characters state {stated} byte(s) and its \
+                        "a drawn page's line's characters state {stated} byte(s) and its \
                          text is {}",
                         line.text.len()
                     ),
@@ -1183,7 +1198,7 @@ fn sweep(
         census.tagging(&taggings, tree.is_some(), nodes.is_empty(), &where_);
         census.named_forms(&nodes, &published, &where_);
         census.titles(&nodes);
-        census.drawn(&drawn, tree.is_some(), &where_);
+        census.drawn(&drawn, tree.is_some(), !nodes.is_empty(), &where_);
         let Some(tree) = tree else {
             census.untagged_pages = census.untagged_pages.saturating_add(1);
             if widgets > 0 {
@@ -1400,6 +1415,11 @@ fn report_drawing_order(census: &Census) {
         census.untagged_pages,
         census.untagged_threaded,
         census.untagged_drawn_characters
+    );
+    println!(
+        "pages of tagged documents no structure reaches publishing their text in drawing order: \
+         {}",
+        census.unreached_drawn
     );
 }
 

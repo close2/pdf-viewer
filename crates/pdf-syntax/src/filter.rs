@@ -317,7 +317,8 @@ pub fn decode_with_parms_reported(
 pub struct ChainBudget {
     /// The limits the chain was asked under; their `max_stream_len` is the chain's whole budget.
     limits: Limits,
-    /// What the stages run so far have emitted.
+    /// What the stages run so far have emitted, a stage refused as too large counted at the
+    /// bound it reached.
     spent: usize,
 }
 
@@ -326,6 +327,19 @@ impl ChainBudget {
     #[must_use]
     pub const fn new(limits: Limits) -> Self {
         Self { limits, spent: 0 }
+    }
+
+    /// The bytes the chain's stages have decoded so far, which is the work a refusal throws away
+    /// (the owner's `doc/questions/A1711`, ADR 4463).
+    ///
+    /// **A stage refused [`FilterRefusal::TooLarge`] is counted at the chain's bound**, because
+    /// that refusal is answered only once the stage has emitted what the budget left it (ADR
+    /// 0306); its bytes are dropped with the refusal, so the bound is the count that can be had.
+    /// A stage refused any other way is counted at nothing: [`FilterRefusal::Corrupt`] is the
+    /// answer of a stage from which nothing survived, and the other two run no decode.
+    #[must_use]
+    pub const fn spent(&self) -> usize {
+        self.spent
     }
 
     /// Runs the chain's next stage, [`decode_with_parms_reported`], under what is left of the
@@ -352,9 +366,12 @@ impl ChainBudget {
                 self.spent = self.spent.saturating_add(stage.data.len());
                 Ok(stage)
             }
-            Err(FilterRefusal::TooLarge { .. }) => Err(FilterRefusal::TooLarge {
-                limit: self.limits.max_stream_len,
-            }),
+            Err(FilterRefusal::TooLarge { .. }) => {
+                self.spent = self.limits.max_stream_len;
+                Err(FilterRefusal::TooLarge {
+                    limit: self.limits.max_stream_len,
+                })
+            }
             Err(why) => Err(why),
         }
     }
