@@ -14,6 +14,16 @@
 //! for this one sequence is a construction this verb does not make, so a sequence the removal
 //! reached whose named list states any of the three refuses the page by name, as every other
 //! removal that cannot be proven is refused.
+//!
+//! A sequence of the page's own content whose every mark the removal took — each glyph, each
+//! path no piece of which survives the cut, each image whose every sample the region destroys —
+//! no longer shows anything its structure element could stand for. It is written again as an
+//! artifact (ADR 4429): ISO 14289-2 section 8.9.2.4.17 NOTE 1 says the artifact subtype
+//! `Redaction` applies "to redactions themselves (e.g. black boxes resulting from the application
+//! of redaction annotations to the document)", which is what an image cleared whole is, and ISO
+//! 32000-2 Table 363 lists `Redaction` among the `/Subtype` values "(PDF 2.0)" of a `/Type
+//! /Pagination` artifact. Its `/MCID` goes with it, so `super::traces` prunes the content item that
+//! named it.
 
 use pdf_syntax::lexer::{Lexer, Token};
 use pdf_syntax::object::{Object, ObjectId};
@@ -29,6 +39,8 @@ pub(super) struct Tally {
     codes: usize,
     removed: usize,
     others: usize,
+    painted: usize,
+    painted_gone: usize,
 }
 
 /// One open `BDC` or `BMC`: what it states and what the walk had removed when it opened.
@@ -40,6 +52,8 @@ pub(super) struct Open {
     mcid: Option<i64>,
     /// Whether a named property list states a describing entry.
     named_describes: bool,
+    /// The bytes of the operator that opened it, its operands with it, as a range of the stream.
+    operator: (usize, usize),
     before: Tally,
 }
 
@@ -52,6 +66,9 @@ pub(super) struct Reached {
     pub(super) mcid: i64,
     /// Whether every glyph it showed was removed, rather than part of what it showed.
     pub(super) whole: bool,
+    /// Whether every mark it made was removed and the sequence was written again as an artifact,
+    /// without its `/MCID`, so that no content item names it any more (ADR 4429).
+    pub(super) gone: bool,
     /// Where `stream` is a form this placement drew from a copy — its own, for a form drawn more
     /// than once (ADR 1363), or the page's, for a form the page does not own (ADR 1196) — the
     /// page's form edit that copy is: the sequence is in the copy's stream, not the form's, and
@@ -103,15 +120,32 @@ impl Walk<'_> {
                 .saturating_add(self.inline_cleared)
                 .saturating_add(self.form_edits.len())
                 .saturating_add(self.located.len()),
+            painted: self.painted,
+            painted_gone: self.painted_gone,
         }
     }
 
+    /// Counts, of a mark painted other than a glyph, whether the removal took it whole: a
+    /// path whose cut left no piece (its replacement holds no marks), an image the region holds.
+    pub(super) fn took_whole(&mut self, whole: bool) {
+        self.painted_gone = self.painted_gone.saturating_add(usize::from(whole));
+    }
+
     /// `BDC` or `BMC` opens a sequence; `operands` are the operator's.
-    pub(super) fn open_sequence(&mut self, content: &[u8], operands: &[(Operand, usize)]) {
+    pub(super) fn open_sequence(
+        &mut self,
+        content: &[u8],
+        operands: &[(Operand, usize)],
+        keyword_start: usize,
+    ) {
         let mut open = Open {
             describing: Vec::new(),
             mcid: None,
             named_describes: false,
+            operator: (
+                operands.first().map_or(keyword_start, |(_, start)| *start),
+                keyword_start.saturating_add(3),
+            ),
             before: self.tally(),
         };
         match operands.get(1) {
@@ -166,16 +200,36 @@ impl Walk<'_> {
         if !open.describing.is_empty() {
             self.described = self.described.saturating_add(1);
         }
-        for (from, to) in open.describing {
-            self.edits.push((from, to, Vec::new()));
+        let codes = now.codes.saturating_sub(open.before.codes);
+        let removed = now.removed.saturating_sub(open.before.removed);
+        let painted = now.painted.saturating_sub(open.before.painted);
+        let painted_gone = now.painted_gone.saturating_sub(open.before.painted_gone);
+        // Only a sequence of the page's own content is written again: a form's stream is drawn
+        // by other placements too (ADR 1363). And not one inside another that a structure element
+        // names, which would put an artifact inside real content.
+        let gone = open.mcid.is_some()
+            && !self.reading_back
+            && self.forms_open.is_empty()
+            && self.sequences.iter().all(|outer| outer.mcid.is_none())
+            && (codes > 0 || painted > 0)
+            && removed == codes
+            && painted_gone == painted;
+        if gone {
+            // The property list goes whole with the operator, its describing entries among it.
+            let (from, to) = open.operator;
+            self.edits
+                .push((from, to, redaction_artifact(self.document).to_vec()));
+        } else {
+            for (from, to) in open.describing {
+                self.edits.push((from, to, Vec::new()));
+            }
         }
         if let Some(mcid) = open.mcid {
-            let codes = now.codes.saturating_sub(open.before.codes);
-            let removed = now.removed.saturating_sub(open.before.removed);
             self.reached.push(Reached {
                 stream: self.forms_open.last().copied(),
                 mcid,
                 whole: codes > 0 && removed == codes,
+                gone,
                 copy: None,
             });
         }
@@ -188,5 +242,16 @@ impl Walk<'_> {
             self.close_sequence()?;
         }
         Ok(())
+    }
+}
+
+/// The operator that opens a sequence the removal emptied, written as an artifact: in a PDF 2.0
+/// file a `/Pagination` artifact of ISO 32000-2 Table 363's subtype `Redaction` "(PDF 2.0)", and in
+/// an earlier one, which that subtype is not defined for, an artifact with no property list.
+pub(super) fn redaction_artifact(document: &pdf_syntax::Document) -> &'static [u8] {
+    if document.version().is_some_and(|version| version.major >= 2) {
+        b"/Artifact <</Type /Pagination /Subtype /Redaction>> BDC"
+    } else {
+        b"/Artifact BMC"
     }
 }

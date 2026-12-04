@@ -418,6 +418,10 @@ struct Marks {
     /// The placement copies still holding one of its sequences, whole or in part (ADRs 3811
     /// and 3846).
     copies: Vec<Copied>,
+    /// The positions in its `/K` of the content items that name nothing the output still holds:
+    /// a sequence the removal wrote again as an artifact (`super::marked`), and an object
+    /// reference to an annotation the removal took (ADR 4429).
+    gone_at: Vec<usize>,
 }
 
 /// A marked-content sequence of a form written in a placement copy of its own (ADR 1363) that
@@ -658,9 +662,53 @@ fn marks_of(
         }
     }
     marks.copies = copies;
+    marks.gone_at = gone_items(document, dict, page, items, removed);
     marks.reached_in_place = reached_in_place;
     marks.reached_copies = reached_copies;
     marks
+}
+
+/// The positions in `dict`'s `/K` of the content items that name nothing the output holds: a
+/// sequence of the page's content the removal wrote again as an artifact (`super::marked`), and
+/// an object reference to an annotation it took (ADR 4429). `page` is the page `dict` states or
+/// inherits.
+fn gone_items(
+    document: &Document,
+    dict: &Dictionary,
+    page: Option<ObjectId>,
+    items: &[Item],
+    removed: &HashSet<ObjectId>,
+) -> Vec<usize> {
+    let gone = |page: Option<ObjectId>, stream: Option<ObjectId>, mcid: i64| {
+        items.iter().any(|item| {
+            Some(item.page) == page
+                && item.reached.stream == stream
+                && item.reached.mcid == mcid
+                && item.reached.copy.is_none()
+                && item.reached.gone
+        })
+    };
+    kids(document, dict)
+        .iter()
+        .enumerate()
+        .filter(|(_, kid)| match document.resolve(kid) {
+            Object::Integer(mcid) => gone(page, None, mcid),
+            Object::Dictionary(item) if item.get("MCID").is_some() => {
+                let at = item.get("Pg").and_then(Object::as_reference).or(page);
+                let stream = item.get("Stm").and_then(Object::as_reference);
+                document
+                    .get_key(&item, "MCID")
+                    .as_integer()
+                    .is_some_and(|mcid| gone(at, stream, mcid))
+            }
+            Object::Dictionary(item) if item.get("Obj").is_some() => item
+                .get("Obj")
+                .and_then(Object::as_reference)
+                .is_some_and(|object| removed.contains(&object)),
+            _ => false,
+        })
+        .map(|(position, _)| position)
+        .collect()
 }
 
 /// One element to be written without entries: which, and whether all of its content went.
@@ -672,6 +720,9 @@ struct Restatement {
     /// New elements to write into this element's `/K`, each after the kid at the position
     /// given, by the stand-in number [`split`] gave it.
     after: Vec<(usize, ObjectId)>,
+    /// Positions of this element's `/K`, as the producer wrote it, whose kid goes: a content item
+    /// naming nothing the output holds, or an element the removal emptied (ADR 4429).
+    remove: Vec<usize>,
 }
 
 /// The `wanted` entry for `place`, added where there is none, with `keys` to leave out and, where
@@ -692,6 +743,7 @@ fn want(
             whole: false,
             copies: Vec::new(),
             after: Vec::new(),
+            remove: Vec::new(),
         });
         wanted.len().saturating_sub(1)
     };
@@ -707,6 +759,48 @@ fn want(
         }
     }
     at
+}
+
+/// Marks the kids at `positions` of the `/K` of the element at `place` to be taken out of it.
+fn want_removed(wanted: &mut Vec<Restatement>, place: &Place, positions: &[usize]) {
+    if positions.is_empty() {
+        return;
+    }
+    let at = want(wanted, place, &[], None);
+    if let Some(item) = wanted.get_mut(at) {
+        for position in positions {
+            if !item.remove.contains(position) {
+                item.remove.push(*position);
+            }
+        }
+    }
+}
+
+/// Which of the walk's elements the removal emptied, by their index in it: every content item
+/// each marked names nothing the output holds, every element below it is emptied too, and it
+/// states no `/ID`, which the `/IDTree` names it by (§14.7.2 Table 355), so that it is written
+/// with an empty `/K` instead, as `archive::removed_structure` writes one (ADR 4371). The walk's
+/// order puts each element after its parent, so reading it backwards settles the kids first.
+fn emptied(found: &[Found]) -> Vec<bool> {
+    let mut pruned = vec![false; found.len()];
+    for at in (0..found.len()).rev() {
+        let Some(element) = found.get(at) else {
+            continue;
+        };
+        let kids_emptied = element
+            .kids
+            .iter()
+            .all(|kid| pruned.get(*kid).copied().unwrap_or(false));
+        let emptied = (element.marks.items > 0 || !element.kids.is_empty())
+            && element.marks.gone_at.len() == element.marks.items
+            && kids_emptied
+            && element.marks.copies.is_empty()
+            && element.dict.get("ID").is_none();
+        if let Some(slot) = pruned.get_mut(at) {
+            *slot = emptied;
+        }
+    }
+    pruned
 }
 
 /// Marks a producer's element inside a split's subtree to name each copy that still shows its
@@ -742,12 +836,20 @@ fn want_ancestors(wanted: &mut Vec<Restatement>, parents: &HashMap<Place, Place>
 }
 
 /// What [`elements`] restates of the structure tree.
+#[derive(Default)]
 pub(super) struct Elements {
     /// The objects written again, the new elements of a split among them (their ids the stand-in
     /// numbers of [`split`]).
     pub(super) restated: Vec<Restated>,
     /// Each sequence of a page's copy whose parent-tree entry names a split's new element.
     pub(super) moved: Vec<Moved>,
+    /// The elements the removal emptied that are objects of their own, taken out of their
+    /// parents' `/K`: each is written as `null`, so that every parent-tree entry naming it names
+    /// nothing (§7.3.10, ADR 4429).
+    pub(super) pruned: Vec<ObjectId>,
+    /// Each element ISO 14289 requires a description of that the output keeps without the one
+    /// the producer wrote, because that description covered what the removal took (A1767).
+    pub(super) undescribed: Vec<String>,
 }
 
 /// One element the walk found, with what it needs once every element has been read.
@@ -783,16 +885,12 @@ pub(super) fn elements(
     removed: &HashSet<ObjectId>,
     (keyed, stand_in): (&HashSet<(ObjectId, usize)>, u32),
 ) -> Elements {
-    let nothing = || Elements {
-        restated: Vec::new(),
-        moved: Vec::new(),
-    };
     let Some(root) = catalog.get("StructTreeRoot") else {
-        return nothing();
+        return Elements::default();
     };
     let tree = document.resolve(root);
     let Some(tree) = tree.as_dict() else {
-        return nothing();
+        return Elements::default();
     };
     let Walked {
         parents,
@@ -805,6 +903,7 @@ pub(super) fn elements(
         removed,
     );
 
+    let pruned = emptied(&found);
     let mut wanted: Vec<Restatement> = Vec::new();
     let mut new_elements: Vec<Restated> = Vec::new();
     let mut moved: Vec<Moved> = Vec::new();
@@ -829,6 +928,9 @@ pub(super) fn elements(
             want_kept(&mut wanted, place, marks, split_from);
             continue;
         }
+        if want_pruned(&mut wanted, (&parents, &within), (place, &pruned, at)) {
+            continue;
+        }
         if marks.reached == 0 {
             if !marks.copies.is_empty() {
                 want(&mut wanted, place, &[], Some((false, &marks.copies)));
@@ -849,6 +951,7 @@ pub(super) fn elements(
                 &keys,
                 Some((marks.whole == marks.items, &marks.copies)),
             );
+            want_removed(&mut wanted, place, &marks.gone_at);
             want_ancestors(&mut wanted, &parents, place);
             continue;
         };
@@ -886,9 +989,95 @@ pub(super) fn elements(
             new_elements.push(element);
         }
     }
-    let mut restated = restate(document, &wanted, tree);
+    written(
+        document,
+        tree,
+        (wanted, &found, &pruned),
+        (new_elements, moved),
+    )
+}
+
+/// Where `pruned` says the walk's element `at` was emptied, marks it at `place` to be taken out
+/// of the `/K` that holds it, and its ancestors to be written without their `/Alt`, `/ActualText`
+/// and `/E`, which described its content with the rest of their subtree's; answers whether it was.
+fn want_pruned(
+    wanted: &mut Vec<Restatement>,
+    (parents, within): (&HashMap<Place, Place>, &Within),
+    (place, pruned, at): (&Place, &[bool], usize),
+) -> bool {
+    if !pruned.get(at).copied().unwrap_or(false) {
+        return false;
+    }
+    want_ancestors(wanted, parents, place);
+    if let Some((container, position)) = within.get(place) {
+        want_removed(wanted, container, &[*position]);
+    }
+    true
+}
+
+/// Each element's container and its position in the container's `/K`, by the element's place.
+type Within = HashMap<Place, (Place, usize)>;
+
+/// What [`elements`] answers: the `wanted` restatements written, none inside an emptied element,
+/// which is written nowhere, with a split's `new_elements` after them.
+fn written(
+    document: &Document,
+    tree: &Dictionary,
+    (mut wanted, found, pruned): (Vec<Restatement>, &[Found], &[bool]),
+    (new_elements, moved): (Vec<Restated>, Vec<Moved>),
+) -> Elements {
+    let emptied_places: HashSet<&Place> = found
+        .iter()
+        .zip(pruned)
+        .filter(|(_, pruned)| **pruned)
+        .map(|(element, _)| &element.place)
+        .collect();
+    wanted.retain(|item| !emptied_places.contains(&item.place));
+    let mut undescribed = Vec::new();
+    let mut restated = restate(document, &wanted, tree, &mut undescribed);
+    for element in &new_elements {
+        if requires_description(document, tree, &element.dict) {
+            undescribed.push(format!(
+                "structure element {} written for a placement copy of a form",
+                element.id.number
+            ));
+        }
+    }
     restated.extend(new_elements);
-    Elements { restated, moved }
+    let pruned = emptied_places
+        .iter()
+        .filter(|place| place.path.is_empty() && !place.in_catalog)
+        .map(|place| place.holder)
+        .collect();
+    Elements {
+        restated,
+        moved,
+        pruned,
+        undescribed,
+    }
+}
+
+/// Whether ISO 14289 requires `element`, through the root `tree`'s `/RoleMap` (§14.8.6.2, Table
+/// 354), to be described: part 1 section 7.3, "Figure tags shall include an alternative
+/// representation or replacement text", and section 7.7's `Formula`; part 2 section 8.2.5.28.2, "A
+/// Figure structure element shall have at least one of the following properties".
+fn requires_description(document: &Document, tree: &Dictionary, element: &Dictionary) -> bool {
+    let role_map = document.get_key(tree, "RoleMap");
+    let mut kind = document.get_key(element, "S").as_name().cloned();
+    for _ in 0..MAX_DEPTH {
+        let Some(name) = kind.as_ref() else {
+            return false;
+        };
+        if matches!(name.as_bytes(), b"Figure" | b"Formula") {
+            return true;
+        }
+        kind = role_map
+            .as_dict()
+            .and_then(|map| map.get_by_name(name))
+            .and_then(Object::as_name)
+            .cloned();
+    }
+    false
 }
 
 /// What [`walk`] found of the structure tree.
@@ -1032,7 +1221,12 @@ fn root_kids(
 /// every entry is left out, the deepest first and from the end of each `/K`, so that no place
 /// still to be written to moves; the placement copies to name, which are added after the output
 /// is numbered, have their places moved past each new element.
-fn restate(document: &Document, wanted: &[Restatement], tree: &Dictionary) -> Vec<Restated> {
+fn restate(
+    document: &Document,
+    wanted: &[Restatement],
+    tree: &Dictionary,
+    undescribed: &mut Vec<String>,
+) -> Vec<Restated> {
     let mut holders: Vec<ObjectId> = wanted.iter().map(|item| item.place.holder).collect();
     holders.sort_by_key(|id| (id.number, id.generation));
     holders.dedup();
@@ -1077,12 +1271,19 @@ fn restate(document: &Document, wanted: &[Restatement], tree: &Dictionary) -> Ve
             }
             let dropped = at_path(&mut dict, &item.place.path, &mut |element| {
                 let (written, dropped) = without(element, &item.keys)?;
+                let described = dropped
+                    .iter()
+                    .any(|key| matches!(key.trim_start_matches('/'), "Alt" | "ActualText"));
+                let required = described && requires_description(document, tree, element);
                 *element = written;
-                Some(dropped)
+                Some((dropped, required))
             });
-            let Some(dropped) = dropped else {
+            let Some((dropped, required)) = dropped else {
                 continue;
             };
+            if required {
+                undescribed.push(item.place.named());
+            }
             let how = if item.whole {
                 "every content item it marks was removed"
             } else {
@@ -1095,6 +1296,7 @@ fn restate(document: &Document, wanted: &[Restatement], tree: &Dictionary) -> Ve
                 dropped.join(" and ")
             ));
         }
+        let removals = removals(wanted, holder, &mut details);
         insertions.sort_by(|a, b| b.0.cmp(&a.0));
         for (at, id) in &insertions {
             let Some((position, container)) = at.split_last() else {
@@ -1107,6 +1309,7 @@ fn restate(document: &Document, wanted: &[Restatement], tree: &Dictionary) -> Ve
                 split::shift(&mut added, container, *position);
             }
         }
+        take_removed(document, &mut dict, removals, &mut added);
         if !details.is_empty() {
             out.push(Restated {
                 id: holder,
@@ -1120,6 +1323,92 @@ fn restate(document: &Document, wanted: &[Restatement], tree: &Dictionary) -> Ve
         }
     }
     out
+}
+
+/// The kids to take out of each `/K` of the elements `holder` writes, as the path to the element
+/// and the positions once a split's new elements are in, each said in `details`.
+fn removals(
+    wanted: &[Restatement],
+    holder: ObjectId,
+    details: &mut Vec<String>,
+) -> Vec<(Vec<usize>, Vec<usize>)> {
+    let mut out = Vec::new();
+    for item in wanted.iter().filter(|item| item.place.holder == holder) {
+        if item.remove.is_empty() {
+            continue;
+        }
+        // A split's element is written after the kid at its position, so each producer kid past
+        // it is one further on once the insertions are made.
+        let positions = item
+            .remove
+            .iter()
+            .map(|removed| {
+                let before = item.after.iter().filter(|(at, _)| at < removed).count();
+                removed.saturating_add(before)
+            })
+            .collect();
+        out.push((item.place.path.clone(), positions));
+        details.push(format!(
+            "{} written without {} kid(s) of its /K that named only what the removal took",
+            item.place.named(),
+            item.remove.len()
+        ));
+    }
+    out
+}
+
+/// Takes each of `removals`' kids out of the `/K` below `dict` it names, the deepest `/K` first so
+/// that no path still to be followed passes a kid taken out, and moves each place in `added`
+/// past one back over it.
+fn take_removed(
+    document: &Document,
+    dict: &mut Dictionary,
+    mut removals: Vec<(Vec<usize>, Vec<usize>)>,
+    added: &mut [(Vec<usize>, Copied)],
+) {
+    removals.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
+    for (container, mut positions) in removals {
+        positions.sort_unstable_by(|a, b| b.cmp(a));
+        positions.dedup();
+        let taken = at_path(dict, &container, &mut |element| {
+            take_kids(document, element, &positions);
+            Some(())
+        });
+        if taken.is_some() {
+            for position in &positions {
+                unshift(added, &container, *position);
+            }
+        }
+    }
+}
+
+/// `element`'s `/K` without the kids at `positions`, which run from the last: `/K` goes where
+/// nothing is left in it.
+fn take_kids(document: &Document, element: &mut Dictionary, positions: &[usize]) {
+    let mut list = kids(document, element);
+    for position in positions {
+        if *position < list.len() {
+            list.remove(*position);
+        }
+    }
+    if list.is_empty() {
+        element.remove("K");
+    } else {
+        element.insert(Name::new(&b"K"[..]), Object::Array(list));
+    }
+}
+
+/// Moves every place in `added` that lies past `position` of the `/K` at `container` one back,
+/// over the kid taken out there.
+fn unshift(added: &mut [(Vec<usize>, Copied)], container: &[usize], position: usize) {
+    for (path, _) in added.iter_mut() {
+        if path.starts_with(container)
+            && let Some(step) = path.get_mut(container.len())
+            && *step > position
+        {
+            *step = step.saturating_sub(1);
+        }
+    }
 }
 
 /// The text the removal took: for each stretch of consecutive codes it removed, the readback

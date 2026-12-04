@@ -10,7 +10,7 @@ use pdf_syntax::object::{Dictionary, Name, Object};
 
 use super::{
     AddedForms, AddedMasks, AddedStates, Edits, Entered, FormEdit, Frame, GraphicsState, MAX_DEPTH,
-    Operand, Overrides, TextState, Walk, apply_edits, overlaps, stated_matrix,
+    Operand, Overrides, TextState, Walk, apply_edits, holds, overlaps, stated_matrix,
 };
 
 impl Walk<'_> {
@@ -53,11 +53,13 @@ impl Walk<'_> {
             .map_or_default(|name| name.as_bytes().to_vec());
         match subtype.as_slice() {
             b"Image" => {
-                if !self
-                    .regions
-                    .iter()
-                    .any(|region| overlaps(*region, self.unit_square()))
-                {
+                self.painted = self.painted.saturating_add(1);
+                let placed = self.unit_square();
+                // Every sample's centre lies inside the placed unit square, so a region holding
+                // the square's box destroys every sample: the picture the image showed is gone,
+                // and what is drawn in its place is the redaction's mark (`marked`, ADR 4429).
+                self.took_whole(self.regions.iter().any(|region| holds(*region, placed)));
+                if !self.regions.iter().any(|region| overlaps(*region, placed)) {
                     // The image is nowhere near a redaction: it crosses the output untouched.
                     return Ok(());
                 }

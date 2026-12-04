@@ -183,6 +183,16 @@ pub enum Unshown {
          brought into line (ISO 14289-1 7.1, ISO 14289-2 8.2.2)"
     )]
     RedactedContentUnreconciled,
+    /// A redaction removed part of what a `Figure` or a `Formula` shows and kept the rest, and the
+    /// element's alternate description and replacement text went with the removed part, which
+    /// they described too (`doc/questions/A1767`). Part 1 section 7.3 says "Figure tags shall
+    /// include an alternative representation or replacement text", and a description of what is
+    /// left would be text this program composes.
+    #[error(
+        "a redaction removed part of what a Figure or Formula shows, and its alternate \
+         description went with it (ISO 14289-1 7.3 and 7.7, ISO 14289-2 8.2.5.28.2)"
+    )]
+    FigureUndescribed,
     /// An archival conversion replaced a page's content with a photograph of it. The page is
     /// photographed only where the file states its text nowhere a reader can name it, so no
     /// alternate description of the photograph can be written without inventing it (part 1
