@@ -100,6 +100,9 @@ pub enum Subject {
     Import,
     /// Table 29's `/PageMode /FullScreen`, which would take the whole screen (ADR 3991).
     FullScreen,
+    /// A conversion to ISO 19005 whose confined worker is missing, which would run in this
+    /// process, unconfined (ADR 4443).
+    Unconfined,
 }
 
 impl Subject {
@@ -120,6 +123,7 @@ impl Subject {
             Self::Media => "Play this media clip?",
             Self::Import => "Read this file into the form?",
             Self::FullScreen => "Open this document full screen?",
+            Self::Unconfined => "Convert in this process, unconfined?",
         }
     }
 }

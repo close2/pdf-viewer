@@ -254,7 +254,8 @@ internal static partial class Native
     internal const uint QUORRA_ACT_PREFERENCES = 25;
     internal const uint QUORRA_ACT_FETCH_REVOCATION = 26;
     internal const uint QUORRA_ACT_SAVE_REVOCATION = 27;
-    internal const uint QUORRA_ACT_COUNT = 28;
+    internal const uint QUORRA_ACT_STOP_ARCHIVE = 28;
+    internal const uint QUORRA_ACT_COUNT = 29;
 
     internal const uint QUORRA_CONTROL_ENTRY = 0;
     internal const uint QUORRA_CONTROL_CHECK = 1;

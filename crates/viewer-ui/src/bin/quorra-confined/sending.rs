@@ -118,6 +118,8 @@ impl Host {
     /// is kept where `viewer_host::submit::keep_answer` keeps it for every window, and the sentence
     /// says where, so the person can open it themselves.
     pub(crate) fn take_the_answers(&mut self) {
+        // A conversion's lines arrive on the same look (ADR 4444).
+        self.take_the_conversions();
         for returned in self.submitter.collect() {
             let (document, url) = (returned.document, returned.url.clone());
             // A signature policy's copy goes on to the document's validation after the sentence

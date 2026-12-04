@@ -21,7 +21,8 @@ Catalogue: `doc/pdf-a-mitigations.md`, keyed by the same site identifiers.
   chosen offers the six targets and the shipped profiles with each one's sentence — `quorra`'s
   card, a GTK and a Qt dialogue — and the window keeps the choice. **Under a password** (ADR 1967):
   a document opened with one converts under it, from the window's `password::Kept`. **Owed**:
-  choosing again in a window that has chosen; the confined window converts nothing, by argument.
+  choosing again in a window that has chosen. Every window, the confined one included, converts in
+  `quorra-transform-worker`, one at a time, stopped by Shift+Escape (ADRs 4441 to 4444).
 
 ## 2. The sites with no remedy, by how many documents reach them
 

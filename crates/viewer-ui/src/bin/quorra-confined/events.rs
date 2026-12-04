@@ -100,10 +100,11 @@ impl Host {
                      which this window never asked for and does not draw"
                 );
             }
-            // The same for a conversion's grant: `Command::Archive` never crosses (ADR 1954).
-            Event::Archiving { .. } => {
-                say!("note: the confined viewer granted a conversion this window never asked for");
-            }
+            // A conversion's grant: the conversion runs in `quorra-transform-worker` over the file
+            // this window holds; the grant's bytes stayed on the worker's side (ADR 4444).
+            Event::Archiving {
+                document, asked, ..
+            } => self.start_archiving(document, asked),
             Event::OpenFailed { reason, .. } => {
                 // The worker survives an open it refused; only this document is over.
                 self.stop(format!("cannot open {}: {reason}", self.path.display()));

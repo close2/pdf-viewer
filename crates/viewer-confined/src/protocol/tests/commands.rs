@@ -258,6 +258,11 @@ fn every_carried_command_round_trips() {
         },
         Command::Save,
         Command::SaveRevocation,
+        // ISO 19005's conversion, asked of the worker's policy (ADR 4444).
+        Command::Archive(viewer_core::Archiving {
+            target: pdf_archive::Target::parse("4f").expect("a target"),
+            profile: "as-if-printed".to_owned(),
+        }),
         // Both of the save-a-copy question's answers (ADR 4331).
         Command::SaveFreshCopy {
             protection: viewer_core::CopyProtection::Carried,

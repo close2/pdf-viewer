@@ -427,7 +427,8 @@ extern "C" {
 #define QUORRA_ACT_PREFERENCES        25u
 #define QUORRA_ACT_FETCH_REVOCATION   26u
 #define QUORRA_ACT_SAVE_REVOCATION    27u
-#define QUORRA_ACT_COUNT 28u
+#define QUORRA_ACT_STOP_ARCHIVE       28u
+#define QUORRA_ACT_COUNT 29u
 
 /*
  * Which platform control a §12.7 field is — `viewer_host::ControlKind`, which is one variant per

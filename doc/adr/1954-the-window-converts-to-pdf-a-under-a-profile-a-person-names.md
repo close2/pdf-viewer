@@ -58,3 +58,11 @@ A document opened in `quorra`, `quorra-gtk` or `quorra-qt` started with `--archi
 converts on Shift+A and the window says the report (`tools/drive-windows.sh` step 88). Owed: a menu
 or card that chooses the target and the profile after launch; an encrypted document opened with a
 password converts only where its user password is empty, because the core keeps no password.
+
+## Owner, 2026-12-03
+
+`doc/questions/A1751` (finding 2500-W01): "Q1751: agreed" — option 1. The window's conversion runs
+in `quorra-transform-worker` behind the broker's fences in every window, the confined window
+included, one conversion at a time with a stop that ends the worker, and in process only where the
+worker is missing and the person accepts that. Decisions 4 and 7 above are superseded by ADRs 4441
+to 4444, built in session 2522.

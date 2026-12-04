@@ -167,6 +167,9 @@ impl Host {
             }),
             Key::Named(NamedKey::Home) => self.dispatch(Command::GoTo(PageTarget::First)),
             Key::Named(NamedKey::End) => self.dispatch(Command::GoTo(PageTarget::Last)),
+            // Shift with Escape stops a conversion, as in the other windows; Escape is the abort
+            // (ADR 4442).
+            Key::Named(NamedKey::Escape) if self.modifiers.shift_key() => self.stop_archiving(),
             Key::Named(NamedKey::Escape) => self.abort(),
             Key::Character(text) => match text.as_str() {
                 "+" | "=" => self.dispatch(Command::Zoom {
@@ -178,9 +181,9 @@ impl Host {
                     at: None,
                 }),
                 "q" => self.leaving = true,
-                // The archive key, said rather than ignored: `Command::Archive` does not cross
-                // this window's pipe (ADR 1954).
-                "A" => eprintln!("note: {}", viewer_host::archiving::NOT_IN_A_CONFINED_WINDOW),
+                // The archive key: the worker's policy asks, and the grant starts the conversion
+                // in `quorra-transform-worker` (ADR 4444).
+                "A" => self.ask_to_archive(),
                 "m" => {
                     let on = self.measuring.toggle();
                     eprintln!("note: {}", viewer_host::measuring::switched(on));

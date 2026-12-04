@@ -821,6 +821,7 @@ impl App {
                 }
             }
             viewer_host::WindowAct::AbortDrawing => self.stop_the_long_draw(),
+            viewer_host::WindowAct::StopArchive => self.stop_archiving(),
             // ISO 19005's conversion: the target and profile are this window's, chosen by
             // `--archive` or on the card this key puts up where none was (ADRs 1954, 1966).
             viewer_host::WindowAct::Archive => {

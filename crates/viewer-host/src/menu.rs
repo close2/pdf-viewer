@@ -180,6 +180,12 @@ pub const ENTRIES: &[Entry] = &[
         Key::A,
         CTRL_SHIFT,
     ),
+    held(
+        Heading::Document,
+        "Stop the conversion",
+        Key::Escape,
+        Modifiers::SHIFT,
+    ),
     held(Heading::Document, "Preferences…", Key::P, CTRL_SHIFT),
     held(
         Heading::Document,
@@ -420,6 +426,7 @@ mod tests {
             ("Print…", "Window(Print)"),
             ("Archive…", "Window(Archive)"),
             ("Choose the archive conversion…", "Window(ChooseArchive)"),
+            ("Stop the conversion", "Window(StopArchive)"),
             ("Preferences…", "Window(Preferences)"),
             ("Signed revision", "Window(SignedRevision)"),
             ("Fetch the trusted lists", "Window(TrustedLists)"),

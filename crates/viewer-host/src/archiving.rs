@@ -1,22 +1,25 @@
-//! A conversion to ISO 19005 (PDF/A) asked for in a window: the word that chooses it, the run on a
-//! thread of its own, and the file written beside the document.
+//! A conversion to ISO 19005 (PDF/A) asked for in a window: the word that chooses it, the run in
+//! `quorra-transform-worker`, and the file written beside the document.
 //!
 //! **Why the run is here and not in `viewer-core`.** The converter is `pdf_transform`'s, and that
 //! crate depends on `viewer-core`, so the core can only grant the operation:
 //! [`viewer_core::Command::Archive`] asks the reader's level for Table 22's bit 11 and answers with
 //! [`viewer_core::Event::Archiving`], which carries the file. What follows is the host's, and it is
-//! written once here for the three windows and the C library rather than four times (ADR 1954):
+//! written once here for every window and the C library rather than once each (ADR 1954):
 //!
 //! - **The profile list is `pdf_transform::profiles`'s**, compiled in once, so a window offers the
 //!   profiles `quorra-transform archive --profile` takes and refuses the names it refuses.
+//! - **The run is in the transform suite's confined worker** ([`Converter`], ADR 4441,
+//!   `doc/questions/A1751`): the window states the conversion as the command line it is, the
+//!   worker parses the document behind the broker's fences, and the window holds a stop that kills
+//!   it. The window still answers while it runs, and its lines arrive as the worker says them, on
+//!   the timer the window already runs for a server's answers ([`crate::submit::LOOK`]), or by
+//!   waking a loop that can be woken.
+//! - **One conversion at a time per window**, and a missing worker is a question: only a yes runs
+//!   [`convert`] on a thread of the window's own process (ADR 4443).
 //! - **A tool a profile declares is run through `pdf_transform::executor::execute`**, the one shared
-//!   executor `doc/questions/A54` settled, on the converter's own thread: a pass returns the
-//!   requests, they are run, and the next pass has their results — so "it just happens" in a
-//!   window exactly as on the command line.
-//! - **The run is on a thread of its own**, because it validates the whole document twice and a
-//!   window that waited for it would stop answering for as long as that takes. The thread reports
-//!   on a channel the window drains on the timer it already runs for a server's answers
-//!   ([`crate::submit::LOOK`]), or wakes a loop that can be woken.
+//!   executor `doc/questions/A54` settled: a pass returns the requests, they are run, and the next
+//!   pass has their results — so "it just happens" in a window exactly as on the command line.
 //! - **The file goes beside the document**, as `.edited.pdf` does for a save: `<name>.pdfa-2b.pdf`
 //!   for PDF/A-2b, never over anything the person has.
 //!
@@ -28,8 +31,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
 
 use pdf_archive::Target;
 use pdf_transform::archive::{ArchivePlan, Conversion, UNTRUSTED_INPUT_WARNING};
@@ -41,14 +42,11 @@ use viewer_core::{Archiving, Command, DocumentId, Secret};
 /// The word that chooses a window's conversion: `--archive <target>:<profile>`.
 pub const ARCHIVE: &str = "--archive";
 
-/// What the confined window says when its archive key is pressed.
-///
-/// A conversion parses the whole document again and writes a new one, and the confined window's
-/// process is the side of its pipe that parses no document — so the window that offers one is
-/// one of the other three, and this sentence says so rather than a key doing nothing (ADR 1954).
-pub const NOT_IN_A_CONFINED_WINDOW: &str = "this window converts nothing to ISO 19005: a \
-     conversion reads the whole document again, and this window's process reads none — quorra, \
-     quorra-gtk and quorra-qt convert with --archive <target>:<profile> and Shift+A (ADR 1954)";
+/// What the confined window says when its archive key is pressed with nothing chosen: it draws
+/// no chooser, so the choice is the command line's (ADR 4444).
+pub const CHOOSE_ON_THE_COMMAND_LINE: &str = "nothing was converted: no target and profile were \
+     chosen, and this window draws no chooser — start it with --archive <target>:<profile>, \
+     2b:as-if-printed for one, and press Shift+A";
 
 /// How many passes a conversion may make asking for tools before it stops.
 ///
@@ -425,8 +423,8 @@ pub fn convert(
         None => Source::new(bytes),
     };
     let (written, json) = match planned(&asked, &mut lines) {
-        Some((plan, profile)) => match passes(plan, source, &mut lines) {
-            Some((report, sinks)) => said(&report, sinks, &profile, &mut lines),
+        Some(planned) => match passes(planned.plan, source, &mut lines) {
+            Some((report, sinks)) => said(&report, sinks, &planned.name, &mut lines),
             None => (None, None),
         },
         None => (None, None),
@@ -481,9 +479,21 @@ fn the_profile(
     found
 }
 
+/// A conversion's plan, and what the worker's command line names to state it again.
+struct Planned {
+    /// The plan, as the in-process route applies it.
+    plan: ArchivePlan,
+    /// The profile's own name.
+    name: String,
+    /// The operator's file the profile was read from; `None` for a shipped one.
+    file: Option<PathBuf>,
+    /// The operator's press, where the profile names one, as a path beside its file.
+    press: Option<PathBuf>,
+}
+
 /// The plan `asked` names, with the profile's own name, after the lines that say what the profile
 /// contributes; `None` where it cannot be made, and the last line says why.
-fn planned(asked: &Archiving, lines: &mut Vec<String>) -> Option<(ArchivePlan, String)> {
+fn planned(asked: &Archiving, lines: &mut Vec<String>) -> Option<Planned> {
     let (name, text, file) = the_profile(asked, lines)?;
     let contribution = match Contribution::read(&text, asked.target) {
         Ok(contribution) => contribution,
@@ -532,6 +542,8 @@ fn planned(asked: &Archiving, lines: &mut Vec<String>) -> Option<(ArchivePlan, S
         )?),
         None => None,
     };
+    let press_file = press.as_ref().map(|(_, path)| path.clone());
+    let press = press.map(|(bytes, _)| bytes);
     let names = match "archive.pdf".parse() {
         Ok(names) => names,
         Err(error) => {
@@ -562,19 +574,25 @@ fn planned(asked: &Archiving, lines: &mut Vec<String>) -> Option<(ArchivePlan, S
         external_data: BTreeMap::new(),
         clock: pdf_transform::archive::Clock::System,
     };
-    Some((plan, name))
+    Some(Planned {
+        plan,
+        name,
+        file,
+        press: press_file,
+    })
 }
 
 /// `[profile] press`: the operator's CMYK press, read from beside their profile's file and held to
 /// the target by the check the command line's `--config` applies (`doc/adr/2704`); `None` where it
-/// cannot be used, and the last line says why. A shipped profile names none.
+/// cannot be used, and the last line says why. A shipped profile names none. The path is the
+/// worker's to be allowed to read (`runner`'s fences).
 fn configured_press(
     name: &str,
     file: Option<&Path>,
     named: &str,
     target: Target,
     lines: &mut Vec<String>,
-) -> Option<std::sync::Arc<[u8]>> {
+) -> Option<(std::sync::Arc<[u8]>, PathBuf)> {
     let Some(file) = file else {
         lines.push(format!(
             "cannot convert: the profile {name:?} names the press {named:?}, and only an \
@@ -592,7 +610,7 @@ fn configured_press(
                 .map_err(|refused| refused.to_string())
         });
     match checked {
-        Ok(press) => Some(press),
+        Ok(press) => Some((press, path)),
         Err(why) => {
             lines.push(format!(
                 "cannot convert: the profile {name:?} names the press {}, and {why}",
@@ -732,102 +750,9 @@ pub fn write_beside(path: &Path, converted: &Converted) -> String {
     }
 }
 
-/// What a window says when it starts a conversion, before the thread has said anything.
-#[must_use]
-pub fn starting(asked: &Archiving) -> String {
-    format!(
-        "converting to {} under the profile {:?} on a thread of its own; the report follows when \
-         it is done",
-        asked.target, asked.profile
-    )
-}
+mod runner;
 
-/// The conversions a window has running, and the ones that have finished.
-///
-/// [`crate::submit::Submitter`]'s shape and for its reason: held by the window for its life,
-/// [`Self::start`] runs one conversion on a thread of its own, [`Self::collect`] is what the
-/// window's timer calls, and [`Self::interval`] is whether that timer runs at all.
-#[derive(Debug)]
-pub struct Converter {
-    /// Where each thread puts its [`Converted`], beside the path of the document it converted.
-    sender: Sender<(PathBuf, Converted)>,
-    /// Where the window takes them from.
-    receiver: Receiver<(PathBuf, Converted)>,
-    /// How many threads have not finished yet.
-    outstanding: usize,
-}
-
-impl Default for Converter {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Converter {
-    /// A window with no conversion running.
-    #[must_use]
-    pub fn new() -> Self {
-        let (sender, receiver) = channel();
-        Self {
-            sender,
-            receiver,
-            outstanding: 0,
-        }
-    }
-
-    /// Starts one conversion on an `archive` thread of its own, of the document read from `path`,
-    /// opened with `password` where the document needed one (ADR 1967).
-    ///
-    /// `wake` is called on that thread once the result is on the channel, for a window whose loop
-    /// can be woken from another thread; a window that polls passes nothing.
-    ///
-    /// # Errors
-    ///
-    /// The sentence to say where no thread could be started, in which case nothing runs.
-    pub fn start(
-        &mut self,
-        document: DocumentId,
-        path: PathBuf,
-        bytes: pdf_syntax::FileBytes,
-        asked: Archiving,
-        password: Option<Secret>,
-        wake: Option<Box<dyn Fn() + Send>>,
-    ) -> Result<(), String> {
-        let sender = self.sender.clone();
-        std::thread::Builder::new()
-            .name("archive".to_owned())
-            .spawn(move || {
-                let converted = convert(document, bytes, asked, password);
-                // A window that has closed has no receiver, and a result nobody can read is one
-                // nobody is owed: the discard is the window's absence rather than a lost error.
-                let _ = sender.send((path, converted));
-                if let Some(wake) = wake {
-                    wake();
-                }
-            })
-            .map_err(|error| format!("archive: no thread to convert on: {error}"))?;
-        self.outstanding = self.outstanding.saturating_add(1);
-        Ok(())
-    }
-
-    /// Every conversion that has finished since the last look, with the path it was read from.
-    pub fn collect(&mut self) -> Vec<(PathBuf, Converted)> {
-        let arrived: Vec<(PathBuf, Converted)> = self.receiver.try_iter().collect();
-        self.outstanding = self.outstanding.saturating_sub(arrived.len());
-        arrived
-    }
-
-    /// How long to wait before looking again, or `None` where nothing is running — which is what
-    /// stops a window's timer, so an idle window wakes for this never.
-    #[must_use]
-    pub const fn interval(&self) -> Option<Duration> {
-        if self.outstanding == 0 {
-            None
-        } else {
-            Some(crate::submit::LOOK)
-        }
-    }
-}
+pub use runner::{Arrived, Converter, NotStarted, STOP_KEY, Wake};
 
 #[cfg(test)]
 mod tests {
@@ -1154,7 +1079,7 @@ mod tests {
 
     /// One page with one filled rectangle, its cross-reference table at the offsets it states:
     /// nothing in it a conversion to PDF/A-2b has to refuse.
-    fn test_document() -> Vec<u8> {
+    pub(super) fn test_document() -> Vec<u8> {
         let content = b"0 0 1 rg 10 10 50 50 re f";
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
