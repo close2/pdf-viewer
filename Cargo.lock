@@ -6343,6 +6343,7 @@ dependencies = [
  "corpus-classes",
  "inherited-descriptors",
  "libc",
+ "pdf-archive",
  "pdf-font",
  "pdf-model",
  "pdf-render",

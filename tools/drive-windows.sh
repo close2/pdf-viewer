@@ -5307,19 +5307,9 @@ archive_converted() {
         coordinates
         [ "$WINDOW" != quorra-confined ] && click $PAGE
         key shift+a
-        if [ "$WINDOW" = quorra-confined ]; then
-            wait_for 10 said_since "$mark" "this window converts nothing to ISO 19005"
-            shot "$step"
-            if said_since "$mark" "this window converts nothing to ISO 19005"; then
-                verdict "$step" works "the confined window says it converts nothing"
-            else
-                verdict "$step" wrong "Shift+A said nothing: $LOG"
-            fi
-            kill "$APP" 2>/dev/null; wait "$APP" 2>/dev/null; APP=""
-            continue
-        fi
-        # The conversion validates the document twice on its own thread; the ceiling is far above
-        # the seconds either fixture takes, for a neighbour's build.
+        # The conversion validates the document twice in quorra-transform-worker, the confined
+        # window's too (ADR 4444); the ceiling is far above the seconds either fixture takes, for a
+        # neighbour's build.
         wait_for 120 said_since "$mark" "under the profile \"as-if-printed\": wrote\|no PDF/A-2b file was written"
         shot "$step"
         sites=$(tail -n "+$((mark + 1))" "$LOG" | grep -c "place(s)\|already met\|^note:       ")

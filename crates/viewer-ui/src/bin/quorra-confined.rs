@@ -88,6 +88,8 @@
               that cannot create a window or an event loop should stop loudly"
 )]
 
+#[path = "quorra-confined/archiving.rs"]
+mod archiving;
 #[path = "quorra-confined/arguments.rs"]
 mod arguments;
 #[path = "quorra-confined/asking.rs"]
@@ -251,6 +253,9 @@ struct Host {
     /// requests sent under it that have not been answered yet (ADR 2076).
     submissions: viewer_host::Submissions,
     submitter: viewer_host::submit::Submitter,
+    /// ISO 19005's conversion, run in `quorra-transform-worker` over the file this window holds
+    /// (`archiving`, ADR 4444).
+    converter: viewer_host::archiving::Converter,
     /// §12.6.4.6's level, read off the command line as the other three windows read it (ADR 2171).
     launched_documents: viewer_host::LaunchedDocuments,
     /// Clause 13's level, read off the command line and changed by the permissions menu (ADR
@@ -392,6 +397,7 @@ impl Host {
             remote_documents: viewer_host::RemoteDocuments::default(),
             submissions: viewer_host::Submissions::default(),
             submitter: viewer_host::submit::Submitter::new(),
+            converter: viewer_host::archiving::Converter::new(),
             launched_documents: viewer_host::LaunchedDocuments::default(),
             media_files: viewer_host::MediaFiles::default(),
             question: QuestionCard::default(),
@@ -688,7 +694,8 @@ impl Host {
         } else {
             self.exchange_tick()
         };
-        match (next, self.submitter.interval()) {
+        let look = self.submitter.interval().or(self.converter.interval());
+        match (next, look) {
             (Some(soon), Some(look)) => Some(soon.min(look)),
             (soon, look) => soon.or(look),
         }

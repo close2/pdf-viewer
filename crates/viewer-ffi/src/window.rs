@@ -989,6 +989,7 @@ impl Window {
             WindowAct::ChooseArchive => self.choose_the_archive_again(),
             WindowAct::Preferences => self.offer_preferences(),
             WindowAct::AbortDrawing => self.stop_the_long_draw(),
+            WindowAct::StopArchive => self.stop_archiving(),
             // The level, the question and the refresh's thread are the shared trait's, so the
             // caller is owed a question or a sentence and never the act (ADR 2886).
             WindowAct::TrustedLists => self.fetch_trusted_lists(),

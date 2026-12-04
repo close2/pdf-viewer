@@ -473,6 +473,38 @@ fn every_carried_event_round_trips() {
     }
 }
 
+/// ISO 19005's grant crosses with its document, target and profile and without the bytes, which
+/// the window reads from the file it holds (ADR 4444).
+#[test]
+fn a_conversion_s_grant_crosses_without_the_document_s_bytes() {
+    let asked = viewer_core::Archiving {
+        target: pdf_archive::Target::parse("2b").expect("a target"),
+        profile: "as-if-printed".to_owned(),
+    };
+    let sent = Event::Archiving {
+        document: DocumentId(7),
+        bytes: b"%PDF-1.7 the document".to_vec().into(),
+        asked: asked.clone(),
+    };
+    let wire = encode_event(&sent).expect("carried");
+    assert!(
+        !wire.windows(b"%PDF".len()).any(|window| window == b"%PDF"),
+        "the bytes stayed on the worker's side"
+    );
+    match decode_event(&wire).expect("decoded") {
+        Event::Archiving {
+            document,
+            bytes,
+            asked: read,
+        } => {
+            assert_eq!(document, DocumentId(7));
+            assert_eq!(read, asked);
+            assert_eq!(bytes.len(), 0);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 /// The two messages that do not cross, refused by name rather than dropped.
 ///
 /// This is the property the whole module is built around: a message that stays on one side

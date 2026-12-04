@@ -2895,9 +2895,10 @@ pub trait NativeWindow {
         self.dispatch(Command::Archive(asked));
     }
 
-    /// `Event::Archiving`, the grant: the conversion starts on a thread of its own, looked for on
-    /// the timer a server's answer is (ADR 1954). Any other event is not a grant and starts
-    /// nothing; a thread that could not be started is said.
+    /// `Event::Archiving`, the grant: the conversion starts in `quorra-transform-worker`, looked
+    /// for on the timer a server's answer is (ADRs 1954, 4441). Any other event is not a grant and
+    /// starts nothing. A second conversion while one runs is refused and said; a missing worker is
+    /// a question, and only its yes converts in this process (ADR 4443).
     fn start_archiving(&mut self, granted: Event) {
         let Event::Archiving {
             document,
@@ -2907,27 +2908,63 @@ pub trait NativeWindow {
         else {
             return;
         };
-        self.say(&crate::archiving::starting(&asked));
         let path = self.state().showing.path.clone();
         let password = self.state().kept.lend(document);
-        if let Err(sentence) = self
+        let started = self
             .state_mut()
             .converter
-            .start(document, path, bytes, asked, password, None)
-        {
-            self.say(&sentence);
+            .start(document, path, bytes, asked, password, None);
+        match started {
+            Ok(said)
+            | Err(
+                crate::archiving::NotStarted::Busy(said)
+                | crate::archiving::NotStarted::NoThread(said),
+            ) => self.say(&said),
+            Err(crate::archiving::NotStarted::Refused(lines)) => {
+                for line in &lines {
+                    self.say(line);
+                }
+            }
+            Err(crate::archiving::NotStarted::WorkerMissing(question)) => {
+                self.ask(Asked::Unconfined { document }, &question);
+            }
         }
     }
 
-    /// Every conversion that has finished: its report's lines said in order, and the file written
-    /// beside the document it was read from.
+    /// The person's answer to the missing worker's question (ADR 4443).
+    fn unconfined_answered(&mut self, proceed: bool) {
+        let first = !self.state().looking();
+        let said = self.state_mut().converter.answer_unconfined(proceed, None);
+        self.say(&said);
+        if first && self.state().looking() {
+            self.look_for_answers();
+        }
+    }
+
+    /// Shift+Escape: the conversion running is stopped, its worker ended and nothing written; with
+    /// none running the key is Escape's own, the selection cleared (ADR 4442).
+    fn stop_archiving(&mut self) {
+        match self.state_mut().converter.stop() {
+            Some(said) => self.say(&said),
+            None => self.dispatch(Command::Select(viewer_core::Selection::None)),
+        }
+    }
+
+    /// What the conversion has said since the last look, said in order, and the file written
+    /// beside the document it was read from once it finishes.
     fn take_the_conversions(&mut self) {
-        for (path, converted) in self.state_mut().converter.collect() {
-            for line in &converted.lines {
-                self.say(line);
+        for arrived in self.state_mut().converter.collect() {
+            match arrived {
+                crate::archiving::Arrived::Started(_) => {}
+                crate::archiving::Arrived::Said(line)
+                | crate::archiving::Arrived::Stopped(line) => {
+                    self.say(&line);
+                }
+                crate::archiving::Arrived::Finished { path, converted } => {
+                    let written = crate::archiving::write_beside(&path, &converted);
+                    self.say(&written);
+                }
             }
-            let written = crate::archiving::write_beside(&path, &converted);
-            self.say(&written);
         }
     }
 

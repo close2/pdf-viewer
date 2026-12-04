@@ -15,10 +15,11 @@
 //! [`viewer_core::Command::RenderReady`] and [`viewer_core::Event::NeedsRender`] — are named as
 //! [`Uncarried`], which is a refusal a caller can read, and they are not carried because the
 //! confined process answers them *itself*: it holds the rasteriser, so the render round trip
-//! never crosses the pipe. That is `doc/ui-boundary.md`'s "one boundary, not two". A third,
-//! [`viewer_core::Command::Archive`] with its grant, is [`Uncarried`] because a conversion parses
-//! the whole document again, and the window's process is the side of this pipe that parses none
-//! (ADR 1954).
+//! never crosses the pipe. That is `doc/ui-boundary.md`'s "one boundary, not two".
+//! [`viewer_core::Command::Archive`] crosses for the worker's policy to grant, and its grant
+//! crosses back without the document's bytes: the conversion runs in `quorra-transform-worker`,
+//! which the window starts over the file it holds, so neither side of this pipe converts (ADR
+//! 4444).
 //!
 //! **A message that cannot be decoded is a refusal that says so.** [`ProtocolError`] names what
 //! was truncated or unrecognised; nothing here defaults, clamps or guesses.
@@ -154,6 +155,23 @@ pub(crate) const FRAME_CANCEL_READ_AHEAD: u8 = 8;
 /// document is, and so that a face the page asks the host for is asked inside an exchange the
 /// host is waiting on.
 pub(crate) const FRAME_ANTICIPATE: u8 = 9;
+
+/// ISO 19005's target as `--archive` names it: `2b`, `4f`. The word rather than a byte of its own,
+/// so that the wire reads a target by the one grammar every face already reads (ADR 4444).
+fn archiving_word(target: pdf_archive::Target) -> String {
+    target
+        .to_string()
+        .to_ascii_lowercase()
+        .replace("pdf/a-", "")
+}
+
+/// The target [`archiving_word`] wrote.
+fn archiving_target(word: &str) -> Result<pdf_archive::Target, ProtocolError> {
+    pdf_archive::Target::parse(word).ok_or(ProtocolError::Unbuildable {
+        what: "an archive's target",
+        why: "it is not one of ISO 19005's six targets this program converts to",
+    })
+}
 
 /// Writes a [`FRAME_READ_AHEAD`]'s answer: one byte of [`ahead_state`].
 pub(crate) fn encode_ahead_state(ahead: crate::Ahead) -> Vec<u8> {

@@ -390,6 +390,10 @@ pub enum WindowAct {
     /// Put the archive chooser up again in a window that has chosen, so that the next conversion
     /// is to another target or under another profile ([`crate::archiving::Choosing`], ADR 1985).
     ChooseArchive,
+    /// Stop the conversion running in this window: its worker is ended and nothing is written
+    /// ([`crate::archiving::Converter::stop`], ADR 4442). With none running it is Escape's own
+    /// meaning, the selection cleared, which the window carries out because only it knows.
+    StopArchive,
     /// Put up the preferences dialogue: the annotation author and the document memo's budget
     /// ([`crate::preferences`], ADR 4191). A dialogue is a window of its own, so this goes away
     /// while a presentation is running, as [`Self::ChooseArchive`] does.
@@ -618,6 +622,9 @@ pub fn meaning(key: Key, held: Modifiers, mode: Mode, waiting: Waiting) -> Optio
         // each — including why the warning's row is *below* full screen rather than above it.
         Key::Escape if presenting => Meaning::Window(WindowAct::LeaveFullScreen),
         Key::Escape if warned => Meaning::Window(WindowAct::AbortDrawing),
+        // A conversion's stop on Shift, for `Print`'s reason: Escape unshifted keeps its meaning,
+        // and the window falls back to it where no conversion runs (ADR 4442).
+        Key::Escape if shift => Meaning::Window(WindowAct::StopArchive),
         Key::Escape => Meaning::Send(Command::Select(Selection::None)),
         // §10.8.3's simulation, on the letter it is named after and on Shift for `Print`'s
         // reason: unshifted `S` is `Command::Save` and has been since this table existed, and
@@ -1474,6 +1481,21 @@ mod tests {
         );
     }
 
+    /// Shift with Escape stops a conversion while reading; presenting, Escape leaves full screen
+    /// whichever is held (ADR 4442).
+    #[test]
+    fn shift_with_escape_stops_a_conversion_while_reading() {
+        let shifted = |mode| meaning(Key::Escape, Modifiers::SHIFT, mode, Waiting::Nothing);
+        assert!(matches!(
+            shifted(Mode::Reading),
+            Some(Meaning::Window(WindowAct::StopArchive))
+        ));
+        assert!(matches!(
+            shifted(Mode::Presenting),
+            Some(Meaning::Window(WindowAct::LeaveFullScreen))
+        ));
+    }
+
     /// Shift changes three rows, and they are named here so that a fourth cannot arrive quietly.
     ///
     /// §12.5.1's tab key is the first: the clause gives it a direction and winit reports one key
@@ -1486,6 +1508,11 @@ mod tests {
     /// loop below is what keeps that true: a row that started reading Shift without saying so
     /// fails here.
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one assertion per key Shift separates, and the loop that holds every other key \
+                  to one meaning"
+    )]
     fn shift_separates_the_tab_key_the_print_job_the_separation_simulation_and_the_lists() {
         assert!(matches!(
             meaning(Key::Tab, Modifiers::NONE, Mode::Reading, Waiting::Nothing),
@@ -1569,6 +1596,7 @@ mod tests {
             if matches!(
                 key,
                 Key::Tab
+                    | Key::Escape
                     | Key::P
                     | Key::S
                     | Key::A

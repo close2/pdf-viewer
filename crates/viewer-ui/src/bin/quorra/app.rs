@@ -107,6 +107,9 @@ pub(crate) enum Pending {
     },
     /// Table 29's `/PageMode /FullScreen`, presented on a `yes` (ADR 3991).
     FullScreen,
+    /// A conversion to ISO 19005 whose confined worker is missing, run in this process on a
+    /// `yes` and not at all on a `no`; the conversion is held by the window's converter (ADR 4443).
+    Unconfined,
     /// Clause 13's media file, answered by handing it to this machine's player (ADR 3201), or by
     /// playing a sound in this window (ADR 3301).
     Media {

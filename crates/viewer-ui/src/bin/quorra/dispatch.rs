@@ -370,28 +370,59 @@ impl App {
         }
     }
 
-    /// Puts a granted conversion on an `archive` thread of its own, and says so (ADR 1954).
+    /// What a conversion's thread calls when it has something to say: this loop, woken.
+    fn conversion_waker(&self) -> viewer_host::archiving::Wake {
+        self.waker.clone().map(|waker| -> Box<dyn Fn() + Send> {
+            Box::new(move || {
+                // A loop that has already exited has nobody to wake, and the report it would have
+                // said is one nobody is owed.
+                let _ = waker.send_event(());
+            })
+        })
+    }
+
+    /// Puts a granted conversion in `quorra-transform-worker`, and says so; a second while one
+    /// runs is refused and said, and a missing worker is the card's question (ADRs 1954, 4441,
+    /// 4443).
     fn start_archiving(
         &mut self,
         document: viewer_core::DocumentId,
         bytes: pdf_syntax::FileBytes,
         asked: viewer_core::Archiving,
     ) {
-        println!("note: {}", viewer_host::archiving::starting(&asked));
-        let wake = self.waker.clone().map(|waker| -> Box<dyn Fn() + Send> {
-            Box::new(move || {
-                // A loop that has already exited has nobody to wake, and the report it would have
-                // said is one nobody is owed.
-                let _ = waker.send_event(());
-            })
-        });
+        use viewer_host::archiving::NotStarted;
+        let wake = self.conversion_waker();
         let path = self.path.clone();
         let password = self.kept.lend(document);
-        if let Err(sentence) = self
+        match self
             .converter
             .start(document, path, bytes, asked, password, wake)
         {
-            println!("note: {sentence}");
+            Ok(said) | Err(NotStarted::Busy(said) | NotStarted::NoThread(said)) => {
+                println!("note: {said}");
+            }
+            Err(NotStarted::Refused(lines)) => {
+                for line in lines {
+                    println!("note: {line}");
+                }
+            }
+            Err(NotStarted::WorkerMissing(question)) if self.asked.is_some() => println!(
+                "note: nothing was converted: {} — and another question was already waiting \
+                 for your answer",
+                question.reasons
+            ),
+            Err(NotStarted::WorkerMissing(question)) => {
+                self.put_a_question(crate::app::Pending::Unconfined, &question);
+            }
+        }
+    }
+
+    /// Shift+Escape: the conversion running is stopped and nothing written; with none running the
+    /// key is Escape's own, the selection cleared (ADR 4442).
+    pub(crate) fn stop_archiving(&mut self) {
+        match self.converter.stop() {
+            Some(said) => println!("note: {said}"),
+            None => self.dispatch(Command::Select(viewer_core::Selection::None)),
         }
     }
 
@@ -739,14 +770,16 @@ impl App {
     pub(crate) fn take_the_answers(&mut self) {
         // A conversion's thread wakes this loop the same way, and its report is said here
         // (ADR 1954).
-        for (path, converted) in self.converter.collect() {
-            for line in &converted.lines {
-                println!("note: {line}");
+        for arrived in self.converter.collect() {
+            match arrived {
+                viewer_host::archiving::Arrived::Started(_) => {}
+                viewer_host::archiving::Arrived::Said(line)
+                | viewer_host::archiving::Arrived::Stopped(line) => println!("note: {line}"),
+                viewer_host::archiving::Arrived::Finished { path, converted } => println!(
+                    "note: {}",
+                    viewer_host::archiving::write_beside(&path, &converted)
+                ),
             }
-            println!(
-                "note: {}",
-                viewer_host::archiving::write_beside(&path, &converted)
-            );
         }
         for returned in self.submitter.collect() {
             let (document, url) = (returned.document, returned.url.clone());
@@ -1470,6 +1503,12 @@ impl App {
             } => self.remote_answered(purpose, &name, &path, proceed),
             crate::app::Pending::LaunchedDocument { name, path } => {
                 Self::launch_answered(&name, &path, proceed);
+            }
+            // The conversion is this window's own act, so the answer decides whether it runs here
+            // at all (ADR 4443).
+            crate::app::Pending::Unconfined => {
+                let wake = self.conversion_waker();
+                println!("note: {}", self.converter.answer_unconfined(proceed, wake));
             }
             // §12.7.6.4's file and Table 29's full screen, the two acts ADR 3991 gave levels to.
             about @ (crate::app::Pending::Import { .. } | crate::app::Pending::FullScreen) => {

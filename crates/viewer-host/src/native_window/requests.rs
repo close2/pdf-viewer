@@ -138,6 +138,13 @@ pub enum Asked {
         /// The document whose scripts are waiting.
         document: DocumentId,
     },
+    /// A conversion to ISO 19005 whose confined worker is missing, answered by running it in this
+    /// process, unconfined, or not at all (ADR 4443). The conversion itself is held by
+    /// `crate::archiving::Converter`, which is one per window.
+    Unconfined {
+        /// The document the conversion was granted for.
+        document: DocumentId,
+    },
 }
 
 impl Asked {
@@ -159,6 +166,7 @@ impl Asked {
             Self::Import { .. } => crate::Subject::Import,
             Self::FullScreen => crate::Subject::FullScreen,
             Self::Reach { unreached } => unreached.subject(),
+            Self::Unconfined { .. } => crate::Subject::Unconfined,
         }
     }
 }
@@ -281,6 +289,9 @@ pub(super) fn answer<W: NativeWindow + ?Sized>(window: &mut W, about: Asked, pro
         | Asked::TrustedLists { .. }
         | Asked::Revocation { .. }
         | Asked::Reach { .. }) => acted(window, about, proceed),
+        // The conversion is the window's own act, so the answer decides whether it runs here
+        // at all (ADR 4443).
+        Asked::Unconfined { .. } => window.unconfined_answered(proceed),
         Asked::LaunchedDocument { name, path } => launched_answered(window, &name, &path, proceed),
     }
 }

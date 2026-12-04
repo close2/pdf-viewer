@@ -189,6 +189,10 @@ pub(super) mod command_kind {
     pub(in crate::protocol) const SAVE_REVOCATION: u8 = 63;
     // The whole copy encrypted afresh that a refused update offers (ADR 4219).
     pub(in crate::protocol) const SAVE_FRESH_COPY: u8 = 64;
+    // ISO 19005's conversion, asked of the worker's policy: the target by the word `--archive`
+    // names it with, and the profile's name. The conversion itself runs in
+    // `quorra-transform-worker`, started by the window (ADR 4444).
+    pub(in crate::protocol) const ARCHIVE: u8 = 65;
 }
 
 /// How [`Command::Open`]'s document is held, on the wire.
@@ -766,13 +770,11 @@ pub(crate) fn encode_command(command: &Command) -> Result<Vec<u8>, Uncarried> {
                 writer.f32(sheet.page_scale);
             }
         }
-        Command::Archive(_) => {
-            return Err(Uncarried {
-                message: "Command::Archive",
-                reason: "a conversion parses the whole document again and writes a new one, and \
-                         the confined window's process parses no document, so it offers no \
-                         conversion (ADR 1954)",
-            });
+        Command::Archive(asked) => {
+            writer
+                .u8(k::ARCHIVE)
+                .str(&super::archiving_word(asked.target))
+                .str(&asked.profile);
         }
         // §12.7.8's form data a server answered with, crossing to the worker that holds the form
         // it is imported into (ADR 2076). The URL crosses as the sentence's source, and the format
@@ -1250,6 +1252,10 @@ pub(crate) fn decode_command_holding(
         },
         k::SAVE => Command::Save,
         k::SAVE_REVOCATION => Command::SaveRevocation,
+        k::ARCHIVE => Command::Archive(viewer_core::Archiving {
+            target: super::archiving_target(&reader.string("an archive's target")?)?,
+            profile: reader.string("an archive's profile")?,
+        }),
         k::SAVE_FRESH_COPY => Command::SaveFreshCopy {
             protection: match reader.u8("a copy's protection")? {
                 0 => viewer_core::CopyProtection::Carried,

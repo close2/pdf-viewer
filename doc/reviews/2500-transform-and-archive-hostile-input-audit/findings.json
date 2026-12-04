@@ -11,7 +11,8 @@
   "change": "Run the window's conversion through `pdf_transform::confined::serve` against `quorra-transform-worker` (the CLI's route, with MemorySinks behind the fence), offer it in `quorra-confined` too, keep one conversion per window with a stop, and say the in-process fallback aloud as route.rs does. Q1751.",
   "fix_group": "F1-the-walk-and-the-cut (its host half, after Q1743), with Q1751 first",
   "execution": "host: every in-process window (quorra, quorra-gtk, quorra-qt, the C library), on Shift+A",
-  "remaining": ""
+  "remaining": "the C library's `quorra_archive` session call, which is not a window and hands its caller the JSON report, still converts on the calling thread (ADR 4441)",
+  "status": "fixed in every window, session 2522: `viewer_host::archiving::Converter` runs the conversion in quorra-transform-worker, one at a time, Shift+Escape kills it and nothing is written, a missing worker is a question, and quorra-confined converts through the same worker (A1751, ADRs 4441 to 4444)"
  },
  {
   "id": "2500-W02",

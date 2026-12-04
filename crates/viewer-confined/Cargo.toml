@@ -19,6 +19,8 @@ confined-transport.workspace = true
 # (ADR 0870). `pdf_font::substitute::no_machine_fonts` is that statement.
 pdf-font.workspace = true
 pdf-model.workspace = true
+# ISO 19005's target, named on the wire by the word `--archive` names it with (ADR 4444).
+pdf-archive.workspace = true
 pdf-render.workspace = true
 pdf-sandbox.workspace = true
 # RFC 5280 section 6.1.1's inputs (d) and (b) cross this boundary as `Supply` and `Acceptance`:

@@ -79,6 +79,9 @@ mod event_kind {
     // the window holds the file system (ADR 4219).
     pub(in crate::protocol) const FRESH_COPY_OFFERED: u8 = 33;
     pub(in crate::protocol) const FRESH_COPY: u8 = 34;
+    // The grant of ISO 19005's conversion. Its bytes do not cross: the window holds the file the
+    // worker was given, and the conversion reads it there in `quorra-transform-worker` (ADR 4444).
+    pub(in crate::protocol) const ARCHIVING: u8 = 35;
 }
 
 /// Encodes one event.
@@ -452,12 +455,14 @@ pub(super) fn encode_event(event: &Event) -> Result<Vec<u8>, Uncarried> {
             }
             writer.strings(notes);
         }
-        Event::Archiving { .. } => {
-            return Err(Uncarried {
-                message: "Event::Archiving",
-                reason: "it answers `Command::Archive`, which the confined window does not send \
-                         (ADR 1954)",
-            });
+        Event::Archiving {
+            document, asked, ..
+        } => {
+            writer
+                .u8(k::ARCHIVING)
+                .document(*document)
+                .str(&super::archiving_word(asked.target))
+                .str(&asked.profile);
         }
         Event::NeedsRender(_) => {
             return Err(Uncarried {
@@ -625,6 +630,16 @@ pub(super) fn decode_event(bytes: &[u8]) -> Result<Event, ProtocolError> {
                     });
                 }
             },
+        },
+        // The bytes stay on the worker's side, and this one holds an empty handle in their place:
+        // the window converts the file it opened itself, by its own path (ADR 4444).
+        k::ARCHIVING => Event::Archiving {
+            document: reader.document(what)?,
+            asked: viewer_core::Archiving {
+                target: super::archiving_target(&reader.string("an archive's target")?)?,
+                profile: reader.string("an archive's profile")?,
+            },
+            bytes: Vec::new().into(),
         },
         k::FRESH_COPY => Event::FreshCopy {
             document: reader.document(what)?,

@@ -305,12 +305,15 @@ pub enum ActKind {
     FetchRevocation = 26,
     /// Save what was fetched into the document's security store (ADR 4216).
     SaveRevocation = 27,
+    /// Stop the conversion to ISO 19005 running in the window: its worker is ended and nothing is
+    /// written (ADR 4442).
+    StopArchive = 28,
 }
 
 impl ActKind {
     /// How many acts this build answers with: `QUORRA_ACT_COUNT`. Not part of `quorra_abi_check`,
     /// for [`KeyKind::COUNT`]'s reason; `quorra_act_name` names one a caller has no arm for.
-    pub const COUNT: u32 = 28;
+    pub const COUNT: u32 = 29;
 
     /// The act a window act is, and the distance [`WindowAct::ScrollBy`] carries (zero for every
     /// other). Exhaustive with no catch-all arm.
@@ -343,6 +346,7 @@ impl ActKind {
             WindowAct::Preferences => Self::Preferences,
             WindowAct::FetchRevocation => Self::FetchRevocation,
             WindowAct::SaveRevocation => Self::SaveRevocation,
+            WindowAct::StopArchive => Self::StopArchive,
         };
         (kind, 0.0)
     }
@@ -379,6 +383,7 @@ impl ActKind {
             25 => Self::Preferences,
             26 => Self::FetchRevocation,
             27 => Self::SaveRevocation,
+            28 => Self::StopArchive,
             _ => return None,
         })
     }
@@ -415,6 +420,7 @@ impl ActKind {
             Self::Preferences => "Preferences\0",
             Self::FetchRevocation => "FetchRevocation\0",
             Self::SaveRevocation => "SaveRevocation\0",
+            Self::StopArchive => "StopArchive\0",
         }
     }
 

@@ -800,6 +800,7 @@ fn the_keyboard(expected: &mut BTreeMap<String, i64>) {
         ("PREFERENCES", ActKind::Preferences),
         ("FETCH_REVOCATION", ActKind::FetchRevocation),
         ("SAVE_REVOCATION", ActKind::SaveRevocation),
+        ("STOP_ARCHIVE", ActKind::StopArchive),
     ] {
         expected.insert(format!("QUORRA_ACT_{name}"), i64::from(kind.code()));
     }
