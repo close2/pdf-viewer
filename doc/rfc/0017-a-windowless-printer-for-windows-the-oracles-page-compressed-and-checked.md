@@ -1,6 +1,18 @@
-# RFC 0017 — A windowless printer for Windows: the oracle's page, compressed, and checked before it is sent
+# RFC 0017 — A windowless printer for Windows: the oracle's page in native XPS, rasterised only where XPS cannot hold it, and checked before it is sent
 
-Status: **proposed** (questions in section 9; `doc/questions/Q1762` asks them).
+Status: **accepted** (the owner's `doc/questions/A1762` answered section 9's six questions; the
+route of section 3.8 is revised by it; Q1835 asks two questions of the XPS writer).
+
+**Summary.** A library and an executable, `quorra-print.exe`, print a PDF on Windows with no
+window. Every job is **native XPS** written from the print display list the windows already draw
+(ADR 4339): paths, glyph runs over fonts rebuilt from the oracle's outlines, images, gradients,
+opacity and opacity masks, sent through the Print Document Package API (section 3.3). Section 3.5
+maps ISO 32000-2's imaging model onto ECMA-388 construct by construct: what maps exactly, what maps
+by a stated construction, and what XPS cannot hold, which `render-cpu` draws as an image **for that
+element, that region or that page only**, named in the job's report. The PNG-band raster of every
+page is a fallback the reader asks for (`--raster`), and a 512 MB `--max-spool` guards the two
+places a spool can still multiply. Four checks hold what is printed to the screen's reading
+(ADR 4340), and check 3 now reads the XPS package back on Linux and Windows' own output in CI.
 
 Round: 2504, commissioned by the owner on 2026-12-03.
 Companions:
@@ -47,8 +59,8 @@ four ADRs come before any route:
 |---|---|
 | 4337 | Table 167's flags read for print. Normal appearance. An annotation with no appearance is constructed, or **named with page and object number**. Named losses go through the reader's four levels, and **a silent job refuses by default**. |
 | 4338 | A field prints its **current** value, unsaved edits included. A stored `/V` whose appearance shows no text is **repaired from `/V` and the repair is named**. A construction that loses characters is a loss. A dynamic XFA form is a loss until RFC 0011's layout exists. |
-| 4339 | **One interpretation.** The library asks `viewer_core`'s `Query::PrintPage` under `Purpose::Print`, exactly as the windows do. Table 147's print entries are a silent job's defaults. `render-cpu` draws. No transport adds a mark. |
-| 4340 | **Four checks.** (1) Every field value reaches the print display list, checked before spooling on every job. (2) Clause-derived fixtures, pdfium 932's shape among them. (3) Each route's bytes are decoded and compared with the oracle. (4) A corpus walk whose unnamed-loss figure must be zero. |
+| 4339 | **One interpretation.** The library asks `viewer_core`'s `Query::PrintPage` under `Purpose::Print`, exactly as the windows do. Table 147's print entries are a silent job's defaults. The XPS writer writes that display list, and `render-cpu` draws only its fallbacks and `--raster` (ADR 4421). No transport adds a mark. |
+| 4340 | **Four checks.** (1) Every field value reaches the print display list, checked before spooling on every job. (2) Clause-derived fixtures, pdfium 932's shape among them. (3) Each route's bytes are decoded and compared with the oracle. For XPS: the package read back on Linux, and "Microsoft Print to PDF"'s output in CI (ADR 4428). (4) A corpus walk whose unnamed-loss figure must be zero. |
 
 What is built today, from a census of the tree:
 - `Purpose::Print` and `Query::PrintPage` go through the screen's `open::interpret`.
@@ -185,8 +197,8 @@ What the table says:
   sizes of the oracle's page, *with nothing flattened by anybody else*. They are smaller than every
   PostScript and PCL XL route on every transparency sample.
 - The vector XPS and PDF baselines are small when they work. Ghostscript's `xpswrite` blew up once
-  (165 MB from 1.3 MB). That is Ghostscript's XPS writer and not XPS. Section 3.5 says why this tree
-  would not take a vector route first anyway.
+  (165 MB from 1.3 MB). That is Ghostscript's XPS writer and not XPS. Section 3.5 maps this tree's display list
+  onto XPS and prices it against this table.
 
 ## 3. Windows print routes, priced
 
@@ -218,21 +230,42 @@ What the table says:
   (<https://learn.microsoft.com/en-us/windows/win32/api/documenttarget/nf-documenttarget-iprintdocumentpackagetargetfactory-createdocumentpackagetargetforprintjob>).
   The older XPS Print API is deprecated: "Client applications should use the Print Document Package
   API instead" (<https://learn.microsoft.com/en-us/windows/win32/printdocs/xpsprint-functions>).
-- **What it sends**: an XPS package whose fixed pages each hold the oracle's raster as one or more
-  **PNG** image resources, which is lossless. The spool is the *zlib bands* column: 21 MB for
-  `ausgabe1-evince`, against 1.2 GB through `mswinpr2`.
+- **How a package reaches it.** `IPrintDocumentPackageTarget::GetPackageTarget` gives an
+  `IXpsDocumentPackageTarget`, whose `GetXpsOMPackageWriter` returns the writer that takes pages
+  (`IXpsOMPackageWriter::AddPage`). `IXpsOMObjectFactory::CreatePackageFromStream` "[o]pens a stream
+  that contains an XPS package, and returns an instantiated XPS document object tree"
+  (<https://learn.microsoft.com/en-us/windows/win32/api/xpsobjectmodel/nf-xpsobjectmodel-ixpsomobjectfactory-createpackagefromstream>).
+  So `print-job` writes the whole package as bytes, on any system, and `print-windows` loads those
+  bytes into the object model and hands its pages to the package writer. **The package's bytes are
+  the one artefact**: what check 3 reads on Linux is what Windows is given.
+- **What it sends**: native XPS 1.0 (ECMA-388, first edition, June 2009,
+  <https://ecma-international.org/publications-and-standards/standards/ecma-388/>): paths, glyph runs
+  over embedded fonts, images, gradients, opacity and opacity masks, drawn from the print display
+  list. Section 3.5 maps ISO 32000-2's imaging model onto it, construct by construct. What it cannot
+  hold is drawn by this tree's raster **for that element, that region or that page only**, placed in
+  the package as a PNG image and named in the job's report (section 3.8).
 - **Coverage**: an XPS queue keeps the package. That means a v4 driver, an XPSDrv v3 driver and
   the Microsoft IPP Class Driver. Microsoft: in protected print mode "Driverless printing supports a limited number of PDLs based on public standards such as PWG Raster and PDF", with "Client-side rendering", and "Most print jobs in Windows today involve some XPS conversion"
   (<https://learn.microsoft.com/en-us/windows/modern-print/windows-protected-print-mode/more-information-on-windows-protected-print-mode-for-enterprises-and-developers>).
-  So on a driverless queue the class driver converts our XPS raster pages to PWG Raster or PDF. That
-  is a re-encoding of our raster, not a re-rendering.
-- **A v3 GDI queue is the open question.** The spooler converts XPS to GDI through its XPS-to-GDI
-  conversion module (<https://learn.microsoft.com/en-us/windows-hardware/drivers/print/windows-print-path-overview>,
-  read through a search summary only). Whether the PNG survives that conversion, or is expanded
-  into an uncompressed DIB, is **not known, and has to be measured on Windows** (Q1762 question 2).
-- **The XPS imaging model is not needed**, because the page is a raster. Whether XPS could carry
-  PDF's blend modes is not settled here. A search summary says it has opacity and opacity masks
-  and no blend modes. That is unverified against ECMA-388, and it matters only to section 3.5.
+  On a driverless queue the class driver renders our XPS to PWG Raster or PDF, which is a rendering
+  of our vectors by Windows' XPS rasteriser and no longer the oracle's pixels (section 3.5's last
+  paragraph prices that).
+- **The v3 GDI queue.** The spooler converts XPS to GDI through its XPS-to-GDI conversion module,
+  XGC (<https://learn.microsoft.com/en-us/windows-hardware/drivers/print/windows-print-path-overview>:
+  "The two conversion options are: GDI-to-XPS conversion (MXDC). XPS-to-GDI conversion (XGC)").
+  Microsoft says what XGC does with the constructs GDI lacks: it "tries to algebraically remove
+  transparency (that is, alpha channel in colors and images and opacity and opacity mask on Canvas)
+  in WPF graphics as much as possible, without using GDI raster operations and PostScript bitmasks"
+  (<https://learn.microsoft.com/en-us/windows-hardware/drivers/print/high-fidelity-print-output>).
+  Where it cannot, the region becomes a bitmap, and GDI spools a bitmap uncompressed (KB 919543,
+  section 2.1). What that does to each construct is section 3.5's *v3* column. **The
+  owner's machine measures it** (A1762 item 2); until then the job's report states, on a v3 queue,
+  the area of every construct XGC is expected to flatten and the uncompressed size that area costs.
+- **Third-party v3 and v4 drivers are leaving.** Microsoft's servicing plan: "July 1, 2026 Printer
+  driver ranking order modified to always prefer Windows IPP inbox class driver", and "July 1, 2027
+  Except for security-related fixes, third-party printer driver updates will no longer be allowed"
+  (<https://learn.microsoft.com/en-us/windows-hardware/drivers/print/end-of-servicing-plan-for-third-party-printer-drivers-on-windows>).
+  The queues that keep the package are the ones Windows is moving to.
 
 ### 3.4 Raw bytes past the driver (`StartDocPrinter` with `RAW`, `WritePrinter`)
 
@@ -244,16 +277,100 @@ What the table says:
 - **Not proposed as a default.** It stays on the map for one case: the reader names the language,
   `--route raw --pdl pwg`, for a queue they know.
 
-### 3.5 Vector routes (XPS vector, PostScript, PCL)
+### 3.5 ISO 32000-2's imaging model in XPS, construct by construct
 
-All of them re-express the display list in another imaging model.
-- PostScript has no transparency, so transparent pages rasterise anyway (bug 707523).
-- PCL XL has none either.
-- XPS vector is the best candidate, with its blend-mode coverage unverified.
+PostScript and PCL XL have no transparency, so a transparent page in either becomes a raster
+(bug 707523). **XPS has opacity, opacity masks and nested canvases, and it is the vector route
+proposed.** It has one composition rule: ECMA-388 section 18.5 says "OpenXPS Document page markup
+uses the painter's model with alpha channel", and a canvas with an opacity or a mask is composed on
+"a temporary surface" whose "alpha channel [is set] to 0.0 (transparent)" and then drawn over its
+container. That is §11's isolated group under the `Normal` blend mode and nothing else: there is no
+blend mode, no knockout and no non-isolated group in ECMA-388.
 
-ADR 4339 point 3 admits a vector route only page by page, where ADR 4340's check 3 shows it equal to
-the oracle. **Phase 5** measures whether that admits enough pages to be worth having. Until then
-the job is raster.
+**What the writer reads.** The print display list (`pdf_render::Command`), the one ADR 4339 point
+1 names. It is not the document. By the time a page reaches it:
+- a colour is straight RGBA in the oracle's RGB, already converted from its colour space (§8.6),
+  through a separation's tint transform (§8.6.6.4) and with rendering intents applied;
+- an image is decoded RGBA, with stencil, `/SMask` and colour-key masks folded into its alpha;
+- glyphs are outlines (fill, stroke and clip, §9.3.6), and Type 3 glyphs are the commands their
+  glyph procedures drew (§9.6.4);
+- optional content and Table 167's flags have been decided for print.
+
+So the writer maps one display list, and every construct below is a list construct. Three kinds:
+- **exact**: XPS carries what the list says, and a consumer that follows ECMA-388 draws what the
+  oracle draws, up to anti-aliasing at edges;
+- **constructed**: a stated rewriting, argued in its ADR, whose output is the oracle's geometry
+  and colour;
+- **fallback**: drawn by `render-cpu` at the job's resolution and placed as a PNG image, for that
+  element or region only, and named in the report.
+
+| list construct (ISO 32000-2) | XPS (ECMA-388) | kind | ADR | v3 queue (XGC) |
+|---|---|---|---|---|
+| fill, nonzero and even-odd (§8.5.3.3) | `<Path>` with `FillRule` NonZero/EvenOdd (section 11.2), `PolyBezierSegment` for cubics (section 19.49) | exact | 4421 | GDI path, vector |
+| clip (§8.5.4) and text clip (§9.3.6, modes 4–7) | `Clip` geometry on a `<Canvas>` or element (section 14.3), nested | exact to depth 16 (section 18.2's nesting limit); deeper is fallback | 4423 | GDI clip region, vector |
+| stroke width, caps, dashes (§8.4.3.2, §8.4.3.3, §8.4.3.6) | `StrokeThickness` in the effective space (section 19.39), caps Flat/Round/Square, `StrokeDashArray` and `StrokeDashOffset` divided by the width | exact | 4423 | GDI pen, vector |
+| zero-width line (§8.4.3.2) | a path in page space whose thickness is one device pixel at the job's resolution | constructed | 4423 | vector |
+| miter limit (§8.4.3.5) | ECMA-388 section 18.6.7.3 *clips* a miter at limit × half the thickness; §8.4.3.5 converts it to a bevel. `StrokeMiterLimit` = the PDF limit where no join exceeds it, `Bevel` where every join does, and the oracle's stroke outline filled where both occur | constructed | 4423 | vector |
+| solid colour (§8.6) | 8-bit sRGB `#AARRGGBB` (section 15.2), the oracle's RGBA quantised as `render-cpu` quantises it | exact to the oracle | 4426 | GDI colour |
+| image, any filter (§8.9) | `ImageBrush` over a PNG part (section 9.1.5.2) of the decoded samples, alpha included, at native resolution capped at the job's | exact up to the consumer's resampling | 4426 | bitmap; **uncompressed in the EMF** |
+| image, `/Interpolate false`, magnified (§8.9.5.3) | the PNG enlarged by a whole factor, nearest-neighbour, until a sample covers at most one device pixel | constructed | 4426 | bitmap, uncompressed |
+| glyphs, fill (§9.3.6 mode 0) | `<Glyphs>` (section 12) over a font rebuilt from the oracle's outlines (section 9.1.7, obfuscated by section 9.1.7.3), `Indices` advances unrounded (section 12.1.3), `UnicodeString` from the text layer | constructed | 4422 | `ExtTextOut` with the embedded font, or paths |
+| glyphs, stroke and fill-and-stroke (modes 1, 2, 5, 6) | the glyph's outline as a `<Path>` stroke over the `<Glyphs>` fill | constructed | 4422 | vector |
+| Type 3 glyphs (§9.6.4) | the commands the glyph procedure drew, in a `<Canvas>` | exact, by recursion | 4422 | as their contents |
+| axial shading (§8.7.4.5.3) | `LinearGradientBrush` (section 13.5), `SpreadMethod` Pad, the ramp re-stopped to at most 100 stops (section 18.2) within 1/255 per channel; no `Extend` is a clip to the band | constructed; fallback if 100 stops cannot meet the bound | 4424 | XGC's gradient, **may be banded into bitmaps** |
+| radial shading (§8.7.4.5.4) | `RadialGradientBrush` (section 13.6). Section 18.3.3's ellipses start at radius 0 at `GradientOrigin`, so `r0 = 0` maps exactly and `r0 > 0` is the sub-range of the cone extended back to radius 0, with transparent stops below it | constructed; equal radii and different centres is fallback | 4424 | as axial |
+| function-based and sampled shadings (§8.7.4.5.2) | — | fallback, the element | 4424 | bitmap |
+| meshes (§8.7.4.5.5–8) | flat-coloured triangles as paths, subdivided until neighbours differ by at most 1/255, while the count stays under a per-element bound | constructed under the bound, else fallback | 4424 | vector or bitmap |
+| tiling patterns (§8.7.3) | the cells the interpreter replayed, as commands | exact, by recursion | 4421 | as their contents |
+| constant alpha `CA`, `ca` (§11.6.4.4) | `Opacity` (section 14.1) on the element; on a filled-and-stroked path, the temporary canvas of section 18.5 rule 5 | exact | 4425 | **flattened algebraically or into bitmaps** |
+| isolated, non-knockout group, `Normal` (§11.4.5) | `<Canvas>` with `Opacity` (section 18.5 rule 6) | exact | 4425 | as constant alpha |
+| non-isolated group whose contents are all `Normal` (§11.4.5) | the same canvas: with B(cb, cs) = cs, compositing is associative, so §11.4.4's backdrop removal and re-composition gives the sequential composite | constructed | 4425 | as constant alpha |
+| alpha soft mask (§11.6.5.1, `/S /Alpha`) without `/TR` | `OpacityMask` with a `VisualBrush` of the mask's commands (sections 13.8, 14.5): "the per-pixel opacity ... is determined by the alpha channel" | exact | 4425 | bitmap mask |
+| luminosity soft mask, or any mask with `/TR` (§11.6.5.1) | `OpacityMask` with an `ImageBrush` whose alpha is the oracle's mask values at the job's resolution; the masked content stays vector | constructed (the mask is a raster) | 4425 | bitmap |
+| blend modes other than `Normal`/`Compatible` (§11.3.5) | — (section 18.5 has none) | fallback, the region the group covers, with its backdrop | 4425 | — |
+| knockout groups (§11.4.6), knockout shapes | — | fallback, the region | 4425 | — |
+| a group with its own blending colour space (`/CS` not RGB, §11.3.4 and §11.6.6) | — | fallback, the region | 4425 | — |
+| overprint (§11.7.4), carried as the list's `Overprint` mode | — | fallback, the region | 4425 | — |
+| transfer functions (§10.5), applied by the oracle after compositing | applied to each colour, stop and image sample before writing, where every mark that carries one is opaque and nothing transparent touches it | constructed under that condition, else fallback, the page | 4426 | as the marks |
+| spot colours (§8.6.6.4–5) | the alternate the oracle drew, in sRGB | exact to the oracle; the plate is not sent | 4426 | GDI colour |
+| halftones (§10.6) | not sent; the device screens (section 8) | inapplicable, as before | — | — |
+
+**A fallback region is the oracle's pixels of that region at that point in the painting order.**
+A blend mode reads the backdrop, so the region's image is `render-cpu`'s raster of every command up
+to and including the group, clipped to the group's bounding box at the job's resolution. It is
+placed opaque, and the commands after it are written as vectors over it. A page whose fallback
+regions cover more than half its area, or a page with a fallback that only the whole page can hold
+(a transfer function, a region nested deeper than section 18.2 allows), is written as one raster of
+the page, which is the route of section 3.8's `--raster` for that page alone.
+
+**What "exact" costs where a consumer is not the oracle.** On an XPS queue the printer or the
+class driver rasterises our markup, so anti-aliased edges, image resampling and gradient dithering
+are Windows' and the printer's. ADR 4339 point 3 required a vector route to equal the oracle page
+by page; ADR 4421 replaces that with check 3's two halves (ADR 4428): the package read back by this
+tree equals the oracle at every exact construct, byte for byte, and within a stated bound at every
+constructed one; and Windows' own rendering, read back from "Microsoft Print to PDF", equals it
+within `raster-compare`'s tolerance and holds every field value (check 1 again, on the output).
+
+**Prices against section 2.3.**
+- *Spool.* The package is written before it is sent, so its size is a count, not a prediction.
+  Markup for paths and glyph runs is of the order of the content streams it came from: the
+  *pdfwrite* column is the floor. Images are the decoded samples as PNG, capped at the job's
+  resolution, so an image never costs more than the *zlib bands* figure of its own area. Fallback
+  regions cost the *zlib bands* figure of their area. **The bound is the *pdfwrite* column plus the
+  *zlib bands* figure of the image and fallback area**: for `ausgabe1-evince`, whose pages are
+  whole-page transparency groups in `Normal` mode (bug 693016) and therefore a canvas each, about the
+  *pdfwrite* 1.6 MB plus its images, against 21 MB of bands and 1.2 GB through `mswinpr2`. Phase 2
+  measures it on every sample in section 2.2 with `print-job --dry-run --report`.
+- *A JPEG grows.* An image the document stores as `DCTDecode` is sent as PNG of its decoded samples,
+  three to ten times its JPEG size, because no byte of the document crosses into `print-windows` or
+  Windows' decoders (ADR 4426; Q1835 asks whether the owner wants the bytes passed through).
+- *Fidelity.* Exact constructs are the oracle's geometry and colour. Constructed ones are within
+  the bound their ADR states. Fallback regions are the oracle's pixels.
+- *A v3 queue.* XGC flattens constant alpha, groups and masks where it cannot remove them
+  algebraically, and GDI's `GradientFill` has only rectangles and triangles, so a gradient may be
+  banded or become a bitmap. Each becomes an uncompressed bitmap of its area at the
+  printer's resolution. The report states that area and its uncompressed size on every v3 job, and
+  the job is refused when it passes `--max-spool` (section 3.8).
 
 ### 3.6 Past the Windows queue: IPP straight to the printer
 
@@ -272,20 +389,31 @@ declined, and ADR 4339 point 3 declines it here too. **Not proposed.**
 
 ### 3.8 The proposal
 
-**Every route draws the oracle's raster at the printer's resolution, clamped to RFC 0004's
-150–600 dpi, in bands. The transport depends on the queue.**
+**Every job is a native XPS package written from the print display list (section 3.5), sent through
+the Print Document Package API. What XPS cannot hold is the oracle's raster of that element, that
+region or that page, and the report names each one.** The owner, A1762: "I would prefer no
+rasterization but using the XPS API "correctly". the proposed pipeline would only be a fallback, or
+if the user explicitly asked for rasterizing."
 
-| queue | transport | spool, `ausgabe1-evince` at 300 dpi |
+| queue or request | transport | spool, `ausgabe1-evince` |
 |---|---|---|
-| XPS-based (v4, XPSDrv, IPP Class Driver), from `GetPrinterDriver`'s `PRINTER_DRIVER_XPS` | XPS package of PNG bands, Print Document Package API | ≈ 21 MB |
-| v3 GDI, `CHECKPNGFORMAT` true | `StretchDIBits` with `BI_PNG` bands | ≈ 21 MB |
-| v3 GDI, no PNG | the XPS package as well, *if* phase 2 measures that the conversion keeps it compressed; otherwise uncompressed bands with white skipped and grey at 8 bits, **and the predicted spool is checked against a budget before anything is sent** | ≈ 21 MB, or 591 MB against a budget |
+| any queue the Print Document Package API reaches (v4, XPSDrv, IPP Class Driver, and v3 through XGC) | native XPS, fallback regions as PNG images in it | the vector floor plus images; phase 2 counts it |
+| a v3 queue whose XGC flattening is predicted past `--max-spool` | refused before sending, with the area to blame and the `--raster` alternative's size | — |
+| `--raster` (the reader asks for it), every page | XPS package of PNG bands at the printer's resolution, clamped to RFC 0004's 150–600 dpi | ≈ 21 MB at 300 dpi |
+| `--raster --route gdi`, a v3 queue with `CHECKPNGFORMAT` true | `StretchDIBits` with `BI_PNG` bands | ≈ 21 MB |
+| `--raster --route gdi`, a v3 queue without PNG | uncompressed bands, white skipped, grey at 8 bits, **checked against `--max-spool` before anything is sent** | 591 MB against the budget |
 | `--route ipp` | PWG Raster to the printer's URI | ≈ 6.7 MB |
 | `--route raw --pdl pwg/pdf` | the reader's named language through `WritePrinter` | 6.7 MB, or the spool PDF |
 
-The budget is the owner's "regularly abort", turned into a rule. A job whose predicted spool passes
-`--max-spool` (default 512 MB, Q1762 question 1) is not started. It is reported with the
-prediction, and with the resolution at which it would fit.
+The budget is the owner's "regularly abort", turned into a rule, and it now guards the two places
+where a spool can still be multiplied: XGC's flattening on a v3 queue, and the raster route without
+PNG. A job whose spool, counted or predicted, passes `--max-spool` (default 512 MB, A1762 item 1)
+is not started. It is reported with the figure and with the alternative that fits.
+
+**Never a silent loss.** Every fallback is a line of the report: the page, the region in points,
+the construct that forced it (one of section 3.5's fallback rows by name) and the pixels it cost.
+A fallback is not a loss of content, because the oracle drew it, so it does not go through ADR
+4337's levels; a job asked for `--no-fallback` refuses instead of drawing one (exit status 5).
 
 ## 4. The library and the executable
 
@@ -295,20 +423,36 @@ prediction, and with the resolution at which it would fit.
   - opens a document as `viewer_core` does (ADR 4339);
   - plans the sheets from `viewer_host::printing` (placement, n-up, Table 147's defaults);
   - collects the losses (ADRs 4337, 4338) and runs check 1 (ADR 4340);
-  - renders each sheet in bands with `render-cpu`;
-  - encodes PNG bands (the workspace's `png`), PWG Raster (PWG 5102.4: a header and PackBits-style
-    rows, hand-written), and the XPS package (OPC zip parts, stored or deflated);
+  - writes each sheet's display list as an XPS fixed page (section 3.5): a `<Canvas>` tree of
+    paths, glyph runs, image brushes, gradient brushes and opacity, with the clip side table as
+    `Clip` geometry;
+  - rebuilds each font the page's glyphs came from as an unhinted CFF-flavoured OpenType font of
+    the outlines the oracle drew, subset to the glyphs used and obfuscated (ECMA-388 section
+    9.1.7.3, ADR 4422);
+  - draws each fallback region with `render-cpu` and places it as a PNG image (ADR 4427);
+  - writes the package: OPC parts in a ZIP container, deflated through the workspace's `flate2`,
+    with the content types, relationships and `FixedDocumentSequence` ECMA-388 section 9.1
+    requires, and a PrintTicket part (section 9.1.9) carrying copies, duplex and paper;
+  - reads such a package back into a display list (`xps::read`, only what the writer writes), so
+    check 3 runs on Linux (ADR 4428);
+  - for `--raster`: renders each sheet in bands with `render-cpu` and encodes PNG bands (the
+    workspace's `png`) and PWG Raster (PWG 5102.4: a header and PackBits-style rows,
+    hand-written);
   - holds the spool PDF, which stays in `viewer_host::spool`.
 
-  Everything here is testable on Linux. **No PDF byte crosses into `print-windows`.**
+  Everything here is testable on Linux. **No PDF byte crosses into `print-windows`**: fonts are
+  rebuilt from outlines and images are re-encoded from samples, so Windows' font and image parsers,
+  which run outside this tree's confinement, see only bytes this tree wrote.
 - **`print-windows`**: the one crate with `unsafe`. Its calls are winspool (`EnumPrinters`,
   `GetDefaultPrinter`, `GetPrinterDriver`, `DocumentProperties`, `StartDocPrinter`/`WritePrinter`),
   GDI (`CreateDC`, `StartDoc`, `StretchDIBits`, `ExtEscape`), comdlg32 (`PrintDlgEx`), and the Print
-  Document Package API's COM, through Microsoft's `windows` crate. Every call there is an `unsafe fn`.
+  Document Package API's COM with the XPS object model (`CreatePackageFromStream`,
+  `GetXpsOMPackageWriter`, `AddPage`), through Microsoft's `windows` crate. Every call there is an `unsafe fn`.
   - It follows `viewer-ffi`'s pattern: one `abi`-style module, an `unsafe_position` test that
     counts its tokens, and only rasters, sizes and settings in its signature.
   - On non-Windows targets it compiles to a stub, so the workspace builds and lints everywhere.
-- **`quorra-print`**: the executable, in `print-windows`'s `src/bin/`.
+- **`quorra-print`**: the executable, in `print-windows`'s `src/bin/`. It ships as its own
+  `quorra-print.exe` beside `quorra.exe` in the release, under Apache-2.0 (A1762 item 4).
 - **The C ABI**: `quorra_print_*` in `viewer-ffi`'s header and library, under `QUORRA_ABI_VERSION`.
   RFC 0010's .NET host then prints through the same code, and a C caller links one DLL. It keeps
   ADR 0247's shape:
@@ -340,12 +484,14 @@ prediction, and with the resolution at which it would fit.
 | `--paper A4/Letter/…/auto` | `dmPaperSize`; `auto` is `viewer_host::printing::paper_for_page` |
 | `--tray NAME/auto` | `dmDefaultSource`; `auto` is Table 147 `PickTrayByPDFSize` |
 | `--scale fit/actual/shrink`, `--n-up 1/2/4` | `viewer_host::printing::Scaling`, `PagesPerSheet` (Table 147 `PrintScaling`) |
-| `--dpi N` | otherwise the printer's, clamped 150–600 |
-| `--route auto/xps/gdi/ipp/raw` and `--uri`, `--pdl` | section 3.8 |
+| `--dpi N` | the resolution of fallback regions and of `--raster`; otherwise the printer's, clamped 150–600 |
+| `--raster` | every page as the oracle's raster, section 3.8; the reader's explicit request |
+| `--no-fallback` | refuse (status 5) rather than draw any region as a raster, naming each |
+| `--route auto/xps/gdi/ipp/raw` and `--uri`, `--pdl` | section 3.8; `auto` is native XPS |
 | `--max-spool SIZE` | section 3.8 |
 | `--restrictions off/warn/ask/on` | the reader's level for Table 22 bits 3 and 12 *and* for ADR 4337's losses; `ask` refuses without `--choose` |
 | `--password-stdin` | §7.6's user password, never on the command line |
-| `--report json/text` | the job's report on standard output: printer, route, DPI, pages, predicted and sent bytes, every loss and repair by name |
+| `--report json/text` | the job's report on standard output: printer, route, DPI, pages, predicted and sent bytes, every loss and repair by name, and every fallback region with its page, rectangle, construct and cost |
 | `--dry-run OUT` | writes the transport's bytes to a file instead of a queue (ADR 4340 check 3 reads it) |
 
 Exit statuses:
@@ -421,11 +567,11 @@ broker's `unsafe` sees pixels and settings only.
 
 | what | where |
 |---|---|
-| `print-job`, its encoders, ADR 4340 checks 1, 2 and 4, decoded-bytes check 3 for PWG, PNG, XPS and spool PDF | this VM, every round |
+| `print-job`, its XPS writer and reader, its encoders, ADR 4340 checks 1, 2 and 4, check 3's read-back half for XPS, PWG, PNG and spool PDF | this VM, every round |
 | `print-windows` compiled and linted | this VM: `--target x86_64-pc-windows-gnu` with the installed mingw (`x86_64-w64-mingw32-gcc`), and `x86_64-pc-windows-msvc` is installed for `cargo check` |
-| running it | **no Wine on this VM** (`which wine` finds nothing, and none is installed). CI's `windows-latest` (already used for the WinUI host) has the built-in "Microsoft Print to PDF" queue. A job printed there is a PDF this tree can read back, which is check 3 on real Windows, with no printer. |
+| running it | **no Wine on this VM** (`which wine` finds nothing, and none is installed). CI's `windows-latest` (already used for the WinUI host) has the built-in "Microsoft Print to PDF" queue. A job printed there is a PDF this tree can read back, which is check 3's Windows half with no printer (ADR 4428 says what it verifies). |
 | the C ABI from .NET | `dotnet` SDK 10.0.404 at `/usr/share/dotnet` builds `Quorra.Interop` here. Running it is CI's. |
-| real queues: v3 PCL/PostScript, v4, IPP Class Driver, and whether XPS-to-GDI keeps PNG | a Windows machine with printers: **Q1762 question 2** |
+| real queues: v3 PCL/PostScript, v4, IPP Class Driver, and what XGC does with each section 3.5 construct | the owner's Windows machine (A1762 item 2) |
 
 ## 5. Other systems: should quorra become a CUPS filter?
 
@@ -466,41 +612,37 @@ broker's `unsafe` sees pixels and settings only.
 
 | phase | what | where it runs |
 |---|---|---|
-| **1** | `print-job`: sheets, bands, losses with page and object numbers, ADR 4338 point 3's repair, **ADR 4340 checks 1 and 2**, the PWG Raster and PNG-band encoders, `--dry-run` on Linux through a small `print-job` example | this VM |
-| 2 | `print-windows` silent mode: queue discovery, `DEVMODE`, the XPS and GDI-PNG routes, `--max-spool`, statuses, check 3 on "Microsoft Print to PDF" in CI. The measurement of XPS-to-GDI on a v3 queue | CI and a Windows machine (Q1762) |
-| 3 | `--choose` (`PrintDlgEx`), `--wait`, the C ABI and the .NET host's print through it | CI |
+| **1** | ADR 4340 checks 1 and 2, the loss sentences with page and object, ADR 4338 point 3's repair (round 2506, built). Left: a button's state in check 1, `PrintPage::fields` across `viewer-confined`, ADR 4337's silent-job refusal | this VM |
+| **2** | **the XPS writer.** A `print-job` crate that writes a package from the print display list by section 3.5's table, rebuilt fonts included; the report's fallback lines; `xps::read` and check 3's read-back half; `--dry-run` and `--raster` on Linux. Then `print-windows`' silent mode over the Print Document Package API, and CI on `windows-latest` printing to "Microsoft Print to PDF" (check 3's Windows half) | this VM, then CI |
+| 3 | `--choose` (`PrintDlgEx`), `--wait`, the GDI raster transport for `--raster --route gdi`, `--max-spool` against XGC on v3 queues, the C ABI and the .NET host's print through it | CI, and the owner's machine for v3 |
 | 4 | a confined `print-job` worker: job object, AppContainer, win32k off. `doc/todo/35`'s Windows half | Windows |
-| 5 | vector XPS, page by page, admitted by check 3 | Windows |
-| 6 | if the owner wants it: a CUPS 2 filter and a PAPPL application over phase 1's PWG writer | this VM |
+| 5 | constructions the phase 2 census finds worth taking from the fallback rows (for example a mesh bound, or a knockout group whose elements do not overlap), each its own ADR | this VM |
 
-**Phase 1's first round, brief-sized.**
-- **Slot**: build check 1 and its fixtures before anything that prints, so that the owner's
-  defect class has a test before it has a route.
-  - Write ADR 4340 check 2's fixtures, by hand, under `crates/viewer-core/tests/` (they need
-    `Viewer` and `Query::PrintPage`). Each comment names its clause.
-  - Write check 1 as a function over a print display list.
-  - Measure whether the list carries annotation provenance and glyph Unicode. Build what is missing
-    as a field on the existing list item, not a second list.
-  - Make the fixtures pass, including ADR 4338 point 3's repair in `pdf-model`'s
-    `appearance::regenerates`.
-  - Add page and object numbers to the loss sentences.
-- **Ledger**: §12.5.3, §12.5.5, §12.7.4.3 and §12.7.3's `NeedAppearances` row, each re-read with
-  the print intent.
-- **Gates**: the fast gates of `pdf-model` and `viewer-core`, and the conformance suite.
-- **Out of the slot**: every Windows call.
-- **Budget**: one round.
+**No CUPS work** (A1762 item 3). Section 5's by-products are asked again after phase 1.
+
+**Phase 2's first round, brief-sized.**
+- **Slot**: the `print-job` crate and its XPS writer for the exact rows of section 3.5 (paths,
+  clips, strokes, solid colour, images, constant alpha, isolated `Normal` groups, alpha masks), with
+  glyphs as paths (shared `PathGeometry` resources, ADR 4422 point 4); every other row a fallback
+  region named in the report. `xps::read` for the same subset, and check 3's read-back half over
+  ADR 4340's fixtures and section 2.2's samples, with each sample's package size and fallback area
+  written into the record.
+- **Out of the slot**: rebuilt fonts and glyph runs, gradients, the constructed rows, every
+  Windows call.
+- **Gates**: the fast gates of `print-job` and its dependencies; the conformance suite.
+- **Budget**: one round; the next takes rebuilt fonts, the one after gradients and luminosity masks.
 
 ## 7. Difficulty
 
 - **Easy**: the interpretation, the placement, the spool and the IPP submission already exist. PNG
-  is a dependency the workspace has. PWG Raster is a header and run-length rows. Check 1 reads what
-  selection reads.
-- **Medium**: the XPS package (OPC parts, a print ticket), `DEVMODE` and the driver's quirks, and
-  the spool prediction (it is arithmetic for uncompressed routes and a band-by-band running sum for
-  compressed ones).
-- **Hard, and unknown until measured**: what a v3 GDI driver does with an XPS package of PNG pages,
-  and what fraction of real queues are v3. This is the one fact that decides whether the default
-  needs the uncompressed fallback at all.
+  is a dependency the workspace has, and so is `flate2` for the ZIP container. Check 1 reads what
+  selection reads. The exact rows of section 3.5 are a walk of a tree the list already is.
+- **Medium**: the package's OPC parts and its PrintTicket, `DEVMODE` and the driver's quirks, the
+  fallback regions' bounding boxes in painting order, and the constructed rows (miter joins,
+  gradient re-stopping, the radial cone).
+- **Hard**: rebuilding a font from outlines: a CFF `CharStrings` INDEX of the oracle's cubic
+  outlines, `hmtx` from the advances the list placed, and a `cmap` only where the text layer gives
+  one Unicode per glyph. And what XGC does on a v3 queue, which only the owner's machine measures.
 - **Hard, and the project's standing debt**: Windows confinement. There are no safe wrappers to
   reuse. The `winprint` crate exists (BSD-3-Clause, 0.2.x) and uses `unsafe` internally, which is
   evidence of the API surface and not a dependency to take.
@@ -518,21 +660,25 @@ broker's `unsafe` sees pixels and settings only.
 - §10.6.1: halftones stay inapplicable, because the job carries contone colour to a device that
   screens it (RFC 0004 §4).
 - Table 29's `NeedsRendering`: ADR 4338 point 6.
+- §8.4.3, §8.5.3, §8.5.4, §8.6, §8.7.3, §8.7.4.5, §8.9, §9.3.6, §9.6.4, §10.5, §11.3.4, §11.3.5,
+  §11.4.4–§11.4.6, §11.6.4.4, §11.6.5 and §11.7.4: section 3.5's table, read against the list
+  constructs that carry them, ADRs 4421 to 4426. They decide what the XPS writer must reproduce,
+  and the rows are the ones `render-cpu` already implements; the writer changes none of them.
 
 The four rows ADR 4340 re-reads are phase 1's ledger work. This round changed no row.
 
-## 9. Open questions for the owner (`doc/questions/Q1762`)
+## 9. The owner's answers (`doc/questions/A1762`) and what is still asked (`doc/questions/Q1835`)
 
-1. **The route default and the budget.** The proposal is section 3.8's order with a 512 MB
-   `--max-spool`. Is the order right, and the number?
-2. **A Windows machine.** Phase 2's one unknown, XPS-to-GDI on a v3 driver, needs real queues: a
-   v3 PCL or PostScript driver, a v4 driver, and the IPP Class Driver. Is there a machine, and
-   which printers?
-3. **CUPS work, yes or no** (section 5). The recommendation is no for now, and a filter only after
-   phase 1, if wanted.
-4. **The executable's licence and distribution.** Apache-2.0, as the project's (2026-09-03)? Is it
-   shipped as its own download, beside `quorra.exe`?
-5. **A stale appearance that shows other text than `/V`** (ADR 4338 point 5). Print the appearance
-   and name it, as the clause reads, or print the value?
-6. **A sample.** Is there one of the documents whose jobs aborted? No public sample of the GDI
-   gigabyte spools was found (section 2.2).
+1. **The route.** "I would prefer no rasterization but using the XPS API "correctly". the proposed
+   pipeline would only be a fallback, or if the user explicitly asked for rasterizing." Sections
+   3.3, 3.5 and 3.8, ADRs 4421 to 4428.
+2. **A Windows machine.** The owner will try to provide one; "Microsoft Print to PDF" is suitable.
+   Check 3's Windows half runs in CI meanwhile (ADR 4428).
+3. **CUPS.** None now; revisit after phase 1.
+4. **Licence and distribution.** Apache-2.0, `quorra-print.exe` beside `quorra.exe`.
+5. **A stale appearance.** Print the appearance and name the mismatch, ADR 4338 as written.
+6. **A sample.** None for now; the owner will share one if found.
+
+Q1835 asks two things the XPS writer's ADRs leave to the owner: whether a colour the document
+states in CMYK, an ICC space or a spot ink is sent in that space (ECMA-388 section 15.1) rather
+than as the oracle's sRGB, and whether a JPEG's bytes may pass to Windows' decoder unchanged.

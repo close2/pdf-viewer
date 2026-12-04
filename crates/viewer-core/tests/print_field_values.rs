@@ -416,15 +416,57 @@ fn check_box(state: &str) -> Vec<u8> {
 
 /// ISO 32000-2 §12.7.5.2.3: a check box's states are "defined by an appearance stream in the
 /// appearance dictionary of the field's widget annotation", and Table 166's `/AS` "selects the
-/// applicable appearance stream". The `/Yes` state prints its mark and `/Off` prints none; a
-/// button holds no text, so the first check has nothing of it to read.
+/// applicable appearance stream". The `/Yes` state prints its mark and `/Off` prints none. A
+/// button holds no text, so the first check reads which state's stream was drawn (ADR 4340
+/// point 1: "the appearance state `/V` names for a button").
 #[test]
 fn a_check_box_prints_the_state_its_value_names() {
     let on = printed(check_box("Yes"), Vec::new());
     let off = printed(check_box("Off"), Vec::new());
-    assert!(on.fields.is_empty() && off.fields.is_empty());
+    let checked = only(&on);
+    assert_eq!(checked.verdict, Verdict::Printed, "{checked:?}");
+    assert_eq!(
+        (checked.expected.as_str(), checked.printed.as_str()),
+        ("Yes", "Yes")
+    );
+    let unchecked = only(&off);
+    assert_eq!(unchecked.verdict, Verdict::Printed, "{unchecked:?}");
+    assert_eq!(unchecked.expected, "Off");
+    assert!(saying(&on, "field ").is_empty() && saying(&off, "field ").is_empty());
     assert_eq!(on.list.commands().len(), 1, "the on state's square");
     assert_eq!(off.list.commands().len(), 0, "the off state draws nothing");
+}
+
+/// ISO 32000-2 §12.5.5: an appearance subdictionary maps each state to "a single appearance
+/// stream", and §12.7.5.2.3 makes the on state's stream the checked box. A box whose `/V` names
+/// `/Yes` while `/Yes` names no stream (a reference to an object the file does not hold, which
+/// §7.3.10 reads as null) has nothing on paper for its value: the check finds it missing and the
+/// job names the field with its object and page, the paper's version of pdfium issue 932.
+#[test]
+fn a_check_box_whose_on_state_has_no_stream_is_named() {
+    let bytes = form(
+        "",
+        "6 0 R",
+        "6 0 R",
+        &[
+            format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /F {PRINT} \
+                 /Rect [20 240 50 270] /P 3 0 R /V /Yes /AS /Yes \
+                 /AP << /N << /Yes 99 0 R /Off 7 0 R >> >> >>"
+            ),
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 30 30]", ""),
+        ],
+    );
+    let page = printed(bytes, Vec::new());
+    let field = only(&page);
+    assert_eq!(field.verdict, Verdict::Missing, "{field:?}");
+    assert!(field.is_loss());
+    assert_eq!(
+        saying(&page, "field agree (object 6, page 1)").len(),
+        1,
+        "{:?}",
+        page.reports
+    );
 }
 
 /// ISO 32000-2 §12.7.5.2.4: "The parent field's V entry holds a name object corresponding to
@@ -459,7 +501,25 @@ fn a_radio_group_prints_the_kid_its_value_names() {
         ),
         Vec::new(),
     );
-    assert!(page.fields.is_empty(), "a button holds no text");
+    let states: Vec<(&str, &str, Verdict)> = page
+        .fields
+        .iter()
+        .map(|field| {
+            (
+                field.expected.as_str(),
+                field.printed.as_str(),
+                field.verdict,
+            )
+        })
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("Off", "Off", Verdict::Printed),
+            ("B", "B", Verdict::Printed)
+        ],
+        "each kid is checked against the state its value gives it"
+    );
     assert_eq!(page.list.commands().len(), 1, "one kid is on");
 }
 

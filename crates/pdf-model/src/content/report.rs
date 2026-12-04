@@ -1106,6 +1106,10 @@ pub struct AnnotationMarks {
     /// its four corners in the display list's space, or `None` for a construction stated in
     /// default user space with no box (`crate::appearance::Constructed::bounded`).
     pub clip: Option<[f32; 4]>,
+    /// The appearance state whose stream was drawn, where Table 170's subdictionary chose one by
+    /// `/AS`: what a toggling button's value is on paper, since it holds no text (ADR 4340
+    /// point 1). `None` for a stream that is the whole of `/N` and for a construction.
+    pub state: Option<String>,
 }
 
 /// One character code's readback, and where its glyph sits on the page.

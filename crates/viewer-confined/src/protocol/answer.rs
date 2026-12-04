@@ -445,6 +445,7 @@ pub(crate) fn encode_answer(answer: &Answer<'_>, marks: &Marks) -> Result<Vec<u8
                 }
             }
             writer.bytes(&bytes).strings(&page.reports);
+            encode_fields(&mut writer, &page.fields);
         }
         Answer::PrintSize(size) => {
             writer.u8(k::PRINT_SIZE).f32(size.width).f32(size.height);
@@ -731,6 +732,7 @@ pub(crate) fn decode_answer_reusing(
                 list,
                 target,
                 reports: reader.strings("a print page's reports")?,
+                fields: decode_fields(&mut reader)?,
             }
         }
         k::PROPERTIES => {
@@ -761,4 +763,51 @@ pub(crate) fn decode_answer_reusing(
     };
     reader.end(what)?;
     Ok(answer)
+}
+
+/// ADR 4340's verdicts as they cross: the field, its widget, the two strings compared and how
+/// they compared.
+fn encode_fields(writer: &mut Writer, fields: &[pdf_model::printed::FieldOnPaper]) {
+    use pdf_model::printed::Verdict;
+    writer.usize(fields.len());
+    for field in fields {
+        writer
+            .str(&field.field)
+            .object(field.widget)
+            .str(&field.expected)
+            .str(&field.printed)
+            .u8(match field.verdict {
+                Verdict::Printed => 0,
+                Verdict::Clipped => 1,
+                Verdict::Missing => 2,
+                Verdict::Different => 3,
+            });
+    }
+}
+
+/// [`encode_fields`]' reading, refusing a verdict it does not know rather than guessing one.
+fn decode_fields(
+    reader: &mut Reader<'_>,
+) -> Result<Vec<pdf_model::printed::FieldOnPaper>, ProtocolError> {
+    use pdf_model::printed::{FieldOnPaper, Verdict};
+    reader.list("a print page's fields", |reader| {
+        Ok(FieldOnPaper {
+            field: reader.string("a printed field's name")?,
+            widget: reader.object("a printed field's widget")?,
+            expected: reader.string("a printed field's value")?,
+            printed: reader.string("what a printed field printed")?,
+            verdict: match reader.u8("a printed field's verdict")? {
+                0 => Verdict::Printed,
+                1 => Verdict::Clipped,
+                2 => Verdict::Missing,
+                3 => Verdict::Different,
+                value => {
+                    return Err(ProtocolError::Unrecognised {
+                        what: "a printed field's verdict",
+                        value: u32::from(value),
+                    });
+                }
+            },
+        })
+    })
 }

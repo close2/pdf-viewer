@@ -746,3 +746,85 @@ fn a_read_ahead_and_its_cancel_cross_and_its_answer_round_trips() {
         Err(ProtocolError::Trailing { .. })
     ));
 }
+
+/// A one-page form whose one text field states `/V (Hello)` and no appearance, so ISO 32000-2
+/// §12.7.4.3 constructs the appearance that prints, with a cross-reference table that is the
+/// file's own.
+fn a_filled_form() -> Vec<u8> {
+    use std::fmt::Write as _;
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (/Helv 12 Tf 0 g) \
+         /DR << /Font << /Helv 4 0 R >> >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << >> /Annots [5 0 R] >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /F 4 /Rect [20 240 200 270] \
+         /P 3 0 R /DA (/Helv 12 Tf 0 g) /V (Hello) >>",
+    ];
+    let mut out = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::new();
+    for (number, body) in (1_usize..).zip(objects) {
+        offsets.push(out.len());
+        let _ = write!(out, "{number} 0 obj\n{body}\nendobj\n");
+    }
+    let xref = out.len();
+    // Object zero, the free list's head, and the five above it.
+    let size = objects.len().saturating_add(1);
+    let _ = write!(out, "xref\n0 {size}\n0000000000 65535 f \n");
+    for offset in offsets {
+        let _ = writeln!(out, "{offset:010} 00000 n ");
+    }
+    let _ = write!(
+        out,
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    );
+    out.into_bytes()
+}
+
+/// ADR 4340's first check crosses with the page it was run on: the confined process interprets
+/// for paper and runs the check (`viewer_core::PrintPage::fields`), and a host that prints what
+/// came back must be able to refuse a job for a field the check found missing, which it can only
+/// do with the field's verdict in hand and not only its sentence (ADR 4337 point 5).
+#[test]
+fn a_print_page_carries_its_fields_across() {
+    let mut viewer = viewer_core::Viewer::new(400, 400, 1.0);
+    let _: Vec<Event> = viewer
+        .handle(Command::Open {
+            id: DocumentId(1),
+            bytes: a_filled_form().into(),
+            password: None,
+            fragment: None,
+        })
+        .collect();
+    let _: Vec<Event> = viewer
+        .handle(Command::Print(viewer_core::Printing::Start(
+            viewer_core::Sheet {
+                media: Some([0.0, 0.0, 595.0, 842.0]),
+                scale: 300.0 / 72.0,
+                page_scale: 1.0,
+            },
+        )))
+        .collect();
+    let answer = viewer.query(Query::PrintPage(0));
+    let Answer::PrintPage(page) = &answer else {
+        panic!("a job is running, so page one prints: {answer:?}");
+    };
+    assert_eq!(
+        page.fields.len(),
+        1,
+        "the field holds a value: {:?}",
+        page.fields
+    );
+    let encoded = encode_answer(&answer, &Marks::default()).expect("a print page crosses");
+    let Reply::PrintPage {
+        fields, reports, ..
+    } = decode_answer(&encoded).expect("what was written reads back")
+    else {
+        panic!("a print page answer decodes as one");
+    };
+    assert_eq!(
+        fields, page.fields,
+        "the check's verdicts changed on the way through"
+    );
+    assert_eq!(reports, page.reports);
+}

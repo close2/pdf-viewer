@@ -769,6 +769,10 @@ pub enum Reply {
         target: Option<pdf_render::TargetSpec>,
         /// What could not be drawn on it, already worded.
         reports: Vec<String>,
+        /// ADR 4340's first check, run where the page was interpreted: each field's verdict, so
+        /// that the side holding the printer can refuse a job for a loss by its verdict rather
+        /// than by reading the sentences in `reports` (ADR 4337 point 5).
+        fields: Vec<pdf_model::printed::FieldOnPaper>,
     },
     /// §12.9's measurement of a traced path, formatted as the document states.
     ///
