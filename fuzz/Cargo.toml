@@ -60,6 +60,9 @@ viewer-core = { path = "../crates/viewer-core" }
 # ISO 32000-2 §7.4.6's fax decoder, whose bit reader and damaged-row search read untrusted bytes
 # (ADR 1349).
 pdf-ccitt = { path = "../crates/pdf-ccitt" }
+# RFC 0017's XPS read-back, which takes a package's bytes from wherever it was handed over
+# (`xps_read`, ADR 4447).
+print-job = { path = "../crates/print-job" }
 pdf-jpx-write = { path = "../crates/pdf-jpx-write" }
 # §7.4.7's and §7.4.9's filters as the confined worker runs them, reached in-process through
 # `pdf_sandbox::Isolation::InProcess`, which calls the very functions the worker does.
@@ -460,6 +463,13 @@ bench = false
 [[bin]]
 name = "confined_stream"
 path = "fuzz_targets/confined_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xps_read"
+path = "fuzz_targets/xps_read.rs"
 test = false
 doc = false
 bench = false

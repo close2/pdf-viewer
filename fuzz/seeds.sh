@@ -318,6 +318,36 @@ seeds = {
 for name, data in seeds.items():
     open(sys.argv[1] + "/" + name, "wb").write(data)' "$root/$t"
         ;;
+    # XPS packages in the vocabulary `print_job::xps::write` writes (ADR 4447), so the fuzzer starts
+    # inside the page markup: a fill, a clip chain around a stroke, and a group under an alpha mask
+    # drawing a shared geometry.
+    xps_read)
+        python3 -I -c 'import io, sys, zipfile
+NS = "http://schemas.openxps.org/oxps/v1.0"
+def package(body, resources=""):
+    page = ("<FixedPage xmlns=\"%s\" xmlns:x=\"%s/resourcedictionary-key\" xml:lang=\"und\" Width=\"400\" Height=\"200\">%s"
+            "<Canvas RenderTransform=\"1.3333333333333333,0,0,-1.3333333333333333,0,200\">"
+            "<Canvas.Clip><PathGeometry Figures=\"M0,0 L300,0 L300,150 L0,150 Z\"/></Canvas.Clip>%s</Canvas></FixedPage>") % (NS, NS, resources, body)
+    rels = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">%s</Relationships>"
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("_rels/.rels", rels % ("<Relationship Id=\"R0\" Type=\"%s/fixedrepresentation\" Target=\"/FixedDocumentSequence.fdseq\"/>" % NS))
+        z.writestr("FixedDocumentSequence.fdseq", "<FixedDocumentSequence xmlns=\"%s\"><DocumentReference Source=\"/Documents/1/FixedDocument.fdoc\"/></FixedDocumentSequence>" % NS)
+        z.writestr("Documents/1/FixedDocument.fdoc", "<FixedDocument xmlns=\"%s\"><PageContent Source=\"/Documents/1/Pages/1.fpage\" Width=\"400\" Height=\"200\"/></FixedDocument>" % NS)
+        z.writestr("Documents/1/Pages/1.fpage", page)
+    return out.getvalue()
+seeds = {
+    "fill": package("<Path Data=\"F1 M10,10 L100,10 C120,40 120,80 100,100 Z\" Fill=\"#FF336699\" Opacity=\"0.5\"/>"),
+    "clipped-stroke": package("<Canvas><Canvas.Clip><PathGeometry FillRule=\"EvenOdd\" Transform=\"1,0,0,1,5,5\" Figures=\"M0,0 L80,0 L80,80 Z\"/></Canvas.Clip>"
+        "<Path Data=\"M0,0 L50,60 L90,10\" Stroke=\"#FF000000\" StrokeThickness=\"2\" StrokeStartLineCap=\"Round\" StrokeEndLineCap=\"Round\" StrokeDashCap=\"Round\" StrokeLineJoin=\"Miter\" StrokeMiterLimit=\"10\" StrokeDashArray=\"3 1.5\" StrokeDashOffset=\"0.5\"/></Canvas>"),
+    "masked-group": package("<Canvas Opacity=\"0.7\"><Canvas.OpacityMask><VisualBrush Viewbox=\"0,0,300,150\" ViewboxUnits=\"Absolute\" Viewport=\"0,0,300,150\" ViewportUnits=\"Absolute\" TileMode=\"None\"><VisualBrush.Visual><Canvas>"
+        "<Path Data=\"{StaticResource P0}\" Fill=\"#FF000000\"/></Canvas></VisualBrush.Visual></VisualBrush></Canvas.OpacityMask>"
+        "<Path Data=\"{StaticResource P0}\" Fill=\"#FFFF0000\" RenderTransform=\"0.5,0,0,0.5,40,20\"/></Canvas>",
+        "<FixedPage.Resources><ResourceDictionary><PathGeometry x:Key=\"P0\" FillRule=\"NonZero\" Figures=\"M0,0 L60,0 L60,60 L0,60 Z\"/></ResourceDictionary></FixedPage.Resources>"),
+}
+for name, data in seeds.items():
+    open(sys.argv[1] + "/" + name, "wb").write(data)' "$root/$t"
+        ;;
     # XDP documents shaped like XFA 3.3's own merge examples: repeated subforms with data, an
     # empty merge's `initial`, explicit and global references, and a choice set.
     xfa_merge)
