@@ -62,6 +62,7 @@ use std::sync::Arc;
 
 pub use area::{UnionCondition, UnionDecline};
 pub use glimpse::{Finished, Glance, Glimpse, Underway};
+pub use image::centres::{DeviceSamples, unsmoothed_on_device};
 pub use strips::MAX_STRIPS;
 use strips::{PIXEL_PASS_ROWS, drawn_row_by_row, plan_strips};
 pub use surface::Shown;
