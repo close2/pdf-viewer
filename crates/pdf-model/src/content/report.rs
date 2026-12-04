@@ -1051,6 +1051,13 @@ pub struct Interpretation {
     /// Recorded under `Purpose::Print` alone, and empty on a page interpreted for the screen or
     /// for an export: the check is a print job's, and a first frame pays nothing for it.
     pub annotations: Vec<AnnotationMarks>,
+    /// Every glyph of an outline font this interpretation filled, its font, its code and its
+    /// readback, in the order it filled them (ADR 4422 point 2; `pdf_render::provenance`).
+    ///
+    /// What a print job reads to write text as glyph runs over a font it rebuilds from these
+    /// outlines, so that the paper keeps its text. Recorded under `Purpose::Print` alone, like
+    /// [`Self::annotations`], and empty on a page interpreted for the screen.
+    pub glyph_marks: Vec<pdf_render::GlyphMark>,
     /// Every type 4 function the interpretation parsed, still watched after it returned
     /// ([`Self::function_faults_after_drawing`]).
     pub functions: crate::function::Watched,

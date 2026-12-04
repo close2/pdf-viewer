@@ -25,7 +25,7 @@ use crate::page::Page;
 use crate::view::ViewState;
 
 /// One widget's value against what its appearance put on the page.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FieldOnPaper {
     /// §12.7.4.2's fully qualified name of the field.
     pub field: String,
@@ -42,6 +42,13 @@ pub struct FieldOnPaper {
     pub printed: String,
     /// How the two compare.
     pub verdict: Verdict,
+    /// Whether [`Self::printed`] is glyphs' text, as it is for every field but a check box or
+    /// radio button, whose printed value is an appearance state's name: what a check that reads
+    /// the printed page's text again, such as a print job's read-back (ADR 4422), asks of.
+    pub is_text: bool,
+    /// The box the printed text was read inside, in the display list's space: the widget
+    /// appearance's clip (§8.10.2), or `None` where it stated none.
+    pub area: Option<[f32; 4]>,
 }
 
 /// How a widget's printed glyphs compare with its field's value.
@@ -152,6 +159,8 @@ pub fn check(
                 verdict: verdict(&field, &expected, &printed, &placed),
                 expected: expected.clone(),
                 printed,
+                is_text: true,
+                area: marks.first().and_then(|marks| marks.clip),
             });
         }
     }
@@ -212,6 +221,8 @@ fn states_on_paper(
             },
             printed,
             verdict,
+            is_text: false,
+            area: None,
         });
     }
     found

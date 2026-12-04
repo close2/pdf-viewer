@@ -182,6 +182,11 @@ fn a_page_no_annotation_makes_view_dependent_keeps_nothing_to_replace_from() {
 /// Exhaustive on purpose and for `Interpreter::checkpoint`'s reason one crate over: a field added
 /// to [`Interpretation`] stops this compiling until somebody has said whether the replacement
 /// reproduces it, and `..` would let a field be added that the seam silently loses.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one destructured field and one assertion per field of the interpretation, so a \
+              field added is lines added; shortening it means a `..`, which it may not have"
+)]
 fn agree(replaced: &Interpretation, whole: &Interpretation, index: usize, at: Option<f32>) {
     let page = index.saturating_add(1);
     let where_ = format!("page {page} at magnification {at:?}");
@@ -209,6 +214,7 @@ fn agree(replaced: &Interpretation, whole: &Interpretation, index: usize, at: Op
         measured_xobjects,
         language,
         text_layer,
+        glyph_marks,
         annotations,
         functions,
     } = replaced;
@@ -270,6 +276,10 @@ fn agree(replaced: &Interpretation, whole: &Interpretation, index: usize, at: Op
     assert_eq!(
         text_layer, &whole.text_layer,
         "where the codes sit, {where_}"
+    );
+    assert_eq!(
+        glyph_marks, &whole.glyph_marks,
+        "the glyphs a print job writes as text, {where_}"
     );
     assert_eq!(
         annotations, &whole.annotations,

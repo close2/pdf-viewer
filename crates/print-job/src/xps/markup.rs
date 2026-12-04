@@ -228,6 +228,40 @@ fn point(pair: &str, text: &str) -> Result<Point, SyntaxError> {
     }
 }
 
+/// An attribute value with XML 1.0's references resolved: the five predefined entities and
+/// character references, which the writer uses in a run's `UnicodeString` (`runs`), and nothing
+/// else. `None` for any other `&`.
+pub(crate) fn unescape(text: &str) -> Option<String> {
+    if !text.contains('&') {
+        return Some(text.to_owned());
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(rest.get(..at)?);
+        let (reference, after) = rest.get(at..)?.strip_prefix('&')?.split_once(';')?;
+        let character = match reference {
+            "amp" => '&',
+            "lt" => '<',
+            "gt" => '>',
+            "quot" => '"',
+            "apos" => '\'',
+            _ => {
+                let number = reference.strip_prefix('#')?;
+                let value = match number.strip_prefix('x') {
+                    Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                    None => number.parse().ok()?,
+                };
+                char::from_u32(value)?
+            }
+        };
+        out.push(character);
+        rest = after;
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -319,8 +319,8 @@ for name, data in seeds.items():
     open(sys.argv[1] + "/" + name, "wb").write(data)' "$root/$t"
         ;;
     # XPS packages in the vocabulary `print_job::xps::write` writes (ADR 4447), so the fuzzer starts
-    # inside the page markup: a fill, a clip chain around a stroke, and a group under an alpha mask
-    # drawing a shared geometry.
+    # inside the page markup: a fill, a clip chain around a stroke, a group under an alpha mask
+    # drawing a shared geometry, and a glyph run over a rebuilt font.
     xps_read)
         python3 -I -c 'import io, sys, zipfile
 NS = "http://schemas.openxps.org/oxps/v1.0"
@@ -347,6 +347,10 @@ seeds = {
 }
 for name, data in seeds.items():
     open(sys.argv[1] + "/" + name, "wb").write(data)' "$root/$t"
+        # A glyph run over an obfuscated font the writer rebuilt (ADR 4422), which only the
+        # writer can make: the seed is its own package.
+        (cd "$tree" && cargo build -q -p print-job --example xps_seeds)
+        "$(built)/debug/examples/xps_seeds" "$root/$t" > /dev/null
         ;;
     # XDP documents shaped like XFA 3.3's own merge examples: repeated subforms with data, an
     # empty merge's `initial`, explicit and global references, and a choice set.

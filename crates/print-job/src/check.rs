@@ -12,16 +12,18 @@
 //! fallback region is the oracle's own pixels. So [`LEVEL_BOUND`] is derived, not tuned: a pixel two
 //! levels off is a writer or reader that stated something other than the list.
 //!
-//! # What stands in for check 1 on the read-back
+//! # Check 1 on the read-back
 //!
 //! ADR 4428 asks that check 1 — every field value on the page — be run on the read-back as well.
-//! Check 1 reads glyphs' Unicode, and the package holds glyphs as paths with no text until ADR
-//! 4422's rebuilt fonts or point 2's provenance table exist. What is checked here instead is the
-//! same property on pixels: **every pixel the oracle inked is inked in the read-back** within the
-//! bound. A field value the writer lost is ink the oracle has and the read-back does not, and fails
-//! [`ReadBack::keeps_every_mark`] wherever on the page it stood.
+//! The package carries text as glyph runs over fonts rebuilt from the oracle's outlines (ADR 4422),
+//! so [`text_kept`] reads each field's text back out of the runs inside its widget's box, as
+//! `pdf_model::printed` read it out of the interpretation, and compares the two. Beside it,
+//! [`ReadBack::keeps_every_mark`] holds the same property on pixels: every pixel the oracle inked is
+//! inked in the read-back within the bound, so a mark the writer lost fails wherever it stood.
 
 use pdf_render::{DisplayList, Raster, Rasterizer as _, TargetSpec};
+
+use crate::xps::ReadGlyph;
 
 /// The most a channel of the read-back may differ from the oracle's: one level, from section
 /// 15.2's eight-bit colour (see the module's comment).
@@ -131,4 +133,59 @@ pub fn read_back(
         }
     }
     Ok(answer)
+}
+
+/// One field's printed text, as check 1 found it on the print display list.
+#[derive(Debug, Clone, Copy)]
+pub struct FieldText<'a> {
+    /// The field's fully qualified name (ISO 32000-2 §12.7.4.2).
+    pub name: &'a str,
+    /// What its widget's appearance painted inside its box (`pdf_model::printed::FieldOnPaper`'s
+    /// `printed`).
+    pub printed: &'a str,
+    /// The box, in the list's space, or `None` for the whole page.
+    pub area: Option<[f32; 4]>,
+}
+
+/// A field whose text the read-back does not hold as the list did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextLost {
+    /// The field's name.
+    pub field: String,
+    /// What the print display list held inside its box.
+    pub printed: String,
+    /// What the package's glyph runs hold there.
+    pub read: String,
+}
+
+/// Check 1 on the read-back (ADR 4428 point 1): for each field, the text of the package's glyphs
+/// whose centres stand inside its box, in the order the page drew them, against what the print
+/// display list held there. Whitespace is set aside on both sides, as `pdf_model::printed`'s
+/// verdict sets it aside: where a line breaks is the layout's and not the value's.
+#[must_use]
+pub fn text_kept(glyphs: &[ReadGlyph], fields: &[FieldText<'_>]) -> Vec<TextLost> {
+    /// The slack `pdf_model::printed` allows a centre, a hundredth of a unit.
+    const SLACK: f32 = 0.01;
+    let compact = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
+    let mut lost = Vec::new();
+    for field in fields {
+        let read: String = glyphs
+            .iter()
+            .filter(|glyph| {
+                field.area.is_none_or(|[x0, y0, x1, y1]| {
+                    let p = glyph.centre;
+                    p.x >= x0 - SLACK && p.x <= x1 + SLACK && p.y >= y0 - SLACK && p.y <= y1 + SLACK
+                })
+            })
+            .map(|glyph| glyph.text.as_str())
+            .collect();
+        if compact(&read) != compact(field.printed) {
+            lost.push(TextLost {
+                field: field.name.to_owned(),
+                printed: field.printed.to_owned(),
+                read,
+            });
+        }
+    }
+    lost
 }

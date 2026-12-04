@@ -781,7 +781,19 @@ fn encode_fields(writer: &mut Writer, fields: &[pdf_model::printed::FieldOnPaper
                 Verdict::Clipped => 1,
                 Verdict::Missing => 2,
                 Verdict::Different => 3,
-            });
+            })
+            .u8(u8::from(field.is_text));
+        match field.area {
+            Some(area) => {
+                writer.u8(1);
+                for value in area {
+                    writer.f32(value);
+                }
+            }
+            None => {
+                writer.u8(0);
+            }
+        }
     }
 }
 
@@ -807,6 +819,16 @@ fn decode_fields(
                         value: u32::from(value),
                     });
                 }
+            },
+            is_text: reader.u8("whether a printed field is text")? != 0,
+            area: match reader.u8("whether a printed field has an area")? {
+                0 => None,
+                _ => Some([
+                    reader.f32("a printed field's area")?,
+                    reader.f32("a printed field's area")?,
+                    reader.f32("a printed field's area")?,
+                    reader.f32("a printed field's area")?,
+                ]),
             },
         })
     })

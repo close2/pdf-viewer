@@ -167,8 +167,9 @@ fn printed(bytes: Vec<u8>, edits: Vec<Edit>) -> Box<PrintPage> {
 
 /// ADR 4428 point 1: the page written as an XPS package, read back and drawn, is the oracle's page
 /// within `print_job::check`'s derived bound of one level a channel, and every mark the oracle drew
-/// — every glyph check 1 found among them — is on it. The printed page holds glyphs as outlines,
-/// so the package states them as shared geometry and needs no fallback.
+/// is on it. The page's glyphs are glyph runs over fonts rebuilt from their outlines (ADR 4422), so
+/// check 1 runs on the read-back too: every field's text is read out of the package's runs inside
+/// its widget's box and is what the print display list held there.
 fn read_back(page: &PrintPage) {
     let target = page
         .target
@@ -177,6 +178,7 @@ fn read_back(page: &PrintPage) {
         &[print_job::xps::PageToWrite {
             list: &page.list,
             target,
+            glyphs: &page.glyphs,
         }],
         &print_job::ticket::Ticket::default(),
     )
@@ -186,12 +188,33 @@ fn read_back(page: &PrintPage) {
         "a form's page is exact rows only: {:?}",
         written.fallbacks
     );
-    let read = print_job::xps::read(&written.package, &print_job::xps::Limits::default())
+    assert_eq!(
+        written.glyphs.as_paths,
+        [],
+        "every glyph of a form's page is a glyph of a run"
+    );
+    assert_eq!(written.glyphs.in_runs, page.glyphs.len());
+    let read = print_job::xps::read_pages(&written.package, &print_job::xps::Limits::default())
         .expect("the package reads back");
     let compared =
-        print_job::check::read_back(&page.list, &read[0], target).expect("both pages draw");
+        print_job::check::read_back(&page.list, &read[0].list, target).expect("both pages draw");
     assert!(compared.within_bound(), "{compared:?}");
     assert!(compared.keeps_every_mark(), "{compared:?}");
+    let texts: Vec<print_job::check::FieldText<'_>> = page
+        .fields
+        .iter()
+        .filter(|field| field.is_text)
+        .map(|field| print_job::check::FieldText {
+            name: &field.field,
+            printed: &field.printed,
+            area: field.area,
+        })
+        .collect();
+    assert_eq!(
+        print_job::check::text_kept(&read[0].glyphs, &texts),
+        [],
+        "check 1 on the read-back"
+    );
 }
 
 /// The one field on the page, which must have been checked.

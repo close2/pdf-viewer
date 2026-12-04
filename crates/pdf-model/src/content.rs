@@ -1689,6 +1689,7 @@ impl<'a> Interpreter<'a> {
             inferred_separators: 0,
             word_gaps: text::WordGaps::default(),
             text_layer: Vec::new(),
+            glyph_marks: Vec::new(),
             annotation_marks: Vec::new(),
             annotation_drawing: None,
             recording_marks: false,
@@ -1869,6 +1870,7 @@ impl<'a> Interpreter<'a> {
             view_dependent,
             text_cursor,
             text_layer,
+            glyph_marks,
             inferred_separators,
             word_gaps,
             stream,
@@ -1930,6 +1932,7 @@ impl<'a> Interpreter<'a> {
             view_dependent: *view_dependent,
             text_cursor: *text_cursor,
             text_layer: text_layer.clone(),
+            glyph_marks: glyph_marks.clone(),
             inferred_separators: *inferred_separators,
             word_gaps: word_gaps.clone(),
             stream: *stream,
@@ -1985,6 +1988,7 @@ impl<'a> Interpreter<'a> {
             view_dependent,
             text_cursor,
             text_layer,
+            glyph_marks,
             inferred_separators,
             word_gaps,
             stream,
@@ -2032,6 +2036,7 @@ impl<'a> Interpreter<'a> {
         self.view_dependent = view_dependent;
         self.text_cursor = text_cursor;
         self.text_layer = text_layer;
+        self.glyph_marks = glyph_marks;
         self.inferred_separators = inferred_separators;
         self.word_gaps = word_gaps;
         self.stream = stream;
@@ -2141,6 +2146,8 @@ struct Checkpoint {
     text_cursor: Option<(f32, f32)>,
     /// See [`Interpretation::text_layer`].
     text_layer: Vec<Placed>,
+    /// See [`Interpretation::glyph_marks`].
+    glyph_marks: Vec<pdf_render::GlyphMark>,
     /// See [`Interpreter::inferred_separators`].
     inferred_separators: usize,
     /// See [`Interpreter::word_gaps`]: the steps the content half measured, which the
@@ -2726,6 +2733,7 @@ fn finished(document: &Document, mut interpreter: Interpreter<'_>) -> Interpreta
         measured_xobjects: interpreter.measured_xobjects,
         language,
         text_layer: interpreter.text_layer,
+        glyph_marks: interpreter.glyph_marks,
         annotations: interpreter.annotation_marks,
         functions: crate::function::Watched::default(),
     }
@@ -3311,6 +3319,8 @@ struct Interpreter<'a> {
     text_cursor: Option<(f32, f32)>,
     /// Where each shown code's readback sits on the page; see [`Interpretation::text_layer`].
     text_layer: Vec<Placed>,
+    /// See [`Interpretation::glyph_marks`]: pushed under `Purpose::Print` alone.
+    glyph_marks: Vec<pdf_render::GlyphMark>,
     /// See [`Interpretation::annotations`]: pushed by the annotation pass alone,
     /// which runs after any `Checkpoint` is taken, so a checkpoint never holds one.
     annotation_marks: Vec<AnnotationMarks>,
