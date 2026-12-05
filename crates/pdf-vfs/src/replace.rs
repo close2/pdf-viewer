@@ -156,7 +156,12 @@ pub(crate) fn sweep(target: &Path) {
 pub(crate) fn replace(target: &Path, original: &File, bytes: &[u8]) -> Result<(), Failed> {
     let place = Place::of(target);
     let carried = original.metadata()?;
-    let (mut file, mut named) = if let Some(file) = unnamed(&place, &carried)? {
+    #[cfg(target_os = "linux")]
+    let unnamed = unnamed(&place, &carried)?;
+    // No platform but Linux has a file that is named after it is written.
+    #[cfg(not(target_os = "linux"))]
+    let unnamed: Option<File> = None;
+    let (mut file, mut named) = if let Some(file) = unnamed {
         (file, None)
     } else {
         let temporary = place.temporary();
@@ -235,12 +240,6 @@ fn unnamed(place: &Place<'_>, carried: &std::fs::Metadata) -> io::Result<Option<
     }
 }
 
-/// No platform but Linux has a file that is named after it is written.
-#[cfg(not(target_os = "linux"))]
-fn unnamed(_place: &Place<'_>, _carried: &std::fs::Metadata) -> io::Result<Option<File>> {
-    Ok(None)
-}
-
 /// Gives the unnamed `file` the name `temporary`.
 #[cfg(target_os = "linux")]
 fn name(file: &File, temporary: &Path) -> io::Result<()> {
@@ -256,7 +255,7 @@ fn name(file: &File, temporary: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Never reached: [`unnamed`] makes no unnamed file here.
+/// Never reached: [`replace`] makes an unnamed file on Linux alone.
 #[cfg(not(target_os = "linux"))]
 fn name(_file: &File, _temporary: &Path) -> io::Result<()> {
     Err(io::Error::from(io::ErrorKind::Unsupported))

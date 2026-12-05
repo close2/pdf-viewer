@@ -128,7 +128,7 @@ def main():
     platform_job = job(workflow, 'platforms')
     snapshot = matrix(job(workflow, 'snapshot'))
     platforms = matrix(platform_job)
-    assert '        run: bash tools/platform-check.sh ${{ matrix.target }}' in platform_job.splitlines()
+    assert '        run: bash tools/platform-check.sh --lint ${{ matrix.target }}' in platform_job.splitlines()
     assert '        run: cargo build --bin quorra --bin pdf-sandbox-worker' in platform_job.splitlines()
     assert '        run: cargo test -p pdf-sandbox -p pdf-render' in platform_job.splitlines()
     assert 'tools/platform-check.sh' in (ROOT / 'doc/verify.md').read_text()

@@ -282,6 +282,11 @@ printf '  under a harness timeout of 270 000 ms, re-issued while it exits 75 —
 printf '  tier 1 for each crate you touched, which reads the files you added as well as the ones you edited:\n'
 printf '    cargo fmt --check -p <crate>\n'
 printf '    RUSTFLAGS="-D warnings" cargo clippy -p <crate> --all-targets\n'
+# The other platforms' `cfg`, which no Linux build compiles: CI's macOS and Windows jobs were red on
+# every push for a week over code only they compile (ADR 4537). Windows is checked here through
+# mingw; macOS is CI's, because `ring` builds only against Apple's SDK.
+printf '  and where a crate you touched is in, or under, tools/platform-check.sh --packages x86_64-pc-windows-gnu:\n'
+printf '    tools/platform-check.sh --lint x86_64-pc-windows-gnu   (70 s after an edit of pdf-syntax, 190 s cold)\n'
 
 # ---------------------------------------------------------------- the reading
 

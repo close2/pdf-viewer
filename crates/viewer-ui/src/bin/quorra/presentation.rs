@@ -265,7 +265,7 @@ impl App {
             state.window.set_fullscreen(
                 self.presenting
                     .full_screen()
-                    .then(|| winit::window::Fullscreen::Borderless(None)),
+                    .then_some(winit::window::Fullscreen::Borderless(None)),
             );
         }
         if !chrome.other_windows {
