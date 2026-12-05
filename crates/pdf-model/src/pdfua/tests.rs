@@ -1,11 +1,19 @@
 //! The identification read, the decision settled, and the check, each against a packet or a file
 //! whose every entry comes from ISO 14289-1 or ISO 14289-2.
+#![expect(
+    clippy::doc_markdown,
+    reason = "the font tests quote ISO 14289-1 verbatim, and a backtick inside a quotation would \
+              make it something other than the standard's words"
+)]
 
 use std::collections::BTreeMap;
 
 use pdf_syntax::{Document, Object, ObjectId};
 
-use super::{Claim, How, Settlement, Unmet, Unshown, check, settle_packet, settle_update};
+use super::{
+    Claim, FontRule, How, Settlement, TableBreach, Unmet, Unshown, check, settle_packet,
+    settle_update,
+};
 use crate::xmp::{DC, PDFUAID, Xmp};
 
 /// Part 1's Table 1, written as child elements, beside `dc:title` (part 1 §7.1).
@@ -632,8 +640,17 @@ fn a_file_attachment_s_specification_states_f_and_uf() {
 /// A part 1 file whose structure tree root holds element 0 of `elements`, each element a type and
 /// the indices of its element children; `role_map` is the root's `/RoleMap` entries.
 fn structured(elements: &[(&str, &[usize])], role_map: &str) -> Document {
+    let elements: Vec<(&str, &str, &[usize])> = elements
+        .iter()
+        .map(|(kind, children)| (*kind, "", *children))
+        .collect();
+    structured_with(&elements, role_map)
+}
+
+/// [`structured`], each element with extra entries of its own, such as an attribute object.
+fn structured_with(elements: &[(&str, &str, &[usize])], role_map: &str) -> Document {
     let mut parents = vec![None; elements.len()];
-    for (index, (_, children)) in elements.iter().enumerate() {
+    for (index, (_, _, children)) in elements.iter().enumerate() {
         for child in *children {
             parents[*child] = Some(index);
         }
@@ -651,14 +668,14 @@ fn structured(elements: &[(&str, &[usize])], role_map: &str) -> Document {
         ),
         format!("<< /Type /StructTreeRoot /K 6 0 R /RoleMap << {role_map} >> >>"),
     ];
-    for (index, (kind, children)) in elements.iter().enumerate() {
+    for (index, (kind, extra, children)) in elements.iter().enumerate() {
         let parent = parents[index].map_or(5, object);
         let kids: Vec<String> = children
             .iter()
             .map(|child| format!("{} 0 R", object(*child)))
             .collect();
         objects.push(format!(
-            "<< /Type /StructElem /S /{kind} /P {parent} 0 R /K [{}] >>",
+            "<< /Type /StructElem /S /{kind} /P {parent} 0 R /K [{}] {extra} >>",
             kids.join(" ")
         ));
     }
@@ -855,4 +872,270 @@ fn list_items_and_contents_items_stand_in_their_list() {
             "holds a child that is not an Lbl, a Reference, a NonStruct, a P or a TOC"
         )
     );
+}
+
+/// The part 2 claim, for checks that read part 2's own clauses of a file built as part 1's.
+fn part_2() -> Claim {
+    Claim::in_packet(&Xmp::parse(PART_2.as_bytes()).expect("a packet")).expect("a claim")
+}
+
+/// The table breaches `check` finds of `elements` under `claim`.
+fn table_breaches(elements: &[(&str, &str, &[usize])], claim: &Claim) -> Vec<TableBreach> {
+    check(&structured_with(elements, ""), claim)
+        .into_iter()
+        .filter_map(|unmet| match unmet {
+            Unmet::Table { breach } => Some(breach),
+            _ => None,
+        })
+        .collect()
+}
+
+const ROWS_2: &str = "/A << /O /Table /RowSpan 2 >>";
+const COLUMNS_2: &str = "/A << /O /Table /ColSpan 2 >>";
+
+/// ISO 32000-1 Table 349: a cell spanning two rows holds the first column of both, and the second
+/// row's one cell takes the second column — a grid of two by two, regular in part 2's sense.
+#[test]
+fn a_row_span_is_laid_out_and_a_regular_table_meets_both_parts() {
+    let elements: &[(&str, &str, &[usize])] = &[
+        ("Document", "", &[1]),
+        ("Table", "", &[2, 5]),
+        ("TR", "", &[3, 4]),
+        ("TD", ROWS_2, &[]),
+        ("TD", "", &[]),
+        ("TR", "", &[6]),
+        ("TD", "", &[]),
+    ];
+    assert_eq!(table_breaches(elements, &part_1()), []);
+    assert_eq!(table_breaches(elements, &part_2()), []);
+}
+
+/// ISO 32000-1 Tables 337 and 349: the second row's first cell spans two columns from the first,
+/// and the first row's second cell still holds the second — two cells in one place, in both parts.
+#[test]
+fn two_cells_spanning_into_one_place_intersect() {
+    let elements: &[(&str, &str, &[usize])] = &[
+        ("Document", "", &[1]),
+        ("Table", "", &[2, 5]),
+        ("TR", "", &[3, 4]),
+        ("TD", "", &[]),
+        ("TD", ROWS_2, &[]),
+        ("TR", "", &[6]),
+        ("TD", COLUMNS_2, &[]),
+    ];
+    assert_eq!(
+        table_breaches(elements, &part_1()),
+        [TableBreach::CellsIntersect]
+    );
+    assert!(table_breaches(elements, &part_2()).contains(&TableBreach::CellsIntersect));
+}
+
+/// ISO 32000-1 Table 349: "The number of rows in the enclosing table that shall be spanned by the
+/// cell" — a table of one row has no second row for a cell to span.
+#[test]
+fn a_row_span_past_the_last_row_is_unmet() {
+    let elements: &[(&str, &str, &[usize])] = &[
+        ("Document", "", &[1]),
+        ("Table", "", &[2]),
+        ("TR", "", &[3]),
+        ("TD", ROWS_2, &[]),
+    ];
+    assert_eq!(
+        table_breaches(elements, &part_1()),
+        [TableBreach::SpanPastTable]
+    );
+}
+
+/// ISO 14289-2 section 8.2.5.26: "Tables shall be regular." Part 1 prints no such sentence, so a
+/// row shorter than its neighbour is part 2's breach alone.
+#[test]
+fn rows_of_different_widths_are_irregular_in_part_2_only() {
+    let elements: &[(&str, &str, &[usize])] = &[
+        ("Document", "", &[1]),
+        ("Table", "", &[2, 5]),
+        ("TR", "", &[3, 4]),
+        ("TD", "", &[]),
+        ("TD", "", &[]),
+        ("TR", "", &[6]),
+        ("TD", "", &[]),
+    ];
+    assert_eq!(table_breaches(elements, &part_1()), []);
+    assert_eq!(
+        table_breaches(elements, &part_2()),
+        [TableBreach::Irregular]
+    );
+}
+
+/// ISO 14289-2 section 8.2.5.26's note 2: row groups are regular where "cells do not span row
+/// groups"; a header cell spanning into the body is part 2's breach, and part 1's grid is whole.
+#[test]
+fn a_cell_spanning_from_the_head_into_the_body_crosses_row_groups() {
+    let elements: &[(&str, &str, &[usize])] = &[
+        ("Document", "", &[1]),
+        ("Table", "", &[2, 6]),
+        ("THead", "", &[3]),
+        ("TR", "", &[4, 5]),
+        ("TH", ROWS_2, &[]),
+        ("TH", "", &[]),
+        ("TBody", "", &[7]),
+        ("TR", "", &[8]),
+        ("TD", "", &[]),
+    ];
+    assert_eq!(table_breaches(elements, &part_1()), []);
+    assert_eq!(
+        table_breaches(elements, &part_2()),
+        [TableBreach::SpanCrossesRowGroup]
+    );
+}
+
+/// A part 1 file whose one page names each of `fonts` (objects from 6 on, in order) as `/F0`,
+/// `/F1` and so on, followed by `more` objects the fonts refer to.
+fn with_fonts(fonts: &[&str], more: &[&str]) -> Document {
+    let names: Vec<String> = (0..fonts.len())
+        .map(|index| format!("/F{index} {} 0 R", index.saturating_add(6)))
+        .collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /MarkInfo << /Marked true >> \
+         /ViewerPreferences << /DisplayDocTitle true >> /Lang (en-GB) >>"
+            .to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << {} >> \
+             >> >>",
+            names.join(" ")
+        ),
+        format!(
+            "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{PART_1}\nendstream",
+            PART_1.len()
+        ),
+        "<< >>".to_owned(),
+    ];
+    objects.extend(fonts.iter().chain(more).map(|object| (*object).to_owned()));
+    file_of(&objects)
+}
+
+/// The font rules `check` finds broken under `claim`.
+fn font_rules(document: &Document, claim: &Claim) -> Vec<FontRule> {
+    check(document, claim)
+        .into_iter()
+        .filter_map(|unmet| match unmet {
+            Unmet::Font { rule, .. } => Some(rule),
+            _ => None,
+        })
+        .collect()
+}
+
+/// ISO 14289-1 section 7.21.3.1: unless the `CMap` is an identity one, "the corresponding
+/// Registry and Ordering strings in both CIDSystemInfo dictionaries shall be identical"; section
+/// 7.21.3.3: a `CMap` not in Table 118 "shall be embedded".
+#[test]
+fn a_composite_font_s_collection_and_cmap_are_read() {
+    let japan = "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /F /CIDSystemInfo << /Registry \
+                 (Adobe) /Ordering (Japan1) /Supplement 2 >> >>";
+    let china = "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /F /CIDSystemInfo << /Registry \
+                 (Adobe) /Ordering (GB1) /Supplement 2 >> >>";
+    let document = with_fonts(
+        &[
+            "<< /Type /Font /Subtype /Type0 /BaseFont /F /Encoding /UniJIS-UCS2-H \
+             /DescendantFonts [9 0 R] >>",
+            "<< /Type /Font /Subtype /Type0 /BaseFont /F /Encoding /Private-H \
+             /DescendantFonts [10 0 R] >>",
+            "<< /Type /Font /Subtype /Type0 /BaseFont /F /Encoding /Identity-H \
+             /DescendantFonts [9 0 R] >>",
+        ],
+        &[china, japan],
+    );
+    assert_eq!(
+        font_rules(&document, &part_1()),
+        [
+            FontRule::CollectionDisagrees("Ordering"),
+            FontRule::CMapNotEmbedded("Private-H".to_owned()),
+        ]
+    );
+}
+
+/// ISO 14289-1 section 7.21.3.2: an embedded Type 2 `CIDFont` "shall contain a CIDToGIDMap entry".
+#[test]
+fn an_embedded_type2_cid_font_states_its_cid_to_gid_map() {
+    let document = with_fonts(
+        &[
+            "<< /Type /Font /Subtype /Type0 /BaseFont /F /Encoding /Identity-H \
+           /DescendantFonts [7 0 R] >>",
+        ],
+        &[
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /F /FontDescriptor 8 0 R \
+             /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 2 >> >>",
+            "<< /Type /FontDescriptor /FontName /F /Flags 4 /FontFile2 9 0 R >>",
+            "<< /Length 4 >>\nstream\nabcd\nendstream",
+        ],
+    );
+    assert_eq!(font_rules(&document, &part_1()), [FontRule::CidToGidMap]);
+}
+
+/// ISO 14289-1 section 7.21.6: a non-symbolic `TrueType` font names `MacRomanEncoding` or
+/// `WinAnsiEncoding` and its `Differences` only Adobe Glyph List names; a symbolic one states no
+/// `Encoding`. Section 7.21.7: the symbolic one, under no exemption, owes a `ToUnicode` `CMap`.
+#[test]
+fn truetype_encodings_and_the_to_unicode_they_owe_are_read() {
+    let document = with_fonts(
+        &[
+            "<< /Type /Font /Subtype /TrueType /BaseFont /A /FontDescriptor 9 0 R \
+             /Encoding /WinAnsiEncoding >>",
+            "<< /Type /Font /Subtype /TrueType /BaseFont /B /FontDescriptor 9 0 R \
+             /Encoding << /BaseEncoding /StandardEncoding /Differences [65 /A /myglyph] >> >>",
+            "<< /Type /Font /Subtype /TrueType /BaseFont /C /FontDescriptor 10 0 R \
+             /Encoding /StandardEncoding >>",
+        ],
+        &[
+            "<< /Type /FontDescriptor /FontName /A /Flags 32 >>",
+            "<< /Type /FontDescriptor /FontName /C /Flags 4 >>",
+        ],
+    );
+    assert_eq!(
+        font_rules(&document, &part_1()),
+        [
+            FontRule::TrueTypeEncoding,
+            FontRule::Differences("myglyph".to_owned()),
+            FontRule::SymbolicEncoding,
+            FontRule::ToUnicodeAbsent,
+        ]
+    );
+}
+
+/// ISO 14289-1 section 7.21.7: "The Unicode values specified in the ToUnicode CMap shall all be
+/// greater than zero (0), but not equal to either U+FEFF or U+FFFE."
+#[test]
+fn a_to_unicode_value_of_the_byte_order_mark_is_unmet() {
+    let map = "1 beginbfchar\n<01> <FEFF>\nendbfchar";
+    let stream = format!("<< /Length {} >>\nstream\n{map}\nendstream", map.len());
+    let document = with_fonts(
+        &["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 7 0 R >>"],
+        &[&stream],
+    );
+    assert_eq!(
+        font_rules(&document, &part_1()),
+        [FontRule::ToUnicodeValue('\u{FEFF}')]
+    );
+}
+
+/// The exempt collections differ by part: part 1 section 7.21.7 names Adobe-Korea1, part 2
+/// section 8.4.5.8 Adobe-KR, so an `Identity-H` font over `KR` without a `ToUnicode` owes one in
+/// part 1 alone.
+#[test]
+fn the_exempt_collections_are_each_part_s_own() {
+    let document = with_fonts(
+        &[
+            "<< /Type /Font /Subtype /Type0 /BaseFont /F /Encoding /Identity-H \
+           /DescendantFonts [7 0 R] >>",
+        ],
+        &[
+            "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /F /CIDSystemInfo << /Registry \
+           (Adobe) /Ordering (KR) /Supplement 9 >> >>",
+        ],
+    );
+    assert_eq!(
+        font_rules(&document, &part_1()),
+        [FontRule::ToUnicodeAbsent]
+    );
+    assert_eq!(font_rules(&document, &part_2()), []);
 }

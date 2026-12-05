@@ -127,9 +127,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pdf_font::cmap::CMap;
 use pdf_font::encoding;
 use pdf_font::encoding::SymbolicEncoding;
+use pdf_font::stated::{
+    CidToGidMap, ToUnicodeOwed, TrueTypeEncoding, UseCMap, base_encoding_name, carries_a_program,
+    cid_to_gid_map, cmap_collection, collection_disagreements, descendant, descriptor, is_symbolic,
+    non_symbolic_truetype_encoding, subtype, symbolic_truetype_states_encoding, to_unicode_owed,
+    undefined_cmap, unlisted_differences, unusable_to_unicode_values, use_cmap, write_modes,
+};
+pub use pdf_font::stated::{cmap_is_predefined, owes_a_cid_to_gid_map};
 use pdf_font::tounicode::{Mapping, ToUnicode};
 use pdf_font::{LoadedFont, NOTDEF_GLYPH};
 use pdf_model::structure::ParentTree;
@@ -1189,191 +1195,9 @@ fn named(name: Option<&Name>) -> Option<String> {
     name.map(|name| String::from_utf8_lossy(name.as_bytes()).into_owned())
 }
 
-/// One font dictionary's `/Subtype`.
-fn subtype(document: &Document, font: &Dictionary) -> Option<String> {
-    named(document.get_key(font, "Subtype").as_name())
-}
-
-/// The descendant `CIDFont` of a composite font, with the object it is where it is one.
-///
-/// ISO 32000-2 §9.7.6.1's Table 119 makes `/DescendantFonts` "a one-element array", so the first
-/// element is the whole of it; [`descendant_fonts_holds_one_cidfont`] reports a font where it is
-/// not.
-fn descendant(document: &Document, font: &Dictionary) -> Option<(Option<ObjectId>, Dictionary)> {
-    let Object::Array(fonts) = document.get_key(font, "DescendantFonts") else {
-        return None;
-    };
-    let first = fonts.first()?;
-    let id = first.as_reference();
-    match document.resolve(first) {
-        Object::Dictionary(dict) => Some((id, dict)),
-        _ => None,
-    }
-}
-
-/// A font dictionary's `/FontDescriptor`.
-fn descriptor(document: &Document, font: &Dictionary) -> Option<Dictionary> {
-    match document.get_key(font, "FontDescriptor") {
-        Object::Dictionary(dict) => Some(dict),
-        _ => None,
-    }
-}
-
-/// Whether a font descriptor carries an embedded font program.
-///
-/// ISO 32000-2 §9.8.1's Table 120 gives the three keys — `/FontFile` for Type 1, `/FontFile2`
-/// for TrueType, `/FontFile3` for the CFF and `OpenType` shapes — and the sentence under that
-/// table is where the exclusivity is stated:
-///
-/// > At most, only one of the `FontFile` , `FontFile2` , and `FontFile3` entries shall be
-/// > present.
-///
-/// Which *format* each holds is §9.9's Table 124.
-///
-/// **Table 124, not Table 128**: Table 128 is "Entries in a Type 1 halftone dictionary" — a real
-/// table, in a different clause, about something else — and `tools/conformance` asks whether a
-/// cited table exists, not whether it is the one the sentence is about, so it cannot tell the two
-/// apart.
-///
-/// # Why the value is resolved rather than the key counted
-///
-/// Because §7.3.7 says a key written with nothing behind it is not a key at all:
-///
-/// > A dictionary entry whose value is null (see 7.3.9, "Null object") shall be treated the same
-/// > as if the entry does not exist.
-///
-/// and §7.3.10 puts a dangling reference in the same place:
-///
-/// > An indirect reference to an undefined object shall not be considered an error by a PDF
-/// > processor; it shall be treated as a reference to the null object.
-///
-/// So `/FontFile3 19 0 R` where object 19 is `null` states no font program, and a rule that
-/// counted the key would report the file as embedding one. The corpus's
-/// `6-2-11-4-1-t01-fail-a` is exactly that construction, and the fault it carries is
-/// [`font_programs_embedded`]'s.
-fn carries_a_program(document: &Document, descriptor: &Dictionary) -> bool {
-    ["FontFile", "FontFile2", "FontFile3"]
-        .iter()
-        .any(|key| states(document, descriptor, key))
-}
-
-/// Whether the descriptor's flags say the font is symbolic, where they say anything at all.
-///
-/// ISO 32000-2 §9.8.2's Table 121 puts `Symbolic` at bit position 3 and `Nonsymbolic` at bit
-/// position 6 and requires that exactly one of them be set; the clause then settles which one a
-/// reader is to trust:
-///
-/// > A PDF processor should always check the Symbolic flag to determine whether the state is
-/// > Symbolic or NonSymbolic.
-///
-/// `None` where there is no descriptor or no `/Flags`, because a rule that starts "for all
-/// symbolic TrueType fonts" cannot be applied to a font whose file never said which it is.
-///
-/// The word itself is [`pdf_font::descriptor_flags`]'s, the one reading of `/Flags` in this tree:
-/// a negative or over-wide integer, which §9.8.2's unsigned 32-bit word excludes, is every bit
-/// clear. Such a font is therefore judged non-symbolic, because that is how a reader of this tree
-/// draws it; passing the rules over instead would leave a font that is drawn through a base
-/// encoding judged by neither of section 6.2.11.6's encoding rules.
-fn is_symbolic(document: &Document, font: &Dictionary) -> Option<bool> {
-    /// Table 121's bit position 3, counting from one as the specification does.
-    const SYMBOLIC: u32 = 1 << 2;
-
-    let descriptor = descriptor(document, font)?;
-    // Absent, or not an integer at all: the file never said which the font is.
-    document.get_key(&descriptor, "Flags").as_integer()?;
-    Some(pdf_font::descriptor_flags(document, &descriptor) & SYMBOLIC != 0)
-}
-
-/// The encoding a simple font names, whether directly or through an encoding dictionary.
-///
-/// ISO 32000-2 §9.6.5.1 lets `/Encoding` be a predefined encoding's name or a dictionary whose
-/// `/BaseEncoding` names one, and every rule below that mentions a named encoding means either
-/// spelling.
-fn base_encoding_name(document: &Document, font: &Dictionary) -> Option<String> {
-    match document.get_key(font, "Encoding") {
-        Object::Name(name) => named(Some(&name)),
-        Object::Dictionary(dict) => named(document.get_key(&dict, "BaseEncoding").as_name()),
-        _ => None,
-    }
-}
-
 // --------------------------------------------------------------------------------------------
 // 6.2.11.3 / 6.2.10.3 — composite fonts.
 // --------------------------------------------------------------------------------------------
-
-/// ISO 32000-2 §9.7.5.2's Table 116, the `CMaps` a file may name instead of embedding.
-///
-/// Held as the standard prints it rather than as the set of `CMap` files Adobe publishes, which
-/// is `CLAUDE.md` principle 5 at work: the rule says "except those listed in" the table, so the
-/// table is the exemption and anything else is a `CMap` the file has to embed.
-///
-/// **The part 2 caveat is the one `crate::Part::Two` states generally.** Part 2's rule names
-/// ISO 32000-1's Table 118, and this tree carries ISO 32000-2; the two lists agree name for
-/// name as far as the later edition can show, and a name the earlier table listed and this one
-/// does not would be reported here as unembedded when it is exempt.
-static PREDEFINED_CMAPS: &[&str] = &[
-    "GB-EUC-H",
-    "GB-EUC-V",
-    "GBpc-EUC-H",
-    "GBpc-EUC-V",
-    "GBK-EUC-H",
-    "GBK-EUC-V",
-    "GBKp-EUC-H",
-    "GBKp-EUC-V",
-    "GBK2K-H",
-    "GBK2K-V",
-    "UniGB-UCS2-H",
-    "UniGB-UCS2-V",
-    "UniGB-UTF16-H",
-    "UniGB-UTF16-V",
-    "B5pc-H",
-    "B5pc-V",
-    "HKscs-B5-H",
-    "HKscs-B5-V",
-    "ETen-B5-H",
-    "ETen-B5-V",
-    "ETenms-B5-H",
-    "ETenms-B5-V",
-    "CNS-EUC-H",
-    "CNS-EUC-V",
-    "UniCNS-UCS2-H",
-    "UniCNS-UCS2-V",
-    "UniCNS-UTF16-H",
-    "UniCNS-UTF16-V",
-    "83pv-RKSJ-H",
-    "90ms-RKSJ-H",
-    "90ms-RKSJ-V",
-    "90msp-RKSJ-H",
-    "90msp-RKSJ-V",
-    "90pv-RKSJ-H",
-    "Add-RKSJ-H",
-    "Add-RKSJ-V",
-    "EUC-H",
-    "EUC-V",
-    "Ext-RKSJ-H",
-    "Ext-RKSJ-V",
-    "H",
-    "V",
-    "UniJIS-UCS2-H",
-    "UniJIS-UCS2-V",
-    "UniJIS-UCS2-HW-H",
-    "UniJIS-UCS2-HW-V",
-    "UniJIS-UTF16-H",
-    "UniJIS-UTF16-V",
-    "KSC-EUC-H",
-    "KSC-EUC-V",
-    "KSCms-UHC-H",
-    "KSCms-UHC-V",
-    "KSCms-UHC-HW-H",
-    "KSCms-UHC-HW-V",
-    "KSCpc-EUC-H",
-    "UniKS-UCS2-H",
-    "UniKS-UCS2-V",
-    "UniKS-UTF16-H",
-    "UniKS-UTF16-V",
-    "Identity-H",
-    "Identity-V",
-];
 
 /// ISO 19005-2 section 6.2.11.3.1, ISO 19005-4 section 6.2.10.3.1, as the PDF/A working group's
 /// agreed erratum corrects them.
@@ -1410,30 +1234,21 @@ fn cid_system_info_agrees_with_the_cmap(exam: &Examination<'_>, findings: &mut F
         if subtype(document, font).as_deref() != Some("Type0") {
             return;
         }
-        let Some(stated) = cmap_collection(document, font) else {
-            return;
-        };
-        let Some((_, cid_font)) = descendant(document, font) else {
+        for key in collection_disagreements(document, font) {
+            findings.record(
+                site.place_named(key),
+                format!("the CMap and its CIDFont state different {key} strings"),
+            );
+        }
+        let (Some((_, _, Some(stated))), Some((_, cid_font))) =
+            (cmap_collection(document, font), descendant(document, font))
+        else {
             return;
         };
         let Object::Dictionary(used) = document.get_key(&cid_font, "CIDSystemInfo") else {
             return;
         };
-        let text = |key: &str| document.get_key(&used, key).as_string().map(<[u8]>::to_vec);
-        for (key, one) in [("Registry", &stated.0), ("Ordering", &stated.1)] {
-            let (Some(one), Some(other)) = (one, text(key)) else {
-                continue;
-            };
-            if *one != other {
-                findings.record(
-                    site.place_named(key),
-                    format!("the CMap and its CIDFont state different {key} strings"),
-                );
-            }
-        }
-        let (Some(stated), Some(used)) =
-            (stated.2, document.get_key(&used, "Supplement").as_integer())
-        else {
+        let Some(used) = document.get_key(&used, "Supplement").as_integer() else {
             return;
         };
         // Where the two differ the direction decides the row, and the direction is erratum #77's,
@@ -1454,42 +1269,6 @@ fn cid_system_info_agrees_with_the_cmap(exam: &Examination<'_>, findings: &mut F
     });
 }
 
-/// A `CIDSystemInfo`'s `Registry`, `Ordering` and `Supplement`, each where it is stated.
-type StatedCollection = (Option<Vec<u8>>, Option<Vec<u8>>, Option<i64>);
-
-/// The `Registry`, `Ordering` and `Supplement` a `Type0` font's `CMap` states: an embedded one's
-/// in its stream's `/CIDSystemInfo`, a predefined one's in its own program; `None` for an identity
-/// `CMap`, which the clause exempts, and for a `CMap` stating no `CIDSystemInfo` this can read.
-fn cmap_collection(document: &Document, font: &Dictionary) -> Option<StatedCollection> {
-    match document.get_key(font, "Encoding") {
-        Object::Stream(cmap) => {
-            let Object::Dictionary(stated) = document.get_key(&cmap.dict, "CIDSystemInfo") else {
-                return None;
-            };
-            let text = |key: &str| {
-                document
-                    .get_key(&stated, key)
-                    .as_string()
-                    .map(<[u8]>::to_vec)
-            };
-            Some((
-                text("Registry"),
-                text("Ordering"),
-                document.get_key(&stated, "Supplement").as_integer(),
-            ))
-        }
-        Object::Name(name) => {
-            let name = name.as_str()?;
-            if matches!(name, "Identity-H" | "Identity-V") {
-                return None;
-            }
-            let (registry, ordering, supplement) = pdf_font::predefined::collection(name)?;
-            Some((Some(registry), Some(ordering), Some(supplement)))
-        }
-        _ => None,
-    }
-}
-
 /// ISO 19005-2 section 6.2.11.3.2, ISO 19005-4 section 6.2.10.3.2.
 ///
 /// The base standard makes `/CIDToGIDMap` optional with a default of `Identity`; both parts of
@@ -1501,32 +1280,21 @@ fn cid_to_gid_map_present(exam: &Examination<'_>, findings: &mut Findings) {
         if !owes_a_cid_to_gid_map(document, font) {
             return;
         }
-        match document.get_key(font, "CIDToGIDMap") {
-            Object::Stream(_) => {}
-            Object::Name(name) if name.as_bytes() == b"Identity" => {}
-            Object::Null => findings.record(
+        match cid_to_gid_map(document, font) {
+            CidToGidMap::Stated => {}
+            CidToGidMap::Absent => findings.record(
                 site.place_named("CIDToGIDMap"),
                 "an embedded Type 2 CIDFont states no CIDToGIDMap",
             ),
-            other => findings.record(
+            CidToGidMap::Other(kind) => findings.record(
                 site.place_named("CIDToGIDMap"),
                 format!(
-                    "an embedded Type 2 CIDFont's CIDToGIDMap is {}, which is neither a stream \
-                     nor the name Identity",
-                    other.type_name()
+                    "an embedded Type 2 CIDFont's CIDToGIDMap is {kind}, which is neither a stream \
+                     nor the name Identity"
                 ),
             ),
         }
     });
-}
-
-/// Whether a font is the one `fonts/cid-to-gid-map-present` asks the entry of: a Type 2
-/// `CIDFont` whose descriptor carries a program.
-#[must_use]
-pub fn owes_a_cid_to_gid_map(document: &Document, font: &Dictionary) -> bool {
-    subtype(document, font).as_deref() == Some("CIDFontType2")
-        && descriptor(document, font)
-            .is_some_and(|descriptor| carries_a_program(document, &descriptor))
 }
 
 /// The object each embedded Type 2 `CIDFont` is written in, for every one written directly inside
@@ -1579,17 +1347,6 @@ pub fn direct_fonts_stating_no_font_type(
     out
 }
 
-/// Whether a `CMap` name is one ISO 19005's section on `CMaps` lets a file use without embedding.
-///
-/// ISO 19005-2 section 6.2.11.3.3 and ISO 19005-4 section 6.2.10.3.3 name the base standard's
-/// list of predefined `CMaps`, which is the list `cmap_embedded_or_predefined` reads, and the
-/// same sentence limits what any `CMap` may build on to that list. A converter embedding one has
-/// to ask both questions of the same list, which is why it is exported rather than copied.
-#[must_use]
-pub fn cmap_is_predefined(name: &str) -> bool {
-    PREDEFINED_CMAPS.contains(&name)
-}
-
 /// Every composite font whose `/Encoding` names a `CMap` the file neither embeds nor may name.
 ///
 /// `cmap_embedded_or_predefined`'s population read as a list, font object and `CMap` name, so a
@@ -1614,7 +1371,7 @@ pub fn fonts_naming_an_undefined_cmap(
             return;
         };
         if let Some(name) = named(Some(&name))
-            && !PREDEFINED_CMAPS.contains(&name.as_str())
+            && !cmap_is_predefined(&name)
         {
             out.push((id, name));
         }
@@ -1668,18 +1425,9 @@ pub fn cid_fonts_above_their_cmaps(
 fn cmap_embedded_or_predefined(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     for_each_font(exam, |site, font| {
-        if subtype(document, font).as_deref() != Some("Type0") {
-            return;
-        }
-        let Object::Name(name) = document.get_key(font, "Encoding") else {
-            // A stream is an embedded CMap and satisfies the rule; anything else is a font the
-            // base standard already rejects, and saying so is not this requirement's job.
-            return;
-        };
-        let Some(name) = named(Some(&name)) else {
-            return;
-        };
-        if !PREDEFINED_CMAPS.contains(&name.as_str()) {
+        // A stream is an embedded CMap and satisfies the rule; anything else is a font the base
+        // standard already rejects, and saying so is not this requirement's job.
+        if let Some(name) = undefined_cmap(document, font) {
             findings.record(
                 site.place_named(name.clone()),
                 format!(
@@ -1710,20 +1458,13 @@ fn cmap_uses_only_predefined_cmaps(exam: &Examination<'_>, findings: &mut Findin
         if named(document.get_key(&stream.dict, "Type").as_name()).as_deref() != Some("CMap") {
             continue;
         }
-        match document.get_key(&stream.dict, "UseCMap") {
-            Object::Null => {}
-            Object::Name(name) => {
-                let Some(name) = named(Some(&name)) else {
-                    continue;
-                };
-                if !PREDEFINED_CMAPS.contains(&name.as_str()) {
-                    findings.record(
-                        Where::object(id).named(name.clone()),
-                        format!("an embedded CMap builds on {name}, which is not predefined"),
-                    );
-                }
-            }
-            _ => findings.record(
+        match use_cmap(document, &stream.dict) {
+            UseCMap::Permitted => {}
+            UseCMap::Unpredefined(name) => findings.record(
+                Where::object(id).named(name.clone()),
+                format!("an embedded CMap builds on {name}, which is not predefined"),
+            ),
+            UseCMap::Embedded => findings.record(
                 Where::object(id).named("UseCMap"),
                 "an embedded CMap builds on another embedded CMap rather than a predefined one",
             ),
@@ -1760,15 +1501,10 @@ fn embedded_cmap_states_its_own_write_mode(exam: &Examination<'_>, findings: &mu
         if named(document.get_key(&stream.dict, "Type").as_name()).as_deref() != Some("CMap") {
             continue;
         }
-        let Some(bytes) = document.decoded_stream_data(&stream) else {
-            // A stream this tree cannot decode is not a stream whose write mode disagrees.
+        // A stream this tree cannot decode is not a stream whose write mode disagrees.
+        let Some((stated, programs)) = write_modes(document, &stream) else {
             continue;
         };
-        let stated = document
-            .get_key(&stream.dict, "WMode")
-            .as_integer()
-            .unwrap_or(0);
-        let programs = i64::from(CMap::parse(&bytes, None).wmode());
         if stated != programs {
             findings.record(
                 Where::object(id).named("WMode"),
@@ -3460,21 +3196,16 @@ fn vertical_metrics_agree_with_the_program(exam: &Examination<'_>, findings: &mu
 fn non_symbolic_truetype_uses_a_standard_encoding(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     for_each_font(exam, |site, font| {
-        if subtype(document, font).as_deref() != Some("TrueType")
-            || is_symbolic(document, font) != Some(false)
-        {
-            return;
-        }
-        match base_encoding_name(document, font).as_deref() {
-            Some("MacRomanEncoding" | "WinAnsiEncoding") => {}
-            Some(other) => findings.record(
-                site.place_named(other.to_owned()),
+        match non_symbolic_truetype_encoding(document, font) {
+            None | Some(TrueTypeEncoding::Standard) => {}
+            Some(TrueTypeEncoding::Other(other)) => findings.record(
+                site.place_named(other.clone()),
                 format!(
                     "a non-symbolic TrueType font's encoding is {other} rather than \
                      MacRomanEncoding or WinAnsiEncoding"
                 ),
             ),
-            None => findings.record(
+            Some(TrueTypeEncoding::Unstated) => findings.record(
                 site.place_named("Encoding"),
                 "a non-symbolic TrueType font names neither MacRomanEncoding nor \
                  WinAnsiEncoding",
@@ -3487,12 +3218,7 @@ fn non_symbolic_truetype_uses_a_standard_encoding(exam: &Examination<'_>, findin
 fn symbolic_truetype_states_no_encoding(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     for_each_font(exam, |site, font| {
-        if subtype(document, font).as_deref() != Some("TrueType")
-            || is_symbolic(document, font) != Some(true)
-        {
-            return;
-        }
-        if states(document, font, "Encoding") {
+        if symbolic_truetype_states_encoding(document, font) {
             findings.record(
                 site.place_named("Encoding"),
                 "a symbolic TrueType font states an Encoding entry",
@@ -3526,35 +3252,14 @@ fn non_symbolic_truetype_differences_are_listed_names(
 ) {
     let document = exam.document;
     for_each_font(exam, |site, font| {
-        if subtype(document, font).as_deref() != Some("TrueType")
-            || is_symbolic(document, font) != Some(false)
-        {
-            return;
-        }
-        let encoding = document.get_key(font, "Encoding");
-        let Some(encoding) = encoding.as_dict() else {
-            return;
-        };
-        let differences = document.get_key(encoding, "Differences");
-        let Some(items) = differences.as_array() else {
-            return;
-        };
-        for item in items {
-            let Object::Name(name) = document.resolve(item) else {
-                continue;
-            };
-            let Some(name) = named(Some(&name)) else {
-                continue;
-            };
-            if !encoding::is_listed(&name) {
-                findings.record(
-                    site.place_named(name.clone()),
-                    format!(
-                        "a non-symbolic TrueType font's Differences array names /{name}, which \
-                         the Adobe Glyph List does not hold"
-                    ),
-                );
-            }
+        for name in unlisted_differences(document, font) {
+            findings.record(
+                site.place_named(name.clone()),
+                format!(
+                    "a non-symbolic TrueType font's Differences array names /{name}, which \
+                     the Adobe Glyph List does not hold"
+                ),
+            );
         }
     });
 }
@@ -3864,57 +3569,17 @@ fn to_unicode_present(exam: &Examination<'_>, findings: &mut Findings) {
         let Some(subtype) = subtype(document, font) else {
             return;
         };
-        if states(document, font, "ToUnicode") {
-            return;
-        }
-        if matches!(
-            base_encoding_name(document, font).as_deref(),
-            Some("MacRomanEncoding" | "MacExpertEncoding" | "WinAnsiEncoding")
-        ) {
-            return;
-        }
-        match subtype.as_str() {
-            // A TrueType font is exempt when it is non-symbolic, and a font whose descriptor
-            // never said which it is settles nothing either way.
-            "TrueType" => {
-                if is_symbolic(document, font) != Some(true) {
-                    return;
-                }
-            }
-            // A composite font is exempt over four character collections, so the ordering has
-            // to be legible before the exemption can be ruled out.
-            "Type0" => {
-                let Some((_, cid_font)) = descendant(document, font) else {
-                    return;
-                };
-                let Object::Dictionary(info) = document.get_key(&cid_font, "CIDSystemInfo") else {
-                    return;
-                };
-                let Some(ordering) = document
-                    .get_key(&info, "Ordering")
-                    .as_string()
-                    .map(<[u8]>::to_vec)
-                else {
-                    return;
-                };
-                if EXEMPT_ORDERINGS
-                    .iter()
-                    .any(|exempt| exempt.as_bytes() == ordering)
-                {
-                    return;
-                }
-            }
-            // The clause names Type 1 and Type 3; a multiple-master font is a Type 1 font
-            // with interpolated designs (ISO 32000-2 §9.6.3) and its glyph names are Type 1
-            // names, so it takes the same route.
-            "Type1" | "MMType1" | "Type3" => {
+        match to_unicode_owed(document, font, EXEMPT_ORDERINGS) {
+            ToUnicodeOwed::No => return,
+            ToUnicodeOwed::Owed => {}
+            // The clause names Type 1 and Type 3; a multiple-master font is a Type 1 font with
+            // interpolated designs (ISO 32000-2 §9.6.3) and its glyph names are Type 1 names, so
+            // it takes the same route.
+            ToUnicodeOwed::ByReferencedGlyphNames => {
                 if !references_an_unlisted_glyph_name(exam, site, font, &subtype) {
                     return;
                 }
             }
-            // A descendant CIDFont is not a font a content stream selects, and a subtype the
-            // base standard does not define is not one this clause describes.
-            _ => return,
         }
         findings.record(
             site.place_named("ToUnicode"),
@@ -3922,14 +3587,6 @@ fn to_unicode_present(exam: &Examination<'_>, findings: &mut Findings) {
         );
     });
 }
-
-/// The three Unicode values ISO 19005-2 section 6.2.11.7.2 and ISO 19005-4 section 6.2.10.7 forbid.
-///
-/// Zero because the clause asks for values greater than it, and the other two because they are
-/// the byte-order mark and its byte-swapped twin: a `/ToUnicode` destination is UTF-16BE
-/// (ISO 32000-2 §9.10.3), so either of those is a producer having written the mark where the
-/// character belonged.
-static UNUSABLE_VALUES: [char; 3] = ['\u{0}', '\u{FEFF}', '\u{FFFE}'];
 
 /// ISO 19005-2 section 6.2.11.7.2's last sentence, ISO 19005-4 section 6.2.10.7's last sentence.
 ///
@@ -3957,73 +3614,19 @@ static UNUSABLE_VALUES: [char; 3] = ['\u{0}', '\u{FEFF}', '\u{FFFE}'];
 fn to_unicode_values_are_usable(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     for_each_font(exam, |site, font| {
-        let Object::Stream(stream) = document.get_key(font, "ToUnicode") else {
-            return;
-        };
-        let Some(bytes) = document.decoded_stream_data(&stream) else {
-            // A CMap this tree cannot decode is not a CMap whose values are unusable.
-            return;
-        };
-        let map = ToUnicode::parse(&bytes);
         // One finding per offending value rather than per code, because a `bfrange` spanning a
         // hundred codes onto U+0000 is one thing the producer did wrong and not a hundred.
-        let mut reported = [false; UNUSABLE_VALUES.len()];
-        for mapping in map.mappings() {
-            match mapping {
-                Mapping::Single { code, text, .. } => {
-                    for character in text.chars() {
-                        report_unusable_value(site, code, character, &mut reported, findings);
-                    }
-                }
-                Mapping::Span {
-                    low, high, first, ..
-                } => {
-                    // The span runs `first` upwards, one scalar per code, so a forbidden value
-                    // is stated exactly when it lies within that many steps of the first.
-                    let last = first.saturating_add(high.saturating_sub(low));
-                    for &character in &UNUSABLE_VALUES {
-                        let value = u32::from(character);
-                        if value < first || value > last {
-                            continue;
-                        }
-                        let code = low.saturating_add(value.saturating_sub(first));
-                        report_unusable_value(site, code, character, &mut reported, findings);
-                    }
-                }
-            }
+        for (code, character) in unusable_to_unicode_values(document, font) {
+            findings.record(
+                site.place_named("ToUnicode"),
+                format!(
+                    "a ToUnicode CMap maps code {code} to U+{:04X}, which the clause names as a \
+                     placeholder rather than a usable value",
+                    u32::from(character)
+                ),
+            );
         }
     });
-}
-
-/// Records one forbidden value the once, whichever code and statement reached it.
-///
-/// `reported` is per font rather than per document, so two fonts stating U+FEFF are two faults;
-/// the same font stating it for a hundred codes is one.
-fn report_unusable_value(
-    site: FontSite,
-    code: u32,
-    character: char,
-    reported: &mut [bool; UNUSABLE_VALUES.len()],
-    findings: &mut Findings,
-) {
-    let Some(at) = UNUSABLE_VALUES.iter().position(|it| *it == character) else {
-        return;
-    };
-    let Some(seen) = reported.get_mut(at) else {
-        return;
-    };
-    if *seen {
-        return;
-    }
-    *seen = true;
-    findings.record(
-        site.place_named("ToUnicode"),
-        format!(
-            "a ToUnicode CMap maps code {code} to U+{:04X}, which the clause names as a \
-             placeholder rather than a usable value",
-            u32::from(character)
-        ),
-    );
 }
 
 /// Unicode's three Private Use Areas, as inclusive scalar-value bounds.

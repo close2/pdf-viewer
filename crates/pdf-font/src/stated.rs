@@ -1,0 +1,517 @@
+//! What a font dictionary states, read against the font requirements ISO 19005 and ISO 14289
+//! share (ADR 4649).
+//!
+//! ISO 14289-1 section 7.21 and ISO 14289-2 section 8.4.5 repeat ISO 19005-2 section 6.2.11 and
+//! ISO 19005-4 section 6.2.10 almost sentence for sentence: the `CIDSystemInfo` agreement of a
+//! composite font, a Type 2 `CIDFont`'s `CIDToGIDMap`, the `CMaps` a file may name without
+//! embedding them and what an embedded one may build on, a `TrueType` font's encoding, and when a
+//! font owes a `ToUnicode` `CMap` and what that `CMap` may map to. `pdf-archive` judges them for
+//! PDF/A and `pdf_model::pdfua` for PDF/UA, and `pdf-model` sits below `pdf-archive`, so the
+//! reading both ask lives here, beneath both.
+//!
+//! **What is shared is the reading, not the verdict.** Each function answers what one font or
+//! `CMap` dictionary states — typed, so a caller can tell an absent entry from a wrong one — and
+//! leaves to its caller which fonts it is asked of, which clause the answer breaches and how that
+//! is reported: the population differs between the parts (PDF/A's rows are bound by a content
+//! walk the archive owns), and so do the clause numbers and a few of the rules' edges.
+#![expect(
+    clippy::doc_markdown,
+    reason = "the module quotes ISO 32000-2 and ISO 14289-1 verbatim, and a backtick inside a \
+              quotation would make it something other than the standard's words"
+)]
+
+use pdf_syntax::{Dictionary, Document, Object, ObjectId};
+
+use crate::cmap::CMap;
+use crate::tounicode::{Mapping, ToUnicode};
+
+/// ISO 32000-2 §9.7.5.2's Table 116, the `CMaps` a file may name instead of embedding.
+///
+/// Held as the standard prints it rather than as the set of `CMap` files Adobe publishes, which
+/// is `CLAUDE.md` principle 5 at work: the rule says "except those listed in" the table, so the
+/// table is the exemption and anything else is a `CMap` the file has to embed.
+///
+/// **The part 2 caveat is the one `pdf_archive`'s `Part::Two` states generally.** Part 2's rule names
+/// ISO 32000-1's Table 118, and this tree carries ISO 32000-2; the two lists agree name for
+/// name as far as the later edition can show, and a name the earlier table listed and this one
+/// does not would be reported here as unembedded when it is exempt.
+pub static PREDEFINED_CMAPS: &[&str] = &[
+    "GB-EUC-H",
+    "GB-EUC-V",
+    "GBpc-EUC-H",
+    "GBpc-EUC-V",
+    "GBK-EUC-H",
+    "GBK-EUC-V",
+    "GBKp-EUC-H",
+    "GBKp-EUC-V",
+    "GBK2K-H",
+    "GBK2K-V",
+    "UniGB-UCS2-H",
+    "UniGB-UCS2-V",
+    "UniGB-UTF16-H",
+    "UniGB-UTF16-V",
+    "B5pc-H",
+    "B5pc-V",
+    "HKscs-B5-H",
+    "HKscs-B5-V",
+    "ETen-B5-H",
+    "ETen-B5-V",
+    "ETenms-B5-H",
+    "ETenms-B5-V",
+    "CNS-EUC-H",
+    "CNS-EUC-V",
+    "UniCNS-UCS2-H",
+    "UniCNS-UCS2-V",
+    "UniCNS-UTF16-H",
+    "UniCNS-UTF16-V",
+    "83pv-RKSJ-H",
+    "90ms-RKSJ-H",
+    "90ms-RKSJ-V",
+    "90msp-RKSJ-H",
+    "90msp-RKSJ-V",
+    "90pv-RKSJ-H",
+    "Add-RKSJ-H",
+    "Add-RKSJ-V",
+    "EUC-H",
+    "EUC-V",
+    "Ext-RKSJ-H",
+    "Ext-RKSJ-V",
+    "H",
+    "V",
+    "UniJIS-UCS2-H",
+    "UniJIS-UCS2-V",
+    "UniJIS-UCS2-HW-H",
+    "UniJIS-UCS2-HW-V",
+    "UniJIS-UTF16-H",
+    "UniJIS-UTF16-V",
+    "KSC-EUC-H",
+    "KSC-EUC-V",
+    "KSCms-UHC-H",
+    "KSCms-UHC-V",
+    "KSCms-UHC-HW-H",
+    "KSCms-UHC-HW-V",
+    "KSCpc-EUC-H",
+    "UniKS-UCS2-H",
+    "UniKS-UCS2-V",
+    "UniKS-UTF16-H",
+    "UniKS-UTF16-V",
+    "Identity-H",
+    "Identity-V",
+];
+
+/// Whether a `CMap` name is one of [`PREDEFINED_CMAPS`]: a name a file may use without embedding
+/// the `CMap`, and the only names an embedded `CMap` may build on.
+#[must_use]
+pub fn cmap_is_predefined(name: &str) -> bool {
+    PREDEFINED_CMAPS.contains(&name)
+}
+
+/// A name object's bytes as text, where `object` is a name.
+fn name_text(object: &Object) -> Option<String> {
+    object
+        .as_name()
+        .map(|name| String::from_utf8_lossy(name.as_bytes()).into_owned())
+}
+
+/// Whether `dict` states `key`: an entry whose value resolves to the null object states nothing
+/// (ISO 32000-2 §7.3.9).
+fn states(document: &Document, dict: &Dictionary, key: &str) -> bool {
+    !matches!(document.get_key(dict, key), Object::Null)
+}
+
+/// The font dictionary's `/Subtype` (ISO 32000-2 §9.6.2.1, Table 109).
+#[must_use]
+pub fn subtype(document: &Document, font: &Dictionary) -> Option<String> {
+    name_text(&document.get_key(font, "Subtype"))
+}
+
+/// A `Type0` font's descendant `CIDFont` (ISO 32000-2 §9.7.6.1, Table 119's `/DescendantFonts`,
+/// a one-element array), with its object where it is indirect.
+#[must_use]
+pub fn descendant(
+    document: &Document,
+    font: &Dictionary,
+) -> Option<(Option<ObjectId>, Dictionary)> {
+    let Object::Array(fonts) = document.get_key(font, "DescendantFonts") else {
+        return None;
+    };
+    let first = fonts.first()?;
+    let id = first.as_reference();
+    match document.resolve(first) {
+        Object::Dictionary(dict) => Some((id, dict)),
+        _ => None,
+    }
+}
+
+/// The font's `/FontDescriptor` (ISO 32000-2 §9.8.1).
+#[must_use]
+pub fn descriptor(document: &Document, font: &Dictionary) -> Option<Dictionary> {
+    match document.get_key(font, "FontDescriptor") {
+        Object::Dictionary(dict) => Some(dict),
+        _ => None,
+    }
+}
+
+/// Whether a font descriptor carries an embedded program: `/FontFile`, `/FontFile2` or
+/// `/FontFile3` (ISO 32000-2 §9.9, Table 124).
+#[must_use]
+pub fn carries_a_program(document: &Document, descriptor: &Dictionary) -> bool {
+    ["FontFile", "FontFile2", "FontFile3"]
+        .iter()
+        .any(|key| states(document, descriptor, key))
+}
+
+/// Whether the font's descriptor flags it symbolic (ISO 32000-2 §9.8.2, Table 121's bit 3);
+/// `None` where it states no descriptor or no integer `/Flags`, which leaves the question open.
+#[must_use]
+pub fn is_symbolic(document: &Document, font: &Dictionary) -> Option<bool> {
+    const SYMBOLIC: u32 = 1 << 2;
+
+    let descriptor = descriptor(document, font)?;
+    document.get_key(&descriptor, "Flags").as_integer()?;
+    Some(crate::descriptor_flags(document, &descriptor) & SYMBOLIC != 0)
+}
+
+/// The predefined encoding a simple font names: `/Encoding` where it is a name, else the
+/// `/BaseEncoding` of its encoding dictionary (ISO 32000-2 §9.6.5.1, Table 112).
+#[must_use]
+pub fn base_encoding_name(document: &Document, font: &Dictionary) -> Option<String> {
+    match document.get_key(font, "Encoding") {
+        Object::Name(name) => name_text(&Object::Name(name)),
+        Object::Dictionary(dict) => name_text(&document.get_key(&dict, "BaseEncoding")),
+        _ => None,
+    }
+}
+
+/// A `CIDSystemInfo`'s `Registry`, `Ordering` and `Supplement`, each where it is stated
+/// (ISO 32000-2 §9.7.3, Table 114).
+pub type StatedCollection = (Option<Vec<u8>>, Option<Vec<u8>>, Option<i64>);
+
+/// The collection a `CIDSystemInfo` dictionary states.
+fn collection_of(document: &Document, info: &Dictionary) -> StatedCollection {
+    let text = |key: &str| document.get_key(info, key).as_string().map(<[u8]>::to_vec);
+    (
+        text("Registry"),
+        text("Ordering"),
+        document.get_key(info, "Supplement").as_integer(),
+    )
+}
+
+/// The collection a `Type0` font's `CMap` states: an embedded one's in its stream's
+/// `/CIDSystemInfo`, a predefined one's in its own program ([`crate::predefined::collection`]);
+/// `None` for an identity `CMap`, which both families' rule exempts, and for a `CMap` stating no
+/// `CIDSystemInfo` this can read.
+#[must_use]
+pub fn cmap_collection(document: &Document, font: &Dictionary) -> Option<StatedCollection> {
+    match document.get_key(font, "Encoding") {
+        Object::Stream(cmap) => {
+            let Object::Dictionary(stated) = document.get_key(&cmap.dict, "CIDSystemInfo") else {
+                return None;
+            };
+            Some(collection_of(document, &stated))
+        }
+        Object::Name(name) => {
+            let name = name.as_str()?;
+            if matches!(name, "Identity-H" | "Identity-V") {
+                return None;
+            }
+            let (registry, ordering, supplement) = crate::predefined::collection(name)?;
+            Some((Some(registry), Some(ordering), Some(supplement)))
+        }
+        _ => None,
+    }
+}
+
+/// The collection a `Type0` font's descendant `CIDFont` states in its `/CIDSystemInfo`.
+#[must_use]
+pub fn cid_font_collection(document: &Document, font: &Dictionary) -> Option<StatedCollection> {
+    let (_, cid_font) = descendant(document, font)?;
+    let Object::Dictionary(info) = document.get_key(&cid_font, "CIDSystemInfo") else {
+        return None;
+    };
+    Some(collection_of(document, &info))
+}
+
+/// Which of `Registry` and `Ordering` a `Type0` font's `CMap` and `CIDFont` state differently,
+/// where both state it: ISO 32000-2 §9.7.3's compatibility condition,
+///
+/// > In order for a CIDFont and a CMap to be compatible, their Registry and Ordering values
+/// > shall be the same.
+///
+/// which ISO 19005-2 section 6.2.11.3.1 and ISO 14289-1 section 7.21.3.1 make a requirement of
+/// every composite font whose `CMap` is not an identity one. The supplements are left to the
+/// caller: the direction of their comparison is where the families' texts and errata part.
+#[must_use]
+pub fn collection_disagreements(document: &Document, font: &Dictionary) -> Vec<&'static str> {
+    let (Some(stated), Some(used)) = (
+        cmap_collection(document, font),
+        cid_font_collection(document, font),
+    ) else {
+        return Vec::new();
+    };
+    let mut keys = Vec::new();
+    if let (Some(one), Some(other)) = (&stated.0, &used.0)
+        && one != other
+    {
+        keys.push("Registry");
+    }
+    if let (Some(one), Some(other)) = (&stated.1, &used.1)
+        && one != other
+    {
+        keys.push("Ordering");
+    }
+    keys
+}
+
+/// Whether a font is one that owes a `/CIDToGIDMap`: a Type 2 `CIDFont` whose descriptor carries
+/// a program (ISO 19005-2 section 6.2.11.3.2, ISO 14289-1 section 7.21.3.2).
+#[must_use]
+pub fn owes_a_cid_to_gid_map(document: &Document, font: &Dictionary) -> bool {
+    subtype(document, font).as_deref() == Some("CIDFontType2")
+        && descriptor(document, font)
+            .is_some_and(|descriptor| carries_a_program(document, &descriptor))
+}
+
+/// What a `CIDFont` states as its `/CIDToGIDMap` (ISO 32000-2 §9.7.4.2, Table 115).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CidToGidMap {
+    /// A stream, or the name `Identity`: what the clauses ask.
+    Stated,
+    /// No entry.
+    Absent,
+    /// Something else, named by its type.
+    Other(&'static str),
+}
+
+/// The `/CIDToGIDMap` a `CIDFont` states.
+#[must_use]
+pub fn cid_to_gid_map(document: &Document, cid_font: &Dictionary) -> CidToGidMap {
+    match document.get_key(cid_font, "CIDToGIDMap") {
+        Object::Stream(_) => CidToGidMap::Stated,
+        Object::Name(name) if name.as_bytes() == b"Identity" => CidToGidMap::Stated,
+        Object::Null => CidToGidMap::Absent,
+        other => CidToGidMap::Other(other.type_name()),
+    }
+}
+
+/// The `CMap` a `Type0` font names by a name that is not in [`PREDEFINED_CMAPS`], which is a
+/// `CMap` the file neither embeds nor may name (ISO 19005-2 section 6.2.11.3.3, ISO 14289-1
+/// section 7.21.3.3). A stream is an embedded `CMap` and answers `None`.
+#[must_use]
+pub fn undefined_cmap(document: &Document, font: &Dictionary) -> Option<String> {
+    if subtype(document, font).as_deref() != Some("Type0") {
+        return None;
+    }
+    let name = name_text(&document.get_key(font, "Encoding"))?;
+    (!cmap_is_predefined(&name)).then_some(name)
+}
+
+/// What an embedded `CMap`'s `/UseCMap` builds on (ISO 32000-2 §9.7.5.3, Table 118).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UseCMap {
+    /// No `/UseCMap`, or one naming a predefined `CMap`: what the clauses permit.
+    Permitted,
+    /// A name outside [`PREDEFINED_CMAPS`].
+    Unpredefined(String),
+    /// Another embedded `CMap` stream, or anything else that is not a predefined name.
+    Embedded,
+}
+
+/// What the embedded `CMap` whose dictionary is `cmap` builds on, as ISO 19005-2 section 6.2.11.3.3
+/// and ISO 14289-1 section 7.21.3.3 read it: "A CMap shall not reference any other CMap except
+/// those listed in" the base standard's table of predefined ones.
+#[must_use]
+pub fn use_cmap(document: &Document, cmap: &Dictionary) -> UseCMap {
+    match document.get_key(cmap, "UseCMap") {
+        Object::Null => UseCMap::Permitted,
+        Object::Name(name) => match name_text(&Object::Name(name)) {
+            Some(name) if !cmap_is_predefined(&name) => UseCMap::Unpredefined(name),
+            _ => UseCMap::Permitted,
+        },
+        _ => UseCMap::Embedded,
+    }
+}
+
+/// The write mode an embedded `CMap`'s dictionary states (`/WMode`, 0 where absent, ISO 32000-2
+/// Table 118) and the one its program states, where the stream decodes; ISO 19005-2 section
+/// 6.2.11.3.3 and ISO 14289-1 section 7.21.3.3 ask the two to be identical.
+#[must_use]
+pub fn write_modes(document: &Document, cmap: &pdf_syntax::Stream) -> Option<(i64, i64)> {
+    let bytes = document.decoded_stream_data(cmap)?;
+    // not a repair: ISO 32000-2 Table 118 gives an absent `/WMode` the default 0.
+    let stated = document
+        .get_key(&cmap.dict, "WMode")
+        .as_integer()
+        .unwrap_or(0);
+    Some((stated, i64::from(CMap::parse(&bytes, None).wmode())))
+}
+
+/// What a non-symbolic `TrueType` font states as its encoding, against ISO 19005-2 section
+/// 6.2.11.6's and ISO 14289-1 section 7.21.6's "either MacRomanEncoding or WinAnsiEncoding".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrueTypeEncoding {
+    /// `MacRomanEncoding` or `WinAnsiEncoding`, as `/Encoding` or as its `/BaseEncoding`.
+    Standard,
+    /// Another predefined name.
+    Other(String),
+    /// Neither `/Encoding` nor `/BaseEncoding` names one.
+    Unstated,
+}
+
+/// The encoding of `font` where it is a non-symbolic `TrueType` font, and `None` where it is not
+/// one — another subtype, a symbolic one, or one whose descriptor never says which.
+#[must_use]
+pub fn non_symbolic_truetype_encoding(
+    document: &Document,
+    font: &Dictionary,
+) -> Option<TrueTypeEncoding> {
+    if subtype(document, font).as_deref() != Some("TrueType")
+        || is_symbolic(document, font) != Some(false)
+    {
+        return None;
+    }
+    Some(match base_encoding_name(document, font) {
+        Some(name) if matches!(name.as_str(), "MacRomanEncoding" | "WinAnsiEncoding") => {
+            TrueTypeEncoding::Standard
+        }
+        Some(other) => TrueTypeEncoding::Other(other),
+        None => TrueTypeEncoding::Unstated,
+    })
+}
+
+/// Whether `font` is a symbolic `TrueType` font that states an `/Encoding`, which ISO 19005-2
+/// section 6.2.11.6 and ISO 14289-1 section 7.21.6 forbid.
+#[must_use]
+pub fn symbolic_truetype_states_encoding(document: &Document, font: &Dictionary) -> bool {
+    subtype(document, font).as_deref() == Some("TrueType")
+        && is_symbolic(document, font) == Some(true)
+        && states(document, font, "Encoding")
+}
+
+/// The names a non-symbolic `TrueType` font's `/Differences` array states that the Adobe Glyph
+/// List does not list ([`crate::encoding::is_listed`], ADR 2540): the first of the two conditions
+/// ISO 19005-2 section 6.2.11.6 and ISO 14289-1 section 7.21.6 put on such an array. Empty for any
+/// other font.
+#[must_use]
+pub fn unlisted_differences(document: &Document, font: &Dictionary) -> Vec<String> {
+    if non_symbolic_truetype_encoding(document, font).is_none() {
+        return Vec::new();
+    }
+    let encoding = document.get_key(font, "Encoding");
+    let Some(encoding) = encoding.as_dict() else {
+        return Vec::new();
+    };
+    let differences = document.get_key(encoding, "Differences");
+    let Some(items) = differences.as_array() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| name_text(&document.resolve(item)))
+        .filter(|name| !crate::encoding::is_listed(name))
+        .collect()
+}
+
+/// Whether a font owes a `/ToUnicode` `CMap`, as far as its dictionary decides it, under the
+/// exemptions ISO 19005-2 section 6.2.11.7.2 and ISO 14289-1 section 7.21.7 share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToUnicodeOwed {
+    /// It states one, or its dictionary meets an exemption, or it is no font the rule describes.
+    No,
+    /// It states none and its dictionary meets no exemption.
+    Owed,
+    /// A Type 1, multiple-master or Type 3 font stating none: the exemption turns on the names of
+    /// the glyphs a content stream references, which a dictionary cannot say.
+    ByReferencedGlyphNames,
+}
+
+/// Whether `font` owes a `/ToUnicode` by its dictionary: a predefined `MacRomanEncoding`,
+/// `MacExpertEncoding` or `WinAnsiEncoding`; a non-symbolic `TrueType` font (and one whose
+/// descriptor never says which); a `Type0` font whose `CIDFont`'s ordering is among
+/// `exempt_orderings` (each family names its own Adobe collections) or is not legible.
+#[must_use]
+pub fn to_unicode_owed(
+    document: &Document,
+    font: &Dictionary,
+    exempt_orderings: &[&str],
+) -> ToUnicodeOwed {
+    let Some(subtype) = subtype(document, font) else {
+        return ToUnicodeOwed::No;
+    };
+    if states(document, font, "ToUnicode")
+        || matches!(
+            base_encoding_name(document, font).as_deref(),
+            Some("MacRomanEncoding" | "MacExpertEncoding" | "WinAnsiEncoding")
+        )
+    {
+        return ToUnicodeOwed::No;
+    }
+    match subtype.as_str() {
+        "TrueType" if is_symbolic(document, font) == Some(true) => ToUnicodeOwed::Owed,
+        "Type0" => {
+            let Some((_, Some(ordering), _)) = cid_font_collection(document, font) else {
+                return ToUnicodeOwed::No;
+            };
+            if exempt_orderings
+                .iter()
+                .any(|exempt| exempt.as_bytes() == ordering)
+            {
+                ToUnicodeOwed::No
+            } else {
+                ToUnicodeOwed::Owed
+            }
+        }
+        "Type1" | "MMType1" | "Type3" => ToUnicodeOwed::ByReferencedGlyphNames,
+        _ => ToUnicodeOwed::No,
+    }
+}
+
+/// The three Unicode values ISO 19005-2 section 6.2.11.7.2 and ISO 14289-1 section 7.21.7 forbid
+/// in a `ToUnicode` `CMap`: zero, and the byte-order mark and its byte-swapped twin.
+pub static UNUSABLE_VALUES: [char; 3] = ['\u{0}', '\u{FEFF}', '\u{FFFE}'];
+
+/// Each forbidden value a font's `/ToUnicode` `CMap` maps a code to, once per value, with the
+/// first code mapped to it; empty where the font states no `CMap` this tree can decode.
+#[must_use]
+pub fn unusable_to_unicode_values(document: &Document, font: &Dictionary) -> Vec<(u32, char)> {
+    let Object::Stream(stream) = document.get_key(font, "ToUnicode") else {
+        return Vec::new();
+    };
+    let Some(bytes) = document.decoded_stream_data(&stream) else {
+        return Vec::new();
+    };
+    let map = ToUnicode::parse(&bytes);
+    let mut found: Vec<(u32, char)> = Vec::new();
+    let mut note = |code: u32, character: char| {
+        if UNUSABLE_VALUES.contains(&character) && !found.iter().any(|(_, seen)| *seen == character)
+        {
+            found.push((code, character));
+        }
+    };
+    for mapping in map.mappings() {
+        match mapping {
+            Mapping::Single { code, text, .. } => {
+                for character in text.chars() {
+                    note(code, character);
+                }
+            }
+            Mapping::Span {
+                low, high, first, ..
+            } => {
+                // The span runs `first` upwards, one scalar per code, so a forbidden value is
+                // stated exactly when it lies within that many steps of the first.
+                let last = first.saturating_add(high.saturating_sub(low));
+                for &character in &UNUSABLE_VALUES {
+                    let value = u32::from(character);
+                    if value >= first && value <= last {
+                        note(low.saturating_add(value.saturating_sub(first)), character);
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests;

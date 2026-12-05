@@ -58,10 +58,14 @@ use pdf_syntax::{Dictionary, Document, Name as PdfName, Object, ObjectId, Stream
 use crate::xmp::{self, PDFUAID, Xmp};
 
 mod filing;
+mod fonts;
 mod language;
 mod nesting;
+mod tables;
 
 pub use filing::{Unfiled, file_annotation};
+pub use fonts::FontRule;
+pub use tables::TableBreach;
 
 /// The four properties of ISO 14289-1's Table 1 and ISO 14289-2's Table 1 together.
 const PROPERTIES: [&str; 4] = ["part", "rev", "amd", "corr"];
@@ -660,6 +664,24 @@ pub enum Unmet {
         /// What of the table's description it departs from.
         breach: &'static str,
     },
+    /// A font or `CMap` a page's resources name breaches one of part 1 section 7.21's or part 2
+    /// section 8.4.5's rules its dictionaries decide (ADR 4650).
+    #[error("the font {font} {rule} (ISO 14289-{part} {})", rule.clause(*part))]
+    Font {
+        /// The part whose clause it is.
+        part: u32,
+        /// The font's object, or the resource name of a direct one.
+        font: String,
+        /// The rule.
+        rule: FontRule,
+    },
+    /// A table's cells overlap, reach past it, or — in part 2 — leave its rows or row groups
+    /// irregular (ADR 4651).
+    #[error("a table {breach}")]
+    Table {
+        /// What the table's grid shows.
+        breach: TableBreach,
+    },
     /// A file specification in `/EmbeddedFiles` lacks an entry the part requires (part 1 section 7.11's
     /// `/F` and `/UF`, part 2 section 8.14.1's `/Desc`), or one a file attachment annotation names
     /// lacks part 2 section 8.9.2.4.10's `/AFRelationship`.
@@ -734,6 +756,8 @@ pub fn check(document: &Document, claim: &Claim) -> Vec<Unmet> {
     if part == 1 {
         nesting::nesting(document, &mut unmet);
     }
+    tables::tables(document, part, &mut unmet);
+    fonts::fonts(document, part, &mut unmet);
     language::language(document, &catalog, part, &mut unmet);
     annotations(document, part, &mut unmet);
     file_specifications(document, &catalog, part, &mut unmet);

@@ -53,6 +53,7 @@ mod sfnt;
 pub mod shaping;
 pub mod standard;
 pub mod standard_metrics;
+pub mod stated;
 pub mod stretch;
 pub mod subset_tag;
 pub mod substitute;
