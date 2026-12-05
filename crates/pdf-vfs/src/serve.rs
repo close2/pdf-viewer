@@ -312,9 +312,10 @@ fn unaffordable(length: usize, limits: &WorkerLimits) -> String {
     }
     format!(
         "a message of {length} bytes is more than this confined worker can hold: its \
-         address-space ceiling is {ceiling} bytes, a message costs {COPIES_OF_AN_ANSWER} copies of \
+         {name} is {ceiling} bytes, a message costs {COPIES_OF_AN_ANSWER} copies of \
          itself beside a page's pixels, so the largest it will read or write is {budget} bytes",
         budget = limits.message_budget,
+        name = limits.confinement.ceiling_name(),
     )
 }
 
