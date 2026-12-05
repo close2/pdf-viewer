@@ -764,3 +764,31 @@ fn the_workers_words_reach_the_terminal_escaped() {
         "every line the event arms print goes through `say!`, whose one `eprintln!` escapes it"
     );
 }
+
+/// ADR 4554: the password the card opened the window's file with is lent to that file's
+/// conversion, and to no other file the window comes to hold.
+#[test]
+fn the_card_s_password_is_lent_to_the_conversion_of_the_file_it_opened() {
+    let directory = beside("archive-password");
+    let source = directory.join("locked.pdf");
+    std::fs::write(&source, b"%PDF-2.0\n").expect("the file");
+    let mut host = a_host();
+    host.path = source;
+    assert!(host.lend_the_password().is_none(), "nothing was typed yet");
+    host.event(Event::PasswordRequired {
+        document: DocumentId(0),
+    });
+    for typed in ["k", "e", "s"] {
+        host.password_key(&Key::Character(typed));
+    }
+    host.password_key(&Key::Named(NamedKey::Enter));
+    assert!(!host.password.shown, "the card was answered");
+    let lent = host.lend_the_password().expect("the password is lent");
+    assert_eq!(lent.reveal(), "kes");
+    host.path = directory.join("other.pdf");
+    assert!(
+        host.lend_the_password().is_none(),
+        "a password is never lent for a file it did not open"
+    );
+    std::fs::remove_dir_all(&directory).expect("remove temporary directory");
+}

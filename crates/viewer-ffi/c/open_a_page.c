@@ -241,6 +241,11 @@ static void convert_to_pdfa(quorra_viewer *viewer)
         return;
     }
     printf("archive: %zu grant(s), %zu line(s), the first: %s\n", granted, lines, line);
+    /* The file and the JSON report, which the worker hands back across the broker (ADR 4553). */
+    size_t json = 0;
+    int32_t json_status = quorra_archived_json(viewer, NULL, 0, &json);
+    printf("archive: %zu byte(s) written, JSON report %s\n", written,
+           json_status == QUORRA_BUFFER_TOO_SMALL && json > 1 ? "present" : "absent");
 }
 
 static void exercise_the_other_half(quorra_viewer *viewer)

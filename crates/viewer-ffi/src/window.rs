@@ -34,6 +34,8 @@
 //! chooser, a script's question and a print let through — are records the caller answers, the
 //! window asking each as every window asks it (ADR 2121).
 
+#[cfg(test)]
+mod archive_tests;
 mod chrome;
 #[cfg(test)]
 mod chrome_tests;

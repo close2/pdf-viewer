@@ -871,3 +871,44 @@ fn an_overflowing_scroll_clip_is_scrolled_by_the_wheel() {
     assert_eq!(app.picture_quad(), Some(quad), "the page did not scroll");
     let _ = std::fs::remove_file(&document);
 }
+
+/// **Shift + A converts in `quorra-transform-worker` and the file beside the document reads back**
+/// (ADRs 4441 and 4555, `doc/questions/A1751`): the grant, the conversion in a process that is
+/// not this window's, its end taken where the window's loop takes a server's answer, and the file
+/// written beside the document opening as a document.
+#[test]
+fn shift_a_converts_in_the_worker_and_the_file_beside_the_document_reads_back() {
+    let directory = temporary("archive");
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).expect("a directory");
+    let document = directory.join("note.pdf");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../doc/PDF20_AN001-BPC.pdf"),
+        &document,
+    )
+    .expect("the application note is copied");
+    let asked = viewer_host::archiving::chosen("2b:as-if-printed").expect("a shipped profile");
+    let mut app = window_on(&document, viewer_host::ReaderWords::default());
+    app.archive = Some(asked.clone());
+    app.modifiers_changed(ModifiersState::SHIFT);
+    app.pressed(&Key::Character("A"));
+    app.modifiers_changed(ModifiersState::empty());
+    // Running, rather than a question on the card: a missing worker is asked about and starts
+    // nothing (ADR 4443), so a conversion running is one in the worker.
+    assert!(app.converter.is_running(), "the grant started a conversion");
+    assert!(app.asked.is_none(), "no question was put");
+    let began = std::time::Instant::now();
+    while app.converter.is_running() {
+        assert!(
+            began.elapsed() < std::time::Duration::from_mins(5),
+            "the conversion did not end"
+        );
+        app.take_the_answers();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let beside = viewer_host::archiving::beside(&document, asked.target);
+    let written = std::fs::read(&beside).expect("the converted file is beside the document");
+    assert!(written.starts_with(b"%PDF-"));
+    pdf_syntax::Document::open(written).expect("the converted file opens as a document");
+    let _ = std::fs::remove_dir_all(&directory);
+}

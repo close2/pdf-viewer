@@ -140,8 +140,9 @@ impl Session {
         let events = self.viewer.handle(command).collect::<Vec<Event>>();
         // A conversion's grant is answered here, whichever call released it — `quorra_archive`,
         // or `quorra_answer` after the ask level's question — because a C caller cannot run
-        // `pdf_transform`'s converter and this library is its host (ADR 1954). On the calling
-        // thread: a caller that wants it elsewhere calls from elsewhere.
+        // `pdf_transform`'s converter and this library is its host (ADR 1954). In the confined
+        // worker every window converts in, waited for on the calling thread: a caller that wants
+        // the wait elsewhere calls from elsewhere, and a missing worker converts nothing (ADR 4553).
         // A copy's grant is kept here for the same reason — `quorra_copy`, or `quorra_answer` after
         // the ask level's question — in the order the one decision every host shares chooses.
         for event in &events {
@@ -151,12 +152,13 @@ impl Session {
                     bytes,
                     asked,
                 } => {
-                    self.archived = Some(viewer_host::archiving::convert(
-                        *document,
-                        bytes.clone(),
-                        asked.clone(),
-                        self.kept.lend(*document),
-                    ));
+                    self.archived =
+                        Some(viewer_host::archiving::Converter::new().convert_and_wait(
+                            *document,
+                            bytes.clone(),
+                            asked.clone(),
+                            self.kept.lend(*document),
+                        ));
                 }
                 Event::Copied {
                     logical,

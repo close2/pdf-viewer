@@ -1036,7 +1036,7 @@ mod tests {
     }
 
     /// `plain` under §7.6.4's standard security handler, with `user` as its user password.
-    fn encrypted(plain: &[u8], user: &str) -> Vec<u8> {
+    pub(super) fn encrypted(plain: &[u8], user: &str) -> Vec<u8> {
         use pdf_syntax::serialize::{
             Access, Assembly, Entropy, Form, Options, Protection, serialize_encrypted,
         };

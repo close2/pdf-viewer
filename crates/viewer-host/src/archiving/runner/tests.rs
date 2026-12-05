@@ -271,3 +271,112 @@ fn a_pass_reaches_the_window_only_at_its_commit() {
         "a pass never committed leaves nothing"
     );
 }
+
+/// The worker as the command line finds it, behind a script that leaves a mark before it becomes
+/// the worker: the mark is the proof that the conversion started the program, and the `exec`
+/// keeps the transport's descriptors, so what runs after it is the worker itself.
+fn a_worker_that_leaves_a_mark(test: &str) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let worker =
+        confined_transport::program_beside_executable(WORKER_PROGRAM, WORKER_PATH_VARIABLE)
+            .expect("the worker is built (`cargo build -p pdf-transform --bins`)");
+    let directory =
+        std::env::temp_dir().join(format!("viewer-host-runner-{}-{test}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("a directory");
+    let mark = directory.join("started");
+    let _ = std::fs::remove_file(&mark);
+    let program = directory.join("quorra-transform-worker");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\necho $$ > '{}'\nexec '{}' \"$@\"\n",
+            mark.display(),
+            worker.display()
+        ),
+    )
+    .expect("the program");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("executable");
+    (program, mark)
+}
+
+/// ADR 4553: the C library's session call converts in the worker too, waited for on the calling
+/// thread, and hands back the file, the report's lines and the JSON with its `profile` field.
+#[test]
+fn a_waited_conversion_runs_in_the_worker_and_hands_back_the_file_lines_and_json() {
+    let (program, mark) = a_worker_that_leaves_a_mark("waited");
+    let worker = Converter::with_worker(program);
+    let converted = worker.convert_and_wait(DocumentId(1), document(), asked(), None);
+    let process: u32 = std::fs::read_to_string(&mark)
+        .expect("the worker was started")
+        .trim()
+        .parse()
+        .expect("a process number");
+    assert_ne!(process, std::process::id());
+    let written = converted.written.as_deref().expect("a file was written");
+    assert!(written.starts_with(b"%PDF-"), "{:#?}", converted.lines);
+    assert!(
+        converted.lines[0].contains("under the profile \"as-if-printed\""),
+        "{:#?}",
+        converted.lines
+    );
+    let json = converted.json.as_deref().expect("the JSON report");
+    assert!(json.contains("\"profile\": \"as-if-printed\""), "{json}");
+    assert!(
+        converted.lines.len() > 1
+            && !converted
+                .lines
+                .iter()
+                .any(|line| line.contains("\"profile\":")),
+        "the human report beside the JSON, not the JSON again: {:#?}",
+        converted.lines
+    );
+}
+
+/// ADR 4553: a missing worker is said and nothing is converted — a library has a caller rather
+/// than a person to accept the unconfined route, so it never takes it.
+#[test]
+fn a_waited_conversion_with_no_worker_converts_nothing_and_says_why() {
+    let missing = Converter::with_worker(PathBuf::from("/nonexistent/quorra-transform-worker"));
+    let converted = missing.convert_and_wait(DocumentId(1), document(), asked(), None);
+    assert!(converted.written.is_none());
+    assert!(converted.json.is_none());
+    let last = converted.lines.last().expect("a line");
+    assert!(
+        last.contains(WORKER_PROGRAM) && last.contains("not found"),
+        "{:#?}",
+        converted.lines
+    );
+}
+
+/// ADR 4554: a document behind §7.6.4.1's user password converts in the worker with the password
+/// it was opened with, which crosses on the descriptor the worker is told of and nowhere else —
+/// and without it the worker's open is refused, as the in-process open is.
+#[test]
+fn an_encrypted_document_converts_in_the_worker_under_its_password() {
+    const PASSWORD: &str = "kestrel-4554";
+    let bytes = super::super::tests::encrypted(&super::super::tests::test_document(), PASSWORD);
+    let converter = Converter::new();
+    let refused = converter.convert_and_wait(DocumentId(1), bytes.clone().into(), asked(), None);
+    assert!(refused.written.is_none(), "{:#?}", refused.lines);
+    let opened = converter.convert_and_wait(
+        DocumentId(1),
+        bytes.into(),
+        asked(),
+        Some(Secret::from(PASSWORD.to_owned())),
+    );
+    // Past the open: ISO 19005-2 section 6.1.3's site is judged only of a file that was decrypted.
+    assert!(
+        opened
+            .lines
+            .iter()
+            .any(|line| line.contains("file-structure/no-encryption")),
+        "{:#?}",
+        opened.lines
+    );
+    assert!(
+        !opened.lines.iter().any(|line| line.contains(PASSWORD))
+            && !opened.json.as_deref().unwrap_or("").contains(PASSWORD),
+        "the password is said nowhere: {:#?}",
+        opened.lines
+    );
+}

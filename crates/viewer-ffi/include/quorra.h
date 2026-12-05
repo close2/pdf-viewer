@@ -140,8 +140,8 @@ extern "C" {
 #define QUORRA_EVENT_MEDIA 28u
 
 /* quorra_archive was granted: Table 22's bit 11 let it through at the reader's level and the
- * conversion to ISO 19005 has run before the call that released it returned. quorra_archived
- * says how it went (ADR 1954). */
+ * conversion to ISO 19005 has run, in the confined worker, before the call that released it
+ * returned. quorra_archived says how it went (ADRs 1954, 4553). */
 #define QUORRA_EVENT_ARCHIVING 29u
 
 /* quorra_opening_list was granted: display the choice field's drop-down list now, and call
@@ -1173,9 +1173,11 @@ int32_t quorra_archive_targets(size_t *count);
 int32_t quorra_archive_target(size_t index, char *out, size_t cap, size_t *needed);
 /* Asks for the focused document as ISO 19005 at `target` (2b, 2u, 2a, 4, 4f, 4e) under a shipped
  * profile. Table 22's bit 11 is asked at the reader's level; where it is granted the conversion
- * runs on the calling thread before this returns (inside quorra_answer at the ask level).
- * QUORRA_OUT_OF_RANGE for a target this converter does not write; a profile it does not ship is
- * said in the report. The file is the caller's to write (ADR 1954). */
+ * runs in quorra-transform-worker, confined, and is waited for on the calling thread before this
+ * returns (inside quorra_answer at the ask level). Where the worker is missing the report's last
+ * line says so and nothing is converted. QUORRA_OUT_OF_RANGE for a target this converter does not
+ * write; a profile it does not ship is said in the report. The file is the caller's to write
+ * (ADRs 1954, 4553). */
 int32_t quorra_archive(quorra_viewer *viewer, const char *target, const char *profile,
                        quorra_events **events);
 /* The last conversion: the file's length, zero where none was written, and its report's lines.
