@@ -1,0 +1,611 @@
+//! One document's print job, as a library: opened, set one setting at a time, its printer chosen
+//! in the system's dialog where a person is there to choose, prepared, its one question put by
+//! whoever has a person to ask, and delivered (RFC 0017 sections 4.1–4.3, ADR 4585).
+//!
+//! ```text
+//!   PrintJob::open ──► set_printer, set_copies, … ──► choose_printer? ──► prepare
+//!                                                                          │
+//!                                     ┌────────────── Prepared::Asking ◄───┤
+//!                                     ▼                                    ▼
+//!                               answer(yes/no) ──────────────────► Prepared::Ready ──► deliver
+//! ```
+//!
+//! **The steps are the executable's, unchanged, and the order is the argument.** Nothing reaches
+//! Windows before every check this tree can make has passed or the reader's level has said to print
+//! anyway: ADR 4340's check 1 on the print display list, ADR 4337's annotation losses, and check
+//! 3's text half on the package as written (ADR 4481). The losses go through
+//! `print_job::job::decide` once for the whole job (ADR 4512), and a Table 22 restriction the
+//! viewer asked about joins the same question (ADR 4569).
+//!
+//! **What a step finds is returned typed, and said in the report as well**: every [`Loss`], every
+//! [`Restriction`] with what was done about it, the [`Question`] as data rather than as a window,
+//! the [`Status`] RFC 0017 section 4.2 numbers, and the [`Stage`] the job has reached, which a host
+//! that runs the job on another thread polls. The report's lines are the executable's output, so
+//! `quorra-print` is this module and a `main` that reads a command line.
+//!
+//! **This module reads a document**, through `viewer-core` under the print intent (ADR 4339), so
+//! it forbids `unsafe` outright; the crate's `abi` module, the only place with the permission, is
+//! handed the package's bytes, the ticket, and names, as before (ADR 4585 point 3).
+#![forbid(unsafe_code)]
+
+mod steps;
+
+use std::num::NonZeroU32;
+use std::time::Duration;
+
+pub use print_job::job::{Level, Loss};
+use viewer_core::Secret;
+
+use crate::{Duplex, Paper, Spooled};
+
+/// How a job ended, or how far it has got without ending: RFC 0017 section 4.2's exit statuses,
+/// and the two this tool adds (ADRs 4527 and 4543). Ordered so that the worst of several jobs is
+/// their maximum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Status {
+    /// 0: spooled, or prepared for a caller that takes the package, with no loss.
+    Printed,
+    /// 1: spooled with losses the reader's `warn` said, or that the reader's answer printed past.
+    Warned,
+    /// 2: usage: an option the job cannot take, a range no page is in, or a step out of order.
+    Usage,
+    /// 3: the document cannot be opened, or needs a password.
+    Unopened,
+    /// 4: refused by a restriction: Table 22's, or the level `on` over a loss.
+    Restricted,
+    /// 5: refused for losses, each named.
+    Refused,
+    /// 7: the printer was not found, or refused the job, or the dry run's file was not written;
+    /// under a wait, the job failed or was cancelled in the queue.
+    Unsent,
+    /// 8: the print dialog was cancelled, so nothing was printed.
+    Cancelled,
+    /// 9: an option RFC 0017 section 6 builds in a later phase, named.
+    NotBuilt,
+    /// 10: under a wait, the ceiling passed with the job still in the queue, its state named.
+    StillQueued,
+}
+
+impl Status {
+    /// The process's exit status, and the number `quorra_print_job_run` answers.
+    #[must_use]
+    pub const fn code(self) -> i32 {
+        match self {
+            Self::Printed => 0,
+            Self::Warned => 1,
+            Self::Usage => 2,
+            Self::Unopened => 3,
+            Self::Restricted => 4,
+            Self::Refused => 5,
+            Self::Unsent => 7,
+            Self::Cancelled => 8,
+            Self::NotBuilt => 9,
+            Self::StillQueued => 10,
+        }
+    }
+}
+
+/// Why a job stopped: its status, and the report's last line, which says why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stop {
+    /// RFC 0017 section 4.2's status.
+    pub status: Status,
+    /// The sentence the report ends with.
+    pub why: String,
+}
+
+/// How far a job has got: what [`PrintJob::stage`] answers, and what a host polls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u32)]
+pub enum Stage {
+    /// The document is open; nothing else has happened.
+    Opened = 0,
+    /// The system's dialog has answered, and the job takes its settings.
+    Chosen = 1,
+    /// Prepared, with the job's one question waiting for [`PrintJob::answer`].
+    Asking = 2,
+    /// Prepared: the package is written and checked, and the losses are decided.
+    Ready = 3,
+    /// Spooled, or, where the caller takes the package, handed over.
+    Delivered = 4,
+    /// Stopped, with [`PrintJob::status`] saying why; every later step answers the same stop.
+    Stopped = 5,
+}
+
+/// Where the package goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Output {
+    /// To the named or the default printer's queue.
+    #[default]
+    Queue,
+    /// To the caller, through [`PrintJob::package`]: no queue is read and nothing is spooled —
+    /// `quorra-print --dry-run`, and a host that sends the bytes itself.
+    Package,
+}
+
+/// What was done about a Table 22 restriction the viewer asked at the reader's level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Treatment {
+    /// The level is `warn`: printed, and said.
+    Warned,
+    /// The level is `ask` and a person is there: held for the job's one question (ADR 4569).
+    Asked,
+    /// The level is `on`, or `ask` with nobody to ask: the job is refused (status 4).
+    Refused,
+}
+
+/// One restriction the document asserts over printing (Table 22's bit 3 or bit 12), and what the
+/// reader's level did with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Restriction {
+    /// The viewer's sentence for it, naming the bit.
+    pub note: String,
+    /// What was done about it.
+    pub treatment: Treatment,
+}
+
+/// The job's one question (ADRs 4542 and 4569), as data: every restriction held for it and every
+/// loss, which a yes prints past. The executable puts it as the system's `TaskDialog`; a host with
+/// a window of its own puts it there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    /// Each restriction's sentence, in the order the viewer asked.
+    pub restrictions: Vec<String>,
+    /// Each loss.
+    pub losses: Vec<Loss>,
+}
+
+impl Question {
+    /// The question's one line: what a yes prints past.
+    #[must_use]
+    pub fn headline(&self) -> &'static str {
+        match (self.restrictions.is_empty(), self.losses.is_empty()) {
+            (false, true) => "Print past the document's restrictions?",
+            (false, false) => {
+                "Print past the document's restrictions, and with these losses? Each loss is a \
+                 mark the printed page would not carry."
+            }
+            (true, _) => {
+                "Print with these losses? Each is a mark the printed page would not carry."
+            }
+        }
+    }
+
+    /// Its detail: each restriction, then each loss, one to a line.
+    #[must_use]
+    pub fn detail(&self) -> String {
+        self.restrictions
+            .iter()
+            .map(|note| format!("Restriction: {note}"))
+            .chain(self.losses.iter().map(|loss| loss.sentence.clone()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+/// What [`PrintJob::prepare`] ended with, where it did not stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Prepared {
+    /// Ready to deliver; [`PrintJob::status`] is 0, or 1 where losses were printed with at `warn`.
+    Ready,
+    /// The job's one question waits: [`PrintJob::question`] holds it, and [`PrintJob::answer`]
+    /// takes the reader's word.
+    Asking,
+}
+
+/// What [`PrintJob::deliver`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Delivered {
+    /// Handed to the queue, and, under a wait, followed there.
+    Spooled(Spooled),
+    /// Nothing was sent: the caller takes [`PrintJob::package`] ([`Output::Package`]).
+    Package,
+}
+
+/// A resolution [`PrintJob::set_dpi`] does not take.
+#[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
+#[error("a resolution of {0} dpi is outside 36 to 2400")]
+pub struct DpiOutOfRange(pub f32);
+
+/// The resolutions a job draws fallback regions at: below 36 a region is coarser than a fax, and
+/// past 2400 one A4 page's raster passes half a gigabyte.
+pub const DPI_RANGE: std::ops::RangeInclusive<f32> = 36.0..=2400.0;
+
+/// What the job was told, one setter each (RFC 0017 section 4.1's `quorra_print_job_set_*`).
+#[derive(Debug, Clone, Default)]
+struct Settings {
+    printer: Option<String>,
+    copies: Option<u32>,
+    duplex: Option<Duplex>,
+    pages: Option<Vec<(usize, usize)>>,
+    paper: Option<Paper>,
+    dpi: Option<f32>,
+    jpeg_passthrough: bool,
+    level: Option<Level>,
+    wait: Option<Duration>,
+    output: Output,
+    interactive: bool,
+}
+
+/// One document's print job. See the module documentation for the order of its steps.
+pub struct PrintJob {
+    /// The job's name in the queue.
+    name: String,
+    settings: Settings,
+    /// The document, from [`Self::open`] until [`Self::prepare`] has read its pages.
+    document: Option<steps::Opened>,
+    /// The dialog's settings, after [`Self::choose_printer`].
+    plan: Option<steps::Plan>,
+    /// The package and its ticket, once prepared.
+    ready: Option<steps::Ready>,
+    question: Option<Question>,
+    record: steps::Record,
+    stage: Stage,
+    stop: Option<Stop>,
+    spooled: Option<Spooled>,
+}
+
+impl std::fmt::Debug for PrintJob {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PrintJob")
+            .field("name", &self.name)
+            .field("stage", &self.stage)
+            .field("status", &self.record.status)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PrintJob {
+    /// Opens `bytes` as the document whose job goes to the queue as `name`, with `password`
+    /// where the reader gave one (ADR 4544).
+    ///
+    /// A document that does not open is a job stopped with status 3 rather than an error: the
+    /// reason is the report's line, read the way every other job's report is read.
+    #[must_use]
+    pub fn open(name: &str, bytes: Vec<u8>, password: Option<&Secret>) -> Self {
+        let mut job = Self {
+            name: name.to_owned(),
+            settings: Settings::default(),
+            document: None,
+            plan: None,
+            ready: None,
+            question: None,
+            record: steps::Record::new(),
+            stage: Stage::Opened,
+            stop: None,
+            spooled: None,
+        };
+        match steps::open(bytes, password) {
+            Ok(opened) => job.document = Some(opened),
+            Err(stop) => {
+                job.stopped(stop);
+            }
+        }
+        job
+    }
+
+    /// The queue, as `EnumPrinters` names it; the default printer where `None`.
+    pub fn set_printer(&mut self, printer: Option<String>) {
+        self.settings.printer = printer;
+    }
+
+    /// The copies; the queue's, or under the dialog Table 147's `/NumCopies`, where `None`.
+    pub fn set_copies(&mut self, copies: Option<NonZeroU32>) {
+        self.settings.copies = copies.map(NonZeroU32::get);
+    }
+
+    /// The sides; Table 147's `/Duplex`, else the queue's, where `None`.
+    pub fn set_duplex(&mut self, duplex: Option<Duplex>) {
+        self.settings.duplex = duplex;
+    }
+
+    /// The pages, one-based and inclusive as Table 147's `/PrintPageRange` is ([`page_ranges`]
+    /// reads `1-3,7`); Table 147's ranges, else every page, where `None`.
+    pub fn set_pages(&mut self, ranges: Option<Vec<(usize, usize)>>) {
+        self.settings.pages = ranges;
+    }
+
+    /// The paper; the queue's where `None`.
+    pub fn set_paper(&mut self, paper: Option<Paper>) {
+        self.settings.paper = paper;
+    }
+
+    /// The resolution fallback regions are drawn at; the printer's, held to 150–600, where `None`
+    /// (ADR 4545).
+    ///
+    /// # Errors
+    ///
+    /// [`DpiOutOfRange`] outside [`DPI_RANGE`], and the setting is unchanged.
+    pub fn set_dpi(&mut self, dpi: Option<f32>) -> Result<(), DpiOutOfRange> {
+        if let Some(dpi) = dpi.filter(|dpi| !DPI_RANGE.contains(dpi)) {
+            return Err(DpiOutOfRange(dpi));
+        }
+        self.settings.dpi = dpi;
+        Ok(())
+    }
+
+    /// Whether a JPEG the document holds is passed through as itself (ADR 4493).
+    pub fn set_jpeg_passthrough(&mut self, passthrough: bool) {
+        self.settings.jpeg_passthrough = passthrough;
+    }
+
+    /// The reader's level for Table 22's bits 3 and 12 and for ADR 4337's losses; `None` where
+    /// the reader stated none, which a silent job refuses a loss under (ADR 4512).
+    pub fn set_restrictions(&mut self, level: Option<Level>) {
+        self.settings.level = level;
+    }
+
+    /// Follow the spooled job until it leaves the queue, fails, or `ceiling` passes (ADR 4543);
+    /// `None` returns once the spooler holds it.
+    pub fn set_wait(&mut self, ceiling: Option<Duration>) {
+        self.settings.wait = ceiling;
+    }
+
+    /// Where the package goes.
+    pub fn set_output(&mut self, output: Output) {
+        self.settings.output = output;
+    }
+
+    /// Whether the caller has a person to put the job's one question to. A job whose printer was
+    /// chosen in the system's dialog has one; a silent job has nobody, and its `ask` refuses
+    /// (ADR 4337 point 5).
+    pub fn set_interactive(&mut self, interactive: bool) {
+        self.settings.interactive = interactive;
+    }
+
+    /// The system's print dialog, opened on the named or the default printer and offered the
+    /// job's settings — the setters', else Table 147's (ADR 4541) — whose answer the job then takes
+    /// whole. Called after the setters and before [`Self::prepare`].
+    ///
+    /// # Errors
+    ///
+    /// The [`Stop`]: status 8 where the dialog was cancelled, 7 where it or the queue could not be
+    /// opened (every system but Windows), 2 out of order or for a job whose package the caller
+    /// takes.
+    pub fn choose_printer(&mut self) -> Result<(), Stop> {
+        self.in_stage(
+            Stage::Opened,
+            "the printer is chosen once, before the job is prepared",
+        )?;
+        if self.settings.output == Output::Package {
+            return Err(self.stopped(Stop {
+                status: Status::Usage,
+                why: "a job whose package the caller takes spools nothing, so it has no printer \
+                      to choose"
+                    .to_owned(),
+            }));
+        }
+        let Some(document) = &self.document else {
+            return Err(self.out_of_order("the document is not open"));
+        };
+        match steps::choose(&self.settings, document, &mut self.record) {
+            Ok(plan) => {
+                self.plan = Some(plan);
+                self.stage = Stage::Chosen;
+                Ok(())
+            }
+            Err(stop) => Err(self.stopped(stop)),
+        }
+    }
+
+    /// Everything before the package leaves this tree: the queue and what it states, the pages
+    /// read under the print intent, the package written and read back, and the job's one decision
+    /// on its losses and restrictions.
+    ///
+    /// # Errors
+    ///
+    /// The [`Stop`], with RFC 0017 section 4.2's status: 4 for a restriction, 5 for losses, 7
+    /// where the queue cannot be read, 2 for a range no page is in.
+    pub fn prepare(&mut self) -> Result<Prepared, Stop> {
+        if self.stage != Stage::Chosen {
+            self.in_stage(Stage::Opened, "the job is prepared once")?;
+        }
+        let Some(document) = self.document.take() else {
+            return Err(self.out_of_order("the document is not open"));
+        };
+        let plan = self.plan.take();
+        match steps::prepare(&self.settings, document, plan, &mut self.record) {
+            Ok((ready, None)) => {
+                self.ready = Some(ready);
+                self.stage = Stage::Ready;
+                Ok(Prepared::Ready)
+            }
+            Ok((ready, Some(question))) => {
+                self.ready = Some(ready);
+                self.question = Some(question);
+                self.stage = Stage::Asking;
+                Ok(Prepared::Asking)
+            }
+            Err(stop) => Err(self.stopped(stop)),
+        }
+    }
+
+    /// The reader's answer to [`Self::question`]: yes prints past everything it named (status 1),
+    /// no spools nothing.
+    ///
+    /// # Errors
+    ///
+    /// The [`Stop`] a no is: status 4 where the question named a restriction, 5 where it named
+    /// only losses; 2 where no question waits.
+    pub fn answer(&mut self, yes: bool) -> Result<(), Stop> {
+        self.concluded(Ok(yes))
+    }
+
+    /// The package to the queue, followed there under a wait; or, where the caller takes it,
+    /// nothing sent.
+    ///
+    /// # Errors
+    ///
+    /// The [`Stop`]: 7 where the queue refused it or, under a wait, the job failed; 10 where the
+    /// wait's ceiling passed; 2 before the job is ready.
+    pub fn deliver(&mut self) -> Result<Delivered, Stop> {
+        self.in_stage(Stage::Ready, "the job is delivered once it is ready")?;
+        let Some(ready) = &self.ready else {
+            return Err(self.out_of_order("the job is not prepared"));
+        };
+        if self.settings.output == Output::Package {
+            self.stage = Stage::Delivered;
+            return Ok(Delivered::Package);
+        }
+        match steps::deliver(&self.name, &self.settings, ready, &mut self.record) {
+            Ok(spooled) => {
+                self.spooled = Some(spooled.clone());
+                self.stage = Stage::Delivered;
+                Ok(Delivered::Spooled(spooled))
+            }
+            Err(stop) => Err(self.stopped(stop)),
+        }
+    }
+
+    /// Every step not yet taken: prepared, the question put as the system's own `TaskDialog`
+    /// where one waits (ADR 4542), and delivered. The executable's whole job after its options,
+    /// and `quorra_print_job_run`'s.
+    pub fn run(&mut self) -> Status {
+        if matches!(self.stage, Stage::Opened | Stage::Chosen) {
+            // A stop is recorded in the job, which the status below reads.
+            drop(self.prepare());
+        }
+        if self.stage == Stage::Asking
+            && let Some(question) = &self.question
+        {
+            let asked = crate::ask("quorra-print", question.headline(), &question.detail())
+                .map_err(|error| error.to_string());
+            drop(self.concluded(asked));
+        }
+        if self.stage == Stage::Ready {
+            drop(self.deliver());
+        }
+        self.status()
+    }
+
+    /// The status so far: 0 or 1 while the job goes on, its stop's once it has stopped.
+    #[must_use]
+    pub fn status(&self) -> Status {
+        self.record.status
+    }
+
+    /// How far the job has got.
+    #[must_use]
+    pub fn stage(&self) -> Stage {
+        self.stage
+    }
+
+    /// The job's report, a line at a time: what the executable prints.
+    #[must_use]
+    pub fn report(&self) -> &[String] {
+        &self.record.lines
+    }
+
+    /// Every loss the job's decision weighed (ADR 4512), printed with, asked about or refused.
+    #[must_use]
+    pub fn losses(&self) -> &[Loss] {
+        &self.record.losses
+    }
+
+    /// Every Table 22 restriction the viewer asked at the reader's level, with what was done.
+    #[must_use]
+    pub fn restrictions(&self) -> &[Restriction] {
+        &self.record.restrictions
+    }
+
+    /// The question that waits, or the one answered.
+    #[must_use]
+    pub fn question(&self) -> Option<&Question> {
+        self.question.as_ref()
+    }
+
+    /// The package, once prepared.
+    #[must_use]
+    pub fn package(&self) -> Option<&[u8]> {
+        self.ready.as_ref().map(|ready| ready.package.as_slice())
+    }
+
+    /// What the queue was given, once spooled.
+    #[must_use]
+    pub fn spooled(&self) -> Option<&Spooled> {
+        self.spooled.as_ref()
+    }
+
+    /// The stop, once stopped.
+    #[must_use]
+    pub fn stop(&self) -> Option<&Stop> {
+        self.stop.as_ref()
+    }
+
+    /// The question's answer — the reader's, or the system question's failure to be put — said,
+    /// and the job ready or stopped by it.
+    fn concluded(&mut self, answer: Result<bool, String>) -> Result<(), Stop> {
+        self.in_stage(
+            Stage::Asking,
+            "an answer is taken while the job's question waits",
+        )?;
+        let Some(question) = &self.question else {
+            return Err(self.out_of_order("no question waits"));
+        };
+        match steps::conclude(question, answer, &mut self.record) {
+            Ok(()) => {
+                self.stage = Stage::Ready;
+                Ok(())
+            }
+            Err(stop) => Err(self.stopped(stop)),
+        }
+    }
+
+    /// `Ok` in `stage`; the stop already made where the job has stopped; else a step out of order,
+    /// which stops the job with status 2 and `why`.
+    fn in_stage(&mut self, stage: Stage, why: &str) -> Result<(), Stop> {
+        if self.stage == stage {
+            return Ok(());
+        }
+        if let Some(stop) = &self.stop {
+            return Err(stop.clone());
+        }
+        Err(self.out_of_order(why))
+    }
+
+    /// A step taken out of order: status 2, said.
+    fn out_of_order(&mut self, why: &str) -> Stop {
+        self.stopped(Stop {
+            status: Status::Usage,
+            why: format!("a step out of order: {why}"),
+        })
+    }
+
+    /// Records `stop` as the report's last line and the job's status, and answers it.
+    fn stopped(&mut self, stop: Stop) -> Stop {
+        self.record.lines.push(stop.why.clone());
+        self.record.status = stop.status;
+        self.stage = Stage::Stopped;
+        self.stop = Some(stop.clone());
+        stop
+    }
+}
+
+/// `1-3,7` as one-based inclusive pairs; `None` for anything else, a zero or a range that runs
+/// backwards among it. The executable's `--pages` and `quorra_print_job_set_pages` both read it.
+#[must_use]
+pub fn page_ranges(text: &str) -> Option<Vec<(usize, usize)>> {
+    text.split(',')
+        .map(|part| {
+            let (first, last) = part.split_once('-').unwrap_or((part, part));
+            let first: usize = first.trim().parse().ok()?;
+            let last: usize = last.trim().parse().ok()?;
+            (first >= 1 && first <= last).then_some((first, last))
+        })
+        .collect()
+}
+
+/// A paper by the name RFC 0017 section 4.2's `--paper` takes, in any case.
+#[must_use]
+pub fn paper_named(name: &str) -> Option<Paper> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "a3" => Paper::A3,
+        "a4" => Paper::A4,
+        "a5" => Paper::A5,
+        "letter" => Paper::Letter,
+        "legal" => Paper::Legal,
+        "tabloid" => Paper::Tabloid,
+        _ => return None,
+    })
+}

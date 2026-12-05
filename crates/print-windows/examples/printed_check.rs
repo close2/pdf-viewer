@@ -2,12 +2,18 @@
 //! Print to PDF" made of `quorra-print`'s job, both read by this tree, compared.
 //!
 //! ```text
-//! cargo run -p print-windows --example printed_check -- <original.pdf> <printed.pdf>
+//! cargo run -p print-windows --example printed_check -- <original.pdf> <printed.pdf> [COPIES]
 //! ```
 //!
-//! Prints each figure, and exits 1 naming each failure: a page count other than one, a page size
-//! more than a point from the original's, a text field value the original printed and the printed
-//! page's text lacks, an image on the printed page where the package held none, or structural
+//! `COPIES` is the count the job printed, which its report's `copies:` line states — 1 where the
+//! queue's default stood, as it does for a silent job whatever the document's Table 147
+//! `/NumCopies` asks (ADR 4546). Each copy is the original's pages again, so the printed PDF holds
+//! that many times as many; a document's `/NumCopies` printed by a job that was not given it is a failure
+//! here, not a pass.
+//!
+//! Prints each figure, and exits 1 naming each failure: a page count other than the copies of the
+//! original's, a page size more than a point from the original's, a text field value the original
+//! printed and the printed page's text lacks, an image on the printed page where the package held none, or structural
 //! similarity at 72 dpi below [`SIMILAR`].
 #![expect(
     clippy::expect_used,
@@ -79,15 +85,29 @@ fn read(path: &str) -> Read {
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let [original, printed] = arguments.as_slice() else {
-        panic!("usage: printed_check <original.pdf> <printed.pdf>");
+    let (original, printed, copies) = match arguments.as_slice() {
+        [original, printed] => (original, printed, 1),
+        [original, printed, copies] => (
+            original,
+            printed,
+            copies
+                .parse::<usize>()
+                .ok()
+                .filter(|copies| *copies > 0)
+                .expect("COPIES is a whole number of at least one"),
+        ),
+        _ => panic!("usage: printed_check <original.pdf> <printed.pdf> [COPIES]"),
     };
     let original = read(original);
     let printed = read(printed);
     let mut failures = Vec::new();
-    println!("pages: {}", printed.pages);
-    if printed.pages != 1 {
-        failures.push(format!("{} pages printed of one", printed.pages));
+    let expected = original.pages.saturating_mul(copies);
+    println!(
+        "pages: {} (expected {expected}: {copies} copies of {})",
+        printed.pages, original.pages
+    );
+    if printed.pages != expected {
+        failures.push(format!("{} pages printed of {expected}", printed.pages));
     }
     let size = |read: &Read| {
         read.page

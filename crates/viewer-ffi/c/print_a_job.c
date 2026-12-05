@@ -1,0 +1,168 @@
+/* One document's print job driven through quorra_print_* (RFC 0017 section 4.1, ADR 4586), as far
+ * as a system without Windows' print system reaches: settings, prepare, the losses read as an
+ * owned batch, the one question answered, and the package handed over. The Windows half — the
+ * dialog, the spool and the wait — is the same calls on a queue, and is CI's (ADR 4586).
+ *
+ *   print_a_job STAMP.pdf PAGE.pdf OUT.xps
+ *
+ * STAMP is a page whose stamp annotation does not print (one loss), PAGE a page with none. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "quorra.h"
+
+static unsigned char *read_file(const char *path, size_t *len) {
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        return NULL;
+    }
+    fseek(file, 0, SEEK_END);
+    long size = ftell(file);
+    fseek(file, 0, SEEK_SET);
+    unsigned char *bytes = malloc(size > 0 ? (size_t)size : 1);
+    *len = bytes ? fread(bytes, 1, (size_t)size, file) : 0;
+    fclose(file);
+    return bytes;
+}
+
+/* A string read in the two-call idiom; the caller frees it. */
+static char *report_of(const quorra_print_job *job) {
+    size_t needed = 0;
+    quorra_print_job_report(job, NULL, 0, &needed);
+    char *text = malloc(needed);
+    if (text && quorra_print_job_report(job, text, needed, &needed) != QUORRA_OK) {
+        text[0] = '\0';
+    }
+    return text;
+}
+
+static quorra_print_job *opened(const unsigned char *bytes, size_t len, const char *name) {
+    quorra_print_job *job = NULL;
+    if (quorra_print_job_open(bytes, len, name, NULL, &job) != QUORRA_OK) {
+        fprintf(stderr, "quorra_print_job_open refused its arguments\n");
+        exit(1);
+    }
+    quorra_print_job_set_package_only(job, true);
+    return job;
+}
+
+/* Every entry of the job's batch, read after the job is freed: the batch is the caller's. */
+static void say_losses(const char *who, quorra_print_job *job) {
+    quorra_print_loss_batch *losses = NULL;
+    quorra_print_losses(job, &losses);
+    quorra_print_job_free(job);
+    size_t count = 0;
+    quorra_print_losses_count(losses, &count);
+    printf("%s: %zu finding(s)\n", who, count);
+    for (size_t index = 0; index < count; index++) {
+        uint32_t kind = 99;
+        size_t page = 0;
+        char sentence[1024];
+        size_t needed = 0;
+        quorra_print_losses_kind(losses, index, &kind);
+        int32_t paged = quorra_print_losses_page(losses, index, &page);
+        quorra_print_losses_sentence(losses, index, sentence, sizeof sentence, &needed);
+        printf("  kind %u, page %s%zu: %s\n", kind, paged == QUORRA_OK ? "" : "none ",
+               paged == QUORRA_OK ? page : 0, sentence);
+    }
+    size_t page = 0;
+    printf("%s: past the batch %d\n", who, quorra_print_losses_page(losses, count, &page));
+    quorra_print_losses_free(losses);
+}
+
+int main(int argc, char **argv) {
+    if (argc != 4) {
+        fprintf(stderr, "usage: print_a_job STAMP.pdf PAGE.pdf OUT.xps\n");
+        return 2;
+    }
+    size_t stamp_len = 0, page_len = 0;
+    unsigned char *stamp = read_file(argv[1], &stamp_len);
+    unsigned char *page = read_file(argv[2], &page_len);
+    if (!stamp || !page) {
+        fprintf(stderr, "the fixtures do not read\n");
+        return 1;
+    }
+    int32_t exit_status = -1;
+    uint32_t stage = 99;
+
+    /* A silent job with no level refuses the loss: status 5, the loss in the batch, no package. */
+    quorra_print_job *silent = opened(stamp, stamp_len, "stamp.pdf");
+    quorra_print_job_prepare(silent, &exit_status);
+    quorra_print_job_progress(silent, &stage);
+    size_t needed = 0;
+    int32_t package = quorra_print_job_package(silent, NULL, 0, &needed);
+    printf("silent: exit %d, stage %u, package %d\n", exit_status, stage, package);
+    say_losses("silent", silent);
+
+    /* An interactive job is asked once; a yes prints past the loss with status 1. */
+    quorra_print_job *asked = opened(stamp, stamp_len, "stamp.pdf");
+    quorra_print_job_set_interactive(asked, true);
+    quorra_print_job_prepare(asked, &exit_status);
+    quorra_print_job_progress(asked, &stage);
+    char question[512];
+    quorra_print_job_question(asked, question, sizeof question, &needed);
+    printf("asked: exit %d, stage %u, question: %s\n", exit_status, stage, question);
+    quorra_print_job_answer(asked, true, &exit_status);
+    printf("answered: exit %d\n", exit_status);
+    quorra_print_job_deliver(asked, &exit_status);
+    quorra_print_job_progress(asked, &stage);
+    quorra_print_job_package(asked, NULL, 0, &needed);
+    unsigned char *bytes = malloc(needed);
+    if (!bytes || quorra_print_job_package(asked, bytes, needed, &needed) != QUORRA_OK) {
+        fprintf(stderr, "the package was not handed over\n");
+        return 1;
+    }
+    FILE *out = fopen(argv[3], "wb");
+    if (!out || fwrite(bytes, 1, needed, out) != needed) {
+        fprintf(stderr, "the package was not written\n");
+        return 1;
+    }
+    fclose(out);
+    free(bytes);
+    printf("delivered: exit %d, stage %u, package %zu bytes, starts %s\n", exit_status, stage,
+           needed, needed > 2 ? "PK" : "short");
+    say_losses("asked", asked);
+
+    /* A clean page under every setting, run in one call: status 0, the settings in the report. */
+    quorra_print_job *clean = opened(page, page_len, "page.pdf");
+    int32_t refusals[3] = {
+        quorra_print_job_set_pages(clean, "0"),
+        quorra_print_job_set_dpi(clean, 10.0f),
+        quorra_print_job_set_duplex(clean, 9u),
+    };
+    printf("refused settings: %d %d %d\n", refusals[0], refusals[1], refusals[2]);
+    quorra_print_job_set_copies(clean, 2u);
+    quorra_print_job_set_duplex(clean, QUORRA_DUPLEX_FLIP_LONG_EDGE);
+    quorra_print_job_set_pages(clean, "1");
+    quorra_print_job_set_paper(clean, "letter");
+    quorra_print_job_set_dpi(clean, 150.0f);
+    quorra_print_job_set_restrictions(clean, QUORRA_RESTRICT_WARN);
+    quorra_print_job_run(clean, &exit_status);
+    quorra_print_job_progress(clean, &stage);
+    char *report = report_of(clean);
+    printf("clean: exit %d, stage %u\n%s\n", exit_status, stage, report ? report : "");
+    free(report);
+    quorra_print_job_free(clean);
+
+    /* To a queue: on this system there is none, which is status 7, said. */
+    quorra_print_job *queued = opened(page, page_len, "page.pdf");
+    quorra_print_job_set_package_only(queued, false);
+    quorra_print_job_run(queued, &exit_status);
+    report = report_of(queued);
+    printf("queued: exit %d\n%s\n", exit_status, report ? report : "");
+    free(report);
+    quorra_print_job_free(queued);
+
+    /* Not a document: stopped at once with status 3, and every step answers the same. */
+    quorra_print_job *broken = opened((const unsigned char *)"not a PDF", 9, "broken.pdf");
+    quorra_print_job_progress(broken, &stage);
+    quorra_print_job_deliver(broken, &exit_status);
+    printf("broken: exit %d, stage %u\n", exit_status, stage);
+    quorra_print_job_free(broken);
+
+    printf("null: %d\n", quorra_print_job_prepare(NULL, &exit_status));
+    free(stamp);
+    free(page);
+    return 0;
+}

@@ -1,0 +1,613 @@
+//! `quorra_print_*`: one document's print job, driven from C (RFC 0017 section 4.1, ADR 4586).
+//!
+//! The pointer contract and the one `unsafe` position are stated in [`super`] (ADR 2272). The job
+//! is `print_windows::job::PrintJob`, the library `quorra-print` is a shell over; every entry point
+//! here turns pointers into its arguments and writes its answer back, and RFC 0017 section 4.2's
+//! exit status comes back through `exit_status`, the number the command line would have exited
+//! with. ADR 0247's shape holds: one function per setting, an owned job handle, the losses as an
+//! owned batch, no callback, and progress read by polling.
+
+use core::ffi::{c_char, c_int};
+use core::num::NonZeroU32;
+use std::time::Duration;
+
+use print_windows::job::{Output, PrintJob};
+
+use super::layouts::QUORRA_RESTRICT_INHERIT;
+use super::shared::{copy_out, owned_text};
+use crate::printing::{PrintLosses, duplex, level, stage_code};
+use crate::status::Status;
+
+/// Writes a step's exit status through `exit_status`; the step's own `Result` is in the job, which
+/// the status and the report read.
+fn answered(job: &PrintJob, exit_status: &mut i32) -> c_int {
+    *exit_status = job.status().code();
+    Status::Ok.code()
+}
+
+/// Opens a document from bytes the caller owns as one print job, whose queue job is named `name`
+/// (the file's name, say), with `password` where the reader gave one (§7.6.4.1).
+///
+/// The bytes are copied. A document that does not open is still a job, stopped with exit status
+/// 3: `quorra_print_job_report` says why, as for every other job. Free the job with
+/// `quorra_print_job_free`.
+///
+/// # Safety
+///
+/// See the module documentation. `bytes` is readable for `len`; `name` is NUL-terminated UTF-8;
+/// `password` is null or NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_open(
+    bytes: *const u8,
+    len: usize,
+    name: *const c_char,
+    password: *const c_char,
+    job: *mut *mut PrintJob,
+) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    if bytes.is_null() || name.is_null() {
+        return Status::NullArgument.code();
+    }
+    let (Ok(Some(name)), Ok(password)) = (owned_text(name), owned_text(password)) else {
+        return Status::NotUtf8.code();
+    };
+    let file = core::slice::from_raw_parts(bytes, len).to_vec();
+    let password = password.map(viewer_core::Secret::from);
+    *job = Box::into_raw(Box::new(PrintJob::open(&name, file, password.as_ref())));
+    Status::Ok.code()
+}
+
+/// Releases a job. A null pointer is ignored.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_free(job: *mut PrintJob) {
+    if !job.is_null() {
+        drop(Box::from_raw(job));
+    }
+}
+
+/// The queue, as Windows names it; null is the default printer.
+///
+/// # Safety
+///
+/// See the module documentation. `printer` is null or NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_set_printer(
+    job: *mut PrintJob,
+    printer: *const c_char,
+) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    let Ok(printer) = owned_text(printer) else {
+        return Status::NotUtf8.code();
+    };
+    job.set_printer(printer);
+    Status::Ok.code()
+}
+
+/// The copies; 0 gives the setting back to the queue (or, under the dialog, to Table 147's
+/// `/NumCopies`).
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_set_copies(job: *mut PrintJob, copies: u32) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    job.set_copies(NonZeroU32::new(copies));
+    Status::Ok.code()
+}
+
+/// The sides, a `QUORRA_DUPLEX_*`; `QUORRA_OUT_OF_RANGE` for another number.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_set_duplex(job: *mut PrintJob, sides: u32) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    match duplex(sides) {
+        Ok(sides) => {
+            job.set_duplex(Some(sides));
+            Status::Ok.code()
+        }
+        Err(status) => status.code(),
+    }
+}
+
+/// The pages as `quorra-print --pages` reads them (`1-3,7`, one-based and inclusive); null gives
+/// the setting back to Table 147's `/PrintPageRange`, else every page. `QUORRA_OUT_OF_RANGE` for
+/// text that is not such a list.
+///
+/// # Safety
+///
+/// See the module documentation. `pages` is null or NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_set_pages(
+    job: *mut PrintJob,
+    pages: *const c_char,
+) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    match owned_text(pages) {
+        Err(()) => Status::NotUtf8.code(),
+        Ok(None) => {
+            job.set_pages(None);
+            Status::Ok.code()
+        }
+        Ok(Some(text)) => match print_windows::job::page_ranges(&text) {
+            Some(ranges) => {
+                job.set_pages(Some(ranges));
+                Status::Ok.code()
+            }
+            None => Status::OutOfRange.code(),
+        },
+    }
+}
+
+/// The paper by the name `quorra-print --paper` takes (`A4`, `Letter`, …, in any case); null gives
+/// it back to the queue. `QUORRA_OUT_OF_RANGE` for a name the job does not know.
+///
+/// # Safety
+///
+/// See the module documentation. `paper` is null or NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_set_paper(
+    job: *mut PrintJob,
+    paper: *const c_char,
+) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    match owned_text(paper) {
+        Err(()) => Status::NotUtf8.code(),
+        Ok(None) => {
+            job.set_paper(None);
+            Status::Ok.code()
+        }
+        Ok(Some(name)) => match print_windows::job::paper_named(&name) {
+            Some(paper) => {
+                job.set_paper(Some(paper));
+                Status::Ok.code()
+            }
+            None => Status::OutOfRange.code(),
+        },
+    }
+}
+
+/// The resolution fallback regions are drawn at, in dots per inch; 0 gives it back to the
+/// printer's own, held to 150–600 (ADR 4545). `QUORRA_OUT_OF_RANGE` outside 36–2400.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_set_dpi(job: *mut PrintJob, dpi: f32) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    let dpi = (dpi != 0.0).then_some(dpi);
+    match job.set_dpi(dpi) {
+        Ok(()) => Status::Ok.code(),
+        Err(_) => Status::OutOfRange.code(),
+    }
+}
+
+/// The reader's level for Table 22's bits 3 and 12 and for the job's losses, a `QUORRA_RESTRICT_*`;
+/// `QUORRA_RESTRICT_INHERIT` is no level stated, under which a silent job refuses a loss and an
+/// interactive one asks (ADR 4512). `QUORRA_OUT_OF_RANGE` for another number.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_set_restrictions(
+    job: *mut PrintJob,
+    restriction: u32,
+) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    match level(restriction, QUORRA_RESTRICT_INHERIT) {
+        Ok(level) => {
+            job.set_restrictions(level);
+            Status::Ok.code()
+        }
+        Err(status) => status.code(),
+    }
+}
+
+/// Follow the spooled job in the queue for up to `seconds` (ADR 4543); 0 returns once the spooler
+/// holds it.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_set_wait(job: *mut PrintJob, seconds: u32) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    job.set_wait((seconds != 0).then(|| Duration::from_secs(u64::from(seconds))));
+    Status::Ok.code()
+}
+
+/// Whether a JPEG the document holds is passed to the printer as itself (ADR 4493); nonzero is yes.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_set_jpeg_passthrough(
+    job: *mut PrintJob,
+    passthrough: bool,
+) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    job.set_jpeg_passthrough(passthrough);
+    Status::Ok.code()
+}
+
+/// Nonzero: the caller takes the package (`quorra_print_job_package`) and nothing is spooled —
+/// `quorra-print --dry-run`, on every system. Zero, the default, sends it to the queue.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_set_package_only(
+    job: *mut PrintJob,
+    package_only: bool,
+) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    job.set_output(if package_only {
+        Output::Package
+    } else {
+        Output::Queue
+    });
+    Status::Ok.code()
+}
+
+/// Nonzero: the caller has a person to put the job's one question to, so `quorra_print_job_prepare`
+/// may stop at `QUORRA_PRINT_STAGE_ASKING` rather than refuse (ADRs 4542, 4569).
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_set_interactive(
+    job: *mut PrintJob,
+    interactive: bool,
+) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    job.set_interactive(interactive);
+    Status::Ok.code()
+}
+
+/// The system's print dialog, opened on the job's printer and offered its settings (ADR 4541);
+/// its answer is the job's. `exit_status` is 8 where it was cancelled, 7 where it did not open —
+/// on every system but Windows — and otherwise the job's status so far.
+///
+/// # Safety
+///
+/// See the module documentation. `exit_status` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_choose_printer(
+    job: *mut PrintJob,
+    exit_status: *mut i32,
+) -> c_int {
+    let (Some(job), Some(exit_status)) = (job.as_mut(), exit_status.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    drop(job.choose_printer());
+    answered(job, exit_status)
+}
+
+/// Prepares the job: the pages read under the print intent, the package written and read back,
+/// and the one decision on its losses. `quorra_print_job_progress` then says whether it is ready
+/// or asking; `exit_status` is the job's status so far, or its stop's.
+///
+/// # Safety
+///
+/// See the module documentation. `exit_status` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_prepare(
+    job: *mut PrintJob,
+    exit_status: *mut i32,
+) -> c_int {
+    let (Some(job), Some(exit_status)) = (job.as_mut(), exit_status.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    drop(job.prepare());
+    answered(job, exit_status)
+}
+
+/// The reader's answer to the job's question; nonzero is yes. `exit_status` is 1 after a yes, 4
+/// or 5 after a no, 2 where no question waits.
+///
+/// # Safety
+///
+/// See the module documentation. `exit_status` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_answer(
+    job: *mut PrintJob,
+    yes: bool,
+    exit_status: *mut i32,
+) -> c_int {
+    let (Some(job), Some(exit_status)) = (job.as_mut(), exit_status.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    drop(job.answer(yes));
+    answered(job, exit_status)
+}
+
+/// Sends a ready job to its queue, and follows it there under a wait; a package-only job is
+/// handed over without sending anything.
+///
+/// # Safety
+///
+/// See the module documentation. `exit_status` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_deliver(
+    job: *mut PrintJob,
+    exit_status: *mut i32,
+) -> c_int {
+    let (Some(job), Some(exit_status)) = (job.as_mut(), exit_status.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    drop(job.deliver());
+    answered(job, exit_status)
+}
+
+/// Every step not yet taken — prepared, a waiting question put as the system's own `TaskDialog`
+/// (ADR 4542), delivered — and the exit status `quorra-print` would have exited with.
+///
+/// # Safety
+///
+/// See the module documentation. `exit_status` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_run(job: *mut PrintJob, exit_status: *mut i32) -> c_int {
+    let (Some(job), Some(exit_status)) = (job.as_mut(), exit_status.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    *exit_status = job.run().code();
+    Status::Ok.code()
+}
+
+/// How far the job has got, a `QUORRA_PRINT_STAGE_*`.
+///
+/// # Safety
+///
+/// See the module documentation. `stage` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_progress(job: *const PrintJob, stage: *mut u32) -> c_int {
+    let (Some(job), Some(stage)) = (job.as_ref(), stage.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    *stage = stage_code(job.stage());
+    Status::Ok.code()
+}
+
+/// The job's report, one line per `\n`, as UTF-8 with a trailing NUL: what `quorra-print` prints.
+///
+/// # Safety
+///
+/// See the module documentation. `out` is writable for `cap` bytes, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_report(
+    job: *const PrintJob,
+    out: *mut c_char,
+    cap: usize,
+    needed: *mut usize,
+) -> c_int {
+    let Some(job) = job.as_ref() else {
+        return Status::NullArgument.code();
+    };
+    copy_out(&job.report().join("\n"), out, cap, needed)
+}
+
+/// The waiting question's one line, as UTF-8 with a trailing NUL; `QUORRA_NO_ANSWER` where the job
+/// has put none.
+///
+/// # Safety
+///
+/// See the module documentation. `out` is writable for `cap` bytes, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_question(
+    job: *const PrintJob,
+    out: *mut c_char,
+    cap: usize,
+    needed: *mut usize,
+) -> c_int {
+    let Some(job) = job.as_ref() else {
+        return Status::NullArgument.code();
+    };
+    match job.question() {
+        Some(question) => copy_out(question.headline(), out, cap, needed),
+        None => Status::NoAnswer.code(),
+    }
+}
+
+/// The waiting question's detail — each restriction, then each loss, one to a line — as UTF-8 with
+/// a trailing NUL; `QUORRA_NO_ANSWER` where the job has put none.
+///
+/// # Safety
+///
+/// See the module documentation. `out` is writable for `cap` bytes, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_question_detail(
+    job: *const PrintJob,
+    out: *mut c_char,
+    cap: usize,
+    needed: *mut usize,
+) -> c_int {
+    let Some(job) = job.as_ref() else {
+        return Status::NullArgument.code();
+    };
+    match job.question() {
+        Some(question) => copy_out(&question.detail(), out, cap, needed),
+        None => Status::NoAnswer.code(),
+    }
+}
+
+/// The prepared package's bytes, the XPS document the queue is (or would be) given — a byte
+/// buffer and not a string, in the two-call idiom; `needed` is the exact length.
+/// `QUORRA_NO_ANSWER` before the job is prepared, or once it has stopped.
+///
+/// # Safety
+///
+/// See the module documentation. `out` is writable for `cap` bytes, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_package(
+    job: *const PrintJob,
+    out: *mut u8,
+    cap: usize,
+    needed: *mut usize,
+) -> c_int {
+    let Some(job) = job.as_ref() else {
+        return Status::NullArgument.code();
+    };
+    let Some(bytes) = job.package().filter(|_| job.stop().is_none()) else {
+        return Status::NoAnswer.code();
+    };
+    if let Some(needed) = needed.as_mut() {
+        *needed = bytes.len();
+    }
+    if out.is_null() || cap < bytes.len() {
+        return Status::BufferTooSmall.code();
+    }
+    core::slice::from_raw_parts_mut(out, bytes.len()).copy_from_slice(bytes);
+    Status::Ok.code()
+}
+
+/// The job's losses and restrictions so far, as an owned batch the caller frees with
+/// `quorra_print_losses_free`; it outlives the job.
+///
+/// # Safety
+///
+/// See the module documentation. `losses` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_losses(
+    job: *const PrintJob,
+    losses: *mut *mut PrintLosses,
+) -> c_int {
+    let (Some(job), Some(losses)) = (job.as_ref(), losses.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    *losses = Box::into_raw(Box::new(PrintLosses::of(job)));
+    Status::Ok.code()
+}
+
+/// Releases a batch of losses. A null pointer is ignored.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_losses_free(losses: *mut PrintLosses) {
+    if !losses.is_null() {
+        drop(Box::from_raw(losses));
+    }
+}
+
+/// How many entries the batch holds.
+///
+/// # Safety
+///
+/// See the module documentation. `count` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_losses_count(
+    losses: *const PrintLosses,
+    count: *mut usize,
+) -> c_int {
+    let (Some(losses), Some(count)) = (losses.as_ref(), count.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    *count = losses.count();
+    Status::Ok.code()
+}
+
+/// An entry's kind, a `QUORRA_PRINT_FINDING_*`.
+///
+/// # Safety
+///
+/// See the module documentation. `kind` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_losses_kind(
+    losses: *const PrintLosses,
+    index: usize,
+    kind: *mut u32,
+) -> c_int {
+    let (Some(losses), Some(kind)) = (losses.as_ref(), kind.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    match losses.kind(index) {
+        Ok(found) => {
+            *kind = found as u32;
+            Status::Ok.code()
+        }
+        Err(status) => status.code(),
+    }
+}
+
+/// A loss's page, zero-based; `QUORRA_WRONG_KIND` for a restriction, which is on no page.
+///
+/// # Safety
+///
+/// See the module documentation. `page` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_losses_page(
+    losses: *const PrintLosses,
+    index: usize,
+    page: *mut usize,
+) -> c_int {
+    let (Some(losses), Some(page)) = (losses.as_ref(), page.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    match losses.page(index) {
+        Ok(found) => {
+            *page = found;
+            Status::Ok.code()
+        }
+        Err(status) => status.code(),
+    }
+}
+
+/// An entry's sentence — the loss with its page and object, or the restriction with its bit — as
+/// UTF-8 with a trailing NUL.
+///
+/// # Safety
+///
+/// See the module documentation. `out` is writable for `cap` bytes, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_losses_sentence(
+    losses: *const PrintLosses,
+    index: usize,
+    out: *mut c_char,
+    cap: usize,
+    needed: *mut usize,
+) -> c_int {
+    let Some(losses) = losses.as_ref() else {
+        return Status::NullArgument.code();
+    };
+    match losses.sentence(index) {
+        Ok(sentence) => copy_out(sentence, out, cap, needed),
+        Err(status) => status.code(),
+    }
+}

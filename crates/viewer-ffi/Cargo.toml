@@ -38,8 +38,12 @@ viewer-host.workspace = true
 # judgement crate's words and the profile list the converter compiles in (ADR 1954).
 pdf-archive.workspace = true
 pdf-transform.workspace = true
+# `quorra_print_*`: the print job as a library (RFC 0017 section 4.1, ADR 4586).
+print-windows.workspace = true
 
 [dev-dependencies]
+# The print job's C program's package, read back (ADR 4586).
+print-job.workspace = true
 # Native harnesses parse Cargo artifact attestations and isolate writable fixtures, and find the
 # profile directory by `pdf_sandbox::beside`'s rule (ADR 2914).
 pdf-sandbox.workspace = true
