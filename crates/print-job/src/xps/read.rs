@@ -19,8 +19,9 @@ use std::sync::Arc;
 
 use pdf_render::paint::{BlendMode, Image, ImageSource, SampleAlpha};
 use pdf_render::{
-    Clip, ClipId, Command, DisplayList, FillRule, LineCap, LineJoin, Paint, Path, Point, Ramp,
-    Rect, Shading, ShadingKind, Size, SoftMask, SoftMaskId, SoftMaskKind, Stop, Stroke, Transform,
+    Clip, ClipId, Color, Command, DisplayList, FillRule, LineCap, LineJoin, Paint, Path, Point,
+    Ramp, Rect, Shading, ShadingKind, Size, SoftMask, SoftMaskId, SoftMaskKind, Stop, Stroke,
+    Transform,
 };
 
 use super::markup::{self, SyntaxError, parse_colour, parse_matrix, parse_path_data};
@@ -259,6 +260,8 @@ pub fn read_pages(bytes: &[u8], limits: &Limits) -> Result<Vec<ReadPage>, ReadEr
             .insert(name.to_owned(), Arc::clone(&read));
         Ok(read)
     };
+    let profiles = std::cell::RefCell::default();
+    let profile = |name: &str| read_profile(&parts, &part, &profiles, name);
     let mut lists = Vec::new();
     for content in &document.children {
         if content.name != "PageContent" {
@@ -285,9 +288,52 @@ pub fn read_pages(bytes: &[u8], limits: &Limits) -> Result<Vec<ReadPage>, ReadEr
             })
         };
         let page_fonts = |uri: &str| font(&resolve(&page_name, uri)?);
-        lists.push(PageReader::read(&page, &images, &page_fonts)?);
+        let page_profiles = |uri: &str| profile(&resolve(&page_name, uri)?);
+        lists.push(PageReader::read(
+            &page,
+            &images,
+            &page_fonts,
+            &page_profiles,
+        )?);
     }
     Ok(lists)
+}
+
+/// A `ContextColor`'s profile part (ECMA-388 section 15.2; ADR 4619), parsed once a job by the
+/// same reader the oracle drew it through, and kept in `cache`. Only a part this writer makes is
+/// read: a name ending in the profile extension, which the content types part gives the ICC
+/// profile type.
+fn read_profile(
+    parts: &HashMap<String, Vec<u8>>,
+    part: &dyn Fn(&str) -> Result<Element, ReadError>,
+    cache: &std::cell::RefCell<HashMap<String, Arc<pdf_colour::icc::Profile>>>,
+    name: &str,
+) -> Result<Arc<pdf_colour::icc::Profile>, ReadError> {
+    if let Some(found) = cache.borrow().get(name) {
+        return Ok(Arc::clone(found));
+    }
+    let types = part(names::CONTENT_TYPES)?;
+    let admitted = types.children.iter().any(|entry| {
+        entry.name == "Default"
+            && entry.attribute("Extension") == Some(super::native::PROFILE_EXTENSION)
+            && entry.attribute("ContentType") == Some(super::native::PROFILE_CONTENT_TYPE)
+    });
+    let suffix = format!(".{}", super::native::PROFILE_EXTENSION);
+    if !admitted || !name.ends_with(&suffix) {
+        return Err(ReadError::Unexpected(format!(
+            "{name}, a colour profile not typed as one"
+        )));
+    }
+    let data = parts
+        .get(name)
+        .ok_or_else(|| ReadError::Missing(name.to_owned()))?;
+    let parsed = Arc::new(pdf_colour::icc::Profile::parse(data).ok_or_else(|| {
+        ReadError::Unexpected(format!("{name}, a colour profile that does not parse"))
+    })?);
+    cache
+        .borrow_mut()
+        .insert(name.to_owned(), Arc::clone(&parsed));
+    Ok(parsed)
 }
 
 /// An image part's samples and the extent its `Viewbox` must state (section 13.4.1).
@@ -438,11 +484,15 @@ type Images<'a> = dyn Fn(&str) -> Result<ReadImage, ReadError> + 'a;
 /// Reads a font part by a run's `FontUri`.
 type Fonts<'a> = dyn Fn(&str) -> Result<Arc<super::font::ReadFont>, ReadError> + 'a;
 
+/// Reads a profile part by a `ContextColor`'s profile URI.
+type Profiles<'a> = dyn Fn(&str) -> Result<Arc<pdf_colour::icc::Profile>, ReadError> + 'a;
+
 struct PageReader<'a> {
     list: DisplayList,
     resources: HashMap<String, (FillRule, Arc<Path>)>,
     images: &'a Images<'a>,
     fonts: &'a Fonts<'a>,
+    profiles: &'a Profiles<'a>,
     glyphs: Vec<ReadGlyph>,
 }
 
@@ -451,6 +501,7 @@ impl<'a> PageReader<'a> {
         page: &Element,
         images: &'a Images<'a>,
         fonts: &'a Fonts<'a>,
+        profiles: &'a Profiles<'a>,
     ) -> Result<ReadPage, ReadError> {
         if page.name != "FixedPage" {
             return Err(ReadError::Unexpected(page.name.clone()));
@@ -473,6 +524,7 @@ impl<'a> PageReader<'a> {
             resources: HashMap::new(),
             images,
             fonts,
+            profiles,
             glyphs: Vec::new(),
         };
         let mut root = None;
@@ -661,7 +713,7 @@ impl<'a> PageReader<'a> {
         }
         let render = parse_matrix(element.required("RenderTransform")?)?;
         let opacity = element.attribute("Opacity").map_or(Ok(1.0), number)?;
-        let paint = Paint::Solid(parse_colour(element.required("Fill")?, opacity)?);
+        let paint = Paint::Solid(self.colour(element.required("Fill")?, opacity)?);
         let unicode: Vec<u16> = element
             .attribute("UnicodeString")
             .map_or("", |text| text.strip_prefix("{}").unwrap_or(text))
@@ -777,6 +829,41 @@ impl<'a> PageReader<'a> {
     }
 
     /// A `<Path>`: a fill, a stroke, or an image over the unit square.
+    /// A `Fill` or `Stroke` colour: the writer's `#FFRRGGBB`, or section 15.2's `ContextColor`
+    /// under a profile part, converted as the oracle converted it (ADR 4618 point 4) — by the
+    /// profile's colorimetric transform with the compensation the oracle applies by default, onto
+    /// the device's components, which are the only conditions a colour is marked under.
+    fn colour(&self, text: &str, opacity: f32) -> Result<Color, ReadError> {
+        let Some(context) = text.strip_prefix("ContextColor ") else {
+            return Ok(parse_colour(text, opacity)?);
+        };
+        let (uri, values) = context
+            .split_once(' ')
+            .ok_or_else(|| markup::syntax("a context colour", text))?;
+        let values =
+            markup::numbers(values).ok_or_else(|| markup::syntax("a context colour", text))?;
+        let profile = (self.profiles)(uri)?;
+        let Some((alpha, channels)) = values.split_first() else {
+            return Err(ReadError::Syntax(markup::syntax("a context colour", text)));
+        };
+        // [M8.17]: "The context color MUST specify the matching number of channel float values".
+        if channels.len() != profile.channels() {
+            return Err(ReadError::Syntax(markup::syntax("a context colour", text)));
+        }
+        // [M8.16]: alpha and channel values "MUST be clamped to the valid range from 0.0 to 1.0
+        // before any further processing".
+        let channels: Vec<f32> = channels.iter().map(|value| value.clamp(0.0, 1.0)).collect();
+        let converted = pdf_colour::colour::Conversion::new(
+            pdf_colour::colour::Compositing::Device,
+            pdf_colour::icc::Rendering::compensating(),
+        )
+        .paint(&pdf_colour::colour::ColourSpace::Icc { profile }, &channels);
+        Ok(Color {
+            a: alpha.clamp(0.0, 1.0) * opacity,
+            ..converted
+        })
+    }
+
     fn path(
         &self,
         element: &Element,
@@ -797,7 +884,7 @@ impl<'a> PageReader<'a> {
                 path,
                 transform,
                 fill_rule: rule.unwrap_or(FillRule::EvenOdd),
-                paint: Paint::Solid(parse_colour(fill, alpha)?),
+                paint: Paint::Solid(self.colour(fill, alpha)?),
                 clip,
                 mask,
                 blend: BlendMode::Normal,
@@ -808,7 +895,7 @@ impl<'a> PageReader<'a> {
                 path,
                 transform,
                 stroke: pen(element)?,
-                paint: Paint::Solid(parse_colour(colour, alpha)?),
+                paint: Paint::Solid(self.colour(colour, alpha)?),
                 clip,
                 mask,
                 blend: BlendMode::Normal,

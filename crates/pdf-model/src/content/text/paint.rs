@@ -51,7 +51,7 @@ impl Interpreter<'_> {
         }
         let transfer = self.mark_transfer(state, Painted::of(state, false));
         let paint = self.fill_paint(paints);
-        self.draw_mark(
+        self.draw_painted_mark(
             Command::Fill {
                 // The font hands out shared outlines and the display list keeps them shared: a
                 // page of text is the same few dozen glyphs over and over, so this is a refcount
@@ -67,6 +67,7 @@ impl Interpreter<'_> {
                 blend,
             },
             transfer,
+            state,
         );
         false
     }
@@ -124,7 +125,7 @@ impl Interpreter<'_> {
         let glyph_stroke_clip = self.paint_clip(state, false);
         let transfer = self.mark_transfer(state, Painted::of(state, true));
         let paint = self.stroke_paint(paints);
-        self.draw_mark(
+        self.draw_painted_mark(
             Command::Stroke {
                 path: in_user_space,
                 transform: state.transform,
@@ -135,6 +136,7 @@ impl Interpreter<'_> {
                 blend,
             },
             transfer,
+            state,
         );
         false
     }

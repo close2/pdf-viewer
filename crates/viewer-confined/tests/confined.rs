@@ -3758,6 +3758,7 @@ fn a_confined_print_writes_its_glyphs_as_runs_as_a_print_here_does() {
                 target,
                 glyphs,
                 images,
+                colours: &[],
             }],
             &print_job::ticket::Ticket::default(),
             &print_job::xps::Options::default(),

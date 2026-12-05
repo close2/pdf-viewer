@@ -2708,6 +2708,8 @@ int32_t quorra_print_job_set_dpi(quorra_print_job *job, float dpi);
 int32_t quorra_print_job_set_restrictions(quorra_print_job *job, uint32_t restriction);
 int32_t quorra_print_job_set_wait(quorra_print_job *job, uint32_t seconds);
 int32_t quorra_print_job_set_jpeg_passthrough(quorra_print_job *job, bool passthrough);
+/* true: an ICCBased colour goes under the document's own profile (ADR 4619); false is sRGB. */
+int32_t quorra_print_job_set_native_colour(quorra_print_job *job, bool native);
 /* true: the caller takes the package, and nothing is spooled (quorra-print --dry-run). */
 int32_t quorra_print_job_set_package_only(quorra_print_job *job, bool package_only);
 /* true: the caller has a person to ask, so preparing may stop at QUORRA_PRINT_STAGE_ASKING. */

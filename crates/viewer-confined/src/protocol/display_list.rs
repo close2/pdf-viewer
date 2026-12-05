@@ -249,7 +249,8 @@ fn write_down(list: &DisplayList, budget: usize) -> Result<Vec<u8>, Uncodable> {
 }
 
 /// A print page's list with its side tables (ADR 4494): the glyphs it filled, the codestreams its
-/// images were decoded from, and the glyphs it painted unmarked.
+/// images were decoded from, the glyphs it painted unmarked, and the `ICCBased` colours it painted
+/// with their components and profiles (ADR 4618) beside the count of those it could not.
 ///
 /// **A mark crosses as an index into the list's own table**, never as a second copy of the outline
 /// or the samples: the mark names its command by the `Arc` it shares (`pdf_render::provenance`),
@@ -265,6 +266,10 @@ pub(crate) struct Marked {
     pub(crate) images: Vec<pdf_render::ImageMark>,
     /// The page's count of glyphs painted without a mark.
     pub(crate) unmarked: pdf_render::UnmarkedGlyphs,
+    /// The page's colour marks whose paths the decoded list shares.
+    pub(crate) colours: Vec<pdf_render::ColourMark>,
+    /// The page's count of `ICCBased` colours left in sRGB, by why.
+    pub(crate) colours_in_srgb: pdf_render::ColoursInSrgb,
 }
 
 /// [`encode`], with `marked`'s side tables after the list, each mark an index into its tables.
@@ -304,7 +309,54 @@ pub(crate) fn encode_marked(list: &DisplayList, marked: &Marked) -> Result<Vec<u
         .usize(unmarked.type3)
         .usize(unmarked.stroked)
         .usize(unmarked.clip_only);
+    write_colour_marks(&mut writer, &tables.paths, marked);
     Ok(writer.finish())
+}
+
+/// The colour marks after the other tables: each distinct profile once — a page paints thousands of
+/// marks under one profile, which is kilobytes — and then each mark naming its path and its profile
+/// by index (ADR 4618 point 1).
+fn write_colour_marks(writer: &mut Writer, paths: &Interned<Path>, marked: &Marked) {
+    let mut profiles: Vec<&Arc<[u8]>> = Vec::new();
+    let mut marks = Vec::new();
+    for mark in &marked.colours {
+        let Some(path) = paths.index_of(&mark.path) else {
+            continue;
+        };
+        let profile = profiles
+            .iter()
+            .position(|held| Arc::ptr_eq(held, &mark.profile))
+            .unwrap_or_else(|| {
+                profiles.push(&mark.profile);
+                profiles.len().saturating_sub(1)
+            });
+        marks.push((path, profile, mark));
+    }
+    writer.usize(profiles.len());
+    for profile in &profiles {
+        writer.bytes(profile);
+    }
+    writer.usize(marks.len());
+    for (path, profile, mark) in marks {
+        writer.u32(path);
+        write_transform(writer, mark.transform);
+        writer.bool(mark.stroke);
+        write_colour(writer, mark.painted);
+        writer.usize(mark.components.len());
+        for component in &mark.components {
+            writer.f32(*component);
+        }
+        // The profile table above holds fewer entries than the marks that name it.
+        writer.usize(profile);
+    }
+    let counts = marked.colours_in_srgb;
+    writer
+        .usize(counts.transparency)
+        .usize(counts.transfer)
+        .usize(counts.overprint)
+        .usize(counts.intent)
+        .usize(counts.blending_space)
+        .usize(counts.profile);
 }
 
 /// [`encode_marked`]'s inverse: the list, and its marks holding the decoded list's own `Arc`s.
@@ -367,6 +419,7 @@ pub(crate) fn decode_marked(bytes: &[u8]) -> Result<(DisplayList, Marked), Proto
         stroked: reader.usize("a print page's stroked glyphs")?,
         clip_only: reader.usize("a print page's clip-only glyphs")?,
     };
+    let (colours, colours_in_srgb) = read_colour_marks(&mut reader, &paths)?;
     reader.end("a print page's marks")?;
     Ok((
         list,
@@ -374,8 +427,80 @@ pub(crate) fn decode_marked(bytes: &[u8]) -> Result<(DisplayList, Marked), Proto
             glyphs,
             images,
             unmarked,
+            colours,
+            colours_in_srgb,
         },
     ))
+}
+
+/// [`write_colour_marks`]'s inverse. A mark names a path of the decoded list's own table and a
+/// profile of the table before it, and holds one, three or four components (§8.6.5.5's `/N`).
+fn read_colour_marks(
+    reader: &mut Reader<'_>,
+    paths: &[Arc<Path>],
+) -> Result<(Vec<pdf_render::ColourMark>, pdf_render::ColoursInSrgb), ProtocolError> {
+    let profiles: Vec<Arc<[u8]>> = table(
+        reader,
+        "a print page's colour profiles",
+        least::SAMPLES,
+        |reader| Ok(reader.bytes("a colour profile")?.into()),
+    )?;
+    let marks = table(
+        reader,
+        "a print page's colour marks",
+        least::COLOUR_MARK,
+        |reader| {
+            let held = paths.len();
+            let at = at_least(index(reader, "a colour mark's path", held)?);
+            let path = paths
+                .get(at)
+                .map(Arc::clone)
+                .ok_or(ProtocolError::OutOfTable {
+                    what: "a colour mark's path",
+                    index: at,
+                    held,
+                })?;
+            let transform = read_transform(reader, "a colour mark's transform")?;
+            let stroke = reader.bool("whether a colour mark strokes")?;
+            let painted = read_colour(reader, "a colour mark's painted colour")?;
+            let components = table(reader, "a colour mark's components", 4, |reader| {
+                reader.f32("a colour mark's component")
+            })?;
+            if !matches!(components.len(), 1 | 3 | 4) {
+                return Err(ProtocolError::Unrecognised {
+                    what: "a colour mark's component count",
+                    value: u32::try_from(components.len()).unwrap_or(u32::MAX),
+                });
+            }
+            let held = profiles.len();
+            let at = reader.usize("a colour mark's profile")?;
+            let profile = profiles
+                .get(at)
+                .map(Arc::clone)
+                .ok_or(ProtocolError::OutOfTable {
+                    what: "a colour mark's profile",
+                    index: at,
+                    held,
+                })?;
+            Ok(pdf_render::ColourMark {
+                path,
+                transform,
+                stroke,
+                painted,
+                components,
+                profile,
+            })
+        },
+    )?;
+    let counts = pdf_render::ColoursInSrgb {
+        transparency: reader.usize("a print page's translucent colours")?,
+        transfer: reader.usize("a print page's transferred colours")?,
+        overprint: reader.usize("a print page's overprinted colours")?,
+        intent: reader.usize("a print page's colours under another intent")?,
+        blending_space: reader.usize("a print page's colours in a blending space")?,
+        profile: reader.usize("a print page's colours under an unsent profile")?,
+    };
+    Ok((marks, counts))
 }
 
 /// Reads one display list back.
@@ -1654,6 +1779,9 @@ mod least {
     pub(super) const GLYPH_MARK: usize = 4 + 24 + 8 + 4 + 4 + 8;
     /// An image mark: a samples index and a codestream's length.
     pub(super) const IMAGE_MARK: usize = 4 + 8;
+    /// A colour mark: a path index, a transform, a stroke flag, a colour, a component count, one
+    /// component and a profile index.
+    pub(super) const COLOUR_MARK: usize = 4 + 24 + 1 + 16 + 8 + 4 + 8;
     /// A length-prefixed run of samples.
     pub(super) const SAMPLES: usize = 8;
     /// A shading kind: a tag and the smallest body any of them has.

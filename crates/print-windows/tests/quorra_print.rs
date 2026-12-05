@@ -313,3 +313,33 @@ fn off_windows_a_spool_is_status_7_and_says_why() {
         "{report}"
     );
 }
+
+/// `--native-colour` (ADRs 4618 and 4619): the job says it took native colour, the package carries
+/// the fixture's `ICCBased` colours under one profile part and reads back, and its text is kept.
+#[test]
+fn native_colour_sends_iccbased_colours_under_the_documents_profile() {
+    let directory = scratch("native-colour");
+    let page = file(&directory, "icc.pdf", &fixtures::iccbased_colour());
+    let out = directory.join("icc.xps").to_string_lossy().into_owned();
+    let (status, report, errors) = run(&["--native-colour", "--dry-run", &out, &page]);
+    assert_eq!(status, 0, "{report}{errors}");
+    assert!(report.contains("native colour: "), "{report}");
+    assert!(report.contains("(1 profile parts)"), "{report}");
+    let read = print_job::xps::read_pages(
+        &std::fs::read(&out).expect("the package was written"),
+        &print_job::xps::Limits::default(),
+    )
+    .expect("the package reads back");
+    let text: String = read[0]
+        .glyphs
+        .iter()
+        .map(|glyph| glyph.text.as_str())
+        .collect();
+    assert_eq!(text.replace(' ', ""), fixtures::ICC_LINE.replace(' ', ""));
+    let (status, report, _) = run(&["--dry-run", &out, &page]);
+    assert_eq!(status, 0, "{report}");
+    assert!(
+        !report.contains("native colour: "),
+        "off by default: {report}"
+    );
+}

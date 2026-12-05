@@ -123,6 +123,7 @@ fn job(
         return (lines, Status::Usage);
     }
     job.set_jpeg_passthrough(options.jpeg_passthrough);
+    job.set_native_colour(options.native_colour);
     job.set_restrictions(options.level);
     job.set_wait(options.wait);
     if options.dry_run.is_some() {

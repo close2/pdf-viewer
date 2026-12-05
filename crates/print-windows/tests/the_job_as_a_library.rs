@@ -5,7 +5,7 @@
 //! queue is read and nothing is spooled.
 
 #[path = "support/fixtures.rs"]
-#[expect(dead_code, reason = "these tests use two of the shared fixtures")]
+#[expect(dead_code, reason = "these tests use three of the shared fixtures")]
 mod fixtures;
 
 use print_windows::job::{Level, Output, Prepared, PrintJob, Stage, Status};
@@ -91,5 +91,59 @@ fn a_resolution_outside_the_range_is_refused() {
         job.report().is_empty(),
         "a refused setting is not a stop: {:?}",
         job.report()
+    );
+}
+
+/// ADRs 4618 and 4619: a job asked for native colour sends the fixture's three `ICCBased` marks
+/// under the document's own profile, says so in its report with nothing left in sRGB, and its
+/// package reads back through `print_job`'s reader; a job that did not ask says nothing of it.
+#[test]
+fn a_job_asked_for_native_colour_sends_its_iccbased_colours_and_says_so() {
+    let mut native = job(fixtures::iccbased_colour(), None);
+    native.set_native_colour(true);
+    assert_eq!(
+        native.prepare(),
+        Ok(Prepared::Ready),
+        "{:?}",
+        native.report()
+    );
+    let line = native
+        .report()
+        .iter()
+        .find(|line| line.starts_with("native colour: "))
+        .cloned()
+        .expect("a job that took native colour says so");
+    assert!(
+        line.contains("(1 profile parts)"),
+        "one profile, one part: {line}"
+    );
+    assert!(
+        line.contains("by the writer []")
+            && line.contains(&format!("{:?}", pdf_render::ColoursInSrgb::default())),
+        "nothing left in sRGB: {line}"
+    );
+    let sent: usize = line
+        .trim_start_matches("native colour: ")
+        .split(' ')
+        .next()
+        .and_then(|count| count.parse().ok())
+        .expect("the count leads the line");
+    assert!(
+        sent >= 3,
+        "the fill, the stroke and the text's glyphs: {line}"
+    );
+    assert_eq!(native.deliver(), Ok(print_windows::job::Delivered::Package));
+    let package = native.package().expect("the package is handed over");
+    print_job::xps::read(package, &print_job::xps::Limits::default())
+        .expect("a ContextColor package reads back");
+
+    let mut srgb = job(fixtures::iccbased_colour(), None);
+    assert_eq!(srgb.prepare(), Ok(Prepared::Ready));
+    assert!(
+        !srgb
+            .report()
+            .iter()
+            .any(|line| line.starts_with("native colour: ")),
+        "off by default"
     );
 }

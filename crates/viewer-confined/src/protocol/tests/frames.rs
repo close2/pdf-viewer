@@ -906,3 +906,127 @@ fn a_print_page_carries_its_glyph_marks_across_holding_the_decoded_lists_outline
     assert_eq!(*images, *page.images);
     assert_eq!(unmarked_glyphs, page.unmarked_glyphs);
 }
+
+/// A page that fills and strokes in one `ICCBased` space over sRGB2014 (§8.6.5.5), and fills once
+/// in `DeviceRGB`.
+fn an_iccbased_page() -> Vec<u8> {
+    use std::fmt::Write as _;
+    let profile = include_bytes!("../../../../../data/icc/sRGB2014.icc");
+    let mut hex = String::new();
+    for byte in profile {
+        let _ = write!(hex, "{byte:02X}");
+    }
+    let content = "/A cs 0.2 0.4 0.6 sc 10 10 100 100 re f /A CS 1 0 0 SC 4 w 10 200 m 200 200 l S \
+                   0 0 1 rg 150 10 50 50 re f";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] \
+         /Resources << /ColorSpace << /A [/ICCBased 5 0 R] >> >> /Contents 4 0 R >>"
+            .to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+        format!(
+            "<< /N 3 /Filter /ASCIIHexDecode /Length {} >>\nstream\n{hex}>\nendstream",
+            hex.len().saturating_add(1)
+        ),
+    ];
+    let mut out = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::new();
+    for (number, body) in (1_usize..).zip(&objects) {
+        offsets.push(out.len());
+        let _ = write!(out, "{number} 0 obj\n{body}\nendobj\n");
+    }
+    let xref = out.len();
+    let size = objects.len().saturating_add(1);
+    let _ = write!(out, "xref\n0 {size}\n0000000000 65535 f \n");
+    for offset in offsets {
+        let _ = writeln!(out, "{offset:010} 00000 n ");
+    }
+    let _ = write!(
+        out,
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    );
+    out.into_bytes()
+}
+
+/// ADR 4618 point 1: a print page's colour marks cross with it, each naming a path of the decoded
+/// list, and the profile both share crosses once and is one allocation on this side.
+#[test]
+fn a_print_page_carries_its_colour_marks_across_holding_the_decoded_lists_paths() {
+    let mut viewer = viewer_core::Viewer::new(400, 400, 1.0);
+    let _: Vec<Event> = viewer
+        .handle(Command::Open {
+            id: DocumentId(1),
+            bytes: an_iccbased_page().into(),
+            password: None,
+            fragment: None,
+        })
+        .collect();
+    let _: Vec<Event> = viewer
+        .handle(Command::Print(viewer_core::Printing::Start(
+            viewer_core::Sheet {
+                media: Some([0.0, 0.0, 595.0, 842.0]),
+                scale: 300.0 / 72.0,
+                page_scale: 1.0,
+            },
+        )))
+        .collect();
+    let answer = viewer.query(Query::PrintPage(0));
+    let Answer::PrintPage(page) = &answer else {
+        panic!("a job is running, so page one prints: {answer:?}");
+    };
+    assert_eq!(page.colours.len(), 2, "the ICCBased fill and stroke");
+    let encoded = encode_answer(&answer, &Marks::default()).expect("a print page crosses");
+    let Reply::PrintPage {
+        list,
+        colours,
+        colours_in_srgb,
+        ..
+    } = decode_answer(&encoded).expect("what was written reads back")
+    else {
+        panic!("a print page answer decodes as one");
+    };
+    assert_eq!(colours_in_srgb, page.colours_in_srgb);
+    assert_eq!(colours.len(), page.colours.len(), "every mark crossed");
+    let paths: Vec<usize> = list
+        .commands()
+        .iter()
+        .filter_map(|command| match command {
+            pdf_render::Command::Fill { path, .. } | pdf_render::Command::Stroke { path, .. } => {
+                Some(std::sync::Arc::as_ptr(path) as usize)
+            }
+            _ => None,
+        })
+        .collect();
+    for (crossed, mark) in colours.iter().zip(page.colours.iter()) {
+        assert!(
+            paths.contains(&(std::sync::Arc::as_ptr(&crossed.path) as usize)),
+            "the crossed mark names a path of the decoded list"
+        );
+        assert_eq!(
+            (
+                &*crossed.path,
+                crossed.transform,
+                crossed.stroke,
+                crossed.painted,
+                &crossed.components,
+                &crossed.profile
+            ),
+            (
+                &*mark.path,
+                mark.transform,
+                mark.stroke,
+                mark.painted,
+                &mark.components,
+                &mark.profile
+            )
+        );
+    }
+    assert!(
+        std::sync::Arc::ptr_eq(&colours[0].profile, &colours[1].profile),
+        "one profile, one part"
+    );
+}

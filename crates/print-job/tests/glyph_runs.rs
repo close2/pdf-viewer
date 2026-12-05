@@ -97,6 +97,7 @@ fn round_trip(list: &DisplayList, marks: &[GlyphMark]) -> (Written, ReadPage) {
             target,
             glyphs: marks,
             images: &[],
+            colours: &[],
         }],
         &Ticket::default(),
         &xps::Options::default(),

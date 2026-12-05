@@ -181,6 +181,7 @@ fn read_back(page: &PrintPage) {
             target,
             glyphs: &page.glyphs,
             images: &[],
+            colours: &[],
         }],
         &print_job::ticket::Ticket::default(),
         &print_job::xps::Options::default(),

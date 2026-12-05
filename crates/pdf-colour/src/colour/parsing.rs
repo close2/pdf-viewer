@@ -197,8 +197,14 @@ impl ColourSpace {
             // Table 68's row for the profile's data colour space, which is what the profile
             // already holds.
             let range = icc_range(document, &stream.dict);
+            // The bytes ride along, shared with the decoded stream rather than copied, for a
+            // print job that sends a colour under the document's own profile (ADR 4619).
             return Some(Self::Icc {
-                profile: Arc::new(profile.with_range(&range)),
+                profile: Arc::new(
+                    profile
+                        .with_range(&range)
+                        .with_source(Arc::clone(&decoded.data)),
+                ),
             });
         }
 

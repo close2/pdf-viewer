@@ -58,6 +58,7 @@ use pdf_render::{
 use super::classify::{self, Construct, Link, Mitre};
 use super::markup::{colour, fill_rule_name, matrix, path_data};
 use super::names;
+use super::native::{self, ColourAsSrgb, ColoursSent, PageColours, ProfileParts};
 use super::passthrough::{ImageAsPng, ImagesPassed, Passed, Verdicts};
 use super::runs::{self, GlyphAsPath, GlyphsAsPaths, PageGlyphs, Run};
 use super::zip::{self, Entry, ZipError};
@@ -79,6 +80,10 @@ pub struct PageToWrite<'a> {
     /// (ADR 4493): read only where [`Options::jpeg_passthrough`] asks. Empty for a list whose
     /// images are all to be PNG.
     pub images: &'a [pdf_render::ImageMark],
+    /// Which of the list's solid fills and strokes are an `ICCBased` colour, with its components
+    /// and profile (ADRs 4618 and 4619): read only where [`Options::native_colour`] asks. Empty for
+    /// a list whose colours are all to be sRGB.
+    pub colours: &'a [pdf_render::ColourMark],
 }
 
 /// What a job asks of the writer beyond its pages and its ticket.
@@ -89,6 +94,11 @@ pub struct Options {
     /// ([`super::passthrough`]); every other image stays PNG. Off by default: the owner's `A1835`
     /// keeps a document's bytes away from the consumer's JPEG decoder unless a person asks.
     pub jpeg_passthrough: bool,
+    /// Write a solid colour the side table names as its own components under the document's own
+    /// profile, section 15.2's `ContextColor`, where [`super::native`] finds it qualifies; every
+    /// other colour stays the oracle's sRGB. Off by default: the owner's `A1835` keeps sRGB, which
+    /// is what the screen showed, unless a person asks.
+    pub native_colour: bool,
 }
 
 /// A region the oracle drew because XPS markup could not state it (ADR 4427).
@@ -123,6 +133,9 @@ pub struct Written {
     /// How many times a list's own image samples were encoded as PNG: once for each distinct
     /// image, however many times the pages paint it (ADR 4571).
     pub samples_encoded: usize,
+    /// Where the job asked for native colour, how many colours went under their own profile and
+    /// why the marked rest did not (ADR 4618 point 5); empty where it did not ask.
+    pub colours: ColoursSent,
 }
 
 /// Why a package could not be written.
@@ -182,6 +195,8 @@ pub fn write(
     let mut fonts_used = std::collections::BTreeSet::new();
     let mut verdicts = Verdicts::new(options.jpeg_passthrough);
     let mut passed = ImagesPassed::default();
+    let mut profiles = ProfileParts::default();
+    let mut colours = ColoursSent::default();
     for ((index, page), table) in pages.iter().enumerate().zip(tables) {
         let number = index.saturating_add(1);
         let written = PageWriter::page(
@@ -190,7 +205,12 @@ pub fn write(
             (&mut images, &mut verdicts),
             table,
             &fonts.parts,
+            options.native_colour.then_some(&mut profiles),
         )?;
+        colours.native = colours.native.saturating_add(written.native);
+        for (reason, count) in &written.as_srgb {
+            colours.as_srgb.push((index, *reason, *count));
+        }
         glyphs.in_runs = glyphs.in_runs.saturating_add(written.in_runs);
         for (reason, count) in written.as_paths {
             glyphs.as_paths.push((index, reason, count));
@@ -216,6 +236,13 @@ pub fn write(
         for name in written.images {
             relationships.push((names::REQUIRED_RESOURCE, format!("/{name}")));
         }
+        // [M2.10]: "The profile URI MUST be added as a Required Resource relationship to the
+        // FixedPage part".
+        for profile in &written.profiles {
+            if let Some(name) = profiles.name(*profile) {
+                relationships.push((names::REQUIRED_RESOURCE, name.to_owned()));
+            }
+        }
         parts.push((
             Entry {
                 name: names::page(number).trim_start_matches('/').to_owned(),
@@ -239,6 +266,8 @@ pub fn write(
     package.extend(parts);
     let samples_encoded = images.samples_encoded;
     package.extend(images.entries());
+    colours.profiles = profiles.len();
+    package.extend(profiles.entries());
     fonts_parts(&mut package, fonts.parts, &fonts_used);
     Ok(Written {
         package: zip::write(&package)?,
@@ -246,6 +275,7 @@ pub fn write(
         glyphs,
         images: passed,
         samples_encoded,
+        colours,
     })
 }
 
@@ -321,10 +351,13 @@ fn content_types() -> String {
          <Default Extension=\"png\" ContentType=\"image/png\"/>\
          <Default Extension=\"jpg\" ContentType=\"image/jpeg\"/>\
          <Default Extension=\"{}\" ContentType=\"{}\"/>\
+         <Default Extension=\"{}\" ContentType=\"{}\"/>\
          <Override PartName=\"{}\" ContentType=\"application/vnd.ms-printing.printticket+xml\"/>\
          </Types>",
         names::FONT_EXTENSION,
         names::OBFUSCATED_FONT,
+        native::PROFILE_EXTENSION,
+        native::PROFILE_CONTENT_TYPE,
         names::TICKET
     )
 }
@@ -528,6 +561,10 @@ struct WrittenPage {
     as_paths: Vec<(GlyphAsPath, usize)>,
     as_jpeg: usize,
     as_png: Vec<(ImageAsPng, usize)>,
+    /// The job's profile parts its colours name.
+    profiles: std::collections::BTreeSet<usize>,
+    native: usize,
+    as_srgb: Vec<(ColourAsSrgb, usize)>,
 }
 
 /// What a run of the top-level commands becomes.
@@ -579,6 +616,16 @@ struct PageWriter<'a> {
     run: Option<Run>,
     fonts: std::collections::BTreeSet<usize>,
     in_runs: usize,
+    /// The job's profile parts, where it asked for native colour.
+    profile_parts: Option<&'a mut ProfileParts>,
+    colours: PageColours<'a>,
+    /// The profile parts this page's colours name.
+    profiles: std::collections::BTreeSet<usize>,
+    native: usize,
+    as_srgb: Vec<ColourAsSrgb>,
+    /// How many enclosing scopes compose what is written in them: group canvases below an opacity
+    /// of one, and opacity masks.
+    composed: usize,
 }
 
 impl<'a> PageWriter<'a> {
@@ -588,8 +635,15 @@ impl<'a> PageWriter<'a> {
         (image_parts, verdicts): (&'a mut ImageParts, &'a mut Verdicts),
         table: PageGlyphs,
         font_parts: &'a [(String, Vec<u8>)],
+        profile_parts: Option<&'a mut ProfileParts>,
     ) -> Result<WrittenPage, WriteError> {
         let first_image = image_parts.parts.len();
+        let first_profile = profile_parts.as_ref().map_or(0, |parts| parts.len());
+        let colours = if profile_parts.is_some() {
+            PageColours::new(page.colours)
+        } else {
+            PageColours::default()
+        };
         let mut writer = PageWriter {
             index,
             list: page.list,
@@ -609,6 +663,12 @@ impl<'a> PageWriter<'a> {
             run: None,
             fonts: std::collections::BTreeSet::new(),
             in_runs: 0,
+            profile_parts,
+            colours,
+            profiles: std::collections::BTreeSet::new(),
+            native: 0,
+            as_srgb: Vec::new(),
+            composed: 0,
         };
         let plan = match classify::page_state(page.list) {
             Some(construct) => Err(construct),
@@ -635,15 +695,16 @@ impl<'a> PageWriter<'a> {
             writer.run = None;
             writer.fonts.clear();
             writer.in_runs = 0;
+            if let Some(parts) = writer.profile_parts.as_mut() {
+                parts.truncate(first_profile);
+            }
+            writer.profiles.clear();
+            writer.native = 0;
+            writer.as_srgb.clear();
             writer.out.clear();
             writer.whole_page(construct)?;
         }
-        let mut as_paths: std::collections::BTreeMap<GlyphAsPath, usize> =
-            std::collections::BTreeMap::new();
-        for reason in &writer.table.refused {
-            let count = as_paths.entry(*reason).or_default();
-            *count = count.saturating_add(1);
-        }
+        let mut as_paths = tally(&writer.table.refused);
         let unwritten = writer
             .table
             .named
@@ -652,13 +713,19 @@ impl<'a> PageWriter<'a> {
         if unwritten > 0 {
             as_paths.insert(GlyphAsPath::NotAGlyphFill, unwritten);
         }
-        let mut as_png: std::collections::BTreeMap<ImageAsPng, usize> =
-            std::collections::BTreeMap::new();
-        for reason in &writer.as_png {
-            let count = as_png.entry(*reason).or_default();
-            *count = count.saturating_add(1);
+        let mut as_srgb = tally(&writer.as_srgb);
+        let unwritten = writer
+            .colours
+            .named
+            .saturating_sub(writer.native)
+            .saturating_sub(writer.as_srgb.len());
+        if unwritten > 0 {
+            as_srgb.insert(ColourAsSrgb::NotWritten, unwritten);
         }
         Ok(WrittenPage {
+            profiles: writer.profiles,
+            native: writer.native,
+            as_srgb: as_srgb.into_iter().collect(),
             markup: writer.out,
             images: writer.images,
             fallbacks: writer.fallbacks,
@@ -666,7 +733,7 @@ impl<'a> PageWriter<'a> {
             in_runs: writer.in_runs,
             as_paths: as_paths.into_iter().collect(),
             as_jpeg: writer.as_jpeg,
-            as_png: as_png.into_iter().collect(),
+            as_png: tally(&writer.as_png).into_iter().collect(),
         })
     }
 
@@ -946,10 +1013,14 @@ impl<'a> PageWriter<'a> {
         let glyph = self.table.glyph_of(command, false);
         if let Some(glyph) = glyph.as_ref()
             && stack.as_slice() == chain.as_slice()
-            && let Some(run) = self.run.as_mut()
+            && self.run.is_some()
         {
             let scale = f64::from(self.target.transform.max_stretch());
-            if run.extend(glyph.clone(), command, scale).is_ok() {
+            let (fill, colour) = self.paint_text(command);
+            if let Some(run) = self.run.as_mut()
+                && run.extend(glyph.clone(), command, &fill, scale).is_ok()
+            {
+                self.note_colour(colour);
                 return Ok(());
             }
         }
@@ -964,11 +1035,13 @@ impl<'a> PageWriter<'a> {
             self.open_clip(link.written)?;
             stack.push(*link);
         }
-        if let Some(glyph) = glyph
-            && let Some(run) = Run::start(glyph, command)
-        {
-            self.run = Some(run);
-            return Ok(());
+        if let Some(glyph) = glyph {
+            let (fill, colour) = self.paint_text(command);
+            if let Some(run) = Run::start(glyph, command, fill) {
+                self.note_colour(colour);
+                self.run = Some(run);
+                return Ok(());
+            }
         }
         if let Command::Group {
             commands,
@@ -982,7 +1055,10 @@ impl<'a> PageWriter<'a> {
             if let Some(mask) = mask {
                 self.mask(*mask)?;
             }
+            let composes = *alpha < 1.0 || mask.is_some();
+            self.composed = self.composed.saturating_add(usize::from(composes));
             self.scope(commands)?;
+            self.composed = self.composed.saturating_sub(usize::from(composes));
             self.out.push_str("</Canvas>");
             return Ok(());
         }
@@ -1089,7 +1165,9 @@ impl<'a> PageWriter<'a> {
         );
         self.elements = self.elements.saturating_add(4);
         let commands = mask.commands.clone();
+        self.composed = self.composed.saturating_add(1);
         self.scope(&commands)?;
+        self.composed = self.composed.saturating_sub(1);
         self.out
             .push_str("</Canvas></VisualBrush.Visual></VisualBrush></Canvas.OpacityMask>");
         Ok(())
@@ -1109,7 +1187,9 @@ impl<'a> PageWriter<'a> {
                 if path.commands().is_empty() {
                     return Ok(());
                 }
-                let (fill, alpha) = colour(*color);
+                let (fill, native) = self.paint_text(command);
+                self.note_colour(native);
+                let alpha = color.a;
                 let data = self.data(path, *fill_rule, Some(*fill_rule));
                 let _ = write!(self.out, "<Path Data=\"{data}\" Fill=\"{fill}\"");
                 self.opacity_and_transform(alpha, *transform);
@@ -1147,7 +1227,9 @@ impl<'a> PageWriter<'a> {
                 if path.commands().is_empty() {
                     return Ok(());
                 }
-                let (fill, alpha) = colour(*color);
+                let (fill, native) = self.paint_text(command);
+                self.note_colour(native);
+                let alpha = color.a;
                 let data = self.data(path, FillRule::EvenOdd, None);
                 let _ = write!(self.out, "<Path Data=\"{data}\" Stroke=\"{fill}\"");
                 self.pen(path, stroke);
@@ -1195,6 +1277,65 @@ impl<'a> PageWriter<'a> {
             _ => return Err(WriteError::Inconsistent(self.index)),
         }
         Ok(())
+    }
+
+    /// A solid command's colour as markup: section 15.2's `ContextColor` under the document's own
+    /// profile where [`super::native`] finds it qualifies, else the oracle's sRGB. Beside it, what
+    /// the job's report counts once the colour is written ([`PageWriter::note_colour`]).
+    fn paint_text(&mut self, command: &Command) -> (String, Option<Result<usize, ColourAsSrgb>>) {
+        let srgb = match command {
+            Command::Fill {
+                paint: Paint::Solid(color),
+                ..
+            }
+            | Command::Stroke {
+                paint: Paint::Solid(color),
+                ..
+            } => colour(*color).0,
+            _ => String::new(),
+        };
+        if self.profile_parts.is_none() {
+            return (srgb, None);
+        }
+        let Some(found) = self.colours.of(command) else {
+            return (srgb, None);
+        };
+        let page_name = self.part_name();
+        let Some(parts) = self.profile_parts.as_deref_mut() else {
+            return (srgb, None);
+        };
+        let verdict = found.and_then(|mark| {
+            if self.composed > 0 {
+                return Err(ColourAsSrgb::Composed);
+            }
+            let part = parts.part_of(mark)?;
+            Ok((part, mark))
+        });
+        match verdict {
+            Ok((part, mark)) => {
+                let Some(name) = parts.name(part) else {
+                    return (srgb, None);
+                };
+                let reference = names::reference(&page_name, name);
+                (
+                    native::context_colour(&reference, &mark.components),
+                    Some(Ok(part)),
+                )
+            }
+            Err(reason) => (srgb, Some(Err(reason))),
+        }
+    }
+
+    /// Counts a written colour [`PageWriter::paint_text`] decided.
+    fn note_colour(&mut self, decided: Option<Result<usize, ColourAsSrgb>>) {
+        match decided {
+            Some(Ok(part)) => {
+                self.native = self.native.saturating_add(1);
+                self.profiles.insert(part);
+            }
+            Some(Err(reason)) => self.as_srgb.push(reason),
+            None => {}
+        }
     }
 
     fn opacity_and_transform(&mut self, alpha: f32, transform: Transform) {
@@ -1408,6 +1549,16 @@ impl<'a> PageWriter<'a> {
 }
 
 /// A command's device extent; a group's is its elements' union.
+/// Each reason in `reasons`, counted.
+fn tally<T: Ord + Copy>(reasons: &[T]) -> std::collections::BTreeMap<T, usize> {
+    let mut counted = std::collections::BTreeMap::new();
+    for reason in reasons {
+        let count: &mut usize = counted.entry(*reason).or_default();
+        *count = count.saturating_add(1);
+    }
+    counted
+}
+
 /// A pixel count as a coordinate: exact, since a raster's extent is below `MAX_EXTENT`, 2^24.
 #[expect(
     clippy::cast_precision_loss,

@@ -91,6 +91,7 @@ fn written(pages: &[&DisplayList]) -> Written {
             target: target(list),
             glyphs: &[],
             images: &[],
+            colours: &[],
         })
         .collect();
     xps::write(&to_write, &Ticket::default(), &xps::Options::default()).expect("the job writes")

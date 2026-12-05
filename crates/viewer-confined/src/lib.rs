@@ -775,6 +775,13 @@ pub enum Reply {
         /// The glyphs painted without a mark, by why — see
         /// [`viewer_core::PrintPage::unmarked_glyphs`].
         unmarked_glyphs: pdf_render::UnmarkedGlyphs,
+        /// Which of `list`'s fills and strokes are an `ICCBased` colour, with its components and
+        /// profile, each holding the decoded list's own path — see
+        /// [`viewer_core::PrintPage::colours`] (ADR 4618).
+        colours: Arc<[pdf_render::ColourMark]>,
+        /// The `ICCBased` colours left in sRGB, by why — see
+        /// [`viewer_core::PrintPage::colours_in_srgb`].
+        colours_in_srgb: pdf_render::ColoursInSrgb,
         /// The raster to draw them onto at the job's resolution, where one could be made.
         target: Option<pdf_render::TargetSpec>,
         /// What could not be drawn on it, already worded.

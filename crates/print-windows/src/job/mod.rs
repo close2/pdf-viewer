@@ -221,6 +221,7 @@ struct Settings {
     paper: Option<Paper>,
     dpi: Option<f32>,
     jpeg_passthrough: bool,
+    native_colour: bool,
     level: Option<Level>,
     wait: Option<Duration>,
     output: Output,
@@ -328,6 +329,12 @@ impl PrintJob {
     /// Whether a JPEG the document holds is passed through as itself (ADR 4493).
     pub fn set_jpeg_passthrough(&mut self, passthrough: bool) {
         self.settings.jpeg_passthrough = passthrough;
+    }
+
+    /// Whether a solid `ICCBased` colour is sent as its own components under the document's own
+    /// profile rather than as the screen's sRGB (ADRs 4618 and 4619): off unless a person asks.
+    pub fn set_native_colour(&mut self, native: bool) {
+        self.settings.native_colour = native;
     }
 
     /// The reader's level for Table 22's bits 3 and 12 and for ADR 4337's losses; `None` where

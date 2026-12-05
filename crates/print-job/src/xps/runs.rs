@@ -41,7 +41,7 @@ use std::sync::Arc;
 use pdf_render::{Command, FillRule, GlyphMark, Paint, Transform};
 
 use super::font::{self, FontGlyph};
-use super::markup::{colour, matrix};
+use super::markup::matrix;
 use super::names;
 
 /// How far, in device pixels at the job's resolution, the origin a reader computes for a glyph of
@@ -281,7 +281,8 @@ fn xml_safe(text: &str) -> bool {
 
 impl Run {
     /// A run of `glyph`, filled by `command`.
-    pub(crate) fn start(glyph: GlyphUse, command: &Command) -> Option<Self> {
+    /// `fill` is the `Fill` attribute the writer states the command's colour as.
+    pub(crate) fn start(glyph: GlyphUse, command: &Command, fill: String) -> Option<Self> {
         let Command::Fill {
             transform,
             paint: Paint::Solid(color),
@@ -292,7 +293,7 @@ impl Run {
         };
         let linear = [transform.a, transform.b, transform.c, transform.d];
         let em = em_size(linear)?;
-        let (fill, alpha) = colour(*color);
+        let alpha = color.a;
         let text = if xml_safe(&glyph.text) {
             glyph.text
         } else {
@@ -315,6 +316,7 @@ impl Run {
         &mut self,
         glyph: GlyphUse,
         command: &Command,
+        fill: &str,
         device_scale: f64,
     ) -> Result<(), GlyphUse> {
         let Command::Fill {
@@ -333,7 +335,8 @@ impl Run {
         if glyph.font != self.font
             || [transform.a, transform.b, transform.c, transform.d].map(f32::to_bits)
                 != self.linear.map(f32::to_bits)
-            || colour(*color) != (self.fill.clone(), self.alpha)
+            || fill != self.fill
+            || color.a.to_bits() != self.alpha.to_bits()
             || (!self.has_text && !text.is_empty())
         {
             return Err(glyph);

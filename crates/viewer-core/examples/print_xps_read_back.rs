@@ -37,11 +37,12 @@ fn arguments() -> (String, f32, print_job::xps::Options, Option<Level>) {
         .partition(|argument| argument.starts_with("--"));
     let options = print_job::xps::Options {
         jpeg_passthrough: flags.iter().any(|flag| flag == "--jpeg-passthrough"),
+        native_colour: flags.iter().any(|flag| flag == "--native-colour"),
     };
     let mut level = None;
     for flag in &flags {
         level = match flag.as_str() {
-            "--jpeg-passthrough" => level,
+            "--jpeg-passthrough" | "--native-colour" => level,
             "--restrictions=off" => Some(Level::Off),
             "--restrictions=warn" => Some(Level::Warn),
             "--restrictions=ask" => Some(Level::Ask),
@@ -98,6 +99,7 @@ fn main() {
             target: page.target.expect("the page fits the job's resolution"),
             glyphs: &page.glyphs,
             images: &page.images,
+            colours: &page.colours,
         })
         .collect();
     let writing = std::time::Instant::now();
@@ -216,6 +218,12 @@ fn unmarked_and_passed(
         println!(
             "images as JPEG {}, as PNG {:?}",
             written.images.as_jpeg, written.images.as_png
+        );
+    }
+    if options.native_colour {
+        println!(
+            "colours under their own profile {} ({} profiles), as sRGB {:?}",
+            written.colours.native, written.colours.profiles, written.colours.as_srgb
         );
     }
 }

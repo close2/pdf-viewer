@@ -260,6 +260,25 @@ pub unsafe extern "C" fn quorra_print_job_set_jpeg_passthrough(
     Status::Ok.code()
 }
 
+/// Whether a solid `ICCBased` colour is sent to the printer as its own components under the
+/// document's own profile (ADRs 4618 and 4619); nonzero is yes, and the default is the screen's
+/// sRGB.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_set_native_colour(
+    job: *mut PrintJob,
+    native: bool,
+) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    job.set_native_colour(native);
+    Status::Ok.code()
+}
+
 /// Nonzero: the caller takes the package (`quorra_print_job_package`) and nothing is spooled —
 /// `quorra-print --dry-run`, on every system. Zero, the default, sends it to the queue.
 ///

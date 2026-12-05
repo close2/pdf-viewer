@@ -82,6 +82,7 @@ fn main() {
             target,
             glyphs: &marks,
             images: &[],
+            colours: &[],
         }],
         &Ticket::default(),
         &xps::Options::default(),
@@ -154,6 +155,7 @@ fn gradient_seed() -> Vec<u8> {
             target,
             glyphs: &[],
             images: &[],
+            colours: &[],
         }],
         &Ticket::default(),
         &xps::Options::default(),
@@ -216,10 +218,12 @@ fn jpeg_seed() -> Vec<u8> {
             target,
             glyphs: &[],
             images: &marks,
+            colours: &[],
         }],
         &Ticket::default(),
         &xps::Options {
             jpeg_passthrough: true,
+            native_colour: false,
         },
     )
     .expect("the page writes");

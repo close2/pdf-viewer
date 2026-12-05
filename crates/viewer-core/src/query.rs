@@ -1039,6 +1039,13 @@ pub struct PrintPage {
     /// How many glyphs the interpretation painted that [`Self::glyphs`] does not name, by why
     /// (ADR 4495): a spool that states text says how much of the page's text it could not.
     pub unmarked_glyphs: pdf_render::UnmarkedGlyphs,
+    /// Which of [`Self::list`]'s fills and strokes are an `ICCBased` colour the oracle converted
+    /// and nothing else touched, with the colour's own components and the profile's bytes (ADRs
+    /// 4618 and 4619): what a spool asked for the document's own colours sends under that profile.
+    pub colours: std::sync::Arc<[pdf_render::ColourMark]>,
+    /// How many `ICCBased` colours the interpretation painted that [`Self::colours`] does not
+    /// name, by why (ADR 4618 point 5): a spool that sends native colour says how many it could not.
+    pub colours_in_srgb: pdf_render::ColoursInSrgb,
     /// The raster to draw them onto, at the job's resolution.
     ///
     /// `None` where this page's marks would need more pixels than `crate::MAX_PIXELS` allows at
