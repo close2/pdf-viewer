@@ -197,8 +197,13 @@ fn the_bytes_budget_reads_past_the_item_that_passes_it() {
 }
 
 /// A worker that over-sends is seen where the host granted nothing, and ended.
+///
+/// The host holds each item a while, as a slow host would: the worker has long finished sending
+/// by the time the host reaches the item it did not grant, and the worker is still alive there,
+/// so that the violation is what the host sees rather than a death (ADR 4557).
 #[test]
 fn a_worker_that_over_sends_is_ended() {
+    const HOLD: Duration = Duration::from_millis(50);
     let mut host = start();
     let mut stream = host
         .stream(
@@ -210,7 +215,7 @@ fn a_worker_that_over_sends_is_ended() {
         .unwrap();
     let outcome = loop {
         match stream.next_item() {
-            Ok(Some(_)) => {}
+            Ok(Some(_)) => std::thread::sleep(HOLD),
             other => break other,
         }
     };

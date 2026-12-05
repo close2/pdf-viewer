@@ -609,6 +609,10 @@ mod tests {
     /// and far within it over the region, and the dashes the region shows are the ones the whole
     /// rule cut, the lead-in having brought the pattern to the phase it had at the entry.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the oracle walks millions of dashes: hours under Miri (ADR 4558)"
+    )]
     fn a_pattern_past_the_bound_off_the_page_is_cut_on_it() {
         let path = polyline(&[(-1.0e7 - 0.25, 10.0), (1.0e7, 10.0)], false);
         let stroke = Stroke {
@@ -642,6 +646,10 @@ mod tests {
     /// A closed subpath leaves the region many times and enters it again; each piece keeps the
     /// phase, and no lead-in's dash reaches the region.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the oracle walks millions of dashes: hours under Miri (ADR 4558)"
+    )]
     fn every_piece_of_a_cut_subpath_keeps_its_phase() {
         let mut points = Vec::new();
         for step in 0..40 {
