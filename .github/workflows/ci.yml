@@ -709,6 +709,10 @@ jobs:
       - name: Build quorra-print and the check
         run: cargo build --release -p print-windows --bin quorra-print --example print_fixtures --example printed_check
 
+      # The library a C program links: `viewer_ffi.dll` and its import library.
+      - name: Build the C ABI's library
+        run: cargo build --release -p viewer-ffi
+
       - name: Print the fixtures to PDF and read them back
         shell: pwsh
         run: |
@@ -745,6 +749,46 @@ jobs:
           # The runner ends a PowerShell step with the last native command's status, and the last one
           # here is meant to fail; every expectation above has been met, so the step has passed.
           exit 0
+
+      # The same job from C (ADR 4617): `c/print_a_job.c` against the DLL, its package-only half as
+      # on Linux, then its Windows half, which spools `vector-page` to a queue of its own and waits
+      # for the job, and `printed_check` reads that print back. No copy count is set, so the
+      # fixture's `/NumCopies 2` is said and one copy printed (ADR 4546).
+      - name: Print a job from C and read it back
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = 'target/release'
+          $work = Join-Path $env:RUNNER_TEMP 'print-check'
+          $program = Join-Path $work 'print_a_job.exe'
+          # The runner image's LLVM, which finds the Visual Studio linker and Windows SDK itself.
+          $clang = (Get-Command clang -ErrorAction SilentlyContinue).Source
+          if (-not $clang) { $clang = 'C:\Program Files\LLVM\bin\clang.exe' }
+          & $clang -std=c11 -Wall -Wextra -Werror -O2 -D_CRT_SECURE_NO_WARNINGS -I crates/viewer-ffi/include crates/viewer-ffi/c/print_a_job.c "$bin/viewer_ffi.dll.lib" -o $program
+          if ($LASTEXITCODE -ne 0) { throw "clang refused the header or the program ($LASTEXITCODE)" }
+          Copy-Item "$bin/viewer_ffi.dll" $work
+          $out = Join-Path $work 'c-program.printed.pdf'
+          $printer = 'Quorra print check C program'
+          $driver = Get-PrinterDriver | Where-Object { $_.Name -like 'Microsoft Print To PDF' }
+          Add-PrinterPort -Name $out
+          Add-Printer -Name $printer -DriverName $driver.Name -PortName $out
+          $said = (& $program (Join-Path $work 'unprintable-stamp.pdf') (Join-Path $work 'vector-page.pdf') (Join-Path $work 'c-program.xps') $printer) -join "`n"
+          $code = $LASTEXITCODE
+          Write-Output $said
+          if ($code -ne 0) { throw "the C program exited $code" }
+          foreach ($expected in @('silent: exit 5, stage 5, package 5', 'answered: exit 1',
+                                  'delivered: exit 1, stage 4', 'clean: exit 0, stage 4',
+                                  'queued: exit 0', 'asks for 2', 'broken: exit 3, stage 5', 'null: 1')) {
+            if (-not $said.Contains($expected)) { throw "the C program did not say '$expected'" }
+          }
+          $waited = 0
+          while (-not ((Test-Path $out) -and (Get-Item $out).Length -gt 0) -and $waited -lt 120) {
+            Start-Sleep -Seconds 2; $waited += 2
+          }
+          if (-not (Test-Path $out)) { throw "no PDF was printed from C in $waited s" }
+          do { $size = (Get-Item $out).Length; Start-Sleep -Seconds 2 } while ($size -ne (Get-Item $out).Length)
+          & "$bin/examples/printed_check.exe" (Join-Path $work 'vector-page.pdf') $out 1
+          if ($LASTEXITCODE -ne 0) { throw "check 3's Windows half failed for the C program's print" }
 
   # A rolling pre-release, retagged at every push to main that passes its gates.
   #

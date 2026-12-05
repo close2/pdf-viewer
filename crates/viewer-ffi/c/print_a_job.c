@@ -1,9 +1,10 @@
-/* One document's print job driven through quorra_print_* (RFC 0017 section 4.1, ADR 4586), as far
- * as a system without Windows' print system reaches: settings, prepare, the losses read as an
- * owned batch, the one question answered, and the package handed over. The Windows half — the
- * dialog, the spool and the wait — is the same calls on a queue, and is CI's (ADR 4586).
+/* One document's print job driven through quorra_print_* (RFC 0017 section 4.1, ADR 4586):
+ * settings, prepare, the losses read as an owned batch, the one question answered, and the
+ * package handed over. Given a PRINTER, the Windows half spools PAGE to that queue silently and
+ * waits for the job (ADR 4617); CI reads what the queue printed back against PAGE. Without one,
+ * the same job finds no queue, which is status 7 on every system but Windows.
  *
- *   print_a_job STAMP.pdf PAGE.pdf OUT.xps
+ *   print_a_job STAMP.pdf PAGE.pdf OUT.xps [PRINTER]
  *
  * STAMP is a page whose stamp annotation does not print (one loss), PAGE a page with none. */
 #include <stdio.h>
@@ -72,8 +73,8 @@ static void say_losses(const char *who, quorra_print_job *job) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4) {
-        fprintf(stderr, "usage: print_a_job STAMP.pdf PAGE.pdf OUT.xps\n");
+    if (argc != 4 && argc != 5) {
+        fprintf(stderr, "usage: print_a_job STAMP.pdf PAGE.pdf OUT.xps [PRINTER]\n");
         return 2;
     }
     size_t stamp_len = 0, page_len = 0;
@@ -145,9 +146,14 @@ int main(int argc, char **argv) {
     free(report);
     quorra_print_job_free(clean);
 
-    /* To a queue: on this system there is none, which is status 7, said. */
+    /* To a queue: the named one, waited for, or none, which is status 7, said. No copy count is
+     * set, so a document's /NumCopies is said and not printed (ADR 4546). */
     quorra_print_job *queued = opened(page, page_len, "page.pdf");
     quorra_print_job_set_package_only(queued, false);
+    if (argc == 5) {
+        quorra_print_job_set_printer(queued, argv[4]);
+        quorra_print_job_set_wait(queued, 120u);
+    }
     quorra_print_job_run(queued, &exit_status);
     report = report_of(queued);
     printf("queued: exit %d\n%s\n", exit_status, report ? report : "");
