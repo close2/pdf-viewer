@@ -14,10 +14,10 @@
 //! dictionary decides: the colour key, the matte, the colour space.
 //!
 //! **`pdf-model` still decodes in place, through [`decode_in_place`]**, because the crossing measured
-//! outside the page turn's bands (ADRs 4283, 4323, 4504). The worker decodes in the same bands on a
-//! pool of its own, every frame cut at its rows where it has no restart intervals, and answers
-//! through a region it keeps across requests (ADRs 4303, 4304, 4321, 4503); what is built next is
-//! the decode written straight into that region, then the pool `doc/questions/A1727` names.
+//! outside the page turn's bands, with a pool of workers too (ADRs 4283, 4323, 4504, 4562, 4563).
+//! The worker decodes in the same bands on a pool of threads of its own, every frame cut at its
+//! rows where it has no restart intervals, straight into a region it keeps across requests
+//! (`Destination`; ADRs 4303, 4304, 4321, 4503, 4561).
 
 pub(crate) mod cut;
 pub(crate) mod restart;
@@ -40,6 +40,72 @@ pub(crate) enum Bands {
     /// At its restart intervals, or at the rows an entropy pass finds ([`cut`]) where it has none:
     /// a frame decoded alone.
     AtRestartsOrRows,
+}
+
+/// Where a decode writes a frame's raster: memory made for it, or memory its caller holds, which
+/// in the worker is the region the parent reads the answer out of (`crate::region`).
+///
+/// **Writing into the region is what removes a copy** (ADR 4561). The worker decoded into a
+/// vector of its own and then copied the eighty megabytes of `issue12841_reduced.pdf`'s frame into
+/// the region, 32 ms on a kept region (ADR 4502); decoded where the parent reads it, the rows are
+/// written once.
+#[derive(Debug)]
+pub(crate) enum Destination<'a> {
+    /// A vector made to the raster's size.
+    Made,
+    /// The first bytes of `memory`; a raster longer than it is decoded into a vector instead.
+    Given(&'a mut [u8]),
+}
+
+impl Destination<'_> {
+    /// The same destination for one more attempt, where a first one declined.
+    fn again(&mut self) -> Destination<'_> {
+        match self {
+            Self::Made => Destination::Made,
+            Self::Given(memory) => Destination::Given(memory),
+        }
+    }
+}
+
+/// A raster where a [`Destination`] put it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Raster {
+    /// In a vector made for it.
+    Made(Vec<u8>),
+    /// In the first this many bytes of the memory it was given.
+    Given(usize),
+}
+
+impl Raster {
+    /// The vector, where one was made; `None` for a raster written into given memory.
+    pub(crate) fn made(self) -> Option<Vec<u8>> {
+        match self {
+            Self::Made(raster) => Some(raster),
+            Self::Given(_) => None,
+        }
+    }
+}
+
+/// A decoded frame, its samples in it or written where its decode was told.
+#[derive(Debug)]
+#[cfg_attr(
+    all(not(target_os = "linux"), not(test)),
+    expect(
+        dead_code,
+        reason = "a region is the Linux worker's alone, so only it reads a frame written into one"
+    )
+)]
+pub(crate) enum Delivered {
+    /// The samples are the frame's own, [`Jpeg::samples`].
+    Owned(Jpeg),
+    /// The samples are the first `length` bytes of the memory the decode was given, and the
+    /// frame's own [`Jpeg::samples`] are empty.
+    Given {
+        /// Everything of the answer but its samples.
+        frame: Jpeg,
+        /// How many bytes of the given memory the samples fill.
+        length: usize,
+    },
 }
 
 /// Undoes Adobe's APP14 transform 2, turning four YCCK channels into the four CMYK ones.
@@ -639,6 +705,27 @@ pub(crate) fn decode(
     bands: Bands,
     admitted: u64,
 ) -> Result<Jpeg, String> {
+    match decode_to(data, stated, bands, admitted, Destination::Made)? {
+        Delivered::Owned(jpeg) => Ok(jpeg),
+        // Unreachable in fact: nothing is written into given memory where none was given.
+        Delivered::Given { .. } => Err("JPEG data: written where no memory was given".to_owned()),
+    }
+}
+
+/// [`decode`], with the raster written into `into` where the frame is one the decoder is asked
+/// for as RGBA directly and the raster fits it (ADR 4561); every other frame is answered in a
+/// vector of its own, as [`decode`] answers it.
+///
+/// # Errors
+///
+/// [`decode`]'s.
+pub(crate) fn decode_to(
+    data: &[u8],
+    stated: Option<i64>,
+    bands: Bands,
+    admitted: u64,
+    destination: Destination<'_>,
+) -> Result<Delivered, String> {
     use zune_jpeg::zune_core::colorspace::ColorSpace;
 
     // One walk over the first scan serves the `DNL`, the restart intervals and the bands' bits;
@@ -769,24 +856,29 @@ pub(crate) fn decode(
     // each band a codestream of its own and the whole frame the one decoder's answer whenever the
     // codestream is not one `restart` admits (ADR 1433), or the rows an entropy pass finds where
     // nothing else of the page is decoding beside it (`cut`, ADR 1481): [`in_bands`].
+    //
+    // **A direct frame is written where `into` says**, in bands or whole (ADR 4561). Its raster is
+    // final as the decoder writes it: neither of Table 13's conversions below applies to a frame
+    // read as `Luma` or `YCbCr` and asked for as RGBA, and four lanes a pixel is the raster.
+    let stated_components = usize::from(info.components);
     let mut pixels = if direct {
-        let options = jpeg_options().jpeg_set_out_colorspace(ColorSpace::RGBA);
-        scan.as_ref()
-            .and_then(|scan| in_bands(&data, scan, options, bands))
-            .map_or_else(
-                || {
-                    zune_jpeg::JpegDecoder::new_with_options(
-                        zune_jpeg::zune_core::bytestream::ZCursor::new(&*data),
-                        options,
-                    )
-                    .decode()
-                },
-                Ok,
-            )
+        match direct_raster(&data, scan.as_ref(), bands, destination)? {
+            Raster::Made(raster) => raster,
+            Raster::Given(length) => {
+                return Ok(Delivered::Given {
+                    frame: Jpeg {
+                        samples: Vec::new(),
+                        components,
+                        stated_components,
+                        grid,
+                    },
+                    length,
+                });
+            }
+        }
     } else {
-        decoder.decode()
-    }
-    .map_err(|e| format!("JPEG data: {e}"))?;
+        decoder.decode().map_err(|e| format!("JPEG data: {e}"))?
+    };
     // Table 13's transform, in the two places it is this crate's to apply rather than the
     // decoder's. Four components always, because the decoder has no `YCCK → CMYK` of its own;
     // three only where the decoder read the frame as already transformed and the clause says
@@ -810,20 +902,65 @@ pub(crate) fn decode(
     // another one of the same size would be a copy for nothing. `zune-jpeg` sizes its output as
     // the frame's grid times the channels asked for, so the length is the test for that.
     if delivered == 4 && pixels.len() == count.saturating_mul(4) {
-        return Ok(Jpeg {
+        return Ok(Delivered::Owned(Jpeg {
             samples: pixels,
             components,
-            stated_components: usize::from(info.components),
+            stated_components,
             grid,
-        });
+        }));
     }
 
-    Ok(Jpeg {
+    Ok(Delivered::Owned(Jpeg {
         samples: widened(&pixels, count, delivered)?,
         components,
-        stated_components: usize::from(info.components),
+        stated_components,
         grid,
-    })
+    }))
+}
+
+/// A frame the decoder is asked for as RGBA directly, in bands where `bands` and the codestream
+/// admit them ([`in_bands`]) and whole by the one decoder otherwise, written into `destination`
+/// where it fits there (ADR 4561). `zune-jpeg`'s `decode_into` writes what its `decode` would
+/// allocate and return, so the bytes do not depend on whose memory they were written in.
+fn direct_raster(
+    data: &[u8],
+    scan: Option<&FirstScan>,
+    bands: Bands,
+    mut destination: Destination<'_>,
+) -> Result<Raster, String> {
+    use zune_jpeg::zune_core::colorspace::ColorSpace;
+
+    let options = jpeg_options().jpeg_set_out_colorspace(ColorSpace::RGBA);
+    if let Some(raster) =
+        scan.and_then(|scan| in_bands(data, scan, options, bands, destination.again()))
+    {
+        return Ok(raster);
+    }
+    let mut whole = zune_jpeg::JpegDecoder::new_with_options(
+        zune_jpeg::zune_core::bytestream::ZCursor::new(data),
+        options,
+    );
+    let size = whole
+        .decode_headers()
+        .ok()
+        .and_then(|()| whole.output_buffer_size());
+    let memory = match (destination, size) {
+        (Destination::Given(memory), Some(size)) => memory.get_mut(..size),
+        _ => None,
+    };
+    match memory {
+        Some(memory) => {
+            let length = memory.len();
+            whole
+                .decode_into(memory)
+                .map_err(|e| format!("JPEG data: {e}"))?;
+            Ok(Raster::Given(length))
+        }
+        None => whole
+            .decode()
+            .map(Raster::Made)
+            .map_err(|e| format!("JPEG data: {e}")),
+    }
 }
 
 /// `count` four-byte pixels built from `channels` channels each, with alpha set.
@@ -1069,11 +1206,13 @@ pub(crate) fn luminance(data: &[u8], bands: Bands, admitted: u64) -> Result<Jpeg
         #[cfg(test)]
         Bands::None => None,
         Bands::AtRestarts | Bands::AtRestartsOrRows => scan.as_ref().and_then(|scan| {
-            restart::decode(&data, scan, options, 1).or_else(|| {
-                (bands == Bands::AtRestartsOrRows)
-                    .then(|| cut::decode(&data, scan, options, 1))
-                    .flatten()
-            })
+            restart::decode(&data, scan, options, 1, Destination::Made)
+                .or_else(|| {
+                    (bands == Bands::AtRestartsOrRows)
+                        .then(|| cut::decode(&data, scan, options, 1, Destination::Made))
+                        .flatten()
+                })
+                .and_then(Raster::made)
         }),
     };
     let luma = match banded {
@@ -1227,6 +1366,23 @@ pub(crate) fn answer(
     }
 }
 
+/// [`answer`], with a raster written into `into` where [`decode_to`] can write it there: the
+/// worker's route, `into` its region (ADR 4561). A luminance plane is a quarter of a raster's
+/// size and is answered in a vector of its own.
+#[cfg(target_os = "linux")]
+pub(crate) fn answer_to(
+    data: &[u8],
+    stated: Option<i64>,
+    output: JpegOutput,
+    (bands, admitted): (Bands, u64),
+    into: Destination<'_>,
+) -> Result<Delivered, String> {
+    match output {
+        JpegOutput::Raster => decode_to(data, stated, bands, admitted, into),
+        JpegOutput::Luminance => luminance(data, bands, admitted).map(Delivered::Owned),
+    }
+}
+
 /// A `DCTDecode` frame decoded in bands beside each other, or `None` where it is to be decoded
 /// whole: at its restart intervals where they begin on MCU rows ([`restart`], ADR 1433), and
 /// otherwise at the rows an entropy pass finds, where nothing else of the page is decoding beside
@@ -1236,14 +1392,14 @@ fn in_bands(
     scan: &FirstScan,
     options: zune_jpeg::zune_core::options::DecoderOptions,
     bands: Bands,
-) -> Option<Vec<u8>> {
+    mut into: Destination<'_>,
+) -> Option<Raster> {
     match bands {
         #[cfg(test)]
         Bands::None => None,
-        Bands::AtRestarts => restart::decode(data, scan, options, 4),
-        Bands::AtRestartsOrRows => {
-            restart::decode(data, scan, options, 4).or_else(|| cut::decode(data, scan, options, 4))
-        }
+        Bands::AtRestarts => restart::decode(data, scan, options, 4, into),
+        Bands::AtRestartsOrRows => restart::decode(data, scan, options, 4, into.again())
+            .or_else(|| cut::decode(data, scan, options, 4, into)),
     }
 }
 
@@ -1311,8 +1467,22 @@ pub fn banded_decodes(data: &[u8], band_lines: u32) -> BandedDecodes {
     .ok();
     let (at_restarts, at_rows) = scan.as_ref().map_or((None, None), |scan| {
         (
-            restart::decode_at(&data, scan, (options, 4), 0, band_lines),
-            cut::decode_at(&data, scan, (options, 4), 0, band_lines),
+            restart::decode_at(
+                &data,
+                scan,
+                (options, 4),
+                (0, band_lines),
+                Destination::Made,
+            )
+            .and_then(Raster::made),
+            cut::decode_at(
+                &data,
+                scan,
+                (options, 4),
+                (0, band_lines),
+                Destination::Made,
+            )
+            .and_then(Raster::made),
         )
     });
     BandedDecodes {
@@ -1372,6 +1542,50 @@ mod tests {
         let whole = super::decode(HV_ROW, None, Bands::None, MAX_PIXELS * 4).expect("whole");
         assert_eq!(banded.grid, whole.grid);
         assert!(banded.samples == whole.samples, "the same samples");
+    }
+
+    /// A frame decoded into memory its caller holds, as the worker decodes into its region, is
+    /// the frame decoded into its own vector, in bands and whole; memory too short for it gets a
+    /// vector instead (ADR 4561).
+    #[test]
+    fn a_frame_decoded_into_given_memory_is_the_frame_decoded_into_its_own() {
+        use super::{Delivered, Destination};
+
+        let whole = super::decode(HV_ROW, None, Bands::None, MAX_PIXELS * 4).expect("whole");
+        for bands in [Bands::None, Bands::AtRestartsOrRows] {
+            let mut given = vec![0xA5; whole.samples.len() + 64];
+            let delivered = super::decode_to(
+                HV_ROW,
+                None,
+                bands,
+                MAX_PIXELS * 4,
+                Destination::Given(&mut given),
+            )
+            .expect("decoded");
+            let Delivered::Given { frame, length } = delivered else {
+                panic!("{bands:?} was not written into the memory it was given");
+            };
+            assert_eq!((frame.grid, length), (whole.grid, whole.samples.len()));
+            assert_eq!(frame.samples, [] as [u8; 0]);
+            assert!(
+                given[..length] == whole.samples,
+                "{bands:?}: the same samples"
+            );
+            assert!(given[length..].iter().all(|byte| *byte == 0xA5));
+        }
+        let mut short = vec![0; whole.samples.len() - 1];
+        let delivered = super::decode_to(
+            HV_ROW,
+            None,
+            Bands::None,
+            MAX_PIXELS * 4,
+            Destination::Given(&mut short),
+        )
+        .expect("decoded");
+        let Delivered::Owned(owned) = delivered else {
+            panic!("a raster longer than its memory was written into it");
+        };
+        assert!(owned.samples == whole.samples);
     }
 
     /// The header read the parent sizes a worker by states the grid the decoder answers on.

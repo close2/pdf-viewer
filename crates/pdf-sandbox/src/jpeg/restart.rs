@@ -127,7 +127,7 @@ pub(super) struct Geometry {
 ///
 /// `options` is what every band's decoder is built with; the caller's `RGBA` output is what
 /// this was measured and argued for. The result is the frame's whole raster, `width × lines ×
-/// channels` bytes, top row first.
+/// channels` bytes, top row first, written where `into` says ([`super::Destination`]).
 /// `scan` is the caller's walk of `data`'s first scan, which this reads instead of walking it
 /// again.
 pub(super) fn decode(
@@ -135,8 +135,15 @@ pub(super) fn decode(
     scan: &super::FirstScan,
     options: zune_jpeg::zune_core::options::DecoderOptions,
     channels: usize,
-) -> Option<Vec<u8>> {
-    decode_at(data, scan, (options, channels), BANDED_FLOOR, BAND_LINES)
+    into: super::Destination<'_>,
+) -> Option<super::Raster> {
+    decode_at(
+        data,
+        scan,
+        (options, channels),
+        (BANDED_FLOOR, BAND_LINES),
+        into,
+    )
 }
 
 /// [`decode`] above a floor of `floor` samples, in bands of at least `band_lines` lines: the
@@ -146,9 +153,9 @@ pub(super) fn decode_at(
     data: &[u8],
     scan: &super::FirstScan,
     (options, channels): (zune_jpeg::zune_core::options::DecoderOptions, usize),
-    floor: u64,
-    band_lines: u32,
-) -> Option<Vec<u8>> {
+    (floor, band_lines): (u64, u32),
+    into: super::Destination<'_>,
+) -> Option<super::Raster> {
     let layout = layout(data, scan)?;
     let width = frame_width(data, &layout)?;
     let samples = u64::from(width).saturating_mul(u64::from(layout.lines));
@@ -161,9 +168,13 @@ pub(super) fn decode_at(
         lines: layout.lines,
         mcu_lines: layout.mcu_lines,
     };
-    decode_bands(lines, &bands, options, channels, &|band| {
-        band_codestream(data, &layout, band)
-    })
+    decode_bands(
+        lines,
+        &bands,
+        (options, channels),
+        &|band| band_codestream(data, &layout, band),
+        into,
+    )
 }
 
 /// The frame's number of samples per line, from the header [`layout`] already walked.
@@ -472,19 +483,31 @@ fn band_codestream(data: &[u8], layout: &Layout, band: Band) -> Option<Vec<u8>> 
 pub(super) fn decode_bands(
     frame: Geometry,
     bands: &[Band],
-    options: zune_jpeg::zune_core::options::DecoderOptions,
-    channels: usize,
+    (options, channels): (zune_jpeg::zune_core::options::DecoderOptions, usize),
     codestream: &(dyn Fn(Band) -> Option<Vec<u8>> + Sync),
-) -> Option<Vec<u8>> {
+    into: super::Destination<'_>,
+) -> Option<super::Raster> {
     // not a repair: a failed conversion or decode declines the banded decode and the stream is
     // decoded whole; no value is substituted.
     let line = usize::try_from(frame.width).ok()?.checked_mul(channels)?;
     let mcu_lines = usize::try_from(frame.mcu_lines).ok()?;
     let lines = usize::try_from(frame.lines).ok()?;
-    let mut raster = vec![0u8; line.checked_mul(lines)?];
+    let length = line.checked_mul(lines)?;
+    let mut made = Vec::new();
+    // The bands write the raster where the caller asked: a vector made here, or the first bytes of
+    // the worker's region, so that the answer is not copied into the region afterwards (ADR
+    // 4561). A region too short for the frame declines the bands, as any other decline does.
+    let given = matches!(into, super::Destination::Given(_));
+    let raster: &mut [u8] = match into {
+        super::Destination::Made => {
+            made = vec![0u8; length];
+            &mut made
+        }
+        super::Destination::Given(memory) => memory.get_mut(..length)?,
+    };
     // Each band's kept lines, as a slice of the raster it alone writes.
     let mut slots: Vec<Mutex<&mut [u8]>> = Vec::with_capacity(bands.len());
-    let mut rest: &mut [u8] = &mut raster;
+    let mut rest: &mut [u8] = raster;
     for band in bands {
         // not a repair: a failed conversion declines the banded decode and the stream is decoded
         // whole; no value is substituted.
@@ -534,7 +557,11 @@ pub(super) fn decode_bands(
         work();
     });
     drop(slots);
-    (!refused.into_inner()).then_some(raster)
+    (!refused.into_inner()).then_some(if given {
+        super::Raster::Given(length)
+    } else {
+        super::Raster::Made(made)
+    })
 }
 
 /// Decodes one band's codestream into `scratch`, the calling thread's buffer, and copies the lines
@@ -654,14 +681,35 @@ mod tests {
                     lines: layout.lines,
                     mcu_lines: layout.mcu_lines,
                 };
-                let banded = decode_bands(frame, &bands, rgba(), 4, &|band| {
-                    band_codestream(data, &layout, band)
-                })
+                let banded = decode_bands(
+                    frame,
+                    &bands,
+                    (rgba(), 4),
+                    &|band| band_codestream(data, &layout, band),
+                    super::super::Destination::Made,
+                )
+                .and_then(super::super::Raster::made)
                 .unwrap_or_else(|| panic!("{name} decodes in bands of {lines} lines"));
                 assert!(
                     banded == whole,
                     "{name} in bands of {lines} lines moved a byte"
                 );
+                // Into memory the caller holds and longer than the raster, as the worker's region
+                // is: the same bytes at its start, and nothing written past them (ADR 4561).
+                let mut given = vec![0xA5; whole.len() + 64];
+                let written = decode_bands(
+                    frame,
+                    &bands,
+                    (rgba(), 4),
+                    &|band| band_codestream(data, &layout, band),
+                    super::super::Destination::Given(&mut given),
+                );
+                assert_eq!(written, Some(super::super::Raster::Given(whole.len())));
+                assert!(
+                    given[..whole.len()] == whole,
+                    "{name} moved a byte in given memory"
+                );
+                assert!(given[whole.len()..].iter().all(|byte| *byte == 0xA5));
             }
             assert!(cut >= 2, "{name} was cut at two band heights or more");
         }

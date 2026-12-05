@@ -367,13 +367,14 @@ pub(super) fn decode(
     scan: &FirstScan,
     options: zune_jpeg::zune_core::options::DecoderOptions,
     channels: usize,
-) -> Option<Vec<u8>> {
+    into: super::Destination<'_>,
+) -> Option<super::Raster> {
     decode_at(
         data,
         scan,
         (options, channels),
-        restart::BANDED_FLOOR,
-        restart::BAND_LINES,
+        (restart::BANDED_FLOOR, restart::BAND_LINES),
+        into,
     )
 }
 
@@ -383,9 +384,9 @@ pub(super) fn decode_at(
     data: &[u8],
     scan: &FirstScan,
     (options, channels): (zune_jpeg::zune_core::options::DecoderOptions, usize),
-    floor: u64,
-    band_lines: u32,
-) -> Option<Vec<u8>> {
+    (floor, band_lines): (u64, u32),
+    into: super::Destination<'_>,
+) -> Option<super::Raster> {
     let frame = read(data, scan)?;
     let samples = u64::from(frame.width).saturating_mul(u64::from(frame.lines));
     if samples < floor {
@@ -418,9 +419,13 @@ pub(super) fn decode_at(
         lines: frame.lines,
         mcu_lines: frame.mcu_lines,
     };
-    restart::decode_bands(lines, &bands, options, channels, &|band| {
-        codestream(&frame, &rows, end, band)
-    })
+    restart::decode_bands(
+        lines,
+        &bands,
+        (options, channels),
+        &|band| codestream(&frame, &rows, end, band),
+        into,
+    )
 }
 
 /// What a sequential frame header states that the cut reads.
@@ -900,10 +905,11 @@ mod tests {
                         mcu_lines: frame.mcu_lines,
                     },
                     &bands,
-                    rgba(),
-                    4,
+                    (rgba(), 4),
                     &|band| super::codestream(&frame, &rows, end, band),
+                    super::super::Destination::Made,
                 )
+                .and_then(super::super::Raster::made)
                 .unwrap_or_else(|| panic!("{name} decodes in bands of {lines} lines"));
                 assert!(
                     banded == whole,
@@ -916,7 +922,7 @@ mod tests {
             );
             // Below the floor the whole frame is the decoder's, and the entry point says so.
             assert_eq!(
-                decode(data, &scan, rgba(), 4),
+                decode(data, &scan, rgba(), 4, super::super::Destination::Made),
                 None,
                 "{name} is under the floor"
             );

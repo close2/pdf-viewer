@@ -171,9 +171,9 @@ fn jpeg_colour_key(rgba: &[u8], ranges: &[(u32, u32)]) -> Vec<bool> {
 ///
 /// **In place rather than in the confined worker the owner chose** (`doc/questions/A1129`, option
 /// 2), because the worker's route measured outside the page turn's bands, and a regression fails
-/// the gate (ADRs 4283, 4323). The worker answers the same request ([`pdf_sandbox::Request::Jpeg`]),
-/// in bands on threads and through a region (ADRs 4303, 4304, 4321); what is built next is
-/// `doc/questions/Q1727`.
+/// the gate (ADRs 4283, 4323, 4504, 4562, 4563). The worker answers the same request
+/// ([`pdf_sandbox::Request::Jpeg`]), in bands on threads and straight into a region it keeps
+/// (ADRs 4303, 4304, 4321, 4503, 4561).
 ///
 /// `stated` is Table 13's `/ColorTransform` as the filter's parameter dictionary writes it, and
 /// the decoder ranks it against the codestream's own Adobe marker ([`pdf_sandbox::jpeg`] quotes
