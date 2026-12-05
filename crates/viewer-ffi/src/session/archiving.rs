@@ -8,7 +8,8 @@ impl Session {
     /// Asks for the focused document as ISO 19005 at one target, under one shipped profile.
     ///
     /// Table 22's bit 11 is asked at the reader's level; where it is granted the conversion runs
-    /// before this returns and [`Self::archived`] holds it (ADR 1954).
+    /// in the confined worker before this returns and [`Self::archived`] holds it (ADRs 1954,
+    /// 4553).
     #[must_use]
     pub fn archive(&mut self, asked: viewer_core::Archiving) -> Events {
         self.handle(Command::Archive(asked))

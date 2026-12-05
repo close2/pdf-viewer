@@ -258,7 +258,7 @@ impl Converter {
                 return Err(NotStarted::WorkerMissing(question));
             }
         };
-        let arguments = command_line(&job.asked, &planned, job.password.is_some());
+        let arguments = command_line(&job.asked, &planned, job.password.is_some(), false);
         let fences = fences(&job.asked, &planned, job.password.is_some());
         let canceller = Canceller::new();
         let sender = self.sender.clone();
@@ -276,6 +276,7 @@ impl Converter {
                     lines,
                     sender,
                     wake,
+                    json: false,
                 });
             })
             .map_err(|error| {
@@ -293,6 +294,83 @@ impl Converter {
             stopping: false,
         });
         Ok(said)
+    }
+
+    /// One conversion in the worker, waited for on the calling thread: what the C library's session
+    /// call runs, which hands its caller the file, the report's lines and its JSON rather than a
+    /// window's lines as they come (ADR 4553).
+    ///
+    /// The worker is started as [`Self::start`] starts it, behind the same fences and from the
+    /// same window-side world, but under `--report=json`: the JSON is what the worker writes on
+    /// its standard output, and the lines are the plan's and what it writes on its standard error.
+    /// A missing worker is said in the last line and nothing is converted: the unconfined route is
+    /// a person's to accept (ADR 4443), and a library has a caller rather than a person.
+    #[must_use]
+    pub fn convert_and_wait(
+        &self,
+        document: DocumentId,
+        bytes: pdf_syntax::FileBytes,
+        asked: Archiving,
+        password: Option<Secret>,
+    ) -> Converted {
+        let mut lines = Vec::new();
+        let nothing = |asked, lines| Converted {
+            document,
+            asked,
+            written: None,
+            lines,
+            json: None,
+        };
+        let Some(planned) = planned(&asked, &mut lines) else {
+            return nothing(asked, lines);
+        };
+        let program = match self.worker.find() {
+            Ok(program) => program,
+            Err(missing) => {
+                lines.push(format!(
+                    "cannot convert: the confined worker {WORKER_PROGRAM} is {missing}, and this \
+                     library converts nowhere else — build it with `cargo build -p pdf-transform \
+                     --bins`, or name it with ${WORKER_PATH_VARIABLE} (ADR 4553)"
+                ));
+                return nothing(asked, lines);
+            }
+        };
+        let arguments = command_line(&asked, &planned, password.is_some(), true);
+        let fences = fences(&asked, &planned, password.is_some());
+        // Nobody reads the lines as they come: they are in the result's own, so the receiving end
+        // is dropped and each send to it is discarded (`Said::line`).
+        let (sender, _) = channel();
+        let again = asked.clone();
+        let (said, ended) = conversion_in_the_worker(Confined {
+            job: Job {
+                document,
+                path: PathBuf::from(DOCUMENT),
+                bytes,
+                asked,
+                password,
+            },
+            program,
+            arguments,
+            fences,
+            canceller: Canceller::new(),
+            lines,
+            sender,
+            wake: None,
+            json: true,
+        });
+        match ended {
+            Arrived::Finished { converted, .. } => converted,
+            // Nothing holds this conversion's canceller, so it ends by finishing; were it ever
+            // stopped, the stop is the result's last line and nothing is written.
+            other => {
+                let mut lines = said.lines;
+                lines.extend(match other {
+                    Arrived::Said(line) | Arrived::Stopped(line) => Some(line),
+                    Arrived::Started(_) | Arrived::Finished { .. } => None,
+                });
+                nothing(again, lines)
+            }
+        }
     }
 
     /// The person's answer to [`NotStarted::WorkerMissing`]'s question: `true` runs the held
@@ -430,12 +508,15 @@ fn unconfined_question(missing: &str) -> crate::restriction::Question {
 }
 
 /// The command line that states the conversion `planned` is, as `quorra-transform` reads it.
-fn command_line(asked: &Archiving, planned: &Planned, password: bool) -> Vec<String> {
+fn command_line(asked: &Archiving, planned: &Planned, password: bool, json: bool) -> Vec<String> {
     let mut arguments = vec![
         "archive".to_owned(),
         "--to".to_owned(),
         target_word(asked.target),
     ];
+    if json {
+        arguments.push("--report=json".to_owned());
+    }
     let (flag, value) = planned.file.as_ref().map_or_else(
         || ("--profile", planned.name.clone()),
         |file| ("--config", file.display().to_string()),
@@ -491,10 +572,19 @@ struct Confined {
     lines: Vec<String>,
     sender: Sender<Arrived>,
     wake: Wake,
+    /// Whether the worker writes its report as JSON on its standard output.
+    json: bool,
 }
 
 /// The conversion's thread: the worker started, served from [`WindowWorld`], and its end sent.
 fn in_the_worker(confined: Confined) {
+    let (mut said, ended) = conversion_in_the_worker(confined);
+    said.send(ended);
+}
+
+/// The worker started, served from [`WindowWorld`], and waited for: what it said, and how it
+/// ended — [`Arrived::Finished`] or [`Arrived::Stopped`], not yet sent.
+fn conversion_in_the_worker(confined: Confined) -> (Said, Arrived) {
     let Confined {
         job,
         program,
@@ -504,18 +594,20 @@ fn in_the_worker(confined: Confined) {
         lines,
         sender,
         wake,
+        json,
     } = confined;
     let committed = Arc::new(Mutex::new(Vec::new()));
     let mut world = WindowWorld {
         bytes: job.bytes,
         password: job.password,
         said: Said {
-            sender: sender.clone(),
+            sender,
             partial: String::new(),
             lines: Vec::new(),
             wake,
         },
         committed: Arc::clone(&committed),
+        json: json.then(String::new),
     };
     for line in lines {
         world.said.line(line);
@@ -545,11 +637,11 @@ fn in_the_worker(confined: Confined) {
     };
     world.said.flush();
     if canceller.is_cancelled() {
-        world.said.send(Arrived::Stopped(format!(
+        let stopped = Arrived::Stopped(format!(
             "stopped: the conversion to {} wrote nothing",
             job.asked.target
-        )));
-        return;
+        ));
+        return (world.said, stopped);
     }
     if let Err(why) = &ended {
         world
@@ -565,12 +657,16 @@ fn in_the_worker(confined: Confined) {
         asked: job.asked,
         written: if ended.is_ok() { written } else { None },
         lines: world.said.lines.clone(),
-        json: None,
+        json: world
+            .json
+            .map(|json| json.trim().to_owned())
+            .filter(|json| !json.is_empty()),
     };
-    world.said.send(Arrived::Finished {
+    let finished = Arrived::Finished {
         path: job.path,
         converted,
-    });
+    };
+    (world.said, finished)
 }
 
 /// The accepted fallback's thread: [`convert`] in this process, its lines sent one by one, and
@@ -666,6 +762,9 @@ struct WindowWorld {
     said: Said,
     /// The outputs of the last pass that committed.
     committed: Outputs,
+    /// What the worker wrote on its standard output, where it was asked for its report as JSON;
+    /// `None` where its standard output is lines like its standard error's.
+    json: Option<String>,
 }
 
 impl World for WindowWorld {
@@ -699,7 +798,10 @@ impl World for WindowWorld {
     }
 
     fn print(&mut self, text: &str) {
-        self.said.text(text);
+        match &mut self.json {
+            Some(json) => json.push_str(text),
+            None => self.said.text(text),
+        }
     }
 
     fn say(&mut self, text: &str) {

@@ -26,6 +26,9 @@
 //! carries, because that is the host a dual-stack socket or a translator delivers it to.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::sync::Arc;
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
 
 use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
 
@@ -200,7 +203,21 @@ pub fn system_lookup(host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> 
     Ok((host, port).to_socket_addrs()?.collect())
 }
 
-/// Resolves `host` and checks every address against `reach`.
+/// [`system_lookup`], shared, as a request hands it to the thread its lookup runs on (ADR 4556).
+#[must_use]
+pub fn system() -> Arc<Lookup> {
+    Arc::new(system_lookup)
+}
+
+/// Resolves `host`, waiting at most `within` for the answer, and checks every address against
+/// `reach`.
+///
+/// **The lookup is under the request's ceiling** (ADR 4556): it runs on a thread of its own and
+/// is waited for until `within`, the time [`crate::submit::TIMEOUT`] leaves, because neither
+/// `std`'s resolver nor the system's `getaddrinfo` takes a deadline, and a resolver that never
+/// answers would otherwise hold the reader's request past the ceiling it was promised. A lookup
+/// that expires is [`Unresolved::Expired`] and nothing is sent; its thread is left to end when the
+/// resolver gives up, with nobody reading its answer. A literal address asks no resolver.
 ///
 /// **All or nothing**: a name that resolves to one public address and one private address is
 /// stopped, because which of them a connection reaches is the resolver's order rather than the
@@ -209,20 +226,25 @@ pub fn system_lookup(host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> 
 ///
 /// # Errors
 ///
-/// [`Unresolved::Lookup`] where the name did not resolve, [`Unresolved::Reserved`] with every
-/// stopped address where `reach` does not admit them.
+/// [`Unresolved::Lookup`] where the name did not resolve, [`Unresolved::Expired`] where no answer
+/// came within `within`, [`Unresolved::Reserved`] with every stopped address where `reach` does
+/// not admit them.
 pub(crate) fn resolve(
     host: &str,
     port: u16,
     reach: &Reach,
-    lookup: &Lookup,
+    lookup: &Arc<Lookup>,
+    within: Duration,
 ) -> Result<Vec<SocketAddr>, Unresolved> {
     // RFC 3986 section 3.2.2 brackets an IPv6 literal in a URL; the resolver takes it bare.
     let bare = host
         .strip_prefix('[')
         .and_then(|inner| inner.strip_suffix(']'))
         .unwrap_or(host);
-    let addresses = lookup(bare, port).map_err(|error| Unresolved::Lookup(error.to_string()))?;
+    let addresses = match bare.parse::<IpAddr>() {
+        Ok(literal) => vec![SocketAddr::new(literal, port)],
+        Err(_) => looked_up(bare, port, lookup, within)?,
+    };
     if addresses.is_empty() {
         return Err(Unresolved::Lookup(format!("{bare} resolved to no address")));
     }
@@ -242,11 +264,41 @@ pub(crate) fn resolve(
     }
 }
 
+/// `lookup`'s answer for `host`, from a thread of its own, waited for at most `within`.
+fn looked_up(
+    host: &str,
+    port: u16,
+    lookup: &Arc<Lookup>,
+    within: Duration,
+) -> Result<Vec<SocketAddr>, Unresolved> {
+    let (answer, answered) = std::sync::mpsc::channel();
+    let lookup = Arc::clone(lookup);
+    let name = host.to_owned();
+    std::thread::Builder::new()
+        .name("lookup".to_owned())
+        .spawn(move || {
+            // A request that stopped waiting has dropped its end, and an answer nobody will read
+            // is owed to nobody: the discard is the request's absence rather than a lost error.
+            let _ = answer.send(lookup(&name, port));
+        })
+        .map_err(|error| Unresolved::Lookup(format!("no thread to resolve {host} on: {error}")))?;
+    match answered.recv_timeout(within) {
+        Ok(found) => found.map_err(|error| Unresolved::Lookup(error.to_string())),
+        Err(RecvTimeoutError::Timeout) => Err(Unresolved::Expired(within)),
+        Err(RecvTimeoutError::Disconnected) => Err(Unresolved::Lookup(format!(
+            "the lookup of {host} ended without an answer"
+        ))),
+    }
+}
+
 /// Why [`resolve`] returned no address to connect to.
 #[derive(Debug)]
 pub(crate) enum Unresolved {
     /// The resolver's error.
     Lookup(String),
+    /// The resolver did not answer within the time the request had left; the time is the one
+    /// waited.
+    Expired(Duration),
     /// The addresses `reach` did not admit.
     Reserved(Vec<Found>),
 }

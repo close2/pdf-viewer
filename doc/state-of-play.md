@@ -1269,9 +1269,10 @@ named with `--profile` (ADR 1942). **It is `quorra-transform archive`, a library
 <target>:<profile>` or on the card or dialogue Shift+A puts up, which offers each profile with its own
 sentence and is kept for the window's life (ADR 1966), and Ctrl+Shift+A puts it up again (ADR
 1985): the core asks Table 22's bit 11 and grants the
-file, the window converts it on a thread of its own through the same profiles and executor — under
-the password a protected document opened with (ADR 1967) — says the report per site and writes the
-file beside the document; `quorra_archive` in the C ABI (ADR 1954).
+file, every window converts it in `quorra-transform-worker` behind the broker's fences, one at a time
+and stopped by Shift+Escape (ADRs 4441, 4442) — under the password a protected document opened with
+(ADRs 1967, 4554) — says the report per site and writes the file beside the document;
+`quorra_archive` in the C ABI converts in the same worker and waits for it (ADRs 1954, 4553).
 Both profiles discard `image-smoothing`, writing an image's `/Interpolate` false and naming the loss in
 the report and the file's history, and the verb's `--to 2b --or-else-to 4` is one request that writes
 part 4 only where 2b refuses and says which part it wrote (ADRs 2498, 2499).

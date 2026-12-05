@@ -709,7 +709,10 @@ fn a_private_literal_is_refused_by_its_class() {
 /// window's resolver is replaced at; no network is consulted.
 #[test]
 fn a_name_resolving_to_a_private_address_is_not_sent() {
-    let resolver = |_: &str, port| Ok(vec![std::net::SocketAddr::from(([192, 168, 4, 4], port))]);
+    let resolver: std::sync::Arc<viewer_host::submit::reach::Lookup> =
+        std::sync::Arc::new(|_: &str, port| {
+            Ok(vec![std::net::SocketAddr::from(([192, 168, 4, 4], port))])
+        });
     let submission = composed("https://intranet.example.test/cgi", 1 << 2);
     assert_eq!(
         refused_as(viewer_host::submit::transmit_through(
@@ -757,12 +760,13 @@ fn a_redirect_to_a_reserved_address_is_not_followed() {
 /// address it was not sent to.
 #[test]
 fn a_declined_reserved_address_ends_the_submission_unanswered() {
-    let resolver = |_: &str, port| {
-        Ok(vec![std::net::SocketAddr::from((
-            [169, 254, 169, 254],
-            port,
-        ))])
-    };
+    let resolver: std::sync::Arc<viewer_host::submit::reach::Lookup> =
+        std::sync::Arc::new(|_: &str, port| {
+            Ok(vec![std::net::SocketAddr::from((
+                [169, 254, 169, 254],
+                port,
+            ))])
+        });
     let submission = composed("http://metadata.example.test/cgi", 1 << 2);
     let answer = viewer_host::submit::transmit_through(&submission, &Reach::Public, &resolver);
     let returned = viewer_host::submit::Returned {

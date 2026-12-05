@@ -104,9 +104,12 @@ pub unsafe extern "C" fn quorra_archive_target(
 ///
 /// Table 22's bit 11 is asked at the reader's level, as `quorra-transform archive` asks it. The
 /// grant arrives as a `QUORRA_EVENT_ARCHIVING`, and **the conversion has run before this returns**
-/// — on the calling thread, so a caller that wants it elsewhere calls from elsewhere; under
+/// — in `quorra-transform-worker`, the confined process every window converts in, waited for on
+/// the calling thread, so a caller that wants the wait elsewhere calls from elsewhere; under
 /// `QUORRA_RESTRICT_ASK` it runs inside the `quorra_answer` that says yes. `quorra_archived` then
-/// says how it went. The file is the caller's to write: this library opens no path.
+/// says how it went, and where the worker is missing its last line says so and nothing is
+/// converted: this library never converts in its caller's process (ADR 4553). The file is the
+/// caller's to write: this library opens no path.
 ///
 /// `QUORRA_OUT_OF_RANGE` where `target` names no target this converter writes. A profile this
 /// library does not ship is not refused here: the conversion says so in its report, naming the

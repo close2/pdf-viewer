@@ -829,18 +829,17 @@ fn run(io: &mut dyn World, given: Vec<String>) -> Result<Exit, Failure> {
             errln!(io, "accessibility: {}: {loss}", settled.output);
         }
     }
+    // The conversion's report is an output rather than a listing (`doc/adr/0927`), and it goes to
+    // stderr with the other diagnostics whatever `-o` and `--report` say: stdout carries bytes or
+    // the JSON report, so this is the report's one place for a person — and under `--report=json`
+    // a host that hands on both, the C library's session, reads its lines here (ADR 4553).
+    if let Some(conversion) = &report.archive {
+        err!(io, "{}", conversion.render());
+    }
     if json {
         out!(io, "{}", report.to_json().render());
-    } else {
-        // The conversion's report is an output rather than a listing (`doc/adr/0927`), and it
-        // goes to stderr with the other diagnostics whatever `-o` says: stdout carries bytes or
-        // the JSON report, and under `-o -` it is the bytes, so this is the report's one place.
-        if let Some(conversion) = &report.archive {
-            err!(io, "{}", conversion.render());
-        }
-        if !to_stdout {
-            print_listing(io, &report);
-        }
+    } else if !to_stdout {
+        print_listing(io, &report);
     }
     Ok(report.exit(
         arguments.switch("--strict"),

@@ -87,7 +87,8 @@ use pdf_model::action::DataFormat;
 use pdf_model::submission::{Method, Submission};
 use viewer_core::DocumentId;
 
-/// The longest a submission may take, from connecting to the last byte of the answer.
+/// The longest a submission may take, from the lookup of its host to the last byte of the answer
+/// (ADR 4556).
 ///
 /// **A documented choice**: the standard states none. A minute is long enough for a server doing
 /// real work on a form and short enough that a person who pressed a button learns something
@@ -392,7 +393,7 @@ pub struct Response {
 /// resolved to an address `reach` does not admit. An answer with any status is a [`Response`]: a
 /// `404` is something the server *said*.
 pub fn transmit(submission: &Submission, reach: &reach::Reach) -> Result<Response, TransmitError> {
-    transmit_through(submission, reach, &reach::system_lookup)
+    transmit_through(submission, reach, &reach::system())
 }
 
 /// [`transmit`], with the host resolved by `lookup` rather than the system's resolver — the seam a
@@ -404,7 +405,7 @@ pub fn transmit(submission: &Submission, reach: &reach::Reach) -> Result<Respons
 pub fn transmit_through(
     submission: &Submission,
     reach: &reach::Reach,
-    lookup: &reach::Lookup,
+    lookup: &Arc<reach::Lookup>,
 ) -> Result<Response, TransmitError> {
     let agent = checked_agent(&submission.url, Some((reach, lookup)))?;
     let sent = match submission.method {
@@ -431,7 +432,7 @@ pub fn transmit_through(
 ///
 /// [`TransmitError`], where nothing was answered or the answer was over the bound.
 pub fn fetch(url: &str, reach: &reach::Reach) -> Result<Response, TransmitError> {
-    fetch_through(url, reach, &reach::system_lookup)
+    fetch_through(url, reach, &reach::system())
 }
 
 /// [`fetch`], with the host resolved by `lookup`, for [`transmit_through`]'s reason.
@@ -442,7 +443,7 @@ pub fn fetch(url: &str, reach: &reach::Reach) -> Result<Response, TransmitError>
 pub fn fetch_through(
     url: &str,
     reach: &reach::Reach,
-    lookup: &reach::Lookup,
+    lookup: &Arc<reach::Lookup>,
 ) -> Result<Response, TransmitError> {
     answered(checked_agent(url, Some((reach, lookup)))?.get(url).call())
 }
@@ -458,10 +459,14 @@ pub(crate) fn fetch_list(url: &str) -> Result<Response, TransmitError> {
 /// The agent for one URL, after the scheme and [`check_url`] — the last place either guarantee can
 /// be made, for `crate::policy::open_uri`'s reason — and, where `reach` is given, after its host
 /// resolved to addresses `reach` admits, which the agent is then pinned to.
+///
+/// **One deadline for the lookup and the exchange** (ADR 4556): the lookup is waited for at most
+/// [`TIMEOUT`], and the agent is given what the lookup left of it.
 fn checked_agent(
     url: &str,
-    reach: Option<(&reach::Reach, &reach::Lookup)>,
+    reach: Option<(&reach::Reach, &Arc<reach::Lookup>)>,
 ) -> Result<ureq::Agent, TransmitError> {
+    let began = std::time::Instant::now();
     let scheme = url
         .split_once(':')
         .map(|(scheme, _)| scheme.to_ascii_lowercase());
@@ -475,26 +480,46 @@ fn checked_agent(
         refusal,
     })?;
     let Some((reach, lookup)) = reach else {
-        return agent(secure, Through::Machine);
+        return agent(secure, Through::Machine, TIMEOUT);
     };
     if let reach::Reach::Proxied(proxy) = reach {
-        return agent(secure, Through::Proxy(proxy));
+        return agent(secure, Through::Proxy(proxy), TIMEOUT);
     }
     // RFC 9110 sections 4.2.1 and 4.2.2: port 80 for `http` and 443 for `https` where none is
     // written.
     let port = port.unwrap_or(if secure { 443 } else { 80 });
     let addresses =
-        reach::resolve(host, port, reach, lookup).map_err(|unresolved| match unresolved {
-            reach::Unresolved::Lookup(why) => TransmitError::Unresolved {
-                url: url.to_owned(),
-                why,
+        reach::resolve(host, port, reach, lookup, TIMEOUT).map_err(
+            |unresolved| match unresolved {
+                reach::Unresolved::Lookup(why) => TransmitError::Unresolved {
+                    url: url.to_owned(),
+                    why,
+                },
+                reach::Unresolved::Expired(waited) => TransmitError::Unresolved {
+                    url: url.to_owned(),
+                    why: expired(waited),
+                },
+                reach::Unresolved::Reserved(found) => TransmitError::Reserved {
+                    url: url.to_owned(),
+                    found,
+                },
             },
-            reach::Unresolved::Reserved(found) => TransmitError::Reserved {
-                url: url.to_owned(),
-                found,
-            },
-        })?;
-    agent(secure, Through::Pinned(addresses))
+        )?;
+    agent(
+        secure,
+        Through::Pinned(addresses),
+        TIMEOUT.saturating_sub(began.elapsed()),
+    )
+}
+
+/// What an expired lookup says: the resolver's silence, the ceiling it ran into, and that nothing
+/// was sent.
+fn expired(waited: Duration) -> String {
+    format!(
+        "the resolver gave no answer in {} s, the whole of this request's ceiling, so nothing was \
+         sent (ADR 4556)",
+        waited.as_secs()
+    )
 }
 
 /// How an agent reaches the host a URL names.
@@ -549,9 +574,13 @@ fn answered(
 /// to nothing it resolves itself, and **through no proxy**, the environment's included, because a
 /// proxy resolves the name on its own side and the check would then be of an address nothing
 /// connects to (ADR 4436). [`Through::Proxy`] is the one proxy a person agreed to (ADR 4501).
-fn agent(secure: bool, through: Through<'_>) -> Result<ureq::Agent, TransmitError> {
+fn agent(
+    secure: bool,
+    through: Through<'_>,
+    ceiling: Duration,
+) -> Result<ureq::Agent, TransmitError> {
     let mut config = ureq::Agent::config_builder()
-        .timeout_global(Some(TIMEOUT))
+        .timeout_global(Some(ceiling))
         .max_redirects(0)
         .http_status_as_error(false);
     if secure {
@@ -1418,11 +1447,16 @@ mod tests {
     /// replaces it. A configured proxy is the one the agent carries.
     #[test]
     fn only_a_configured_proxy_reaches_the_agent() {
-        let pinned = agent(false, Through::Pinned(vec![([192, 0, 2, 1], 80).into()]))
-            .expect("an http agent needs no trust store");
+        let pinned = agent(
+            false,
+            Through::Pinned(vec![([192, 0, 2, 1], 80).into()]),
+            super::TIMEOUT,
+        )
+        .expect("an http agent needs no trust store");
         assert!(pinned.config().proxy().is_none());
         let configured = reach::proxy("http://127.0.0.1:3128").expect("an http proxy");
-        let proxied = agent(false, Through::Proxy(&configured)).expect("an http agent");
+        let proxied =
+            agent(false, Through::Proxy(&configured), super::TIMEOUT).expect("an http agent");
         assert_eq!(proxied.config().proxy().map(ureq::Proxy::port), Some(3128));
     }
 

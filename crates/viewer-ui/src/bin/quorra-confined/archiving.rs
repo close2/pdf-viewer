@@ -8,8 +8,15 @@
 //! use — so this process still parses no document. That is also why a missing worker is not
 //! offered the in-process conversion the other windows offer: this window's process is the one
 //! that reads none.
+//!
+//! **An encrypted document converts with the password it was opened with** (ADR 4554): the card's
+//! answer is kept beside the path it opened, as a `Secret`, and lent to the conversion, which hands
+//! it to the transform worker on the descriptor its command line names — the one channel every
+//! window's conversion uses, never a file, an argument or a line said.
 
-use viewer_core::{Archiving, DocumentId};
+use std::path::PathBuf;
+
+use viewer_core::{Archiving, DocumentId, Secret};
 use viewer_host::archiving::{Arrived, NotStarted};
 
 use crate::Host;
@@ -38,9 +45,10 @@ impl Host {
                 return;
             }
         };
+        let password = self.lend_the_password();
         match self
             .converter
-            .start(document, self.path.clone(), bytes, asked, None, None)
+            .start(document, self.path.clone(), bytes, asked, password, None)
         {
             Ok(said) | Err(NotStarted::Busy(said) | NotStarted::NoThread(said)) => {
                 eprintln!("note: {said}");
@@ -59,6 +67,26 @@ impl Host {
                 );
             }
         }
+    }
+
+    /// Keeps a copy of the password `path` is being opened with, replacing an earlier one: the
+    /// last attempt's is the one that opened it, where any did.
+    pub(crate) fn keep_the_password(&mut self, path: PathBuf, password: &Secret) {
+        let mut copied = Secret::new();
+        copied.push_str(password.reveal());
+        self.opened_with = Some((path, copied));
+    }
+
+    /// A copy of the password this window's file was opened with, for its conversion; `None`
+    /// where it opened without one, or the password was given for a file this window no longer
+    /// holds.
+    pub(crate) fn lend_the_password(&self) -> Option<Secret> {
+        let (path, password) = self.opened_with.as_ref()?;
+        (*path == self.path).then(|| {
+            let mut copied = Secret::new();
+            copied.push_str(password.reveal());
+            copied
+        })
     }
 
     /// Shift+Escape: the conversion running is stopped and nothing written; with none running,

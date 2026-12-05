@@ -256,6 +256,10 @@ struct Host {
     /// ISO 19005's conversion, run in `quorra-transform-worker` over the file this window holds
     /// (`archiving`, ADR 4444).
     converter: viewer_host::archiving::Converter,
+    /// The password the file at this path was opened with, kept to open it again for the
+    /// conversion (`archiving`, ADR 4554) under `viewer_host::password::Kept`'s rule: a
+    /// `viewer_core::Secret`, lent as a copy, never written down.
+    opened_with: Option<(PathBuf, viewer_core::Secret)>,
     /// §12.6.4.6's level, read off the command line as the other three windows read it (ADR 2171).
     launched_documents: viewer_host::LaunchedDocuments,
     /// Clause 13's level, read off the command line and changed by the permissions menu (ADR
@@ -398,6 +402,7 @@ impl Host {
             submissions: viewer_host::Submissions::default(),
             submitter: viewer_host::submit::Submitter::new(),
             converter: viewer_host::archiving::Converter::new(),
+            opened_with: None,
             launched_documents: viewer_host::LaunchedDocuments::default(),
             media_files: viewer_host::MediaFiles::default(),
             question: QuestionCard::default(),

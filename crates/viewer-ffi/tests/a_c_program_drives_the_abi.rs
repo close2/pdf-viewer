@@ -273,6 +273,11 @@ fn a_c_program_opens_a_document_turns_a_page_asks_a_query_and_gets_pixels() {
         .library("viewer-ffi")
         .expect("the matching cdylib is built");
     let library_dir = library.parent().expect("the cdylib has a parent");
+    // The worker `quorra_archive` converts in, named to the program because the program is not
+    // beside it (ADR 4553).
+    let transform_worker = artifacts
+        .executable("pdf-transform", "quorra-transform-worker", &[])
+        .expect("the matching transform worker is built");
     let program = private.join("quorra_open_a_page");
     let compiled = Command::new(&cc)
         .arg("-std=c11")
@@ -311,6 +316,7 @@ fn a_c_program_opens_a_document_turns_a_page_asks_a_query_and_gets_pixels() {
     let ran = Command::new(&program)
         .arg(&document)
         .arg(&form)
+        .env("QUORRA_TRANSFORM_WORKER", &transform_worker)
         .output()
         .expect("the program runs");
     let said = String::from_utf8_lossy(&ran.stdout).into_owned();
@@ -322,6 +328,10 @@ fn a_c_program_opens_a_document_turns_a_page_asks_a_query_and_gets_pixels() {
     );
 
     what_it_printed(&said);
+    assert!(
+        said.contains("archive: ") && !said.contains("archive: 0 byte(s) written"),
+        "the conversion wrote its file:\n{said}"
+    );
     // `quorra_structure_layout` (ADR 3278) reached from C: a node past the last is refused by
     // name on every page of structure the program walked, and a page it walked says so.
     if said.contains("page(s) of structure") {
@@ -351,6 +361,8 @@ fn what_it_printed(said: &str) {
          carried; touch nothing it would. A print scanned back in, not an imitation of printing.",
         "archive: 1 grant(s), ",
         "line(s), the first: converting to PDF/A-2b under the profile \"as-if-printed\"",
+        // Converted in the worker, and the file and the JSON both handed back (ADR 4553).
+        "JSON report present",
         "Opened says document 1 has 5 page(s)",
         "page 1 of 5 (5 page(s) in the document)",
         // The open read no outline, so its announcement had no section; the preparation, run and
