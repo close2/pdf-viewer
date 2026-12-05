@@ -112,9 +112,7 @@ fn a_window() -> Rc<RefCell<Host>> {
         ReaderWords::default(),
     )
     .expect("the committed document is on disk");
-    let app = gtk4::Application::new(None::<&str>, gio::ApplicationFlags::NON_UNIQUE);
-    app.register(None::<&gio::Cancellable>)
-        .expect("an application without a name registers locally");
+    let app = super::test_application::registered();
     let host = Host::open(&app, opening, Trace::off(Instant::now()));
     host.borrow_mut().resized(400, 400);
     turn_until(&host, "took the opened document", |host| {
@@ -334,7 +332,7 @@ fn the_preferences_dialogue_sets_the_author_and_the_memo_budget() {
 /// copies — the one under the document's own handler, its label naming the document's cipher and
 /// calling it weak, and the one at revision 6, enabled only once the passwords are typed twice —
 /// and Cancel leaves the document unsaved and nothing written beside it.
-#[test]
+#[gtk4::test]
 fn a_refused_save_puts_up_the_fresh_copy_chooser_with_both_copies_and_cancel_writes_nothing() {
     let host = a_window();
     let question = viewer_host::saving::fresh_copy_question(

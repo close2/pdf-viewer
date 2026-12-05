@@ -196,7 +196,8 @@ impl std::fmt::Display for Name {
 ///
 /// An empty dictionary holds no map at all (`None`), so it costs no allocation: the invariant is
 /// that the field is `Some` only around a non-empty map, which [`Self::remove`] restores when it
-/// takes the last entry, and every reader sees [`EMPTY_MAP`] in its place (ADR 4416).
+/// takes the last entry, and every reader sees one shared empty map, `EMPTY_MAP`, in its place
+/// (ADR 4416).
 #[derive(Clone, Default)]
 pub struct Dictionary(Option<Arc<BTreeMap<Name, Object>>>);
 

@@ -57,7 +57,8 @@ const MAX_REQUEST: usize = 64;
 enum Mode {
     /// Keeps the contract: `count` items of `size` bytes, then the end.
     Keep,
-    /// Ignores its credit: writes `count` items as fast as the pipe takes them.
+    /// Ignores its credit: writes `count` items as fast as the pipe takes them, then reads what
+    /// the host writes until the host ends it.
     OverSend,
     /// Sends nothing, and waits for a frame the host will not send.
     Stall,
@@ -243,7 +244,13 @@ fn run<I: Read, O: Write>(
             for sequence in 0..count {
                 item(output, sequence, 0, &body)?;
             }
-            Ok(())
+            // It stays inside the stream, reading the grants and the stop it ignores, until the
+            // host ends it: a worker that went back to its requests would read the next grant as
+            // one it does not answer and exit, and the host would see a death racing the
+            // over-send rather than the over-send (ADR 4557).
+            loop {
+                stream::read_control(input)?;
+            }
         }
         Mode::Stall => {
             // The host is waiting for an item and this waits for a frame: neither comes.
