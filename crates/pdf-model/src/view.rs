@@ -31,6 +31,7 @@ use crate::forms_data::Import;
 mod actions;
 mod annotations;
 mod attachments;
+mod field_name;
 mod field_tree;
 mod fields;
 mod markup;
@@ -50,6 +51,7 @@ pub use annotations::{
     annotation_at, annotation_interacts, annotation_present, hover_changes_appearance, link_at,
     press_changes_appearance,
 };
+pub use field_name::{FieldTable, FieldTableIter, QualifiedName};
 pub(crate) use field_tree::{Omitted, field_table, field_table_on_page, widgets_under};
 pub use field_tree::{field_of_widget, widgets_by_field_name, widgets_on_page_by_field_name};
 pub(crate) use fields::alternative_name;
@@ -1878,7 +1880,9 @@ mod tests {
             Some([id(5)].as_slice())
         );
         assert!(
-            !table.keys().any(|name| name.matches('a').count() > 1),
+            !table
+                .keys()
+                .any(|name| name.to_string().matches('a').count() > 1),
             "the cycle produced no repeated name: {:?}",
             table.keys().collect::<Vec<_>>()
         );

@@ -377,7 +377,7 @@ pub fn compose(
 fn xfa_validations(
     document: &Document,
     view: &ViewState,
-    table: &BTreeMap<String, Vec<ObjectId>>,
+    table: &crate::view::FieldTable,
     owed: &mut Vec<String>,
 ) {
     let Some(stated) = crate::xfa::stated(document).filter(|stated| stated.resource) else {
@@ -414,7 +414,10 @@ fn xfa_validations(
             if field.cyclic {
                 return None;
             }
-            Some((name.clone(), xfa_change(document, field.value.as_ref())?))
+            Some((
+                name.to_string(),
+                xfa_change(document, field.value.as_ref())?,
+            ))
         })
         .collect();
     owed.extend(
@@ -471,7 +474,7 @@ fn xfa_change(document: &Document, value: Option<&Object>) -> Option<crate::xfa:
 /// not interpret and which may or may not hold a date (trap 5). ADR 1796.
 fn canonical_dates(
     document: &Document,
-    table: &BTreeMap<String, Vec<ObjectId>>,
+    table: &crate::view::FieldTable,
     entries: Vec<Entry>,
     owed: &mut Vec<String>,
 ) -> Vec<Entry> {
@@ -598,7 +601,7 @@ struct Exported<'a> {
 fn html_body(
     document: &Document,
     action: &SubmitForm,
-    table: &BTreeMap<String, Vec<ObjectId>>,
+    table: &crate::view::FieldTable,
     click: Option<&Click>,
     file_select: bool,
     entries: &[Entry],
@@ -840,7 +843,7 @@ fn chosen(
     view: &ViewState,
     action: &SubmitForm,
     format: Format,
-    table: &BTreeMap<String, Vec<ObjectId>>,
+    table: &crate::view::FieldTable,
     owed: &mut Vec<String>,
 ) -> Chosen {
     let flags = action.flags;
@@ -1293,11 +1296,7 @@ fn selected_file(
 /// when an interactive PDF processor identifies the field in a user-interface", and
 /// [`Submission::owed`] is read by the person deciding whether to send. What is *submitted* keeps
 /// the qualified name, which addresses the field for the program receiving it.
-fn shown_name(
-    document: &Document,
-    table: &BTreeMap<String, Vec<ObjectId>>,
-    qualified: &str,
-) -> String {
+fn shown_name(document: &Document, table: &crate::view::FieldTable, qualified: &str) -> String {
     let alternative = table
         .get(qualified)
         .and_then(|widgets| widgets.first())
@@ -1319,16 +1318,19 @@ fn shown_name(
 fn selected_names(
     document: &Document,
     action: &SubmitForm,
-    table: &BTreeMap<String, Vec<ObjectId>>,
+    table: &crate::view::FieldTable,
 ) -> Vec<String> {
     let Some(fields) = &action.fields else {
-        return table.keys().cloned().collect();
+        return table.keys().map(ToString::to_string).collect();
     };
-    let by_widget: BTreeMap<ObjectId, &str> = table
+    // Each widget's field by its place in the table, so that the names are made as text only
+    // for the fields the submit carries.
+    let by_widget: BTreeMap<ObjectId, usize> = table
         .iter()
-        .flat_map(|(name, widgets)| widgets.iter().map(move |widget| (*widget, name.as_str())))
+        .enumerate()
+        .flat_map(|(index, (_, widgets))| widgets.iter().map(move |widget| (*widget, index)))
         .collect();
-    let named: BTreeSet<&str> = fields
+    let named: BTreeSet<usize> = fields
         .iter()
         .flat_map(|target| match target {
             ResetTarget::Field(id) => widgets_under(document, *id)
@@ -1337,20 +1339,17 @@ fn selected_names(
                 .collect::<Vec<_>>(),
             ResetTarget::Name(name) => table
                 .keys()
-                .filter(|candidate| {
-                    *candidate == name
-                        || candidate
-                            .strip_prefix(name.as_str())
-                            .is_some_and(|rest| rest.starts_with('.'))
-                })
-                .map(String::as_str)
+                .enumerate()
+                .filter(|(_, candidate)| candidate.is_or_is_below(name))
+                .map(|(index, _)| index)
                 .collect(),
         })
         .collect();
     table
         .keys()
-        .filter(|name| named.contains(name.as_str()) != action.flags.exclude())
-        .cloned()
+        .enumerate()
+        .filter(|(index, _)| named.contains(index) != action.flags.exclude())
+        .map(|(_, name)| name.to_string())
         .collect()
 }
 
@@ -2534,7 +2533,7 @@ fn header_quoted(text: &str) -> Option<String> {
 /// other's punctuation to get at them.
 fn coordinates(
     document: &Document,
-    table: &BTreeMap<String, Vec<ObjectId>>,
+    table: &crate::view::FieldTable,
     click: Option<&Click>,
     owed: &mut Vec<String>,
 ) -> Option<Placed> {
@@ -2577,12 +2576,9 @@ fn coordinates(
 
     // The terminal field's mapping name, which Table 226 does not make inheritable.
     let widget = click.widget;
-    let field_name = widget.and_then(|widget| {
-        table
-            .iter()
-            .find(|(_, widgets)| widgets.contains(&widget))
-            .map(|(name, _)| name.clone())
-    });
+    let field_name = widget
+        .and_then(|widget| table.field_of(widget))
+        .map(|(name, _)| name.to_string());
     let mapping = widget
         .and_then(|widget| document.get(widget).as_dict().cloned())
         .and_then(|dict| mapping_name(document, &dict));

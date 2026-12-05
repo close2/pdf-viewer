@@ -471,8 +471,9 @@ struct Told {
     annotations: Vec<super::AnnotationState>,
     /// Every field name the realm has been told of: a table read for one page at the open names
     /// fewer fields than one read for the whole document later, and a field first met in the
-    /// wider one is told then (ADR 1653 section 4).
-    names: BTreeSet<String>,
+    /// wider one is told then (ADR 1653 section 4). Kept as the table's own names, so telling
+    /// costs no copy of a name's text (ADR 4657).
+    names: BTreeSet<super::QualifiedName>,
     /// Whether the pages' words had been read when the realm was told (ADR 1762).
     words: bool,
     /// Whether the outline had been read when the realm was told (ADR 1934).

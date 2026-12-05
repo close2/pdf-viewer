@@ -9,7 +9,6 @@ use pdf_model::view::Pointer;
 use pdf_syntax::ObjectId;
 
 use super::editing::commit_typed;
-use super::editing::field_of_widget;
 use super::layout::damage;
 use super::media::hand_over;
 use super::{DocumentId, Standing, Viewer};
@@ -430,9 +429,10 @@ impl Viewer {
             // order Adobe's "Form event processing" gives, the commit's validate and calculate
             // ahead of the blur (ADR 1592).
             if event == Trigger::Blur
-                && let Some(field) = field_of_widget(&open.document, annotation)
+                && let Some((field, _)) =
+                    pdf_model::view::field_of_widget(&open.document, annotation)
             {
-                commit_typed(id, open, &field, events);
+                commit_typed(id, open, &field.to_string(), events);
             }
             // A hybrid form's events are raised at every level: where no script runs, what of
             // them is not a script is still carried out (ADR 2767).
@@ -582,7 +582,7 @@ fn form_focus(
     let named = |widget: Option<ObjectId>| {
         let (name, widgets) = pdf_model::view::field_of_widget(&open.document, widget?)?;
         let on = pdf_model::form::button_on_value(&open.document, &widgets, widget?);
-        Some((name, on))
+        Some((name.to_string(), on))
     };
     let (left, reached) = (named(left), named(reached));
     let (left_pair, reached_pair) = (borrowed(left.as_ref()), borrowed(reached.as_ref()));
@@ -638,6 +638,8 @@ fn form_pointer(open: &mut Open, widget: ObjectId, event: FormPointer) {
     let Some((field, widgets)) = pdf_model::view::field_of_widget(&open.document, widget) else {
         return;
     };
+    // The view state takes the field by its name as text.
+    let field = field.to_string();
     // A radio button's widget names its exclusion group's field by its on value (ADR 2698).
     let on = pdf_model::form::button_on_value(&open.document, &widgets, widget);
     let button = on.as_deref();

@@ -4,9 +4,9 @@
 //! actions; what a script may reach is RFC 0008's and the reader's level, never this module's.
 
 use super::{
-    Applied, Arc, BTreeMap, BTreeSet, Dictionary, Displayed, Document, DocumentState, FieldState,
-    MAX_PENDING, ObjectId, Pending, Resumed, Runner, ScriptEvent, ScriptResult, ScriptRunner,
-    ScriptSite, Told, Trigger, ViewState, changed_keys, spells_words, supplied_script,
+    Applied, Arc, BTreeSet, Dictionary, Displayed, Document, DocumentState, FieldState,
+    MAX_PENDING, Pending, Resumed, Runner, ScriptEvent, ScriptResult, ScriptRunner, ScriptSite,
+    Told, Trigger, ViewState, changed_keys, spells_words, supplied_script,
 };
 
 impl ViewState {
@@ -30,7 +30,7 @@ impl ViewState {
     pub(in crate::view::scripts) fn run_field_script(
         &mut self,
         document: &Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
         widget: &Dictionary,
         event: ScriptEvent<'_>,
     ) -> Option<ScriptResult> {
@@ -58,7 +58,7 @@ impl ViewState {
     pub(in crate::view) fn run_event(
         &mut self,
         document: &Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
         event: ScriptEvent<'_>,
     ) -> Option<(ScriptResult, Applied)> {
         let runner = self.runner.0.clone()?;
@@ -120,7 +120,7 @@ impl ViewState {
     fn tell(
         &mut self,
         document: &Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
     ) -> (Vec<FieldState>, Option<DocumentState>) {
         let annotations = self.annotation_states(document);
         let words = self.scripting.words.is_some();
@@ -139,7 +139,7 @@ impl ViewState {
                 ..self.document_state(document)
             }),
         };
-        let names: BTreeSet<&String> = match self.scripting.told.as_deref() {
+        let names: BTreeSet<&crate::view::QualifiedName> = match self.scripting.told.as_deref() {
             None => table.keys().collect(),
             Some(told) => {
                 let mut widgets = BTreeSet::new();
@@ -148,14 +148,19 @@ impl ViewState {
                 widgets.extend(self.reset.symmetric_difference(&told.reset).copied());
                 widgets.extend(self.hidden.symmetric_difference(&told.hidden).copied());
                 widgets.extend(self.shown.symmetric_difference(&told.shown).copied());
-                let mut changed: BTreeSet<&String> = BTreeSet::new();
+                let mut changed: BTreeSet<&crate::view::QualifiedName> = BTreeSet::new();
                 let mut properties = BTreeSet::new();
                 changed_keys(&self.scripting.overrides, &told.overrides, &mut properties);
+                // A property is set by a name as text, so each one is looked up in the table
+                // rather than every name made into text.
+                changed.extend(
+                    properties
+                        .iter()
+                        .filter_map(|property: &String| table.get_key_value(property))
+                        .map(|(name, _)| name),
+                );
                 for (name, held) in table {
-                    if properties.contains(name)
-                        || held.iter().any(|w| widgets.contains(w))
-                        || !told.names.contains(name)
-                    {
+                    if held.iter().any(|w| widgets.contains(w)) || !told.names.contains(name) {
                         changed.insert(name);
                     }
                 }
@@ -179,8 +184,8 @@ impl ViewState {
         let states = names
             .into_iter()
             .filter_map(|name| {
-                let widgets = table.get(name)?;
-                self.field_state(document, name, widgets, &pages)
+                // The realm is told each name as text.
+                self.field_state(document, &name.to_string(), table.widgets_of(name)?, &pages)
             })
             .collect();
         self.scripting.told = Some(Box::new(Told {
@@ -255,7 +260,7 @@ impl ViewState {
     fn apply_late_event(
         &mut self,
         document: &Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
         resumed: &Resumed,
         pending: Option<Pending>,
     ) -> bool {

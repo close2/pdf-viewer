@@ -330,8 +330,9 @@ fn uses(text: &str) -> Vec<String> {
 /// values its `datasets` packet holds, and tallies what became of each.
 fn evaluate(document: &Document, resource: &Resource, counts: &mut Counts) {
     let fields: Vec<(String, Change)> = pdf_model::view::widgets_by_field_name(document)
-        .into_keys()
+        .keys()
         .map(|name| {
+            let name = name.to_string();
             let held = resource.datasets.value(&resource.template, &name);
             let change = held.map_or(Change::Cleared, Change::Text);
             (name, change)

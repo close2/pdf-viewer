@@ -67,7 +67,8 @@ fn round_trip(file: &str, fills: &[(&str, Entered, &str)]) {
         .expect("a hybrid states an XFA resource")
         .expect("its resource reads");
     let names: Vec<String> = pdf_model::view::widgets_by_field_name(&document)
-        .into_keys()
+        .keys()
+        .map(ToString::to_string)
         .collect();
     let mut view = ViewState::of(&document);
     for (name, value, _) in fills {

@@ -310,7 +310,6 @@ pub(super) fn prepare_field_appearances(
     already: Option<&Appearances>,
     (spare, subset_names): (&mut Spare, &mut SubsetNames),
 ) -> Result<FieldAppearances, Because> {
-    let names = pdf_model::view::widgets_by_field_name(document);
     let mut found = FieldAppearances::default();
     for widget in pdf_archive::visible_widgets(document, target) {
         let annotation = widget
@@ -319,7 +318,7 @@ pub(super) fn prepare_field_appearances(
         if already.is_some_and(|written| written.at.contains_key(&annotation)) {
             continue;
         }
-        let name = || field_named(&names, annotation);
+        let name = || field_named(document, annotation);
         let Some(dict) = document.get(annotation).as_dict().cloned() else {
             found.unconstructed.push(name());
             continue;
@@ -427,17 +426,14 @@ fn streams_numbered(
 
 /// §12.7.4.2's fully qualified name of the field a widget belongs to.
 ///
-/// The table is [`pdf_model::view::widgets_by_field_name`]'s, which is the reading the viewer
-/// names a field by, so a person reading the report sees the name their form shows them. A widget
-/// no field tree reaches is named by its object number, which is what there is to say about it.
-fn field_named(names: &BTreeMap<String, Vec<ObjectId>>, widget: ObjectId) -> String {
-    names
-        .iter()
-        .find(|(_, widgets)| widgets.contains(&widget))
-        .map_or_else(
-            || format!("the field of object {}", widget.number),
-            |(name, _)| name.clone(),
-        )
+/// The name is [`pdf_model::view::field_of_widget`]'s, which is the reading the viewer names a
+/// field by, so a person reading the report sees the name their form shows them. A widget no field
+/// tree reaches is named by its object number, which is what there is to say about it.
+fn field_named(document: &Document, widget: ObjectId) -> String {
+    pdf_model::view::field_of_widget(document, widget).map_or_else(
+        || format!("the field of object {}", widget.number),
+        |(name, _)| name.to_string(),
+    )
 }
 
 /// Why an annotation nothing can name is not removed.

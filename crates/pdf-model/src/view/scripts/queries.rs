@@ -57,7 +57,7 @@ impl ViewState {
         // name asked is not a field it lists — a document that has one on screen (ADR 1653).
         let names: Vec<&str> = names.into_iter().collect();
         let mut table = crate::view::field_table(document, crate::view::Omitted::Listed);
-        if names.iter().any(|name| !table.contains_key(*name)) {
+        if names.iter().any(|name| !table.contains_key(name)) {
             table = crate::view::widgets_by_field_name(document);
         }
         names
@@ -70,7 +70,7 @@ impl ViewState {
     fn displayed_in(
         &self,
         document: &Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
         name: &str,
     ) -> Option<String> {
         let widget = table.get(name)?.first().copied()?;
@@ -141,7 +141,7 @@ impl ViewState {
     pub(in crate::view::scripts) fn field_page(
         &mut self,
         document: &Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
         name: &str,
     ) -> Option<usize> {
         let widget = *table.get(name)?.first()?;

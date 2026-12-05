@@ -27,13 +27,10 @@ impl ViewState {
             Site::Absent => Verdict::Stands,
             Site::NotRun(sentence) => {
                 let table = crate::view::widgets_by_field_name(document);
-                let name = table
-                    .iter()
-                    .find(|(_, widgets)| widgets.contains(&first))
-                    .map_or_else(
-                        || format!("the field of object {}", first.number),
-                        |(name, _)| name.clone(),
-                    );
+                let name = table.field_of(first).map_or_else(
+                    || format!("the field of object {}", first.number),
+                    |(name, _)| name.to_string(),
+                );
                 // not a repair: a field stating no value reads to a script as the empty
                 //   text, the value it holds before anything is entered (Table 226's
                 //   `/V` is optional).

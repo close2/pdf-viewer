@@ -1865,7 +1865,7 @@ pub struct Import {
 #[must_use]
 pub fn match_to_document(
     data: &FormsData,
-    widgets: &std::collections::BTreeMap<String, Vec<ObjectId>>,
+    widgets: &crate::view::FieldTable,
 ) -> (Vec<(ObjectId, Import)>, Vec<String>) {
     let mut matched = Vec::new();
     let mut unmatched = Vec::new();
@@ -1885,7 +1885,7 @@ pub fn match_to_document(
 #[must_use]
 pub fn match_fields(
     fields: &[FdfField],
-    widgets: &std::collections::BTreeMap<String, Vec<ObjectId>>,
+    widgets: &crate::view::FieldTable,
 ) -> (Vec<(ObjectId, Import)>, Vec<String>) {
     let mut matched = Vec::new();
     let mut unmatched = Vec::new();
@@ -2420,10 +2420,12 @@ mod tests {
 
         // The order the pairs come back in is the order an import applies them, so the *second*
         // embedded file is the later statement about a widget both of them name.
-        let widgets = std::collections::BTreeMap::from([
+        let widgets: crate::view::FieldTable = [
             ("outer".to_owned(), vec![ObjectId::new(10, 0)]),
             ("inner".to_owned(), vec![ObjectId::new(11, 0)]),
-        ]);
+        ]
+        .into_iter()
+        .collect();
         let (matched, unmatched) = match_to_document(&data, &widgets);
         assert!(unmatched.is_empty(), "{unmatched:?}");
         let values: Vec<_> = matched
@@ -2539,8 +2541,9 @@ mod tests {
             data.fields[0].owed
         );
 
-        let widgets =
-            std::collections::BTreeMap::from([("logo".to_owned(), vec![ObjectId::new(7, 0)])]);
+        let widgets: crate::view::FieldTable = [("logo".to_owned(), vec![ObjectId::new(7, 0)])]
+            .into_iter()
+            .collect();
         let (matched, _) = match_to_document(&data, &widgets);
         assert_eq!(
             matched[0]

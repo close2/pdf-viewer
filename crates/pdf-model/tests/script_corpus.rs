@@ -164,7 +164,7 @@ fn examine(path: &Path) -> Examined {
     let table = widgets_by_field_name(&document);
     let mut run = 0_usize;
     let mut not_run = 0_usize;
-    let mut scripted: Vec<&String> = Vec::new();
+    let mut scripted: Vec<String> = Vec::new();
     for (name, widgets) in &table {
         let Some(first) = widgets.first() else {
             continue;
@@ -188,7 +188,7 @@ fn examine(path: &Path) -> Examined {
             }
         }
         if any {
-            scripted.push(name);
+            scripted.push(name.to_string());
         }
     }
     if scripted.is_empty() {
@@ -200,7 +200,7 @@ fn examine(path: &Path) -> Examined {
     let selection = synthetic_commit::selection_fields(&document, &view);
     let mut untaken = 0_usize;
     let mut refused = 0_usize;
-    for name in scripted {
+    for name in &scripted {
         let Some(shown) = view.field_value(&document, name) else {
             continue;
         };
@@ -219,7 +219,8 @@ fn examine(path: &Path) -> Examined {
 
     let mut hasher = Sha256::new();
     for name in table.keys() {
-        let shown = view.displayed_value(&document, name).unwrap_or_default();
+        let name = name.to_string();
+        let shown = view.displayed_value(&document, &name).unwrap_or_default();
         hasher.update(name.as_bytes());
         hasher.update(b"\t");
         hasher.update(shown.as_bytes());

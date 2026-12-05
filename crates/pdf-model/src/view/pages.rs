@@ -42,7 +42,7 @@ impl ViewState {
         &mut self,
         document: &Document,
         data: &crate::forms_data::FormsData,
-        widgets: &BTreeMap<String, Vec<ObjectId>>,
+        widgets: &crate::view::FieldTable,
         outcome: &mut Imported,
     ) {
         // Table 246's `/EmbeddedFDFs` are files, so their pages are pages this import adds:
@@ -309,7 +309,7 @@ impl ViewState {
         &mut self,
         document: &'a Document,
         appearances: &mut NamedPageAppearances<'a>,
-        widgets: &BTreeMap<String, Vec<ObjectId>>,
+        widgets: &crate::view::FieldTable,
         (name, fields, rename): (&str, &[crate::forms_data::FdfField], bool),
         outcome: &mut Imported,
     ) {

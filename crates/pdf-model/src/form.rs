@@ -379,7 +379,7 @@ pub fn fields(document: &Document, page: &Page, view: &ViewState) -> Vec<FormFie
     if on_page.is_empty() {
         return Vec::new();
     }
-    let mut by_widget: BTreeMap<ObjectId, (String, usize)> = BTreeMap::new();
+    let mut by_widget: BTreeMap<ObjectId, (crate::view::QualifiedName, usize)> = BTreeMap::new();
     // The table with this page's omitted roots recovered and no other page read (ADR 1653).
     for (name, widgets) in crate::view::widgets_on_page_by_field_name(document, &page.dict) {
         for (index, widget) in widgets.iter().enumerate() {
@@ -387,8 +387,8 @@ pub fn fields(document: &Document, page: &Page, view: &ViewState) -> Vec<FormFie
         }
     }
 
-    let mut order: Vec<String> = Vec::new();
-    let mut grouped: BTreeMap<String, Vec<(ObjectId, usize)>> = BTreeMap::new();
+    let mut order: Vec<crate::view::QualifiedName> = Vec::new();
+    let mut grouped: BTreeMap<crate::view::QualifiedName, Vec<(ObjectId, usize)>> = BTreeMap::new();
     for widget in on_page {
         // §8.11.3.3: a widget its `/OC` hides under the view's configuration is not on the page
         // for a person, so no host lays a control over it (ADR 3966).
@@ -417,7 +417,8 @@ pub fn fields(document: &Document, page: &Page, view: &ViewState) -> Vec<FormFie
         .into_iter()
         .filter_map(|name| {
             let widgets = grouped.get(&name)?;
-            read(document, view, &name, widgets)
+            // The text is made here, for a field on this page a host is handed.
+            read(document, view, &name.to_string(), widgets)
         })
         .collect()
 }
@@ -948,11 +949,11 @@ mod tests {
              8 0 obj << /FT /Tx /V (three) /Kids [7 0 R] >> endobj\n",
         );
         let table = crate::view::widgets_by_field_name(&document);
-        let names: Vec<&str> = table.keys().map(String::as_str).collect();
+        let names: Vec<String> = table.keys().map(ToString::to_string).collect();
         assert_eq!(names, ["Listed", "Omitted"], "{table:?}");
         let listed = crate::view::field_table(&document, crate::view::Omitted::Listed);
         assert_eq!(
-            listed.keys().map(String::as_str).collect::<Vec<_>>(),
+            listed.keys().map(ToString::to_string).collect::<Vec<_>>(),
             ["Listed"],
             "the table a repaint asks first reads no page"
         );

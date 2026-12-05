@@ -1,7 +1,7 @@
 //! Script-requested field edits, focus, navigation and display properties.
 
 use super::{
-    Applied, BTreeMap, ConsoleRequest, Document, FocusRequest, FontName, MAX_CONSOLE_REQUESTS,
+    Applied, ConsoleRequest, Document, FocusRequest, FontName, MAX_CONSOLE_REQUESTS,
     MAX_VIEW_CHANGES, Object, ObjectId, Property, ResetForm, ResetTarget, ScriptEdit, ViewChange,
     ViewState,
 };
@@ -16,7 +16,7 @@ impl ViewState {
     pub(in crate::view::scripts) fn apply_edits(
         &mut self,
         document: &Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
         edits: &[ScriptEdit],
     ) -> Applied {
         let mut applied = Applied::default();
@@ -185,7 +185,7 @@ impl ViewState {
     fn choose(
         &mut self,
         document: &Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
         field: &str,
         indices: &[u32],
     ) -> bool {
@@ -264,12 +264,7 @@ impl ViewState {
 
     /// Holds a script's `setFocus` for a host, on the widget it names or on its field's first, or
     /// reports why no widget can take it (ADRs 1615, 1688).
-    fn ask_focus(
-        &mut self,
-        table: &BTreeMap<String, Vec<ObjectId>>,
-        field: &str,
-        widget: Option<u32>,
-    ) {
+    fn ask_focus(&mut self, table: &crate::view::FieldTable, field: &str, widget: Option<u32>) {
         let Some(widgets) = table.get(field) else {
             self.report(format!(
                 "a script asked for the focus on {field}, which is not a field of this document"
@@ -298,7 +293,7 @@ impl ViewState {
     fn apply_property(
         &mut self,
         document: &Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
         (field, widget): (&str, Option<u32>),
         property: &Property,
         values: &mut bool,

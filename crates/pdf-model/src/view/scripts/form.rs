@@ -33,7 +33,7 @@
 
 use std::sync::Arc;
 
-use super::{BTreeMap, Document, Duration, Instant, ObjectId, ScriptRunner, ViewState};
+use super::{Document, Duration, Instant, ObjectId, ScriptRunner, ViewState};
 use crate::xfa::{Change, Form, FormLanguage, Limits, Overridden, Ran, Resource, Runner, Stimulus};
 
 /// Most field names kept as entered by a person: a document's fields are its own, and a name past
@@ -514,7 +514,7 @@ impl ViewState {
         let table = crate::view::widgets_by_field_name(document);
         if let Some(field) = containers
             .iter()
-            .find(|name| table.get(*name).is_some_and(|widgets| !widgets.is_empty()))
+            .find(|name| table.get(name).is_some_and(|widgets| !widgets.is_empty()))
         {
             self.scripting.focus = Some(super::FocusRequest {
                 field: field.clone(),
@@ -847,7 +847,7 @@ impl ViewState {
                 .scripting
                 .form_entered
                 .iter()
-                .filter(|name| table.contains_key(*name))
+                .filter(|name| table.contains_key(name))
                 .cloned()
                 .collect(),
             _ => Vec::new(),
@@ -971,7 +971,7 @@ impl ViewState {
     fn form_fields(
         &self,
         document: &Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
     ) -> Vec<(String, Change)> {
         table
             .iter()
@@ -984,7 +984,7 @@ impl ViewState {
                 } else {
                     Change::Text(text)
                 };
-                Some((name.clone(), change))
+                Some((name.to_string(), change))
             })
             .collect()
     }
@@ -997,12 +997,7 @@ fn clicked_field(
     document: &Document,
     widget: Option<ObjectId>,
 ) -> Option<(String, Option<String>)> {
-    let widget = widget?;
-    let table = crate::view::widgets_by_field_name(document);
-    table.into_iter().find_map(|(name, widgets)| {
-        widgets.contains(&widget).then(|| {
-            let on = crate::form::button_on_value(document, &widgets, widget);
-            (name, on)
-        })
-    })
+    let (name, widgets) = crate::view::field_of_widget(document, widget?)?;
+    let on = crate::form::button_on_value(document, &widgets, widget?);
+    Some((name.to_string(), on))
 }
