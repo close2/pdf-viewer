@@ -133,10 +133,8 @@ impl ViewState {
         if self.scripting.overrides.is_empty() {
             return None;
         }
-        crate::view::widgets_by_field_name(document)
-            .into_iter()
-            .find(|(_, widgets)| widgets.contains(&widget))
-            .and_then(|(name, _)| self.script_read_only(&name))
+        crate::view::field_of_widget(document, widget)
+            .and_then(|(name, _)| self.script_read_only(&name.to_string()))
     }
 
     /// Whether a script has set this field required (`Some(true)`), optional (`Some(false)`), or

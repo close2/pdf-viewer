@@ -1,8 +1,8 @@
 //! Calculation-order walks and the values and formatting they update.
 
 use super::{
-    BTreeMap, Displayed, Document, Entry, Instant, Object, ObjectId, ScriptEvent, ScriptSite, Site,
-    Trigger, ViewState, calculation_order, site, supplied_script,
+    Displayed, Document, Entry, Instant, Object, ObjectId, ScriptEvent, ScriptSite, Site, Trigger,
+    ViewState, calculation_order, site, supplied_script,
 };
 
 impl ViewState {
@@ -34,7 +34,7 @@ impl ViewState {
     pub(in crate::view) fn recalculate(
         &mut self,
         document: &Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
     ) {
         self.walk_calculations(document, table, None);
     }
@@ -50,7 +50,7 @@ impl ViewState {
     pub(in crate::view) fn recalculate_scripts(
         &mut self,
         document: &Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
         source: &str,
     ) {
         self.walk_calculations(document, table, Some(source));
@@ -60,7 +60,7 @@ impl ViewState {
     fn walk_calculations(
         &mut self,
         document: &Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
         source: Option<&str>,
     ) {
         // Adobe's "Doc properties" page: while `calculate` is false, no calculation is performed
@@ -91,7 +91,7 @@ impl ViewState {
                 .find(|(_, held)| widgets.iter().any(|widget| held.contains(widget)))
                 .map_or_else(
                     || format!("the field of object {}", field.number),
-                    |(name, _)| name.clone(),
+                    |(name, _)| name.to_string(),
                 );
             match site::of_field(document, &dictionary, Trigger::Calculate) {
                 Site::Absent => {}
@@ -176,7 +176,7 @@ impl ViewState {
     pub(in crate::view) fn refresh_formatted(
         &mut self,
         document: &Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
     ) {
         if self.runner.0.is_none() {
             return;
@@ -198,6 +198,9 @@ impl ViewState {
             ) {
                 continue;
             }
+            // A field with a format script to run is named as text, for the script and its report.
+            let name = name.to_string();
+            let name = name.as_str();
             let Some(shown) = self.field_value(document, name) else {
                 continue;
             };
@@ -256,22 +259,16 @@ impl ViewState {
     fn terminal_values(
         &self,
         document: &Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
         listed: &str,
     ) -> Vec<String> {
         // The table is ordered by name, so the field itself is one lookup and its descendants one
-        // contiguous run from `listed.` — a calculation is walked per keystroke, and a scan of the
-        // whole table per listed name is quadratic in the form's size.
-        let below = format!("{listed}.");
+        // contiguous run — a calculation is walked per keystroke, and a scan of the whole table per
+        // listed name is quadratic in the form's size.
         table
             .get(listed)
             .into_iter()
-            .chain(
-                table
-                    .range(below.clone()..)
-                    .take_while(|(name, _)| name.starts_with(&below))
-                    .map(|(_, widgets)| widgets),
-            )
+            .chain(table.below(listed).map(|(_, widgets)| widgets))
             .filter_map(|widgets| widgets.first())
             // not a repair: a field stating no value reads to a script as the empty
             //   text, the value it holds before anything is entered (Table 226's

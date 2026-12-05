@@ -45,7 +45,7 @@ pub(super) fn reach(document: &Document, gone: &HashSet<ObjectId>) -> Reach {
     let fields: Vec<String> = pdf_model::view::widgets_by_field_name(document)
         .into_iter()
         .filter(|(_, widgets)| widgets.iter().any(|widget| gone.contains(widget)))
-        .map(|(name, _)| name)
+        .map(|(name, _)| name.to_string())
         .collect();
     if fields.is_empty() {
         return Reach::Untouched;

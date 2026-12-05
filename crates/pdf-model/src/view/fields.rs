@@ -118,7 +118,7 @@ impl ViewState {
     pub(super) fn import_matched<'a>(
         &mut self,
         document: &'a Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
         matched: &[(ObjectId, crate::forms_data::Import)],
         appearances: &mut NamedPageAppearances<'a>,
         outcome: &mut Imported,
@@ -1240,20 +1240,17 @@ fn is_read_only(
 /// The fallback names the object rather than saying nothing, because a note a person cannot act
 /// on is worse than a number they can look up.
 pub(super) fn field_name_of(document: &Document, widget: ObjectId) -> String {
-    widgets_by_field_name(document)
-        .into_iter()
-        .find(|(_, widgets)| widgets.contains(&widget))
-        .map_or_else(
-            || format!("the field of object {}", widget.number),
-            |(qualified, _)| {
-                FieldName {
-                    qualified,
-                    alternative: alternative_name(document, widget),
-                }
-                .shown()
-                .to_owned()
-            },
-        )
+    super::field_of_widget(document, widget).map_or_else(
+        || format!("the field of object {}", widget.number),
+        |(qualified, _)| {
+            FieldName {
+                qualified: qualified.to_string(),
+                alternative: alternative_name(document, widget),
+            }
+            .shown()
+            .to_owned()
+        },
+    )
 }
 
 /// The field §12.7.4.2's fully qualified name `qualified` names, with Table 226's `/TU`: what
@@ -1339,7 +1336,7 @@ pub fn field_at_in_view(
 
 /// The field the last of `widgets` belongs to that §12.7.4.2's tree names.
 fn named(document: &Document, page: &crate::Page, widgets: &[ObjectId]) -> Option<FieldName> {
-    let mut names: BTreeMap<ObjectId, String> = BTreeMap::new();
+    let mut names: BTreeMap<ObjectId, super::QualifiedName> = BTreeMap::new();
     // The pointer is over this page, so this page's omitted roots are the ones it can reach.
     for (name, widgets) in field_table(document, Omitted::OnPage(&page.dict)) {
         for widget in widgets {
@@ -1348,15 +1345,13 @@ fn named(document: &Document, page: &crate::Page, widgets: &[ObjectId]) -> Optio
     }
     let mut found = None;
     for id in widgets {
-        found = names
-            .get(id)
-            .map(|qualified| FieldName {
-                qualified: qualified.clone(),
-                alternative: alternative_name(document, *id),
-            })
-            .or(found);
+        found = names.get(id).map(|qualified| (qualified, *id)).or(found);
     }
-    found
+    // The text is made for the one field the pointer is over.
+    found.map(|(qualified, id)| FieldName {
+        qualified: qualified.to_string(),
+        alternative: alternative_name(document, id),
+    })
 }
 
 /// Every widget annotation on the page a point in default user space reaches.

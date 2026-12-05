@@ -334,7 +334,7 @@ fn a_child_of_a_field_named_by_an_empty_string_keeps_its_separator_spec_audit() 
         "<< /Type /Annot /Subtype /Widget /Rect [10 40 90 60] /F 4 /FT /Tx /T (a) /V (outer) >>",
     ]));
     let table = widgets_by_field_name(&document);
-    let names: Vec<&str> = table.keys().map(String::as_str).collect();
+    let names: Vec<String> = table.keys().map(ToString::to_string).collect();
     // Control: both widgets are in the table under some name.
     assert_eq!(table.values().map(Vec::len).sum::<usize>(), 2);
     assert_eq!(

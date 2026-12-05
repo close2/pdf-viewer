@@ -1,8 +1,8 @@
 //! Field commits, validation refusal and restoration of the value held before typing.
 
 use super::{
-    BTreeMap, Before, CommitKey, Committed, Document, Keyed, Keystroke, ObjectId, ScriptEvent,
-    ScriptSite, Site, Trigger, ViewState, site,
+    Before, CommitKey, Committed, Document, Keyed, Keystroke, ObjectId, ScriptEvent, ScriptSite,
+    Site, Trigger, ViewState, site,
 };
 
 impl ViewState {
@@ -215,7 +215,7 @@ impl ViewState {
     fn refuse_commit(
         &mut self,
         document: &Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
         before: Vec<(ObjectId, Before)>,
         sentence: String,
     ) -> Committed {

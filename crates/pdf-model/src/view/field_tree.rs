@@ -7,11 +7,12 @@
 //! keeps the set of fields it has entered, since a field reached twice is reached by more than
 //! one path and not only round a loop (ADR 2448).
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, OnceLock};
 
 use pdf_syntax::{Dictionary, Document, Name, Object, ObjectId};
 
+use super::field_name::{FieldTable, QualifiedName};
 use crate::inheritance::{Ending, ancestors, ancestors_of};
 
 /// Every widget annotation in the document, keyed by its field's fully qualified name.
@@ -61,7 +62,11 @@ use crate::inheritance::{Ending, ancestors, ancestors_of};
 /// typed by name, a reset, an import, a save, a submission. What runs while a document opens, a
 /// page is drawn or the pointer moves asks `field_table` with a narrower `Omitted`: one page's
 /// widgets, or the calculation order's own entries (ADR 1653 section 4).
-pub fn widgets_by_field_name(document: &Document) -> BTreeMap<String, Vec<ObjectId>> {
+///
+/// **Each name is a link to its parent's** ([`QualifiedName`], ADR 4657), so the table costs one
+/// link per field however deep the tree and however long its partial names: §12.7.4.1 bounds
+/// neither.
+pub fn widgets_by_field_name(document: &Document) -> FieldTable {
     field_table(document, Omitted::EveryPage)
 }
 
@@ -71,10 +76,7 @@ pub fn widgets_by_field_name(document: &Document) -> BTreeMap<String, Vec<Object
 /// lists is here whatever page it is on; an omitted root is here where this page holds one of its
 /// widgets, under the name [`widgets_by_field_name`] gives it, with every widget its walk reaches.
 #[must_use]
-pub fn widgets_on_page_by_field_name(
-    document: &Document,
-    page: &Dictionary,
-) -> BTreeMap<String, Vec<ObjectId>> {
+pub fn widgets_on_page_by_field_name(document: &Document, page: &Dictionary) -> FieldTable {
     field_table(document, Omitted::OnPage(page))
 }
 
@@ -94,10 +96,7 @@ pub(crate) enum Omitted<'a> {
 
 /// The field table for page `page` of the document by its zero-based index: [`Omitted::OnPage`]
 /// for that page, and [`Omitted::Listed`] where the document has no such page.
-pub(crate) fn field_table_on_page(
-    document: &Document,
-    page: usize,
-) -> BTreeMap<String, Vec<ObjectId>> {
+pub(crate) fn field_table_on_page(document: &Document, page: usize) -> FieldTable {
     match crate::page::Pages::new(document).get(page) {
         Some(page) => field_table(document, Omitted::OnPage(&page.dict)),
         None => field_table(document, Omitted::Listed),
@@ -112,38 +111,30 @@ pub(crate) fn field_table_on_page(
 /// page's `/Annots` each time. So `/Fields`' own walk and the every-page table are each made once,
 /// in [`Document::derived`] as `Lineages` is (ADR 2448), and a page's recovery starts from a copy
 /// of the first. ADR 4458.
-pub(crate) fn field_table(
-    document: &Document,
-    omitted: Omitted<'_>,
-) -> BTreeMap<String, Vec<ObjectId>> {
+pub(crate) fn field_table(document: &Document, omitted: Omitted<'_>) -> FieldTable {
     let tables = document.derived::<FieldTables>();
     let listed = tables.listed.get_or_init(|| listed_table(document));
-    let Some((form, listed_out, listed_seen)) = listed.as_ref() else {
-        return BTreeMap::new();
+    let Some(listed) = listed.as_ref() else {
+        return FieldTable::default();
     };
-    let (mut out, mut seen) = (listed_out.clone(), listed_seen.clone());
+    let mut walked = listed.walked.clone();
+    let before = walked.leaves.len();
     match omitted {
-        Omitted::Listed => {}
-        Omitted::OnPage(page) => recover_omitted(document, page, &mut out, &mut seen),
+        Omitted::Listed => return listed.table.clone(),
+        Omitted::OnPage(page) => recover_omitted(document, page, &mut walked),
         Omitted::Calculation => {
-            let order = document.get_key(form, "CO");
+            let order = document.get_key(&listed.form, "CO");
             for entry in order.as_array().into_iter().flatten() {
                 let Some(field) = entry.as_reference() else {
                     continue;
                 };
-                if seen.contains(&field) {
+                if walked.seen.contains(&field) {
                     continue;
                 }
                 if let Some(root) = named_root(document, field)
-                    && !seen.contains(&root)
+                    && !walked.seen.contains(&root)
                 {
-                    walk(
-                        document,
-                        &Object::Reference(root),
-                        None,
-                        &mut out,
-                        &mut seen,
-                    );
+                    walked.walk(document, &Object::Reference(root), None);
                 }
             }
         }
@@ -161,15 +152,20 @@ pub(crate) fn field_table(
                     for (_, id) in in_order {
                         let object = document.get(id);
                         if let Some(page) = object.as_dict() {
-                            recover_omitted(document, page, &mut out, &mut seen);
+                            recover_omitted(document, page, &mut walked);
                         }
                     }
-                    out
+                    FieldTable::from_leaves(walked.leaves)
                 })
                 .clone();
         }
     }
-    out
+    // A recovery that found nothing leaves `/Fields`' own table, made once.
+    if walked.leaves.len() == before {
+        listed.table.clone()
+    } else {
+        FieldTable::from_leaves(walked.leaves)
+    }
 }
 
 /// The field whose widgets include `widget`, under [`widgets_by_field_name`]'s name, with every
@@ -179,7 +175,10 @@ pub(crate) fn field_table(
 /// costs a lookup rather than a scan of every field (review 2496, B09). Where two names reach one
 /// widget the first in name order answers, as a scan of the table in its order would.
 #[must_use]
-pub fn field_of_widget(document: &Document, widget: ObjectId) -> Option<(String, Vec<ObjectId>)> {
+pub fn field_of_widget(
+    document: &Document,
+    widget: ObjectId,
+) -> Option<(QualifiedName, Vec<ObjectId>)> {
     let tables = document.derived::<FieldTables>();
     if tables.every_page.get().is_none() {
         // Made by the table's own route, which a reentrant `get_or_init` here could not call.
@@ -188,15 +187,14 @@ pub fn field_of_widget(document: &Document, widget: ObjectId) -> Option<(String,
     let table = tables.every_page.get()?;
     let index = tables.by_widget.get_or_init(|| {
         let mut index = BTreeMap::new();
-        for (name, widgets) in table {
+        for (position, (_, widgets)) in table.iter().enumerate() {
             for widget in widgets {
-                index.entry(*widget).or_insert_with(|| name.clone());
+                index.entry(*widget).or_insert(position);
             }
         }
         index
     });
-    let name = index.get(&widget)?;
-    Some((name.clone(), table.get(name)?.clone()))
+    table.entry(*index.get(&widget)?).cloned()
 }
 
 /// The field tables kept beside one document: a function of its bytes alone (ADR 2448, 4458).
@@ -204,18 +202,39 @@ pub fn field_of_widget(document: &Document, widget: ObjectId) -> Option<(String,
 pub(crate) struct FieldTables {
     /// `/Fields` walked: the interactive form dictionary, the table and the fields entered;
     /// `None` for a document with no `/Fields` array.
-    listed: OnceLock<Option<(Dictionary, FieldTable, BTreeSet<ObjectId>)>>,
+    listed: OnceLock<Option<Listed>>,
     /// [`Omitted::EveryPage`]'s table.
     every_page: OnceLock<FieldTable>,
-    /// Each widget's field name in `every_page`, for [`field_of_widget`].
-    by_widget: OnceLock<BTreeMap<ObjectId, String>>,
+    /// Each widget's position in `every_page`, for [`field_of_widget`].
+    by_widget: OnceLock<BTreeMap<ObjectId, usize>>,
 }
 
-/// A field table: each fully qualified name and the widgets under it.
-type FieldTable = BTreeMap<String, Vec<ObjectId>>;
+/// `/Fields` walked once.
+struct Listed {
+    /// The interactive form dictionary.
+    form: Dictionary,
+    /// The walk, which a recovery continues from.
+    walked: Walk,
+    /// The walk's table.
+    table: FieldTable,
+}
 
-/// `/Fields` walked once: the form dictionary, the table and the set of fields entered.
-fn listed_table(document: &Document) -> Option<(Dictionary, FieldTable, BTreeSet<ObjectId>)> {
+/// A walk of the field tree so far: each widget reached under its field's name in the order
+/// reached, the fields entered, and each `/T` string's text decoded once.
+#[derive(Clone, Default)]
+struct Walk {
+    /// Each widget and its field's name, in the order the walk reached them.
+    leaves: Vec<(QualifiedName, ObjectId)>,
+    /// The fields entered.
+    seen: BTreeSet<ObjectId>,
+    /// Each `/T` string's text, keyed by where the document holds the string's bytes — held here,
+    /// so the place is not reused — so that one indirect string named by every level of a chain is
+    /// decoded once and its text shared (review 2496, B01).
+    partials: HashMap<usize, (Arc<[u8]>, Arc<str>)>,
+}
+
+/// `/Fields` walked once: the form dictionary, the walk and its table.
+fn listed_table(document: &Document) -> Option<Listed> {
     // not a repair: an unreadable catalog declines (None), the answer for a document with no
     //   `/AcroForm`; the catalog's own failure is recorded where the page tree reads it
     //   (CATALOG_UNREADABLE).
@@ -224,28 +243,27 @@ fn listed_table(document: &Document) -> Option<(Dictionary, FieldTable, BTreeSet
     let form = form.as_dict()?.clone();
     let fields = document.get_key(&form, "Fields");
     let fields = fields.as_array().map(<[Object]>::to_vec)?;
-    let mut out = BTreeMap::new();
-    let mut seen = BTreeSet::new();
+    let mut walked = Walk::default();
     for field in &fields {
-        let inherited = ancestry(document, field);
-        walk(document, field, inherited.as_deref(), &mut out, &mut seen);
+        let inherited = walked.ancestry(document, field);
+        walked.walk(document, field, inherited);
     }
-    Some((form, out, seen))
+    let table = FieldTable::from_leaves(walked.leaves.clone());
+    Some(Listed {
+        form,
+        walked,
+        table,
+    })
 }
 
 /// Walks every root `/Fields` omits that one page's widgets climb to (ADR 1653).
-fn recover_omitted(
-    document: &Document,
-    page: &Dictionary,
-    out: &mut BTreeMap<String, Vec<ObjectId>>,
-    seen: &mut BTreeSet<ObjectId>,
-) {
+fn recover_omitted(document: &Document, page: &Dictionary, walked: &mut Walk) {
     let annotations = crate::annotation::page_annots(document, page);
     for entry in annotations.as_array().into_iter().flatten() {
         let Some(widget) = entry.as_reference() else {
             continue;
         };
-        if seen.contains(&widget) {
+        if walked.seen.contains(&widget) {
             continue;
         }
         let Some(root) = omitted_root(document, widget) else {
@@ -253,8 +271,8 @@ fn recover_omitted(
         };
         // A root already walked whose walk did not reach this widget — a `/Parent` the root's
         // `/Kids` does not answer — leaves the widget out, as the `/Fields` walk would.
-        if !seen.contains(&root) {
-            walk(document, &Object::Reference(root), None, out, seen);
+        if !walked.seen.contains(&root) {
+            walked.walk(document, &Object::Reference(root), None);
         }
     }
 }
@@ -294,79 +312,115 @@ fn named_root(document: &Document, node: ObjectId) -> Option<ObjectId> {
     top.filter(|_| named)
 }
 
-/// The qualified name a `/Fields` entry's `/Parent` chain gives it, if any.
-///
-/// `None` where the entry states no `/Parent`, or where nothing above it states a `/T` — the two
-/// cases in which the ancestry contributes no name — and a third, a chain that returns to a field
-/// it has passed, which is no hierarchy for §12.7.4.2 to name a field in.
-fn ancestry(document: &Document, node: &Object) -> Option<String> {
-    let id = node.as_reference()?;
-    let object = document.get(id);
-    let parent = document
-        .get_key(object.as_dict()?, "Parent")
-        .as_dict()?
-        .clone();
-    // Nearest ancestor first, so the name is assembled by walking back down at the end.
-    let mut partials: Vec<String> = Vec::new();
-    let mut walk = ancestors(document, parent);
-    for (_, current) in walk.by_ref() {
-        if let Object::String(bytes) = document.get_key(&current, "T") {
-            partials.push(pdf_syntax::text_string(&bytes));
-        }
-    }
-    if partials.is_empty() || walk.ending() == Some(Ending::Cycle) {
-        return None;
-    }
-    partials.reverse();
-    // §12.7.4.2's separator, applied between the ancestors exactly as it is between a parent and
-    // a child: this is the parent's own fully qualified name.
-    Some(partials.join("."))
-}
-
-/// Walks one node of the field tree, extending the qualified name as §12.7.4.2 states.
-///
-/// `prefix` is the fully qualified name of this node's ancestors, or `None` where no ancestor
-/// states a `/T` — which is the state in which a node stating none itself is not a field.
-///
-/// Taken with a stack of its own rather than by recursion, so that a tree as deep as a document
-/// makes it costs memory and never the thread's stack; children are pushed last first, so the
-/// fields are entered in the order recursion would enter them.
-fn walk(
-    document: &Document,
-    node: &Object,
-    prefix: Option<&str>,
-    out: &mut BTreeMap<String, Vec<ObjectId>>,
-    seen: &mut BTreeSet<ObjectId>,
-) {
-    let mut pending = vec![(node.clone(), prefix.map(str::to_owned))];
-    while let Some((node, prefix)) = pending.pop() {
-        let Some(id) = node.as_reference() else {
-            // A field has to be an indirect object for anything to name it; a direct dictionary
-            // in `/Kids` has no identity a hide action could reach.
-            continue;
-        };
-        if !seen.insert(id) {
-            continue;
-        }
-        let resolved = document.get(id);
-        let Some(dict) = resolved.as_dict() else {
-            continue;
-        };
-
-        let name = qualified_name(document, dict, prefix.as_deref());
-        let kids = document.get_key(dict, "Kids");
-        match kids.as_array() {
-            Some(kids) if !kids.is_empty() => {
-                pending.extend(kids.iter().rev().map(|kid| (kid.clone(), name.clone())));
+impl Walk {
+    /// The qualified name a `/Fields` entry's `/Parent` chain gives it, if any.
+    ///
+    /// `None` where the entry states no `/Parent`, or where nothing above it states a `/T` — the
+    /// two cases in which the ancestry contributes no name — and a third, a chain that returns to a
+    /// field it has passed, which is no hierarchy for §12.7.4.2 to name a field in.
+    fn ancestry(&mut self, document: &Document, node: &Object) -> Option<QualifiedName> {
+        let id = node.as_reference()?;
+        let object = document.get(id);
+        let parent = document
+            .get_key(object.as_dict()?, "Parent")
+            .as_dict()?
+            .clone();
+        // Nearest ancestor first, so the name is assembled by walking back down at the end.
+        let mut partials: Vec<Arc<str>> = Vec::new();
+        let mut walk = ancestors(document, parent);
+        for (_, current) in walk.by_ref() {
+            if let Object::String(bytes) = document.get_key(&current, "T") {
+                partials.push(self.partial(&bytes));
             }
-            // A leaf: the field dictionary and its widget annotation merged into one — unless
-            // §12.7.4.2 leaves it nameless, in which case it is "simply a Widget annotation".
-            _ => {
-                if let Some(name) = name {
-                    out.entry(name).or_default().push(id);
+        }
+        if walk.ending() == Some(Ending::Cycle) {
+            return None;
+        }
+        // §12.7.4.2's separator, applied between the ancestors exactly as it is between a parent
+        // and a child: this is the parent's own fully qualified name.
+        let mut partials = partials.into_iter().rev();
+        let top = QualifiedName::root(partials.next()?);
+        Some(partials.fold(top, |name, partial| name.child(partial)))
+    }
+
+    /// Walks one node of the field tree, extending the qualified name as §12.7.4.2 states.
+    ///
+    /// `prefix` is the fully qualified name of this node's ancestors, or `None` where no ancestor
+    /// states a `/T` — which is the state in which a node stating none itself is not a field.
+    ///
+    /// Taken with a stack of its own rather than by recursion, so that a tree as deep as a document
+    /// makes it costs memory and never the thread's stack; children are pushed last first, so the
+    /// fields are entered in the order recursion would enter them.
+    fn walk(&mut self, document: &Document, node: &Object, prefix: Option<QualifiedName>) {
+        let mut pending = vec![(node.clone(), prefix)];
+        while let Some((node, prefix)) = pending.pop() {
+            let Some(id) = node.as_reference() else {
+                // A field has to be an indirect object for anything to name it; a direct
+                // dictionary in `/Kids` has no identity a hide action could reach.
+                continue;
+            };
+            if !self.seen.insert(id) {
+                continue;
+            }
+            let resolved = document.get(id);
+            let Some(dict) = resolved.as_dict() else {
+                continue;
+            };
+
+            let name = self.qualified_name(document, dict, prefix);
+            let kids = document.get_key(dict, "Kids");
+            match kids.as_array() {
+                Some(kids) if !kids.is_empty() => {
+                    pending.extend(kids.iter().rev().map(|kid| (kid.clone(), name.clone())));
+                }
+                // A leaf: the field dictionary and its widget annotation merged into one —
+                // unless §12.7.4.2 leaves it nameless, in which case it is "simply a Widget
+                // annotation".
+                _ => {
+                    if let Some(name) = name {
+                        self.leaves.push((name, id));
+                    }
                 }
             }
         }
+    }
+
+    /// This node's fully qualified name: the prefix, and its own `/T` if it has one.
+    ///
+    /// `None` where neither this dictionary nor any ancestor states a `/T`, which §12.7.4.2 makes
+    /// the test for a dictionary that is "simply a Widget annotation" rather than a field. The
+    /// *entry* is what the clause conditions on and not the string it holds, so a `/T` of zero
+    /// length still names a field — a degenerate name is a name, and two fields sharing one are
+    /// the case the same clause makes the writer answer for.
+    fn qualified_name(
+        &mut self,
+        document: &Document,
+        dict: &Dictionary,
+        prefix: Option<QualifiedName>,
+    ) -> Option<QualifiedName> {
+        let Object::String(bytes) = document.get_key(dict, "T") else {
+            return prefix;
+        };
+        let partial = self.partial(&bytes);
+        Some(match prefix {
+            // §12.7.4.2: "appending the child field's partial name to the parent's fully
+            // qualified name, separated by a PERIOD" — a parent named by the empty string still
+            // has a name, so the PERIOD is kept and its child `a` is `.a`, not the top-level `a`
+            // beside it.
+            Some(prefix) => prefix.child(partial),
+            None => QualifiedName::root(partial),
+        })
+    }
+
+    /// A `/T` string's text, decoded the first time these bytes are met.
+    fn partial(&mut self, bytes: &Arc<[u8]>) -> Arc<str> {
+        // The address names the bytes only while they are held, which the entry does.
+        let address = bytes.as_ptr().addr();
+        let (_, text) = self
+            .partials
+            .entry(address)
+            .or_insert_with(|| (Arc::clone(bytes), Arc::from(pdf_syntax::text_string(bytes))));
+        Arc::clone(text)
     }
 }
 
@@ -390,8 +444,8 @@ fn walk(
 /// annotations to reset rather than the fields to list, and a `/Kids` entry with no `/T` of its
 /// own is exactly the widget of the field that was named.
 ///
-/// Guarded against a cycle for [`walk`]'s reason, and walked with a stack of its own for the same
-/// reason: `/Kids` is the document's to write and §12.7.4.1 states no acyclicity rule.
+/// Guarded against a cycle for [`Walk::walk`]'s reason, and walked with a stack of its own for the
+/// same reason: `/Kids` is the document's to write and §12.7.4.1 states no acyclicity rule.
 pub(crate) fn widgets_under(document: &Document, field: ObjectId) -> Vec<ObjectId> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
@@ -414,25 +468,4 @@ pub(crate) fn widgets_under(document: &Document, field: ObjectId) -> Vec<ObjectI
         }
     }
     out
-}
-
-/// This node's fully qualified name: the prefix, and its own `/T` if it has one.
-///
-/// `None` where neither this dictionary nor any ancestor states a `/T`, which §12.7.4.2 makes the
-/// test for a dictionary that is "simply a Widget annotation" rather than a field. The *entry* is
-/// what the clause conditions on and not the string it holds, so a `/T` of zero length still
-/// names a field — a degenerate name is a name, and two fields sharing one are the case the same
-/// clause makes the writer answer for.
-fn qualified_name(document: &Document, dict: &Dictionary, prefix: Option<&str>) -> Option<String> {
-    let Object::String(bytes) = document.get_key(dict, "T") else {
-        return prefix.map(str::to_owned);
-    };
-    let partial = pdf_syntax::text_string(&bytes);
-    Some(match prefix {
-        // §12.7.4.2: "appending the child field's partial name to the parent's fully qualified
-        // name, separated by a PERIOD" — a parent named by the empty string still has a name, so
-        // the PERIOD is kept and its child `a` is `.a`, not the top-level `a` beside it.
-        Some(prefix) => format!("{prefix}.{partial}"),
-        None => partial,
-    })
 }

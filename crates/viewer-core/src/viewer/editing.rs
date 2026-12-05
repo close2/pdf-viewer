@@ -955,9 +955,9 @@ impl Viewer {
         let Some(open) = self.focused_mut() else {
             return;
         };
-        let held = open.focus.is_some_and(|widget| {
-            field_of_widget(&open.document, widget).as_deref() == Some(field)
-        });
+        let held = open
+            .focus
+            .is_some_and(|widget| is_widget_of(&open.document, widget, field));
         if held {
             self.focus_on(id, None, Some(pdf_model::xfa::Exited::NotCommitted), events);
         }
@@ -1330,7 +1330,7 @@ pub(super) fn form_selection(
 ) {
     let held = open
         .focus
-        .is_some_and(|widget| field_of_widget(&open.document, widget).as_deref() == Some(field));
+        .is_some_and(|widget| is_widget_of(&open.document, widget, field));
     if held
         && open
             .view
@@ -1365,14 +1365,11 @@ pub(super) fn opened_list(open: &mut Open, field: &str) -> bool {
     changed
 }
 
-/// The fully qualified name of the field a widget belongs to.
+/// Whether `widget` is a widget of the field whose fully qualified name is `field`.
 ///
 /// §12.7.4.1 lets one field own several widgets, and the commit is the field's.
-pub(super) fn field_of_widget(document: &pdf_syntax::Document, widget: ObjectId) -> Option<String> {
-    pdf_model::view::widgets_by_field_name(document)
-        .into_iter()
-        .find(|(_, widgets)| widgets.contains(&widget))
-        .map(|(name, _)| name)
+fn is_widget_of(document: &pdf_syntax::Document, widget: ObjectId, field: &str) -> bool {
+    pdf_model::view::field_of_widget(document, widget).is_some_and(|(name, _)| name.eq_text(field))
 }
 
 /// Says a refused keystroke in place of logging it, and answers whether it did.

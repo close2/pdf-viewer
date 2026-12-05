@@ -185,3 +185,60 @@ fn a_parent_named_by_every_listed_widget_is_read_in_place() {
     println!("B08: peak {:?} bytes", outcome.peak);
     outcome.assert_within_bounds();
 }
+
+/// 2496-B01: a `/Fields` chain of 4096 fields, every one's `/T` the same indirect string of
+/// 64 KiB, each field's `/Kids` its next field and one widget stating no `/T`. §12.7.4.2 makes a
+/// field's fully qualified name its parent's, a PERIOD and its own partial name, so the widget at
+/// depth `d` is named by `d` copies of the string: kept as text per widget, the table held about
+/// 4096² / 2 × 64 KiB, half a tebibyte. A name kept as a link to its parent's is one link per field,
+/// and the tree stays unbounded (A1744, ADR 2448): 64 MiB and one second, counted.
+#[test]
+fn a_deep_chain_of_long_partial_names_is_one_link_per_field() {
+    const LEVELS: usize = 4096;
+    const PARTIAL: usize = 64 << 10;
+    let first = 4;
+    let mut objects = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{first} 0 R] >> >>")
+            .into_bytes(),
+        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+        format!("({})", "a".repeat(PARTIAL)).into_bytes(),
+    ];
+    for level in 0..LEVELS {
+        let field = first + 2 * level;
+        let parent = if level == 0 {
+            String::new()
+        } else {
+            format!("/Parent {} 0 R", field - 2)
+        };
+        let kids = if level + 1 == LEVELS {
+            format!("[{} 0 R]", field + 1)
+        } else {
+            format!("[{} 0 R {} 0 R]", field + 2, field + 1)
+        };
+        objects.push(format!("<< /FT /Tx /T 3 0 R {parent} /Kids {kids} >>").into_bytes());
+        objects.push(
+            format!("<< /Type /Annot /Subtype /Widget /Rect [0 0 1 1] /Parent {field} 0 R >>")
+                .into_bytes(),
+        );
+    }
+    let bytes = hostile_shapes::file(&objects, 1, "");
+    let bounds = Bounds::new(Duration::from_secs(1), 64 << 20).counted_by(
+        crate::counting_allocator::count_from_here,
+        crate::counting_allocator::peak,
+    );
+    let outcome = hostile_shapes::in_a_child(bounds, move || {
+        let document = pdf_syntax::Document::open(bytes).expect("the table is exact");
+        let table = pdf_model::view::widgets_by_field_name(&document);
+        assert_eq!(table.len(), LEVELS, "one field a level, one widget each");
+        assert_eq!(
+            table.get(&"a".repeat(PARTIAL)).map(Vec::len),
+            Some(1),
+            "the top field's name is its own partial name"
+        );
+    });
+    println!(
+        "B01: peak {:?} bytes, {:?}",
+        outcome.peak, outcome.processor
+    );
+    outcome.assert_within_bounds();
+}

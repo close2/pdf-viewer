@@ -1,7 +1,7 @@
 //! §12.6.4's actions performed against the view state: hiding an annotation, resetting a form,
 //! setting an optional content group, and the request an action leaves for a host.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use pdf_syntax::{Document, ObjectId};
 
@@ -86,7 +86,7 @@ impl ViewState {
 
     /// §12.6.4.11 applied: every annotation the action names, in either of `/T`'s two forms.
     fn hide(&mut self, document: &Document, action: &Hide) {
-        let mut fields: Option<BTreeMap<String, Vec<ObjectId>>> = None;
+        let mut fields: Option<crate::view::FieldTable> = None;
         for target in &action.targets {
             match target {
                 HideTarget::Annotation(id) => self.set_hidden(*id, action.hide),
@@ -138,7 +138,7 @@ impl ViewState {
     /// The widgets one reset-form action reaches, by Table 241's and Table 242's three shapes.
     fn reached_by_reset(
         document: &Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
         action: &ResetForm,
     ) -> BTreeSet<ObjectId> {
         let Some(fields) = &action.fields else {
@@ -150,12 +150,7 @@ impl ViewState {
                 ResetTarget::Field(id) => widgets_under(document, *id),
                 ResetTarget::Name(name) => table
                     .iter()
-                    .filter(|(candidate, _)| {
-                        *candidate == name
-                            || candidate
-                                .strip_prefix(name.as_str())
-                                .is_some_and(|rest| rest.starts_with('.'))
-                    })
+                    .filter(|(candidate, _)| candidate.is_or_is_below(name))
                     .flat_map(|(_, widgets)| widgets.iter().copied())
                     .collect(),
             })
@@ -181,7 +176,7 @@ impl ViewState {
     /// §12.7.5.3's chosen file, which belong to the value being replaced.
     pub(super) fn forget_statements(
         &mut self,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
         widgets: &BTreeSet<ObjectId>,
     ) {
         for widget in widgets {
@@ -191,8 +186,9 @@ impl ViewState {
         }
         for (name, held) in table {
             if held.iter().any(|widget| widgets.contains(widget)) {
-                self.uncommitted.remove(name);
-                self.chosen.remove(name);
+                let name = name.to_string();
+                self.uncommitted.remove(&name);
+                self.chosen.remove(&name);
             }
         }
     }

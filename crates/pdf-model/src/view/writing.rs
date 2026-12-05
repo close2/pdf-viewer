@@ -332,6 +332,11 @@ impl ViewState {
             let after = inherited_value(document, Some(update), widget);
             let edited = inherited_value(document, None, widget) != after;
             let change = xfa_change(document, update, &widgets, &after);
+            if change.is_none() && !edited {
+                continue;
+            }
+            // XFA's datasets name a field by its text.
+            let name = name.to_string();
             if let Some(change) = &change {
                 fields.push((name.clone(), change.clone()));
             }

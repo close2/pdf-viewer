@@ -22,7 +22,7 @@
 //! field a format changes repaints as a `NeedAppearances` rewrite does. The cost to
 //! time-to-first-page is nothing, by construction.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::time::Instant;
 
 use pdf_syntax::{Dictionary, Document, Object, ObjectId, tree};
@@ -581,7 +581,7 @@ impl ViewState {
     fn finish(
         &mut self,
         document: &Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
         ran: Ran,
     ) -> ScriptsRan {
         if ran.handed > 0 {
@@ -816,7 +816,7 @@ impl ViewState {
     fn page_scripts(
         &mut self,
         document: &Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
         page: usize,
         trigger: PageTrigger,
         visible: bool,
@@ -908,16 +908,16 @@ impl ViewState {
     fn annotation_scripts(
         &mut self,
         document: &Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
         annotation: ObjectId,
         scripts: &[String],
         trigger: AnnotationTrigger,
         page: usize,
     ) -> Ran {
+        // A script's event names its target as text.
         let field = table
-            .iter()
-            .find(|(_, widgets)| widgets.contains(&annotation))
-            .map_or_default(|(name, _)| name.clone());
+            .field_of(annotation)
+            .map_or_default(|(name, _)| name.to_string());
         let value = if field.is_empty() {
             String::new()
         } else {
@@ -956,7 +956,7 @@ impl ViewState {
     fn after_scripts(
         &mut self,
         document: &Document,
-        table: &BTreeMap<String, Vec<ObjectId>>,
+        table: &crate::view::FieldTable,
         changed: bool,
         calculate: bool,
     ) {

@@ -339,7 +339,9 @@ fn shared_elsewhere(
     if emptied.is_empty() {
         return Ok(());
     }
-    for other in crate::view::widgets_by_field_name(document).into_keys() {
+    for other in crate::view::widgets_by_field_name(document).keys() {
+        // The template resolves a name given as text.
+        let other = other.to_string();
         if fields.contains(&other) {
             continue;
         }
