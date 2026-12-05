@@ -201,7 +201,7 @@ pub fn write(
         let _ = write!(
             document,
             "<PageContent Source=\"{}\" Width=\"{width}\" Height=\"{height}\"/>",
-            names::page(number)
+            names::reference(names::DOCUMENT, &names::page(number))
         );
         let mut relationships = Vec::new();
         for font in &written.fonts {
@@ -236,7 +236,7 @@ pub fn write(
         "<FixedDocumentSequence xmlns=\"{}\"><DocumentReference Source=\"{}\"/>\
          </FixedDocumentSequence>",
         names::NAMESPACE,
-        names::DOCUMENT
+        names::reference(names::SEQUENCE, names::DOCUMENT)
     );
     let mut package = vec![
         (part(names::CONTENT_TYPES, content_types()), false),
@@ -900,6 +900,11 @@ impl<'a> PageWriter<'a> {
         Ok(())
     }
 
+    /// The part name of the page being written, which its markup's references are relative to.
+    fn part_name(&self) -> String {
+        names::page(self.index.saturating_add(1))
+    }
+
     /// Writes the run being gathered, if any, as a `<Glyphs>` element.
     fn flush_run(&mut self) {
         let Some(run) = self.run.take() else {
@@ -910,7 +915,8 @@ impl<'a> PageWriter<'a> {
         let Some((part, _)) = self.font_parts.get(run.font()) else {
             return;
         };
-        self.out.push_str(&run.markup(part));
+        let reference = names::reference(&self.part_name(), part);
+        self.out.push_str(&run.markup(&reference));
         self.elements = self.elements.saturating_add(1);
         self.in_runs = self.in_runs.saturating_add(run.len());
         self.fonts.insert(run.font());
@@ -1214,11 +1220,12 @@ impl<'a> PageWriter<'a> {
         alpha: f32,
     ) {
         let name = self.image_parts.name_for(bytes, kind);
+        let reference = names::reference(&self.part_name(), &format!("/{name}"));
         let _ = write!(self.out, "<Path Data=\"M0,0 L1,0 L1,1 L0,1 Z\"");
         self.opacity_and_transform(alpha, transform);
         let _ = write!(
             self.out,
-            "><Path.Fill><ImageBrush ImageSource=\"/{name}\" Viewbox=\"0,0,{width},{height}\" \
+            "><Path.Fill><ImageBrush ImageSource=\"{reference}\" Viewbox=\"0,0,{width},{height}\" \
              ViewboxUnits=\"Absolute\" Viewport=\"0,0,1,1\" ViewportUnits=\"Absolute\" \
              TileMode=\"None\" Transform=\"1,0,0,-1,0,1\"/></Path.Fill></Path>"
         );
