@@ -1,7 +1,8 @@
 //! ADR 4618's side table of a print interpretation's own colours: which solid fills and strokes
-//! were an `ICCBased` colour (ISO 32000-2 §8.6.5.5) the oracle converted and nothing else touched,
-//! with the colour's components and the profile's bytes, so that a print job asked for the
-//! document's own colours can send those values under that profile (ADR 4619).
+//! were an `ICCBased` colour (ISO 32000-2 §8.6.5.5), or a `DeviceCMYK` one drawn through the output
+//! intent's profile (§14.11.5), that the oracle converted and nothing else touched, with the
+//! colour's components and the profile's bytes, so that a print job asked for the document's own
+//! colours can send those values under that profile (ADRs 4619 and 4621).
 //!
 //! A mark is pushed only where nothing but the profile's own transform stands between the values
 //! and the page (ADR 4618 point 2), because the spool states a colour and not the arithmetic the
@@ -14,7 +15,7 @@ use std::sync::Arc;
 
 use pdf_render::{BlendMode, Command, Paint};
 
-use crate::colour::Compositing;
+use crate::colour::{ColourSpace, Compositing};
 use crate::content::{GraphicsState, Interpreter};
 use crate::icc::Rendering;
 use crate::optional_content::Purpose;
@@ -70,7 +71,18 @@ impl Interpreter<'_> {
         } else {
             state.fill_source.as_ref()
         };
-        let Some((profile, values)) = source.and_then(super::colour::SolidSource::icc) else {
+        // An `ICCBased` colour under its own profile (ADR 4619), and a `DeviceCMYK` one under the
+        // CMYK profile of the output intent the oracle drew it through (§14.11.5, ADR 4621; which
+        // intent that is, ADR 4665). A `DefaultCMYK` already made the selection `ICCBased`
+        // (§8.6.5.6), and `DeviceCMYK` with no such intent is the oracle's §10.4.2.5 conversion,
+        // which no profile states: neither marked nor counted.
+        let intent = match &self.output_intent {
+            Some(ColourSpace::Icc { profile }) if profile.channels() == 4 => Some(profile),
+            _ => None,
+        };
+        let Some((profile, values)) =
+            source.and_then(|source| source.icc().or_else(|| intent.zip(source.device_cmyk())))
+        else {
             return;
         };
         let overprinting = if stroke {

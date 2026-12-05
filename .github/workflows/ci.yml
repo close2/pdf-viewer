@@ -723,14 +723,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'the fixtures were not written' }
           $driver = Get-PrinterDriver | Where-Object { $_.Name -like 'Microsoft Print To PDF' }
           if (-not $driver) { throw 'the runner has no Microsoft Print To PDF driver' }
-          foreach ($name in @('filled-form', 'vector-page', 'type3-text', 'iccbased-colour')) {
+          foreach ($name in @('filled-form', 'vector-page', 'type3-text', 'iccbased-colour', 'devicecmyk-intent', 'defaultcmyk-colour')) {
             $out = Join-Path $work "$name.printed.pdf"
             $printer = "Quorra print check $name"
             Add-PrinterPort -Name $out
             Add-Printer -Name $printer -DriverName $driver.Name -PortName $out
-            # The ICCBased page goes under its own profile (ADRs 4625 to 4627), and `printed_check`
-            # reads each of its fills' colour back against the original's.
-            $native = if ($name -eq 'iccbased-colour') { @('--native-colour') } else { @() }
+            # The ICCBased page goes under its own profile (ADRs 4625 to 4627), the DeviceCMYK pages
+            # under their output intent's or DefaultCMYK's (ADR 4621), and `printed_check` reads
+            # each of their fills' colour back against the original's.
+            $native = if ($name -in @('iccbased-colour', 'devicecmyk-intent', 'defaultcmyk-colour')) { @('--native-colour') } else { @() }
             & "$bin/quorra-print.exe" --printer $printer --paper Letter @native (Join-Path $work "$name.pdf")
             if ($LASTEXITCODE -ne 0) { throw "quorra-print exited $LASTEXITCODE for $name" }
             $waited = 0

@@ -223,8 +223,11 @@ fn first_usable(
         if let Some(data) = document.decoded_stream_data(stream)
             && let Some(parsed) = crate::icc::Profile::parse(&data)
         {
+            // The bytes ride along, shared with the decoded stream, for a print job that sends a
+            // `DeviceCMYK` colour under the profile it was drawn through (ADR 4621), as an
+            // `ICCBased` space's do (ADR 4625 point 2).
             let space = ColourSpace::Icc {
-                profile: std::sync::Arc::new(parsed),
+                profile: std::sync::Arc::new(parsed.with_source(std::sync::Arc::clone(&data))),
             };
             if let Some((fonts, id)) = remembered {
                 fonts
