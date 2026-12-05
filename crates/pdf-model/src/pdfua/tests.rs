@@ -628,3 +628,231 @@ fn a_file_attachment_s_specification_states_f_and_uf() {
         }]
     );
 }
+
+/// A part 1 file whose structure tree root holds element 0 of `elements`, each element a type and
+/// the indices of its element children; `role_map` is the root's `/RoleMap` entries.
+fn structured(elements: &[(&str, &[usize])], role_map: &str) -> Document {
+    let mut parents = vec![None; elements.len()];
+    for (index, (_, children)) in elements.iter().enumerate() {
+        for child in *children {
+            parents[*child] = Some(index);
+        }
+    }
+    let object = |index: usize| index.saturating_add(6);
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo << \
+         /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> /Lang (en-GB) >>"
+            .to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_owned(),
+        format!(
+            "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{PART_1}\nendstream",
+            PART_1.len()
+        ),
+        format!("<< /Type /StructTreeRoot /K 6 0 R /RoleMap << {role_map} >> >>"),
+    ];
+    for (index, (kind, children)) in elements.iter().enumerate() {
+        let parent = parents[index].map_or(5, object);
+        let kids: Vec<String> = children
+            .iter()
+            .map(|child| format!("{} 0 R", object(*child)))
+            .collect();
+        objects.push(format!(
+            "<< /Type /StructElem /S /{kind} /P {parent} 0 R /K [{}] >>",
+            kids.join(" ")
+        ));
+    }
+    file_of(&objects)
+}
+
+/// The nesting check's breaches of `elements`.
+fn nesting_of(elements: &[(&str, &[usize])]) -> Vec<Unmet> {
+    check(&structured(elements, ""), &part_1())
+}
+
+/// One breach, as the check states it.
+fn nested(element: &'static str, breach: &'static str) -> Vec<Unmet> {
+    vec![Unmet::Nesting { element, breach }]
+}
+
+/// ISO 32000-1:2008, 14.8.4: a table of each of Table 337's two forms with a caption, a list with
+/// a caption and a nested list, and a table of contents with a nested one meet every description
+/// of Tables 333, 336 and 337 the module reads (ADR 4642), a role-mapped type read as its role.
+#[test]
+fn tables_lists_and_contents_built_as_described_meet_the_part() {
+    let elements: &[(&str, &[usize])] = &[
+        ("Document", &[1, 11, 14, 22]),
+        ("Table", &[2, 3, 6, 9]),
+        ("Caption", &[]),
+        ("THead", &[4]),
+        ("TR", &[5]),
+        ("TH", &[]),
+        ("TBody", &[7]),
+        ("Row", &[8]),
+        ("TD", &[]),
+        ("TFoot", &[10]),
+        ("TR", &[]),
+        ("Table", &[12]),
+        ("TR", &[13]),
+        ("TD", &[]),
+        ("L", &[15, 16]),
+        ("Caption", &[]),
+        ("LI", &[17, 18]),
+        ("Lbl", &[]),
+        ("LBody", &[19]),
+        ("L", &[20]),
+        ("LI", &[21]),
+        ("LBody", &[]),
+        ("TOC", &[23, 26]),
+        ("TOCI", &[24, 25]),
+        ("Reference", &[]),
+        ("NonStruct", &[]),
+        ("TOC", &[27]),
+        ("TOCI", &[28]),
+        ("P", &[]),
+    ];
+    assert_eq!(
+        check(&structured(elements, "/Row /TR"), &part_1()),
+        Vec::new()
+    );
+}
+
+/// Table 336 says what an `L` holds with a "should", so an `L` holding a `P` beside its items is
+/// not a breach the check reports (ADR 4642; veraPDF's 7.2-19 and 7.2-40 read it as one).
+#[test]
+fn what_a_list_holds_is_a_recommendation() {
+    assert_eq!(
+        nesting_of(&[("L", &[1, 2]), ("P", &[]), ("LI", &[3]), ("LBody", &[])]),
+        Vec::new()
+    );
+}
+
+/// Table 337's `Table`, each departure from its two forms and its one caption (ADR 4642;
+/// veraPDF's 7.2-3, 7.2-11 to 7.2-14, 7.2-16 and 7.2-39).
+#[test]
+fn a_table_holds_rows_or_row_groups_and_one_caption_at_an_end() {
+    let table = |children: &[&'static str]| {
+        let mut elements: Vec<(&str, &[usize])> = Vec::new();
+        let indices: Vec<usize> = (1..=children.len()).collect();
+        elements.push(("Table", &indices));
+        for child in children {
+            elements.push((*child, &[]));
+        }
+        nesting_of(&elements)
+    };
+    assert_eq!(table(&["TR", "Caption"]), Vec::new());
+    assert_eq!(
+        table(&["TR", "P"]),
+        nested(
+            "Table",
+            "holds a child that is not a TR, a THead, a TBody, a TFoot or a Caption"
+        )
+    );
+    assert_eq!(
+        table(&["Caption", "TR", "Caption"]),
+        nested("Table", "holds more than one Caption")
+    );
+    assert_eq!(
+        table(&["TR", "Caption", "TR"]),
+        nested(
+            "Table",
+            "holds a Caption that is neither its first nor its last child"
+        )
+    );
+    assert_eq!(
+        table(&["TR", "TBody"]),
+        nested("Table", "holds both rows and row groups")
+    );
+    assert_eq!(
+        table(&["THead", "THead", "TBody"]),
+        nested("Table", "holds more than one THead")
+    );
+    assert_eq!(
+        table(&["TBody", "TFoot", "TFoot"]),
+        nested("Table", "holds more than one TFoot")
+    );
+    assert_eq!(
+        table(&["THead", "TFoot"]),
+        nested("Table", "holds no TR and no TBody")
+    );
+    assert_eq!(table(&[]), nested("Table", "holds no TR and no TBody"));
+    assert_eq!(
+        table(&["TBody", "THead"]),
+        nested("Table", "holds a THead after a TBody")
+    );
+    assert_eq!(table(&["TFoot", "THead", "TBody"]), Vec::new());
+}
+
+/// Table 337's rows, row groups and cells, each where it stands and what it holds (ADR 4642;
+/// veraPDF's 7.2-4 to 7.2-10 and 7.2-36 to 7.2-38).
+#[test]
+fn rows_groups_and_cells_stand_in_a_table() {
+    let in_div = |kind: &'static str| nesting_of(&[("Div", &[1]), (kind, &[])]);
+    assert_eq!(
+        in_div("TR"),
+        nested("TR", "is not inside a Table, THead, TBody or TFoot")
+    );
+    assert_eq!(
+        in_div("THead"),
+        nested("THead", "is not a child of a Table")
+    );
+    assert_eq!(
+        in_div("TBody"),
+        nested("TBody", "is not a child of a Table")
+    );
+    assert_eq!(
+        in_div("TFoot"),
+        nested("TFoot", "is not a child of a Table")
+    );
+    assert_eq!(in_div("TH"), nested("TH", "is not a child of a TR"));
+    assert_eq!(in_div("TD"), nested("TD", "is not a child of a TR"));
+    assert_eq!(
+        nesting_of(&[("Table", &[1]), ("TR", &[2]), ("P", &[])]),
+        nested("TR", "holds a child that is not a TH or a TD")
+    );
+    for group in ["THead", "TBody", "TFoot"] {
+        let found = nesting_of(&[("Table", &[1]), (group, &[2]), ("TD", &[])]);
+        assert!(found.contains(&Unmet::Nesting {
+            element: group,
+            breach: "holds a child that is not a TR",
+        }));
+        assert!(found.contains(&Unmet::Nesting {
+            element: "TD",
+            breach: "is not a child of a TR",
+        }));
+    }
+}
+
+/// Table 336's items and bodies, and Table 333's contents and their items (ADR 4642; veraPDF's
+/// 7.2-17, 7.2-18, 7.2-20, 7.2-26 to 7.2-28, and Table 333's `TOCI` children, which veraPDF does
+/// not read).
+#[test]
+fn list_items_and_contents_items_stand_in_their_list() {
+    assert_eq!(
+        nesting_of(&[("Div", &[1]), ("LI", &[])]),
+        nested("LI", "is not a child of an L")
+    );
+    assert_eq!(
+        nesting_of(&[("Div", &[1]), ("LBody", &[])]),
+        nested("LBody", "is not a child of an LI")
+    );
+    assert_eq!(
+        nesting_of(&[("L", &[1]), ("LI", &[2]), ("P", &[])]),
+        nested("LI", "holds a child that is not an Lbl or an LBody")
+    );
+    assert_eq!(
+        nesting_of(&[("Div", &[1]), ("TOCI", &[])]),
+        nested("TOCI", "is not a child of a TOC")
+    );
+    assert_eq!(
+        nesting_of(&[("TOC", &[1, 2]), ("Caption", &[]), ("TOCI", &[])]),
+        nested("TOC", "holds a child that is not a TOC or a TOCI")
+    );
+    assert_eq!(
+        nesting_of(&[("TOC", &[1]), ("TOCI", &[2]), ("Link", &[])]),
+        nested(
+            "TOCI",
+            "holds a child that is not an Lbl, a Reference, a NonStruct, a P or a TOC"
+        )
+    );
+}

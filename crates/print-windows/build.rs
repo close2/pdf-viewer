@@ -1,8 +1,10 @@
 //! Names version 6 of the common controls in the manifest of every program this package links for
 //! Windows with the MSVC linker (ADR 4542): `TaskDialog`, the question `--choose` puts after the
-//! dialog, is exported by that version alone, and a process that imports it without the manifest
-//! does not start. Another linker gets no manifest, and `src/abi/ask.rs` asks with `MessageBoxW`
-//! there instead. On every other system this script says nothing.
+//! dialog, is exported by that version alone. The library looks the function up when it asks
+//! (ADR 4641), so a process without the manifest still starts and asks with `MessageBoxW`; the
+//! manifest is what makes `quorra-print`'s question a `TaskDialog`. A host that links the library
+//! from another package, `viewer_ffi.dll`'s, gets its own manifest or none. On every other system
+//! this script says nothing.
 
 /// The dependency the manifest states, as the MSVC linker's `/MANIFESTDEPENDENCY` takes it.
 const COMMON_CONTROLS: &str = "type='win32' name='Microsoft.Windows.Common-Controls' \

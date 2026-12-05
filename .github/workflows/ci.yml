@@ -775,6 +775,16 @@ jobs:
           $said = (& $program (Join-Path $work 'unprintable-stamp.pdf') (Join-Path $work 'vector-page.pdf') (Join-Path $work 'c-program.xps') $printer) -join "`n"
           $code = $LASTEXITCODE
           Write-Output $said
+          # STATUS_ENTRYPOINT_NOT_FOUND (0xC0000139) and STATUS_DLL_NOT_FOUND (0xC0000135) are the
+          # loader's, before the program's first line, and name nothing: `tools/missing-imports.c`,
+          # built the way the program was and run from its directory, names what was not found
+          # (ADR 4641). It is built without -Werror: a diagnostic refused for a warning says nothing.
+          if ($code -eq -1073741511 -or $code -eq -1073741515) {
+            $checker = Join-Path $work 'missing-imports.exe'
+            & $clang -std=c11 -Wall -O2 tools/missing-imports.c -o $checker
+            if ($LASTEXITCODE -eq 0) { & $checker $program (Join-Path $work 'viewer_ffi.dll') }
+            throw "the C program did not start: the loader's status $('0x{0:X8}' -f $code)"
+          }
           if ($code -ne 0) { throw "the C program exited $code" }
           foreach ($expected in @('silent: exit 5, stage 5, package 5', 'answered: exit 1',
                                   'delivered: exit 1, stage 4', 'clean: exit 0, stage 4',
