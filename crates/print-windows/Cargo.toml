@@ -14,9 +14,9 @@ path = "src/bin/quorra-print/main.rs"
 [dependencies]
 # The package's bytes and its print ticket: the only things the library hands to Windows.
 print-job.workspace = true
-# The executable alone reads a document, through the viewer's own print interpretation
-# (ADR 4339); the library's signature takes no PDF byte, and `tests/unsafe_position.rs` holds
-# the library's modules to that.
+# The job module reads a document, through the viewer's own print interpretation (ADR 4339), and
+# forbids `unsafe`; the `abi` module's signatures take no PDF byte, and `tests/unsafe_position.rs`
+# holds both to that (ADR 4585).
 viewer-core.workspace = true
 pdf-model.workspace = true
 pdf-render.workspace = true

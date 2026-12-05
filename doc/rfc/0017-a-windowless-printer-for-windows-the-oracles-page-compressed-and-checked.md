@@ -469,6 +469,12 @@ A fallback is not a loss of content, because the oracle drew it, so it does not 
   4. `quorra_print_job_run`, which returns a status code equal to the CLI's exit status;
   5. `quorra_print_job_free`.
 
+  As built (ADRs 4585, 4586): the job is `print_windows::job::PrintJob`, and its module reads the
+  document under `#![forbid(unsafe_code)]`; `quorra_print_job_open` takes the document's bytes
+  rather than a path, each step writes the exit status through an `exit_status` out-parameter,
+  `_at` is three accessors (`_kind`, `_page`, `_sentence`), the batch's C type is
+  `quorra_print_loss_batch`, and `_route`, `_scaling`, `_tray` and `_max_spool` wait for phase 3.
+
 ### 4.2 The command line
 
 `quorra-print [options] FILE.pdf…`, with no window, ever, except the system's dialog under `--choose`.

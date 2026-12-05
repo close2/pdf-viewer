@@ -2649,6 +2649,102 @@ int32_t quorra_window_extract(quorra_window *window, const char *name);
 uint32_t quorra_tab_count(void);
 int32_t quorra_tab_label(uint32_t tab, char *out, size_t cap, size_t *needed);
 
+/* ---------------------------------------------------------------------------------------------
+ * One document's print job (RFC 0017 section 4.1, ADR 4586): print_windows::job, the library the
+ * quorra-print executable is a shell over. ADR 0247's shape: one function per setting, an owned
+ * job handle, the losses as an owned batch, no callback, and progress read by polling.
+ *
+ * Each step's int32_t is a quorra_status for the pointers; what the step did is written through
+ * exit_status, the number quorra-print would exit with (QUORRA_PRINT_*), and the job's report
+ * says why. A stopped job answers every later step with the same exit status. On every system
+ * but Windows, a job prepares and hands over its package (quorra_print_job_set_package_only); its
+ * printer, its dialog and its spool answer QUORRA_PRINT_UNSENT and say why.
+ * ------------------------------------------------------------------------------------------- */
+typedef struct quorra_print_job quorra_print_job;
+typedef struct quorra_print_loss_batch quorra_print_loss_batch;
+
+/* RFC 0017 section 4.2's exit statuses. */
+#define QUORRA_PRINT_PRINTED       0   /* spooled, or handed over, with no loss */
+#define QUORRA_PRINT_WARNED        1   /* with losses said at warn, or printed past by an answer */
+#define QUORRA_PRINT_USAGE         2   /* a setting the job cannot take, no page, a step out of order */
+#define QUORRA_PRINT_UNOPENED      3   /* the document does not open, or needs a password */
+#define QUORRA_PRINT_RESTRICTED    4   /* refused by a restriction (Table 22), or by the level on */
+#define QUORRA_PRINT_REFUSED       5   /* refused for losses, each named */
+#define QUORRA_PRINT_UNSENT        7   /* no printer, the queue refused it, or the job failed there */
+#define QUORRA_PRINT_CANCELLED     8   /* the print dialog was cancelled */
+#define QUORRA_PRINT_NOT_BUILT     9   /* an option a later phase builds */
+#define QUORRA_PRINT_STILL_QUEUED 10   /* the wait's ceiling passed with the job still queued */
+
+/* How far a job has got: quorra_print_job_progress. */
+#define QUORRA_PRINT_STAGE_OPENED    0u
+#define QUORRA_PRINT_STAGE_CHOSEN    1u  /* the dialog answered */
+#define QUORRA_PRINT_STAGE_ASKING    2u  /* prepared; the one question waits for quorra_print_job_answer */
+#define QUORRA_PRINT_STAGE_READY     3u  /* prepared; quorra_print_job_deliver sends it */
+#define QUORRA_PRINT_STAGE_DELIVERED 4u
+#define QUORRA_PRINT_STAGE_STOPPED   5u
+
+/* What an entry of a quorra_print_loss_batch is: a loss on a page (ADR 4337), or a Table 22
+ * restriction and what the reader's level did with it. */
+#define QUORRA_PRINT_FINDING_LOSS                0u
+#define QUORRA_PRINT_FINDING_RESTRICTION_WARNED  1u
+#define QUORRA_PRINT_FINDING_RESTRICTION_ASKED   2u
+#define QUORRA_PRINT_FINDING_RESTRICTION_REFUSED 3u
+
+/* Opens bytes the caller owns (copied) as a job named name in the queue; password may be null. A
+ * document that does not open is a job stopped at QUORRA_PRINT_UNOPENED. */
+int32_t quorra_print_job_open(const uint8_t *bytes, size_t len, const char *name,
+                              const char *password, quorra_print_job **job);
+void    quorra_print_job_free(quorra_print_job *job);
+/* The settings, one function each; a null string, a 0 or QUORRA_RESTRICT_INHERIT gives the
+ * setting back to the job's own source (Table 147, the queue, the printer). pages is "1-3,7";
+ * paper is A3, A4, A5, Letter, Legal or Tabloid; dpi is 36 to 2400; sides is QUORRA_DUPLEX_*.
+ * QUORRA_OUT_OF_RANGE for a value the job does not take, and the setting is unchanged. */
+int32_t quorra_print_job_set_printer(quorra_print_job *job, const char *printer);
+int32_t quorra_print_job_set_copies(quorra_print_job *job, uint32_t copies);
+int32_t quorra_print_job_set_duplex(quorra_print_job *job, uint32_t sides);
+int32_t quorra_print_job_set_pages(quorra_print_job *job, const char *pages);
+int32_t quorra_print_job_set_paper(quorra_print_job *job, const char *paper);
+int32_t quorra_print_job_set_dpi(quorra_print_job *job, float dpi);
+int32_t quorra_print_job_set_restrictions(quorra_print_job *job, uint32_t restriction);
+int32_t quorra_print_job_set_wait(quorra_print_job *job, uint32_t seconds);
+int32_t quorra_print_job_set_jpeg_passthrough(quorra_print_job *job, bool passthrough);
+/* true: the caller takes the package, and nothing is spooled (quorra-print --dry-run). */
+int32_t quorra_print_job_set_package_only(quorra_print_job *job, bool package_only);
+/* true: the caller has a person to ask, so preparing may stop at QUORRA_PRINT_STAGE_ASKING. */
+int32_t quorra_print_job_set_interactive(quorra_print_job *job, bool interactive);
+/* The steps, in order: the system's print dialog (optional, Windows), prepare, answer where a
+ * question waits, deliver. quorra_print_job_run takes every step not yet taken, putting a waiting
+ * question as the system's own TaskDialog. */
+int32_t quorra_print_job_choose_printer(quorra_print_job *job, int32_t *exit_status);
+int32_t quorra_print_job_prepare(quorra_print_job *job, int32_t *exit_status);
+int32_t quorra_print_job_answer(quorra_print_job *job, bool yes, int32_t *exit_status);
+int32_t quorra_print_job_deliver(quorra_print_job *job, int32_t *exit_status);
+int32_t quorra_print_job_run(quorra_print_job *job, int32_t *exit_status);
+int32_t quorra_print_job_progress(const quorra_print_job *job, uint32_t *stage);
+/* The report, a line per '\n'; the question's line and its detail (QUORRA_NO_ANSWER where none
+ * waits); the package, a byte buffer with no terminator (QUORRA_NO_ANSWER before it is prepared or
+ * once the job has stopped). */
+int32_t quorra_print_job_report(const quorra_print_job *job, char *out, size_t cap,
+                                size_t *needed);
+int32_t quorra_print_job_question(const quorra_print_job *job, char *out, size_t cap,
+                                  size_t *needed);
+int32_t quorra_print_job_question_detail(const quorra_print_job *job, char *out, size_t cap,
+                                         size_t *needed);
+int32_t quorra_print_job_package(const quorra_print_job *job, uint8_t *out, size_t cap,
+                                 size_t *needed);
+/* The job's losses and restrictions so far, as a batch that outlives the job: restrictions first,
+ * then losses in page order. A restriction's page is QUORRA_WRONG_KIND. */
+int32_t quorra_print_losses(const quorra_print_job *job, quorra_print_loss_batch **losses);
+void    quorra_print_losses_free(quorra_print_loss_batch *losses);
+int32_t quorra_print_losses_count(const quorra_print_loss_batch *losses, size_t *count);
+int32_t quorra_print_losses_kind(const quorra_print_loss_batch *losses, size_t index,
+                                 uint32_t *kind);
+int32_t quorra_print_losses_page(const quorra_print_loss_batch *losses, size_t index,
+                                 size_t *page);
+int32_t quorra_print_losses_sentence(const quorra_print_loss_batch *losses, size_t index,
+                                     char *out, size_t cap, size_t *needed);
+
+
 #ifdef __cplusplus
 }
 #endif

@@ -11,7 +11,9 @@
 //!   makes), or an `unsafe {` block in one of the six safe functions that are the crate's way in
 //!   or in the status sink's one method — and each block has a `// SAFETY:` comment on the line
 //!   above;
-//! - the executable, which reads the document, **forbids** the permission outright, so no byte of
+//! - the two places that read the document — the `job` module, which is the print job as a
+//!   library (ADR 4585), and the executable over it — **forbid** the permission outright, and no
+//!   other module names a crate that reads a document, so no byte of
 //!   a PDF is ever in a function that may hold an `unsafe` operation (RFC 0017 section 4.1).
 //!
 //! The counts are stated, so that a Windows call added without a test moving is a failure rather
@@ -167,22 +169,25 @@ fn the_library_denies_the_permission_and_lifts_it_once_on_the_abi() {
 }
 
 #[test]
-fn the_executable_that_reads_the_document_forbids_the_permission() {
-    let main = source("bin/quorra-print/main.rs");
-    assert!(
-        main.lines()
-            .any(|line| line.trim() == "#![forbid(unsafe_code)]"),
-        "quorra-print forbids unsafe"
-    );
+fn the_job_and_the_executable_that_read_the_document_forbid_the_permission() {
+    for file in ["bin/quorra-print/main.rs", "job/mod.rs"] {
+        assert!(
+            source(file)
+                .lines()
+                .any(|line| line.trim() == "#![forbid(unsafe_code)]"),
+            "{file} forbids unsafe"
+        );
+    }
 }
 
-/// The library's modules never name a document's reader, so no PDF byte can reach a function
-/// that may hold an `unsafe` operation: only the executable uses `viewer-core` and `pdf-model`.
+/// The library's other modules never name a document's reader, so no PDF byte can reach a
+/// function that may hold an `unsafe` operation: only the job module and the executable use
+/// `viewer-core` and `pdf-model` (ADR 4585).
 #[test]
-fn the_library_names_no_crate_that_reads_a_document() {
+fn the_library_names_no_crate_that_reads_a_document_outside_the_job() {
     for path in sources() {
         let relative = path.to_string_lossy().replace('\\', "/");
-        if relative.contains("/src/bin/") {
+        if relative.contains("/src/bin/") || relative.contains("/src/job/") {
             continue;
         }
         let text = std::fs::read_to_string(&path).expect("a source file of this crate");

@@ -6456,6 +6456,8 @@ dependencies = [
  "pdf-signature",
  "pdf-syntax",
  "pdf-transform",
+ "print-job",
+ "print-windows",
  "render-cpu",
  "serde_json",
  "tempfile",

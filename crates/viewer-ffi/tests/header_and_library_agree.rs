@@ -152,7 +152,7 @@ fn every_entry_point_is_declared_once_in_the_header_and_nowhere_else() {
     let exported = exported_names();
     assert_eq!(
         exported.len(),
-        410,
+        439,
         "the count `unsafe_position.rs` also states"
     );
     let missing: Vec<&String> = exported.difference(&declared).collect();
@@ -187,6 +187,7 @@ fn every_constant_in_the_header_is_the_number_the_library_gives_it() {
     the_keyboard(&mut expected);
     the_window(&mut expected);
     the_tabs(&mut expected);
+    the_print_job(&mut expected);
 
     assert_eq!(
         defined, expected,
@@ -1264,5 +1265,53 @@ fn the_other_half_of_the_queries(expected: &mut BTreeMap<String, i64>) {
         ("QUORRA_COLUMN_EDITABLE", 2),
     ] {
         expected.insert(name.to_owned(), bit);
+    }
+}
+
+/// `quorra_print_*`'s numbers (ADR 4586): each exit status is the library's own `Status::code`, the
+/// stages `Stage`'s discriminants, and the findings `PrintFindingKind`'s.
+fn the_print_job(expected: &mut BTreeMap<String, i64>) {
+    use print_windows::job::{Stage, Status};
+    use viewer_ffi::PrintFindingKind;
+    for (name, status) in [
+        ("QUORRA_PRINT_PRINTED", Status::Printed),
+        ("QUORRA_PRINT_WARNED", Status::Warned),
+        ("QUORRA_PRINT_USAGE", Status::Usage),
+        ("QUORRA_PRINT_UNOPENED", Status::Unopened),
+        ("QUORRA_PRINT_RESTRICTED", Status::Restricted),
+        ("QUORRA_PRINT_REFUSED", Status::Refused),
+        ("QUORRA_PRINT_UNSENT", Status::Unsent),
+        ("QUORRA_PRINT_CANCELLED", Status::Cancelled),
+        ("QUORRA_PRINT_NOT_BUILT", Status::NotBuilt),
+        ("QUORRA_PRINT_STILL_QUEUED", Status::StillQueued),
+    ] {
+        expected.insert(name.to_owned(), i64::from(status.code()));
+    }
+    for (name, stage) in [
+        ("QUORRA_PRINT_STAGE_OPENED", Stage::Opened),
+        ("QUORRA_PRINT_STAGE_CHOSEN", Stage::Chosen),
+        ("QUORRA_PRINT_STAGE_ASKING", Stage::Asking),
+        ("QUORRA_PRINT_STAGE_READY", Stage::Ready),
+        ("QUORRA_PRINT_STAGE_DELIVERED", Stage::Delivered),
+        ("QUORRA_PRINT_STAGE_STOPPED", Stage::Stopped),
+    ] {
+        expected.insert(name.to_owned(), stage as i64);
+    }
+    for (name, kind) in [
+        ("QUORRA_PRINT_FINDING_LOSS", PrintFindingKind::Loss),
+        (
+            "QUORRA_PRINT_FINDING_RESTRICTION_WARNED",
+            PrintFindingKind::RestrictionWarned,
+        ),
+        (
+            "QUORRA_PRINT_FINDING_RESTRICTION_ASKED",
+            PrintFindingKind::RestrictionAsked,
+        ),
+        (
+            "QUORRA_PRINT_FINDING_RESTRICTION_REFUSED",
+            PrintFindingKind::RestrictionRefused,
+        ),
+    ] {
+        expected.insert(name.to_owned(), kind as i64);
     }
 }

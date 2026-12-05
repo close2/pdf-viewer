@@ -2,18 +2,22 @@
 //! system's print dialog and its one question, and the Print Document Package API's print,
 //! followed in the queue where asked (RFC 0017 sections 4.1–4.3, ADRs 4525, 4526 and 4541–4545).
 //!
-//! **One responsibility: hand finished bytes to Windows.** What crosses this library's signature
-//! is a package's bytes, a print ticket's markup, a printer's name and a job's name — never a byte
-//! of a PDF. The document is read by `viewer-core` under the print intent (ADR 4339), its display
-//! list is written by `print-job` as native XPS with fonts rebuilt from outlines and images
-//! re-encoded from samples (ADRs 4421, 4422, 4426), and only then does anything here run. So the
-//! parsers Windows runs outside this tree's confinement — the XPS object model's, its font
-//! loader's, its image decoders' — see only bytes this tree wrote.
+//! **Two responsibilities, kept on two sides of one line.** The [`job`] module is one document's
+//! print job, as a library the executable and `viewer-ffi`'s `quorra_print_*` share (ADR 4585): it
+//! reads the document through `viewer-core` under the print intent (ADR 4339), writes its display
+//! list with `print-job` as native XPS with fonts rebuilt from outlines and images re-encoded from
+//! samples (ADRs 4421, 4422, 4426), and checks it — and it forbids `unsafe`. The rest of the crate
+//! hands finished bytes to Windows: what crosses into the `abi` module is a package's bytes, a print
+//! ticket's markup, a printer's name and a job's name, never a byte of a PDF. So the parsers
+//! Windows runs outside this tree's confinement — the XPS object model's, its font loader's, its
+//! image decoders' — see only bytes this tree wrote.
 //!
 //! ```text
-//!   quorra-print ──► viewer-core (PrintPage) ──► print_job::xps::write ──► package bytes
-//!                                                                              │
-//!                              printers / default_printer / queue_defaults     ▼
+//!   quorra-print / quorra_print_* ──► job::PrintJob ──► viewer-core (PrintPage)
+//!                                         │                    │
+//!                                         │          print_job::xps::write ──► package bytes
+//!                                         ▼                                         │
+//!         printers / default_printer / queue_defaults / choose / ask               ▼
 //!                                         └──────────────► spool(Job) ──► abi (unsafe, Windows)
 //! ```
 //!
@@ -32,8 +36,15 @@ mod abi;
 
 pub mod devmode;
 pub mod dialog;
+pub mod job;
 pub mod settings;
 pub mod wait;
+
+// The documents the integration tests print, for the job's own tests (ADR 4569).
+#[cfg(test)]
+#[path = "../tests/support/fixtures.rs"]
+#[expect(dead_code, reason = "the job's tests use one of the shared fixtures")]
+mod fixtures;
 
 pub use print_job::ticket::{Duplex, Paper};
 

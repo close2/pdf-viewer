@@ -14,9 +14,10 @@
 //! standard input (ADR 4544). The options RFC 0017 section 6 places in a later phase answer status
 //! 9 and name the phase, rather than printing as though they had been honoured.
 //!
-//! This program holds no `unsafe`: it reads the document, and every Windows call is the
-//! library's (`print_windows::spool` and the queue reads), which take only bytes this program
-//! wrote, names and settings.
+//! The job is the library's (`print_windows::job`, ADR 4585), which `viewer-ffi`'s
+//! `quorra_print_*` drives as well; this program reads its command line and its files, sets the
+//! job one setting at a time, and prints the job's report. It holds no `unsafe`: every Windows
+//! call is the library's, and takes only bytes the library wrote, names and settings.
 #![forbid(unsafe_code)]
 #![expect(
     clippy::print_stdout,
@@ -24,17 +25,12 @@
     reason = "a command-line program: its report and its usage are its output"
 )]
 
-// The documents the integration tests print, for the job's own tests (ADR 4569).
-#[cfg(test)]
-#[path = "../../../tests/support/fixtures.rs"]
-#[expect(dead_code, reason = "the job's tests use one of the shared fixtures")]
-mod fixtures;
-mod job;
 mod options;
-mod status;
 
-use options::Refusal;
-use status::Status;
+use std::num::NonZeroU32;
+
+use options::{Options, Refusal};
+use print_windows::job::{Output, PrintJob, Status};
 
 /// RFC 0017 section 4.4's stated loss, said on every run: what confines this program here.
 #[cfg(windows)]
@@ -81,14 +77,75 @@ fn main() {
     };
     let mut worst = Status::Printed;
     for file in &options.files {
-        let outcome = job::run(file, &options, password.as_ref());
-        for line in &outcome.lines {
+        let (lines, status) = job(file, &options, password.as_ref());
+        for line in &lines {
             println!("{line}");
         }
-        println!("status: {}", outcome.status.code());
-        worst = worst.max(outcome.status);
+        println!("status: {}", status.code());
+        worst = worst.max(status);
     }
     std::process::exit(worst.code());
+}
+
+/// One document's job: its file read, the library's job set from the options and run, and, under
+/// `--dry-run`, its package written to the file named. Answers the report's lines and the status.
+fn job(
+    path: &str,
+    options: &Options,
+    password: Option<&viewer_core::Secret>,
+) -> (Vec<String>, Status) {
+    let mut lines = vec![
+        format!("document: {path}"),
+        format!("confinement: {CONFINEMENT}"),
+    ];
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            lines.push(format!("the file cannot be read: {error}"));
+            return (lines, Status::Unopened);
+        }
+    };
+    // The job's name in the queue is the file's, without its directory.
+    let name = std::path::Path::new(path).file_name().map_or_else(
+        || path.to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let mut job = PrintJob::open(&name, bytes, password);
+    job.set_printer(options.printer.clone());
+    job.set_copies(options.copies.and_then(NonZeroU32::new));
+    job.set_duplex(options.duplex);
+    job.set_pages(options.pages.clone());
+    job.set_paper(options.paper);
+    if job.set_dpi(options.dpi).is_err() {
+        // `options::parse` holds `--dpi` to the same range, so this is a usage error it already
+        // refused; said rather than assumed.
+        lines.push("--dpi is outside the range the job takes".to_owned());
+        return (lines, Status::Usage);
+    }
+    job.set_jpeg_passthrough(options.jpeg_passthrough);
+    job.set_restrictions(options.level);
+    job.set_wait(options.wait);
+    if options.dry_run.is_some() {
+        job.set_output(Output::Package);
+    }
+    if options.choose {
+        // A stop is recorded in the job, and `run` answers it.
+        drop(job.choose_printer());
+    }
+    let mut status = job.run();
+    lines.extend_from_slice(job.report());
+    if let (Some(out), Some(package)) = (&options.dry_run, job.package())
+        && job.stop().is_none()
+    {
+        match std::fs::write(out, package) {
+            Ok(()) => lines.push(format!("dry run: the package is written to {out}")),
+            Err(error) => {
+                lines.push(format!("dry run: {out} could not be written: {error}"));
+                status = Status::Unsent;
+            }
+        }
+    }
+    (lines, status)
 }
 
 /// §7.6.4.1's password, the first line of standard input without its line ending, read once for

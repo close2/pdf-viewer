@@ -136,6 +136,7 @@ pub mod form;
 mod keyboard;
 mod kinds;
 mod panels;
+mod printing;
 mod reads;
 mod session;
 mod settings;
@@ -161,6 +162,7 @@ pub use kinds::{
     TextKind, ZoomKind,
 };
 pub use panels::{Outline, OutlineStyle, Panel};
+pub use printing::{PrintFindingKind, PrintLosses};
 pub use reads::Reads;
 pub use session::{
     FrameInfo, Session, clock_date, data_format_of_media_type, rasterise, rasterise_window,

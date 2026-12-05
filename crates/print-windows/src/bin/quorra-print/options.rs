@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use print_job::job::Level;
+use print_windows::job::{DPI_RANGE, Level, page_ranges, paper_named};
 use print_windows::wait::DEFAULT_CEILING;
 use print_windows::{Duplex, Paper};
 
@@ -140,13 +140,13 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Options, Refusal> {
                 });
             }
             "--pages" => options.pages = Some(page_ranges(&value).ok_or_else(bad)?),
-            "--paper" => options.paper = Some(paper(&value).ok_or_else(bad)?),
+            "--paper" => options.paper = Some(paper_named(&value).ok_or_else(bad)?),
             "--dpi" => {
                 options.dpi = Some(
                     value
                         .parse::<f32>()
                         .ok()
-                        .filter(|dpi| (36.0..=2400.0).contains(dpi))
+                        .filter(|dpi| DPI_RANGE.contains(dpi))
                         .ok_or_else(bad)?,
                 );
             }
@@ -210,32 +210,6 @@ fn flag(name: &str, inline: Option<&str>, options: &mut Options) -> Result<bool,
         _ => return Ok(false),
     }
     Ok(true)
-}
-
-/// `1-3,7` as one-based inclusive pairs; `None` for anything else, a zero or a range that runs
-/// backwards among it.
-pub(crate) fn page_ranges(text: &str) -> Option<Vec<(usize, usize)>> {
-    text.split(',')
-        .map(|part| {
-            let (first, last) = part.split_once('-').unwrap_or((part, part));
-            let first: usize = first.trim().parse().ok()?;
-            let last: usize = last.trim().parse().ok()?;
-            (first >= 1 && first <= last).then_some((first, last))
-        })
-        .collect()
-}
-
-/// A paper by the name RFC 0017 section 4.2's `--paper` takes, in any case.
-fn paper(name: &str) -> Option<Paper> {
-    Some(match name.to_ascii_lowercase().as_str() {
-        "a3" => Paper::A3,
-        "a4" => Paper::A4,
-        "a5" => Paper::A5,
-        "letter" => Paper::Letter,
-        "legal" => Paper::Legal,
-        "tabloid" => Paper::Tabloid,
-        _ => return None,
-    })
 }
 
 #[cfg(test)]

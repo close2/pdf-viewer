@@ -33,6 +33,13 @@ mod cargo_artifacts;
     reason = "the windows' tests bind through `viewer_core`; this one binds through the C program"
 )]
 mod signed_under_a_policy;
+// The documents `quorra-print` is checked with (ADR 4528), for the print job's C program.
+#[path = "../../print-windows/tests/support/fixtures.rs"]
+#[expect(
+    dead_code,
+    reason = "the print job's program prints two of the shared fixtures"
+)]
+mod print_fixtures;
 use cargo_artifacts::Artifacts;
 use std::process::Command;
 
@@ -965,4 +972,98 @@ fn a_c_program_hands_a_fetched_policy_copy_to_the_documents_validation() {
             "the C program did not say {expected:?}"
         );
     }
+}
+
+/// RFC 0017 section 4.1's `quorra_print_*` from C (ADR 4586), as far as this system reaches: the
+/// settings, a silent job's refusal with its loss read from the owned batch, an interactive job's
+/// one question answered and its package handed over, a run in one call, a queue that is not
+/// there, and a file that is not a document. The Windows half — the dialog, the spool and the wait
+/// on a real queue — is the same calls, and is the `print-windows` CI job's.
+#[test]
+fn a_c_program_prepares_a_print_job_reads_its_losses_and_takes_its_package() {
+    let Some(cc) = compiler() else {
+        println!("skipped: no C compiler on this machine");
+        return;
+    };
+    let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace = crate_root.join("../..");
+    let artifacts = Artifacts::new(&workspace).expect("the native Cargo profile is identified");
+    let private = artifacts.fixtures();
+    let library = artifacts
+        .library("viewer-ffi")
+        .expect("the matching cdylib is built");
+    let library_dir = library.parent().expect("the cdylib has a parent");
+    let program = private.join("quorra_print_a_job");
+    let compiled = Command::new(&cc)
+        .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-I"])
+        .arg(crate_root.join("include"))
+        .arg(crate_root.join("c/print_a_job.c"))
+        .arg("-o")
+        .arg(&program)
+        .arg(&library)
+        .arg(format!("-Wl,-rpath,{}", library_dir.display()))
+        .output()
+        .expect("the compiler runs");
+    assert!(
+        compiled.status.success() && compiled.stderr.is_empty(),
+        "{cc} refused the header or the program:\n{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let stamp = written_to(
+        private,
+        "quorra_print_stamp.pdf",
+        &print_fixtures::unprintable_stamp(),
+    );
+    let page = written_to(
+        private,
+        "quorra_print_page.pdf",
+        &print_fixtures::vector_page(),
+    );
+    let out = private.join("quorra_print_stamp.xps");
+    let ran = Command::new(&program)
+        .arg(&stamp)
+        .arg(&page)
+        .arg(&out)
+        .output()
+        .expect("the program runs");
+    let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+    println!("{said}");
+    assert!(
+        ran.status.success(),
+        "the C program failed:\n{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    for expected in [
+        // Status 5 at QUORRA_PRINT_STAGE_STOPPED, and no package: QUORRA_NO_ANSWER.
+        "silent: exit 5, stage 5, package 5",
+        "silent: 1 finding(s)",
+        "  kind 0, page 0: page 1: ",
+        // QUORRA_OUT_OF_RANGE past the batch.
+        "silent: past the batch 2",
+        "asked: exit 0, stage 2, question: Print with these losses?",
+        "answered: exit 1",
+        "delivered: exit 1, stage 4, package ",
+        "starts PK",
+        "asked: 1 finding(s)",
+        // QUORRA_OUT_OF_RANGE for each, and the settings unchanged.
+        "refused settings: 2 2 2",
+        "clean: exit 0, stage 4",
+        "pages: 1 of 1 (option)",
+        "copies: 2 (option)",
+        "duplex: FlipLongEdge (option)",
+        "resolution: 150 dpi (option)",
+        "queued: exit 7",
+        "not spooled: ",
+        "broken: exit 3, stage 5",
+        "null: 1",
+    ] {
+        assert!(
+            said.contains(expected),
+            "the C program did not say {expected:?}"
+        );
+    }
+    let package = std::fs::read(&out).expect("the C program wrote the package");
+    let pages = print_job::xps::read_pages(&package, &print_job::xps::Limits::default())
+        .expect("the package the C program took reads back");
+    assert_eq!(pages.len(), 1);
 }
