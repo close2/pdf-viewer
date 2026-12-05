@@ -942,6 +942,53 @@ pub fn remove_items(
     Ok(out.into_bytes())
 }
 
+/// `bytes` with the value of `property` written as an ordered array where the packet states it as
+/// an unordered array of one item, and every other byte of the packet unchanged.
+///
+/// ISO 16684-1 section 7.7 spells an array `rdf:Bag` where its items are unordered and `rdf:Seq`
+/// where they are ordered, and the items of an array of one have one order and no other — so the
+/// two spellings state the same value, and renaming the array's element in its start and its
+/// close tag restates it without adding or taking anything. An array of two or more items is not
+/// touched: ordering its items would state something its producer did not (ADR 4610). The
+/// property is found as [`remove_items`] finds one.
+///
+/// # Errors
+///
+/// [`WriteError`], every variant of which leaves the packet untouched. A property that is absent,
+/// stated as an attribute, or holds anything but a one-item `rdf:Bag` with a close tag of its own
+/// comes back unchanged; the caller reads the result back.
+pub fn one_item_bag_as_seq(bytes: &[u8], property: &Name) -> Result<Vec<u8>, WriteError> {
+    if bytes.len() > MAX_BYTES {
+        return Err(WriteError::TooLarge { bytes: bytes.len() });
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| WriteError::NotUtf8)?;
+    let edit = Editor::run(
+        text,
+        Cut::Items {
+            property,
+            positions: &[],
+        },
+    )?;
+    let mut renames: Vec<usize> = edit
+        .arrays
+        .iter()
+        .filter(|array| array.local == "Bag" && array.items == 1)
+        .flat_map(|array| [array.at.0, array.at.1])
+        .collect();
+    renames.sort_unstable();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0usize;
+    for at in renames {
+        // not a repair: a slice bound of a position this program found in the text, not a value
+        // the file states.
+        out.push_str(text.get(copied..at).unwrap_or_default());
+        out.push_str("Seq");
+        copied = at.saturating_add("Bag".len());
+    }
+    out.push_str(text.get(copied..).unwrap_or_default());
+    Ok(out.into_bytes())
+}
+
 /// One namespace, and the prefix a standard requires a packet to spell it with.
 ///
 /// A prefix is usually not a name — this module's own opening says so — and this type is for the
@@ -2346,6 +2393,19 @@ struct Opened {
     /// How many `rdf:li` items have opened directly inside this element so far, which is the
     /// position the next one has — counted only where this is [`Landmark::ItemsArray`].
     items: usize,
+    /// Where the local name of this element's start tag begins, kept for an
+    /// [`Landmark::ItemsArray`] that [`one_item_bag_as_seq`] may rename.
+    local_at: Option<usize>,
+}
+
+/// An array [`Landmark::ItemsArray`] found, closed by a tag of its own.
+struct ArraySpan {
+    /// Its local name, `Bag`, `Seq` or `Alt`.
+    local: String,
+    /// Where that name begins in the start tag, and where in the close tag.
+    at: (usize, usize),
+    /// How many `rdf:li` items it held.
+    items: usize,
 }
 
 /// An element one of the writers has to be able to find again, by its resolved name.
@@ -2421,6 +2481,8 @@ struct Editor {
     history_seq_end: Option<usize>,
     /// How many `xmpMM:History` properties the packet stated.
     history_elements: usize,
+    /// The arrays the property [`Cut::Items`] names holds, each closed by a tag of its own.
+    arrays: Vec<ArraySpan>,
 }
 
 impl Editor {
@@ -2434,11 +2496,13 @@ impl Editor {
             rdf_elements: 0,
             history_seq_end: None,
             history_elements: 0,
+            arrays: Vec::new(),
         };
         // An element's own prefix may be bound by an attribute of that same element, so nothing
         // is resolved until the element's attributes have all arrived — [`Reader::run`] takes
         // the same shape for the same reason.
         let mut pending: Option<(String, String, usize)> = None;
+        let mut local_at = 0usize;
         let mut attributes: Vec<(String, String, String, usize, usize)> = Vec::new();
         for token in xmlparser::Tokenizer::from(text) {
             let token = token.map_err(|error| WriteError::Malformed {
@@ -2451,6 +2515,7 @@ impl Editor {
                     span,
                 } => {
                     pending = Some((prefix.to_string(), local.to_string(), span.start()));
+                    local_at = local.start();
                     attributes.clear();
                 }
                 xmlparser::Token::Attribute {
@@ -2469,6 +2534,11 @@ impl Editor {
                     xmlparser::ElementEnd::Open => {
                         let Some(open) = pending.take() else { continue };
                         editor.open(&open, &attributes, cut)?;
+                        if let Some(opened) = editor.stack.last_mut()
+                            && opened.landmark == Landmark::ItemsArray
+                        {
+                            opened.local_at = Some(local_at);
+                        }
                     }
                     xmlparser::ElementEnd::Empty => {
                         let Some(open) = pending.take() else { continue };
@@ -2476,11 +2546,11 @@ impl Editor {
                         editor.open(&open, &attributes, cut)?;
                         // A self-closing element has no inside, so an `rdf:RDF` written this way
                         // is not a place a description can go: `closed` is told so.
-                        editor.close(&tag, span.end(), None)?;
+                        editor.close(&tag, span.end(), None, None)?;
                     }
                     xmlparser::ElementEnd::Close(prefix, local) => {
                         let tag = (prefix.to_string(), local.to_string());
-                        editor.close(&tag, span.end(), Some(span.start()))?;
+                        editor.close(&tag, span.end(), Some(span.start()), Some(local.start()))?;
                     }
                 },
                 _ => {}
@@ -2614,18 +2684,21 @@ impl Editor {
             doomed: own || inherited,
             landmark,
             items: 0,
+            local_at: None,
         });
         Ok(())
     }
 
     /// Closes an element, ending a deletion where this element began one.
     ///
-    /// `content_ends` is where the close tag starts, and `None` for a self-closing element.
+    /// `content_ends` is where the close tag starts, and `None` for a self-closing element;
+    /// `close_local` is where the close tag's local name starts.
     fn close(
         &mut self,
         tag: &(String, String),
         end: usize,
         content_ends: Option<usize>,
+        close_local: Option<usize>,
     ) -> Result<(), WriteError> {
         let Some(open) = self.stack.pop() else {
             return Err(WriteError::Malformed {
@@ -2642,6 +2715,13 @@ impl Editor {
         }
         if let Some(from) = open.removing {
             self.deletions.push((from, end));
+        }
+        if let (Some(opened), Some(closed)) = (open.local_at, close_local) {
+            self.arrays.push(ArraySpan {
+                local: open.tag.1.clone(),
+                at: (opened, closed),
+                items: open.items,
+            });
         }
         if open.landmark == Landmark::Rdf {
             self.inside_rdf = match (self.rdf_elements, content_ends) {
@@ -3498,8 +3578,8 @@ mod tests {
     use super::{
         DC, EXTENSION, Event, Form, Name, PDF, PropertyDescription, RDF, RESOURCE_EVENT,
         RequiredPrefix, Schema, SchemaDescription, Supplement, Value, WriteError, XMP, XMP_MM, Xmp,
-        XmpError, describe, empty_packet, instant, packet, record, remove, remove_items,
-        remove_stray_character_data, respell, restate, spelled_date, supplement,
+        XmpError, describe, empty_packet, instant, one_item_bag_as_seq, packet, record, remove,
+        remove_items, remove_stray_character_data, respell, restate, spelled_date, supplement,
     };
     use super::{
         EXTENSION_FIELD, EXTENSION_SCHEMA, EXTENSION_TYPE, FieldDescription, describe_fields,
@@ -3983,6 +4063,44 @@ mod tests {
             remove_items(THREE_ITEMS, &subject, &[3]).expect("editable"),
             THREE_ITEMS,
             "a position past the last item cuts nothing"
+        );
+    }
+
+    /// ADR 4610: an unordered array of one item is renamed an ordered one in both its tags, under
+    /// whatever prefix the packet binds the RDF namespace to; one of two items, a nested array of
+    /// the same name and another property are left byte for byte.
+    #[test]
+    fn an_unordered_array_of_one_is_restated_as_ordered_and_nothing_else_moves() {
+        let creator = Name {
+            namespace: DC.to_owned(),
+            local: "creator".to_owned(),
+        };
+        let one: &[u8] = br#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<r:Description r:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<dc:creator><r:Bag><r:li>Ada Writer</r:li></r:Bag></dc:creator>
+<dc:subject><r:Bag><r:li>kept</r:li></r:Bag></dc:subject>
+</r:Description>
+</r:RDF>"#;
+        let after = one_item_bag_as_seq(one, &creator).expect("a packet this writer edits");
+        let text = String::from_utf8_lossy(&after);
+        assert!(
+            text.contains("<dc:creator><r:Seq><r:li>Ada Writer</r:li></r:Seq></dc:creator>"),
+            "{text}"
+        );
+        assert!(
+            text.contains("<dc:subject><r:Bag><r:li>kept</r:li></r:Bag></dc:subject>"),
+            "another property stays: {text}"
+        );
+        assert_eq!(after.len(), one.len(), "two names of three letters each");
+        let subject = Name {
+            namespace: DC.to_owned(),
+            local: "subject".to_owned(),
+        };
+        assert_eq!(
+            one_item_bag_as_seq(THREE_ITEMS, &subject).expect("editable"),
+            THREE_ITEMS,
+            "three items have no order of their own, and the one-item bag inside the first is a \
+             field of that item rather than the property"
         );
     }
 

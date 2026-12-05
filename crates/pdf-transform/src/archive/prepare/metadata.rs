@@ -348,6 +348,7 @@ pub(super) fn prepare_properties(
     });
     let mut packets = BTreeMap::new();
     let mut removed = Vec::new();
+    let mut restated = Vec::new();
     let mut replaced: usize = 0;
     for at in schema_packets(document, input, SCHEMA_REQUIREMENT) {
         // The fresh packet states no property at all, so there is nothing here to cut out of it
@@ -371,6 +372,27 @@ pub(super) fn prepare_properties(
         if misused.is_empty() {
             continue;
         }
+        // An unordered array of one item where the schema defines an ordered one is the same
+        // value written the other way, so it is restated rather than cut (ADR 4610); each
+        // restatement is kept only where the property is no longer outside its schema after it.
+        let mut bytes = bytes;
+        for property in misused {
+            let candidate = xmp::one_item_bag_as_seq(&bytes, &property.name)
+                .map_err(|_| Because::NotBuiltYet(PACKET_NOT_CUTTABLE))?;
+            if candidate != bytes
+                && !outside_their_schemas(&candidate, catalog_packet.as_deref())
+                    .iter()
+                    .any(|still| still.name == property.name)
+            {
+                bytes = candidate;
+                restated.push(property);
+            }
+        }
+        let misused = outside_their_schemas(&bytes, catalog_packet.as_deref());
+        if misused.is_empty() {
+            packets.insert(at, bytes);
+            continue;
+        }
         let names: Vec<XmpName> = misused
             .iter()
             .map(|property| property.name.clone())
@@ -388,6 +410,7 @@ pub(super) fn prepare_properties(
     Ok(Cleaned {
         packets,
         removed,
+        restated,
         replaced,
     })
 }

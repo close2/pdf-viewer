@@ -145,9 +145,12 @@ fn an_update_gains_the_packet_without_the_claim() {
 fn the_check_reads_the_title_and_its_display() {
     let claim =
         Claim::in_packet(&Xmp::parse(PART_1.as_bytes()).expect("a packet")).expect("a claim");
-    let meets = tagged(PART_1, "/ViewerPreferences << /DisplayDocTitle true >> ");
+    let meets = tagged(
+        PART_1,
+        "/Lang (en-GB) /ViewerPreferences << /DisplayDocTitle true >> ",
+    );
     assert_eq!(check(&meets, &claim), Vec::new());
-    let undisplayed = tagged(PART_1, "");
+    let undisplayed = tagged(PART_1, "/Lang (en-GB) ");
     assert_eq!(check(&undisplayed, &claim), vec![Unmet::TitleNotDisplayed]);
 }
 
@@ -161,7 +164,10 @@ fn part_2_without_its_revision_is_unmet() {
         amendment: None,
         corrigenda: None,
     };
-    let document = tagged(PART_1, "/ViewerPreferences << /DisplayDocTitle true >> ");
+    let document = tagged(
+        PART_1,
+        "/Lang (en-GB) /ViewerPreferences << /DisplayDocTitle true >> ",
+    );
     assert_eq!(
         check(&document, &claim),
         vec![Unmet::Revision, Unmet::DocumentRoot]
@@ -230,7 +236,7 @@ fn conforming_part_1() -> Document {
     let content = "/P <</MCID 0>> BDC EMC";
     file_of(&[
         "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo << \
-         /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> >>"
+         /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> /Lang (en-GB) >>"
             .to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /StructParents 0 /Contents 8 0 R >>"
@@ -419,5 +425,206 @@ fn a_note_on_a_table_is_filed_beside_the_table() {
             .and_then(|parent| parent.get("S").and_then(Object::as_name).cloned())
             .map(|name| name.as_bytes().to_vec()),
         Some(b"Document".to_vec())
+    );
+}
+
+/// The part 1 claim of [`PART_1`].
+fn part_1() -> Claim {
+    Claim::in_packet(&Xmp::parse(PART_1.as_bytes()).expect("a packet")).expect("a claim")
+}
+
+/// What `check` finds of the language in a [`tagged`] file whose catalog holds `catalog_extra`
+/// beside a displayed title.
+fn language_unmet(packet: &str, claim: &Claim, catalog_extra: &str) -> Vec<Unmet> {
+    let document = tagged(
+        packet,
+        &format!("/ViewerPreferences << /DisplayDocTitle true >> {catalog_extra}"),
+    );
+    check(&document, claim)
+        .into_iter()
+        .filter(|unmet| {
+            matches!(
+                unmet,
+                Unmet::NoLanguage
+                    | Unmet::LanguageIdentifier { .. }
+                    | Unmet::LanguageUndetermined { .. }
+            )
+        })
+        .collect()
+}
+
+/// ISO 14289-1 section 7.2 asks natural language to be declared as ISO 32000-1 section 14.9.2
+/// describes, whose language identifier is the empty string or an RFC 3066 `Language-Tag`;
+/// part 2 section 8.4.4 adds that a `/Lang` resolve to a specific language, which the empty one
+/// does not, and asks the catalog for a non-empty one (ADR 4609; veraPDF's 7.2-29, 8.4.4-1 and
+/// 8.4.4-2).
+#[test]
+fn a_lang_is_a_language_identifier_and_part_2_states_one_on_the_catalog() {
+    let one = part_1();
+    assert_eq!(language_unmet(PART_1, &one, "/Lang (en-GB) "), Vec::new());
+    assert_eq!(
+        language_unmet(PART_1, &one, "/Lang (Deutsch, Fran\\347ais) "),
+        vec![
+            Unmet::LanguageIdentifier {
+                at: "the catalog",
+                value: "Deutsch, Fran\u{e7}ais".to_owned(),
+            },
+            Unmet::LanguageUndetermined { of: "dc:title" },
+        ]
+    );
+    let two = Claim {
+        part: "2".to_owned(),
+        revision: Some("2024".to_owned()),
+        amendment: None,
+        corrigenda: None,
+    };
+    assert_eq!(language_unmet(PART_1, &two, "/Lang (en-GB) "), Vec::new());
+    assert_eq!(
+        language_unmet(PART_1, &two, "/Lang () "),
+        vec![
+            Unmet::LanguageIdentifier {
+                at: "the catalog",
+                value: String::new(),
+            },
+            Unmet::NoLanguage,
+            Unmet::LanguageUndetermined { of: "dc:title" },
+        ]
+    );
+    assert_eq!(language_unmet(PART_1, &one, "/Lang () ").len(), 1);
+    // RFC 3066, which part 1's base standard names, admits a primary subtag of one letter; BCP 47,
+    // which part 2's names, does not.
+    assert_eq!(language_unmet(PART_1, &one, "/Lang (p-pt) "), Vec::new());
+    assert_eq!(
+        language_unmet(PART_1, &two, "/Lang (p-pt) "),
+        vec![
+            Unmet::LanguageIdentifier {
+                at: "the catalog",
+                value: "p-pt".to_owned(),
+            },
+            Unmet::NoLanguage,
+            Unmet::LanguageUndetermined { of: "dc:title" },
+        ]
+    );
+}
+
+/// Where the catalog states no default language, each text string declares its own (part 1
+/// section 7.2, part 2 section 8.4.4): `dc:title` by an alternative in a named language beside
+/// `x-default`, an outline item's title by §7.9.2.2.2's escape sequence (ADR 4609; veraPDF's 7.2-33
+/// and 7.2-2).
+#[test]
+fn text_with_no_default_language_declares_its_own() {
+    let one = part_1();
+    assert_eq!(
+        language_unmet(PART_1, &one, ""),
+        vec![Unmet::LanguageUndetermined { of: "dc:title" }]
+    );
+    let named = PART_1.replace(
+        "<rdf:li xml:lang=\"x-default\">A title</rdf:li>",
+        "<rdf:li xml:lang=\"x-default\">A title</rdf:li><rdf:li xml:lang=\"en\">A title</rdf:li>",
+    );
+    assert_eq!(language_unmet(&named, &one, ""), Vec::new());
+    assert_eq!(
+        language_unmet(&named, &one, "/Outlines << /First << /Title (Plain) >> >> "),
+        vec![Unmet::LanguageUndetermined {
+            of: "an outline item's /Title",
+        }]
+    );
+    // U+001B, `en`, U+001B, then the text, in UTF-16BE.
+    let escaped = "/Outlines << /First << /Title <FEFF001B0065006E001B0050> >> >> ";
+    assert_eq!(language_unmet(&named, &one, escaped), Vec::new());
+    assert_eq!(
+        language_unmet(
+            &named,
+            &one,
+            "/Lang (en) /Outlines << /First << /Title (Plain) >> >> "
+        ),
+        Vec::new()
+    );
+}
+
+/// ISO 14289-1 section 7.4.4: each node of the tag tree contains at most one child `H` (ADR 4609;
+/// veraPDF's 7.4.4-1).
+#[test]
+fn a_node_holds_one_generic_heading_at_most() {
+    let section = |kids: &str| {
+        file_of(&[
+            "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo << \
+             /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> /Lang (en-GB) >>"
+                .to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_owned(),
+            format!(
+                "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{PART_1}\nendstream",
+                PART_1.len()
+            ),
+            "<< /Type /StructTreeRoot /K 6 0 R >>".to_owned(),
+            format!("<< /Type /StructElem /S /Sect /P 5 0 R /K [{kids}] >>"),
+            "<< /Type /StructElem /S /H /P 6 0 R >>".to_owned(),
+            "<< /Type /StructElem /S /H /P 6 0 R >>".to_owned(),
+            "<< /Type /StructElem /S /Sect /P 6 0 R /K [10 0 R] >>".to_owned(),
+            "<< /Type /StructElem /S /H /P 9 0 R >>".to_owned(),
+        ])
+    };
+    let claim = part_1();
+    assert_eq!(check(&section("7 0 R 9 0 R"), &claim), Vec::new());
+    assert_eq!(
+        check(&section("7 0 R 8 0 R 9 0 R"), &claim),
+        vec![Unmet::GenericHeadings]
+    );
+}
+
+/// ISO 14289-1 section 7.11 names a file attachment annotation's file beside `/EmbeddedFiles`, and
+/// asks the specification of each for `/F` and `/UF` (ADR 4609; veraPDF's 7.11-1).
+#[test]
+fn a_file_attachment_s_specification_states_f_and_uf() {
+    let attached = |specification: &str| {
+        let content = "/P <</MCID 0>> BDC EMC";
+        file_of(&[
+            "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo << \
+             /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> /Lang (en-GB) >>"
+                .to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /StructParents 0 /Contents 8 0 R \
+             /Tabs /S /Annots [10 0 R] >>"
+                .to_owned(),
+            format!(
+                "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{PART_1}\nendstream",
+                PART_1.len()
+            ),
+            "<< /Type /StructTreeRoot /K 6 0 R /ParentTree 7 0 R /ParentTreeNextKey 2 >>"
+                .to_owned(),
+            "<< /Type /StructElem /S /Document /P 5 0 R /K [9 0 R 11 0 R] >>".to_owned(),
+            "<< /Nums [0 [9 0 R] 1 11 0 R] >>".to_owned(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+            "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 0 >>".to_owned(),
+            format!(
+                "<< /Type /Annot /Subtype /FileAttachment /Rect [10 10 30 30] /Contents (Data) \
+                 /StructParent 1 /FS {specification} >>"
+            ),
+            "<< /Type /StructElem /S /Annot /P 6 0 R /Pg 3 0 R /K << /Type /OBJR /Obj 10 0 R >> >>"
+                .to_owned(),
+            "<< /Length 4 >>\nstream\ndata\nendstream".to_owned(),
+        ])
+    };
+    let claim = part_1();
+    assert_eq!(
+        check(
+            &attached("<< /Type /Filespec /F (d.txt) /UF (d.txt) /EF << /F 12 0 R >> >>"),
+            &claim
+        ),
+        Vec::new()
+    );
+    assert_eq!(
+        check(
+            &attached("<< /Type /Filespec /F (d.txt) /EF << /F 12 0 R >> >>"),
+            &claim
+        ),
+        vec![Unmet::FileSpecification {
+            name: "the file attachment annotation on page 1".to_owned(),
+            entry: "UF",
+        }]
     );
 }
