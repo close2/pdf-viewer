@@ -4658,6 +4658,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "print-windows"
+version = "0.1.0"
+dependencies = [
+ "pdf-model",
+ "pdf-render",
+ "print-job",
+ "raster-compare",
+ "render-cpu",
+ "thiserror 2.0.21",
+ "viewer-core",
+ "windows",
+]
+
+[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

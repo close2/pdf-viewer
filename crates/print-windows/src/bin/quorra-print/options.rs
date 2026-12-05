@@ -1,0 +1,255 @@
+//! RFC 0017 section 4.2's command line: the options silent mode takes, and a stated status for the rest.
+
+use print_job::job::Level;
+use print_windows::{Duplex, Paper};
+
+/// The usage line, printed for `--help` and after a usage error.
+pub(crate) const USAGE: &str = "usage: quorra-print [--printer NAME] [--copies N] \
+     [--duplex none|long|short] [--pages 1-3,7] [--paper A3|A4|A5|Letter|Legal|Tabloid] \
+     [--dpi N] [--jpeg-passthrough] [--restrictions off|warn|ask|on] [--dry-run OUT] \
+     [--report text] FILE.pdf...";
+
+/// What the command line asked for.
+#[derive(Debug, Default)]
+pub(crate) struct Options {
+    /// `--printer`: the queue; the default printer where absent.
+    pub(crate) printer: Option<String>,
+    /// `--copies`.
+    pub(crate) copies: Option<u32>,
+    /// `--duplex`.
+    pub(crate) duplex: Option<Duplex>,
+    /// `--pages`, one-based and inclusive as Table 147's `/PrintPageRange` is.
+    pub(crate) pages: Option<Vec<(usize, usize)>>,
+    /// `--paper`.
+    pub(crate) paper: Option<Paper>,
+    /// `--dpi`: the resolution of fallback regions.
+    pub(crate) dpi: Option<f32>,
+    /// `--jpeg-passthrough` (ADR 4493).
+    pub(crate) jpeg_passthrough: bool,
+    /// `--restrictions`: the reader's level for Table 22's bits 3 and 12 and for ADR 4337's
+    /// losses; `None` where the reader stated none.
+    pub(crate) level: Option<Level>,
+    /// `--dry-run OUT`: the package to a file instead of a queue.
+    pub(crate) dry_run: Option<String>,
+    /// The documents, one job each.
+    pub(crate) files: Vec<String>,
+}
+
+/// Why the command line is not a job.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// `--help`: the usage, and status 0.
+    Help,
+    /// A usage error: RFC 0017 section 4.2's status 2.
+    Usage(String),
+    /// An option of RFC 0017 section 4.2 that a later phase builds: status 9, with the phase.
+    NotBuilt {
+        /// The option as given.
+        option: String,
+        /// RFC 0017 section 6's phase that builds it.
+        phase: u8,
+    },
+}
+
+/// The options RFC 0017 section 4.2 states that a later phase of RFC 0017 section 6 builds, with that phase.
+const LATER: [(&str, u8); 15] = [
+    ("--choose", 3),
+    ("--wait", 3),
+    ("--raster", 3),
+    ("--route", 3),
+    ("--uri", 3),
+    ("--pdl", 3),
+    ("--max-spool", 3),
+    ("--no-fallback", 3),
+    ("--collate", 3),
+    ("--tray", 3),
+    ("--scale", 3),
+    ("--n-up", 3),
+    ("--password-stdin", 3),
+    ("--report=json", 3),
+    ("--paper=auto", 3),
+];
+
+/// Reads `arguments` (without the program's name).
+///
+/// # Errors
+///
+/// A [`Refusal`] for `--help`, a usage error, or an option a later phase builds.
+pub(crate) fn parse(arguments: &[String]) -> Result<Options, Refusal> {
+    let mut options = Options::default();
+    let mut rest = arguments.iter();
+    while let Some(argument) = rest.next() {
+        if !argument.starts_with("--") {
+            options.files.push(argument.clone());
+            continue;
+        }
+        // `--name=value` and `--name value` are one option.
+        let (name, inline) = match argument.split_once('=') {
+            Some((name, value)) => (name, Some(value.to_owned())),
+            None => (argument.as_str(), None),
+        };
+        let spelled = |value: &str| format!("{name}={value}");
+        if name == "--help" {
+            return Err(Refusal::Help);
+        }
+        if let Some((option, phase)) = LATER.iter().find(|(option, _)| *option == name) {
+            return Err(Refusal::NotBuilt {
+                option: (*option).to_owned(),
+                phase: *phase,
+            });
+        }
+        if name == "--jpeg-passthrough" {
+            options.jpeg_passthrough = true;
+            continue;
+        }
+        let value = match inline {
+            Some(value) => value,
+            None => rest
+                .next()
+                .cloned()
+                .ok_or_else(|| Refusal::Usage(format!("{name} takes a value")))?,
+        };
+        if let Some((option, phase)) = LATER.iter().find(|(option, _)| *option == spelled(&value)) {
+            return Err(Refusal::NotBuilt {
+                option: (*option).to_owned(),
+                phase: *phase,
+            });
+        }
+        let bad = || Refusal::Usage(format!("{name} does not take {value:?}"));
+        match name {
+            "--printer" => options.printer = Some(value),
+            "--copies" => {
+                options.copies = Some(value.parse().ok().filter(|n| *n > 0).ok_or_else(bad)?);
+            }
+            "--duplex" => {
+                options.duplex = Some(match value.as_str() {
+                    "none" => Duplex::Simplex,
+                    "long" => Duplex::FlipLongEdge,
+                    "short" => Duplex::FlipShortEdge,
+                    _ => return Err(bad()),
+                });
+            }
+            "--pages" => options.pages = Some(page_ranges(&value).ok_or_else(bad)?),
+            "--paper" => options.paper = Some(paper(&value).ok_or_else(bad)?),
+            "--dpi" => {
+                options.dpi = Some(
+                    value
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|dpi| (36.0..=2400.0).contains(dpi))
+                        .ok_or_else(bad)?,
+                );
+            }
+            "--restrictions" => {
+                options.level = Some(match value.as_str() {
+                    "off" => Level::Off,
+                    "warn" => Level::Warn,
+                    "ask" => Level::Ask,
+                    "on" => Level::On,
+                    _ => return Err(bad()),
+                });
+            }
+            "--dry-run" => options.dry_run = Some(value),
+            "--report" if value == "text" => {}
+            _ => return Err(Refusal::Usage(format!("{name} is not an option"))),
+        }
+    }
+    if options.files.is_empty() {
+        return Err(Refusal::Usage("no document named".to_owned()));
+    }
+    if options.dry_run.is_some() && options.files.len() > 1 {
+        return Err(Refusal::Usage(
+            "--dry-run writes one package, so it takes one document".to_owned(),
+        ));
+    }
+    Ok(options)
+}
+
+/// `1-3,7` as one-based inclusive pairs; `None` for anything else, a zero or a range that runs
+/// backwards among it.
+pub(crate) fn page_ranges(text: &str) -> Option<Vec<(usize, usize)>> {
+    text.split(',')
+        .map(|part| {
+            let (first, last) = part.split_once('-').unwrap_or((part, part));
+            let first: usize = first.trim().parse().ok()?;
+            let last: usize = last.trim().parse().ok()?;
+            (first >= 1 && first <= last).then_some((first, last))
+        })
+        .collect()
+}
+
+/// A paper by the name RFC 0017 section 4.2's `--paper` takes, in any case.
+fn paper(name: &str) -> Option<Paper> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "a3" => Paper::A3,
+        "a4" => Paper::A4,
+        "a5" => Paper::A5,
+        "letter" => Paper::Letter,
+        "legal" => Paper::Legal,
+        "tabloid" => Paper::Tabloid,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn silent_modes_options_are_read_in_both_spellings() {
+        let Ok(options) = parse(&words(
+            "--printer Office --copies=2 --duplex long --pages 1-3,7 --paper a4 \
+             --restrictions=warn --dry-run out.xps a.pdf",
+        )) else {
+            unreachable!("the line is well formed")
+        };
+        assert_eq!(options.printer.as_deref(), Some("Office"));
+        assert_eq!(options.copies, Some(2));
+        assert_eq!(options.duplex, Some(Duplex::FlipLongEdge));
+        assert_eq!(options.pages, Some(vec![(1, 3), (7, 7)]));
+        assert_eq!(options.paper, Some(Paper::A4));
+        assert_eq!(options.level, Some(Level::Warn));
+        assert_eq!(options.dry_run.as_deref(), Some("out.xps"));
+        assert_eq!(options.files, vec!["a.pdf".to_owned()]);
+    }
+
+    #[test]
+    fn a_later_phases_option_is_named_and_never_ignored() {
+        assert_eq!(
+            parse(&words("--choose a.pdf")).err(),
+            Some(Refusal::NotBuilt {
+                option: "--choose".to_owned(),
+                phase: 3
+            })
+        );
+        assert_eq!(
+            parse(&words("--paper auto a.pdf")).err(),
+            Some(Refusal::NotBuilt {
+                option: "--paper=auto".to_owned(),
+                phase: 3
+            })
+        );
+    }
+
+    #[test]
+    fn a_malformed_line_is_a_usage_error() {
+        for line in [
+            "a.pdf --copies 0",
+            "a.pdf --duplex sideways",
+            "a.pdf --pages 3-1",
+            "a.pdf --pages 0",
+            "a.pdf --colour",
+            "--copies 2",
+            "--dry-run x a.pdf b.pdf",
+        ] {
+            assert!(
+                matches!(parse(&words(line)), Err(Refusal::Usage(_))),
+                "{line}"
+            );
+        }
+    }
+}

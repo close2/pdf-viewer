@@ -1,0 +1,182 @@
+//! Where this crate's `unsafe` is, checked by reading the crate's own sources back (ADR 4525).
+//!
+//! `viewer-ffi`'s `tests/unsafe_position.rs` is the pattern, and the position fixed here is its
+//! twin for a crate that calls Windows rather than being called from C:
+//!
+//! - the library's root **denies** `unsafe_code` and lifts it **once**, on `mod abi`, which is
+//!   compiled for Windows alone;
+//! - every `unsafe` token is in `src/abi.rs`, and each is one of three forms: the one
+//!   `#![allow(unsafe_op_in_unsafe_fn)]` that module argues for, an `unsafe fn` signature, or an
+//!   `unsafe {` block in one of the four safe functions that are the crate's way in — and each
+//!   block has a `// SAFETY:` comment on the line above;
+//! - the executable, which reads the document, **forbids** the permission outright, so no byte of
+//!   a PDF is ever in a function that may hold an `unsafe` operation (RFC 0017 section 4.1).
+//!
+//! The counts are stated, so that a Windows call added without a test moving is a failure rather
+//! than an `unsafe` nobody counted. Reading source text is a blunt instrument and is the right
+//! one: the property is about what a person wrote.
+#![deny(unsafe_code)]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a source file that cannot be read must fail loudly rather than pass by \
+              doing nothing"
+)]
+
+use std::path::{Path, PathBuf};
+
+/// Every `.rs` file under `src/`: the library's and the executable's.
+fn sources() -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            let Ok(entries) = std::fs::read_dir(&path) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                stack.push(entry.path());
+            }
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            found.push(path);
+        }
+    }
+    found.sort();
+    found
+}
+
+/// A line with its comment and the lint's own name removed, so that only code is left.
+fn code_only(line: &str) -> String {
+    let without_comment = match line.find("//") {
+        Some(at) => &line[..at],
+        None => line,
+    };
+    without_comment.replace("unsafe_code", "")
+}
+
+/// The source of `relative` under `src/`.
+fn source(relative: &str) -> String {
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join(relative),
+    )
+    .expect("a source file of this crate")
+}
+
+#[test]
+fn every_unsafe_token_is_in_the_abi_and_is_one_of_three_forms() {
+    let mut elsewhere = Vec::new();
+    let mut lift = 0_usize;
+    let mut signatures = 0_usize;
+    let mut blocks = 0_usize;
+    let mut unexplained = Vec::new();
+    let mut other = Vec::new();
+    for path in sources() {
+        let text = std::fs::read_to_string(&path).expect("a source file of this crate");
+        let named = path
+            .strip_prefix(Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
+            .map_or_default(|relative| relative.to_string_lossy().replace('\\', "/"));
+        let lines: Vec<&str> = text.lines().collect();
+        for (at, line) in lines.iter().enumerate() {
+            let code = code_only(line);
+            if !code.contains("unsafe") {
+                continue;
+            }
+            let trimmed = code.trim();
+            if named != "abi.rs" {
+                elsewhere.push(format!("{named}: {trimmed}"));
+            } else if trimmed == "#![allow(unsafe_op_in_unsafe_fn)]" {
+                lift = lift.saturating_add(1);
+            } else if trimmed.starts_with("unsafe fn ") {
+                signatures = signatures.saturating_add(1);
+            } else if trimmed.starts_with("unsafe {") {
+                blocks = blocks.saturating_add(1);
+                let above = lines[..at]
+                    .iter()
+                    .rev()
+                    .take_while(|line| line.trim().starts_with("//"))
+                    .any(|line| line.trim().starts_with("// SAFETY:"));
+                if !above {
+                    unexplained.push(trimmed.to_owned());
+                }
+            } else {
+                other.push(trimmed.to_owned());
+            }
+        }
+    }
+    assert_eq!(elsewhere, Vec::<String>::new(), "unsafe outside src/abi.rs");
+    assert_eq!(
+        other,
+        Vec::<String>::new(),
+        "an unsafe of a form this crate does not use"
+    );
+    assert_eq!(
+        unexplained,
+        Vec::<String>::new(),
+        "a block with no SAFETY comment"
+    );
+    assert_eq!(lift, 1, "the module lifts unsafe_op_in_unsafe_fn once");
+    // `EnumPrinters`, `GetDefaultPrinter`, the queue's three reads, the apartment, the job, the
+    // target's types, the memory stream, and the string helper.
+    assert_eq!(
+        signatures, 10,
+        "one unsafe fn per Windows call group and helper"
+    );
+    // `printers`, `default_printer`, `queue_defaults` and `spool`: the crate's four ways in.
+    assert_eq!(blocks, 4, "one block in each of the four safe functions");
+}
+
+#[test]
+fn the_library_denies_the_permission_and_lifts_it_once_on_the_abi() {
+    let code: Vec<String> = source("lib.rs").lines().map(code_only).collect();
+    let joined = code.join("\n");
+    assert_eq!(
+        joined.matches("#![deny()]").count(),
+        1,
+        "the root denies it"
+    );
+    assert_eq!(
+        joined.matches("#[expect()]").count(),
+        1,
+        "and lifts it once"
+    );
+    let at = code
+        .iter()
+        .position(|line| line.contains("#[expect()]"))
+        .expect("the count above found one");
+    let next = code
+        .iter()
+        .skip(at.saturating_add(1))
+        .map(|line| line.trim().to_owned())
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    assert_eq!(next, "mod abi;", "the exemption names the abi module");
+}
+
+#[test]
+fn the_executable_that_reads_the_document_forbids_the_permission() {
+    let main = source("bin/quorra-print/main.rs");
+    assert!(
+        main.lines()
+            .any(|line| line.trim() == "#![forbid(unsafe_code)]"),
+        "quorra-print forbids unsafe"
+    );
+}
+
+/// The library's modules never name a document's reader, so no PDF byte can reach a function
+/// that may hold an `unsafe` operation: only the executable uses `viewer-core` and `pdf-model`.
+#[test]
+fn the_library_names_no_crate_that_reads_a_document() {
+    for path in sources() {
+        let relative = path.to_string_lossy().replace('\\', "/");
+        if relative.contains("/src/bin/") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("a source file of this crate");
+        for line in text.lines().map(code_only) {
+            for reader in ["viewer_core", "pdf_model", "pdf_syntax", "pdf_render"] {
+                assert!(!line.contains(reader), "{relative}: {line}");
+            }
+        }
+    }
+}

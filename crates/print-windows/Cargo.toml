@@ -1,0 +1,44 @@
+[package]
+name = "print-windows"
+description = "Windows' print system for a print-job package: the queues, their defaults, and the Print Document Package API's silent print, behind one unsafe module (RFC 0017 section 4.1)."
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "quorra-print"
+path = "src/bin/quorra-print/main.rs"
+
+[dependencies]
+# The package's bytes and its print ticket: the only things the library hands to Windows.
+print-job.workspace = true
+# The executable alone reads a document, through the viewer's own print interpretation
+# (ADR 4339); the library's signature takes no PDF byte, and `tests/unsafe_position.rs` holds
+# the library's modules to that.
+viewer-core.workspace = true
+pdf-model.workspace = true
+pdf-render.workspace = true
+render-cpu.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+raster-compare.workspace = true
+
+# Microsoft's own bindings, for Windows alone (ADR 4525): the version the lock already holds for
+# `wgpu-hal`, `gpu-allocator` and `cpal`, and only the features whose calls `src/abi.rs` makes.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Printing",
+    "Win32_Storage_Packaging_Opc",
+    "Win32_Storage_Xps",
+    "Win32_Storage_Xps_Printing",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+] }
+
+[lints]
+workspace = true
