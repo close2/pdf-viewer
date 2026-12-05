@@ -73,6 +73,10 @@ jobs:
 
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets
+      # No workspace member turns on `pdf-script`'s `engine` feature (RFC 0008 section 5.4 keeps it
+      # off by default), so the line above never compiles the engine, the worker program or their
+      # tests. They are linted here with it on, and run in `test` below (ADR 4519).
+      - run: cargo clippy -p pdf-script -p pdf-script-worker --all-targets --features engine
 
   test:
     runs-on: ubuntu-24.04
@@ -193,6 +197,9 @@ jobs:
       - run: cargo test --workspace --exclude viewer-gtk --exclude viewer-ui
         env:
           WGPU_BACKEND: vulkan
+      # The script engine and the worker program, which the workspace's own feature set leaves out
+      # (the clippy step in `check` says why; ADR 4519).
+      - run: cargo test -p pdf-script -p pdf-script-worker --features engine
       - run: xvfb-run -a cargo test -p viewer-gtk
         env:
           WGPU_BACKEND: vulkan
