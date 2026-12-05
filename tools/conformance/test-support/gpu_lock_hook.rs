@@ -84,8 +84,14 @@ fn label(work: DeviceWork) -> &'static str {
 
 /// Installs the hook for this process, once; a second call, or a hook installed by someone else,
 /// leaves the installed one in place.
+///
+/// **Installed whether or not there is a lock to take.** Where no lock file is named — a CI runner,
+/// which shares its adapter with nobody — every hold is already nothing (`enter`, `leave` and
+/// `ended` return at once), and the hook is still what records [`at_lifetime_end`]: a test of
+/// where a device's memory is released asks the same question there, and must not find the
+/// section never ended because nobody was there to lock it.
 pub(crate) fn install() {
-    if super::gpu_lock::lock_file().is_some() && !raster_gpu::section_hook_installed() {
+    if !raster_gpu::section_hook_installed() {
         drop(raster_gpu::install_section_hook(Box::new(LockEachSection)));
     }
 }

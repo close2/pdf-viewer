@@ -79,7 +79,7 @@ pub(crate) fn cpu_list(list: &str) -> Option<Vec<usize>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cpu_list, this_process_may_run_on};
+    use super::cpu_list;
 
     /// The list shapes the kernel writes: ranges, singles, and the two mixed.
     #[test]
@@ -97,6 +97,10 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn the_cores_counted_are_no_more_than_the_cpus_this_process_may_run_on() {
+        // Imported here and not beside `cpu_list`: the test is Linux's alone, and an import the
+        // other platforms never use is an unused import there.
+        use super::this_process_may_run_on;
+
         let cores = this_process_may_run_on().expect("a Linux process can read its own CPUs");
         let cpus = std::thread::available_parallelism().map_or(usize::MAX, usize::from);
         assert!(

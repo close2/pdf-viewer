@@ -491,9 +491,10 @@ impl OnDisk {
     #[cfg(not(unix))]
     fn read_at(&self, at: u64, buffer: &mut [u8]) -> io::Result<usize> {
         use std::io::{Seek as _, SeekFrom};
-        let _held = self.cursor.lock().map_err(|_| {
-            io::Error::new(io::ErrorKind::Other, "the file's cursor lock was poisoned")
-        })?;
+        let _held = self
+            .cursor
+            .lock()
+            .map_err(|_| io::Error::other("the file's cursor lock was poisoned"))?;
         let mut file = &self.file;
         file.seek(SeekFrom::Start(at))?;
         file.read(buffer)

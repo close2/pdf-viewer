@@ -522,12 +522,6 @@ fn small_pages() -> Result<(), String> {
     rustix::thread::disable_transparent_huge_pages(true).map_err(|error| error.to_string())
 }
 
-/// A platform with no transparent huge pages is already in the state [`SMALL_PAGES`] asks for.
-#[cfg(not(target_os = "linux"))]
-fn small_pages() -> Result<(), String> {
-    Ok(())
-}
-
 /// Whether this process's huge pages are off, as the child prints it: `1`, `0`, or `-` where the
 /// kernel will not say. The parent refuses a small-pages figure that does not read `1`, so that
 /// a child which ran with the machine's pages cannot pass for one that did not (trap 13).
@@ -1687,6 +1681,9 @@ fn launch_probe() {
     };
     let phase = match phase.strip_suffix(SMALL_PAGES) {
         Some(base) => {
+            // A platform with no transparent huge pages is already in the state
+            // [`SMALL_PAGES`] asks for, so only Linux has a step to take.
+            #[cfg(target_os = "linux")]
             if let Err(complaint) = small_pages() {
                 println!("failed transparent huge pages could not be turned off: {complaint}");
                 std::process::exit(1);

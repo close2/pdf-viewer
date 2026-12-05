@@ -541,9 +541,7 @@ impl Forwarded {
         input.fill(&mut payload, &mut unclaimed)?;
         // A descriptor nobody asked for is leaked rather than dropped: closing one asks `fcntl`
         // first in a debug build, and `fcntl` is off the allow-list (trap 32, ADR 0880).
-        for arrived in unclaimed {
-            std::mem::forget(arrived);
-        }
+        forget(unclaimed);
         let mut decoder = Decoder(&payload);
         decoder
             .texts()
@@ -582,10 +580,18 @@ impl Forwarded {
 }
 
 /// A descriptor nobody asked for, leaked for [`Forwarded::arguments`]'s reason.
+#[cfg(unix)]
 fn forget(descriptors: Vec<confined_transport::link::ReceivedDescriptor>) {
     for arrived in descriptors {
         std::mem::forget(arrived);
     }
+}
+
+/// Off Unix no descriptor can arrive — `ReceivedDescriptor` is a type nothing constructs there —
+/// so there is nothing to leak, and the vector, empty by construction, is simply dropped.
+#[cfg(not(unix))]
+fn forget(descriptors: Vec<confined_transport::link::ReceivedDescriptor>) {
+    drop(descriptors);
 }
 
 /// The error for an answer of a kind the request does not take.

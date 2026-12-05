@@ -303,8 +303,12 @@ impl FileSinks {
             Some(parent) if !parent.as_os_str().is_empty() => parent,
             _ => Path::new("."),
         };
-        #[cfg(unix)]
-        std::fs::File::open(directory)?.sync_all()?;
+        // `cfg!` rather than `#[cfg]`, so that the call is compiled on every platform and the
+        // function stays fallible on each: with the attribute, the other platforms compile a body
+        // that cannot fail behind a signature that says it can.
+        if cfg!(unix) {
+            std::fs::File::open(directory)?.sync_all()?;
+        }
         self.note(|| format!("sync {}/", directory.display()));
         Ok(())
     }
