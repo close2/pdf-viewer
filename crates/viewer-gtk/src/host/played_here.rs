@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use pdf_model::view::WidgetAppearances;
@@ -79,10 +78,7 @@ fn a_window_over(document: &Path, bytes: &[u8], sounds: Sounds) -> Rc<RefCell<Ho
         ReaderWords::default(),
     )
     .expect("the sounding document is on disk");
-    // `quorra-gtk`'s flags, and no identifier, so registering asks no session bus for a name.
-    let app = gtk4::Application::new(None::<&str>, gio::ApplicationFlags::NON_UNIQUE);
-    app.register(None::<&gio::Cancellable>)
-        .expect("an application without a name registers locally");
+    let app = super::test_application::registered();
     let host = Host::open(&app, opening, Trace::off(Instant::now()));
     host.borrow_mut().resized(400, 400);
     turn_until(&host, "took the opened document", |host| {

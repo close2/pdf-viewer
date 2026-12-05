@@ -4,7 +4,6 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use gtk4::gio;
 use gtk4::prelude::*;
 use pdf_model::view::WidgetAppearances;
 use viewer_host::archiving::Arrived;
@@ -44,9 +43,7 @@ fn shift_a_converts_in_the_worker_and_shift_escape_ends_it() {
         },
     )
     .expect("the document is on disk");
-    let app = gtk4::Application::new(None::<&str>, gio::ApplicationFlags::NON_UNIQUE);
-    app.register(None::<&gio::Cancellable>)
-        .expect("an application without a name registers locally");
+    let app = super::test_application::registered();
     let host = Host::open(&app, opening, Trace::off(Instant::now()));
     host.borrow_mut().resized(400, 400);
     let context = gtk4::glib::MainContext::default();
