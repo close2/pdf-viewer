@@ -659,6 +659,7 @@ fn package(
                 target: page.target?,
                 glyphs: &page.glyphs,
                 images: &page.images,
+                colours: &page.colours,
             })
         })
         .collect::<Option<Vec<_>>>()
@@ -673,6 +674,7 @@ fn package(
         &ticket,
         &print_job::xps::Options {
             jpeg_passthrough: settings.jpeg_passthrough,
+            native_colour: settings.native_colour,
         },
     )
     .map_err(|error| {
@@ -694,6 +696,28 @@ fn package(
             fallback.pixels,
             fallback.bytes,
             fallback.construct.row(),
+        ));
+    }
+    if settings.native_colour {
+        // ADR 4618 point 5: a job that took native colour says so, and counts each colour left in
+        // sRGB by why — the interpretation's reasons, then the writer's.
+        let left = pages
+            .iter()
+            .fold(pdf_render::ColoursInSrgb::default(), |sum, page| {
+                let page = page.colours_in_srgb;
+                pdf_render::ColoursInSrgb {
+                    transparency: sum.transparency.saturating_add(page.transparency),
+                    transfer: sum.transfer.saturating_add(page.transfer),
+                    overprint: sum.overprint.saturating_add(page.overprint),
+                    intent: sum.intent.saturating_add(page.intent),
+                    blending_space: sum.blending_space.saturating_add(page.blending_space),
+                    profile: sum.profile.saturating_add(page.profile),
+                }
+            });
+        record.say(format!(
+            "native colour: {} colours under the document's own profiles ({} profile parts); \
+             in sRGB by the interpretation {left:?}, by the writer {:?}",
+            written.colours.native, written.colours.profiles, written.colours.as_srgb
         ));
     }
     let lost = text_lost(&written.package, pages).map_err(|error| {

@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 pdf-render.workspace = true
+pdf-colour.workspace = true
 render-cpu.workspace = true
 raster-compare.workspace = true
 thiserror.workspace = true

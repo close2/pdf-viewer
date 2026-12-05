@@ -1082,6 +1082,14 @@ pub struct Interpretation {
     /// why (ADR 4495): Type 3 glyphs, stroked glyphs and clip-only glyphs. Counted under
     /// `Purpose::Print` alone, and zero on a page interpreted for the screen.
     pub unmarked_glyphs: pdf_render::UnmarkedGlyphs,
+    /// Every solid fill and stroke this interpretation painted in an `ICCBased` colour under ADR
+    /// 4618 point 2's conditions, with the colour's own components and the profile's bytes (ADR
+    /// 4619; `pdf_render::provenance`): what a print job asked for the document's own colours
+    /// reads. Recorded under `Purpose::Print` alone, like [`Self::glyph_marks`].
+    pub colour_marks: Vec<pdf_render::ColourMark>,
+    /// How many solid `ICCBased` colours this interpretation painted without a mark in
+    /// [`Self::colour_marks`], by why (ADR 4618 point 5). Counted under `Purpose::Print` alone.
+    pub colours_in_srgb: pdf_render::ColoursInSrgb,
     /// Every type 4 function the interpretation parsed, still watched after it returned
     /// ([`Self::function_faults_after_drawing`]).
     pub functions: crate::function::Watched,

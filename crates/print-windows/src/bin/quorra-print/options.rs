@@ -9,11 +9,15 @@ use print_windows::{Duplex, Paper};
 /// The usage line, printed for `--help` and after a usage error.
 pub(crate) const USAGE: &str = "usage: quorra-print [--printer NAME] [--choose] [--copies N] \
      [--duplex none|long|short] [--pages 1-3,7] [--paper A3|A4|A5|Letter|Legal|Tabloid] \
-     [--dpi N] [--jpeg-passthrough] [--restrictions off|warn|ask|on] [--wait[=SECONDS]] \
+     [--dpi N] [--jpeg-passthrough] [--native-colour] [--restrictions off|warn|ask|on] [--wait[=SECONDS]] \
      [--password-stdin] [--dry-run OUT] [--report text] FILE.pdf...";
 
 /// What the command line asked for.
 #[derive(Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is one flag RFC 0017 section 4.2's command line states, read once"
+)]
 pub(crate) struct Options {
     /// `--printer`: the queue; the default printer where absent.
     pub(crate) printer: Option<String>,
@@ -29,6 +33,8 @@ pub(crate) struct Options {
     pub(crate) dpi: Option<f32>,
     /// `--jpeg-passthrough` (ADR 4493).
     pub(crate) jpeg_passthrough: bool,
+    /// `--native-colour` (ADRs 4618 and 4619).
+    pub(crate) native_colour: bool,
     /// `--restrictions`: the reader's level for Table 22's bits 3 and 12 and for ADR 4337's
     /// losses; `None` where the reader stated none.
     pub(crate) level: Option<Level>,
@@ -186,6 +192,7 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Options, Refusal> {
 fn flag(name: &str, inline: Option<&str>, options: &mut Options) -> Result<bool, Refusal> {
     match (name, inline) {
         ("--jpeg-passthrough", None) => options.jpeg_passthrough = true,
+        ("--native-colour", None) => options.native_colour = true,
         ("--choose", None) => options.choose = true,
         ("--password-stdin", None) => options.password_stdin = true,
         ("--wait", None) => options.wait = Some(DEFAULT_CEILING),
@@ -204,7 +211,7 @@ fn flag(name: &str, inline: Option<&str>, options: &mut Options) -> Result<bool,
                     })?,
             );
         }
-        ("--jpeg-passthrough" | "--choose" | "--password-stdin", Some(_)) => {
+        ("--jpeg-passthrough" | "--native-colour" | "--choose" | "--password-stdin", Some(_)) => {
             return Err(Refusal::Usage(format!("{name} takes no value")));
         }
         _ => return Ok(false),

@@ -13,8 +13,9 @@
 //!
 //! Prints each figure, and exits 1 naming each failure: a page count other than the copies of the
 //! original's, a page size more than a point from the original's, a text field value the original
-//! printed and the printed page's text lacks, an image on the printed page where the package held none, or structural
-//! similarity at 72 dpi below [`SIMILAR`].
+//! printed and the printed page's text lacks, an image on the printed page where the package held none, structural
+//! similarity at 72 dpi below [`SIMILAR`], or an `ICCBased` fill whose centre printed more than
+//! [`COLOUR_BOUND`] levels from the original's.
 #![expect(
     clippy::expect_used,
     clippy::panic,
@@ -33,6 +34,12 @@ use viewer_core::{
 /// derived: the page was drawn by Windows' XPS consumer and its PDF driver, then by this tree, and
 /// ADR 4428 makes a disagreement a question about the consumer (ADR 4528 point 3).
 const SIMILAR: f64 = 0.9;
+
+/// How far, in eight-bit levels, a printed `ICCBased` fill's centre may be from the original's in
+/// any channel. Evidence, not derived, as [`SIMILAR`] is: under `--native-colour` the colour was
+/// converted by the consumer's colour management from the document's own profile, which this tree
+/// does not control (ADR 4626).
+const COLOUR_BOUND: u8 = 8;
 
 /// What one document gives the check: its first page under the print intent at 72 dpi, its page
 /// count, and its first page's text.
@@ -139,9 +146,9 @@ fn main() {
         failures.push("an image was printed where the package held none".to_owned());
     }
     match (original.page.target, printed.page.target) {
-        (Some(left), Some(right)) if want == got => {
+        (Some(target), Some(right)) if want == got => {
             let left = CpuRasterizer::new()
-                .rasterize(&original.page.list, left)
+                .rasterize(&original.page.list, target)
                 .expect("the original draws");
             let right = CpuRasterizer::new()
                 .rasterize(&printed.page.list, right)
@@ -154,6 +161,7 @@ fn main() {
                     compared.structural_similarity
                 ));
             }
+            failures.extend(colours_kept(&original.page, target, &left, &right));
         }
         _ => failures.push("the pages could not be compared pixel for pixel".to_owned()),
     }
@@ -164,6 +172,62 @@ fn main() {
         std::process::exit(1);
     }
     println!("check 3's Windows half holds");
+}
+
+/// Each `ICCBased` fill the original's print interpretation marked (ADR 4618), read at its centre
+/// on both drawings: printed and compared, and a failure past [`COLOUR_BOUND`].
+fn colours_kept(
+    original: &PrintPage,
+    target: pdf_render::TargetSpec,
+    left: &pdf_render::Raster,
+    right: &pdf_render::Raster,
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    for mark in original.colours.iter().filter(|mark| !mark.stroke) {
+        let Some(bounds) = mark.path.bounds(mark.transform.then(target.transform)) else {
+            continue;
+        };
+        let centre = |low: f32, high: f32| {
+            // A pixel index inside a page this example drew: finite and non-negative.
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "the centre of a box on a raster of at most a page's pixels"
+            )]
+            let at = f32::midpoint(low, high).max(0.0) as usize;
+            at
+        };
+        let (x, y) = (
+            centre(bounds.min.x, bounds.max.x),
+            centre(bounds.min.y, bounds.max.y),
+        );
+        let pixel = |raster: &pdf_render::Raster| -> Option<[u8; 3]> {
+            let width = usize::try_from(raster.width).ok()?;
+            let at = y.checked_mul(width)?.checked_add(x)?.checked_mul(4)?;
+            raster.data.get(at..at.checked_add(3)?)?.try_into().ok()
+        };
+        let (Some(want), Some(got)) = (pixel(left), pixel(right)) else {
+            failures.push(format!("the ICCBased fill at ({x}, {y}) is off the page"));
+            continue;
+        };
+        let worst = want
+            .iter()
+            .zip(got)
+            .map(|(want, got)| want.abs_diff(got))
+            .max()
+            .unwrap_or(0);
+        println!(
+            "ICCBased fill {:?} at ({x}, {y}): original {want:?}, printed {got:?}",
+            mark.components
+        );
+        if worst > COLOUR_BOUND {
+            failures.push(format!(
+                "the ICCBased fill {:?} printed {got:?} for {want:?}, past {COLOUR_BOUND} levels",
+                mark.components
+            ));
+        }
+    }
+    failures
 }
 
 /// Answers whatever renders the events asked for, so that the viewer holds a frame.

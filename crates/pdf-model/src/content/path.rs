@@ -49,6 +49,11 @@ impl Interpreter<'_> {
     /// `fill` and `stroke` say what to paint; `close_before_stroke` is already applied by
     /// the caller. A pending `W` takes effect here, which is what the specification
     /// requires: the clip changes *after* the current path is painted.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one path's painting: its fill, its stroke, §11.7.4.4's pair and the pending clip \
+                  are one sequence of decisions over one state"
+    )]
     pub(super) fn end_path(
         &mut self,
         path: &mut Path,
@@ -128,7 +133,7 @@ impl Interpreter<'_> {
                 self.note_colourants_without_a_plane(&state.fill_space);
                 let transfer = self.mark_transfer(state, Painted::of(state, false));
                 let paint = self.fill_paint(painting);
-                self.draw_mark(
+                self.draw_painted_mark(
                     Command::Fill {
                         path: Arc::clone(&shared),
                         transform: state.transform,
@@ -139,6 +144,7 @@ impl Interpreter<'_> {
                         blend: fill_blend,
                     },
                     transfer,
+                    state,
                 );
             }
             // §8.7.2 makes a pattern a colour for `SCN` exactly as for `scn`, so a stroke
@@ -159,7 +165,7 @@ impl Interpreter<'_> {
                 self.note_colourants_without_a_plane(&state.stroke_space);
                 let transfer = self.mark_transfer(state, Painted::of(state, true));
                 let paint = self.stroke_paint(painting);
-                self.draw_mark(
+                self.draw_painted_mark(
                     Command::Stroke {
                         path: Arc::clone(&shared),
                         transform: state.transform,
@@ -170,6 +176,7 @@ impl Interpreter<'_> {
                         blend: stroke_blend,
                     },
                     transfer,
+                    state,
                 );
             }
             self.settle_parts(

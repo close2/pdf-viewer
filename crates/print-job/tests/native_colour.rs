@@ -1,0 +1,291 @@
+//! ADRs 4618 and 4619: a job that asks for native colour writes a marked `ICCBased` colour as
+//! ECMA-388 section 15.2's `ContextColor` under the document's own profile part, and the read-back
+//! converts it as the oracle did.
+//!
+//! The expectations: the `ContextColor` syntax of section 15.2 (alpha first, then one float per
+//! channel, decimal [M8.14]); the profile part related to the page as a Required Resource [M2.10]
+//! and typed `application/vnd.ms-color.iccprofile`; the profile restrictions of section 15.1.8
+//! ([M8.13], [M8.58]) and section 15.5's composition, each a reason the colour stays sRGB; and
+//! `check`'s derived bound, which a colour converted by the same profile under the same transform
+//! meets exactly.
+#![expect(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "test fixtures of a known shape, and offsets inside the package this test wrote"
+)]
+
+use std::sync::Arc;
+
+use pdf_render::paint::{BlendMode, Color, Paint};
+use pdf_render::{
+    ColourMark, Command, DisplayList, FillRule, Path, PathCommand, Point, Rect, Size, Stroke,
+    TargetSpec, Transform,
+};
+use print_job::check;
+use print_job::ticket::Ticket;
+use print_job::xps::{self, ColourAsSrgb, Limits, PageToWrite, Written};
+
+const SRGB2014: &[u8] = include_bytes!("../../../data/icc/sRGB2014.icc");
+
+fn page() -> DisplayList {
+    let mut list = DisplayList::new(Size::new(200.0, 100.0));
+    list.set_content_clip(Rect::from_corners(
+        Point::new(0.0, 0.0),
+        Point::new(200.0, 100.0),
+    ));
+    list
+}
+
+fn target(list: &DisplayList) -> TargetSpec {
+    TargetSpec::for_page(list, 150.0 / 72.0, 1 << 26).expect("a small page has a target")
+}
+
+fn rectangle(x0: f32, y0: f32, x1: f32, y1: f32) -> Arc<Path> {
+    let mut path = Path::new();
+    path.push(PathCommand::MoveTo(Point::new(x0, y0)));
+    path.push(PathCommand::LineTo(Point::new(x1, y0)));
+    path.push(PathCommand::LineTo(Point::new(x1, y1)));
+    path.push(PathCommand::LineTo(Point::new(x0, y1)));
+    path.push(PathCommand::Close);
+    Arc::new(path)
+}
+
+/// The oracle's colour for `components` under `profile`: what the interpreter paints an
+/// `ICCBased` colour as on the page's own components under Table 51's initial intent.
+fn oracle(profile: &[u8], components: &[f32]) -> Color {
+    let profile = Arc::new(pdf_colour::icc::Profile::parse(profile).expect("the profile parses"));
+    pdf_colour::colour::Conversion::new(
+        pdf_colour::colour::Compositing::Device,
+        pdf_colour::icc::Rendering::compensating(),
+    )
+    .paint(
+        &pdf_colour::colour::ColourSpace::Icc { profile },
+        components,
+    )
+}
+
+fn fill(path: &Arc<Path>, colour: Color) -> Command {
+    Command::Fill {
+        path: Arc::clone(path),
+        transform: Transform::IDENTITY,
+        fill_rule: FillRule::NonZero,
+        paint: Paint::Solid(colour),
+        clip: None,
+        mask: None,
+        blend: BlendMode::Normal,
+    }
+}
+
+fn mark(path: &Arc<Path>, stroke: bool, profile: &Arc<[u8]>, components: &[f32]) -> ColourMark {
+    ColourMark {
+        path: Arc::clone(path),
+        transform: Transform::IDENTITY,
+        stroke,
+        painted: oracle(profile, components),
+        components: components.to_vec(),
+        profile: Arc::clone(profile),
+    }
+}
+
+fn write(list: &DisplayList, colours: &[ColourMark], native_colour: bool) -> Written {
+    xps::write(
+        &[PageToWrite {
+            list,
+            target: target(list),
+            glyphs: &[],
+            images: &[],
+            colours,
+        }],
+        &Ticket::default(),
+        &xps::Options {
+            jpeg_passthrough: false,
+            native_colour,
+        },
+    )
+    .expect("the page writes")
+}
+
+/// Every part of the package as text, inflated where the writer deflated it: APPNOTE section
+/// 4.3.7's local headers in order, each followed by its name and its data.
+fn text_of(written: &Written) -> String {
+    use std::io::Read as _;
+    let bytes = &written.package;
+    let word = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+    let long = |at: usize| {
+        u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize
+    };
+    let mut text = String::new();
+    let mut at = 0;
+    while long(at) == 0x0403_4b50 {
+        let (method, compressed) = (word(at + 8), long(at + 18));
+        let start = at + 30 + usize::from(word(at + 26)) + usize::from(word(at + 28));
+        let body = &bytes[start..start + compressed];
+        if method == 8 {
+            let mut inflated = Vec::new();
+            flate2::read::DeflateDecoder::new(body)
+                .read_to_end(&mut inflated)
+                .expect("the writer's deflate inflates");
+            text.push_str(&String::from_utf8_lossy(&inflated));
+        } else {
+            text.push_str(&String::from_utf8_lossy(body));
+        }
+        at = start + compressed;
+    }
+    text
+}
+
+/// A fill and a stroke, each marked under sRGB2014.
+fn marked_page() -> (DisplayList, Vec<ColourMark>) {
+    let profile: Arc<[u8]> = Arc::from(SRGB2014);
+    let square = rectangle(20.0, 10.0, 90.0, 90.0);
+    let line = rectangle(110.0, 20.0, 180.0, 80.0);
+    let mut list = page();
+    let fill_values = [0.2, 0.4, 0.6];
+    let stroke_values = [0.9, 0.1, 0.0];
+    list.push(fill(&square, oracle(&profile, &fill_values)));
+    list.push(Command::Stroke {
+        path: Arc::clone(&line),
+        transform: Transform::IDENTITY,
+        stroke: Stroke {
+            width: 4.0,
+            ..Stroke::default()
+        },
+        paint: Paint::Solid(oracle(&profile, &stroke_values)),
+        clip: None,
+        mask: None,
+        blend: BlendMode::Normal,
+    });
+    let marks = vec![
+        mark(&square, false, &profile, &fill_values),
+        mark(&line, true, &profile, &stroke_values),
+    ];
+    (list, marks)
+}
+
+#[test]
+fn a_marked_colour_is_written_under_its_own_profile_and_reads_back_as_the_oracles() {
+    let (list, marks) = marked_page();
+    let written = write(&list, &marks, true);
+    assert_eq!(written.colours.native, 2, "{:?}", written.colours);
+    assert_eq!(written.colours.profiles, 1, "one profile, one part");
+    assert!(written.colours.as_srgb.is_empty(), "{:?}", written.colours);
+    let text = text_of(&written);
+    assert!(
+        text.contains("Fill=\"ContextColor ../Metadata/0.icc 1,0.2,0.4,0.6\""),
+        "section 15.2's syntax, alpha first"
+    );
+    assert!(text.contains("Stroke=\"ContextColor ../Metadata/0.icc 1,0.9,0.1,0\""));
+    assert!(
+        text.contains("Target=\"/Documents/1/Metadata/0.icc\""),
+        "[M2.10]'s Required Resource relationship"
+    );
+    assert!(text.contains(
+        "<Default Extension=\"icc\" ContentType=\"application/vnd.ms-color.iccprofile\"/>"
+    ));
+    let read = xps::read(&written.package, &Limits::default()).expect("the package reads back");
+    let compared = check::read_back(&list, &read[0], target(&list)).expect("both draw");
+    assert!(compared.within_bound(), "{compared:?}");
+    assert!(compared.keeps_every_mark(), "{compared:?}");
+    let colours: Vec<Color> = read[0]
+        .commands()
+        .iter()
+        .filter_map(|command| match command {
+            Command::Fill {
+                paint: Paint::Solid(colour),
+                ..
+            }
+            | Command::Stroke {
+                paint: Paint::Solid(colour),
+                ..
+            } => Some(*colour),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        colours,
+        [marks[0].painted, marks[1].painted],
+        "the same profile through the same transform is the oracle's colour exactly"
+    );
+}
+
+#[test]
+fn a_job_that_does_not_ask_writes_srgb_and_carries_no_profile() {
+    let (list, marks) = marked_page();
+    let written = write(&list, &marks, false);
+    assert_eq!(written.colours, xps::ColoursSent::default());
+    let text = text_of(&written);
+    assert!(!text.contains("ContextColor"));
+    assert!(!text.contains("Metadata/0.icc"));
+}
+
+#[test]
+fn a_profile_section_15_1_8_refuses_keeps_the_colour_srgb_and_says_why() {
+    type Change = fn(&mut Vec<u8>);
+    let cases: [(Change, ColourAsSrgb); 3] = [
+        (|bytes| bytes[8] = 4, ColourAsSrgb::ProfileVersion),
+        (
+            |bytes| bytes[12..16].copy_from_slice(b"link"),
+            ColourAsSrgb::ProfileClass,
+        ),
+        (
+            |bytes| bytes[16..20].copy_from_slice(b"CMYK"),
+            ColourAsSrgb::ProfileSpace,
+        ),
+    ];
+    for (change, reason) in cases {
+        let mut bytes = SRGB2014.to_vec();
+        change(&mut bytes);
+        let profile: Arc<[u8]> = Arc::from(bytes);
+        let square = rectangle(20.0, 10.0, 90.0, 90.0);
+        let painted = oracle(SRGB2014, &[0.2, 0.4, 0.6]);
+        let mut list = page();
+        list.push(fill(&square, painted));
+        let marks = [ColourMark {
+            painted,
+            ..mark(&square, false, &Arc::from(SRGB2014), &[0.2, 0.4, 0.6])
+        }]
+        .map(|held| ColourMark {
+            profile: Arc::clone(&profile),
+            ..held
+        });
+        let written = write(&list, &marks, true);
+        assert_eq!(written.colours.native, 0, "{reason:?}");
+        assert_eq!(written.colours.as_srgb, [(0, reason, 1)]);
+        assert!(!text_of(&written).contains("ContextColor"), "{reason:?}");
+    }
+}
+
+#[test]
+fn a_colour_inside_a_translucent_group_or_not_the_marks_colour_stays_srgb() {
+    let profile: Arc<[u8]> = Arc::from(SRGB2014);
+    let square = rectangle(20.0, 10.0, 90.0, 90.0);
+    let other = rectangle(110.0, 10.0, 180.0, 90.0);
+    let values = [0.2, 0.4, 0.6];
+    let mut list = page();
+    list.push(Command::Group {
+        commands: vec![fill(&square, oracle(&profile, &values))],
+        alpha: 0.5,
+        clip: None,
+        mask: None,
+        blend: BlendMode::Normal,
+        isolated: true,
+        knockout: false,
+        alpha_is_shape: false,
+        blending: None,
+    });
+    list.push(fill(&other, Color::BLACK));
+    let marks = [
+        mark(&square, false, &profile, &values),
+        mark(&other, false, &profile, &values),
+    ];
+    let written = write(&list, &marks, true);
+    assert_eq!(written.colours.native, 0);
+    assert_eq!(
+        written.colours.as_srgb,
+        [
+            (0, ColourAsSrgb::NotTheMarksColour, 1),
+            (0, ColourAsSrgb::Composed, 1)
+        ]
+    );
+}

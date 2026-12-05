@@ -2200,6 +2200,7 @@ name = "print-job"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "pdf-colour",
  "pdf-render",
  "pdf-sandbox",
  "png",

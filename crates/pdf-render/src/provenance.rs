@@ -1,7 +1,9 @@
 //! Which fills of a display list are glyphs, and of which font and character: the side table a
 //! print job reads to state text as text (ADR 4422 point 2). Beside it, which images were decoded
 //! from a JPEG codestream and what that codestream is ([`ImageMark`], ADR 4493), and how many
-//! glyphs painted without entering the table ([`UnmarkedGlyphs`], ADR 4495).
+//! glyphs painted without entering the table ([`UnmarkedGlyphs`], ADR 4495). And which solid
+//! colours were an `ICCBased` space's own values, under its own profile ([`ColourMark`], ADRs 4618
+//! and 4619), with how many such colours were not, by why ([`ColoursInSrgb`]).
 //!
 //! Beside the list rather than in it, because a rasteriser has no use for it: a [`Command`] stays
 //! what a backend draws, and a page interpreted for the screen carries none of this. A print
@@ -17,7 +19,7 @@
 
 use std::sync::Arc;
 
-use crate::{Path, Transform};
+use crate::{Color, Path, Transform};
 
 /// One glyph a print interpretation filled.
 #[derive(Debug, Clone, PartialEq)]
@@ -52,6 +54,69 @@ pub struct ImageMark {
     pub samples: Arc<[u8]>,
     /// The `DCTDecode` filter's input: the codestream after any filter before it in the chain.
     pub codestream: Arc<[u8]>,
+}
+
+/// One solid fill or stroke a print interpretation painted in an `ICCBased` colour (ISO 32000-2
+/// §8.6.5.5) under ADR 4618 point 2's conditions: opaque, `Normal`, no soft mask, no transfer
+/// function, no overprint, `RelativeColorimetric` with black point compensation as the oracle
+/// applies it, and painted onto the page's own components rather than into a group's blending
+/// space. The command's colour is what the oracle converted these values to.
+///
+/// Named by identity as [`GlyphMark`] is — the path the command shares, its transform and whether
+/// it strokes — and carrying the colour the command holds, so that a reader can refuse a match whose
+/// colour is not the one this mark converted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColourMark {
+    /// The path the command shares: the same `Arc`, so a reader matches it by pointer.
+    pub path: Arc<Path>,
+    /// The command's transform.
+    pub transform: Transform,
+    /// Whether the command is a stroke rather than a fill.
+    pub stroke: bool,
+    /// The colour the command holds: the oracle's conversion of [`Self::components`].
+    pub painted: Color,
+    /// The colour's components in the profile's own data colour space, each clamped to its range,
+    /// which is the unit interval (a profile of any other range is not marked).
+    pub components: Vec<f32>,
+    /// The profile's bytes, as the document's stream holds them after its filters.
+    pub profile: Arc<[u8]>,
+}
+
+/// The solid `ICCBased` colours a print interpretation painted without a [`ColourMark`], by why
+/// (ADR 4618 point 5): each stays the oracle's sRGB, and this is the count a report names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ColoursInSrgb {
+    /// Under a constant alpha below one, a blend mode other than `Normal`, a soft mask, or inside
+    /// a soft mask's own content (ECMA-388 section 15.5: non-sRGB blending is the consumer's).
+    pub transparency: usize,
+    /// Under a §10.5 transfer function, which the oracle applied to the converted colour.
+    pub transfer: usize,
+    /// Under §8.6.7's overprint parameter for the operation.
+    pub overprint: usize,
+    /// Under a rendering intent or black point setting other than the oracle's default
+    /// colorimetric one, which XPS states no form for.
+    pub intent: usize,
+    /// Painted into a blending space of a group or page other than the device's.
+    pub blending_space: usize,
+    /// A profile whose bytes were not kept, or whose range is not the unit interval.
+    pub profile: usize,
+}
+
+impl ColoursInSrgb {
+    /// Every colour counted, whatever its reason.
+    #[must_use]
+    pub fn total(&self) -> usize {
+        [
+            self.transparency,
+            self.transfer,
+            self.overprint,
+            self.intent,
+            self.blending_space,
+            self.profile,
+        ]
+        .into_iter()
+        .fold(0, usize::saturating_add)
+    }
 }
 
 /// The glyphs a print interpretation painted that never entered its side table of

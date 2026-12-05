@@ -46,6 +46,7 @@ pub(crate) use ext_gstate::resources_blend;
 
 mod annotations;
 mod colour;
+mod colour_marks;
 pub mod divide;
 pub(crate) mod document_memo;
 mod ext_gstate;
@@ -1695,6 +1696,8 @@ impl<'a> Interpreter<'a> {
             glyph_marks: Vec::new(),
             image_marks: Vec::new(),
             unmarked_glyphs: pdf_render::UnmarkedGlyphs::default(),
+            colour_marks: Vec::new(),
+            colours_in_srgb: pdf_render::ColoursInSrgb::default(),
             annotation_marks: Vec::new(),
             annotation_drawing: None,
             recording_marks: false,
@@ -1879,6 +1882,8 @@ impl<'a> Interpreter<'a> {
             glyph_marks,
             image_marks,
             unmarked_glyphs,
+            colour_marks,
+            colours_in_srgb,
             inferred_separators,
             word_gaps,
             stream,
@@ -1944,6 +1949,8 @@ impl<'a> Interpreter<'a> {
             glyph_marks: glyph_marks.clone(),
             image_marks: image_marks.clone(),
             unmarked_glyphs: *unmarked_glyphs,
+            colour_marks: colour_marks.clone(),
+            colours_in_srgb: *colours_in_srgb,
             inferred_separators: *inferred_separators,
             word_gaps: word_gaps.clone(),
             stream: *stream,
@@ -2009,6 +2016,8 @@ impl<'a> Interpreter<'a> {
             glyph_marks,
             image_marks,
             unmarked_glyphs,
+            colour_marks,
+            colours_in_srgb,
             inferred_separators,
             word_gaps,
             stream,
@@ -2060,6 +2069,8 @@ impl<'a> Interpreter<'a> {
         self.glyph_marks = glyph_marks;
         self.image_marks = image_marks;
         self.unmarked_glyphs = unmarked_glyphs;
+        self.colour_marks = colour_marks;
+        self.colours_in_srgb = colours_in_srgb;
         self.inferred_separators = inferred_separators;
         self.word_gaps = word_gaps;
         self.stream = stream;
@@ -2177,6 +2188,10 @@ struct Checkpoint {
     image_marks: Vec<pdf_render::ImageMark>,
     /// See [`Interpretation::unmarked_glyphs`].
     unmarked_glyphs: pdf_render::UnmarkedGlyphs,
+    /// See [`Interpretation::colour_marks`].
+    colour_marks: Vec<pdf_render::ColourMark>,
+    /// See [`Interpretation::colours_in_srgb`].
+    colours_in_srgb: pdf_render::ColoursInSrgb,
     /// See [`Interpreter::inferred_separators`].
     inferred_separators: usize,
     /// See [`Interpreter::word_gaps`]: the steps the content half measured, which the
@@ -2795,6 +2810,8 @@ fn finished(document: &Document, mut interpreter: Interpreter<'_>) -> Interpreta
         glyph_marks: interpreter.glyph_marks,
         image_marks: interpreter.image_marks,
         unmarked_glyphs: interpreter.unmarked_glyphs,
+        colour_marks: interpreter.colour_marks,
+        colours_in_srgb: interpreter.colours_in_srgb,
         annotations: interpreter.annotation_marks,
         functions: crate::function::Watched::default(),
     }
@@ -3387,6 +3404,10 @@ struct Interpreter<'a> {
     image_marks: Vec<pdf_render::ImageMark>,
     /// See [`Interpretation::unmarked_glyphs`]: counted under `Purpose::Print` alone.
     unmarked_glyphs: pdf_render::UnmarkedGlyphs,
+    /// See [`Interpretation::colour_marks`]: pushed under `Purpose::Print` alone.
+    colour_marks: Vec<pdf_render::ColourMark>,
+    /// See [`Interpretation::colours_in_srgb`]: counted under `Purpose::Print` alone.
+    colours_in_srgb: pdf_render::ColoursInSrgb,
     /// See [`Interpretation::annotations`]: pushed by the annotation pass alone,
     /// which runs after any `Checkpoint` is taken, so a checkpoint never holds one.
     annotation_marks: Vec<AnnotationMarks>,

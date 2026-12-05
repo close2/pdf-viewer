@@ -322,6 +322,8 @@ fn print_page(open: &Open, index: usize, sheet: crate::Sheet) -> Option<crate::P
     let glyphs = Arc::from(read.interpretation.glyph_marks);
     let images = Arc::from(read.interpretation.image_marks);
     let unmarked_glyphs = read.interpretation.unmarked_glyphs;
+    let colours = Arc::from(read.interpretation.colour_marks);
+    let colours_in_srgb = read.interpretation.colours_in_srgb;
     let list = Arc::new(read.interpretation.display_list);
     let mut reports: Vec<String> = read
         .reports
@@ -345,6 +347,8 @@ fn print_page(open: &Open, index: usize, sheet: crate::Sheet) -> Option<crate::P
         glyphs,
         images,
         unmarked_glyphs,
+        colours,
+        colours_in_srgb,
         target,
         reports,
         fields,

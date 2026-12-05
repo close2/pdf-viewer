@@ -107,6 +107,45 @@ pub(crate) fn vector_page() -> Vec<u8> {
     ])
 }
 
+/// The line [`iccbased_colour`] sets in its `ICCBased` colour.
+pub(crate) const ICC_LINE: &str = "Under its own profile";
+
+/// ADR 4619's page: a filled rectangle, a stroked line and a line of text, each in an `ICCBased`
+/// colour (§8.6.5.5) over the ICC's own sRGB v2 profile (`data/icc/PROVENANCE.md`), a version 2
+/// display profile of three channels, which ECMA-388 section 15.1.8 admits; and one `DeviceRGB`
+/// fill, which ADR 4620 keeps sRGB. A job asked for native colour sends the first three as their
+/// own components under the profile.
+#[must_use]
+pub(crate) fn iccbased_colour() -> Vec<u8> {
+    let profile = include_bytes!("../../../../data/icc/sRGB2014.icc");
+    let mut hex = String::with_capacity(profile.len().saturating_mul(2));
+    for byte in profile {
+        let _ = write!(hex, "{byte:02X}");
+    }
+    document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+         /Resources << /Font << /F1 4 0 R >> /ColorSpace << /P [/ICCBased 6 0 R] >> >> \
+         /Contents 5 0 R >>"
+            .to_owned(),
+        HELVETICA.to_owned(),
+        stream(
+            "",
+            &format!(
+                "/P cs 0.2 0.4 0.8 sc 72 500 200 120 re f \
+                 /P CS 0.8 0.1 0 SC 6 w 72 460 m 540 380 l S \
+                 0.9 0.6 0.1 rg 320 500 200 120 re f \
+                 /P cs 0.1 0.5 0.2 sc BT /F1 24 Tf 72 680 Td ({ICC_LINE}) Tj ET"
+            ),
+        ),
+        format!(
+            "<< /N 3 /Filter /ASCIIHexDecode /Length {} >>\nstream\n{hex}>\nendstream",
+            hex.len().saturating_add(1)
+        ),
+    ])
+}
+
 /// A page whose one annotation cannot be drawn: a `Stamp` with Table 167's Print flag and no
 /// appearance stream, which §12.5.6.12 leaves this reader no artwork to construct (ADR 4337) — a
 /// named loss.

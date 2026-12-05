@@ -218,6 +218,8 @@ fn agree(replaced: &Interpretation, whole: &Interpretation, index: usize, at: Op
         glyph_marks,
         image_marks,
         unmarked_glyphs,
+        colour_marks,
+        colours_in_srgb,
         annotations,
         functions,
     } = replaced;
@@ -292,6 +294,14 @@ fn agree(replaced: &Interpretation, whole: &Interpretation, index: usize, at: Op
     assert_eq!(
         unmarked_glyphs, &whole.unmarked_glyphs,
         "the glyphs a print job cannot write as text, {where_}"
+    );
+    assert_eq!(
+        colour_marks, &whole.colour_marks,
+        "the colours a print job may send under their own profiles, {where_}"
+    );
+    assert_eq!(
+        colours_in_srgb, &whole.colours_in_srgb,
+        "the colours a print job cannot send under their own profiles, {where_}"
     );
     assert_eq!(
         annotations, &whole.annotations,

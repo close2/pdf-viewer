@@ -151,10 +151,12 @@ fn passed(page: &PrintPage) -> (usize, Vec<(usize, ImageAsPng, usize)>) {
             target,
             glyphs: &page.glyphs,
             images: &page.images,
+            colours: &[],
         }],
         &print_job::ticket::Ticket::default(),
         &Options {
             jpeg_passthrough: true,
+            native_colour: false,
         },
     )
     .expect("the page writes");

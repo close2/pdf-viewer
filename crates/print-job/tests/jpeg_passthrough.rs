@@ -97,9 +97,13 @@ fn write(list: &DisplayList, marks: &[ImageMark], jpeg_passthrough: bool) -> (Wr
             target,
             glyphs: &[],
             images: marks,
+            colours: &[],
         }],
         &Ticket::default(),
-        &Options { jpeg_passthrough },
+        &Options {
+            jpeg_passthrough,
+            native_colour: false,
+        },
     )
     .expect("the page writes");
     let read = xps::read(&written.package, &Limits::default()).expect("the package reads back");

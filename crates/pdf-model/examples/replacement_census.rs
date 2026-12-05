@@ -129,6 +129,10 @@ fn main() {
 /// The destructure is exhaustive for `Interpreter::checkpoint`'s reason: a field added to
 /// [`Interpretation`] stops this compiling until somebody has said whether the replacement
 /// reproduces it.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one destructured field and one comparison per field of the interpretation"
+)]
 fn differences(replaced: &Interpretation, whole: &Interpretation) -> Vec<&'static str> {
     let Interpretation {
         display_list,
@@ -158,6 +162,8 @@ fn differences(replaced: &Interpretation, whole: &Interpretation) -> Vec<&'stati
         glyph_marks,
         image_marks,
         unmarked_glyphs,
+        colour_marks,
+        colours_in_srgb,
         annotations,
         functions,
     } = replaced;
@@ -221,6 +227,14 @@ fn differences(replaced: &Interpretation, whole: &Interpretation) -> Vec<&'stati
     );
     differs(image_marks == &whole.image_marks, "the print codestreams");
     differs(unmarked_glyphs == &whole.unmarked_glyphs, "unmarked glyphs");
+    differs(
+        colour_marks == &whole.colour_marks,
+        "the print colour marks",
+    );
+    differs(
+        colours_in_srgb == &whole.colours_in_srgb,
+        "the print colours left in sRGB",
+    );
     differs(
         annotations == &whole.annotations,
         "which glyphs each annotation placed",

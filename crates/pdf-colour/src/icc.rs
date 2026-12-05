@@ -264,6 +264,8 @@ pub struct Profile {
     media_white: [f32; 3],
     /// What distinguishes this profile's bytes from another's. See [`Profile::identity`].
     identity: u128,
+    /// The bytes it was parsed from, where the caller kept them: [`Profile::with_source`].
+    source: Option<Arc<[u8]>>,
 }
 
 /// One "to CIE" route: a transform and the black point of the space it reaches from.
@@ -1062,6 +1064,7 @@ impl Profile {
             saturation_inverse,
             media_white,
             identity: identity_of(data),
+            source: None,
         };
         Some(profile)
     }
@@ -1341,6 +1344,30 @@ impl Profile {
                 })
             })
             .as_ref()
+    }
+
+    /// The same profile, holding the bytes it was parsed from.
+    ///
+    /// For a reader that has to hand the profile on rather than apply it: a print job asked for a
+    /// document's own colours sends an `ICCBased` colour's components under these bytes (ADRs 4618
+    /// and 4619). Shared, not copied — the caller's decoded stream is the one allocation — and held
+    /// only where the caller asks, since a profile that is only applied needs none of it.
+    /// `source` is trusted to be the bytes this profile was parsed from; nothing re-reads it.
+    #[must_use]
+    pub fn with_source(mut self, source: Arc<[u8]>) -> Self {
+        self.source = Some(source);
+        self
+    }
+
+    /// The bytes [`Profile::with_source`] kept, if any.
+    #[must_use]
+    pub fn source(&self) -> Option<&Arc<[u8]>> {
+        self.source.as_ref()
+    }
+
+    /// Each component's range, in order: [`Profile::component_range`] for every channel.
+    pub fn ranges(&self) -> impl Iterator<Item = (f32, f32)> + '_ {
+        (0..self.channels).map(|component| self.component_range(component))
     }
 
     /// How many components a colour in this profile's space has.

@@ -1131,6 +1131,16 @@ impl SolidSource {
         }
     }
 
+    /// The profile and the components of an `ICCBased` selection, for a print job that sends
+    /// the document's own values (ADR 4619); `None` for every other family, an `ICCBased` space
+    /// read as §11.7.2's group `DeviceCMYK` included, since that selection is held as `Cmyk`.
+    pub(super) fn icc(&self) -> Option<(&std::sync::Arc<crate::icc::Profile>, &[f32])> {
+        match self {
+            Self::Icc(source) => Some((&source.profile, source.values.as_slice())),
+            _ => None,
+        }
+    }
+
     fn matches(&self, other: &Self) -> bool {
         // The device families compare by value: their conversion reads the family, the
         // operands and the context the memo already keys, and no object, so two equal

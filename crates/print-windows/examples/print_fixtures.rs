@@ -1,4 +1,5 @@
-//! Writes the documents CI prints on Windows (ADR 4528; the Type 3 line, ADR 4570), and the one
+//! Writes the documents CI prints on Windows (ADR 4528; the Type 3 line, ADR 4570; the `ICCBased`
+//! page, ADR 4626), and the one
 //! whose loss it must refuse, into the directory named, from the same source the Linux tests open
 //! (`tests/support/fixtures.rs`).
 //!
@@ -28,15 +29,22 @@ fn main() {
     std::fs::write(directory.join("type3-text.pdf"), fixtures::type3_text())
         .expect("the Type 3 line is written");
     std::fs::write(
+        directory.join("iccbased-colour.pdf"),
+        fixtures::iccbased_colour(),
+    )
+    .expect("the ICCBased page is written");
+    std::fs::write(
         directory.join("unprintable-stamp.pdf"),
         fixtures::unprintable_stamp(),
     )
     .expect("the stamp is written");
     println!(
         "filled-form.pdf holds the field values {:?}; vector-page.pdf sets {:?}; \
-         type3-text.pdf shows {:?} in a Type 3 font; unprintable-stamp.pdf holds a loss",
+         type3-text.pdf shows {:?} in a Type 3 font; iccbased-colour.pdf sets {:?} in an \
+         ICCBased colour; unprintable-stamp.pdf holds a loss",
         fixtures::VALUES,
         fixtures::LINE,
-        fixtures::TYPE3_LINE
+        fixtures::TYPE3_LINE,
+        fixtures::ICC_LINE
     );
 }
