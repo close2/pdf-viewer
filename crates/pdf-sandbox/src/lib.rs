@@ -861,15 +861,21 @@ impl Connection {
                 watch: None,
             }
         };
-        connection.confinement = connection.read_handshake(&program)?;
-        // Before the first request, so that no decode runs unwatched: the ceiling is the one the
-        // worker reported once it was confined, and before it had read anything a document wrote.
-        connection.watch = watch::Watch::start(
-            connection.child.id(),
-            connection.confinement.address_space_limit,
-        )
-        .map_err(SandboxError::Spawn)?;
+        connection.greeted_and_watched(&program)?;
         Ok(connection)
+    }
+
+    /// Reads the worker's greeting ([`Self::read_handshake`]), then starts the watch that holds it
+    /// to the ceiling it reported where this process is the one that holds it (`watch`, ADR 4521).
+    ///
+    /// The watch starts before the first request, so that no decode runs unwatched: the ceiling is
+    /// the one the worker reported once it was confined, before it had read anything a document
+    /// wrote.
+    fn greeted_and_watched(&mut self, program: &Path) -> Result<(), SandboxError> {
+        self.confinement = self.read_handshake(program)?;
+        self.watch = watch::Watch::start(self.child.id(), self.confinement.address_space_limit)
+            .map_err(SandboxError::Spawn)?;
+        Ok(())
     }
 
     /// Reads the greeting the worker sends once it is confined.
@@ -1162,6 +1168,10 @@ impl Connection {
     /// bounded by the fact that a process which has closed its standard output is on its way
     /// out already.
     fn died(&mut self) -> SandboxError {
+        // The watch ends before the wait reaps the worker, and keeps what it found (`watch`).
+        if let Some(watch) = self.watch.as_mut() {
+            watch.end();
+        }
         let detail = match self.child.wait() {
             Ok(status) => describe_exit(status),
             Err(error) => format!("and its status could not be read: {error}"),

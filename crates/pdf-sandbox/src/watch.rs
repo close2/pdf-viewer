@@ -21,9 +21,11 @@
 //! - **It is built not to kill a process that is not the worker.** The worker is named by its
 //!   identifier, which the system gives to another process once the worker is reaped; so every
 //!   reading also compares the start time with the first one, and the watch ends the moment the
-//!   process is gone or the start time differs. Its owners end the watch before they reap the
-//!   worker. The one window left is between a reading and the kill that follows it, microseconds
-//!   against a worker that would have to exit and be reaped by somebody else inside them.
+//!   process is gone or the start time differs. Its owners end the watch ([`Watch::end`]) before
+//!   they wait for a worker that died or that they drop. The one window left is between a reading
+//!   and the kill that follows it, microseconds against a worker that would have to exit and be
+//!   reaped inside them — by somebody else, or by an owner's check that the worker has ended
+//!   without waiting for it, which reaps a worker already gone while its watch still runs.
 //! - **It fails closed.** A reading refused for any reason but the process being gone — a host
 //!   that is itself sandboxed, a worker of another user — is a worker held to nothing: the first
 //!   one is an error for the caller, and one later in the run kills the worker and says why.
@@ -42,6 +44,8 @@ pub const INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
 /// A worker held to a memory ceiling by this process; dropping it ends the watch.
 #[derive(Debug)]
 pub struct Watch {
+    /// The footprint, in bytes, the worker is held to, which the sentence of its death names.
+    ceiling: u64,
     #[cfg(target_os = "macos")]
     inner: macos::Watching,
 }
@@ -59,13 +63,23 @@ impl Watch {
     pub fn start(pid: u32, ceiling: u64) -> std::io::Result<Option<Self>> {
         #[cfg(target_os = "macos")]
         {
-            Ok(macos::Watching::start(pid, ceiling)?.map(|inner| Self { inner }))
+            Ok(macos::Watching::start(pid, ceiling)?.map(|inner| Self { ceiling, inner }))
         }
         #[cfg(not(target_os = "macos"))]
         {
             let _ = (pid, ceiling);
             Ok(None)
         }
+    }
+
+    /// Ends the watch and keeps what it found, so that [`Self::sentence`] still answers.
+    ///
+    /// An owner calls it before it waits for a worker that has died, so that the watch takes no
+    /// reading of an identifier the wait gives back to the system and the death is still said with
+    /// its reason. Ending a watch twice is ending it once.
+    pub fn end(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.inner.end();
     }
 
     /// The footprint, in bytes, at which the worker was killed for passing its ceiling — or `None`
@@ -88,7 +102,8 @@ impl Watch {
         if let Some(footprint) = self.exceeded() {
             return Some(format!(
                 "it was stopped by the process that started it, at a footprint of {footprint} \
-                 bytes, past its ceiling"
+                 bytes, past its ceiling of {} bytes",
+                self.ceiling
             ));
         }
         #[cfg(target_os = "macos")]
@@ -211,12 +226,19 @@ mod macos {
         }
     }
 
-    impl Drop for Watching {
-        fn drop(&mut self) {
+    impl Watching {
+        /// Stops the thread and waits for it, leaving what it found readable.
+        pub(super) fn end(&mut self) {
             drop(self.stop.take());
             if let Some(thread) = self.thread.take() {
                 let _ = thread.join();
             }
+        }
+    }
+
+    impl Drop for Watching {
+        fn drop(&mut self) {
+            self.end();
         }
     }
 }

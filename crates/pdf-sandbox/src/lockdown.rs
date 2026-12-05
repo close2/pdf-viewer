@@ -234,6 +234,21 @@ impl Confinement {
         )
     }
 
+    /// What [`Self::address_space_limit`] bounds, as a sentence about it names it.
+    ///
+    /// The number is the same on both platforms, and what it is held against is not: Linux
+    /// installs it as `RLIMIT_AS` and the worker's *address space* meets it, while a macOS worker's
+    /// starting process kills it once its *physical footprint* passes it (ADR 4521). A refusal that
+    /// names the ceiling names the one in force, so that it states no limit the platform never
+    /// installed.
+    #[must_use]
+    pub fn ceiling_name(&self) -> &'static str {
+        match self.system_calls {
+            SystemCalls::Seatbelt => "memory-footprint ceiling",
+            SystemCalls::Filtered | SystemCalls::Unfiltered => "address-space ceiling",
+        }
+    }
+
     /// One sentence naming what is *not* enforced, or `None` where everything is.
     ///
     /// For a host with somewhere to print it. Written here rather than in the host because
@@ -439,6 +454,24 @@ mod tests {
         };
         assert!(seatbelt.is_enforced());
         assert_eq!(seatbelt.shortfall(), None);
+    }
+
+    /// The ceiling is named by what holds it: an address space where the worker holds it on itself
+    /// (`RLIMIT_AS`), a physical footprint where the process that started it does (ADR 4521), so a
+    /// sentence about a macOS worker's ceiling does not name a limit macOS never installed.
+    #[test]
+    fn the_ceiling_is_named_by_what_holds_it() {
+        let named = |system_calls| {
+            Confinement {
+                landlock: LandlockLevel::Unavailable,
+                address_space_limit: 1 << 30,
+                system_calls,
+            }
+            .ceiling_name()
+        };
+        assert_eq!(named(SystemCalls::Filtered), "address-space ceiling");
+        assert_eq!(named(SystemCalls::Seatbelt), "memory-footprint ceiling");
+        assert_eq!(named(SystemCalls::Unfiltered), "address-space ceiling");
     }
 
     /// A worker with the filter and the ceiling is enforced whatever Landlock managed.

@@ -362,11 +362,13 @@ jobs:
           cargo +nightly fuzz run document -- -runs=20000 -max_len=4096 $limits
 
 
-  # The two platforms whose confinement does not exist, built and checked rather than
-  # assumed. `pdf-sandbox` compiles everywhere since the three-hundred-and-fifteenth session
-  # (ADR 0194) and installs seccomp-BPF and Landlock only on Linux, so what these jobs are
-  # for is the *other* half of that decision: that the code behind the `cfg` still compiles
-  # and its platform-independent tests still pass, on a runner that is actually that platform.
+  # The two platforms other than Linux, built and checked rather than assumed. `pdf-sandbox`
+  # compiles everywhere (ADR 0194) and installs seccomp-BPF and Landlock only on Linux; macOS
+  # confines its workers with a Seatbelt profile and holds their ceiling from the starting process
+  # (ADR 4521), and Windows confines nothing yet. So these jobs are what checks the code behind
+  # each `cfg`: that it compiles and its tests pass on a runner that is actually that platform —
+  # on macOS, `darwin-sandbox`'s two calls and `pdf-sandbox`'s confinement probes and watch, which
+  # nothing on the Linux machine the rounds run on can execute.
   #
   # The portable source check selects its packages explicitly, including their test targets;
   # native executable builds and runtime tests below remain separate obligations.
@@ -401,12 +403,14 @@ jobs:
         run: cargo build --bin quorra --bin pdf-sandbox-worker
 
       # `pdf-sandbox` itself, whose tests off Linux are the protocol, the worker handshake
-      # and the decoders — the kernel questions are `cfg`-gated out, because a platform with
-      # no seccomp has no such question to answer — and `pdf-render`, which is the largest
-      # crate that reads nothing from `doc/`. The rest of the suite needs the specification
-      # documents, which are a repository secret and not what these two runners are for.
+      # and the decoders, and on macOS the Seatbelt probes and the watch's kill too — on Windows
+      # the kernel questions are `cfg`-gated out, because a platform with no mechanism has no
+      # such question to answer — `darwin-sandbox`, whose two calls are macOS's alone and empty
+      # elsewhere, and `pdf-render`, which is the largest crate that reads nothing from `doc/`.
+      # The rest of the suite needs the specification documents, which are a repository secret
+      # and not what these two runners are for.
       - name: Test what needs neither a display nor the specifications
-        run: cargo test -p pdf-sandbox -p pdf-render
+        run: cargo test -p pdf-sandbox -p darwin-sandbox -p pdf-render
 
   # The .NET interop layer for a Windows-native host (RFC 0010 step N0, ADR 2054): compiled, because
   # no gate of the tree compiles it -- the machine the gates run on has no .NET SDK -- and

@@ -443,8 +443,9 @@ impl Host {
         let ceiling = self.confinement.address_space_limit;
         if ceiling != 0 && u64::try_from(shape.total()).unwrap_or(u64::MAX) > ceiling / 2 {
             return Err(RingError::Shape(format!(
-                "a ring of {} bytes, past half of the worker's address-space ceiling of {ceiling}",
-                shape.total()
+                "a ring of {} bytes, past half of the worker's {} of {ceiling}",
+                shape.total(),
+                self.confinement.ceiling_name(),
             )));
         }
         let ring = HostRing::create(shape)?;
@@ -669,6 +670,10 @@ impl Host {
     /// pipe closes is usually not there yet, and a diagnosis that depends on scheduling is worse
     /// than none because it is believed.
     fn died(&mut self) -> TransportError {
+        // The watch ends before the reap, and keeps what it found (`pdf_sandbox::watch`).
+        if let Some(watch) = self.watch.as_mut() {
+            watch.end();
+        }
         let detail = self.canceller.reap();
         if self.canceller.is_cancelled() {
             return TransportError::Cancelled;
