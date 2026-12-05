@@ -7,6 +7,7 @@ use std::sync::Arc;
 use super::StreamRefusal;
 use crate::filter::{Damage, Decoded, FilterRefusal};
 use crate::object::Dictionary;
+use crate::shared_bytes::SharedBytes;
 
 /// What running a chain over one buffer produced, which is bytes or a refusal.
 ///
@@ -60,7 +61,7 @@ pub(super) struct DecodedEntry {
     /// can share a key and nothing allocated after an entry can collide with it. `doc/todo/41`
     /// records the census where exactly this went wrong: below 4 KB its counts were worthless
     /// "\[because] an address freed with one document is handed to the next".
-    encoded: Arc<[u8]>,
+    encoded: SharedBytes,
     /// §7.4's filter chain, with its parameters, as it was when these bytes were produced.
     ///
     /// Compared on every hit. One `Arc<[u8]>` of encoded bytes can be shared by two `Stream`s
@@ -139,8 +140,8 @@ pub(super) struct DecodedStreams {
 ///
 /// Two values, because a length is a cheap disagreement to find and the address alone is what
 /// [`DecodedEntry::encoded`] has to work to make trustworthy.
-fn allocation(data: &Arc<[u8]>) -> (usize, usize) {
-    (Arc::as_ptr(data).cast::<u8>().addr(), data.len())
+fn allocation(data: &SharedBytes) -> (usize, usize) {
+    (data.as_ptr().addr(), data.len())
 }
 
 impl DecodedStreams {
@@ -168,7 +169,7 @@ impl DecodedStreams {
     /// under a tighter bound is not an answer under a looser one.
     pub(super) fn get(
         &mut self,
-        encoded: &Arc<[u8]>,
+        encoded: &SharedBytes,
         chain: &[(Vec<u8>, Option<Dictionary>)],
         bound: usize,
     ) -> Option<Result<Decoded, StreamRefusal>> {
@@ -211,7 +212,7 @@ impl DecodedStreams {
     /// there is nothing for them to say here.
     pub(super) fn nothing_under(
         &mut self,
-        encoded: &Arc<[u8]>,
+        encoded: &SharedBytes,
         chain: &[(Vec<u8>, Option<Dictionary>)],
         bound: usize,
     ) -> Option<usize> {
@@ -249,7 +250,7 @@ impl DecodedStreams {
     /// this is one the cache declines however empty it is.
     /// [`super::Document::nested_content_source`] is what asks, and it is the whole of that routing
     /// rule — which is why the two are one function rather than two comparisons that can drift.
-    pub(super) fn allowance(&self, encoded: &Arc<[u8]>) -> usize {
+    pub(super) fn allowance(&self, encoded: &SharedBytes) -> usize {
         self.budget
             .saturating_sub(encoded.len())
             .saturating_sub(size_of::<DecodedEntry>())
@@ -262,7 +263,7 @@ impl DecodedStreams {
     /// "too large" is measured with.
     pub(super) fn put(
         &mut self,
-        encoded: &Arc<[u8]>,
+        encoded: &SharedBytes,
         chain: Vec<(Vec<u8>, Option<Dictionary>)>,
         decoded: &Decoded,
     ) {
@@ -288,7 +289,7 @@ impl DecodedStreams {
     /// read, and `doc/todo/41` says what that leaves.
     pub(super) fn refuse(
         &mut self,
-        encoded: &Arc<[u8]>,
+        encoded: &SharedBytes,
         chain: Vec<(Vec<u8>, Option<Dictionary>)>,
         why: &StreamRefusal,
         under: usize,
@@ -306,13 +307,13 @@ impl DecodedStreams {
     /// Puts one outcome in, evicting until its charge fits under the budget.
     pub(super) fn keep(
         &mut self,
-        encoded: &Arc<[u8]>,
+        encoded: &SharedBytes,
         chain: Vec<(Vec<u8>, Option<Dictionary>)>,
         outcome: Outcome,
     ) {
         self.clock = self.clock.saturating_add(1);
         let entry = DecodedEntry {
-            encoded: Arc::clone(encoded),
+            encoded: encoded.clone(),
             chain,
             outcome,
             used: self.clock,

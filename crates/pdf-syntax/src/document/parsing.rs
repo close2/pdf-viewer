@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::{Document, ENDSTREAM_WINDOW, write};
 use crate::object::{Object, ObjectId, Stream};
 use crate::parser::Parser;
+use crate::shared_bytes::SharedBytes;
 
 impl Document {
     /// Parses the indirect object at `offset` and decrypts it if the document is encrypted.
@@ -28,10 +29,16 @@ impl Document {
         // grows to what the parse examined on disk — the same slice either way, which is what
         // keeps the object a function of the bytes alone (ADR 0809). The parser's positions are
         // the window's, so the one it hands out is put back into the file's.
+        // The file's own buffer from `offset` where one holds it, so that a stream's data is a view
+        // of the file rather than a copy (ADR 4593); a window of a file on disk has none.
+        let buffer = self.bytes.shared_from(offset);
         let (parsed, repairs) =
             self.bytes
                 .parse_from(offset, crate::file::FIRST_WINDOW, |input, _| {
                     let mut parser = Parser::at(input, 0, self.limits);
+                    if let Some(buffer) = &buffer {
+                        parser = parser.sharing(buffer.clone());
+                    }
                     // An object that does not parse is `None` here; the reader that resolved its
                     // reference records it as `OBJECT_UNPARSABLE` (`Document::get`).
                     let parsed = parser.parse_indirect_object().ok().map(|(found, object)| {
@@ -51,6 +58,11 @@ impl Document {
         self.record_repairs(repairs, offset, None);
         let (found, object, data_at, padding) = parsed?;
         let (object, padding) = self.with_stated_length(data_at, padding, object);
+        if let Object::Stream(stream) = &object
+            && buffer.is_none()
+        {
+            self.bytes.charge_copied(stream.data.len());
+        }
         // The parser judged a direct `/Length`; an indirect one is judged here, once applied: a
         // length that is no integer, or one the data could not be cut to, left the extent the
         // search for `endstream` found.
@@ -131,7 +143,7 @@ impl Document {
         if let Some(data) = self.stated_extent(start, stated) {
             let stream = Object::Stream(Arc::new(Stream {
                 dict: stream.dict.clone(),
-                data: Arc::from(&*data),
+                data,
                 decryption_failed: stream.decryption_failed,
             }));
             return (stream, padding);
@@ -143,7 +155,7 @@ impl Document {
             Some(data) => (
                 Object::Stream(Arc::new(Stream {
                     dict: stream.dict.clone(),
-                    data: Arc::from(&*data),
+                    data,
                     decryption_failed: stream.decryption_failed,
                 })),
                 None,
@@ -155,7 +167,7 @@ impl Document {
     /// The `stated` bytes from `start`, where `endstream` follows them in the file — the check
     /// the parser puts on a direct length — and `None` where it does not, so that a *wrong*
     /// `/Length` still loses to the search.
-    fn stated_extent(&self, start: usize, stated: usize) -> Option<std::borrow::Cow<'_, [u8]>> {
+    fn stated_extent(&self, start: usize, stated: usize) -> Option<SharedBytes> {
         let end = start.checked_add(stated)?;
         if end > self.bytes.len() {
             return None;
@@ -168,7 +180,11 @@ impl Document {
         if !follows {
             return None;
         }
-        let data = self.bytes.read(start..end);
+        // A view of the file where it is held (ADR 4593), and a copy of the range read from disk.
+        let data = self.bytes.shared_from(start).map_or_else(
+            || SharedBytes::from(self.bytes.read(start..end).into_owned()),
+            |from| from.slice(0..stated),
+        );
         (data.len() == stated).then_some(data)
     }
 }

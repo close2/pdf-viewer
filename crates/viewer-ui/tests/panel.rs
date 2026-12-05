@@ -886,7 +886,7 @@ fn attachment(name: &str, size: i64) -> pdf_model::attachment::Attachment {
         relationship: pdf_model::attachment::Relationship::default(),
         stream: std::sync::Arc::new(pdf_syntax::Stream {
             dict: pdf_syntax::Dictionary::new(),
-            data: std::sync::Arc::from(&b""[..]),
+            data: pdf_syntax::SharedBytes::from(&b""[..]),
             decryption_failed: false,
         }),
         thumbnail: None,

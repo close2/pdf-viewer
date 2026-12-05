@@ -31,6 +31,7 @@ use std::sync::Arc;
 
 use crate::object::{Dictionary, Object};
 use crate::parser::Limits;
+use crate::shared_bytes::SharedBytes;
 
 /// Why a filter stage produced no decoded bytes.
 ///
@@ -1625,7 +1626,7 @@ impl Pumping {
 pub struct Pump {
     /// The still-encoded bytes, held whole because they are already resident: the pump takes
     /// its input from the stream object rather than copying it.
-    data: Arc<[u8]>,
+    data: SharedBytes,
     /// How many of `data` the first stage has taken.
     at: usize,
     /// Which chain this is, kept so that a second read of the same stream builds the same
@@ -1756,7 +1757,7 @@ struct Inflate {
     /// absent, over the same population one condition wider: a deflate behind another filter
     /// whose RFC 1950 trailer disagrees reports [`Damage::Corrupt`] here where a whole-buffer
     /// decode reports [`Damage::CheckValue`]. ADR 0836.
-    replayable: Option<Arc<[u8]>>,
+    replayable: Option<SharedBytes>,
 }
 
 /// One `ASCIIHexDecode` in progress, ISO 32000-2 §7.4.2. See [`ascii_hex`] for the clause.
@@ -1844,7 +1845,7 @@ impl Engine {
     ///
     /// `replayable` is this stage's whole encoded input where the driver still holds it, which
     /// is the first stage of a chain and no other. See [`Inflate::replayable`].
-    fn new(stage: Stage, replayable: Option<Arc<[u8]>>) -> Self {
+    fn new(stage: Stage, replayable: Option<SharedBytes>) -> Self {
         match stage {
             Stage::Inflate => Self::Inflate(Inflate {
                 decoder: flate2::Decompress::new(true),
@@ -2317,7 +2318,7 @@ impl Pump {
     /// exactly: a stream missing its two-byte header is common in the wild, and a decoder that
     /// has produced nothing yet can be restarted under the other framing for nothing.
     #[must_use]
-    pub fn new(pumping: Pumping, data: Arc<[u8]>) -> Self {
+    pub fn new(pumping: Pumping, data: SharedBytes) -> Self {
         let count = pumping.stages().len();
         let running = pumping
             .stages()
@@ -2326,7 +2327,7 @@ impl Pump {
             .map(|(index, stage)| Running {
                 // Only the first stage's input is the encoded buffer, which this pump holds for
                 // its whole life; a later stage's is a link window. See [`Inflate::replayable`].
-                engine: Engine::new(*stage, (index == 0).then(|| Arc::clone(&data))),
+                engine: Engine::new(*stage, (index == 0).then(|| data.clone())),
                 // The last stage writes into the caller's window, so it needs no link of its
                 // own — and a chain of one, which is every stream this crate pumped before ADR
                 // 0587, therefore allocates nothing here at all.
@@ -4028,7 +4029,7 @@ mod tests {
             for window in [1usize, 3, 7, 64, 4096] {
                 let mut pump = super::Pump::new(
                     super::Pumping::single(super::Stage::Lzw { early_change: true }),
-                    std::sync::Arc::from(data),
+                    crate::SharedBytes::from(data),
                 );
                 let (pumped, end) = drain(&mut pump, window);
                 assert_eq!(
@@ -4061,13 +4062,13 @@ mod tests {
             super::Pumping::single(super::Stage::Lzw {
                 early_change: false,
             }),
-            std::sync::Arc::from(packed.as_slice()),
+            crate::SharedBytes::from(packed.as_slice()),
         );
         assert_eq!(drain(&mut late, 16).0.as_slice(), &*whole);
 
         let mut early = super::Pump::new(
             super::Pumping::single(super::Stage::Lzw { early_change: true }),
-            std::sync::Arc::from(packed.as_slice()),
+            crate::SharedBytes::from(packed.as_slice()),
         );
         assert_ne!(
             drain(&mut early, 16).0.as_slice(),
@@ -4095,7 +4096,7 @@ mod tests {
 
             let mut pump = super::Pump::new(
                 super::Pumping::single(super::Stage::Lzw { early_change: true }),
-                std::sync::Arc::from(data.as_slice()),
+                crate::SharedBytes::from(data.as_slice()),
             );
             let (bytes, end) = drain(&mut pump, 2);
             assert_eq!(bytes.as_slice(), &*whole.data);
@@ -4162,7 +4163,7 @@ mod tests {
         let mut buffer = vec![0u8; window];
         let mut pump = super::Pump::new(
             super::Pumping::single(super::Stage::Lzw { early_change: true }),
-            std::sync::Arc::from(bomb.as_slice()),
+            crate::SharedBytes::from(bomb.as_slice()),
         );
         let mut produced = 0usize;
         loop {
@@ -4346,7 +4347,7 @@ mod tests {
     fn chain_pump(stages: &[super::Stage], data: &[u8]) -> super::Pump {
         super::Pump::new(
             super::Pumping::of(stages.to_vec()).expect("a chain of at least one stage"),
-            std::sync::Arc::from(data),
+            crate::SharedBytes::from(data),
         )
     }
 

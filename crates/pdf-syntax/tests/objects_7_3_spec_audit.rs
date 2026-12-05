@@ -58,7 +58,7 @@ fn rewritten_length(bytes: Vec<u8>) -> (Option<i64>, usize) {
     dict.insert(Name::new(&b"Marked"[..]), Object::Boolean(true));
     let replacement = Object::Stream(Arc::new(Stream {
         dict,
-        data: Arc::clone(&stream.data),
+        data: stream.data.clone(),
         decryption_failed: false,
     }));
     let mut replacements = BTreeMap::new();

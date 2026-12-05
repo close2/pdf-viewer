@@ -1,7 +1,5 @@
 //! A stream that carries an image: its data with the codec still to be applied.
 
-use std::sync::Arc;
-
 use super::{Document, ImageStream, StreamRefusal};
 use crate::object::{Dictionary, Object, Stream};
 
@@ -65,11 +63,10 @@ impl Document {
         // reader computed, not a value the file states.
         chain.truncate(codec_at.unwrap_or(filters.len()));
         let prefix: Vec<(Vec<u8>, Option<Dictionary>)> = chain;
-        // An empty chain is not memoised, for the reason `decoded_under` returns early on one:
-        // there is nothing to remember, and an entry holding a second `Arc` to the bytes it is
-        // keyed by would charge the budget twice for a decode that never ran.
+        // An empty chain runs nothing, and its data is what `Document::unfiltered` hands out: the
+        // bytes themselves where they are a whole shared slice, one memoised copy of a view.
         let data = if prefix.is_empty() {
-            Arc::clone(&stream.data)
+            self.unfiltered(&stream.data)
         } else {
             self.chain_over(&stream.data, prefix, self.limits)?.data
         };

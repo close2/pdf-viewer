@@ -75,8 +75,6 @@
 //! says it shall. §8.9.7 forbids `JBIG2Decode`, `JPXDecode` and `Crypt` to an inline image
 //! outright, so there is no fourth.
 
-use std::sync::Arc;
-
 use pdf_syntax::{
     Dictionary, Document, EncodedExtent, Lexer, Name, Object, Parser, RepairClass, Stream, Token,
 };
@@ -281,7 +279,7 @@ pub fn scan(
         resume,
         image: Ok(Stream {
             dict,
-            data: Arc::from(data),
+            data: pdf_syntax::SharedBytes::from(data),
             // §7.6.2: strings and streams "inside streams … which themselves are
             // encrypted" are not encrypted again, and an inline image lives inside a
             // content stream.

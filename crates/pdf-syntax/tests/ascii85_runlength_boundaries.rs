@@ -1,7 +1,5 @@
 //! Boundary assertions for the byte-oriented stream filters in ISO 32000-2 §7.4.
 
-use std::sync::Arc;
-
 use pdf_syntax::Limits;
 use pdf_syntax::filter::{Damage, FilterRefusal, Pump, Pumped, Pumping, Stage, decode_reported};
 
@@ -87,7 +85,10 @@ fn ascii85_windowed_reader_accepts_the_two_byte_eod_marker() {
     assert_eq!(whole.data.as_ref(), &[0; 4]);
     assert_eq!(whole.damage, None);
 
-    let mut pump = Pump::new(Pumping::single(Stage::Ascii85), Arc::from(&b"z~>"[..]));
+    let mut pump = Pump::new(
+        Pumping::single(Stage::Ascii85),
+        pdf_syntax::SharedBytes::from(&b"z~>"[..]),
+    );
     let mut output = [0_u8; 8];
 
     assert_eq!(
@@ -104,7 +105,10 @@ fn ascii85_windowed_reader_accepts_the_two_byte_eod_marker() {
 fn ascii85_windowed_reader_reports_a_malformed_eod_marker() {
     for next in [b'!', b'u', b' ', b'\n', 0, b'x'] {
         let input = [b'z', b'~', next];
-        let mut pump = Pump::new(Pumping::single(Stage::Ascii85), Arc::from(input.as_slice()));
+        let mut pump = Pump::new(
+            Pumping::single(Stage::Ascii85),
+            pdf_syntax::SharedBytes::from(input.as_slice()),
+        );
         let mut output = [0_u8; 8];
         assert_eq!(
             pump.pump(&mut output),

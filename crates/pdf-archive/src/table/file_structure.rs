@@ -976,7 +976,7 @@ pub fn ascii_stage_cut_short(document: &Document, stream: &Stream) -> Option<Str
     if stream.decryption_failed || document.is_external(stream) {
         return None;
     }
-    let mut data: std::sync::Arc<[u8]> = std::sync::Arc::clone(&stream.data);
+    let mut data: std::sync::Arc<[u8]> = stream.data.to_arc();
     for (index, name) in names.iter().enumerate().take(through_the_last) {
         if pdf_syntax::filter::is_image_codec(name.as_bytes()) {
             return None;

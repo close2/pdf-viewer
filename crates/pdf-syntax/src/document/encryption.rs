@@ -13,6 +13,7 @@ use crate::crypt::{
 };
 use crate::error::{SyntaxError, SyntaxResult};
 use crate::object::{Dictionary, Name, Object, ObjectId, Stream};
+use crate::shared_bytes::SharedBytes;
 use crate::xref::Location;
 
 /// Which document-level metadata stream §7.6.4.2's Table 21 `/EncryptMetadata` exempts (ADR 3718).
@@ -268,7 +269,7 @@ impl Document {
         }
         Object::Stream(Arc::new(Stream {
             dict: stream.dict.clone(),
-            data: Arc::from(&[][..]),
+            data: SharedBytes::default(),
             decryption_failed: true,
         }))
     }
@@ -367,7 +368,7 @@ impl Document {
                         crate::repair::Site::Object(id),
                     );
                 }
-                let data = decrypted.map_or_else(|| Arc::from(&[][..]), Arc::from);
+                let data = decrypted.map_or_else(SharedBytes::default, SharedBytes::from);
                 Object::Stream(Arc::new(Stream {
                     dict,
                     data,
@@ -530,7 +531,7 @@ impl Document {
                 );
                 Some(Object::Stream(Arc::new(Stream {
                     dict,
-                    data: Arc::from(data),
+                    data: SharedBytes::from(data),
                     decryption_failed: false,
                 })))
             }

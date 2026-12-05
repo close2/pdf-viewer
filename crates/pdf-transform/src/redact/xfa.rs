@@ -154,7 +154,7 @@ pub(super) fn place_packets(
         );
         let stream = Object::Stream(Arc::new(Stream {
             dict,
-            data: Arc::from(text.as_bytes()),
+            data: pdf_syntax::SharedBytes::from(text.as_bytes()),
             decryption_failed: false,
         }));
         assembly

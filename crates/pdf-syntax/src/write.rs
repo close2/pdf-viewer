@@ -825,7 +825,7 @@ fn with_written_length(value: Object) -> Object {
     dict.insert(Name::new(&b"Length"[..]), Object::Integer(written));
     Object::Stream(std::sync::Arc::new(crate::object::Stream {
         dict,
-        data: std::sync::Arc::clone(&stream.data),
+        data: stream.data.clone(),
         decryption_failed: stream.decryption_failed,
     }))
 }

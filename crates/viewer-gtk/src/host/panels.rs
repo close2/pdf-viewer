@@ -182,30 +182,31 @@ impl Host {
     /// The cache is beside the host rather than in it so that a `GtkListView` binding a row while
     /// the host is borrowed still gets its picture: `bind` fires from GTK's layout, which a
     /// `set_start_child` or a `set_current_page` inside a command can start.
-    fn page_sink(&self) -> Rc<dyn Fn(usize) -> Option<pages::Row>> {
+    fn page_sink(&self) -> Rc<dyn Fn(usize) -> pages::Answer> {
         let me = self.me.clone();
         let held = Rc::clone(&self.miniatures);
         let trace = self.state.trace;
         Rc::new(move |index| {
-            let host = me.upgrade()?;
+            // A host that is gone answers nothing ever again, and the row is not asked again.
+            let Some(host) = me.upgrade() else {
+                return pages::Answer::Gone;
+            };
             // A row bound while the host is held — a tab arriving moves the view between notebook
-            // pages from inside a command — is answered `None`, and `pages::bind` asks for it
-            // again from the idle queue once the command has unwound. Traced rather than printed:
-            // the row is drawn with its `/Thumb` a moment later, so there is nothing to tell a
-            // reader.
-            let host = host
-                .try_borrow()
-                .inspect_err(|_| {
-                    trace.say(
-                        Topic::Panel,
-                        format_args!(
-                            "the host was busy, so page {}'s row is asked for again once it is free",
-                            index.saturating_add(1)
-                        ),
-                    );
-                })
-                .ok()?;
-            Some(held.borrow_mut().row(index, || {
+            // pages from inside a command — is answered `Busy`, and `pages::bind` asks for it
+            // again from the idle queue once the command has unwound, and at growing waits after
+            // that (ADR 4594). Traced rather than printed: the row is drawn with its `/Thumb` a
+            // moment later, so there is nothing to tell a reader.
+            let Ok(host) = host.try_borrow() else {
+                trace.say(
+                    Topic::Panel,
+                    format_args!(
+                        "the host was busy, so page {}'s row is asked for again once it is free",
+                        index.saturating_add(1)
+                    ),
+                );
+                return pages::Answer::Busy;
+            };
+            pages::Answer::Row(held.borrow_mut().row(index, || {
                 let entry = viewer_host::page_entry(&host.state.viewer, index);
                 viewer_host::Held {
                     label: entry.label,

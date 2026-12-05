@@ -4861,7 +4861,7 @@ fn build_page(
     );
     let content = Object::Stream(Arc::new(Stream {
         dict: length,
-        data: Arc::from(page.content.as_slice()),
+        data: pdf_syntax::SharedBytes::from(page.content.as_slice()),
         decryption_failed: false,
     }));
     let content_id = assembly
@@ -5267,7 +5267,7 @@ fn place_built(
             );
             Object::Stream(Arc::new(Stream {
                 dict,
-                data: Arc::from(data.as_slice()),
+                data: pdf_syntax::SharedBytes::from(data.as_slice()),
                 decryption_failed: false,
             }))
         }
@@ -5375,7 +5375,7 @@ fn privatise(
             }
             Object::Stream(Arc::new(Stream {
                 dict: out,
-                data: Arc::clone(&stream.data),
+                data: stream.data.clone(),
                 decryption_failed: stream.decryption_failed,
             }))
         }
@@ -5486,7 +5486,7 @@ fn build_form(
     );
     Ok(Object::Stream(Arc::new(Stream {
         dict,
-        data: Arc::from(form.content.as_slice()),
+        data: pdf_syntax::SharedBytes::from(form.content.as_slice()),
         decryption_failed: false,
     })))
 }
@@ -5575,7 +5575,7 @@ fn build_cleared_image(
     );
     Ok(Object::Stream(Arc::new(Stream {
         dict,
-        data: Arc::from(image.encoded.as_slice()),
+        data: pdf_syntax::SharedBytes::from(image.encoded.as_slice()),
         decryption_failed: false,
     })))
 }
@@ -5782,7 +5782,7 @@ fn add_raw_stream(
     assembly
         .add(Object::Stream(Arc::new(Stream {
             dict,
-            data: Arc::from(data),
+            data: pdf_syntax::SharedBytes::from(data),
             decryption_failed: false,
         })))
         .map_err(|error| Refusal::Assembly(error.to_string()))

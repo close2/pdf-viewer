@@ -71,7 +71,7 @@ pub(super) fn measured_marks(
         Name::new(&b"Contents"[..]),
         Object::Stream(Arc::new(Stream {
             dict: length,
-            data: Arc::from(content.as_slice()),
+            data: pdf_syntax::SharedBytes::from(content.as_slice()),
             decryption_failed: false,
         })),
     );

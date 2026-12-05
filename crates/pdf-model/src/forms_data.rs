@@ -1272,7 +1272,7 @@ fn carry(
             let dict = carry_dictionary(document, &stream.dict, budget, depth)?;
             Some(Object::Stream(std::sync::Arc::new(pdf_syntax::Stream {
                 dict,
-                data: std::sync::Arc::clone(&stream.data),
+                data: stream.data.clone(),
                 decryption_failed: false,
             })))
         }

@@ -55,7 +55,10 @@ use std::fs::File;
 use std::io::{self, Read as _};
 use std::ops::Range;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::shared_bytes::SharedBytes;
 
 /// The bytes a document was opened from: held once in memory, or open on disk.
 ///
@@ -96,8 +99,12 @@ struct OnDisk {
     /// the contract — a document is a function of its bytes, and bytes that change are another
     /// document — and neither is a panic or an abort.
     length: usize,
-    /// The whole file, once something needed it whole. See [`FileBytes::whole`].
-    whole: OnceLock<Vec<u8>>,
+    /// The whole file, once something needed it whole. See [`FileBytes::whole`]. Behind an `Arc`
+    /// so that a stream read from it is a view of it (ADR 4593).
+    whole: OnceLock<Arc<Vec<u8>>>,
+    /// How many bytes of stream data have been copied out of windows of this file, which is what
+    /// [`FileBytes::charge_copied`] counts against the file's length.
+    copied: AtomicUsize,
     /// The first read that did not deliver what was asked for, kept so a host can ask.
     failure: Mutex<Option<ReadFailure>>,
     /// Serialises reads on a platform whose positional read moves the file's cursor.
@@ -169,6 +176,7 @@ impl FileBytes {
                 file,
                 length,
                 whole: OnceLock::new(),
+                copied: AtomicUsize::new(0),
                 failure: Mutex::new(None),
                 #[cfg(not(unix))]
                 cursor: Mutex::new(()),
@@ -333,6 +341,59 @@ impl FileBytes {
         }
     }
 
+    /// The bytes from `offset` to this handle's end as a view of the buffer that holds them —
+    /// the same memory [`Self::parse_from`] hands a reader from that offset — or `None` for a
+    /// file on disk that nothing has read whole, whose readers are given windows instead.
+    ///
+    /// What a parser is given through [`crate::Parser::sharing`], so that a stream's data is a
+    /// range of the file rather than a copy of it (ISO 32000-2 §7.3.8.1; ADR 4593).
+    pub(crate) fn shared_from(&self, offset: usize) -> Option<SharedBytes> {
+        match &self.0 {
+            Held::Owned(bytes) => Some(SharedBytes::of_vector(
+                Arc::clone(bytes),
+                offset..bytes.len(),
+            )),
+            Held::Shared(bytes) => Some(SharedBytes::of_slice(
+                Arc::clone(bytes),
+                offset..bytes.len(),
+            )),
+            Held::OnDisk(disk, length) => disk
+                .whole
+                .get()
+                .map(|whole| SharedBytes::of_vector(Arc::clone(whole), offset..*length)),
+        }
+    }
+
+    /// Counts `bytes` of stream data copied out of a window of a file on disk, and reads the
+    /// file whole once the copies come to more than its length (ADR 4593).
+    ///
+    /// **The file's length is the bound, and no valid file reaches it.** §7.3.8.1 places each
+    /// stream's data between its own keywords, so the streams of a valid file are disjoint and
+    /// their copies sum to less than the file; only extents that overlap — k objects placed
+    /// inside one payload, each running to the same end (review 2490's N12) — sum past it. Past
+    /// it, one copy of the whole file is what every later stream views, so what a hostile file
+    /// can make this reader hold is about twice its length plus the copies under the bound,
+    /// rather than its length k times. A file held in memory is viewed from the start and is
+    /// never charged. Where the process cannot hold the file whole, [`Self::whole`]'s refusal
+    /// leaves the copies as they were, which are still the file's bytes.
+    pub(crate) fn charge_copied(&self, bytes: usize) {
+        let Held::OnDisk(disk, _) = &self.0 else {
+            return;
+        };
+        if disk.whole.get().is_some() {
+            return;
+        }
+        let copied = disk
+            .copied
+            .fetch_add(bytes, Ordering::Relaxed)
+            .saturating_add(bytes);
+        if copied > disk.length {
+            // The refusal is `NoRoom`, already the answer `whole` gives every reader that asks;
+            // nothing here depends on the copy, so a refusal changes only what is held.
+            let _ = disk.whole();
+        }
+    }
+
     /// The first read of the file on disk that did not deliver what was asked for, if any.
     ///
     /// Always `None` for a file held in memory. A host that wants to know whether a document
@@ -377,6 +438,14 @@ impl FileBytes {
             Held::Shared(bytes) => return read(bytes.get(offset..).unwrap_or_default(), false).0,
             Held::OnDisk(disk, length) => (disk, *length),
         };
+        // A file something already read whole is read from that copy, and never a window again:
+        // the bytes are the same, and a stream read from them is then a view (ADR 4593).
+        if let Some(whole) = disk.whole.get() {
+            // not a repair: the handle's length and the offset clipped to the bytes read, as a
+            // whole file's reader clips them, not a value the file states.
+            let held = whole.get(..held.min(whole.len())).unwrap_or_default();
+            return read(held.get(offset..).unwrap_or_default(), false).0;
+        }
         let Some(remaining) = held.checked_sub(offset).filter(|rest| *rest > 0) else {
             return read(&[], false).0;
         };
@@ -449,7 +518,7 @@ impl OnDisk {
     /// The whole file, read once. See [`FileBytes::whole`].
     fn whole(&self) -> Result<&[u8], NoRoom> {
         if let Some(bytes) = self.whole.get() {
-            return Ok(bytes);
+            return Ok(bytes.as_slice());
         }
         let mut bytes = hold(self.length as u64)?;
         let mut reader = Positional { disk: self, at: 0 };
@@ -461,10 +530,13 @@ impl OnDisk {
         }
         // Two threads asking at once each read the file; the first to finish is kept and the
         // other's copy is dropped, which costs one read and never a wrong answer.
-        let _ = self.whole.set(bytes);
-        self.whole.get().map(Vec::as_slice).ok_or(NoRoom {
-            length: self.length as u64,
-        })
+        let _ = self.whole.set(Arc::new(bytes));
+        self.whole
+            .get()
+            .map(|bytes| bytes.as_slice())
+            .ok_or(NoRoom {
+                length: self.length as u64,
+            })
     }
 
     /// Keeps the first failure, which is the one that explains every short read after it.

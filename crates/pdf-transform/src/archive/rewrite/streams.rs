@@ -404,7 +404,7 @@ impl Rewriter<'_> {
         if changed {
             return Rewritten::Changed(Object::Stream(std::sync::Arc::new(Stream {
                 dict,
-                data: std::sync::Arc::clone(&stream.data),
+                data: stream.data.clone(),
                 decryption_failed: stream.decryption_failed,
             })));
         }
@@ -451,7 +451,7 @@ impl Rewriter<'_> {
         self.rewrite_xobject(&mut dict, applied);
         Object::Stream(std::sync::Arc::new(Stream {
             dict,
-            data: std::sync::Arc::clone(&written.data),
+            data: written.data.clone(),
             decryption_failed: written.decryption_failed,
         }))
     }
@@ -632,7 +632,7 @@ pub(in crate::archive) fn each_stage_in_front_of_the_codec(
     mut each: impl FnMut(&[u8], Option<pdf_syntax::Damage>),
 ) -> Result<std::sync::Arc<[u8]>, pdf_syntax::FilterRefusal> {
     let chain = chain_of(document, &stream.dict);
-    let mut data: std::sync::Arc<[u8]> = std::sync::Arc::clone(&stream.data);
+    let mut data: std::sync::Arc<[u8]> = stream.data.to_arc();
     for (index, filter) in chain.iter().enumerate().take(decoded_stages(&chain)) {
         let stage = pdf_syntax::filter::decode_with_parms_reported(
             filter,

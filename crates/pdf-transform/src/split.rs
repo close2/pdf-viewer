@@ -357,7 +357,7 @@ impl Piece<'_> {
                 };
                 Object::Stream(Arc::new(Stream {
                     dict,
-                    data: Arc::clone(&stream.data),
+                    data: stream.data.clone(),
                     decryption_failed: stream.decryption_failed,
                 }))
             }

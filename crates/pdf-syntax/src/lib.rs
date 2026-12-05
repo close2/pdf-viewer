@@ -37,6 +37,7 @@ pub mod object;
 pub mod parser;
 pub mod repair;
 pub mod serialize;
+pub mod shared_bytes;
 pub mod text_string;
 pub mod tree;
 pub mod version;
@@ -64,6 +65,7 @@ pub use serialize::{
     Access, Assembly, AssemblyError, Entropy, Form, ObjectStreams, Options, Protection,
     SerializeError, Streams, SystemEntropy, Written, serialize, serialize_encrypted,
 };
+pub use shared_bytes::SharedBytes;
 pub use text_string::{
     is_text_string, pdf_doc_encoded_string, text_string, text_string_languages, text_string_noting,
 };

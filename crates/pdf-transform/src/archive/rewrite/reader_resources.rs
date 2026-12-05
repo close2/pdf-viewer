@@ -70,7 +70,7 @@ impl Rewriter<'_> {
         );
         Object::Stream(std::sync::Arc::new(Stream {
             dict,
-            data: std::sync::Arc::clone(&stream.data),
+            data: stream.data.clone(),
             decryption_failed: stream.decryption_failed,
         }))
     }

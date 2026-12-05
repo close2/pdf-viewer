@@ -25,6 +25,7 @@ use crate::filter::{Decoded, FilterRefusal};
 use crate::object::{Dictionary, Object};
 use crate::parser::Limits;
 use crate::repair::{Cut, Repair, RepairClass, RepairLog, Site};
+use crate::shared_bytes::SharedBytes;
 use crate::xref::XrefTable;
 
 mod cache;
@@ -709,7 +710,7 @@ struct Pumpable {
 #[derive(Debug, Clone)]
 pub struct Decoding {
     /// The encoded bytes, which are half the key and the whole of its identity argument.
-    encoded: Arc<[u8]>,
+    encoded: SharedBytes,
     /// §7.4's filter chain with its parameters, which is the other half.
     chain: Vec<(Vec<u8>, Option<Dictionary>)>,
 }
@@ -886,7 +887,7 @@ mod tests {
             }
             Stream {
                 dict,
-                data: Arc::from(b"1 0 0 1 0 0 cm".as_slice()),
+                data: b"1 0 0 1 0 0 cm".into(),
                 decryption_failed: false,
             }
         };
@@ -926,7 +927,7 @@ mod tests {
     }
 
     /// A stream carrying `encoded` under the named filters, and nothing else.
-    fn hex_stream(encoded: &Arc<[u8]>, filters: &[&str]) -> Stream {
+    fn hex_stream(encoded: &SharedBytes, filters: &[&str]) -> Stream {
         let mut dict = Dictionary::new();
         let named = |name: &str| Object::Name(Name::new(name.as_bytes().to_vec()));
         dict.insert(
@@ -938,7 +939,7 @@ mod tests {
         );
         Stream {
             dict,
-            data: Arc::clone(encoded),
+            data: encoded.clone(),
             decryption_failed: false,
         }
     }
@@ -947,7 +948,7 @@ mod tests {
     #[test]
     fn a_stream_decoded_twice_is_decoded_once() {
         let document = Document::empty();
-        let encoded: Arc<[u8]> = Arc::from(b"414243>".as_slice());
+        let encoded = SharedBytes::from(b"414243>".as_slice());
         let stream = hex_stream(&encoded, &["ASCIIHexDecode"]);
 
         let first = document.decoded_stream_data(&stream).expect("hex decodes");
@@ -971,7 +972,7 @@ mod tests {
     #[test]
     fn the_same_bytes_under_a_different_chain_are_a_different_decode() {
         let document = Document::empty();
-        let encoded: Arc<[u8]> = Arc::from(b"3431343234333e>".as_slice());
+        let encoded = SharedBytes::from(b"3431343234333e>".as_slice());
         let once = hex_stream(&encoded, &["ASCIIHexDecode"]);
         let twice = hex_stream(&encoded, &["ASCIIHexDecode", "ASCIIHexDecode"]);
 
@@ -995,7 +996,7 @@ mod tests {
     #[test]
     fn an_images_chain_in_front_of_its_codec_is_decoded_once() {
         let document = Document::empty();
-        let encoded: Arc<[u8]> = Arc::from(b"414243>".as_slice());
+        let encoded = SharedBytes::from(b"414243>".as_slice());
         let stream = hex_stream(&encoded, &["ASCIIHexDecode", "DCTDecode"]);
 
         let first = document.image_stream(&stream).expect("the hex stage runs");
@@ -1015,7 +1016,7 @@ mod tests {
     #[test]
     fn an_image_with_nothing_in_front_of_its_codec_holds_nothing() {
         let document = Document::empty();
-        let encoded: Arc<[u8]> = Arc::from(b"\xff\xd8\xff".as_slice());
+        let encoded = SharedBytes::from(b"\xff\xd8\xff".as_slice());
         let stream = hex_stream(&encoded, &["DCTDecode"]);
 
         for _ in 0..3 {
@@ -1036,7 +1037,7 @@ mod tests {
     #[test]
     fn an_images_prefix_is_not_the_whole_chains_answer() {
         let document = Document::empty();
-        let encoded: Arc<[u8]> = Arc::from(b"414243>".as_slice());
+        let encoded = SharedBytes::from(b"414243>".as_slice());
         let stream = hex_stream(&encoded, &["ASCIIHexDecode", "DCTDecode"]);
 
         assert_eq!(
@@ -1057,7 +1058,7 @@ mod tests {
     #[test]
     fn an_images_codec_is_read_rather_than_run() {
         let document = Document::empty();
-        let encoded: Arc<[u8]> = Arc::from(b"414243>".as_slice());
+        let encoded = SharedBytes::from(b"414243>".as_slice());
 
         let coded = hex_stream(&encoded, &["ASCIIHexDecode", "DCTDecode"]);
         assert_eq!(
@@ -1092,7 +1093,7 @@ mod tests {
         let document = Document::empty();
         for index in 0..64_u8 {
             let hex = format!("{index:02X}{index:02X}{index:02X}>");
-            let encoded: Arc<[u8]> = Arc::from(hex.as_bytes());
+            let encoded = SharedBytes::from(hex.as_bytes());
             let stream = hex_stream(&encoded, &["ASCIIHexDecode"]);
             let decoded = document.decoded_stream_data(&stream).expect("hex decodes");
             assert_eq!(
@@ -1117,7 +1118,8 @@ mod tests {
         // that would have to be re-derived whenever the entry gains a field.
         let one = size_of::<DecodedEntry>().saturating_add(10);
         let mut cache = DecodedStreams::with_budget(one * 2 + 5);
-        let (first, second, third) = (bytes(5), bytes(5), bytes(5));
+        let shared = |size: usize| SharedBytes::from(vec![b'x'; size]);
+        let (first, second, third) = (shared(5), shared(5), shared(5));
         cache.put(&first, chain("A"), &whole(5));
         cache.put(&second, chain("A"), &whole(5));
         assert!(cache.get(&first, &chain("A"), usize::MAX).is_some());
@@ -1147,7 +1149,8 @@ mod tests {
             damage: None,
         };
         let mut cache = DecodedStreams::with_budget(size_of::<DecodedEntry>() + 15);
-        let (small, large) = (bytes(5), bytes(5));
+        let shared = |size: usize| SharedBytes::from(vec![b'x'; size]);
+        let (small, large) = (shared(5), shared(5));
         cache.put(&small, chain.clone(), &whole(5));
         cache.put(&large, chain.clone(), &whole(30));
         assert!(
@@ -1177,7 +1180,7 @@ mod tests {
         let document = Document::around(FileBytes::default(), XrefTable::default(), limits);
         // §7.4.5's run: a length byte above 128 repeats the byte after it 257 − length times,
         // and 128 is the end of data. Seven bytes out of three, which is four too many.
-        let encoded: Arc<[u8]> = Arc::from([0xFA, b'x', 0x80].as_slice());
+        let encoded = SharedBytes::from([0xFA, b'x', 0x80].as_slice());
         let stream = hex_stream(&encoded, &["RunLengthDecode"]);
 
         let first = document.decoded_stream_data_reported(&stream);
@@ -1211,7 +1214,7 @@ mod tests {
     #[test]
     fn a_refusal_under_a_tighter_bound_is_not_an_answer_under_a_looser_one() {
         let chain = vec![(b"ASCIIHexDecode".to_vec(), None)];
-        let encoded: Arc<[u8]> = Arc::from(b"41424344>".as_slice());
+        let encoded = SharedBytes::from(b"41424344>".as_slice());
         let refusal = StreamRefusal::Filter {
             name: "ASCIIHexDecode".to_owned(),
             why: FilterRefusal::TooLarge { limit: 2 },
@@ -1244,7 +1247,7 @@ mod tests {
     #[test]
     fn the_routing_question_answers_under_its_bound_and_moves_neither_tally() {
         let chain = vec![(b"FlateDecode".to_vec(), None)];
-        let encoded: Arc<[u8]> = Arc::from(b"xxxxxxxx".as_slice());
+        let encoded = SharedBytes::from(b"xxxxxxxx".as_slice());
         let refusal = StreamRefusal::Filter {
             name: "FlateDecode".to_owned(),
             why: FilterRefusal::TooLarge { limit: 8 },
@@ -1290,7 +1293,7 @@ mod tests {
     #[test]
     fn the_routing_question_answers_only_for_a_bound() {
         let chain = vec![(b"FlateDecode".to_vec(), None)];
-        let encoded: Arc<[u8]> = Arc::from(b"xxxxxxxx".as_slice());
+        let encoded = SharedBytes::from(b"xxxxxxxx".as_slice());
         let mut cache = DecodedStreams::with_budget(DECODED_BUDGET);
         cache.refuse(&encoded, chain.clone(), &StreamRefusal::DecryptionFailed, 8);
         assert_eq!(cache.nothing_under(&encoded, &chain, 8), None);
