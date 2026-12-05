@@ -364,7 +364,7 @@ mod tests {
         }
         Arc::new(Stream {
             dict,
-            data: Arc::from(&[0u8, 85, 170, 255][..]),
+            data: pdf_syntax::SharedBytes::from(&[0u8, 85, 170, 255][..]),
             decryption_failed: false,
         })
     }

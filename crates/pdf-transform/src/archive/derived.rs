@@ -406,7 +406,7 @@ impl Importer<'_> {
             Object::Dictionary(dict) => Object::Dictionary(self.dictionary(dict)?),
             Object::Stream(stream) => Object::Stream(Arc::new(Stream {
                 dict: self.dictionary(&stream.dict)?,
-                data: Arc::clone(&stream.data),
+                data: stream.data.clone(),
                 decryption_failed: stream.decryption_failed,
             })),
             other => other.clone(),

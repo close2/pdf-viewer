@@ -289,7 +289,7 @@ fn with_own_crypt_filter(encrypted: &[u8]) -> Vec<u8> {
     );
     let replacement = Object::Stream(std::sync::Arc::new(Stream {
         dict,
-        data: std::sync::Arc::clone(&held.data),
+        data: held.data.clone(),
         decryption_failed: false,
     }));
     let updated = pdf_syntax::write::incremental_update(

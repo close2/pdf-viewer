@@ -380,7 +380,7 @@ fn streams_numbered(
                     id,
                     Object::Stream(std::sync::Arc::new(Stream {
                         dict,
-                        data: std::sync::Arc::clone(&stream.data),
+                        data: stream.data.clone(),
                         decryption_failed: false,
                     })),
                 ));
@@ -418,7 +418,7 @@ fn streams_numbered(
     match form {
         Object::Stream(stream) => Ok(Object::Stream(std::sync::Arc::new(Stream {
             dict: entries(document, spare, written, &stream.dict)?,
-            data: std::sync::Arc::clone(&stream.data),
+            data: stream.data.clone(),
             decryption_failed: stream.decryption_failed,
         }))),
         other => Ok(other),

@@ -167,7 +167,9 @@ fn named_space_image() -> Arc<Stream> {
             ("BitsPerComponent", Object::Integer(8)),
             ("ColorSpace", name("CS0")),
         ]),
-        data: Arc::from([10, 200, 30, 40, 90, 250, 120, 5, 60, 210, 15, 170].as_slice()),
+        data: pdf_syntax::SharedBytes::from(
+            [10, 200, 30, 40, 90, 250, 120, 5, 60, 210, 15, 170].as_slice(),
+        ),
         decryption_failed: false,
     })
 }
@@ -183,7 +185,7 @@ fn stencil() -> Arc<Stream> {
             ("ImageMask", Object::Boolean(true)),
         ]),
         // One row to a byte, `1 0` over `0 1`: §8.9.3 starts every row on a byte boundary.
-        data: Arc::from([0b1000_0000, 0b0100_0000].as_slice()),
+        data: pdf_syntax::SharedBytes::from([0b1000_0000, 0b0100_0000].as_slice()),
         decryption_failed: false,
     })
 }
@@ -307,7 +309,9 @@ fn a_stream_cannot_inherit_the_raster_of_one_whose_allocation_it_reuses() {
             dict: named_space_image().dict.clone(),
             // A different picture every round, so an answer from a previous round is not
             // merely a suspicious pointer but the wrong samples.
-            data: Arc::from([round, 200, 30, 40, 90, 250, 120, 5, 60, 210, 15, 170].as_slice()),
+            data: pdf_syntax::SharedBytes::from(
+                [round, 200, 30, 40, 90, 250, 120, 5, 60, 210, 15, 170].as_slice(),
+            ),
             decryption_failed: false,
         });
         let through_the_cache = cached(
@@ -393,7 +397,7 @@ fn two_inline_images_do_not_share_a_raster() {
     let first_stream = named_space_image();
     let second_stream = Arc::new(Stream {
         dict: first_stream.dict.clone(),
-        data: Arc::from([99, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].as_slice()),
+        data: pdf_syntax::SharedBytes::from([99, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].as_slice()),
         decryption_failed: false,
     });
 

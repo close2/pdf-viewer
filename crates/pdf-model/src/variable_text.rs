@@ -1235,11 +1235,11 @@ fn machine_font(
     if cff {
         let mut file = Dictionary::new();
         file.insert(key(b"Subtype"), name(b"OpenType"));
-        descriptor.insert(key(b"FontFile3"), stream(file, program.clone()));
+        descriptor.insert(key(b"FontFile3"), stream(file, program.clone().into()));
     } else {
         descriptor.insert(
             key(b"FontFile2"),
-            stream(Dictionary::new(), program.clone()),
+            stream(Dictionary::new(), program.clone().into()),
         );
     }
 
@@ -1906,7 +1906,7 @@ fn deflated(mut dict: Dictionary, data: &[u8]) -> Object {
 }
 
 /// A stream object held directly in the dictionary that uses it, its `/Length` stated.
-fn stream(mut dict: Dictionary, data: std::sync::Arc<[u8]>) -> Object {
+fn stream(mut dict: Dictionary, data: pdf_syntax::SharedBytes) -> Object {
     dict.insert(
         pdf_syntax::Name::new(b"Length".to_vec()),
         Object::Integer(i64::try_from(data.len()).unwrap_or(i64::MAX)),

@@ -2177,7 +2177,7 @@ fn stream(mut dict: Dictionary, data: Vec<u8>) -> Object {
     );
     Object::Stream(Arc::new(Stream {
         dict,
-        data: Arc::from(data),
+        data: pdf_syntax::SharedBytes::from(data),
         decryption_failed: false,
     }))
 }

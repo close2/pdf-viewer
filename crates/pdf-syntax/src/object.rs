@@ -16,6 +16,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use crate::shared_bytes::SharedBytes;
+
 /// An object number and generation, identifying an indirect object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ObjectId {
@@ -320,8 +322,10 @@ impl Dictionary {
 pub struct Stream {
     /// The stream dictionary.
     pub dict: Dictionary,
-    /// The raw bytes between `stream` and `endstream`.
-    pub data: Arc<[u8]>,
+    /// The raw bytes between `stream` and `endstream`: a view of the file where the file is held
+    /// in memory, so that streams whose extents overlap hold its bytes once (ISO 32000-2 §7.3.8.1;
+    /// ADR 4593).
+    pub data: SharedBytes,
     /// True when the document is encrypted and this stream's data could not be decrypted,
     /// in which case [`Self::data`] is empty rather than ciphertext.
     ///

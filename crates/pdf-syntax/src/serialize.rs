@@ -878,7 +878,7 @@ impl<'a> Assembly<'a> {
                     {
                         Object::Stream(std::sync::Arc::new(Stream {
                             dict: carried_stream_dictionary(document, &stream.dict),
-                            data: std::sync::Arc::clone(&stream.data),
+                            data: stream.data.clone(),
                             decryption_failed: stream.decryption_failed,
                         }))
                     }
@@ -960,7 +960,7 @@ impl<'a> Assembly<'a> {
             }
             Object::Stream(stream) => Object::Stream(std::sync::Arc::new(Stream {
                 dict: self.renumber_dictionary(&stream.dict, from, depth, tally),
-                data: std::sync::Arc::clone(&stream.data),
+                data: stream.data.clone(),
                 decryption_failed: stream.decryption_failed,
             })),
             other => other.clone(),
@@ -2068,7 +2068,7 @@ fn recompressed(
     }
     let parms = parms_objects(&renumbered.dict, names.len())?;
 
-    let mut data: std::sync::Arc<[u8]> = std::sync::Arc::clone(&source.data);
+    let mut data: std::sync::Arc<[u8]> = source.data.to_arc();
     let mut stop = chain.len();
     let mut budget = crate::filter::ChainBudget::new(document.limits());
     for (index, (filter, stage_parms)) in chain.iter().enumerate() {

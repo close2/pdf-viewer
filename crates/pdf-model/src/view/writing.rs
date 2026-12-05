@@ -1875,7 +1875,7 @@ fn promote_streams(update: &mut Update, value: Object) -> Object {
                 id,
                 Object::Stream(std::sync::Arc::new(pdf_syntax::Stream {
                     dict,
-                    data: std::sync::Arc::clone(&stream.data),
+                    data: stream.data.clone(),
                     decryption_failed: false,
                 })),
             );

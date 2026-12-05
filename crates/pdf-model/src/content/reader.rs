@@ -178,7 +178,7 @@ enum Nested {
     Windowed {
         /// The encoded bytes, which is what the document already holds: a [`pdf_syntax::Pump`]
         /// takes its input from the stream object rather than copying it.
-        data: Arc<[u8]>,
+        data: pdf_syntax::SharedBytes,
         /// Which filter a fresh pump is to run, decided once by the document rather than
         /// re-derived per read.
         pumping: Pumping,
@@ -219,7 +219,7 @@ impl NestedContent {
                 damage: decoded.damage,
             },
             StreamSource::Pumped { pump, decoding } => Nested::Windowed {
-                data: Arc::clone(&stream.data),
+                data: stream.data.clone(),
                 pumping: pump.pumping(),
                 filters: filter_names(document, &stream.dict),
                 limit: document.limits().max_stream_len,
@@ -230,7 +230,7 @@ impl NestedContent {
         Ok(Self {
             detail,
             source,
-            identity: Some(Arc::as_ptr(&stream.data).cast::<u8>().addr()),
+            identity: Some(stream.data.as_ptr().addr()),
         })
     }
 
@@ -254,8 +254,9 @@ impl NestedContent {
     /// holds for it, or `None` for bytes this program assembled.
     ///
     /// [`Document::get`] loads an object once and hands out clones of what it cached, so every
-    /// route that reaches one stream object shares one allocation of its data, and two stream
-    /// objects never share one. That makes the address an identity for the lifetime of the
+    /// route that reaches one stream object shares one view of its data, and two stream objects
+    /// share a first byte only where the file places both at the same bytes, which makes them
+    /// one stream's content (ADR 4593). That makes the address an identity for the lifetime of the
     /// document without a reference being threaded through the five callers, each of which
     /// reached its stream by a different path. Only the interpreter's nesting bound asks it,
     /// and only for its sentence (ADR 1411).
@@ -299,7 +300,7 @@ impl NestedContent {
             } => ContentReader {
                 held: Held::Window(Box::new(Window::single(
                     pumping.clone(),
-                    Arc::clone(data),
+                    data.clone(),
                     filters.clone(),
                     *limit,
                 ))),
@@ -936,7 +937,12 @@ impl Window {
     /// so the issues this window raises are translated by the interpreter into the vocabulary
     /// the four are reported in, and never reach a page's own `/Contents` report. See
     /// `Interpreter::run`.
-    fn single(pumping: Pumping, data: Arc<[u8]>, filters: Vec<String>, limit: usize) -> Self {
+    fn single(
+        pumping: Pumping,
+        data: pdf_syntax::SharedBytes,
+        filters: Vec<String>,
+        limit: usize,
+    ) -> Self {
         let mut window = Self::new(limit);
         window.shape = Shape::SelfContained;
         window.parts.push(Part {

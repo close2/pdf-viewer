@@ -23,6 +23,7 @@
 //! chose to draw.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
@@ -40,6 +41,49 @@ const PICTURE_HEIGHT: i32 = 140;
 /// What one row needs, once the host has decoded it.
 pub(crate) type Row = Rc<Held<gdk::MemoryTexture>>;
 
+/// The host's answer for one row.
+pub(crate) enum Answer {
+    /// The row's label and miniature.
+    Row(Row),
+    /// The host is held by a command, and can answer once it is free.
+    Busy,
+    /// The host is gone, and no answer will come.
+    Gone,
+}
+
+/// The first wait between asking a busy host again, after the one retry the idle queue makes.
+///
+/// One frame at sixty a second: a row asked again inside the frame it was first drawn in is drawn
+/// with its picture before a reader could see it without one.
+const FIRST_WAIT: Duration = Duration::from_millis(16);
+
+/// The longest wait between asking a busy host again.
+///
+/// A choice, and what it buys is stated in [`wait_before`]: a row whose host stays busy is asked
+/// once a second, which is a dozen wakeups a second for a screen of rows and nothing a processor
+/// notices, and its picture appears within a second of the host coming free.
+const LONGEST_WAIT: Duration = Duration::from_secs(1);
+
+/// How long to wait before asking a busy host for a row the `retry`th time, counting from zero:
+/// the idle queue for the first, then [`FIRST_WAIT`] doubled each time up to [`LONGEST_WAIT`].
+///
+/// **Bounded, because a host that never answers must not keep the main loop busy.** The host is
+/// held only inside a command, and the idle queue runs after a command unwinds, so the first retry
+/// is answered; but a command that runs a main loop of its own — a modal question asked inside it
+/// — dispatches the idle queue while it is still held, and a retry that re-queued itself on idle
+/// would then spin a processor for as long as the question stood open. Doubling to a ceiling costs
+/// a handful of wakeups to reach the ceiling and one a second after it, whatever the wait.
+fn wait_before(retry: u32) -> Option<Duration> {
+    let doublings = retry.checked_sub(1)?;
+    // not a repair: the doubling saturates at the ceiling, so a long wait costs nothing more.
+    Some(
+        2_u32
+            .checked_pow(doublings)
+            .and_then(|factor| FIRST_WAIT.checked_mul(factor))
+            .map_or(LONGEST_WAIT, |wait| wait.min(LONGEST_WAIT)),
+    )
+}
+
 /// A scrollable list of `count` pages.
 ///
 /// `row` is asked for a page's label and miniature the first time GTK binds that row, and `show` is
@@ -47,7 +91,7 @@ pub(crate) type Row = Rc<Held<gdk::MemoryTexture>>;
 /// neither keeps the window alive.
 pub(crate) fn page_list(
     count: usize,
-    row: &Rc<dyn Fn(usize) -> Option<Row>>,
+    row: &Rc<dyn Fn(usize) -> Answer>,
     show: &Rc<dyn Fn(usize)>,
 ) -> gtk4::Widget {
     let store = gio::ListStore::new::<glib::BoxedAnyObject>();
@@ -57,7 +101,7 @@ pub(crate) fn page_list(
 
     let factory = gtk4::SignalListItemFactory::new();
     let row = Rc::clone(row);
-    factory.connect_bind(move |_, item| bind(item, &row));
+    factory.connect_bind(move |_, item| bind(item, &row, 0));
 
     let selection = gtk4::SingleSelection::new(Some(store));
     selection.set_autoselect(false);
@@ -92,8 +136,10 @@ pub(crate) fn page_list(
 /// document arriving in a tab moves the view between notebook pages from inside a command, which
 /// lays out the list while the host is held, and a row answered then would keep no Table 31
 /// `/Thumb`. The retry is on the idle queue, which runs after the command has unwound, and only
-/// while the item still holds the same page (ADR 1303).
-fn bind(item: &glib::Object, row: &Rc<dyn Fn(usize) -> Option<Row>>) {
+/// while the item still holds the same page (ADR 1303); a host still busy then is asked again at
+/// the waits [`wait_before`] gives, and a host that is gone is not asked again (ADR 4594).
+/// `retry` counts the times this row has been asked again.
+fn bind(item: &glib::Object, row: &Rc<dyn Fn(usize) -> Answer>, retry: u32) {
     let Some(item) = item.downcast_ref::<gtk4::ListItem>() else {
         return;
     };
@@ -104,15 +150,28 @@ fn bind(item: &glib::Object, row: &Rc<dyn Fn(usize) -> Option<Row>>) {
     let column = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
     column.set_margin_top(4);
     column.set_margin_bottom(4);
-    let answered = row(index);
-    if answered.is_none() {
-        let (again, row) = (item.clone(), Rc::clone(row));
-        glib::idle_add_local_once(move || {
-            if index_of(&again) == Some(index) {
-                bind(again.upcast_ref(), &row);
+    let answered = match row(index) {
+        Answer::Row(answered) => Some(answered),
+        Answer::Busy => {
+            let (again, row) = (item.clone(), Rc::clone(row));
+            let next = retry.saturating_add(1);
+            let ask = move || {
+                if index_of(&again) == Some(index) {
+                    bind(again.upcast_ref(), &row, next);
+                }
+            };
+            match wait_before(retry) {
+                None => {
+                    glib::idle_add_local_once(ask);
+                }
+                Some(wait) => {
+                    glib::timeout_add_local_once(wait, ask);
+                }
             }
-        });
-    }
+            None
+        }
+        Answer::Gone => None,
+    };
     if let Some(texture) = answered.as_ref().and_then(|row| row.picture.as_ref()) {
         let picture = gtk4::Picture::for_paintable(texture);
         picture.set_size_request(-1, PICTURE_HEIGHT);
@@ -134,4 +193,35 @@ fn index_of(item: &gtk4::ListItem) -> Option<usize> {
     let held = item.item().and_downcast::<glib::BoxedAnyObject>()?;
     let index: usize = *held.borrow::<usize>();
     Some(index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The first retry is the idle queue's, the next waits a frame, and each after doubles to the
+    /// ceiling and stays there.
+    #[test]
+    fn a_busy_host_is_asked_again_at_doubling_waits_up_to_a_ceiling() {
+        assert_eq!(wait_before(0), None);
+        assert_eq!(wait_before(1), Some(FIRST_WAIT));
+        assert_eq!(wait_before(2), Some(FIRST_WAIT * 2));
+        assert_eq!(wait_before(3), Some(FIRST_WAIT * 4));
+        assert_eq!(wait_before(7), Some(LONGEST_WAIT));
+        assert_eq!(wait_before(u32::MAX), Some(LONGEST_WAIT));
+    }
+
+    /// A host that never answers costs a row a few wakeups and then one a second: an hour of it is
+    /// about 3 600, where a retry on the idle queue asked once per pass of the main loop for as
+    /// long as it ran.
+    #[test]
+    fn an_hour_of_a_host_that_never_answers_costs_a_row_one_wakeup_a_second() {
+        let hour = Duration::from_secs(3600);
+        let (mut waited, mut wakeups) = (Duration::ZERO, 0_u32);
+        while waited < hour {
+            waited += wait_before(wakeups).unwrap_or_default();
+            wakeups += 1;
+        }
+        assert!(wakeups <= 3600 + 8, "{wakeups} wakeups in an hour");
+    }
 }

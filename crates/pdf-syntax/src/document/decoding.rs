@@ -7,6 +7,7 @@ use crate::filter::Decoded;
 use crate::object::{Dictionary, Name, Object, Stream};
 use crate::parser::Limits;
 use crate::repair::{self, Site};
+use crate::shared_bytes::SharedBytes;
 
 impl Document {
     /// Returns a stream's decoded data.
@@ -81,12 +82,35 @@ impl Document {
         }
         if chain.is_empty() || self.states_no_data(stream) {
             return Ok(Decoded {
-                data: Arc::clone(&stream.data),
+                data: self.unfiltered(&stream.data),
                 damage: None,
             });
         }
 
         self.chain_over(&stream.data, chain, limits)
+    }
+
+    /// A stream's data with no filter to run, as the `Arc<[u8]>` a decode answers: the data
+    /// itself where it is a whole buffer, and otherwise one copy out of the file, kept in the
+    /// decoded memo so that a stream asked for again is not copied again (ADR 4593).
+    ///
+    /// The memo is what keeps a page that draws one unfiltered stream many times — a Type 3
+    /// glyph's procedure, a tiling's cell — at one copy per stream rather than one per draw.
+    pub(super) fn unfiltered(&self, data: &SharedBytes) -> Arc<[u8]> {
+        // A whole shared slice is handed out as it is, and a memo entry for it would hold the
+        // same bytes twice and charge them twice.
+        if let Some(whole) = data.whole_slice() {
+            return whole;
+        }
+        if let Some(Ok(held)) = write(&self.decoded).get(data, &[], usize::MAX) {
+            return held.data;
+        }
+        let decoded = Decoded {
+            data: data.to_arc(),
+            damage: None,
+        };
+        write(&self.decoded).put(data, Vec::new(), &decoded);
+        decoded.data
     }
 
     /// Runs one filter chain over one buffer, through [`super::cache::DecodedStreams`].
@@ -99,7 +123,8 @@ impl Document {
     /// The chain is passed by value because the memo keeps it: it is half of what identifies a
     /// decode, and [`super::cache::DecodedEntry::chain`] compares it on every hit.
     ///
-    /// **One entry per allocation, and a second chain over the same buffer replaces the first.**
+    /// **One entry per range of a buffer, and a second chain over the same range replaces the
+    /// first.**
     /// That is [`super::cache::DecodedStreams::held`]'s key rather than a decision made here, and no shipped
     /// path asks both of one stream: an image `XObject`'s bytes reach this by the image route
     /// and a font program's, an `ICCBased` profile's and a content stream's by the other.
@@ -107,7 +132,7 @@ impl Document {
     /// and leaves `/Filter` untouched, so its chain is equal and it *shares* the entry.
     pub(super) fn chain_over(
         &self,
-        encoded: &Arc<[u8]>,
+        encoded: &SharedBytes,
         chain: Vec<(Vec<u8>, Option<Dictionary>)>,
         limits: Limits,
     ) -> Result<Decoded, StreamRefusal> {
@@ -124,7 +149,9 @@ impl Document {
             return Err(StreamRefusal::Cut(cut));
         }
 
-        let mut data: Arc<[u8]> = Arc::clone(encoded);
+        // The first stage reads the encoded bytes where they are, a view of the file (ADR 4593);
+        // each later stage reads the one before's output.
+        let mut data: Option<Arc<[u8]>> = None;
         // The *first* damage in the chain is the one kept, because it is the one that caused
         // the rest: a stage fed a truncated prefix has no way to end well either, and naming
         // the last stage's complaint would describe the symptom rather than the file. A missing
@@ -133,9 +160,10 @@ impl Document {
         let mut refused = None;
         let mut budget = crate::filter::ChainBudget::new(limits);
         for (filter, parms) in &chain {
-            match budget.decode_stage(filter, &data, parms.as_ref()) {
+            // not a repair: no stage has run yet, so the first reads the encoded bytes themselves.
+            match budget.decode_stage(filter, data.as_deref().unwrap_or(encoded), parms.as_ref()) {
                 Ok(stage) => {
-                    data = stage.data;
+                    data = Some(stage.data);
                     damage = crate::filter::Damage::in_a_chain(damage, stage.damage);
                 }
                 Err(why) => {
@@ -183,7 +211,10 @@ impl Document {
         if damage.is_some() {
             self.record_repair(&repair::STREAM_DATA_DAMAGED, Site::WholeFile);
         }
-        let decoded = Decoded { data, damage };
+        let decoded = Decoded {
+            data: data.unwrap_or_else(|| encoded.to_arc()),
+            damage,
+        };
         write(&self.decoded).put(encoded, chain, &decoded);
         Ok(decoded)
     }

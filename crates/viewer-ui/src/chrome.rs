@@ -883,7 +883,7 @@ fn machine_face(bytes: Arc<[u8]>) -> Option<pdf_font::LoadedFont> {
         key("FontFile2"),
         Object::Stream(Arc::new(pdf_syntax::Stream {
             dict: stream,
-            data: bytes,
+            data: bytes.into(),
             decryption_failed: false,
         })),
     );

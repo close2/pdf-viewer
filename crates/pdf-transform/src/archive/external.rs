@@ -212,7 +212,11 @@ pub(super) fn embed(
 /// - **`/Length`** is restated, the table making it the number of bytes between the keywords;
 /// - the keys ISO 19005 forbids are removed, all four names of them
 ///   ([`pdf_archive::table::EXTERNAL_DATA_KEYS`]).
-fn embedded_stream(from: &Dictionary, held: &Arc<[u8]>, bytes: Option<Arc<[u8]>>) -> Object {
+fn embedded_stream(
+    from: &Dictionary,
+    held: &pdf_syntax::SharedBytes,
+    bytes: Option<Arc<[u8]>>,
+) -> Object {
     let mut dict = from.clone();
     let carried = bytes.is_some();
     if carried {
@@ -224,7 +228,7 @@ fn embedded_stream(from: &Dictionary, held: &Arc<[u8]>, bytes: Option<Arc<[u8]>>
     for key in pdf_archive::table::EXTERNAL_DATA_KEYS {
         dict.remove(key);
     }
-    let data = bytes.unwrap_or_else(|| Arc::clone(held));
+    let data = bytes.map_or_else(|| held.clone(), pdf_syntax::SharedBytes::from);
     if carried {
         dict.insert(
             Name::new(&b"Length"[..]),

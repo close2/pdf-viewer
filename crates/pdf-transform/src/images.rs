@@ -612,7 +612,7 @@ fn without_masks(stream: &Stream) -> Stream {
     dict.remove("Mask");
     Stream {
         dict,
-        data: Arc::clone(&stream.data),
+        data: stream.data.clone(),
         decryption_failed: stream.decryption_failed,
     }
 }

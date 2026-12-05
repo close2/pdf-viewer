@@ -2794,7 +2794,7 @@ fn renumber(assembly: &Assembly<'_>, value: &Object, depth: usize) -> Object {
         Object::Dictionary(dict) => Object::Dictionary(renumber_dictionary(assembly, dict, depth)),
         Object::Stream(stream) => Object::Stream(std::sync::Arc::new(Stream {
             dict: renumber_dictionary(assembly, &stream.dict, depth),
-            data: std::sync::Arc::clone(&stream.data),
+            data: stream.data.clone(),
             decryption_failed: stream.decryption_failed,
         })),
         other => other.clone(),
@@ -3668,7 +3668,7 @@ impl Rewriter<'_> {
         count(applied, Rewrite::ImageAlternatesAndOpi);
         Some(Object::Stream(std::sync::Arc::new(Stream {
             dict,
-            data: std::sync::Arc::clone(&stream.data),
+            data: stream.data.clone(),
             decryption_failed: stream.decryption_failed,
         })))
     }

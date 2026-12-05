@@ -1,8 +1,6 @@
 //! How a caller reads a stream's decoded bytes: all at once or through a resumable pump, and
 //! where an inline image's encoded data ends.
 
-use std::sync::Arc;
-
 use super::{Decoding, Document, Pumpable, StreamRefusal, StreamSource, write};
 use crate::filter::{EncodedExtent, FilterRefusal};
 use crate::object::{Dictionary, Object, Stream};
@@ -39,9 +37,9 @@ impl Document {
                 .map(StreamSource::Whole);
         };
         Ok(StreamSource::Pumped {
-            pump: crate::filter::Pump::new(pumping, Arc::clone(&stream.data)),
+            pump: crate::filter::Pump::new(pumping, stream.data.clone()),
             decoding: Decoding {
-                encoded: Arc::clone(&stream.data),
+                encoded: stream.data.clone(),
                 chain,
             },
         })
@@ -122,9 +120,9 @@ impl Document {
                 why: FilterRefusal::TooLarge { .. },
                 ..
             }) => Ok(StreamSource::Pumped {
-                pump: crate::filter::Pump::new(pumping, Arc::clone(&stream.data)),
+                pump: crate::filter::Pump::new(pumping, stream.data.clone()),
                 decoding: Decoding {
-                    encoded: Arc::clone(&stream.data),
+                    encoded: stream.data.clone(),
                     chain,
                 },
             }),

@@ -83,7 +83,7 @@ impl Producer {
             if !inflates && !matches!(filter, Object::Null) {
                 return None;
             }
-            parts.push((std::sync::Arc::clone(&stream.data), inflates));
+            parts.push((stream.data.to_arc(), inflates));
         }
         Some(Self {
             parts,

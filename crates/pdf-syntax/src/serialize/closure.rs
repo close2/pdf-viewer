@@ -191,7 +191,7 @@ pub fn in_output_numbering(assembly: &Assembly<'_>, value: &Object, depth: usize
         Object::Dictionary(dict) => Object::Dictionary(dictionary(dict)),
         Object::Stream(stream) => Object::Stream(Arc::new(Stream {
             dict: dictionary(&stream.dict),
-            data: Arc::clone(&stream.data),
+            data: stream.data.clone(),
             decryption_failed: stream.decryption_failed,
         })),
         other => other.clone(),

@@ -2184,7 +2184,7 @@ fn decode_direct(
     let parms = stream.dict.get("DecodeParms").unwrap_or(&Object::Null);
     let chain = crate::document::chain_of(filter, parms, Object::clone).ok()?;
 
-    let mut data = std::sync::Arc::clone(&stream.data);
+    let mut data = stream.data.to_arc();
     let mut budget = crate::filter::ChainBudget::new(limits);
     for (filter, parms) in &chain {
         let decoded = budget.decode_stage(filter, &data, parms.as_ref()).ok()?;

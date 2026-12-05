@@ -250,7 +250,7 @@ fn as_device_grey(mask: &Arc<Stream>) -> Arc<Stream> {
     );
     Arc::new(Stream {
         dict,
-        data: Arc::clone(&mask.data),
+        data: mask.data.clone(),
         decryption_failed: mask.decryption_failed,
     })
 }

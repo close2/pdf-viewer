@@ -18,6 +18,7 @@ use crate::error::{SyntaxError, SyntaxResult};
 use crate::lexer::{Lexer, Token};
 use crate::object::{Dictionary, Name, Object, ObjectId, Stream};
 use crate::repair::{self, Repair};
+use crate::shared_bytes::SharedBytes;
 
 /// Resource bounds applied while parsing.
 ///
@@ -125,6 +126,9 @@ pub struct Parser<'a> {
     /// and the end-of-line marker, which a conforming file never writes, and which were
     /// skipped. See [`Self::parse_stream_data`] for the recovery and ADR 1365 for its guard.
     stream_keyword_padding: Option<KeywordPadding>,
+    /// The buffer the input is a range of, where the caller holds one: a stream's data is then a
+    /// view of it rather than a copy (ISO 32000-2 §7.3.8.1; ADR 4593). See [`Self::sharing`].
+    shared: Option<SharedBytes>,
 }
 
 impl<'a> Parser<'a> {
@@ -151,6 +155,7 @@ impl<'a> Parser<'a> {
             depth: 0,
             stream_data_at: None,
             stream_keyword_padding: None,
+            shared: None,
         }
     }
 
@@ -163,7 +168,21 @@ impl<'a> Parser<'a> {
             depth: 0,
             stream_data_at: None,
             stream_keyword_padding: None,
+            shared: None,
         }
+    }
+
+    /// Reads each stream's data as a view of `buffer` where the input is a range of it, rather
+    /// than as a copy (ADR 4593).
+    ///
+    /// `buffer` is the bytes the input was sliced from — the same memory, which is checked where
+    /// each stream is cut, so a buffer that is not the input's own is never viewed and a stream
+    /// is then copied as it is without one. A reader that hands a parser a window of a file on
+    /// disk has no buffer to give, and its streams are copies of the window.
+    #[must_use]
+    pub fn sharing(mut self, buffer: SharedBytes) -> Self {
+        self.shared = Some(buffer);
+        self
     }
 
     /// Returns the current byte offset.
@@ -658,9 +677,16 @@ impl<'a> Parser<'a> {
             }
         }
 
+        // A view of the caller's buffer where the input is one of its ranges, so that k streams
+        // whose extents overlap hold the overlap once (review 2490's N12); a copy otherwise.
+        let data = self
+            .shared
+            .as_ref()
+            .and_then(|buffer| buffer.view_of(data))
+            .unwrap_or_else(|| SharedBytes::from(data));
         Ok(Object::Stream(Arc::new(Stream {
             dict,
-            data: Arc::from(data),
+            data,
             // Nothing here knows about encryption; `Document` sets this when it decrypts.
             decryption_failed: false,
         })))

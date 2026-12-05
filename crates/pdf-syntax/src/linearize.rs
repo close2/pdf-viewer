@@ -809,7 +809,7 @@ struct Rendered {
     /// `n 0 obj`, the value, and for a stream everything up to its data.
     head: Vec<u8>,
     /// A stream's data, carried as the assembly holds it.
-    data: Option<Arc<[u8]>>,
+    data: Option<crate::SharedBytes>,
     /// What follows the data.
     tail: &'static [u8],
 }
@@ -2785,7 +2785,7 @@ fn rendered_of(object: &Object, number: u32, tally: &mut Written) -> Rendered {
             head.extend_from_slice(b"\nstream\n");
             Rendered {
                 head,
-                data: Some(Arc::clone(&stream.data)),
+                data: Some(stream.data.clone()),
                 tail: b"\nendstream\nendobj\n",
             }
         }
@@ -2832,7 +2832,7 @@ fn remap(value: &Object, number_of: &[u32], depth: usize, tally: &mut Written) -
         Object::Dictionary(dict) => Object::Dictionary(remap_dict(dict, number_of, deeper, tally)),
         Object::Stream(stream) => Object::Stream(Arc::new(Stream {
             dict: remap_dict(&stream.dict, number_of, deeper, tally),
-            data: Arc::clone(&stream.data),
+            data: stream.data.clone(),
             decryption_failed: stream.decryption_failed,
         })),
         other => other.clone(),
@@ -3661,7 +3661,7 @@ mod tests {
     fn stream(entries: Vec<(&str, Object)>) -> Object {
         Object::Stream(Arc::new(Stream {
             dict: dict(entries),
-            data: Arc::from(&b"bytes"[..]),
+            data: b"bytes".into(),
             decryption_failed: false,
         }))
     }
