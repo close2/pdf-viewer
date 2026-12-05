@@ -790,7 +790,13 @@ mod tests {
     }
 
     /// The dialogue as `get_print_dialog` builds it — its capabilities, then the operation's
-    /// `create-custom-widget` and the tab it answered — and the loop turned until idle.
+    /// `create-custom-widget` and the tab it answered — and the loop turned until idle, or for
+    /// two seconds at most.
+    ///
+    /// **At most**, because `cargo test` runs the crate's window tests in one process and an
+    /// earlier test's window is still on the loop: its sources can keep the loop from ever being
+    /// idle, and an unbounded turn then never returns (ADR 4559). The dialogue's own work is
+    /// done in far less than the bound.
     fn the_dialogue(
         operation: &gtk4::PrintOperation,
     ) -> (gtk4::PrintUnixDialog, Option<gtk4::Widget>) {
@@ -802,7 +808,10 @@ mod tests {
         if let Some(tab) = &tab {
             dialog.add_custom_tab(tab, &gtk4::Label::new(Some("tab")));
         }
-        while glib::MainContext::default().iteration(false) {}
+        let started = std::time::Instant::now();
+        while glib::MainContext::default().iteration(false)
+            && started.elapsed() < std::time::Duration::from_secs(2)
+        {}
         (dialog, tab)
     }
 

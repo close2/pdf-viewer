@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use pdf_model::view::WidgetAppearances;
@@ -127,9 +126,7 @@ fn a_window_of(
         ReaderWords::default(),
     )
     .expect("the video document is on disk");
-    let app = gtk4::Application::new(None::<&str>, gio::ApplicationFlags::NON_UNIQUE);
-    app.register(None::<&gio::Cancellable>)
-        .expect("an application without a name registers locally");
+    let app = super::test_application::registered();
     let host = Host::open(&app, opening, Trace::off(Instant::now()));
     host.borrow_mut().resized(400, 400);
     let said = RefCell::new(Vec::new());
@@ -438,7 +435,7 @@ fn a_full_screen_window_goes_on_the_monitor_its_specifier_names_in_the_gtk_windo
 /// clip no end, its last picture held until it is stopped, so however slowly the loop turns the
 /// movie is still in its place when the condition is read; a clip stalled while it waited for its
 /// refused sound never was (ADR 4097).
-#[test]
+#[gtk4::test]
 fn a_movie_s_poster_is_held_up_until_it_plays_in_the_gtk_window() {
     let document = temporary("poster.pdf");
     let (host, _) = a_window_of(&document, 8, |clip| {
