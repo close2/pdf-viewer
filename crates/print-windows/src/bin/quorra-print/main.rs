@@ -9,8 +9,10 @@
 //! the reader's level (ADR 4512), written by `print-job` as one XPS package, and handed to the
 //! named or the default queue — or, under `--dry-run OUT`, written to a file on any system. The
 //! report goes to standard output; the exit status is RFC 0017 section 4.2's, and for several documents
-//! the largest of theirs. `--choose` and the other options RFC 0017 section 6 places in a later phase answer
-//! status 9 and name the phase, rather than printing as though they had been honoured.
+//! the largest of theirs. `--choose` opens the system's print dialog first (ADR 4541), `--wait`
+//! follows each job in the queue (ADR 4543), and `--password-stdin` reads §7.6's password from
+//! standard input (ADR 4544). The options RFC 0017 section 6 places in a later phase answer status
+//! 9 and name the phase, rather than printing as though they had been honoured.
 //!
 //! This program holds no `unsafe`: it reads the document, and every Windows call is the
 //! library's (`print_windows::spool` and the queue reads), which take only bytes this program
@@ -61,9 +63,20 @@ fn main() {
             std::process::exit(Status::NotBuilt.code());
         }
     };
+    let password = if options.password_stdin {
+        match read_password() {
+            Ok(password) => Some(password),
+            Err(error) => {
+                eprintln!("quorra-print: --password-stdin: standard input was not read: {error}");
+                std::process::exit(Status::Unopened.code());
+            }
+        }
+    } else {
+        None
+    };
     let mut worst = Status::Printed;
     for file in &options.files {
-        let outcome = job::run(file, &options);
+        let outcome = job::run(file, &options, password.as_ref());
         for line in &outcome.lines {
             println!("{line}");
         }
@@ -71,4 +84,17 @@ fn main() {
         worst = worst.max(outcome.status);
     }
     std::process::exit(worst.code());
+}
+
+/// §7.6.4.1's password, the first line of standard input without its line ending, read once for
+/// every document (ADR 4544). It never passes through the command line, where any process on the
+/// machine could read it. An empty input is the empty password, as a document with no user
+/// password is opened with.
+fn read_password() -> std::io::Result<viewer_core::Secret> {
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    // Cut in place, so the password is never copied into a second buffer.
+    let kept = line.trim_end_matches(['\n', '\r']).len();
+    line.truncate(kept);
+    Ok(viewer_core::Secret::from(line))
 }

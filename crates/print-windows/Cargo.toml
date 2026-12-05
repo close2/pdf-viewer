@@ -1,6 +1,6 @@
 [package]
 name = "print-windows"
-description = "Windows' print system for a print-job package: the queues, their defaults, and the Print Document Package API's silent print, behind one unsafe module (RFC 0017 section 4.1)."
+description = "Windows' print system for a print-job package: the queues, their defaults, the print dialog, and the Print Document Package API's print, behind one unsafe module (RFC 0017 section 4.1)."
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -25,20 +25,35 @@ thiserror.workspace = true
 
 [dev-dependencies]
 raster-compare.workspace = true
+# `--password-stdin`'s test encrypts a fixture with §7.6.4's standard security handler (ADR 4544).
+pdf-syntax.workspace = true
 
 # Microsoft's own bindings, for Windows alone (ADR 4525): the version the lock already holds for
-# `wgpu-hal`, `gpu-allocator` and `cpal`, and only the features whose calls `src/abi.rs` makes.
+# `wgpu-hal`, `gpu-allocator` and `cpal`, and only the features whose calls `src/abi/` makes —
+# the print dialog, its question and the job's status sink among them (ADRs 4541–4543).
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Printing",
+    "Win32_Graphics_Printing_PrintTicket",
+    "Win32_Security",
     "Win32_Storage_Packaging_Opc",
     "Win32_Storage_Xps",
     "Win32_Storage_Xps_Printing",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Variant",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_WindowsAndMessaging",
 ] }
+# The `implement` macro's expansion names this crate by its own name, so the status sink of
+# `--wait` (ADR 4543) needs it beside `windows`; it is the copy `windows` already depends on.
+windows-core = "0.62.2"
 
 [lints]
 workspace = true

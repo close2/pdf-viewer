@@ -1,5 +1,6 @@
-//! One document's silent job: read under the print intent, checked, written as XPS, checked
-//! again, and spooled or written to a file (RFC 0017 section 4.3's silent mode, ADR 4526).
+//! One document's job: read under the print intent, checked, written as XPS, checked again, and
+//! spooled or written to a file — silently (RFC 0017 section 4.3, ADR 4526), or after the system's
+//! print dialog under `--choose` (ADR 4541), and followed in the queue under `--wait` (ADR 4543).
 //!
 //! The order is the argument. Nothing reaches Windows before every check this tree can make has
 //! passed or the reader's level has said to print anyway: ADR 4340's check 1 on the print display
@@ -7,23 +8,25 @@
 //! text field's printed characters found again among the package's own glyph runs (ADR 4481). A
 //! loss goes through `print_job::job::decide` once for the whole job (ADR 4512).
 
-use std::fmt::Write as _;
-
 use pdf_model::restriction::Operation;
 use pdf_render::Rasterizer as _;
 use print_job::job::{Decision, Level, Loss, Mode};
-use print_windows::settings::{Chosen, choose};
-use print_windows::{Duplex, Paper};
+use print_windows::devmode::{Devmode, PaperSize, Seed, fallback_dpi};
+use print_windows::dialog::{Answer as DialogAnswer, chosen_ranges, offered_ranges};
+use print_windows::settings::{Chosen, Source, answered, choose};
+use print_windows::wait::Ended;
+use print_windows::{Duplex, JobTicket};
 use render_cpu::CpuRasterizer;
 use viewer_core::{
     Answer, Command, DocumentId, Event, PrintPage, Printing, Query, Rendered, RestrictionLevel,
-    RestrictionPolicy, RestrictionScope, Sheet, Viewer,
+    RestrictionPolicy, RestrictionScope, Secret, Sheet, Viewer,
 };
 
 use crate::options::Options;
 use crate::status::Status;
 
-/// The resolution fallback regions are drawn at where `--dpi` is absent: RFC 0017 section 2.3's column.
+/// The resolution fallback regions are drawn at where neither `--dpi` nor the printer states one:
+/// RFC 0017 section 2.3's column.
 const DPI: f32 = 300.0;
 
 /// The one document this viewer holds.
@@ -59,37 +62,78 @@ impl Outcome {
 /// Why a job stopped before it was delivered: its status and the report's last line.
 type Stop = (Status, String);
 
-/// Runs the job for `path` under `options`.
-pub(crate) fn run(path: &str, options: &Options) -> Outcome {
+/// Runs the job for `path` under `options`, with `password` from standard input where
+/// `--password-stdin` asked for one.
+pub(crate) fn run(path: &str, options: &Options, password: Option<&Secret>) -> Outcome {
     let mut outcome = Outcome::new();
     outcome.say(format!("document: {path}"));
     outcome.say(format!("confinement: {}", crate::CONFINEMENT));
-    match prepare(path, options, &mut outcome) {
-        Ok((ticket, package)) => deliver(path, options, &ticket.markup(), &package, outcome),
+    match prepare(path, options, password, &mut outcome) {
+        Ok(ready) => deliver(path, options, &ready, outcome),
         Err((status, line)) => outcome.end(status, line),
     }
 }
 
-/// Everything before the package leaves this program: the document read under the print intent,
-/// its pages, the package written and checked, and the job's one decision on its losses.
+/// The queue a job goes to, and what it states.
+struct Destination {
+    /// Its name, as `EnumPrinters` lists it.
+    printer: String,
+    /// Its `DEVMODE` and resolutions, where they could be read.
+    queue: Option<print_windows::QueueDefaults>,
+}
+
+/// What [`prepare`] hands to [`deliver`].
+struct Ready {
+    /// The package.
+    package: Vec<u8>,
+    /// The ticket this tree wrote, which a silent job is spooled under.
+    ticket: print_job::ticket::Ticket,
+    /// The dialog's whole `DEVMODE`, which a `--choose` job is spooled under instead (ADR 4541).
+    devmode: Option<Vec<u8>>,
+    /// The queue; `None` under `--dry-run`.
+    printer: Option<String>,
+}
+
+/// What the job's settings are, from wherever each came.
+struct Plan {
+    /// The one-based ranges, and where they came from.
+    ranges: Chosen<Vec<(usize, usize)>>,
+    /// Copies.
+    copies: Chosen<u32>,
+    /// Sides.
+    duplex: Chosen<Duplex>,
+    /// Paper; a dialog's paper this tree has no name for is reported by its number and left to the
+    /// `DEVMODE`.
+    paper: Chosen<PaperSize>,
+    /// Collation, which only a dialog states.
+    collate: Chosen<bool>,
+    /// The dialog's `DEVMODE`, under `--choose`.
+    devmode: Option<Vec<u8>>,
+    /// The resolution fallback regions are drawn at, and where it came from.
+    dpi: (f32, &'static str),
+    /// The queue.
+    printer: Option<String>,
+}
+
+/// Everything before the package leaves this program: the queue and what it states, the document,
+/// the dialog under `--choose`, the pages, the package written and checked, and the job's one
+/// decision on its losses.
 fn prepare(
     path: &str,
     options: &Options,
+    password: Option<&Secret>,
     outcome: &mut Outcome,
-) -> Result<(print_job::ticket::Ticket, Vec<u8>), Stop> {
-    let (mut viewer, preferences, page_count) = open(path, options, outcome)?;
-    let document_pages: Option<Vec<(usize, usize)>> = (!preferences.print_page_range.is_empty())
-        .then(|| {
-            preferences
-                .print_page_range
-                .iter()
-                .filter_map(|&(first, last)| {
-                    Some((usize::try_from(first).ok()?, usize::try_from(last).ok()?))
-                })
-                .collect()
-        });
-    let ranges = choose(options.pages.clone(), document_pages);
-    let selected = selected_pages(ranges.value.as_deref(), page_count);
+) -> Result<Ready, Stop> {
+    // The document first: a file that does not open is status 3 whatever the queues hold.
+    let (mut viewer, preferences, page_count) = open(path, options, password)?;
+    let destination = destination(options, outcome)?;
+    let plan = match &destination {
+        Some(destination) if options.choose => {
+            ask_the_dialog(options, &preferences, page_count, destination, outcome)?
+        }
+        _ => silent_plan(options, &preferences, destination.as_ref(), outcome),
+    };
+    let selected = selected_pages(plan.ranges.value.as_deref(), page_count);
     if selected.is_empty() {
         return Err((
             Status::Usage,
@@ -99,11 +143,34 @@ fn prepare(
     outcome.say(format!(
         "pages: {} of {page_count} ({})",
         selected.len(),
-        match ranges.from {
-            print_windows::settings::Source::Queue => "every page",
+        match plan.ranges.from {
+            Source::Queue => "every page",
             from => from.word(),
         }
     ));
+    for line in [
+        setting("copies", worded(&plan.copies), plan.copies.from),
+        setting("collate", worded(&plan.collate), plan.collate.from),
+        setting("duplex", worded(&plan.duplex), plan.duplex.from),
+        setting(
+            "paper",
+            plan.paper.value.map(|paper| paper.to_string()),
+            plan.paper.from,
+        ),
+    ] {
+        outcome.say(line);
+    }
+    outcome.say(format!("resolution: {} dpi ({})", plan.dpi.0, plan.dpi.1));
+    let page_count_started = start(&mut viewer, plan.dpi.0, outcome)?;
+    if page_count_started != page_count {
+        return Err((
+            Status::Refused,
+            format!(
+                "the print job counts {page_count_started} pages where the document counted \
+                 {page_count}"
+            ),
+        ));
+    }
     let mut pages: Vec<Box<PrintPage>> = Vec::new();
     for &index in &selected {
         match viewer.query(Query::PrintPage(index)) {
@@ -121,22 +188,98 @@ fn prepare(
             outcome.say(format!("page {}: {report}", page.page.saturating_add(1)));
         }
     }
-    let ticket = ticket(options, &preferences, outcome);
+    let ticket = print_job::ticket::Ticket {
+        copies: plan.copies.value,
+        duplex: plan.duplex.value,
+        paper: match plan.paper.value {
+            Some(PaperSize::Named(paper)) => Some(paper),
+            _ => None,
+        },
+    };
     let (package, written_losses) = package(&pages, ticket, options, outcome)?;
     let mut losses = losses_of(&pages);
     losses.extend(written_losses);
-    decide(losses, options.level, outcome)?;
+    let mode = if plan.devmode.is_some() {
+        Mode::Dialog
+    } else {
+        Mode::Silent
+    };
+    decide(losses, options.level, mode, outcome)?;
     viewer
         .handle(Command::Print(Printing::Finish))
         .for_each(drop);
-    Ok((ticket, package))
+    Ok(Ready {
+        package,
+        ticket,
+        devmode: plan.devmode,
+        printer: plan.printer,
+    })
 }
 
-/// The viewer with the document open and a print job started, Table 147, and the page count.
+/// The queue, named or the default, and what its `DEVMODE` states; `None` under `--dry-run`, which
+/// sends nothing. Under `--choose` it is where the dialog opens.
+fn destination(options: &Options, outcome: &mut Outcome) -> Result<Option<Destination>, Stop> {
+    if options.dry_run.is_some() {
+        return Ok(None);
+    }
+    let printer = print_windows::printers()
+        .and_then(|known| {
+            let default = if options.printer.is_none() {
+                print_windows::default_printer()?
+            } else {
+                None
+            };
+            print_windows::choose_printer(options.printer.as_deref(), &known, default)
+        })
+        .map_err(|error| (Status::Unsent, format!("not spooled: {error}")))?;
+    outcome.say(format!(
+        "printer: {printer} ({})",
+        if options.printer.is_some() {
+            "named"
+        } else {
+            "the default"
+        }
+    ));
+    let queue = match print_windows::queue_defaults(&printer) {
+        Ok(queue) => {
+            outcome.say(queue_line(
+                "the queue's DEVMODE",
+                queue.devmode,
+                queue.xps_driver,
+            ));
+            Some(queue)
+        }
+        Err(error) => {
+            outcome.say(format!("the queue's DEVMODE was not read: {error}"));
+            None
+        }
+    };
+    Ok(Some(Destination { printer, queue }))
+}
+
+/// A `DEVMODE`'s report line.
+fn queue_line(what: &str, devmode: Devmode, xps_driver: Option<bool>) -> String {
+    let stated = devmode.settings();
+    format!(
+        "{what}: copies {:?}, collate {:?}, duplex {:?}, paper {:?}, resolution {:?}; XPS driver {}",
+        stated.copies,
+        stated.collate,
+        stated.duplex,
+        stated.paper,
+        devmode.resolution(),
+        match xps_driver {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "unknown",
+        }
+    )
+}
+
+/// The viewer with the document open, Table 147, and the page count.
 fn open(
     path: &str,
     options: &Options,
-    outcome: &mut Outcome,
+    password: Option<&Secret>,
 ) -> Result<
     (
         Viewer,
@@ -163,15 +306,22 @@ fn open(
             .collect();
         settle(&mut viewer, events);
     }
+    // A copy for this document: a `Secret` is not `Clone`, and each open takes its own (ADR 4544).
+    let password = password.map(|password| {
+        let mut copy = Secret::new();
+        copy.push_str(password.reveal());
+        copy
+    });
+    let supplied = password.is_some();
     let events: Vec<Event> = viewer
         .handle(Command::Open {
             id: DOCUMENT,
             bytes: bytes.into(),
-            password: None,
+            password,
             fragment: None,
         })
         .collect();
-    if let Some(refused) = unopened(&events) {
+    if let Some(refused) = unopened(&events, supplied) {
         return Err((Status::Unopened, refused));
     }
     settle(&mut viewer, events);
@@ -179,7 +329,17 @@ fn open(
         Answer::Preferences(preferences) => preferences,
         _ => pdf_model::viewer_preferences::ViewerPreferences::default(),
     };
-    let dpi = options.dpi.unwrap_or(DPI);
+    let Answer::Count(page_count) = viewer.query(Query::PageCount) else {
+        return Err((
+            Status::Unopened,
+            "the document opened with no page count".to_owned(),
+        ));
+    };
+    Ok((viewer, preferences, page_count))
+}
+
+/// The print job started at `dpi`: its page count, or the refusal of the document's restrictions.
+fn start(viewer: &mut Viewer, dpi: f32, outcome: &mut Outcome) -> Result<usize, Stop> {
     let events: Vec<Event> = viewer
         .handle(Command::Print(Printing::Start(Sheet {
             media: None,
@@ -193,8 +353,183 @@ fn open(
             "refused: the document's restrictions on printing, at the reader's level".to_owned(),
         ));
     };
-    settle(&mut viewer, events);
-    Ok((viewer, preferences, page_count))
+    settle(viewer, events);
+    Ok(page_count)
+}
+
+/// What Table 147 asks of a print dialog, as this program's types.
+struct Requested {
+    /// `/PrintPageRange`, one-based and inclusive.
+    ranges: Option<Vec<(usize, usize)>>,
+    /// `/NumCopies`, where at least one.
+    copies: Option<u32>,
+    /// `/Duplex`.
+    duplex: Option<Duplex>,
+}
+
+/// Table 147's entries as this program's types.
+fn table_147(preferences: &pdf_model::viewer_preferences::ViewerPreferences) -> Requested {
+    let ranges = (!preferences.print_page_range.is_empty()).then(|| {
+        preferences
+            .print_page_range
+            .iter()
+            .filter_map(|&(first, last)| {
+                Some((usize::try_from(first).ok()?, usize::try_from(last).ok()?))
+            })
+            .collect()
+    });
+    // Table 147's `/NumCopies` is an integer with no stated range; a count below one states no
+    // copies to print.
+    let copies = preferences
+        .num_copies
+        .and_then(|copies| u32::try_from(copies).ok())
+        .filter(|copies| *copies > 0);
+    let duplex = preferences.duplex.map(|duplex| match duplex {
+        pdf_model::viewer_preferences::Duplex::Simplex => Duplex::Simplex,
+        pdf_model::viewer_preferences::Duplex::FlipShortEdge => Duplex::FlipShortEdge,
+        pdf_model::viewer_preferences::Duplex::FlipLongEdge => Duplex::FlipLongEdge,
+    });
+    Requested {
+        ranges,
+        copies,
+        duplex,
+    }
+}
+
+/// A silent job's settings, RFC 0017 section 4.3's order: options, else Table 147, else the queue
+/// — except `/NumCopies`, which a silent job does not take (ADR 4546).
+fn silent_plan(
+    options: &Options,
+    preferences: &pdf_model::viewer_preferences::ViewerPreferences,
+    destination: Option<&Destination>,
+    outcome: &mut Outcome,
+) -> Plan {
+    let document = table_147(preferences);
+    if let (None, Some(asked)) = (options.copies, document.copies) {
+        outcome.say(format!(
+            "the document's /NumCopies asks for {asked}: a silent job prints a document's copy \
+             count only where --copies states it, or under --choose, where the dialog offers it \
+             (ADR 4546)"
+        ));
+    }
+    let queue = destination.and_then(|destination| destination.queue.as_ref());
+    Plan {
+        ranges: choose(options.pages.clone(), document.ranges),
+        copies: choose(options.copies, None),
+        duplex: choose(options.duplex, document.duplex),
+        paper: choose(options.paper.map(PaperSize::Named), None),
+        collate: choose(None, None),
+        devmode: None,
+        dpi: resolution(
+            options.dpi,
+            queue.map(|queue| (queue.devmode, queue.resolutions.as_slice())),
+        ),
+        printer: destination.map(|destination| destination.printer.clone()),
+    }
+}
+
+/// Under `--choose`: the dialog opened on the destination, offered the job's settings — options,
+/// else Table 147, `/NumCopies` included, since this is the dialog §12.2 names — and its answer
+/// taken whole (ADR 4541). A cancelled dialog is RFC 0017 section 4.2's status 8.
+fn ask_the_dialog(
+    options: &Options,
+    preferences: &pdf_model::viewer_preferences::ViewerPreferences,
+    page_count: usize,
+    destination: &Destination,
+    outcome: &mut Outcome,
+) -> Result<Plan, Stop> {
+    let document = table_147(preferences);
+    let ranges = choose(options.pages.clone(), document.ranges);
+    let copies = choose(options.copies, document.copies);
+    let duplex = choose(options.duplex, document.duplex);
+    let paper = choose(options.paper, None);
+    for (name, offered) in [
+        ("copies", copies.value.map(|copies| copies.to_string())),
+        ("duplex", duplex.value.map(|duplex| format!("{duplex:?}"))),
+        ("paper", paper.value.map(|paper| format!("{paper:?}"))),
+        (
+            "pages",
+            ranges.value.as_ref().map(|ranges| format!("{ranges:?}")),
+        ),
+    ] {
+        if let Some(offered) = offered {
+            let from = match name {
+                "copies" => copies.from,
+                "duplex" => duplex.from,
+                "paper" => paper.from,
+                _ => ranges.from,
+            };
+            outcome.say(format!(
+                "the dialog is offered {name} {offered} ({})",
+                from.word()
+            ));
+        }
+    }
+    let pages = u32::try_from(page_count).unwrap_or(u32::MAX);
+    let request = print_windows::dialog::Request {
+        printer: destination.printer.clone(),
+        seed: Seed {
+            copies: copies.value,
+            collate: None,
+            duplex: duplex.value,
+            paper: paper.value,
+        },
+        pages,
+        ranges: offered_ranges(ranges.value.as_deref(), pages),
+    };
+    let choice = match print_windows::choose(&request) {
+        Ok(DialogAnswer::Print(choice)) => choice,
+        Ok(DialogAnswer::Cancelled) => {
+            return Err((
+                Status::Cancelled,
+                "the print dialog was cancelled, and nothing was printed".to_owned(),
+            ));
+        }
+        Err(error) => {
+            return Err((
+                Status::Unsent,
+                format!("the print dialog did not open: {error}"),
+            ));
+        }
+    };
+    outcome.say(format!("printer: {} (the dialog)", choice.printer));
+    outcome.say(queue_line("the dialog's DEVMODE", choice.fields, None));
+    let stated = choice.fields.settings();
+    Ok(Plan {
+        ranges: match chosen_ranges(choice.ranges.as_deref()) {
+            Some(picked) => answered(Some(picked)),
+            // All: every page, which is the dialog's answer too.
+            None => Chosen {
+                value: None,
+                from: Source::Dialog,
+            },
+        },
+        copies: answered(stated.copies),
+        duplex: answered(stated.duplex),
+        paper: answered(stated.paper),
+        collate: answered(stated.collate),
+        dpi: resolution(
+            options.dpi,
+            Some((choice.fields, choice.resolutions.as_slice())),
+        ),
+        printer: Some(choice.printer),
+        devmode: Some(choice.devmode),
+    })
+}
+
+/// The resolution fallback regions are drawn at (ADR 4545): `--dpi`, else the printer's own, else
+/// RFC 0017 section 2.3's column.
+fn resolution(
+    option: Option<f32>,
+    printer: Option<(Devmode, &[(i32, i32)])>,
+) -> (f32, &'static str) {
+    if let Some(dpi) = option {
+        return (dpi, "option");
+    }
+    match printer.and_then(|(devmode, listed)| fallback_dpi(devmode.resolution(), listed)) {
+        Some(dpi) => (dpi, "the printer's, held to 150-600"),
+        None => (DPI, "the printer states none; RFC 0017 section 2.3's 300"),
+    }
 }
 
 /// The package written, each fallback said, and the losses check 3's text half finds in it.
@@ -264,9 +599,15 @@ fn package(
     Ok((written.package, lost))
 }
 
-/// ADR 4512's one decision for the job: a silent job never asks.
-fn decide(losses: Vec<Loss>, level: Option<Level>, outcome: &mut Outcome) -> Result<(), Stop> {
-    match print_job::job::decide(losses, level, Mode::Silent) {
+/// ADR 4512's one decision for the job. A silent job never asks; under `--choose` an `ask` — or
+/// no level stated — becomes one system question after the dialog, every loss in it (ADR 4542).
+fn decide(
+    losses: Vec<Loss>,
+    level: Option<Level>,
+    mode: Mode,
+    outcome: &mut Outcome,
+) -> Result<(), Stop> {
+    match print_job::job::decide(losses, level, mode) {
         Decision::Print { said, warned } => {
             for loss in &said {
                 outcome.say(format!("printed with a loss: {}", loss.sentence));
@@ -276,35 +617,63 @@ fn decide(losses: Vec<Loss>, level: Option<Level>, outcome: &mut Outcome) -> Res
             }
             Ok(())
         }
-        Decision::Ask(losses) | Decision::Refuse(losses) => {
-            for loss in &losses {
-                outcome.say(format!("refused: {}", loss.sentence));
+        Decision::Ask(losses) => {
+            let detail: Vec<&str> = losses.iter().map(|loss| loss.sentence.as_str()).collect();
+            let answer = print_windows::ask(
+                "quorra-print",
+                "Print with these losses? Each is a mark the printed page would not carry.",
+                &detail.join("\n"),
+            );
+            match answer {
+                Ok(true) => {
+                    for loss in &losses {
+                        outcome.say(format!(
+                            "printed with a loss, as the reader answered: {}",
+                            loss.sentence
+                        ));
+                    }
+                    outcome.status = Status::Warned;
+                    Ok(())
+                }
+                Ok(false) => refuse(&losses, outcome, Status::Refused, "the reader answered no"),
+                Err(error) => refuse(
+                    &losses,
+                    outcome,
+                    Status::Refused,
+                    &format!("the question could not be put: {error}"),
+                ),
             }
+        }
+        Decision::Refuse(losses) => {
             let status = if level == Some(Level::On) {
                 Status::Restricted
             } else {
                 Status::Refused
             };
-            Err((
+            refuse(
+                &losses,
+                outcome,
                 status,
                 "a silent job refuses a page that would print without a mark; \
-                 --restrictions=warn prints it and says each"
-                    .to_owned(),
-            ))
+                 --restrictions=warn prints it and says each, and --choose asks",
+            )
         }
     }
 }
 
-/// The package to the file `--dry-run` names, or to the queue.
-fn deliver(
-    path: &str,
-    options: &Options,
-    ticket: &str,
-    package: &[u8],
-    mut outcome: Outcome,
-) -> Outcome {
+/// Each loss said as refused, and the job stopped with `status` and `why`.
+fn refuse(losses: &[Loss], outcome: &mut Outcome, status: Status, why: &str) -> Result<(), Stop> {
+    for loss in losses {
+        outcome.say(format!("refused: {}", loss.sentence));
+    }
+    Err((status, why.to_owned()))
+}
+
+/// The package to the file `--dry-run` names, or to the queue — and, under `--wait`, followed
+/// there until it ends.
+fn deliver(path: &str, options: &Options, ready: &Ready, mut outcome: Outcome) -> Outcome {
     if let Some(out) = &options.dry_run {
-        return match std::fs::write(out, package) {
+        return match std::fs::write(out, &ready.package) {
             Ok(()) => {
                 outcome.say(format!("dry run: the package is written to {out}"));
                 outcome
@@ -315,100 +684,69 @@ fn deliver(
             ),
         };
     }
-    let printer = match print_windows::printers().and_then(|known| {
-        let default = if options.printer.is_none() {
-            print_windows::default_printer()?
-        } else {
-            None
-        };
-        print_windows::choose_printer(options.printer.as_deref(), &known, default)
-    }) {
-        Ok(printer) => printer,
-        Err(error) => return outcome.end(Status::Unsent, format!("not spooled: {error}")),
+    let Some(printer) = &ready.printer else {
+        return outcome.end(Status::Unsent, "not spooled: no printer");
     };
-    outcome.say(format!(
-        "printer: {printer} ({})",
-        if options.printer.is_some() {
-            "named"
-        } else {
-            "the default"
-        }
-    ));
-    match print_windows::queue_defaults(&printer) {
-        Ok(queue) => outcome.say(format!(
-            "the queue's DEVMODE: copies {:?}, duplex {:?}, paper {:?}; XPS driver {}",
-            queue.copies,
-            queue.duplex,
-            queue.paper,
-            match queue.xps_driver {
-                Some(true) => "yes",
-                Some(false) => "no",
-                None => "unknown",
-            }
-        )),
-        Err(error) => outcome.say(format!("the queue's DEVMODE was not read: {error}")),
-    }
     let name = std::path::Path::new(path).file_name().map_or_else(
         || path.to_owned(),
         |name| name.to_string_lossy().into_owned(),
     );
+    let markup = ready.ticket.markup();
+    let ticket = match &ready.devmode {
+        Some(devmode) => JobTicket::Devmode(devmode),
+        None => JobTicket::Markup(&markup),
+    };
+    if let Some(ceiling) = options.wait {
+        outcome.say(format!(
+            "waiting up to {} s for the job to leave the queue",
+            ceiling.as_secs()
+        ));
+    }
     match print_windows::spool(&print_windows::Job {
-        printer: &printer,
+        printer,
         name: &name,
         ticket,
-        package,
+        package: &ready.package,
+        wait: options.wait,
     }) {
         Ok(spooled) => {
             outcome.say(format!(
-                "spooled: {} pages as {:?} to {printer}",
-                spooled.pages, spooled.target
+                "spooled: {} pages as {:?} to {printer}{}",
+                spooled.pages,
+                spooled.target,
+                spooled
+                    .job
+                    .map_or_else(String::new, |job| format!(", job {job}"))
             ));
-            outcome
+            match spooled.waited {
+                None => outcome,
+                Some(Ended::Printed(how)) => {
+                    outcome.say(format!("printed: {how}"));
+                    outcome
+                }
+                Some(Ended::Failed(how)) => {
+                    outcome.end(Status::Unsent, format!("not printed: {how}"))
+                }
+                Some(Ended::StillQueued(how)) => {
+                    outcome.end(Status::StillQueued, format!("not yet printed: {how}"))
+                }
+            }
         }
         Err(error) => outcome.end(Status::Unsent, format!("not spooled: {error}")),
     }
 }
 
-/// The job's ticket, each setting from RFC 0017 section 4.3's three sources, each said in the report.
-fn ticket(
-    options: &Options,
-    preferences: &pdf_model::viewer_preferences::ViewerPreferences,
-    outcome: &mut Outcome,
-) -> print_job::ticket::Ticket {
-    // Table 147's `/NumCopies` is an integer with no stated range; a count below one states no
-    // copies to print, so it is not taken.
-    let document_copies = preferences
-        .num_copies
-        .and_then(|copies| u32::try_from(copies).ok())
-        .filter(|copies| *copies > 0);
-    let document_duplex = preferences.duplex.map(|duplex| match duplex {
-        pdf_model::viewer_preferences::Duplex::Simplex => Duplex::Simplex,
-        pdf_model::viewer_preferences::Duplex::FlipShortEdge => Duplex::FlipShortEdge,
-        pdf_model::viewer_preferences::Duplex::FlipLongEdge => Duplex::FlipLongEdge,
-    });
-    let copies = choose(options.copies, document_copies);
-    let duplex = choose(options.duplex, document_duplex);
-    let paper: Chosen<Paper> = choose(options.paper, None);
-    outcome.say(setting("copies", copies));
-    outcome.say(setting("duplex", duplex));
-    outcome.say(setting("paper", paper));
-    print_job::ticket::Ticket {
-        copies: copies.value,
-        duplex: duplex.value,
-        paper: paper.value,
+/// One setting's report line, its value already worded.
+fn setting(name: &str, value: Option<String>, from: Source) -> String {
+    match value {
+        Some(value) => format!("{name}: {value} ({})", from.word()),
+        None => format!("{name}: {}", from.word()),
     }
 }
 
-/// One setting's report line.
-fn setting<T: std::fmt::Debug>(name: &str, chosen: Chosen<T>) -> String {
-    let mut line = format!("{name}: ");
-    match chosen.value {
-        Some(value) => {
-            let _ = write!(line, "{value:?} ({})", chosen.from.word());
-        }
-        None => line.push_str(chosen.from.word()),
-    }
-    line
+/// A chosen setting's value worded by its `Debug` form, which is what each of these types prints.
+fn worded<T: std::fmt::Debug>(chosen: &Chosen<T>) -> Option<String> {
+    chosen.value.as_ref().map(|value| format!("{value:?}"))
 }
 
 /// The zero-based pages `ranges` (one-based, inclusive) select of `count`, in order and once
@@ -472,12 +810,19 @@ fn text_lost(package: &[u8], pages: &[Box<PrintPage>]) -> Result<Vec<Loss>, Stri
     Ok(losses)
 }
 
-/// The sentence an open that did not succeed is reported with, if it did not.
-fn unopened(events: &[Event]) -> Option<String> {
+/// The sentence an open that did not succeed is reported with, if it did not; `supplied` is
+/// whether a password was given, which makes a second request for one a wrong password.
+fn unopened(events: &[Event], supplied: bool) -> Option<String> {
     events.iter().find_map(|event| match event {
         Event::OpenFailed { reason, .. } => Some(format!("the document does not open: {reason}")),
+        Event::PasswordRequired { .. } if supplied => Some(
+            "the password read from standard input opens neither as the user's nor as the \
+             owner's password (§7.6.4.1)"
+                .to_owned(),
+        ),
         Event::PasswordRequired { .. } => Some(
-            "the document needs a password, and --password-stdin is RFC 0017's phase 3".to_owned(),
+            "the document needs a password: --password-stdin reads it from standard input"
+                .to_owned(),
         ),
         _ => None,
     })

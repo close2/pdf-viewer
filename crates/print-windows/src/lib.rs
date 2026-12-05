@@ -1,5 +1,6 @@
-//! Windows' print system for a package `print-job` wrote: the queues, a queue's defaults, and the
-//! Print Document Package API's silent print (RFC 0017 section 4.1 and section 4.3, ADRs 4525 and 4526).
+//! Windows' print system for a package `print-job` wrote: the queues, a queue's defaults, the
+//! system's print dialog and its one question, and the Print Document Package API's print,
+//! followed in the queue where asked (RFC 0017 sections 4.1–4.3, ADRs 4525, 4526 and 4541–4545).
 //!
 //! **One responsibility: hand finished bytes to Windows.** What crosses this library's signature
 //! is a package's bytes, a print ticket's markup, a printer's name and a job's name — never a byte
@@ -29,7 +30,10 @@
 #[expect(unsafe_code)]
 mod abi;
 
+pub mod devmode;
+pub mod dialog;
 pub mod settings;
+pub mod wait;
 
 pub use print_job::ticket::{Duplex, Paper};
 
@@ -60,16 +64,17 @@ pub enum Error {
     },
 }
 
-/// What a queue's own `DEVMODE` states (RFC 0017 section 4.3: the last of a silent job's three sources),
-/// and whether its driver takes XPS (ADR 4428 point 2: the run says which path it exercised).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// What a queue's own `DEVMODE` states (RFC 0017 section 4.3: the last of a silent job's three
+/// sources), the resolutions its driver lists, and whether its driver takes XPS (ADR 4428 point 2:
+/// the run says which path it exercised).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct QueueDefaults {
-    /// `dmCopies`, where `dmFields` states it.
-    pub copies: Option<u32>,
-    /// `dmDuplex`, where `dmFields` states it.
-    pub duplex: Option<Duplex>,
-    /// `dmPaperSize`, a `DMPAPER_*` number, where `dmFields` states it.
-    pub paper: Option<i16>,
+    /// The `DEVMODE`'s members this crate reads; [`devmode::Devmode::settings`] says which
+    /// settings it states.
+    pub devmode: devmode::Devmode,
+    /// `DeviceCapabilities`' `DC_ENUMRESOLUTIONS`, `(x, y)` in dots per inch; empty where the
+    /// driver lists none or the call failed.
+    pub resolutions: Vec<(i32, i32)>,
     /// Whether `GetPrinterDriver`'s level 8 sets `PRINTER_DRIVER_XPS`; `None` where the driver's
     /// information could not be read.
     pub xps_driver: Option<bool>,
@@ -85,26 +90,46 @@ pub enum PackageTarget {
     MsXps,
 }
 
-/// One job for [`spool`]: finished bytes, and the names they go under.
+/// The settings a job is spooled under.
+#[derive(Debug, Clone, Copy)]
+pub enum JobTicket<'a> {
+    /// A job-level Print Schema ticket this tree wrote (`print_job::ticket::Ticket::markup`): a
+    /// delta over the queue's defaults (ADR 4526).
+    Markup(&'a str),
+    /// The whole `DEVMODE` the print dialog returned, its driver's private part included,
+    /// converted to the job's ticket by the print ticket provider (ADR 4541): the dialog's choice,
+    /// all of it.
+    Devmode(&'a [u8]),
+}
+
+/// One job for [`spool`]: finished bytes, the names they go under, and whether to follow it.
 #[derive(Debug, Clone, Copy)]
 pub struct Job<'a> {
     /// The queue, as `EnumPrinters` names it.
     pub printer: &'a str,
     /// The job's name in the queue; Windows cuts it to 63 characters.
     pub name: &'a str,
-    /// The job-level Print Schema ticket (`print_job::ticket::Ticket::markup`).
-    pub ticket: &'a str,
+    /// The settings.
+    pub ticket: JobTicket<'a>,
     /// The XPS package `print_job::xps::write` wrote.
     pub package: &'a [u8],
+    /// `--wait`'s ceiling: follow the job until it leaves the queue, fails, or this long has
+    /// passed (ADR 4543); `None` returns once the spooler holds it.
+    pub wait: Option<std::time::Duration>,
 }
 
-/// What [`spool`] handed to the spooler.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What [`spool`] handed to the spooler, and, under a wait, how the job ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spooled {
     /// The fixed pages added to the job.
     pub pages: u32,
     /// The package format the queue was given.
     pub target: PackageTarget,
+    /// The job's number in the queue, where the print system reported one (only a followed job
+    /// listens for it).
+    pub job: Option<u32>,
+    /// How a followed job ended; `None` where it was not followed.
+    pub waited: Option<wait::Ended>,
 }
 
 /// The names of this machine's printer queues, local and connected (`EnumPrinters`, level 4).
@@ -181,7 +206,8 @@ pub fn choose_printer(
 /// Hands `job` to the Print Document Package API: the package is loaded into the XPS object model
 /// (`CreatePackageFromStream`) and its fixed pages are added, in order, to the package writer of a
 /// print job on `job.printer` that carries `job.ticket` (ADR 4526). Returns once the writer is
-/// closed, which is when the spooler holds the whole job.
+/// closed, which is when the spooler holds the whole job — or, where `job.wait` is set, once the
+/// job has left the queue, failed, or outlasted the ceiling (ADR 4543).
 ///
 /// # Errors
 ///
@@ -194,6 +220,41 @@ pub fn spool(job: &Job<'_>) -> Result<Spooled, Error> {
     #[cfg(not(windows))]
     {
         let _ = job;
+        Err(Error::NotWindows)
+    }
+}
+
+/// Opens the system's print dialog seeded with `request`, owned by a window that is never shown,
+/// and returns the reader's answer (RFC 0017 section 4.3, ADR 4541).
+///
+/// # Errors
+///
+/// [`Error::NotWindows`] off Windows; [`Error::Call`] naming the first call that failed.
+pub fn choose(request: &dialog::Request) -> Result<dialog::Answer, Error> {
+    #[cfg(windows)]
+    {
+        abi::dialog::choose(request)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = request;
+        Err(Error::NotWindows)
+    }
+}
+
+/// Puts a yes-or-no question to the reader in a system dialog (ADR 4542): `true` for yes.
+///
+/// # Errors
+///
+/// [`Error::NotWindows`] off Windows; [`Error::Call`] where the dialog could not be shown.
+pub fn ask(title: &str, question: &str, detail: &str) -> Result<bool, Error> {
+    #[cfg(windows)]
+    {
+        abi::ask::ask(title, question, detail)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (title, question, detail);
         Err(Error::NotWindows)
     }
 }
@@ -232,9 +293,18 @@ mod tests {
         let job = Job {
             printer: "x",
             name: "x",
-            ticket: "",
+            ticket: JobTicket::Markup(""),
             package: &[],
+            wait: None,
         };
         assert_eq!(spool(&job), Err(Error::NotWindows));
+        let request = dialog::Request {
+            printer: "x".to_owned(),
+            seed: devmode::Seed::default(),
+            pages: 1,
+            ranges: Vec::new(),
+        };
+        assert_eq!(choose(&request), Err(Error::NotWindows));
+        assert_eq!(ask("t", "q", "d"), Err(Error::NotWindows));
     }
 }

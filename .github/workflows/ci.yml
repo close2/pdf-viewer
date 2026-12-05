@@ -736,8 +736,10 @@ jobs:
           }
           & "$bin/quorra-print.exe" --printer 'Quorra print check vector-page' (Join-Path $work 'unprintable-stamp.pdf')
           if ($LASTEXITCODE -ne 5) { throw "a silent job with a loss exited $LASTEXITCODE, not 5" }
-          & "$bin/quorra-print.exe" --choose (Join-Path $work 'filled-form.pdf')
-          if ($LASTEXITCODE -ne 9) { throw "--choose exited $LASTEXITCODE, not 9" }
+          # A later phase's option says so rather than doing something else (ADR 4527). `--choose`
+          # is built now and would open the system's dialog on this runner, so `--raster` stands in.
+          & "$bin/quorra-print.exe" --raster (Join-Path $work 'filled-form.pdf')
+          if ($LASTEXITCODE -ne 9) { throw "--raster exited $LASTEXITCODE, not 9" }
 
   # A rolling pre-release, retagged at every push to main that passes its gates.
   #
