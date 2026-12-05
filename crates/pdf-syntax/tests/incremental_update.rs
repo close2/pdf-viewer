@@ -22,8 +22,9 @@
     clippy::panic,
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::arithmetic_side_effects,
     reason = "test code: a fixture that cannot exercise the rule must fail loudly rather than \
-              pass by doing nothing"
+              pass by doing nothing, and its offsets are small sums of its own lengths"
 )]
 
 use std::collections::BTreeMap;
@@ -316,9 +317,8 @@ fn the_cross_reference_section_is_the_kind_the_file_already_uses() {
 
 /// §7.5.6: "[d]eleted objects shall be left unchanged in the PDF file, but shall be marked as
 /// deleted by means of their cross-reference entries." The reader finds the object gone and the
-/// bytes still there, in both forms of section; the table form's line is §7.5.4's second
-/// mechanism — linking back to 0 with generation 65,535 — because an update's subsections "can
-/// never have an object number of zero" and so cannot re-head the linked list.
+/// bytes still there, in both forms of section. How the entry joins §7.5.4's free list is
+/// [`a_freed_object_joins_the_free_list_under_its_next_generation`]'s subject.
 #[test]
 fn a_freed_object_is_gone_to_the_reader_and_still_in_the_file() {
     for (name, source) in [
@@ -363,10 +363,6 @@ fn a_freed_object_is_gone_to_the_reader_and_still_in_the_file() {
             updated.windows(7).any(|w| w == b"4 0 obj"),
             "{name}: the object's bytes are still in the file"
         );
-        if name == "table" {
-            let appended = String::from_utf8_lossy(&updated[source.len()..]);
-            assert!(appended.contains("0000000000 65535 f \n"), "{appended}");
-        }
     }
 }
 
@@ -598,5 +594,214 @@ fn every_object_type_survives_being_written_and_read() {
             continue;
         }
         assert_eq!(read, Some(value), "{name}");
+    }
+}
+
+/// One row of the newest cross-reference section: the object number, whether it is free, its
+/// first field (an offset, or for a free entry the number of the next free object) and its
+/// generation.
+type Row = (u32, bool, u64, u16);
+
+/// The rows of the section an update appended, in either form, read from the bytes.
+///
+/// Read here rather than asked of the reader, because the reader resolves no free list (the
+/// §7.5.4 ledger row says why) and the list is what these tests are about.
+fn appended_rows(updated: &[u8], appended_from: usize) -> Vec<Row> {
+    let appended = &updated[appended_from..];
+    // At a line's start, so that `startxref` is not taken for it.
+    if let Some(at) = appended.windows(6).position(|w| w == b"\nxref\n") {
+        let text = String::from_utf8_lossy(&appended[at + 6..]);
+        let mut rows = Vec::new();
+        let mut lines = text.lines();
+        while let Some(line) = lines.next() {
+            if line.starts_with("trailer") {
+                break;
+            }
+            let mut header = line.split(' ');
+            let first: u32 = header.next().unwrap().parse().unwrap();
+            let count: u32 = header.next().unwrap().parse().unwrap();
+            for number in first..first + count {
+                let entry = lines.next().unwrap();
+                rows.push((
+                    number,
+                    entry.ends_with("f "),
+                    entry[..10].parse().unwrap(),
+                    entry[11..16].parse().unwrap(),
+                ));
+            }
+        }
+        return rows;
+    }
+    // A cross-reference stream: the update's own takes the number one below its `/Size`, and this
+    // writer leaves it uncompressed under `/W [1 4 2]`.
+    let document = Document::open(updated.to_vec()).unwrap();
+    let size = document
+        .trailer()
+        .get("Size")
+        .and_then(Object::as_integer)
+        .unwrap();
+    let number = u32::try_from(size - 1).unwrap();
+    let Object::Stream(stream) = document.get(ObjectId {
+        number,
+        generation: 0,
+    }) else {
+        panic!("object {number} is the update's cross-reference stream");
+    };
+    let index: Vec<i64> = stream
+        .dict
+        .get("Index")
+        .and_then(Object::as_array)
+        .unwrap()
+        .iter()
+        .map(|value| value.as_integer().unwrap())
+        .collect();
+    let mut records = stream.data.chunks(7);
+    let mut rows = Vec::new();
+    for pair in index.chunks(2) {
+        let first = u32::try_from(pair[0]).unwrap();
+        for number in first..first + u32::try_from(pair[1]).unwrap() {
+            let record = records.next().unwrap();
+            rows.push((
+                number,
+                record[0] == 0,
+                u64::from(u32::from_be_bytes(record[1..5].try_into().unwrap())),
+                u16::from_be_bytes(record[5..7].try_into().unwrap()),
+            ));
+        }
+    }
+    rows
+}
+
+/// The free rows of an appended section, without the update's own cross-reference stream.
+fn free_rows(updated: &[u8], appended_from: usize) -> Vec<Row> {
+    appended_rows(updated, appended_from)
+        .into_iter()
+        .filter(|row| row.1)
+        .collect()
+}
+
+/// ISO 32000-2 §7.5.4: "When an indirect object is deleted, its cross-reference entry shall be
+/// marked free and it shall be added to the linked list of free entries. The entry's generation
+/// number shall be incremented by 1 to indicate the generation number to be used the next time an
+/// object with that object number is created." Object 0 "shall be the head of the linked list of
+/// free objects", and "[t]he last free entry (the tail of the linked list) links back to object
+/// number 0" — so an update that frees object 4 restates object 0, linking to 4, and 4's entry
+/// links back to 0 under generation 1, the shape of Annex H.7.4's stage 3. A second update that
+/// frees object 3 puts it at the head and links it to 4, which an earlier section left in the
+/// list: the list the file already states is kept, and nothing the update does not rewrite has to
+/// change.
+#[test]
+fn a_freed_object_joins_the_free_list_under_its_next_generation() {
+    for (name, source) in [
+        ("table", classic()),
+        ("stream", with_cross_reference_stream()),
+    ] {
+        let document = Document::open(source.clone()).unwrap();
+        let page_id = ObjectId {
+            number: 3,
+            generation: 0,
+        };
+        let contents = ObjectId {
+            number: 4,
+            generation: 0,
+        };
+        let mut page = document.get(page_id).as_dict().cloned().unwrap();
+        page.remove("Contents");
+        let mut replacements = BTreeMap::new();
+        replacements.insert(page_id, Object::Dictionary(page));
+        let first = incremental_update_freeing(&document, &replacements, &[contents]).unwrap();
+        assert_eq!(
+            free_rows(&first, source.len()),
+            vec![(0, true, 4, 65_535), (4, true, 0, 1)],
+            "{name}: object 0 heads the list, 4 is in it at generation 1 and is its tail"
+        );
+
+        // The second update takes the page out of the tree and frees it.
+        let reopened = Document::open(first.clone()).unwrap();
+        assert!(!reopened.was_recovered(), "{name}");
+        let tree_id = ObjectId {
+            number: 2,
+            generation: 0,
+        };
+        let mut pages = reopened.get(tree_id).as_dict().cloned().unwrap();
+        pages.insert(Name::new(&b"Kids"[..]), Object::Array(Vec::new().into()));
+        pages.insert(Name::new(&b"Count"[..]), Object::Integer(0));
+        let mut replacements = BTreeMap::new();
+        replacements.insert(tree_id, Object::Dictionary(pages));
+        let second = incremental_update_freeing(&reopened, &replacements, &[page_id]).unwrap();
+        assert_eq!(
+            free_rows(&second, first.len()),
+            vec![(0, true, 3, 65_535), (3, true, 4, 1)],
+            "{name}: 3 joins at the head and links to 4, which the first update's section holds"
+        );
+        let last = Document::open(second).unwrap();
+        assert!(!last.was_recovered(), "{name}");
+        assert!(
+            last.get(page_id).is_null() && last.get(contents).is_null(),
+            "{name}"
+        );
+    }
+}
+
+/// The same document as [`classic`], with object 4 at `generation`.
+fn classic_with_contents_at(generation: u16) -> Vec<u8> {
+    let text = String::from_utf8(classic()).unwrap();
+    let text = text
+        .replace("/Contents 4 0 R", &format!("/Contents 4 {generation} R"))
+        .replace("4 0 obj", &format!("4 {generation} obj"));
+    // Both replacements keep every byte count but the generation's own digits, so the table is
+    // rebuilt rather than patched.
+    let body_end = text.find("xref\n").unwrap();
+    let body = &text[..body_end];
+    let mut out = body.to_owned();
+    let mut offsets: Vec<usize> = body
+        .match_indices(" obj\n")
+        .map(|(at, _)| body[..at].rfind('\n').unwrap() + 1)
+        .collect();
+    offsets.sort_unstable();
+    let size = offsets.len() + 1;
+    let _ = writeln!(out, "xref\n0 {size}");
+    out.push_str("0000000000 65535 f \n");
+    for (index, offset) in offsets.iter().enumerate() {
+        let entry_generation = if index == 3 { generation } else { 0 };
+        let _ = writeln!(out, "{offset:010} {entry_generation:05} n ");
+    }
+    let _ = write!(
+        out,
+        "trailer\n<< /Size {size} /Root 1 0 R /ID [<0102> <0304>] >>\nstartxref\n{body_end}\n%%EOF\n"
+    );
+    out.into_bytes()
+}
+
+/// §7.5.4: "The maximum generation number is 65,535; when a cross-reference entry reaches this
+/// value, it shall never be reused." An object at 65,534 is freed at 65,535, the last generation
+/// the entry has; one already at 65,535 has no next generation to be given, and its entry stays
+/// at 65,535, which is what says no object will take the number again. Both are still added to
+/// the list, because the clause's "shall be added to the linked list of free entries" has no
+/// exception for either.
+#[test]
+fn a_freed_object_at_the_last_generations_is_never_reused() {
+    for (held, written) in [(65_534_u16, 65_535_u16), (65_535, 65_535)] {
+        let source = classic_with_contents_at(held);
+        let document = Document::open(source.clone()).unwrap();
+        assert!(!document.was_recovered(), "{held}");
+        let contents = ObjectId {
+            number: 4,
+            generation: held,
+        };
+        let page_id = ObjectId {
+            number: 3,
+            generation: 0,
+        };
+        let mut page = document.get(page_id).as_dict().cloned().unwrap();
+        page.remove("Contents");
+        let mut replacements = BTreeMap::new();
+        replacements.insert(page_id, Object::Dictionary(page));
+        let updated = incremental_update_freeing(&document, &replacements, &[contents]).unwrap();
+        assert_eq!(
+            free_rows(&updated, source.len()),
+            vec![(0, true, 4, 65_535), (4, true, 0, written)],
+            "{held}"
+        );
     }
 }

@@ -178,3 +178,43 @@ fn a_fresh_copy_of_an_unsigned_document_removes_nothing() {
     .expect("a whole copy is written");
     assert_eq!(copy.unsigning, Unsigning::default());
 }
+
+/// ISO 32000-2 §7.5.4 for a file written whole: "[t]he first entry in the table (object number 0)
+/// shall always be free and shall have a generation number of 65,535; this entry shall be the head
+/// of the linked list of free objects. The last free entry (the tail of the linked list) links back
+/// to object number 0." A copy writes no freed object and numbers what it writes without a gap,
+/// so the source's free list — object 4, freed by an update, in it — is not carried: object 0 is
+/// the copy's one free entry and the list's whole, linking to itself.
+#[test]
+fn a_fresh_copy_states_object_zero_as_the_whole_free_list() {
+    let bytes = assemble(
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+            b"(left behind)",
+        ],
+        "/Root 1 0 R",
+    );
+    let document = Document::open(bytes).expect("the document opens");
+    let updated =
+        pdf_syntax::write::incremental_update_freeing(&document, &BTreeMap::new(), &[id(4)])
+            .expect("the update is written");
+    assert!(
+        String::from_utf8_lossy(&updated).contains("0000000004 65535 f \n"),
+        "the source's list holds object 4"
+    );
+    let source = Document::open(updated).expect("the update opens");
+    let copy = pdf_syntax::write::fresh_copy(
+        &source,
+        &BTreeMap::new(),
+        &[],
+        &Dictionary::new(),
+        pdf_syntax::write::CopyEncryption::Carried,
+        &mut Counting(0),
+    )
+    .expect("a whole copy is written");
+    let text = String::from_utf8_lossy(&copy.bytes);
+    let free: Vec<&str> = text.lines().filter(|line| line.ends_with(" f ")).collect();
+    assert_eq!(free, ["0000000000 65535 f "], "{text}");
+}
