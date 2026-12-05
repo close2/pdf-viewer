@@ -103,6 +103,17 @@ pub enum ReadError {
         /// What the font reader said.
         reason: crate::xps::FontError,
     },
+    /// A markup reference to another part that is not a relative-path reference: ECMA-388
+    /// sections 9.1.2 to 9.1.4 require each `DocumentReference`, `PageContent`, `Glyphs` and
+    /// `ImageBrush` to reference its part "by relative URI" (\[M2.80] to \[M2.82]), and Windows'
+    /// `OpenXPS` object model refuses a package that does not (`XPS_E_ABSOLUTE_REFERENCE`, ADR 4549).
+    #[error("the part {part} references {reference}, which is not a relative-path reference")]
+    NotRelative {
+        /// The part whose markup holds the reference.
+        part: String,
+        /// The reference as written.
+        reference: String,
+    },
 }
 
 /// One glyph of a `<Glyphs>` run read back: the text its cluster carries and where it stands.
@@ -207,8 +218,8 @@ pub fn read_pages(bytes: &[u8], limits: &Limits) -> Result<Vec<ReadPage>, ReadEr
         .child("DocumentReference")
         .and_then(|reference| reference.attribute("Source"))
         .ok_or_else(|| ReadError::Missing("a DocumentReference".to_owned()))?;
-    let document = part(&resolve(&sequence_name, document_name))?;
-    let document_name = resolve(&sequence_name, document_name);
+    let document_name = resolve(&sequence_name, document_name)?;
+    let document = part(&document_name)?;
     let fonts: std::cell::RefCell<HashMap<String, Arc<super::font::ReadFont>>> =
         std::cell::RefCell::default();
     let font = |name: &str| -> Result<Arc<super::font::ReadFont>, ReadError> {
@@ -252,10 +263,10 @@ pub fn read_pages(bytes: &[u8], limits: &Limits) -> Result<Vec<ReadPage>, ReadEr
         if content.name != "PageContent" {
             return Err(ReadError::Unexpected(content.name.clone()));
         }
-        let page_name = resolve(&document_name, content.required("Source")?);
+        let page_name = resolve(&document_name, content.required("Source")?)?;
         let page = part(&page_name)?;
         let images = |source: &str| -> Result<ReadImage, ReadError> {
-            let name = resolve(&page_name, source);
+            let name = resolve(&page_name, source)?;
             let data = parts
                 .get(&name)
                 .ok_or_else(|| ReadError::Missing(name.clone()))?;
@@ -272,7 +283,7 @@ pub fn read_pages(bytes: &[u8], limits: &Limits) -> Result<Vec<ReadPage>, ReadEr
                 viewbox: (f64::from(width), f64::from(height)),
             })
         };
-        let page_fonts = |uri: &str| font(&resolve(&page_name, uri));
+        let page_fonts = |uri: &str| font(&resolve(&page_name, uri)?);
         lists.push(PageReader::read(&page, &images, &page_fonts)?);
     }
     Ok(lists)
@@ -312,13 +323,43 @@ fn read_jpeg(data: &[u8], limits: &Limits) -> Result<ReadImage, String> {
     })
 }
 
-/// A part name relative to the part `from` names, as OPC resolves a relative reference.
-fn resolve(from: &str, target: &str) -> String {
-    if target.starts_with('/') {
-        return target.to_owned();
+/// The part name a markup reference in the part `from` names, as OPC resolves a relative
+/// reference against its source part (RFC 3986 section 5.2, dot segments removed).
+///
+/// ECMA-388 requires the reference to be relative (section 9.1.2's \[M2.80], 9.1.3's \[M2.81],
+/// 9.1.4's \[M2.82]):
+///
+/// > They MUST reference these parts by relative URI \[M2.82].
+///
+/// The standard does not define the term, and RFC 3986 would call
+/// `/Documents/1/FixedDocument.fdoc` a relative reference too; Windows' object model reads the
+/// clause as a relative-path reference and refuses the other (`XPS_E_ABSOLUTE_REFERENCE`). This reader holds the narrower reading, since
+/// its work is to refuse what the consumer the writer prints through refuses (ADR 4549): a
+/// reference with a scheme, a network path, an absolute path, or a dot segment above the
+/// package's root is [`ReadError::NotRelative`].
+fn resolve(from: &str, target: &str) -> Result<String, ReadError> {
+    let refused = || ReadError::NotRelative {
+        part: from.to_owned(),
+        reference: target.to_owned(),
+    };
+    let scheme = target
+        .split_once(':')
+        .is_some_and(|(before, _)| !before.contains(['/', '?', '#']));
+    if target.is_empty() || target.starts_with('/') || scheme {
+        return Err(refused());
     }
-    let base = from.rsplit_once('/').map_or("", |(directory, _)| directory);
-    format!("{base}/{target}")
+    let mut segments: Vec<&str> = from.split('/').skip(1).collect();
+    segments.pop();
+    for segment in target.split('/') {
+        match segment {
+            "." => {}
+            ".." => {
+                segments.pop().ok_or_else(refused)?;
+            }
+            segment => segments.push(segment),
+        }
+    }
+    Ok(format!("/{}", segments.join("/")))
 }
 
 /// The part as a tree, refusing a document past the limits.
@@ -1103,13 +1144,91 @@ fn glyph_mapping(entry: &str) -> Option<GlyphMapping<'_>> {
 mod tests {
     use super::*;
 
+    /// RFC 3986 section 5.2.4's dot segments, resolved against the referring part.
     #[test]
     fn a_relative_reference_resolves_beside_its_part() {
+        let page = "/Documents/1/Pages/1.fpage";
         assert_eq!(
             resolve("/Documents/1/FixedDocument.fdoc", "Pages/1.fpage"),
-            "/Documents/1/Pages/1.fpage"
+            Ok(page.to_owned())
         );
-        assert_eq!(resolve("/a/b.fpage", "/c.png"), "/c.png");
+        assert_eq!(
+            resolve(page, "../../../Resources/Fonts/a.odttf"),
+            Ok("/Resources/Fonts/a.odttf".to_owned())
+        );
+        assert_eq!(
+            resolve(
+                "/FixedDocumentSequence.fdseq",
+                "./Documents/1/FixedDocument.fdoc"
+            ),
+            Ok("/Documents/1/FixedDocument.fdoc".to_owned())
+        );
+    }
+
+    /// ECMA-388's \[M2.80] to \[M2.82], read as Windows' object model reads them (ADR 4549).
+    #[test]
+    fn a_reference_that_is_not_relative_path_is_refused() {
+        let page = "/Documents/1/Pages/1.fpage";
+        for reference in [
+            "/Resources/Images/0.png",
+            "//host/Resources/Images/0.png",
+            "pack://file/Resources/Images/0.png",
+            "file:Resources/Images/0.png",
+            "../../../../Resources/Images/0.png",
+            "",
+        ] {
+            assert_eq!(
+                resolve(page, reference),
+                Err(ReadError::NotRelative {
+                    part: page.to_owned(),
+                    reference: reference.to_owned(),
+                }),
+                "{reference}"
+            );
+        }
+    }
+
+    /// A package whose sequence references its document by absolute path is refused before any
+    /// page is read, as Windows refuses it.
+    #[test]
+    fn a_sequence_naming_its_document_by_absolute_path_is_refused() {
+        let entry = |name: &str, text: String| {
+            (
+                zip::Entry {
+                    name: name.to_owned(),
+                    data: text.into_bytes(),
+                },
+                false,
+            )
+        };
+        let package = zip::write(&[
+            entry(
+                "_rels/.rels",
+                format!(
+                    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+                     <Relationship Id=\"R0\" Type=\"{}\" Target=\"{}\"/></Relationships>",
+                    names::START_PART,
+                    names::SEQUENCE
+                ),
+            ),
+            entry(
+                names::SEQUENCE.trim_start_matches('/'),
+                format!(
+                    "<FixedDocumentSequence xmlns=\"{}\"><DocumentReference Source=\"{}\"/>\
+                     </FixedDocumentSequence>",
+                    names::NAMESPACE,
+                    names::DOCUMENT
+                ),
+            ),
+        ])
+        .expect("two small entries zip");
+        assert_eq!(
+            read(&package, &Limits::default()).err(),
+            Some(ReadError::NotRelative {
+                part: names::SEQUENCE.to_owned(),
+                reference: names::DOCUMENT.to_owned(),
+            })
+        );
     }
 
     #[test]
