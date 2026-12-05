@@ -1,13 +1,16 @@
 //! RFC 0017 section 4.2's command line: the options silent mode takes, and a stated status for the rest.
 
+use std::time::Duration;
+
 use print_job::job::Level;
+use print_windows::wait::DEFAULT_CEILING;
 use print_windows::{Duplex, Paper};
 
 /// The usage line, printed for `--help` and after a usage error.
-pub(crate) const USAGE: &str = "usage: quorra-print [--printer NAME] [--copies N] \
+pub(crate) const USAGE: &str = "usage: quorra-print [--printer NAME] [--choose] [--copies N] \
      [--duplex none|long|short] [--pages 1-3,7] [--paper A3|A4|A5|Letter|Legal|Tabloid] \
-     [--dpi N] [--jpeg-passthrough] [--restrictions off|warn|ask|on] [--dry-run OUT] \
-     [--report text] FILE.pdf...";
+     [--dpi N] [--jpeg-passthrough] [--restrictions off|warn|ask|on] [--wait[=SECONDS]] \
+     [--password-stdin] [--dry-run OUT] [--report text] FILE.pdf...";
 
 /// What the command line asked for.
 #[derive(Debug, Default)]
@@ -31,6 +34,14 @@ pub(crate) struct Options {
     pub(crate) level: Option<Level>,
     /// `--dry-run OUT`: the package to a file instead of a queue.
     pub(crate) dry_run: Option<String>,
+    /// `--choose`: the system's print dialog first (RFC 0017 section 4.3, ADR 4541).
+    pub(crate) choose: bool,
+    /// `--wait[=SECONDS]`: follow each job until it leaves the queue, fails, or this ceiling
+    /// passes (ADR 4543).
+    pub(crate) wait: Option<Duration>,
+    /// `--password-stdin`: §7.6's password, read from standard input once for every document
+    /// (ADR 4544).
+    pub(crate) password_stdin: bool,
     /// The documents, one job each.
     pub(crate) files: Vec<String>,
 }
@@ -51,10 +62,11 @@ pub(crate) enum Refusal {
     },
 }
 
+/// The longest `--wait=SECONDS` takes: a day, past which a job is not waited for but forgotten.
+const MAX_WAIT_SECONDS: u64 = 86_400;
+
 /// The options RFC 0017 section 4.2 states that a later phase of RFC 0017 section 6 builds, with that phase.
-const LATER: [(&str, u8); 15] = [
-    ("--choose", 3),
-    ("--wait", 3),
+const LATER: [(&str, u8); 12] = [
     ("--raster", 3),
     ("--route", 3),
     ("--uri", 3),
@@ -65,7 +77,6 @@ const LATER: [(&str, u8); 15] = [
     ("--tray", 3),
     ("--scale", 3),
     ("--n-up", 3),
-    ("--password-stdin", 3),
     ("--report=json", 3),
     ("--paper=auto", 3),
 ];
@@ -98,8 +109,7 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Options, Refusal> {
                 phase: *phase,
             });
         }
-        if name == "--jpeg-passthrough" {
-            options.jpeg_passthrough = true;
+        if flag(name, inline.as_deref(), &mut options)? {
             continue;
         }
         let value = match inline {
@@ -162,7 +172,44 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Options, Refusal> {
             "--dry-run writes one package, so it takes one document".to_owned(),
         ));
     }
+    if options.dry_run.is_some() && (options.choose || options.wait.is_some()) {
+        return Err(Refusal::Usage(
+            "--dry-run spools nothing, so it has no printer to choose and no job to wait for"
+                .to_owned(),
+        ));
+    }
     Ok(options)
+}
+
+/// Sets the option `name` names where it is a flag — `--wait` alone is a flag and with `=SECONDS`
+/// a ceiling — and answers whether it was one.
+fn flag(name: &str, inline: Option<&str>, options: &mut Options) -> Result<bool, Refusal> {
+    match (name, inline) {
+        ("--jpeg-passthrough", None) => options.jpeg_passthrough = true,
+        ("--choose", None) => options.choose = true,
+        ("--password-stdin", None) => options.password_stdin = true,
+        ("--wait", None) => options.wait = Some(DEFAULT_CEILING),
+        ("--wait", Some(seconds)) => {
+            options.wait = Some(
+                seconds
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|seconds| (1..=MAX_WAIT_SECONDS).contains(seconds))
+                    .map(Duration::from_secs)
+                    .ok_or_else(|| {
+                        Refusal::Usage(format!(
+                            "--wait takes a whole number of seconds from 1 to \
+                             {MAX_WAIT_SECONDS}, not {seconds:?}"
+                        ))
+                    })?,
+            );
+        }
+        ("--jpeg-passthrough" | "--choose" | "--password-stdin", Some(_)) => {
+            return Err(Refusal::Usage(format!("{name} takes no value")));
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
 }
 
 /// `1-3,7` as one-based inclusive pairs; `None` for anything else, a zero or a range that runs
@@ -218,11 +265,37 @@ mod tests {
     }
 
     #[test]
+    fn the_dialog_the_wait_and_the_password_are_read() {
+        let Ok(options) = parse(&words("--choose --wait --password-stdin a.pdf")) else {
+            unreachable!("the line is well formed")
+        };
+        assert!(options.choose);
+        assert_eq!(options.wait, Some(DEFAULT_CEILING));
+        assert!(options.password_stdin);
+        let Ok(options) = parse(&words("--wait=30 a.pdf")) else {
+            unreachable!("the line is well formed")
+        };
+        assert_eq!(options.wait, Some(Duration::from_secs(30)));
+        assert!(!options.choose);
+        assert!(!options.password_stdin);
+        for line in [
+            "--wait=0 a.pdf",
+            "--wait=soon a.pdf",
+            "--choose --dry-run x a.pdf",
+        ] {
+            assert!(
+                matches!(parse(&words(line)), Err(Refusal::Usage(_))),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
     fn a_later_phases_option_is_named_and_never_ignored() {
         assert_eq!(
-            parse(&words("--choose a.pdf")).err(),
+            parse(&words("--raster a.pdf")).err(),
             Some(Refusal::NotBuilt {
-                option: "--choose".to_owned(),
+                option: "--raster".to_owned(),
                 phase: 3
             })
         );

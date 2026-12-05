@@ -4671,12 +4671,14 @@ version = "0.1.0"
 dependencies = [
  "pdf-model",
  "pdf-render",
+ "pdf-syntax",
  "print-job",
  "raster-compare",
  "render-cpu",
  "thiserror 2.0.21",
  "viewer-core",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

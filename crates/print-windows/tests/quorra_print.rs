@@ -35,6 +35,65 @@ fn run(arguments: &[&str]) -> (i32, String, String) {
     )
 }
 
+/// The program's exit status and standard output for `arguments`, with `input` on its standard
+/// input.
+fn run_with_input(arguments: &[&str], input: &[u8]) -> (i32, String, String) {
+    use std::io::Write as _;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_quorra-print"))
+        .args(arguments)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("quorra-print runs");
+    child
+        .stdin
+        .take()
+        .expect("a piped standard input")
+        .write_all(input)
+        .expect("the input is written");
+    let out = child.wait_with_output().expect("quorra-print ends");
+    (
+        out.status.code().expect("an exit status"),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// `clear` encrypted by §7.6.4's standard security handler under the user password `user`, every
+/// object of it copied into the encrypted file.
+fn encrypted(clear: &[u8], user: &str) -> Vec<u8> {
+    use pdf_syntax::serialize::{Assembly, Form, Options};
+    let source =
+        pdf_syntax::Document::open_with_limits(clear.to_vec(), pdf_syntax::Limits::DEFAULT)
+            .expect("the fixture opens");
+    let mut assembly = Assembly::new(vec![&source]);
+    for number in 1..=64 {
+        let id = pdf_syntax::ObjectId::new(number, 0);
+        if matches!(source.get(id), pdf_syntax::Object::Null) {
+            break;
+        }
+        assembly.copy(0, id).expect("the assembly takes it");
+    }
+    assembly.set_root(pdf_syntax::ObjectId::new(1, 0));
+    let mut out = Vec::new();
+    pdf_syntax::serialize_encrypted(
+        &assembly,
+        pdf_syntax::Version { major: 1, minor: 7 },
+        Options::new(Form::of(&source)),
+        &pdf_syntax::Protection {
+            user_password: user,
+            owner_password: "the owner's",
+            access: pdf_syntax::Access::ALL,
+            encrypt_metadata: true,
+        },
+        &mut pdf_syntax::SystemEntropy,
+        &mut out,
+    )
+    .expect("the fixture is encrypted");
+    out
+}
+
 /// `bytes` written as `name` under `directory`, as a path string.
 fn file(directory: &std::path::Path, name: &str, bytes: &[u8]) -> String {
     let path = directory.join(name);
@@ -69,13 +128,23 @@ fn pdfium_932s_shape_dry_runs_to_a_package_holding_every_field_value() {
 }
 
 #[test]
-fn table_147s_copies_and_duplex_are_the_tickets_unless_an_option_says_otherwise() {
+fn table_147s_duplex_is_the_tickets_and_its_copies_need_the_readers_word() {
     let directory = scratch("vector");
     let page = file(&directory, "vector.pdf", &fixtures::vector_page());
     let out = directory.join("vector.xps").to_string_lossy().into_owned();
     let (status, report, errors) = run(&["--dry-run", &out, &page]);
     assert_eq!(status, 0, "{report}{errors}");
-    assert!(report.contains("copies: 2 (Table 147)"), "{report}");
+    // ADR 4546: §12.2 states `/NumCopies` for the print dialogue, and a silent job, which opens
+    // none, says the request and prints the queue's count.
+    assert!(report.contains("copies: the queue's DEVMODE"), "{report}");
+    assert!(
+        report.contains("the document's /NumCopies asks for 2"),
+        "{report}"
+    );
+    assert!(
+        report.contains("resolution: 300 dpi (the printer states none"),
+        "{report}"
+    );
     assert!(report.contains("duplex: Simplex (Table 147)"), "{report}");
     assert!(report.contains("paper: the queue's DEVMODE"), "{report}");
     let (status, report, _) = run(&[
@@ -89,6 +158,10 @@ fn table_147s_copies_and_duplex_are_the_tickets_unless_an_option_says_otherwise(
     ]);
     assert_eq!(status, 0, "{report}");
     assert!(report.contains("copies: 3 (option)"), "{report}");
+    assert!(
+        !report.contains("/NumCopies asks"),
+        "the reader's count answers the request: {report}"
+    );
     assert!(report.contains("paper: Letter (option)"), "{report}");
     let read = print_job::xps::read_pages(
         &std::fs::read(&out).expect("the package was written"),
@@ -128,19 +201,81 @@ fn each_status_is_rfc_0017s() {
     assert_eq!(run(&[]).0, 2, "no document");
     assert_eq!(run(&["--copies", "0", &form]).0, 2, "a malformed option");
     assert_eq!(run(&["--help"]).0, 0);
-    let (status, _, errors) = run(&["--choose", &form]);
+    let (status, _, errors) = run(&["--raster", &form]);
     assert_eq!(status, 9, "{errors}");
     assert!(errors.contains("not built yet"), "{errors}");
+    let out = directory.join("x.xps").to_string_lossy().into_owned();
+    assert_eq!(
+        run(&["--choose", "--dry-run", &out, &form]).0,
+        2,
+        "a dry run has no dialog"
+    );
+    assert_eq!(
+        run(&["--dpi", "600", "--dry-run", &out, &form]).0,
+        0,
+        "--dpi"
+    );
     let missing = directory.join("missing.pdf");
     assert_eq!(run(&[&missing.to_string_lossy()]).0, 3, "no such file");
     let broken = file(&directory, "broken.pdf", b"not a PDF at all");
     assert_eq!(run(&[&broken]).0, 3, "not a document");
-    let out = directory.join("x.xps").to_string_lossy().into_owned();
     assert_eq!(
         run(&["--dry-run", &out, "--pages", "2", &form]).0,
         2,
         "no such page"
     );
+}
+
+#[test]
+fn an_encrypted_document_opens_with_the_password_on_standard_input_and_no_other() {
+    let directory = scratch("password");
+    let locked = file(
+        &directory,
+        "locked.pdf",
+        &encrypted(&fixtures::vector_page(), "Ada"),
+    );
+    let out = directory.join("locked.xps").to_string_lossy().into_owned();
+    let (status, report, _) = run(&["--dry-run", &out, &locked]);
+    assert_eq!(status, 3, "{report}");
+    assert!(report.contains("--password-stdin reads it"), "{report}");
+    let (status, report, _) = run_with_input(
+        &["--password-stdin", "--dry-run", &out, &locked],
+        b"Lovelace\n",
+    );
+    assert_eq!(status, 3, "{report}");
+    assert!(report.contains("opens neither"), "{report}");
+    let (status, report, errors) = run_with_input(
+        &["--password-stdin", "--dry-run", &out, &locked],
+        b"Ada\r\n",
+    );
+    assert_eq!(status, 0, "{report}{errors}");
+    let read = print_job::xps::read_pages(
+        &std::fs::read(&out).expect("the package was written"),
+        &print_job::xps::Limits::default(),
+    )
+    .expect("the package reads back");
+    let text: String = read[0]
+        .glyphs
+        .iter()
+        .map(|glyph| glyph.text.as_str())
+        .collect();
+    assert_eq!(text.replace(' ', ""), fixtures::LINE.replace(' ', ""));
+}
+
+/// Off Windows `--choose` and `--wait` reach the print system, which says it is not there.
+#[cfg(not(windows))]
+#[test]
+fn off_windows_the_dialog_and_the_wait_are_status_7_and_say_why() {
+    let directory = scratch("choose");
+    let form = file(&directory, "form.pdf", &fixtures::filled_form());
+    for option in ["--choose", "--wait=5"] {
+        let (status, report, _) = run(&[option, &form]);
+        assert_eq!(status, 7, "{option}: {report}");
+        assert!(
+            report.contains("this build has no Windows print system"),
+            "{option}: {report}"
+        );
+    }
 }
 
 /// Off Windows the job is checked and written up to the spool, and then says why it stops.

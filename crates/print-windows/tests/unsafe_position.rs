@@ -5,10 +5,12 @@
 //!
 //! - the library's root **denies** `unsafe_code` and lifts it **once**, on `mod abi`, which is
 //!   compiled for Windows alone;
-//! - every `unsafe` token is in `src/abi.rs`, and each is one of three forms: the one
-//!   `#![allow(unsafe_op_in_unsafe_fn)]` that module argues for, an `unsafe fn` signature, or an
-//!   `unsafe {` block in one of the four safe functions that are the crate's way in — and each
-//!   block has a `// SAFETY:` comment on the line above;
+//! - every `unsafe` token is in `src/abi/` (ADRs 4525 and 4541), and each is one of three forms:
+//!   the one `#![allow(unsafe_op_in_unsafe_fn)]` its `mod.rs` argues for, which covers its child
+//!   modules, an `unsafe fn` signature (private, or `pub(super)` for a child's call its parent
+//!   makes), or an `unsafe {` block in one of the six safe functions that are the crate's way in
+//!   or in the status sink's one method — and each block has a `// SAFETY:` comment on the line
+//!   above;
 //! - the executable, which reads the document, **forbids** the permission outright, so no byte of
 //!   a PDF is ever in a function that may hold an `unsafe` operation (RFC 0017 section 4.1).
 //!
@@ -83,11 +85,13 @@ fn every_unsafe_token_is_in_the_abi_and_is_one_of_three_forms() {
                 continue;
             }
             let trimmed = code.trim();
-            if named != "abi.rs" {
+            if !named.starts_with("abi/") {
                 elsewhere.push(format!("{named}: {trimmed}"));
             } else if trimmed == "#![allow(unsafe_op_in_unsafe_fn)]" {
                 lift = lift.saturating_add(1);
-            } else if trimmed.starts_with("unsafe fn ") {
+            } else if trimmed.starts_with("unsafe fn ")
+                || trimmed.starts_with("pub(super) unsafe fn ")
+            {
                 signatures = signatures.saturating_add(1);
             } else if trimmed.starts_with("unsafe {") {
                 blocks = blocks.saturating_add(1);
@@ -104,7 +108,7 @@ fn every_unsafe_token_is_in_the_abi_and_is_one_of_three_forms() {
             }
         }
     }
-    assert_eq!(elsewhere, Vec::<String>::new(), "unsafe outside src/abi.rs");
+    assert_eq!(elsewhere, Vec::<String>::new(), "unsafe outside src/abi/");
     assert_eq!(
         other,
         Vec::<String>::new(),
@@ -116,14 +120,23 @@ fn every_unsafe_token_is_in_the_abi_and_is_one_of_three_forms() {
         "a block with no SAFETY comment"
     );
     assert_eq!(lift, 1, "the module lifts unsafe_op_in_unsafe_fn once");
-    // `EnumPrinters`, `GetDefaultPrinter`, the queue's three reads, the apartment, the job, the
-    // target's types, the memory stream, and the string helper.
+    // `mod.rs` 18: `EnumPrinters`, `GetDefaultPrinter`, the queue's reads (the queue, its
+    // `DEVMODE`, its names, its resolutions, its driver), the `DEVMODE` mirror's three, the driver's
+    // validation, the apartment, the job, its pages, its ticket, the target's types, the memory
+    // stream, and the string helper. `dialog.rs` 9: the window station, the apartment, the seeded dialog, the seeded
+    // `DEVMODE`, the two global-block helpers, the owner window, the dialog and its answer.
+    // `ask.rs` 2: `TaskDialog` and, for a build with no manifest, `MessageBoxW`. `status.rs` 5: the
+    // record, connecting, disconnecting, following and `GetJob`.
     assert_eq!(
-        signatures, 10,
+        signatures, 34,
         "one unsafe fn per Windows call group and helper"
     );
-    // `printers`, `default_printer`, `queue_defaults` and `spool`: the crate's four ways in.
-    assert_eq!(blocks, 4, "one block in each of the four safe functions");
+    // `printers`, `default_printer`, `queue_defaults`, `spool`, `dialog::choose` and `ask::ask`:
+    // the crate's six ways in; and the status sink's `PackageStatusUpdated`, which Windows calls.
+    assert_eq!(
+        blocks, 7,
+        "one block in each of the six safe functions and the sink's method"
+    );
 }
 
 #[test]

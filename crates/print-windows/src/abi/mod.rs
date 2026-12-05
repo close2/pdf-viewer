@@ -6,10 +6,15 @@
 //! - `unsafe_op_in_unsafe_fn` is lifted here, as `viewer-ffi`'s `abi` lifts it, because each body
 //!   is *entirely* the unsafe operation — a block around nearly every line of a function marks
 //!   nothing out;
-//! - four safe functions — [`printers`], [`default_printer`], [`queue_defaults`] and [`spool`] —
-//!   each make one `unsafe` block, whose `SAFETY` comment states what the `unsafe fn` it calls
-//!   upholds; every other `unsafe fn` here is called only from an `unsafe fn`, and those four are
-//!   the crate's only way in.
+//! - each safe function this module and its children give the crate — [`printers`],
+//!   [`default_printer`], [`queue_defaults`], [`spool`], [`dialog::choose`] and [`ask::ask`] — makes
+//!   one `unsafe` block, and the status sink's one method makes one, each under a `SAFETY` comment
+//!   stating what the `unsafe fn` it calls upholds; every other `unsafe fn` is called only from an
+//!   `unsafe fn`, and those blocks are the crate's only way in.
+//!
+//! The lift below covers the child modules, which split the calls by what they serve: [`dialog`]
+//! the print dialog (`--choose`), [`ask`] the question after it, [`status`] the job's progress
+//! (`--wait`).
 //!
 //! **What crosses**: a printer's name, a job's name, a print ticket's markup and a package's
 //! bytes, all written by this tree — never a byte of a PDF (RFC 0017 section 4.1). The package is handed
@@ -26,22 +31,29 @@
 // gives up is replaced by a test that reads the sources back.
 #![allow(unsafe_op_in_unsafe_fn)]
 
+pub(crate) mod ask;
+pub(crate) mod dialog;
+mod status;
+
+use std::sync::{Arc, Mutex};
+
 use windows::Win32::Foundation::HGLOBAL;
-use windows::Win32::Graphics::Gdi::{
-    DEVMODEW, DM_COPIES, DM_DUPLEX, DM_OUT_BUFFER, DM_PAPERSIZE, DMDUP_HORIZONTAL, DMDUP_SIMPLEX,
-    DMDUP_VERTICAL,
+use windows::Win32::Graphics::Gdi::{DEVMODEA, DEVMODEW, DM_IN_BUFFER, DM_OUT_BUFFER};
+use windows::Win32::Graphics::Printing::PrintTicket::{
+    PTCloseProvider, PTConvertDevModeToPrintTicket, PTOpenProvider, kPTJobScope,
 };
 use windows::Win32::Graphics::Printing::{
     ClosePrinter, DRIVER_INFO_8W, DocumentPropertiesW, EnumPrintersW, GetDefaultPrinterW,
-    GetPrinterDriverW, OpenPrinterW, PRINTER_DRIVER_XPS, PRINTER_ENUM_CONNECTIONS,
-    PRINTER_ENUM_LOCAL, PRINTER_HANDLE, PRINTER_INFO_4W,
+    GetPrinterDriverW, GetPrinterW, OpenPrinterW, PRINTER_DRIVER_XPS, PRINTER_ENUM_CONNECTIONS,
+    PRINTER_ENUM_LOCAL, PRINTER_HANDLE, PRINTER_INFO_2W, PRINTER_INFO_4W,
 };
 use windows::Win32::Storage::Xps::Printing::{
     ID_DOCUMENTPACKAGETARGET_MSXPS, ID_DOCUMENTPACKAGETARGET_OPENXPS, IPrintDocumentPackageTarget,
     IPrintDocumentPackageTargetFactory, PrintDocumentPackageTargetFactory,
 };
 use windows::Win32::Storage::Xps::{
-    IXpsDocumentPackageTarget, IXpsOMObjectFactory1, XpsOMObjectFactory,
+    DC_ENUMRESOLUTIONS, DeviceCapabilitiesW, IXpsDocumentPackageTarget, IXpsOMObjectFactory1,
+    XpsOMObjectFactory,
 };
 use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
 use windows::Win32::System::Com::{
@@ -50,7 +62,8 @@ use windows::Win32::System::Com::{
 };
 use windows::core::{GUID, HSTRING, PCWSTR, PWSTR};
 
-use crate::{Duplex, Error, Job, PackageTarget, QueueDefaults, Spooled};
+use crate::devmode::Devmode;
+use crate::{Error, Job, JobTicket, PackageTarget, QueueDefaults, Spooled};
 
 /// `DocumentProperties`' `IDOK`: the `DEVMODE` was written.
 const IDOK: i32 = 1;
@@ -68,6 +81,15 @@ fn failed(call: &'static str) -> impl FnOnce(windows::core::Error) -> Error {
 /// `BOOL` or a status rather than an `HRESULT`.
 fn last_error(call: &'static str) -> Error {
     failed(call)(windows::core::Error::from_thread())
+}
+
+/// An error this module states itself, for a call that succeeded with an answer it cannot use.
+fn refused(call: &'static str, message: impl Into<String>) -> Error {
+    Error::Call {
+        call,
+        code: 0,
+        message: message.into(),
+    }
 }
 
 /// A buffer of `bytes` bytes aligned for the pointer-holding records `winspool` writes into one.
@@ -129,11 +151,8 @@ unsafe fn text(wide: PWSTR, call: &'static str) -> Result<String, Error> {
     if wide.is_null() {
         return Ok(String::new());
     }
-    wide.to_string().map_err(|_| Error::Call {
-        call,
-        code: 0,
-        message: "a name that is not UTF-16".to_owned(),
-    })
+    wide.to_string()
+        .map_err(|_| refused(call, "a name that is not UTF-16"))
 }
 
 /// [`default_printer_name`]'s safe face.
@@ -161,20 +180,29 @@ unsafe fn default_printer_name() -> Result<Option<String>, Error> {
 /// [`read_queue`]'s safe face.
 pub(crate) fn queue_defaults(printer: &str) -> Result<QueueDefaults, Error> {
     // SAFETY: `read_queue` closes the handle it opened on every path after the open succeeded,
-    // gives `DocumentPropertiesW` and `GetPrinterDriverW` buffers of the sizes their first calls
-    // reported, aligned for the records written into them, and reads those records only after the
-    // second call reports success.
+    // gives `DocumentPropertiesW`, `GetPrinterW`, `GetPrinterDriverW` and `DeviceCapabilitiesW`
+    // buffers of the sizes their first calls reported, aligned for the records written into them,
+    // and reads those records only after the second call reports success.
     unsafe { read_queue(printer) }
 }
 
-/// `OpenPrinterW`, then the queue's `DEVMODE` and its driver's attributes, then `ClosePrinter`.
+/// `OpenPrinterW`, then the queue's `DEVMODE`, its port's resolutions and its driver's
+/// attributes, then `ClosePrinter`.
 unsafe fn read_queue(printer: &str) -> Result<QueueDefaults, Error> {
     let name = HSTRING::from(printer);
     let mut handle = PRINTER_HANDLE::default();
     OpenPrinterW(&name, &raw mut handle, None).map_err(failed("OpenPrinterW"))?;
-    let read = read_devmode(handle, &name).map(|mut defaults| {
-        defaults.xps_driver = xps_driver(handle);
-        defaults
+    let read = queue_devmode(handle, &name).map(|buffer| {
+        let devmode = buffer.as_ptr().cast::<DEVMODEW>();
+        let resolutions = match printer_names(handle) {
+            Ok((_, port)) => resolutions(&name, &port, devmode),
+            Err(_) => Vec::new(),
+        };
+        QueueDefaults {
+            devmode: mirror(&*devmode),
+            resolutions,
+            xps_driver: xps_driver(handle),
+        }
     });
     // A queue already read is not unread by a handle that will not close, so the close is
     // reported only where nothing else was.
@@ -184,8 +212,9 @@ unsafe fn read_queue(printer: &str) -> Result<QueueDefaults, Error> {
     Ok(defaults)
 }
 
-/// The queue's own `DEVMODE`, by `DocumentPropertiesW`'s two calls.
-unsafe fn read_devmode(handle: PRINTER_HANDLE, name: &HSTRING) -> Result<QueueDefaults, Error> {
+/// The queue's own `DEVMODE`, whole, by `DocumentPropertiesW`'s two calls: a buffer aligned for a
+/// `DEVMODEW` and at least as large as one.
+unsafe fn queue_devmode(handle: PRINTER_HANDLE, name: &HSTRING) -> Result<Vec<u64>, Error> {
     let size = DocumentPropertiesW(None, handle, name, None, None, 0);
     let Ok(size) = u32::try_from(size) else {
         return Err(last_error("DocumentPropertiesW"));
@@ -196,28 +225,93 @@ unsafe fn read_devmode(handle: PRINTER_HANDLE, name: &HSTRING) -> Result<QueueDe
     if DocumentPropertiesW(None, handle, name, Some(devmode), None, DM_OUT_BUFFER.0) != IDOK {
         return Err(last_error("DocumentPropertiesW"));
     }
-    let devmode = &*devmode;
-    let fields = devmode.dmFields;
-    let paper = devmode.Anonymous1.Anonymous1;
-    Ok(QueueDefaults {
-        copies: if fields.contains(DM_COPIES) {
-            u32::try_from(paper.dmCopies).ok()
-        } else {
-            None
-        },
-        duplex: if fields.contains(DM_DUPLEX) {
-            match devmode.dmDuplex {
-                DMDUP_SIMPLEX => Some(Duplex::Simplex),
-                DMDUP_VERTICAL => Some(Duplex::FlipLongEdge),
-                DMDUP_HORIZONTAL => Some(Duplex::FlipShortEdge),
-                _ => None,
-            }
-        } else {
-            None
-        },
-        paper: fields.contains(DM_PAPERSIZE).then_some(paper.dmPaperSize),
-        xps_driver: None,
-    })
+    Ok(buffer)
+}
+
+/// A `DEVMODEW`'s members [`Devmode`] mirrors.
+unsafe fn mirror(devmode: &DEVMODEW) -> Devmode {
+    let printer = devmode.Anonymous1.Anonymous1;
+    Devmode {
+        fields: devmode.dmFields.0,
+        paper: printer.dmPaperSize,
+        copies: printer.dmCopies,
+        print_quality: printer.dmPrintQuality,
+        y_resolution: devmode.dmYResolution,
+        duplex: devmode.dmDuplex.0,
+        collate: devmode.dmCollate.0,
+    }
+}
+
+/// [`Devmode`]'s members written back into a `DEVMODEW`, every other member left as it was.
+unsafe fn write_mirror(devmode: &mut DEVMODEW, from: Devmode) {
+    devmode.dmFields.0 = from.fields;
+    devmode.Anonymous1.Anonymous1.dmPaperSize = from.paper;
+    devmode.Anonymous1.Anonymous1.dmCopies = from.copies;
+    devmode.Anonymous1.Anonymous1.dmPrintQuality = from.print_quality;
+    devmode.dmYResolution = from.y_resolution;
+    devmode.dmDuplex.0 = from.duplex;
+    devmode.dmCollate.0 = from.collate;
+}
+
+/// The bytes a `DEVMODEW` in `buffer` occupies: `dmSize` and `dmDriverExtra`, held to the buffer.
+unsafe fn devmode_bytes(buffer: &[u64]) -> &[u8] {
+    let devmode = &*buffer.as_ptr().cast::<DEVMODEW>();
+    let whole = usize::from(devmode.dmSize).saturating_add(usize::from(devmode.dmDriverExtra));
+    let held = buffer.len().saturating_mul(8);
+    std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), whole.min(held))
+}
+
+/// The queue's driver and port names (`GetPrinterW`, level 2).
+unsafe fn printer_names(handle: PRINTER_HANDLE) -> Result<(String, String), Error> {
+    let mut needed = 0_u32;
+    // The first call asks the size, and fails by design.
+    let _ = GetPrinterW(handle, 2, None, &raw mut needed);
+    if needed == 0 {
+        return Err(last_error("GetPrinterW"));
+    }
+    let mut buffer = aligned(needed);
+    let bytes = std::slice::from_raw_parts_mut(
+        buffer.as_mut_ptr().cast::<u8>(),
+        usize::try_from(needed).unwrap_or(0),
+    );
+    GetPrinterW(handle, 2, Some(bytes), &raw mut needed).map_err(failed("GetPrinterW"))?;
+    let info = &*buffer.as_ptr().cast::<PRINTER_INFO_2W>();
+    Ok((
+        text(info.pDriverName, "GetPrinterW")?,
+        text(info.pPortName, "GetPrinterW")?,
+    ))
+}
+
+/// `DeviceCapabilitiesW`' `DC_ENUMRESOLUTIONS` under `devmode`: each resolution the driver lists,
+/// `(x, y)` in dots per inch; empty where it lists none or the call fails.
+unsafe fn resolutions(printer: &HSTRING, port: &str, devmode: *const DEVMODEW) -> Vec<(i32, i32)> {
+    let port = HSTRING::from(port);
+    let count = DeviceCapabilitiesW(printer, &port, DC_ENUMRESOLUTIONS, None, Some(devmode));
+    let Ok(count) = usize::try_from(count) else {
+        return Vec::new();
+    };
+    if count == 0 {
+        return Vec::new();
+    }
+    // Two `LONG`s for each resolution.
+    let mut pairs = vec![0_i32; count.saturating_mul(2)];
+    let written = DeviceCapabilitiesW(
+        printer,
+        &port,
+        DC_ENUMRESOLUTIONS,
+        Some(PWSTR(pairs.as_mut_ptr().cast())),
+        Some(devmode),
+    );
+    let Ok(written) = usize::try_from(written) else {
+        return Vec::new();
+    };
+    pairs
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .take(written.min(count))
+        .map(|&[x, y]| (x, y))
+        .collect()
 }
 
 /// Whether the queue's driver is XPS-based (`GetPrinterDriverW` level 8's
@@ -244,9 +338,10 @@ unsafe fn xps_driver(handle: PRINTER_HANDLE) -> Option<bool> {
 /// [`spool_in_apartment`]'s safe face.
 pub(crate) fn spool(job: &Job<'_>) -> Result<Spooled, Error> {
     // SAFETY: `spool_in_apartment` leaves the apartment only when its own `CoInitializeEx`
-    // succeeded, and only after `spool_package` has returned, so every COM object of the job is
-    // released inside the apartment it was made in; the streams it hands Windows are filled from
-    // slices that outlive the calls that read them.
+    // succeeded, and only after `spool_package` has returned, so every COM object of the job —
+    // the status sink's connection included — is released inside the apartment it was made in;
+    // the streams it hands Windows are filled from slices that outlive the calls that read them,
+    // and a `DEVMODE` is copied into a buffer aligned for one before it is converted.
     unsafe { spool_in_apartment(job) }
 }
 
@@ -260,7 +355,8 @@ unsafe fn spool_in_apartment(job: &Job<'_>) -> Result<Spooled, Error> {
     spooled
 }
 
-/// The job itself: the package into the object model, a print job's package writer, every page.
+/// The job itself: the package into the object model, a print job's package writer, every page,
+/// and, under `--wait`, the job followed until it ends or the ceiling passes.
 unsafe fn spool_package(job: &Job<'_>) -> Result<Spooled, Error> {
     let objects: IXpsOMObjectFactory1 =
         CoCreateInstance(&XpsOMObjectFactory, None, CLSCTX_INPROC_SERVER)
@@ -281,12 +377,41 @@ unsafe fn spool_package(job: &Job<'_>) -> Result<Spooled, Error> {
             &HSTRING::from(job.printer),
             &HSTRING::from(job.name),
             None::<&IStream>,
-            &stream_of(job.ticket.as_bytes())?,
+            &ticket_stream(job)?,
         )
         .map_err(failed(
             "IPrintDocumentPackageTargetFactory::CreateDocumentPackageTargetForPrintJob",
         ))?;
-    let kind = target_kind(&target)?;
+    // The sink is connected before the first page so that the job's number, which the first
+    // status report carries, is not missed.
+    let seen = Arc::new(Mutex::new(status::Seen::default()));
+    let watch = match job.wait {
+        Some(_) => Some(status::connect(&target, &seen)?),
+        None => None,
+    };
+    let written = write_pages(&package, &target);
+    let waited = match (written.is_ok(), job.wait) {
+        (true, Some(ceiling)) => Some(status::follow(job.printer, &seen, ceiling)),
+        _ => None,
+    };
+    if let Some(connection) = watch {
+        status::disconnect(&connection);
+    }
+    let (pages, kind) = written?;
+    Ok(Spooled {
+        pages,
+        target: kind,
+        job: status::job_number(&seen),
+        waited,
+    })
+}
+
+/// Every fixed page of `package` added to a package writer on `target`, then the writer closed.
+unsafe fn write_pages(
+    package: &windows::Win32::Storage::Xps::IXpsOMPackage1,
+    target: &IPrintDocumentPackageTarget,
+) -> Result<(u32, PackageTarget), Error> {
+    let kind = target_kind(target)?;
     let identifier = match kind {
         PackageTarget::OpenXps => ID_DOCUMENTPACKAGETARGET_OPENXPS,
         PackageTarget::MsXps => ID_DOCUMENTPACKAGETARGET_MSXPS,
@@ -351,10 +476,55 @@ unsafe fn spool_package(job: &Job<'_>) -> Result<Spooled, Error> {
     writer
         .Close()
         .map_err(failed("IXpsOMPackageWriter::Close"))?;
-    Ok(Spooled {
-        pages,
-        target: kind,
-    })
+    Ok((pages, kind))
+}
+
+/// The job's ticket as the stream `CreateDocumentPackageTargetForPrintJob` takes: the markup as
+/// written, or a dialog's whole `DEVMODE` converted by the print ticket provider at job scope,
+/// which takes in the job's, the document's and the page's settings (ADR 4541).
+unsafe fn ticket_stream(job: &Job<'_>) -> Result<IStream, Error> {
+    match job.ticket {
+        JobTicket::Markup(markup) => stream_of(markup.as_bytes()),
+        JobTicket::Devmode(bytes) => {
+            if bytes.len() < size_of::<DEVMODEW>() {
+                return Err(refused(
+                    "PTConvertDevModeToPrintTicket",
+                    "the dialog's DEVMODE is shorter than a DEVMODEW",
+                ));
+            }
+            let length = u32::try_from(bytes.len())
+                .map_err(|_| refused("PTConvertDevModeToPrintTicket", "a DEVMODE past 4 GiB"))?;
+            // A copy in a buffer aligned for the record the provider reads.
+            let mut buffer = aligned(length);
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                buffer.as_mut_ptr().cast::<u8>(),
+                bytes.len(),
+            );
+            let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true)
+                .map_err(failed("CreateStreamOnHGlobal"))?;
+            let provider =
+                PTOpenProvider(&HSTRING::from(job.printer), 1).map_err(failed("PTOpenProvider"))?;
+            // `prntvpt.dll` has one entry point, and it reads the wide `DEVMODE` every other
+            // call in this module writes; the metadata's narrow pointer type is its spelling of
+            // the C header's `PDEVMODE`, not a second layout.
+            let converted = PTConvertDevModeToPrintTicket(
+                provider,
+                length,
+                buffer.as_ptr().cast::<DEVMODEA>(),
+                kPTJobScope,
+                &stream,
+            )
+            .map_err(failed("PTConvertDevModeToPrintTicket"));
+            let closed = PTCloseProvider(provider).map_err(failed("PTCloseProvider"));
+            converted?;
+            closed?;
+            stream
+                .Seek(0, STREAM_SEEK_SET, None)
+                .map_err(failed("IStream::Seek"))?;
+            Ok(stream)
+        }
+    }
 }
 
 /// The package format the queue takes: `OpenXPS` where it is offered, which is what `print-job`
@@ -394,15 +564,37 @@ unsafe fn stream_of(bytes: &[u8]) -> Result<IStream, Error> {
             .ok()
             .map_err(failed("IStream::Write"))?;
         if written != length {
-            return Err(Error::Call {
-                call: "IStream::Write",
-                code: 0,
-                message: format!("{written} of {length} bytes written"),
-            });
+            return Err(refused(
+                "IStream::Write",
+                format!("{written} of {length} bytes written"),
+            ));
         }
     }
     stream
         .Seek(0, STREAM_SEEK_SET, None)
         .map_err(failed("IStream::Seek"))?;
     Ok(stream)
+}
+
+/// The driver's own validation of a `DEVMODE` this module changed: `DocumentPropertiesW` with
+/// `DM_IN_BUFFER | DM_OUT_BUFFER` over the same buffer, which merges what was asked with what the
+/// driver supports.
+unsafe fn validate_devmode(
+    handle: PRINTER_HANDLE,
+    name: &HSTRING,
+    buffer: &mut [u64],
+) -> Result<(), Error> {
+    let devmode = buffer.as_mut_ptr().cast::<DEVMODEW>();
+    if DocumentPropertiesW(
+        None,
+        handle,
+        name,
+        Some(devmode),
+        Some(devmode.cast_const()),
+        (DM_IN_BUFFER | DM_OUT_BUFFER).0,
+    ) != IDOK
+    {
+        return Err(last_error("DocumentPropertiesW"));
+    }
+    Ok(())
 }

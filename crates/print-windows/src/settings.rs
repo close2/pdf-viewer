@@ -19,6 +19,8 @@ pub enum Source {
     Document,
     /// Neither: the queue's `DEVMODE` decides.
     Queue,
+    /// The print dialog's answer, which outranks the other three under `--choose` (ADR 4541).
+    Dialog,
 }
 
 impl Source {
@@ -29,6 +31,7 @@ impl Source {
             Self::Option => "option",
             Self::Document => "Table 147",
             Self::Queue => "the queue's DEVMODE",
+            Self::Dialog => "the dialog",
         }
     }
 }
@@ -61,9 +64,42 @@ pub fn choose<T>(option: Option<T>, document: Option<T>) -> Chosen<T> {
     }
 }
 
+/// Under `--choose`, what the dialog answered for a setting, with what it was offered: the
+/// dialog's `DEVMODE` wins whatever it was offered (ADR 4541), and where it states nothing the
+/// setting is the queue's as the dialog left it.
+#[must_use]
+pub fn answered<T>(answer: Option<T>) -> Chosen<T> {
+    Chosen {
+        from: if answer.is_some() {
+            Source::Dialog
+        } else {
+            Source::Queue
+        },
+        value: answer,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dialogs_answer_is_the_setting_wherever_it_states_one() {
+        assert_eq!(
+            answered(Some(4)),
+            Chosen {
+                value: Some(4),
+                from: Source::Dialog
+            }
+        );
+        assert_eq!(
+            answered::<u32>(None),
+            Chosen {
+                value: None,
+                from: Source::Queue
+            }
+        );
+    }
 
     #[test]
     fn an_option_outranks_table_147_which_outranks_the_queue() {
