@@ -80,7 +80,7 @@ jobs:
 
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45  # see `check` above
+    timeout-minutes: 100  # see `check` above; ADR 4559 measured what --no-fail-fast runs
     steps:
       - uses: actions/checkout@v5
         with:
@@ -194,16 +194,18 @@ jobs:
       # display. `viewer-ui` runs under it too: `quorra`'s floating window for a clip is driven
       # through winit's own running loop on X11 (ADR 3612). The rest of the workspace keeps running
       # without one, for the `wgpu` reason above.
-      - run: cargo test --workspace --exclude viewer-gtk --exclude viewer-ui
+      # `--no-fail-fast` on each: a failing binary otherwise ends the step, and every binary after
+      # it goes unread until that one is fixed (ADR 4559).
+      - run: cargo test --workspace --exclude viewer-gtk --exclude viewer-ui --no-fail-fast
         env:
           WGPU_BACKEND: vulkan
       # The script engine and the worker program, which the workspace's own feature set leaves out
       # (the clippy step in `check` says why; ADR 4519).
-      - run: cargo test -p pdf-script -p pdf-script-worker --features engine
-      - run: xvfb-run -a cargo test -p viewer-gtk
+      - run: cargo test -p pdf-script -p pdf-script-worker --features engine --no-fail-fast
+      - run: xvfb-run -a cargo test -p viewer-gtk --no-fail-fast
         env:
           WGPU_BACKEND: vulkan
-      - run: xvfb-run -a cargo test -p viewer-ui
+      - run: xvfb-run -a cargo test -p viewer-ui --no-fail-fast
         env:
           WGPU_BACKEND: vulkan
 
