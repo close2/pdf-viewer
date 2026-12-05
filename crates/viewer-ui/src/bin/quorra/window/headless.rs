@@ -571,6 +571,11 @@ fn a_clip_that_asks_for_a_floating_window_is_shown_in_one_of_its_own() {
 /// connection.** winit admits one event loop per process and keeps the claim when the display
 /// refuses it, and an `Xvfb` serving a whole suite's GTK and Qt windows has refused one under load;
 /// any other failure of the child fails at once.
+///
+/// **Linux's alone**, because the loop is asked for on X11 by name (`with_x11`, which winit admits
+/// on the test's own thread) and winit builds its X11 platform nowhere else; the floating window
+/// on the other platforms is the hosts' own drives' to show.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_floating_window_opens_shows_its_clip_and_closes_with_it_under_a_running_loop() {
     const CHILD: &str = "QUORRA_RUNNING_LOOP_TEST";
@@ -601,7 +606,9 @@ fn a_floating_window_opens_shows_its_clip_and_closes_with_it_under_a_running_loo
     panic!("the running loop's test failed: {said}");
 }
 
-/// [`a_floating_window_opens_shows_its_clip_and_closes_with_it_under_a_running_loop`]'s body.
+/// [`a_floating_window_opens_shows_its_clip_and_closes_with_it_under_a_running_loop`]'s body, and
+/// Linux's alone for the same reason.
+#[cfg(target_os = "linux")]
 fn the_floating_window_under_a_running_loop() {
     use winit::event_loop::EventLoop;
     use winit::platform::pump_events::EventLoopExtPumpEvents as _;

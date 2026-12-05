@@ -568,11 +568,12 @@ jobs:
             [System.IO.File]::WriteAllText($path, $text, [System.Text.Encoding]::ASCII)
           }
           # The window on one document under --probe, until its log has a line matching $until or
-          # 120 s have passed. The whole log is shown and its probe lines are returned.
-          function Read-Probe([string]$document, [string]$until) {
+          # 120 s have passed. The whole log is shown and its probe lines are returned. $words are
+          # the reader's own, given before the document as a person types them.
+          function Read-Probe([string]$document, [string]$until, [string[]]$words = @()) {
             $log = Join-Path $env:RUNNER_TEMP "$([IO.Path]::GetFileNameWithoutExtension($document)).log"
             $window = Start-Process -FilePath (Resolve-Path 'window-publish/Quorra.App.exe').Path `
-              -ArgumentList "--probe `"$document`"" -PassThru `
+              -ArgumentList "--probe $($words -join ' ') `"$document`"" -PassThru `
               -RedirectStandardError $log -RedirectStandardOutput "$log.out"
             $null = $window.Handle
             $deadline = (Get-Date).AddSeconds(120)
@@ -628,10 +629,12 @@ jobs:
 
           # A deck stating Table 29's /PageMode /FullScreen and /NonFullScreenPageMode /UseOutlines:
           # presented full screen, then left as Escape leaves it, which the probe presses once a
-          # page has been drawn.
+          # page has been drawn. The document asks and the reader decides (doc/questions/A1157,
+          # ADR 3991): the level is `ask` unless the reader says otherwise, so this reader says
+          # `--full-screen=enter`, the level at which the request is obeyed without a question.
           $deck = Join-Path $env:RUNNER_TEMP 'deck.pdf'
           Write-Document $deck '<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R /PageMode /FullScreen /ViewerPreferences << /NonFullScreenPageMode /UseOutlines >> >>'
-          $probe = Read-Probe $deck '^probe: the pane is open on '
+          $probe = Read-Probe $deck '^probe: the pane is open on ' @('--full-screen=enter')
           $full = [Array]::IndexOf($probe, 'probe: the presenter is FullScreen')
           $escape = [Array]::IndexOf($probe, 'probe: a page was drawn full screen, so Escape is pressed as the key presses it')
           $after = @($probe | Select-Object -Skip ($escape + 1))

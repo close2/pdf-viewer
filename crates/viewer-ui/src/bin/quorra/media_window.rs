@@ -70,20 +70,21 @@ pub(crate) struct MediaWindow {
     surface: viewer_ui::software::SoftwareSurface,
     /// Where the pointer is in it, in its pixels, for a press on the controller bar (ADR 3610).
     cursor: (f32, f32),
-    /// The title it was made with, which winit reads back on no X11 or Wayland window.
-    #[cfg(test)]
+    /// The title it was made with, which winit reads back on no X11 or Wayland window. Kept for
+    /// the running loop's test alone, which is Linux's because it asks for X11 by name.
+    #[cfg(all(test, target_os = "linux"))]
     title: String,
 }
 
 impl MediaWindow {
     /// The window, for a test that reads its size.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn window(&self) -> &Window {
         &self.window
     }
 
     /// The title the window was made with, for a test.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn title(&self) -> &str {
         &self.title
     }
@@ -272,7 +273,7 @@ impl App {
                     attributes.with_inner_size(winit::dpi::PhysicalSize::new(inner.0, inner.1));
             }
         }
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         let title = attributes.title.clone();
         let opened = Arc::new(
             event_loop
@@ -285,7 +286,7 @@ impl App {
             window: opened,
             surface,
             cursor: (0.0, 0.0),
-            #[cfg(test)]
+            #[cfg(all(test, target_os = "linux"))]
             title,
         })
     }
