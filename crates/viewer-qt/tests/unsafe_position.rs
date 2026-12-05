@@ -157,12 +157,14 @@ fn the_exemption_is_one_line_and_it_is_the_bridge() {
 /// And no crate the workspace does not name gained the permission alongside it.
 ///
 /// `doc/todo/30`'s rule is about the tree rather than about one crate, so the check that matters is
-/// the one that would notice another exemption appearing somewhere else. The list has **five**
+/// the one that would notice another exemption appearing somewhere else. The list has **six**
 /// names on it — this crate, `viewer-ffi` (ADR 0247), `pdf-vfs-ffi` (ADR 0868),
-/// `inherited-descriptors` (ADRs 1945, 3361) and `viewer-display-link` (ADR 2857) — each with a
+/// `inherited-descriptors` (ADRs 1945, 3361), `viewer-display-link` (ADR 2857) and
+/// `print-windows` (ADR 4525) — each with a
 /// test of its own on where its `unsafe` sits: this file, `crates/viewer-ffi/tests/unsafe_position.rs`,
 /// which additionally asserts that every crate touching PDF bytes still *forbids* the permission,
-/// `crates/pdf-vfs-ffi/tests/unsafe_position.rs`, and `crates/inherited-descriptors/tests/callers.rs`.
+/// `crates/pdf-vfs-ffi/tests/unsafe_position.rs`, `crates/inherited-descriptors/tests/callers.rs`
+/// and `crates/print-windows/tests/unsafe_position.rs`.
 ///
 /// **Why `pdf-vfs-ffi` is the third name.** It is RFC 0003's C ABI over `pdf-vfs` — the boundary a
 /// KIO worker forwards over, because RFC 0003 section 7 records that KF6 admits no Rust worker and
@@ -173,7 +175,7 @@ fn the_exemption_is_one_line_and_it_is_the_bridge() {
 ///
 /// The rule this list enforces is unchanged and is worth restating rather than assuming: **no
 /// crate that touches PDF bytes lifts the denial in the code that reads them**, and none of these
-/// five does — `pdf-vfs-ffi` parses nothing at all, because RFC 0003 section 6 puts every byte of
+/// six does — `pdf-vfs-ffi` parses nothing at all, because RFC 0003 section 6 puts every byte of
 /// parsing in a confined process.
 ///
 /// **The fourth name is every confined helper's first statement, and the owner's answers are why**
@@ -188,9 +190,15 @@ fn the_exemption_is_one_line_and_it_is_the_bridge() {
 /// **The fifth name is `viewer-display-link`, and ADR 2857 is its record**: `CADisplayLink` is
 /// reached only by Objective-C messages, which are `unsafe` calls, so its `macos` module lifts the
 /// denial and the crate's root denies it everywhere else. It reads no PDF bytes — it counts the
-/// display's refreshes and wakes a window — so the rule above is untouched. A sixth name is a
-/// change to a rule the project owner stated, and it belongs in an ADR rather than in a commit
-/// that widens this list.
+/// display's refreshes and wakes a window — so the rule above is untouched.
+///
+/// **The sixth name is `print-windows`, and ADR 4525 is its record**: Windows' print system —
+/// `winspool`, COM and the Print Document Package API — is reached only by `unsafe` calls, so its
+/// `abi` module, compiled for Windows alone, lifts the denial and the library's root denies it
+/// everywhere else. What crosses into it is a package this tree wrote, a ticket and names; the
+/// executable beside it, which reads the document, forbids the permission (RFC 0017 §4.1). A
+/// seventh name is a change to a rule the project owner stated, and it belongs in an ADR rather
+/// than in a commit that widens this list.
 #[test]
 fn only_the_named_crates_in_the_tree_lift_the_denial() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -239,11 +247,12 @@ fn only_the_named_crates_in_the_tree_lift_the_denial() {
         vec![
             "inherited-descriptors".to_owned(),
             "pdf-vfs-ffi".to_owned(),
+            "print-windows".to_owned(),
             "viewer-display-link".to_owned(),
             "viewer-ffi".to_owned(),
             "viewer-qt".to_owned(),
         ],
-        "only the two C ABIs, the crate with the C++ bridge, the helpers' shared close and the \
-         macOS display link lift it"
+        "only the two C ABIs, the crate with the C++ bridge, the helpers' shared close, the \
+         macOS display link and Windows' print calls lift it"
     );
 }

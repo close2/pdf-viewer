@@ -673,6 +673,65 @@ jobs:
           # The release is the copy that is kept; this one only crosses to `snapshot-window`.
           retention-days: 3
 
+  # The windowless printer's first run (RFC 0017 §6's phase 2, ADRs 4428 and 4528): `quorra-print`
+  # prints two fixtures to the inbox "Microsoft Print To PDF" driver through the Print Document
+  # Package API, and `printed_check` reads each printed PDF back against the original — every text
+  # field's value in the printed text (pdfium 932's shape), no image where the package held none,
+  # the page's size, and its pixels. A third fixture holds a loss, which a silent job must refuse
+  # with status 5 before anything reaches the spooler (ADR 4512).
+  #
+  # Each fixture gets a printer of its own on a local port whose name is a file path, so the driver
+  # writes there and no "Save As" window opens. The spooler writes the file after `quorra-print`
+  # returns (status 0 means the spooler holds the job), so each step waits for it, up to two
+  # minutes. The ceiling is a first estimate, not a reading: the `window` job's build of the same
+  # workspace took 5 to 10 minutes, and the prints are seconds.
+  print-windows:
+    runs-on: windows-latest
+    name: print-windows (silent print to PDF)
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build quorra-print and the check
+        run: cargo build --release -p print-windows --bin quorra-print --example print_fixtures --example printed_check
+
+      - name: Print the fixtures to PDF and read them back
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = 'target/release'
+          $work = Join-Path $env:RUNNER_TEMP 'print-check'
+          & "$bin/examples/print_fixtures.exe" $work
+          if ($LASTEXITCODE -ne 0) { throw 'the fixtures were not written' }
+          $driver = Get-PrinterDriver | Where-Object { $_.Name -like 'Microsoft Print To PDF' }
+          if (-not $driver) { throw 'the runner has no Microsoft Print To PDF driver' }
+          foreach ($name in @('filled-form', 'vector-page')) {
+            $out = Join-Path $work "$name.printed.pdf"
+            $printer = "Quorra print check $name"
+            Add-PrinterPort -Name $out
+            Add-Printer -Name $printer -DriverName $driver.Name -PortName $out
+            & "$bin/quorra-print.exe" --printer $printer --paper Letter (Join-Path $work "$name.pdf")
+            if ($LASTEXITCODE -ne 0) { throw "quorra-print exited $LASTEXITCODE for $name" }
+            $waited = 0
+            while (-not ((Test-Path $out) -and (Get-Item $out).Length -gt 0) -and $waited -lt 120) {
+              Start-Sleep -Seconds 2; $waited += 2
+            }
+            if (-not (Test-Path $out)) { throw "no PDF was printed for $name in $waited s" }
+            # The driver may still be writing; a size that holds for two seconds is a finished file.
+            do { $size = (Get-Item $out).Length; Start-Sleep -Seconds 2 } while ($size -ne (Get-Item $out).Length)
+            & "$bin/examples/printed_check.exe" (Join-Path $work "$name.pdf") $out
+            if ($LASTEXITCODE -ne 0) { throw "check 3's Windows half failed for $name" }
+          }
+          & "$bin/quorra-print.exe" --printer 'Quorra print check vector-page' (Join-Path $work 'unprintable-stamp.pdf')
+          if ($LASTEXITCODE -ne 5) { throw "a silent job with a loss exited $LASTEXITCODE, not 5" }
+          & "$bin/quorra-print.exe" --choose (Join-Path $work 'filled-form.pdf')
+          if ($LASTEXITCODE -ne 9) { throw "--choose exited $LASTEXITCODE, not 9" }
+
   # A rolling pre-release, retagged at every push to main that passes its gates.
   #
   # Which run may publish is the whole design decision here: a snapshot binary that fails the

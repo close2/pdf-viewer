@@ -1,0 +1,38 @@
+//! Writes the documents CI prints, and the one whose loss it must refuse, on Windows (ADR 4528) into the directory named, from the same
+//! source the Linux tests open (`tests/support/fixtures.rs`).
+//!
+//! ```text
+//! cargo run -p print-windows --example print_fixtures -- <directory>
+//! ```
+#![expect(
+    clippy::expect_used,
+    clippy::print_stdout,
+    reason = "a CI step: a fixture that cannot be written must stop it loudly, and what it wrote \
+              is its output"
+)]
+
+#[path = "../tests/support/fixtures.rs"]
+mod fixtures;
+
+fn main() {
+    let directory = std::env::args()
+        .nth(1)
+        .expect("usage: print_fixtures <directory>");
+    let directory = std::path::Path::new(&directory);
+    std::fs::create_dir_all(directory).expect("the directory is made");
+    std::fs::write(directory.join("filled-form.pdf"), fixtures::filled_form())
+        .expect("the form is written");
+    std::fs::write(directory.join("vector-page.pdf"), fixtures::vector_page())
+        .expect("the vector page is written");
+    std::fs::write(
+        directory.join("unprintable-stamp.pdf"),
+        fixtures::unprintable_stamp(),
+    )
+    .expect("the stamp is written");
+    println!(
+        "filled-form.pdf holds the field values {:?}; vector-page.pdf sets {:?}; \
+         unprintable-stamp.pdf holds a loss",
+        fixtures::VALUES,
+        fixtures::LINE
+    );
+}
