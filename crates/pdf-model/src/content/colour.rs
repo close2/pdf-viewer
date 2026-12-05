@@ -1141,6 +1141,16 @@ impl SolidSource {
         }
     }
 
+    /// The components of a selection held as the `DeviceCMYK` family, for a print job that sends
+    /// them under the output intent's profile the oracle drew them through (ADR 4621); `None` for
+    /// every other family.
+    pub(super) fn device_cmyk(&self) -> Option<&[f32]> {
+        match self {
+            Self::Cmyk(values) => Some(values),
+            _ => None,
+        }
+    }
+
     fn matches(&self, other: &Self) -> bool {
         // The device families compare by value: their conversion reads the family, the
         // operands and the context the memo already keys, and no object, so two equal

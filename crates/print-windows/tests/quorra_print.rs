@@ -343,3 +343,38 @@ fn native_colour_sends_iccbased_colours_under_the_documents_profile() {
         "off by default: {report}"
     );
 }
+
+/// `--native-colour` over the two `DeviceCMYK` fixtures (ADR 4621): each package carries one
+/// profile part, the output intent's or the `/DefaultCMYK`'s, and keeps the black line's text.
+#[test]
+fn native_colour_sends_device_cmyk_under_the_stated_profile() {
+    let directory = scratch("native-cmyk");
+    for (name, bytes) in [
+        ("intent", fixtures::devicecmyk_intent()),
+        ("default", fixtures::defaultcmyk_colour()),
+    ] {
+        let page = file(&directory, &format!("{name}.pdf"), &bytes);
+        let out = directory
+            .join(format!("{name}.xps"))
+            .to_string_lossy()
+            .into_owned();
+        let (status, report, errors) = run(&["--native-colour", "--dry-run", &out, &page]);
+        assert_eq!(status, 0, "{name}: {report}{errors}");
+        assert!(report.contains("(1 profile parts)"), "{name}: {report}");
+        let read = print_job::xps::read_pages(
+            &std::fs::read(&out).expect("the package was written"),
+            &print_job::xps::Limits::default(),
+        )
+        .expect("the package reads back");
+        let text: String = read[0]
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.text.as_str())
+            .collect();
+        assert_eq!(
+            text.replace(' ', ""),
+            fixtures::CMYK_LINE.replace(' ', ""),
+            "{name}"
+        );
+    }
+}

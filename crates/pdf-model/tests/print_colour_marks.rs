@@ -209,3 +209,158 @@ fn a_device_colour_is_neither_marked_nor_counted() {
     assert_eq!(print.colour_marks, []);
     assert_eq!(print.colours_in_srgb.total(), 0);
 }
+
+/// A CMYK profile of version 2, this tree's own assumed inks (`data/icc/PROVENANCE.md`).
+const CMYK_PROFILE: &[u8] = include_bytes!("../../../data/icc/quorra-assumed-inks.icc");
+
+/// Where a `DeviceCMYK` page states what its process colours mean.
+#[derive(Clone, Copy)]
+enum CmykMeaning {
+    /// Nowhere: §10.4.2.5's conversion.
+    Nothing,
+    /// The catalog's `/OutputIntents` (§14.11.5), its one intent's `/DestOutputProfile` the CMYK
+    /// profile.
+    CatalogIntent,
+    /// The catalog's `/OutputIntents` naming an RGB profile, and the page's own naming the CMYK
+    /// one: the page-level intent "shall be used" (§14.11.5).
+    PageIntent,
+    /// The page's `/DefaultCMYK` (§8.6.5.6), over the same profile, and no intent.
+    Default,
+}
+
+fn cmyk_document(content: &str, meaning: CmykMeaning) -> Vec<u8> {
+    let intent = |profile: u32| {
+        format!(
+            "/OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX \
+             /OutputConditionIdentifier (Custom) /DestOutputProfile {profile} 0 R >>]"
+        )
+    };
+    let (catalog, page, resources) = match meaning {
+        CmykMeaning::Nothing => (String::new(), String::new(), String::new()),
+        CmykMeaning::CatalogIntent => (intent(5), String::new(), String::new()),
+        CmykMeaning::PageIntent => (intent(6), intent(5), String::new()),
+        CmykMeaning::Default => (
+            String::new(),
+            String::new(),
+            "/ColorSpace << /DefaultCMYK [/ICCBased 5 0 R] >>".to_owned(),
+        ),
+    };
+    let objects = [
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] {page} \
+             /Resources << {resources} /ExtGState << /Half << /ca 0.5 >> >> >> /Contents 4 0 R >>"
+        ),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len() + 1
+        ),
+        hex_stream("/N 4", CMYK_PROFILE),
+        hex_stream("/N 3", PROFILE),
+    ];
+    let mut out = String::from("%PDF-2.0\n");
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        writeln!(out, "{} 0 obj\n{object}\nendobj", index + 1).expect("write object");
+    }
+    let xref = out.len();
+    writeln!(out, "xref\n0 {}\n0000000000 65535 f ", objects.len() + 1).expect("xref");
+    for offset in offsets {
+        writeln!(out, "{offset:010} 00000 n ").expect("offset");
+    }
+    write!(
+        out,
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+        objects.len() + 1
+    )
+    .expect("trailer");
+    out.into_bytes()
+}
+
+fn interpret_cmyk(content: &str, meaning: CmykMeaning) -> pdf_model::content::Interpretation {
+    let document = Document::open(cmyk_document(content, meaning)).expect("the fixture parses");
+    assert!(!document.was_recovered(), "the fixture's offsets are exact");
+    let page = pdf_model::Pages::new(&document).get(0).expect("one page");
+    let mut view = ViewState::of(&document);
+    view.set_purpose(Purpose::Print);
+    pdf_model::content::interpret_with(&document, &page, &view)
+}
+
+const CMYK_PAGE: &str = "0.6 0.2 0 0.1 k 10 10 50 50 re f 0 0.8 0.9 0 K 2 w 10 10 m 100 100 l S";
+
+/// ADR 4621 point 2: a `DeviceCMYK` fill and stroke under a CMYK output intent carry their own
+/// components (§8.6.8's `k` and `K`) and the intent's `/DestOutputProfile` bytes, and name the
+/// commands the oracle painted.
+#[test]
+fn device_cmyk_under_a_cmyk_output_intent_carries_the_intents_profile() {
+    for meaning in [CmykMeaning::CatalogIntent, CmykMeaning::PageIntent] {
+        let print = interpret_cmyk(CMYK_PAGE, meaning);
+        let [fill, stroke] = print.colour_marks.as_slice() else {
+            panic!("two marks, not {:?}", print.colour_marks.len());
+        };
+        assert_eq!(
+            fill.components,
+            [0.6, 0.2, 0.0, 0.1],
+            "§8.6.8's `k` operands"
+        );
+        assert!(!fill.stroke && stroke.stroke);
+        assert_eq!(stroke.components, [0.0, 0.8, 0.9, 0.0]);
+        for mark in [fill, stroke] {
+            assert_eq!(&*mark.profile, CMYK_PROFILE, "the intent's profile");
+        }
+        let painted = painted(&print.display_list);
+        assert_eq!(painted.len(), 2);
+        assert!(Arc::ptr_eq(painted[0].0, &fill.path));
+        assert_eq!(painted[0].1, fill.painted, "the colour the oracle painted");
+        // Check 3's read-back converts the components under the profile with the oracle's own
+        // default conversion (ADR 4626); the intent's colour must be that colour exactly.
+        let profile = Arc::new(
+            pdf_model::icc::Profile::parse(CMYK_PROFILE).expect("the CMYK profile parses"),
+        );
+        let read_back = pdf_model::colour::Conversion::new(
+            pdf_model::colour::Compositing::Device,
+            pdf_model::icc::Rendering::compensating(),
+        )
+        .paint(
+            &pdf_model::colour::ColourSpace::Icc { profile },
+            &fill.components,
+        );
+        assert_eq!(read_back, fill.painted, "the read-back's conversion");
+        assert_eq!(print.colours_in_srgb, ColoursInSrgb::default());
+    }
+}
+
+/// ADR 4621 point 3: with no output intent `DeviceCMYK` is §10.4.2.5's conversion, which no profile
+/// states, so nothing is marked and nothing counted as left behind.
+#[test]
+fn device_cmyk_with_no_output_intent_is_neither_marked_nor_counted() {
+    let print = interpret_cmyk(CMYK_PAGE, CmykMeaning::Nothing);
+    assert_eq!(print.colour_marks, []);
+    assert_eq!(print.colours_in_srgb.total(), 0);
+}
+
+/// ADR 4621 point 1: under `/DefaultCMYK` (§8.6.5.6) the colour is `ICCBased`, sent under the
+/// default's own profile.
+#[test]
+fn device_cmyk_under_a_default_cmyk_carries_the_defaults_profile() {
+    let print = interpret_cmyk(CMYK_PAGE, CmykMeaning::Default);
+    assert_eq!(print.colour_marks.len(), 2);
+    for mark in &print.colour_marks {
+        assert_eq!(&*mark.profile, CMYK_PROFILE, "the default's profile");
+    }
+    assert_eq!(print.colour_marks[0].components, [0.6, 0.2, 0.0, 0.1]);
+}
+
+/// ADR 4618 point 2's conditions bind the intent's colours as they bind an `ICCBased` one.
+#[test]
+fn a_translucent_device_cmyk_under_an_intent_is_counted_not_marked() {
+    let print = interpret_cmyk(
+        "/Half gs 0.6 0.2 0 0.1 k 10 10 50 50 re f",
+        CmykMeaning::CatalogIntent,
+    );
+    assert_eq!(print.colour_marks, []);
+    assert_eq!(print.colours_in_srgb.transparency, 1);
+    assert_eq!(print.colours_in_srgb.total(), 1);
+}

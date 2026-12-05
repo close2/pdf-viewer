@@ -289,3 +289,27 @@ fn a_colour_inside_a_translucent_group_or_not_the_marks_colour_stays_srgb() {
         ]
     );
 }
+
+/// ADR 4621: a `DeviceCMYK` colour marked under the output intent's CMYK profile — a version 2
+/// output (`prtr`) profile, which section 15.1.8 admits [M8.13] — is written as four channels
+/// after the alpha, under its own profile part, and reads back as the oracle's colour exactly.
+#[test]
+fn a_cmyk_colour_under_an_output_profile_is_written_with_four_channels_and_reads_back() {
+    let profile: Arc<[u8]> =
+        Arc::from(&include_bytes!("../../../data/icc/quorra-assumed-inks.icc")[..]);
+    let square = rectangle(20.0, 10.0, 90.0, 90.0);
+    let values = [0.6, 0.2, 0.0, 0.1];
+    let mut list = page();
+    list.push(fill(&square, oracle(&profile, &values)));
+    let marks = [mark(&square, false, &profile, &values)];
+    let written = write(&list, &marks, true);
+    assert_eq!(written.colours.native, 1, "{:?}", written.colours);
+    assert_eq!(written.colours.profiles, 1);
+    assert!(
+        text_of(&written).contains("Fill=\"ContextColor ../Metadata/0.icc 1,0.6,0.2,0,0.1\""),
+        "section 15.2's syntax: alpha, then one float per channel"
+    );
+    let read = xps::read(&written.package, &Limits::default()).expect("the package reads back");
+    let compared = check::read_back(&list, &read[0], target(&list)).expect("both draw");
+    assert!(compared.within_bound(), "{compared:?}");
+}
