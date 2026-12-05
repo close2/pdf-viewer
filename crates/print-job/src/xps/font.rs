@@ -337,16 +337,20 @@ fn hhea(bbox: [i16; 4], advance_max: u16, count: u16) -> Vec<u8> {
     out
 }
 
-/// `OS/2`, version 4. `fsType` is 0x0004, "Preview & Print embedding": the font exists to print
-/// this job, and ECMA-388 section 9.1.7.2's Table 9–7 then obfuscates it and names it from the
-/// document by a Restricted Font relationship (ADR 4478).
+/// The `OS/2` `fsType` every rebuilt font states: bit 3, Editable embedding. ECMA-388 section
+/// 9.1.7.2's Table 9–7 then requires obfuscation (\[M2.46]) and no relationship. Preview & Print
+/// (bit 2), which a font made only to print this job would otherwise state, is the one Windows'
+/// XPS-to-PDF conversion drops every glyph of when the outlines are CFF (ADR 4551).
+pub(crate) const FS_TYPE: u16 = 0x0008;
+
+/// `OS/2`, version 4, with [`FS_TYPE`] (ADR 4478, ADR 4551).
 fn os2(characters: &[(u16, u16)], bbox: [i16; 4]) -> Vec<u8> {
     let mut out = Vec::with_capacity(96);
     out.extend_from_slice(&be16(4)); // version
     out.extend_from_slice(&0_i16.to_be_bytes()); // xAvgCharWidth
     out.extend_from_slice(&be16(400)); // usWeightClass
     out.extend_from_slice(&be16(5)); // usWidthClass
-    out.extend_from_slice(&be16(0x0004)); // fsType
+    out.extend_from_slice(&be16(FS_TYPE));
     out.extend_from_slice(&[0; 20]); // the subscript, superscript and strikeout metrics
     out.extend_from_slice(&0_i16.to_be_bytes()); // sFamilyClass
     out.extend_from_slice(&[0; 10]); // panose
@@ -518,6 +522,55 @@ fn dict_int(value: usize) -> [u8; 5] {
     [29, a, b, c, d]
 }
 
+/// The Top DICT's `FontMatrix` (operator 12 7) for `units` per em: `[1/units 0 0 1/units 0 0]`.
+///
+/// Technical Note 5176 section 9 gives `FontMatrix` the default `[0.001 0 0 0.001 0 0]`, a
+/// glyph space of 1 000 units to the em; left out, the `CFF ` table would state 1 000 units while
+/// the `head` table states `units`, and which of the two a consumer scales by is then its choice.
+/// Stated, both tables say the same (ADR 4550). `units` is a power of two, so its reciprocal is
+/// exact in binary and its shortest decimal reads back to the same value.
+fn font_matrix(units: u32) -> Vec<u8> {
+    let scale = dict_real(1.0 / f64::from(units));
+    let zero = 139_u8; // the one-byte integer 0
+    let mut out = Vec::with_capacity(2 * scale.len() + 6);
+    out.extend_from_slice(&scale);
+    out.extend_from_slice(&[zero, zero]);
+    out.extend_from_slice(&scale);
+    out.extend_from_slice(&[zero, zero, 12, 7]);
+    out
+}
+
+/// A DICT real number (Technical Note 5176 section 4, Table 5): byte 30, then the value's
+/// shortest decimal in nibbles — a digit, `a` for the point, `b` for an exponent, `c` for a
+/// negative exponent, `e` for the minus sign — ended by `f`, and padded with `f` to a whole byte.
+fn dict_real(value: f64) -> Vec<u8> {
+    let text = format!("{value:e}");
+    let mut nibbles: Vec<u8> = Vec::with_capacity(text.len() + 2);
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '0'..='9' => nibbles.extend(character.to_digit(10).and_then(|d| u8::try_from(d).ok())),
+            '.' => nibbles.push(0xa),
+            '-' => nibbles.push(0xe),
+            'e' if characters.next_if_eq(&'-').is_some() => nibbles.push(0xc),
+            'e' => nibbles.push(0xb),
+            // `{:e}` of a finite value writes only the characters above.
+            _ => {}
+        }
+    }
+    nibbles.push(0xf);
+    if nibbles.len() % 2 == 1 {
+        nibbles.push(0xf);
+    }
+    let mut out = vec![30_u8];
+    out.extend(
+        nibbles
+            .chunks_exact(2)
+            .map(|pair| pair.iter().fold(0_u8, |byte, nibble| (byte << 4) | nibble)),
+    );
+    out
+}
+
 /// The `CFF ` table: header, Name INDEX, Top DICT INDEX, String INDEX (the glyph names `g1`
 /// onwards, from SID 391), an empty Global Subr INDEX, a format 2 charset of one range, the
 /// `CharStrings` INDEX and the Private DICT.
@@ -544,15 +597,18 @@ fn cff(name: &str, glyphs: &[FontGlyph], units: u32) -> Vec<u8> {
     let charstrings = index(&charstrings);
     // `defaultWidthX` 0 and `nominalWidthX` 0: no charstring states a width.
     let private = vec![139_u8, 20, 139, 21];
-    // Top DICT: charset (15), CharStrings (17), Private (18, size then offset); its length is
-    // fixed by the five-byte integers, so the offsets after it are known before it is written.
-    let top_length = 5 + 1 + 5 + 1 + 5 + 5 + 1;
+    let matrix = font_matrix(units);
+    // Top DICT: FontMatrix (12 7), charset (15), CharStrings (17), Private (18, size then
+    // offset); its length is fixed by the five-byte integers, so the offsets after it are known
+    // before it is written.
+    let top_length = matrix.len() + 5 + 1 + 5 + 1 + 5 + 5 + 1;
     let top_index_length = index(&[vec![0; top_length]]).len();
     let header = [1_u8, 0, 4, 4];
     let charset_at = header.len() + names.len() + top_index_length + strings.len() + global.len();
     let charstrings_at = charset_at + charset.len();
     let private_at = charstrings_at + charstrings.len();
     let mut top = Vec::with_capacity(top_length);
+    top.extend_from_slice(&matrix);
     top.extend_from_slice(&dict_int(charset_at));
     top.push(15);
     top.extend_from_slice(&dict_int(charstrings_at));
@@ -786,6 +842,7 @@ pub(crate) fn read(data: &[u8], most_points: usize) -> Result<ReadFont, FontErro
     bytes.take(6)?;
     let mut cff_table = None;
     let mut units = None;
+    let mut fs_type = None;
     for _ in 0..count {
         let tag = bytes.take(4)?;
         bytes.u32()?;
@@ -803,8 +860,17 @@ pub(crate) fn read(data: &[u8], most_points: usize) -> Result<ReadFont, FontErro
                 };
                 units = Some(head.u16()?);
             }
+            b"OS/2" => {
+                let mut os2 = Bytes { data: table, at: 8 };
+                fs_type = Some(os2.u16()?);
+            }
             _ => {}
         }
+    }
+    if fs_type != Some(FS_TYPE) {
+        return Err(FontError(
+            "an fsType other than Editable embedding, whose CFF glyphs Windows prints",
+        ));
     }
     let units = units.ok_or(FontError("no head table"))?;
     if !units.is_power_of_two() || !(16..=16_384).contains(&units) {
@@ -818,7 +884,7 @@ pub(crate) fn read(data: &[u8], most_points: usize) -> Result<ReadFont, FontErro
     table.index(1)?;
     let top = table.index(1)?;
     let top = top.first().ok_or(FontError("no Top DICT"))?;
-    let charstrings_at = top_dict_charstrings(top)?;
+    let charstrings_at = top_dict_charstrings(top, units)?;
     let mut at = Bytes {
         data: cff,
         at: charstrings_at,
@@ -832,10 +898,18 @@ pub(crate) fn read(data: &[u8], most_points: usize) -> Result<ReadFont, FontErro
     Ok(ReadFont { outlines })
 }
 
-/// The `CharStrings` offset (operator 17) of the Top DICT [`build`] writes.
-fn top_dict_charstrings(dict: &[u8]) -> Result<usize, FontError> {
+/// The `CharStrings` offset (operator 17) of the Top DICT [`build`] writes, whose `FontMatrix`
+/// must be [`font_matrix`]'s for the `head` table's `units`: a `CFF ` table that states another
+/// glyph space than the `head` table is refused (ADR 4550).
+fn top_dict_charstrings(dict: &[u8], units: u16) -> Result<usize, FontError> {
+    let expected = font_matrix(u32::from(units));
     let mut operands: Vec<i32> = Vec::new();
     let mut at = Bytes { data: dict, at: 0 };
+    if at.take(expected.len()).ok() != Some(expected.as_slice()) {
+        return Err(FontError(
+            "a FontMatrix other than the head table's units per em",
+        ));
+    }
     while at.at < dict.len() {
         match at.u8()? {
             29 => {
@@ -1009,6 +1083,72 @@ mod tests {
         }];
         let font = build("PrintFont1", &glyphs);
         assert_eq!(checksum(&font), 0xB1B0_AFBA);
+    }
+
+    /// The font states Editable embedding, and the reader refuses one stating Preview & Print,
+    /// whose CFF glyphs Windows' XPS-to-PDF conversion drops (ADR 4551).
+    #[test]
+    fn a_font_states_editable_embedding_and_preview_and_print_is_refused() {
+        let glyphs = vec![FontGlyph {
+            outline: Arc::new(square(0.0, 0.0, 0.5)),
+            advance: 0.5,
+            character: Some('x'),
+        }];
+        let mut font = build("PrintFont1", &glyphs);
+        let count = usize::from(u16::from_be_bytes([font[4], font[5]]));
+        let os2 = (0..count)
+            .map(|table| 12 + 16 * table)
+            .find(|at| &font[*at..*at + 4] == b"OS/2")
+            .map(|at| {
+                u32::from_be_bytes([font[at + 8], font[at + 9], font[at + 10], font[at + 11]])
+            })
+            .and_then(|offset| usize::try_from(offset).ok())
+            .expect("the font has an OS/2 table");
+        assert_eq!(font[os2 + 8..os2 + 10], FS_TYPE.to_be_bytes());
+        assert!(read(&font, 1000).is_ok());
+        font[os2 + 8..os2 + 10].copy_from_slice(&0x0004_u16.to_be_bytes());
+        assert_eq!(
+            read(&font, 1000).err(),
+            Some(FontError(
+                "an fsType other than Editable embedding, whose CFF glyphs Windows prints"
+            ))
+        );
+    }
+
+    /// Technical Note 5176 section 4's real numbers: 2⁻¹⁴ is `6.103515625e-5`, nibble for
+    /// nibble, and the `FontMatrix` states it twice beside four integer zeros.
+    #[test]
+    fn the_font_matrix_states_the_head_tables_units() {
+        assert_eq!(
+            dict_real(1.0 / 16_384.0),
+            [30, 0x6a, 0x10, 0x35, 0x15, 0x62, 0x5c, 0x5f]
+        );
+        assert_eq!(dict_real(0.0625), [30, 0x6a, 0x25, 0xc2, 0xff]);
+        assert_eq!(dict_real(-1.5), [30, 0xe1, 0xa5, 0xb0, 0xff]);
+        let matrix = font_matrix(16);
+        assert_eq!(matrix[..5], [30, 0x6a, 0x25, 0xc2, 0xff]);
+        assert_eq!(matrix[5..7], [139, 139]);
+        assert_eq!(matrix[12..], [139, 139, 12, 7]);
+    }
+
+    /// A `CFF ` table whose glyph space is not the `head` table's is refused: the Top DICT
+    /// [`build`] wrote, with its `FontMatrix` removed, states Technical Note 5176's default of
+    /// 1 000 units while `head` states another power of two.
+    #[test]
+    fn a_font_matrix_other_than_the_units_per_em_is_refused() {
+        let units = 1024;
+        let mut dict = font_matrix(units);
+        dict.extend_from_slice(&dict_int(0));
+        dict.push(17);
+        assert_eq!(top_dict_charstrings(&dict, 1024), Ok(0));
+        assert_eq!(
+            top_dict_charstrings(&dict, 2048),
+            Err(FontError(
+                "a FontMatrix other than the head table's units per em"
+            ))
+        );
+        let without = &dict[font_matrix(units).len()..];
+        assert!(top_dict_charstrings(without, 1024).is_err());
     }
 
     /// Section 9.1.7.3: obfuscating twice is the identity, and the name spells the GUID back.
