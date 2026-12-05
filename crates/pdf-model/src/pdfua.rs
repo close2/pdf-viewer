@@ -38,7 +38,9 @@
 //! `Document` under the structure tree root, the file specifications of part 1's section 7.11 — a
 //! file attachment annotation's among them — and part 2's section 8.14.1, and the natural language
 //! of part 1's section 7.2 and part 2's section 8.4.4 as far as dictionaries and text strings
-//! declare it (`language`, ADR 4609). It does **not** read content streams, so it cannot say that
+//! declare it (`language`, ADR 4609), and where part 1's table, list and table of contents
+//! elements stand and what they hold, as ISO 32000-1:2008, 14.8.4 describes them (`nesting`, ADR
+//! 4642). It does **not** read content streams, so it cannot say that
 //! all real content is tagged (part 1 section 7.1, part 2 section 8.2.2); a writer that moves
 //! content says so as an [`Unshown`] rather than leaving that to this check.
 //!
@@ -57,6 +59,7 @@ use crate::xmp::{self, PDFUAID, Xmp};
 
 mod filing;
 mod language;
+mod nesting;
 
 pub use filing::{Unfiled, file_annotation};
 
@@ -647,6 +650,16 @@ pub enum Unmet {
     /// generic `H` (ISO 14289-1 7.4.4).
     #[error("an element has more than one generic H child (ISO 14289-1 7.4.4)")]
     GenericHeadings,
+    /// A table, list or table of contents element of part 1 stands where, or holds what, ISO
+    /// 32000-1:2008, 14.8.4's Tables 333, 336 and 337 do not describe it (part 1 sections 7.1, 7.5
+    /// and 7.6; ADR 4642).
+    #[error("a structure element of type {element} {breach} (ISO 32000-1 14.8.4, ISO 14289-1 7.1)")]
+    Nesting {
+        /// The element's standard type, after role mapping.
+        element: &'static str,
+        /// What of the table's description it departs from.
+        breach: &'static str,
+    },
     /// A file specification in `/EmbeddedFiles` lacks an entry the part requires (part 1 section 7.11's
     /// `/F` and `/UF`, part 2 section 8.14.1's `/Desc`), or one a file attachment annotation names
     /// lacks part 2 section 8.9.2.4.10's `/AFRelationship`.
@@ -717,6 +730,9 @@ pub fn check(document: &Document, claim: &Claim) -> Vec<Unmet> {
     }
     if part == 1 && !one_generic_heading_per_node(document) {
         unmet.push(Unmet::GenericHeadings);
+    }
+    if part == 1 {
+        nesting::nesting(document, &mut unmet);
     }
     language::language(document, &catalog, part, &mut unmet);
     annotations(document, part, &mut unmet);

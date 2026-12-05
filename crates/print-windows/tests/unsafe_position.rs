@@ -5,9 +5,10 @@
 //!
 //! - the library's root **denies** `unsafe_code` and lifts it **once**, on `mod abi`, which is
 //!   compiled for Windows alone;
-//! - every `unsafe` token is in `src/abi/` (ADRs 4525 and 4541), and each is one of three forms:
+//! - every `unsafe` token is in `src/abi/` (ADRs 4525 and 4541), and each is one of four forms:
 //!   the one `#![allow(unsafe_op_in_unsafe_fn)]` its `mod.rs` argues for, which covers its child
-//!   modules, an `unsafe fn` signature (private, or `pub(super)` for a child's call its parent
+//!   modules, the one function-pointer type of a function looked up at run time (`TaskDialog`,
+//!   ADR 4641), an `unsafe fn` signature (private, or `pub(super)` for a child's call its parent
 //!   makes), or an `unsafe {` block in one of the six safe functions that are the crate's way in
 //!   or in the status sink's one method — and each block has a `// SAFETY:` comment on the line
 //!   above;
@@ -68,9 +69,10 @@ fn source(relative: &str) -> String {
 }
 
 #[test]
-fn every_unsafe_token_is_in_the_abi_and_is_one_of_three_forms() {
+fn every_unsafe_token_is_in_the_abi_and_is_one_of_four_forms() {
     let mut elsewhere = Vec::new();
     let mut lift = 0_usize;
+    let mut pointer_types = 0_usize;
     let mut signatures = 0_usize;
     let mut blocks = 0_usize;
     let mut unexplained = Vec::new();
@@ -91,6 +93,10 @@ fn every_unsafe_token_is_in_the_abi_and_is_one_of_three_forms() {
                 elsewhere.push(format!("{named}: {trimmed}"));
             } else if trimmed == "#![allow(unsafe_op_in_unsafe_fn)]" {
                 lift = lift.saturating_add(1);
+            } else if trimmed.starts_with("type ")
+                && trimmed.ends_with("= unsafe extern \"system\" fn(")
+            {
+                pointer_types = pointer_types.saturating_add(1);
             } else if trimmed.starts_with("unsafe fn ")
                 || trimmed.starts_with("pub(super) unsafe fn ")
             {
@@ -122,15 +128,19 @@ fn every_unsafe_token_is_in_the_abi_and_is_one_of_three_forms() {
         "a block with no SAFETY comment"
     );
     assert_eq!(lift, 1, "the module lifts unsafe_op_in_unsafe_fn once");
+    assert_eq!(
+        pointer_types, 1,
+        "`ask.rs` types the one function it looks up"
+    );
     // `mod.rs` 18: `EnumPrinters`, `GetDefaultPrinter`, the queue's reads (the queue, its
     // `DEVMODE`, its names, its resolutions, its driver), the `DEVMODE` mirror's three, the driver's
     // validation, the apartment, the job, its pages, its ticket, the target's types, the memory
     // stream, and the string helper. `dialog.rs` 9: the window station, the apartment, the seeded dialog, the seeded
     // `DEVMODE`, the two global-block helpers, the owner window, the dialog and its answer.
-    // `ask.rs` 2: `TaskDialog` and, for a build with no manifest, `MessageBoxW`. `status.rs` 5: the
+    // `ask.rs` 3: the lookup, `TaskDialog` and, for a process with no manifest, `MessageBoxW`. `status.rs` 5: the
     // record, connecting, disconnecting, following and `GetJob`.
     assert_eq!(
-        signatures, 34,
+        signatures, 35,
         "one unsafe fn per Windows call group and helper"
     );
     // `printers`, `default_printer`, `queue_defaults`, `spool`, `dialog::choose` and `ask::ask`:
@@ -197,4 +207,32 @@ fn the_library_names_no_crate_that_reads_a_document_outside_the_job() {
             }
         }
     }
+}
+
+/// `TaskDialog` and `TaskDialogIndirect` are exported by version 6 of the common controls alone,
+/// and a binding imported through `windows` is a static import, which stops a process whose
+/// manifest does not name that version before its first line — `viewer_ffi.dll`'s host among
+/// them, since this library is linked there too (ADR 4641). So no `use windows::…` names either;
+/// `src/abi/ask.rs` looks `TaskDialog` up when it asks.
+#[test]
+fn no_function_only_a_manifest_provides_is_imported_statically() {
+    let mut imported = Vec::new();
+    for path in sources() {
+        let text = std::fs::read_to_string(&path).expect("a source file of this crate");
+        let code: String = text.lines().map(code_only).collect::<Vec<_>>().join("\n");
+        let mut rest = code.as_str();
+        while let Some(at) = rest.find("use windows::") {
+            let statement = &rest[at..];
+            let end = statement.find(';').unwrap_or(statement.len());
+            let names = statement[..end]
+                .split(|character: char| !(character.is_alphanumeric() || character == '_'));
+            for name in names {
+                if name == "TaskDialog" || name == "TaskDialogIndirect" {
+                    imported.push(format!("{}: {name}", path.display()));
+                }
+            }
+            rest = &statement[end..];
+        }
+    }
+    assert_eq!(imported, Vec::<String>::new(), "a version-6-only import");
 }

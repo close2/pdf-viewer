@@ -2714,7 +2714,8 @@ int32_t quorra_print_job_set_package_only(quorra_print_job *job, bool package_on
 int32_t quorra_print_job_set_interactive(quorra_print_job *job, bool interactive);
 /* The steps, in order: the system's print dialog (optional, Windows), prepare, answer where a
  * question waits, deliver. quorra_print_job_run takes every step not yet taken, putting a waiting
- * question as the system's own TaskDialog. */
+ * question as the system's own TaskDialog where the host's manifest names Common-Controls 6, and
+ * as a MessageBox where it does not (ADR 4641). */
 int32_t quorra_print_job_choose_printer(quorra_print_job *job, int32_t *exit_status);
 int32_t quorra_print_job_prepare(quorra_print_job *job, int32_t *exit_status);
 int32_t quorra_print_job_answer(quorra_print_job *job, bool yes, int32_t *exit_status);

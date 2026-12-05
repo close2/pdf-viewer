@@ -376,7 +376,8 @@ pub unsafe extern "C" fn quorra_print_job_deliver(
 }
 
 /// Every step not yet taken — prepared, a waiting question put as the system's own `TaskDialog`
-/// (ADR 4542), delivered — and the exit status `quorra-print` would have exited with.
+/// where the host's manifest names Common-Controls 6 and as a `MessageBoxW` where it does not
+/// (ADRs 4542, 4641), delivered — and the exit status `quorra-print` would have exited with.
 ///
 /// # Safety
 ///

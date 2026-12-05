@@ -458,8 +458,9 @@ impl PrintJob {
         }
     }
 
-    /// Every step not yet taken: prepared, the question put as the system's own `TaskDialog`
-    /// where one waits (ADR 4542), and delivered. The executable's whole job after its options,
+    /// Every step not yet taken: prepared, the question put as the system's own `TaskDialog` —
+    /// a `MessageBoxW` in a process whose manifest does not name Common-Controls 6 — where one
+    /// waits (ADRs 4542, 4641), and delivered. The executable's whole job after its options,
     /// and `quorra_print_job_run`'s.
     pub fn run(&mut self) -> Status {
         if matches!(self.stage, Stage::Opened | Stage::Chosen) {
