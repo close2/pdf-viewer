@@ -95,7 +95,7 @@ use pdf_model::attachment::filing;
 use pdf_model::destination::Destination;
 use pdf_model::outline::{Item, Outline};
 use pdf_model::page_label::PageLabels;
-use pdf_model::pdfua;
+use pdf_model::pdfua::{self, Claim, Unshown};
 use pdf_model::retrieval::sections;
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId, Stream};
 use pdf_syntax::serialize::{Assembly, AssemblyError, Form, Options, Unsigning};
@@ -317,7 +317,7 @@ impl Piece<'_> {
         // field crosses rebuilt where some of its `/Kids` stay behind (ADR 4023).
         if self.unsigned.contains(&id)
             || self.form.kids_of(id).is_some()
-            || (self.tagged && structure::struct_parent(&self.document.get(id)).is_some())
+            || (self.tagged && structure::states_a_key(&self.document.get(id)))
         {
             let placed = self.assembly.replace(0, id).ok()?;
             self.to_rebuild.push_back((id, placed));
@@ -370,11 +370,32 @@ impl Piece<'_> {
     /// Removed rather than kept where the carry has nothing to point the key at: a key into a
     /// tree the piece *does* state, naming nothing, tells an assistive processor that the
     /// content has a parent element and then hands it none (ADR 0831 section 2's distinction).
+    ///
+    /// A form `XObject`'s `/StructParents` is restated the same way, its array carried as a page's
+    /// is ([`Carry::stream_key`]).
     fn restate_structure_key(&mut self, dict: &mut Dictionary) {
+        let document = self.document;
+        let form = dict
+            .get("Subtype")
+            .and_then(Object::as_name)
+            .is_some_and(|subtype| subtype.as_bytes() == b"Form");
+        if let Some(old) = dict
+            .get("StructParents")
+            .and_then(Object::as_integer)
+            .filter(|_| form)
+        {
+            let key = self
+                .structure
+                .as_mut()
+                .and_then(|carry| carry.stream_key(document, 0, old));
+            dict.remove("StructParents");
+            if let Some(key) = key {
+                dict.insert(Name::new(&b"StructParents"[..]), Object::Integer(key));
+            }
+        }
         let Some(old) = dict.get("StructParent").and_then(Object::as_integer) else {
             return;
         };
-        let document = self.document;
         let key = self
             .structure
             .as_mut()
@@ -549,8 +570,9 @@ pub(crate) fn inherited_from(document: &Document, parent: ObjectId, key: &str) -
 
 /// What one piece produced, or why it did not.
 struct Done {
-    /// The output, or the refusal that named the piece.
-    outcome: Result<Output, Problem>,
+    /// The output and what became of the source's PDF/UA claim in it, or the refusal that named
+    /// the piece.
+    outcome: Result<(Output, pdfua::Settlement), Problem>,
     /// What was met on the way.
     warnings: Vec<Warning>,
 }
@@ -619,12 +641,12 @@ pub(crate) fn run(
     // ISO 14289-1 and ISO 14289-2 clause 5 put the PDF/UA claim and section 7.1 its `dc:title`.
     // A piece does nothing the part reads that the source did not (ADR 4357): the structure carry
     // keeps every element that reaches a page of it and drops what reaches none, and a page is
-    // never in a piece twice.
-    let (packet, settlement) =
-        pdfua::catalog_packet(document).map_or((None, pdfua::Settlement::Unclaimed), |packet| {
-            let (packet, settlement) = pdfua::settle_packet(&packet, &[]);
-            (Some(packet), settlement)
-        });
+    // never in a piece twice. What a piece can still lose is a sequence: ISO 14289-1 section 7.4.2
+    // reads the numbered headings in order, and a piece that starts inside a chapter starts at an
+    // `H2`. So each piece settles its own copy of the packet ([`heading_loss`], ADR 4577).
+    let packet = pdfua::catalog_packet(document);
+    let sequence_asked = Claim::of(document).is_some_and(|claim| claim.part_number() == Some(1))
+        && !pdfua::Headings::of(document).generic;
 
     let done: Vec<Done> = cuts
         .par_iter()
@@ -648,6 +670,7 @@ pub(crate) fn run(
                 title: piece.title.as_deref(),
                 unsigning: &unsigning,
                 packet: packet.as_deref(),
+                sequence_asked,
             })
         })
         .collect();
@@ -655,8 +678,8 @@ pub(crate) fn run(
     for Done { outcome, warnings } in done {
         report.warnings.extend(warnings);
         match outcome {
-            Ok(output) => {
-                report.settled(plan.source, &output.name, settlement.clone());
+            Ok((output, settlement)) => {
+                report.settled(plan.source, &output.name, settlement);
                 report.outputs.push(output);
             }
             Err(Problem::Declined(declined)) => report.refused.push(declined),
@@ -701,8 +724,11 @@ struct Job<'a> {
     title: Option<&'a str>,
     /// The document's signatures, which no piece states ([`crate::signatures`]).
     unsigning: &'a Unsigning,
-    /// The source's §14.3.2 packet, which every piece carries.
+    /// The source's §14.3.2 packet, which every piece carries, settled for that piece.
     packet: Option<&'a [u8]>,
+    /// Whether ISO 14289-1 section 7.4.2's heading sequence is asked of each piece: the source
+    /// claims part 1 and is not strongly structured.
+    sequence_asked: bool,
 }
 
 /// Where the pieces of an `--at-bookmarks` split begin: a page, and the title of the item.
@@ -794,8 +820,8 @@ fn write_piece(job: &Job<'_>) -> Done {
         title: job.title,
     });
 
-    let assembly = match assemble(job, &expanded.name, &mut warnings) {
-        Ok(assembly) => assembly,
+    let (assembly, settlement) = match assemble(job, &expanded.name, &mut warnings) {
+        Ok(assembled) => assembled,
         Err(detail) => {
             return Done {
                 outcome: Err(Problem::Declined(Declined {
@@ -864,23 +890,27 @@ fn write_piece(job: &Job<'_>) -> Done {
     }
 
     Done {
-        outcome: Ok(Output {
-            name: expanded.name,
-            bytes: written.bytes,
-            sanitised: expanded.sanitised,
-            origin: Origin::Piece {
-                source: job.plan.source,
-                first_page: first.saturating_add(1),
-                pages: job.piece.len(),
-                label,
-                objects: written.objects,
+        outcome: Ok((
+            Output {
+                name: expanded.name,
+                bytes: written.bytes,
+                sanitised: expanded.sanitised,
+                origin: Origin::Piece {
+                    source: job.plan.source,
+                    first_page: first.saturating_add(1),
+                    pages: job.piece.len(),
+                    label,
+                    objects: written.objects,
+                },
             },
-        }),
+            settlement,
+        )),
         warnings,
     }
 }
 
-/// The piece's object table: its pages, their closure, its page tree and its catalog.
+/// The piece's object table — its pages, their closure, its page tree and its catalog — and what
+/// became of the source's PDF/UA claim in it.
 ///
 /// `Err` is a sentence naming why this piece cannot be assembled, which the caller turns into a
 /// refusal by name — the other pieces are still written, which is what a batch tool owes.
@@ -888,7 +918,7 @@ fn assemble<'a>(
     job: &Job<'a>,
     name: &str,
     warnings: &mut Vec<Warning>,
-) -> Result<Assembly<'a>, String> {
+) -> Result<(Assembly<'a>, pdfua::Settlement), String> {
     /// The one sentence every numbering failure gets, since they all mean the same thing.
     const TOO_MANY: &str = "the piece needs more objects than one file can number";
 
@@ -947,8 +977,11 @@ fn assemble<'a>(
     }
 
     let mut root = build_catalog(&mut piece, job, tree);
+    let mut settlement = pdfua::Settlement::Unclaimed;
     if let Some(packet) = job.packet {
-        let stream = pdfua::metadata_stream(&Dictionary::new(), packet.to_vec());
+        let (packet, settled) = pdfua::settle_packet(packet, &heading_loss(&piece, job));
+        settlement = settled;
+        let stream = pdfua::metadata_stream(&Dictionary::new(), packet);
         let metadata = piece
             .assembly
             .add(stream)
@@ -1001,7 +1034,27 @@ fn assemble<'a>(
 
     carry_info(&mut piece, job).map_err(|error| error.to_string())?;
     report_losses(&piece, job, name, warnings);
-    Ok(piece.assembly)
+    Ok((piece.assembly, settlement))
+}
+
+/// What the piece's numbered headings cost its PDF/UA-1 claim: ISO 14289-1 section 7.4.2's
+/// [`Unshown::HeadingSequence`] where the sequence the piece carries, read in its logical order,
+/// is not one the clause allows ([`pdfua::numbered_sequence_met`]).
+///
+/// Renumbering the headings is no remedy: a heading's level is the producer's statement of where
+/// it sits in the document, and the piece is that document's content (ADR 4577).
+fn heading_loss(piece: &Piece<'_>, job: &Job<'_>) -> Vec<Unshown> {
+    if !job.sequence_asked {
+        return Vec::new();
+    }
+    let levels = piece.structure.as_ref().map_or_else(Vec::new, |carry| {
+        carry.numbered_headings(&|_| Some(job.document))
+    });
+    if pdfua::numbered_sequence_met(&levels) {
+        Vec::new()
+    } else {
+        vec![Unshown::HeadingSequence]
+    }
 }
 
 /// §14.3.3's information dictionary, which is one object with no page in it, so it crosses whole.

@@ -34,6 +34,34 @@ impl Carry {
         Some(key)
     }
 
+    /// A fresh §14.7.5.4 key for a form `XObject`'s content stream ([`super::struct_parents`]).
+    ///
+    /// Its parent-tree value is an array indexed by marked-content identifier, as a page's is, so it
+    /// is carried as a page's is: at its own length and in its own order, each member mapped to
+    /// the element the output holds or §7.3.9's null. `None` — and no `/StructParents` written —
+    /// where the source's tree has no entry for the key or no member of it names an element this
+    /// output holds, for the reason [`Carry::object_key`] gives.
+    pub(crate) fn stream_key(&mut self, document: &Document, at: usize, old: i64) -> Option<i64> {
+        let entry = Self::source_entry(document, old)?;
+        let reaches = match document.resolve(&entry) {
+            Object::Array(items) => items.iter().any(|item| {
+                item.as_reference()
+                    .is_some_and(|id| self.placed.contains_key(&(at, id)))
+            }),
+            other => other
+                .as_reference()
+                .or_else(|| entry.as_reference())
+                .is_some_and(|id| self.placed.contains_key(&(at, id))),
+        };
+        if !reaches {
+            return None;
+        }
+        let key = self.next_key;
+        self.next_key = self.next_key.saturating_add(1);
+        self.page_sources.push((at, old, key));
+        Some(key)
+    }
+
     /// The output's `/StructTreeRoot`, for the catalog.
     pub(crate) fn root(&self) -> ObjectId {
         self.root

@@ -505,6 +505,13 @@ section_writer() {
     run "the five writers' output read by poppler, mupdf and qpdf (RFC 0002 section 9's foreign readback)" \
         '^transform-foreign:' \
         walk clock -- cargo test --profile gates -p pdf-transform --test foreign_corpus -- --ignored --nocapture
+    # doc/todo/81's corpus gate: every operation over the PDF/UA samples `tools/places.sh` names
+    # either keeps the claim, read as met by `pdfua::check` and by veraPDF, or drops it and names
+    # the loss (ADR 4581). It prints a skip line under its own prefix where the samples or veraPDF
+    # are absent; the per-input disagreements under its count line are for a reader.
+    run "every operation over the PDF/UA samples keeps the claim or names the loss (doc/todo/81)" \
+        '^pdf-ua-corpus:' \
+        walk long --build '--profile gates -p pdf-sandbox --bins' -- cargo test --profile gates -p pdf-transform --test pdf_ua_claim -- --ignored --nocapture
 }
 
 # `CLAUDE.md` principle 2's four numbers, plus the fifth it makes a gate of its own — and the

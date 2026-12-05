@@ -31,8 +31,9 @@
 //!
 //! [`check`] is the part of each part's requirements a reading of the document's own
 //! dictionaries can decide: the identification itself, §14.7's structure tree root and
-//! `/MarkInfo`, `dc:title` and `/DisplayDocTitle`, the annotations of part 1's section 7.18.1 and the
-//! tab order of section 7.18.3 and part 2's section 8.9.3.3, part 2 section 8.2.5.2's one `Document`
+//! `/MarkInfo`, `dc:title` and `/DisplayDocTitle`, part 1 section 7.4.2's numbered heading sequence
+//! ([`numbered_sequence_met`]), the annotations of part 1's section 7.18.1 — a widget described by
+//! its field's `/TU` among them (ADR 4580) — and the tab order of section 7.18.3 and part 2's section 8.9.3.3, part 2 section 8.2.5.2's one `Document`
 //! under the structure tree root, and the file specifications of part 1's section 7.11 and
 //! part 2's section 8.14.1. It does **not** read content streams, so it cannot say that all real content
 //! is tagged (part 1 section 7.1, part 2 section 8.2.2); a writer that moves content says so as an [`Unshown`]
@@ -220,6 +221,37 @@ pub enum Unshown {
          output cannot claim it either"
     )]
     PartNotMet,
+    /// The output's numbered headings, in its logical order, do not begin at `H1` or descend by
+    /// skipping a level, where the source's did not (ISO 14289-1 section 7.4.2,
+    /// [`numbered_sequence_met`]): a piece that starts inside a chapter is the standing example.
+    #[error(
+        "the output's numbered headings do not begin with H1, or descend past a level (ISO \
+         14289-1 7.4.2)"
+    )]
+    HeadingSequence,
+    /// Text was written whose natural language nothing in the output determines: the catalog
+    /// states no `/Lang`, and this program cannot know what language a person's title or a file's
+    /// description is in (ISO 14289-1 section 7.2, "Natural language" ... "shall be determined";
+    /// ISO 14289-2 section 8.4.4). [`language_undetermined`] asks it.
+    #[error(
+        "text was written whose natural language nothing determines: the catalog states no /Lang \
+         (ISO 14289-1 7.2, ISO 14289-2 8.4.4)"
+    )]
+    LanguageUndetermined,
+}
+
+/// Whether text a writer adds without a language of its own would have none: the catalog states
+/// no non-empty `/Lang`, the default ISO 32000-2 §14.9.2.2 makes the language of every text string
+/// and content item that declares none. An update that writes `dc:title` as `x-default` alone, or
+/// an annotation's `/Contents`, then writes text no reader can say the language of — which a
+/// source that tagged each of its own strings does not do (ADR 4582).
+#[must_use]
+pub fn language_undetermined(document: &Document) -> bool {
+    let Ok(catalog) = document.catalog() else {
+        return true;
+    };
+    let lang = document.get_key(&catalog, "Lang");
+    lang.as_string().is_none_or(<[u8]>::is_empty)
 }
 
 /// How a removed identification left the output.
@@ -425,6 +457,28 @@ impl Headings {
         headings
     }
 
+    /// The levels of `document`'s numbered headings, `H1` as 1, in §14.8.2's logical reading
+    /// order — the structure tree's own, depth first ([`crate::structure::Tree::walk`]).
+    #[must_use]
+    pub fn numbered_levels(document: &Document) -> Vec<u32> {
+        let Some(tree) = crate::structure::Tree::of(document) else {
+            return Vec::new();
+        };
+        tree.walk(document)
+            .items
+            .into_iter()
+            .filter_map(|(_, child)| match child {
+                crate::structure::Child::Element(element) => {
+                    match tree.standard_role(document, &element) {
+                        Some(crate::structure::StandardType::Heading(level)) => Some(level),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Whether documents of these censuses, joined, use the generic heading in one and numbered
     /// headings alone in another — [`Unshown::HeadingsMixed`].
     #[must_use]
@@ -434,6 +488,27 @@ impl Headings {
                 .iter()
                 .any(|census| census.numbered && !census.generic)
     }
+}
+
+/// Whether numbered heading levels, in logical order, are a sequence ISO 14289-1 section 7.4.2
+/// allows a document that is not strongly structured: "If any heading tags are used, H1 shall be
+/// the first", and a descending sequence "shall proceed in strict numerical order and shall not
+/// skip an intervening heading level".
+///
+/// So each level is at most one deeper than the one before it, the first counting as following a
+/// level 0; a return to any shallower level is free, as the clause's NOTE 3 shows with "H1 H2 H3 H4
+/// H3 H4 H3 H4 H2 H3". Section 7.4.3 applies the same to `H7` and up. ISO 14289-2 states no such
+/// sequence (its section 8.2.5.12, NOTE 2), so only part 1 asks this.
+#[must_use]
+pub fn numbered_sequence_met(levels: &[u32]) -> bool {
+    let mut previous = 0_u32;
+    for level in levels {
+        if *level > previous.saturating_add(1) {
+            return false;
+        }
+        previous = *level;
+    }
+    true
 }
 
 /// The four identification properties, by namespace and local name.
@@ -539,6 +614,12 @@ pub enum Unmet {
         /// The page, counted from 1.
         page: usize,
     },
+    /// Part 1's document is not strongly structured — it uses no generic `H` — and its numbered
+    /// headings are not a sequence section 7.4.2 allows ([`numbered_sequence_met`]).
+    #[error(
+        "the numbered headings do not begin with H1, or descend past a level (ISO 14289-1 7.4.2)"
+    )]
+    HeadingSequence,
     /// A file specification in `/EmbeddedFiles` lacks an entry the part requires (part 1 section 7.11's
     /// `/F` and `/UF`, part 2 section 8.14.1's `/Desc`), or one a file attachment annotation names
     /// lacks part 2 section 8.9.2.4.10's `/AFRelationship`.
@@ -600,6 +681,12 @@ pub fn check(document: &Document, claim: &Claim) -> Vec<Unmet> {
         .map(|preferences| document.get_key(preferences, "DisplayDocTitle"));
     if !matches!(displayed, Some(Object::Boolean(true))) {
         unmet.push(Unmet::TitleNotDisplayed);
+    }
+    if part == 1
+        && !Headings::of(document).generic
+        && !numbered_sequence_met(&Headings::numbered_levels(document))
+    {
+        unmet.push(Unmet::HeadingSequence);
     }
     annotations(document, part, &mut unmet);
     file_specifications(document, &catalog, part, &mut unmet);
@@ -687,7 +774,8 @@ fn annotations(document: &Document, part: u32, unmet: &mut Vec<Unmet>) {
             };
             relationship(document, annot, part, page_number, unmet);
             let described = annot.get("Contents").is_some()
-                || element.is_some_and(|element| element.get("Alt").is_some());
+                || element.is_some_and(|element| element.get("Alt").is_some())
+                || field_alternative_name(document, annot);
             undescribed |= part == 1 && !described;
         }
         if untagged {
@@ -700,6 +788,36 @@ fn annotations(document: &Document, part: u32, unmet: &mut Vec<Unmet>) {
             unmet.push(Unmet::AnnotationUndescribed { page: page_number });
         }
     }
+}
+
+/// Whether `annot` is a widget whose field states §12.7.4.1's `/TU`.
+///
+/// Part 1 section 7.18.1 asks an annotation without `/Contents` for "an alternative description as
+/// required in ISO 32000-1:2008, 14.9.3", and that clause — ISO 32000-2 §14.9.3 too — names the
+/// field's one: "An alternative name may be specified for an interactive form field ... This
+/// alternative name, if provided, shall be specified using the TU entry of the field dictionary."
+/// The part's corrigendum lists 7.18.1's fourth paragraph as clarified for widget annotations. A
+/// widget is its field where the two are merged (§12.7.4.1), and otherwise its `/Parent` is the
+/// field; `/TU` is not among the inheritable entries, so no further ancestor is read.
+fn field_alternative_name(document: &Document, annot: &Dictionary) -> bool {
+    let widget = document
+        .get_key(annot, "Subtype")
+        .as_name()
+        .is_some_and(|subtype| subtype.as_bytes() == b"Widget");
+    if !widget {
+        return false;
+    }
+    let named = |field: &Dictionary| {
+        document
+            .get_key(field, "TU")
+            .as_string()
+            .is_some_and(|name| !name.is_empty())
+    };
+    if annot.get("T").is_some() {
+        return named(annot);
+    }
+    let parent = document.get_key(annot, "Parent");
+    parent.as_dict().is_some_and(named)
 }
 
 /// Part 2 section 8.9.2.4.10, which requires the file specification dictionary a file attachment

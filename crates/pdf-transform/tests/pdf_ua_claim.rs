@@ -11,17 +11,23 @@
 
 #![expect(
     clippy::expect_used,
+    clippy::panic,
     clippy::print_stderr,
     reason = "test code: a fixture that cannot exercise the rule must fail loudly, and the gate \
               prints each operation's verdict"
 )]
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use pdf_archive::{Flavour, Level, Target};
+use pdf_model::Pages;
 use pdf_model::pdfua::{self, Claim, Settlement, Unshown};
 use pdf_model::xmp::{PDFUAID, Xmp};
 use pdf_syntax::Document;
+use pdf_syntax::object::Object;
 use pdf_syntax::serialize::{ObjectStreams, Streams};
 use pdf_transform::archive::{ArchivePlan, Authorisations, FormAnswers};
 use pdf_transform::attachments::{Action, AttachmentsPlan, OnPage, Payload};
@@ -345,7 +351,7 @@ fn archive(target: Target) -> Plan {
         profile: None,
         press: None,
         substitute_fonts: true,
-        supplied_fonts: std::collections::BTreeMap::new(),
+        supplied_fonts: BTreeMap::new(),
         cjk_pack: None,
         lgc_pack: None,
         departures: Vec::new(),
@@ -357,7 +363,7 @@ fn archive(target: Target) -> Plan {
         annotation_flags: None,
         resolutions: Vec::new(),
         tool_outputs: ToolOutputs::new(),
-        external_data: std::collections::BTreeMap::new(),
+        external_data: BTreeMap::new(),
         clock: pdf_transform::archive::Clock::System,
     })
 }
@@ -775,7 +781,7 @@ fn a_file_attached_on_a_page_is_filed_and_keeps_the_claim() {
         )
         .expect("it attaches");
         let output = kept(&report, &outputs[0].1);
-        let page = pdf_model::Pages::new(&output).every().swap_remove(0);
+        let page = Pages::new(&output).every().swap_remove(0);
         let annots = output.get_key(&page.expect("page 1").dict, "Annots");
         let annot = output.resolve(&annots.as_array().expect("an array")[0]);
         let annot = annot.as_dict().expect("an annotation");
@@ -799,7 +805,7 @@ fn an_archive_whose_every_rewrite_is_neutral_keeps_the_claim() {
             let (report, outputs) = run(&input, &operation(name), false).expect("it runs");
             assert_eq!(outputs.len(), 1, "{name}: {:?}", report.refused);
             if let Some(directory) = std::env::var_os("PDF_UA_ARCHIVE_ARTIFACTS") {
-                let path = std::path::Path::new(&directory).join(format!("line-{name}.pdf"));
+                let path = Path::new(&directory).join(format!("line-{name}.pdf"));
                 std::fs::write(path, &outputs[0].1).expect("the artifact is written");
             }
             let output = kept(&report, &outputs[0].1);
@@ -866,7 +872,7 @@ fn an_archive_to_pdf_a_4_takes_a_part_one_claim() {
 /// Each page of `bytes`, its content stream decoded.
 fn page_contents(bytes: &[u8]) -> Vec<String> {
     let document = Document::open(bytes.to_vec()).expect("the output opens");
-    let pages = pdf_model::Pages::new(&document);
+    let pages = Pages::new(&document);
     (0..pages.len())
         .map(|index| {
             let page = pages.get(index).expect("a page");
@@ -1030,4 +1036,688 @@ fn the_overlay_a_redaction_draws_is_an_artifact() {
         );
         kept(&report, &bytes);
     }
+}
+
+/// A part 1 fixture whose page 1 holds an `H1` and page 2 an `H2`: a sequence ISO 14289-1 section
+/// 7.4.2 allows ("If any heading tags are used, H1 shall be the first"), and which a piece made of
+/// page 2 alone does not keep. Same length as the `H1` it replaces, so the offsets stand.
+fn chapter_and_section() -> Vec<u8> {
+    let bytes = fixture(Part::One, "", "en", "H1");
+    let text = String::from_utf8(bytes).expect("the fixture is text");
+    text.replacen("/S /H1 /P 7 0 R /Pg 4 0 R", "/S /H2 /P 7 0 R /Pg 4 0 R", 1)
+        .into_bytes()
+}
+
+/// A fixture edited in place, its cross-reference table rewritten for the objects' new offsets.
+fn with_offsets(text: &str) -> Vec<u8> {
+    let body = text.split("xref\n").next().expect("a body");
+    let mut offsets = Vec::new();
+    for number in 1_usize.. {
+        let marker = format!("\n{number} 0 obj\n");
+        let Some(at) = body.find(&marker) else {
+            break;
+        };
+        offsets.push(at.saturating_add(1));
+    }
+    let mut out = body.to_owned();
+    let _ = write!(
+        out,
+        "xref\n0 {}\n0000000000 65535 f \n",
+        offsets.len().saturating_add(1)
+    );
+    for offset in &offsets {
+        let _ = writeln!(out, "{offset:010} 00000 n ");
+    }
+    let _ = write!(
+        out,
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+        offsets.len().saturating_add(1),
+        body.len()
+    );
+    out.into_bytes()
+}
+
+/// The settlement the report gives `name`.
+fn settlement_of<'r>(report: &'r Report, name: &str) -> &'r Settlement {
+    &report
+        .accessibility
+        .iter()
+        .find(|settled| settled.output == name)
+        .expect("the output is settled")
+        .settlement
+}
+
+/// ISO 14289-1 section 7.4.2 over a split: the piece holding page 1 starts at `H1` and keeps the
+/// claim; the piece holding page 2 alone starts at `H2`, which the clause forbids — "If any
+/// heading tags are used, H1 shall be the first" — so it drops the identification and names why.
+#[test]
+fn a_piece_that_starts_below_h1_takes_the_claim() {
+    let input = chapter_and_section();
+    let read = Document::open(input.clone()).expect("it opens");
+    let claim = Claim::of(&read).expect("a claim");
+    assert_eq!(pdfua::check(&read, &claim), Vec::new(), "H1 H2 is allowed");
+    let (report, mut outputs) = run(&input, &operation("split"), false).expect("it splits");
+    // The pieces are written in parallel, so the sinks receive them in no fixed order.
+    outputs.sort_by(|(a, _), (b, _)| a.cmp(b));
+    let names: Vec<&str> = outputs.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["piece-1.pdf", "piece-2.pdf"]);
+    assert!(matches!(
+        settlement_of(&report, "piece-1.pdf"),
+        Settlement::Kept(_)
+    ));
+    let second = settlement_of(&report, "piece-2.pdf");
+    assert!(
+        matches!(second, Settlement::Removed { because, .. } if because == &[Unshown::HeadingSequence]),
+        "{second:?}"
+    );
+    let piece = Document::open(outputs[1].1.clone()).expect("it opens");
+    assert!(Claim::of(&piece).is_none(), "the identification is gone");
+    // The same sequence, read by the check: a document starting at H2 does not meet part 1.
+    let starts_low = String::from_utf8(chapter_and_section())
+        .expect("text")
+        .replacen("/S /H1 /P 7 0 R /Pg 3 0 R", "/S /H2 /P 7 0 R /Pg 3 0 R", 1)
+        .into_bytes();
+    let low = Document::open(starts_low).expect("it opens");
+    assert_eq!(
+        pdfua::check(&low, &claim),
+        vec![pdfua::Unmet::HeadingSequence]
+    );
+}
+
+/// The same for a merge of a page range: page 2 alone carries an `H2` first.
+#[test]
+fn pages_merged_from_inside_a_chapter_take_the_claim() {
+    let plan = Plan::Merge(MergePlan {
+        inputs: vec![Input {
+            source: 0,
+            pages: pages("2"),
+        }],
+        collate: false,
+        information: Vec::new(),
+        names: "out.pdf".parse().expect("a pattern"),
+    });
+    let (report, outputs) = run(&chapter_and_section(), &plan, false).expect("it merges");
+    let settled = settlement_of(&report, &outputs[0].0);
+    assert!(
+        matches!(settled, Settlement::Removed { because, .. } if because.contains(&Unshown::HeadingSequence)),
+        "{settled:?}"
+    );
+    // Both pages, in order, keep it.
+    let (report, outputs) =
+        run(&chapter_and_section(), &operation("merge"), true).expect("it merges");
+    assert!(
+        matches!(settlement_of(&report, &outputs[0].0), Settlement::Kept(_)),
+        "H1 H2 H1 H2 is allowed"
+    );
+}
+
+/// ISO 32000-2 §7.3.10 makes an indirect reference equivalent to the object it names, so a
+/// `/MarkInfo` whose `/Marked` is `16 0 R` naming `true` is marked, and a split, a rotation and a
+/// merge carry it as marked (Table 353).
+#[test]
+fn an_indirect_marked_flag_is_carried() {
+    let bytes = build_with(
+        Part::One,
+        ("", "en", "P", Marks::Text),
+        REDACT,
+        &["true".to_owned()],
+    );
+    let text = String::from_utf8(bytes).expect("text");
+    let input = text
+        .replacen(
+            "/MarkInfo << /Marked true >>",
+            "/MarkInfo <</Marked 16 0 R>>",
+            1,
+        )
+        .into_bytes();
+    for (name, second) in [("split", false), ("pages --rotate", false), ("merge", true)] {
+        let (report, outputs) = run(&input, &operation(name), second).expect("it runs");
+        for (_, bytes) in &outputs {
+            kept(&report, bytes);
+        }
+    }
+}
+
+/// One page drawing a form `XObject` whose own content holds the page's one marked-content
+/// sequence, so the form states Table 359's `/StructParents` and the parent tree's entry for it
+/// is the array that sequence's `/MCID` indexes (ISO 32000-2 §14.7.5.4).
+fn drawn_through_a_form() -> Vec<u8> {
+    let packet = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\
+<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
+<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
+xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\">\
+<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Two pages</rdf:li></rdf:Alt></dc:title>\
+<pdfuaid:part>1</pdfuaid:part></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>";
+    let form = "/P <</MCID 0>> BDC BT /F1 12 Tf 20 100 Td (One) Tj ET EMC";
+    let page = "q /Fm0 Do Q";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo << \
+         /Marked true >> /Lang (en) /ViewerPreferences << /DisplayDocTitle true >> >>"
+            .to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm0 \
+         8 0 R >> >> /Contents 9 0 R >>"
+            .to_owned(),
+        format!(
+            "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{packet}\nendstream",
+            packet.len()
+        ),
+        "<< /Type /StructTreeRoot /K 6 0 R /ParentTree 10 0 R /ParentTreeNextKey 1 >>".to_owned(),
+        "<< /Type /StructElem /S /Document /P 5 0 R /K 7 0 R >>".to_owned(),
+        "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K << /Type /MCR /MCID 0 /Stm 8 0 R >> >>"
+            .to_owned(),
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 11 0 \
+             R >> >> /StructParents 0 /Length {} >>\nstream\n{form}\nendstream",
+            form.len()
+        ),
+        format!("<< /Length {} >>\nstream\n{page}\nendstream", page.len()),
+        "<< /Nums [0 [7 0 R]] >>".to_owned(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    let mut out = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        let _ = write!(out, "{} 0 obj\n{body}\nendobj\n", index.saturating_add(1));
+    }
+    let xref = out.len();
+    let _ = write!(
+        out,
+        "xref\n0 {}\n0000000000 65535 f \n",
+        objects.len().saturating_add(1)
+    );
+    for offset in &offsets {
+        let _ = writeln!(out, "{offset:010} 00000 n ");
+    }
+    let _ = write!(
+        out,
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+        objects.len().saturating_add(1)
+    );
+    out.into_bytes()
+}
+
+/// The structure element the output's parent tree gives the form `XObject` page 1 draws, at
+/// marked-content identifier 0: its `/StructParents` restated, and the array under the new key
+/// naming the carried element (ISO 32000-2 §14.7.5.4).
+fn form_content_parent(output: &Document) -> Option<Vec<u8>> {
+    let page = Pages::new(output).every().into_iter().next()??;
+    let resources = output.get_key(&page.dict, "Resources");
+    let xobjects = output.get_key(resources.as_dict()?, "XObject");
+    let form = output.get_key(xobjects.as_dict()?, "Fm0");
+    let key = match &form {
+        Object::Stream(stream) => stream.dict.get("StructParents")?.as_integer()?,
+        _ => return None,
+    };
+    let catalog = output.catalog().ok()?;
+    let root = output.get_key(&catalog, "StructTreeRoot");
+    let tree = output.get_key(root.as_dict()?, "ParentTree");
+    let nums = output.get_key(tree.as_dict()?, "Nums");
+    let nums = nums.as_array()?;
+    let at = nums
+        .chunks(2)
+        .find(|pair| pair.first().and_then(Object::as_integer) == Some(key))?;
+    let array = output.resolve(at.get(1)?);
+    let element = output.resolve(array.as_array()?.first()?);
+    let kind = output.get_key(element.as_dict()?, "S");
+    kind.as_name().map(|name| name.as_bytes().to_vec())
+}
+
+/// A form `XObject`'s `/StructParents` is restated in a split's, a rotation's and a merge's own
+/// parent tree, so the marked content inside it is still a content item of the element that
+/// held it (ISO 32000-2 §14.7.5.4; ISO 14289-1 section 7.1's "tagged as real content").
+#[test]
+fn a_form_xobjects_marked_content_keeps_its_element() {
+    let input = drawn_through_a_form();
+    let read = Document::open(input.clone()).expect("it opens");
+    assert_eq!(
+        form_content_parent(&read),
+        Some(b"P".to_vec()),
+        "the fixture"
+    );
+    for (name, second) in [("split", false), ("pages --rotate", false), ("merge", true)] {
+        let (_, outputs) = run(&input, &operation(name), second).expect("it runs");
+        let output = Document::open(outputs[0].1.clone()).expect("it opens");
+        assert_eq!(form_content_parent(&output), Some(b"P".to_vec()), "{name}");
+    }
+}
+
+/// ISO 14289-1 section 7.18.1 asks an annotation without `/Contents` for "an alternative
+/// description as required in ISO 32000-1:2008, 14.9.3", and §14.9.3 names a field's `/TU` as its
+/// alternative name: a widget whose field states one is described.
+#[test]
+fn a_widget_is_described_by_its_fields_alternative_name() {
+    let widget = |tu: &str| {
+        build_with(
+            Part::One,
+            ("16 0 R", "en", "P", Marks::Text),
+            REDACT,
+            &[
+                format!(
+                    "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) {tu}/Rect [10 10 90 30] \
+                     /P 4 0 R /StructParent 2 >>"
+                ),
+                "<< /Type /StructElem /S /Form /P 7 0 R /Pg 4 0 R /K << /Type /OBJR /Obj 16 0 \
+                 R >> >>"
+                    .to_owned(),
+            ],
+        )
+    };
+    let wire = |bytes: Vec<u8>| {
+        let text = String::from_utf8(bytes).expect("text");
+        with_offsets(
+            &text
+                .replacen("/K [8 0 R 13 0 R]", "/K [8 0 R 13 0 R 17 0 R]", 1)
+                .replacen("/ParentTreeNextKey 2", "/ParentTreeNextKey 3", 1)
+                .replacen(
+                    "/Nums [0 [8 0 R] 1 [13 0 R]]",
+                    "/Nums [0 [8 0 R] 1 [13 0 R] 2 17 0 R]",
+                    1,
+                ),
+        )
+    };
+    for (tu, described) in [("/TU (Your name) ", true), ("", false)] {
+        let document = Document::open(wire(widget(tu))).expect("it opens");
+        let claim = Claim::of(&document).expect("a claim");
+        let unmet = pdfua::check(&document, &claim);
+        assert_eq!(
+            !unmet.contains(&pdfua::Unmet::AnnotationUndescribed { page: 2 }),
+            described,
+            "{tu:?}: {unmet:?}"
+        );
+    }
+}
+
+/// ISO 14289-1 section 7.2: the natural language of text "shall be determined". Where the catalog
+/// states no `/Lang`, a title the update writes as `x-default` and the `/Contents` of an annotation
+/// the attachment adds are text whose language nothing determines, so each output drops the
+/// identification and names that; with a `/Lang` both keep it.
+#[test]
+fn text_written_with_no_language_takes_the_claim() {
+    for (lang, keeps) in [("", false), ("en", true)] {
+        let input = fixture(Part::One, "", lang, "P");
+        for name in [
+            "update SetInformation Title",
+            "attachments --attach --to-page",
+        ] {
+            let (report, outputs) = run(&input, &operation(name), false).expect("it runs");
+            let settled = settlement_of(&report, &outputs[0].0);
+            if keeps {
+                assert!(
+                    matches!(settled, Settlement::Kept(_)),
+                    "{name}: {settled:?}"
+                );
+            } else {
+                assert!(
+                    matches!(settled, Settlement::Removed { because, .. }
+                        if because == &[Unshown::LanguageUndetermined]),
+                    "{name}: {settled:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The environment variable, and the `tools/places.sh` name, of the PDF/UA samples' directory: the
+/// PDF Association's reference suite, its techniques for accessible PDF, and the veraPDF corpus's
+/// two PDF/UA directories, each under its own licence and none of it committed.
+const SAMPLES_VARIABLE: &str = "PDF_UA_SAMPLES";
+
+/// `tools/places.sh`, which derives the samples' place where the environment names none.
+#[cfg(unix)]
+const PLACES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/places.sh");
+
+/// The samples' directory, or `None` where this machine has none. A value the environment set is
+/// taken as it stands, and an empty one counts as unset, as `tools/places.sh`'s `:=` counts it.
+fn samples() -> Option<PathBuf> {
+    let directory = std::env::var_os(SAMPLES_VARIABLE)
+        .filter(|set| !set.is_empty())
+        .map(PathBuf::from)
+        .or_else(samples_from_places)?;
+    directory.is_dir().then_some(directory)
+}
+
+/// The place `tools/places.sh` derives, so that the gate and the tools agree on it without a second
+/// copy of its default (ADR 2656). A failure to answer is a broken `places.sh`, and it is loud.
+#[cfg(unix)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "one signature for both platforms, and the other half answers None"
+)]
+fn samples_from_places() -> Option<PathBuf> {
+    let answered = Command::new("bash")
+        .arg("-c")
+        .arg(format!(". \"$1\" && printf %s \"${SAMPLES_VARIABLE}\""))
+        .arg("places")
+        .arg(PLACES)
+        .output()
+        .expect("bash reads tools/places.sh");
+    assert!(
+        answered.status.success(),
+        "tools/places.sh did not answer: {}",
+        String::from_utf8_lossy(&answered.stderr)
+    );
+    Some(PathBuf::from(
+        String::from_utf8_lossy(&answered.stdout).into_owned(),
+    ))
+}
+
+/// Off Unix only a directory the environment names is read (the reason is
+/// `crates/pdf-sandbox/tests/t88_conformance.rs`'s).
+#[cfg(not(unix))]
+fn samples_from_places() -> Option<PathBuf> {
+    None
+}
+
+/// Fails the walk if this build cannot reach the sandboxed image decoder (trap 10): the archive's
+/// conversions and the optimiser's image pass read every image a sample holds, and without the
+/// worker a CCITT, JBIG2 or JPEG 2000 image would be judged undrawn.
+fn require_the_sandbox() {
+    if let Err(error) = pdf_model::image::sandboxed_decoder() {
+        panic!("the sandboxed image decoder is not available: {error}");
+    }
+}
+
+/// Every `.pdf` under `directory`, in path order, a repository's `.git` left out.
+fn pdf_files(directory: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if path.file_name().is_none_or(|name| name != ".git") {
+                pdf_files(&path, out);
+            }
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+        {
+            out.push(path);
+        }
+    }
+}
+
+/// veraPDF's `--flavour` word for a part of ISO 14289.
+fn flavour(part: u32) -> &'static str {
+    if part == 2 { "ua2" } else { "ua1" }
+}
+
+/// What veraPDF said of each file it was given at `flavour`: the identifiers of the rules it
+/// failed, empty where it passed the file. A file absent from the map is one veraPDF did not
+/// answer for, which the caller names as such. `None` is veraPDF not being on this machine.
+///
+/// veraPDF is evidence about this tree's reading, never the definition of a part (`CLAUDE.md`
+/// principle 5): where it and `pdfua::check` disagree, the clause decides, and the verdict is
+/// written beside the gate.
+fn verapdf(flavour: &str, files: &[PathBuf]) -> Option<BTreeMap<PathBuf, Vec<String>>> {
+    let mut answered = BTreeMap::new();
+    // One process per few hundred files: its start costs seconds, and a command line has a length.
+    for chunk in files.chunks(200) {
+        let done = Command::new("verapdf")
+            .args(["--flavour", flavour, "--format", "text", "--verbose"])
+            .args(["--processes", "4"])
+            .args(chunk)
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&done.stdout);
+        let mut current: Option<PathBuf> = None;
+        for line in text.lines() {
+            if let Some(rule) = line.strip_prefix("  FAIL ") {
+                if let Some(file) = &current {
+                    answered
+                        .entry(file.clone())
+                        .or_insert_with(Vec::new)
+                        .push(rule.trim().to_owned());
+                }
+            } else if let Some(rest) = line
+                .strip_prefix("PASS ")
+                .or_else(|| line.strip_prefix("FAIL "))
+            {
+                let path = rest.rsplit_once(' ').map_or(rest, |(path, _)| path);
+                let path = PathBuf::from(path);
+                answered.entry(path.clone()).or_insert_with(Vec::new);
+                current = Some(path);
+            }
+        }
+    }
+    Some(answered)
+}
+
+/// The three outcomes `doc/todo/81` section 3 names, counted for one operation, and the refusals,
+/// which write no file and so no claim.
+#[derive(Default)]
+struct Outcomes {
+    /// (a): the claim kept, and both readers find the part met.
+    kept: usize,
+    /// (b): the claim removed, and the loss named.
+    named: usize,
+    /// No file written, and the refusal said why.
+    refused: usize,
+    /// (c): anything else, each with what it was.
+    third: Vec<String>,
+}
+
+/// What one operation did with one input, before veraPDF reads what was kept.
+enum Seen {
+    /// A refusal, which writes no file and so no claim.
+    Refused,
+    /// (b): the identification removed and the loss named.
+    Named,
+    /// (c), as it was found.
+    Third(String),
+    /// An output keeping its claim that our reading finds meeting the part: the part, what it was
+    /// made from, and its bytes, for veraPDF.
+    Kept(u32, String, Vec<u8>),
+}
+
+/// `doc/todo/81` section 4 step 2: the gate over the PDF/UA corpus.
+///
+/// Each input that `pdfua::check` and veraPDF both read as meeting the part it claims goes through
+/// every operation the fixture gate lists, and each output is classified as section 3 asks: (a) it
+/// keeps the identification and both readers find the part met, (b) it drops the identification
+/// and the report names the loss, or (c) anything else, which fails. Where the two readers disagree
+/// about an input, the disagreement is printed for a verdict from the clause, and the input is not
+/// walked: what neither reading agrees meets the part is not a witness of keeping it.
+///
+/// `tools/state.sh writer` runs it (`doc/todo/02` section 2); it names what it lacks and passes where
+/// the samples or veraPDF are not on the machine.
+#[test]
+#[ignore = "needs the PDF/UA samples tools/places.sh names PDF_UA_SAMPLES, and veraPDF on PATH"]
+#[expect(
+    clippy::too_many_lines,
+    clippy::print_stdout,
+    reason = "one walk read top to bottom, which prints its census"
+)]
+fn every_operation_over_the_pdf_ua_corpus_keeps_the_claim_or_names_the_loss() {
+    require_the_sandbox();
+    let Some(root) = samples() else {
+        println!("pdf-ua-corpus: {SAMPLES_VARIABLE} names no directory here; nothing to walk");
+        return;
+    };
+    let mut inputs = Vec::new();
+    pdf_files(&root, &mut inputs);
+    inputs.sort();
+    let (Some(vera_one), Some(vera_two)) = (verapdf("ua1", &inputs), verapdf("ua2", &inputs))
+    else {
+        println!("pdf-ua-corpus: veraPDF is not on PATH here; nothing to walk");
+        return;
+    };
+    let mut walked: Vec<(PathBuf, u32, Vec<u8>)> = Vec::new();
+    let mut disagreements = Vec::new();
+    let mut claiming = [0_usize; 2];
+    for path in &inputs {
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        let named = path
+            .strip_prefix(&root)
+            .unwrap_or(path)
+            .display()
+            .to_string();
+        let ours = Document::open(bytes.clone()).ok().and_then(|document| {
+            let claim = Claim::of(&document)?;
+            Some((claim.part_number(), pdfua::check(&document, &claim)))
+        });
+        let theirs = |part: u32| {
+            if part == 2 { &vera_two } else { &vera_one }
+                .get(path)
+                .map(Vec::as_slice)
+        };
+        match ours {
+            Some((Some(part @ (1 | 2)), unmet)) => {
+                claiming[usize::from(part == 2)] += 1;
+                match (unmet.is_empty(), theirs(part)) {
+                    (true, Some([])) => walked.push((path.clone(), part, bytes)),
+                    (true, failed) => disagreements.push(format!(
+                        "input {named}: ours reads part {part} met, veraPDF fails {failed:?}"
+                    )),
+                    (false, Some([])) => disagreements.push(format!(
+                        "input {named}: veraPDF reads part {part} met, ours finds {unmet:?}"
+                    )),
+                    (false, _) => {}
+                }
+            }
+            _ => {
+                for part in [1, 2] {
+                    if theirs(part) == Some(&[]) {
+                        disagreements.push(format!(
+                            "input {named}: veraPDF reads part {part} met, ours reads no claim"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let operations = operations();
+    // Each input on a thread of its own rather than as an item of the pool's `par_iter`: an
+    // operation's nested work (a decode, the archive's renders) would otherwise run the next input
+    // on top of a waiting pool thread (ADR 3941, ADR 4251).
+    let seen = pdf_model::own_threads::map(
+        &walked,
+        rayon::current_num_threads(),
+        || (),
+        |(), _, (path, part, bytes)| {
+            let named = path
+                .strip_prefix(&root)
+                .unwrap_or(path)
+                .display()
+                .to_string();
+            let mut seen = Vec::new();
+            for (operation, plan, second) in &operations {
+                match run(bytes, plan, *second) {
+                    Err(_) => seen.push((*operation, Seen::Refused)),
+                    Ok((report, outputs)) if outputs.is_empty() => {
+                        seen.push((
+                            *operation,
+                            if report.refused.is_empty() {
+                                Seen::Third(format!(
+                                    "{operation} of {named}: wrote nothing and refused nothing"
+                                ))
+                            } else {
+                                Seen::Refused
+                            },
+                        ));
+                    }
+                    Ok((report, outputs)) => {
+                        for (name, output) in outputs {
+                            let outcome = match judge(operation, &report, &name, &output) {
+                                Ok(_)
+                                    if report.accessibility.iter().any(|settled| {
+                                        settled.output == name
+                                            && matches!(settled.settlement, Settlement::Kept(_))
+                                    }) =>
+                                {
+                                    Seen::Kept(*part, format!("{named} -> {name}"), output)
+                                }
+                                Ok(_) => Seen::Named,
+                                Err(failure) => Seen::Third(format!("{failure} ({named})")),
+                            };
+                            seen.push((*operation, outcome));
+                        }
+                    }
+                }
+            }
+            seen
+        },
+    )
+    .expect("the walk's threads start");
+    let seen: Vec<(&'static str, Seen)> = seen.into_iter().flatten().collect();
+    // Each kept output goes to veraPDF, the second reader (a) asks for.
+    let written = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pdf-ua-corpus");
+    if written.exists() {
+        std::fs::remove_dir_all(&written).expect("the last walk's outputs are removed");
+    }
+    std::fs::create_dir_all(&written).expect("the outputs' directory is made");
+    let mut census: BTreeMap<&'static str, Outcomes> = BTreeMap::new();
+    let mut awaiting: Vec<(PathBuf, &'static str, u32, String)> = Vec::new();
+    for (operation, seen) in seen {
+        let tally = census.entry(operation).or_default();
+        match seen {
+            Seen::Refused => tally.refused += 1,
+            Seen::Named => tally.named += 1,
+            Seen::Third(what) => tally.third.push(what),
+            Seen::Kept(part, described, bytes) => {
+                let file = written.join(format!("{:05}.pdf", awaiting.len()));
+                std::fs::write(&file, bytes).expect("a kept output is written");
+                awaiting.push((file, operation, part, described));
+            }
+        }
+    }
+    for part in [1, 2] {
+        let files: Vec<PathBuf> = awaiting
+            .iter()
+            .filter(|(.., of, _)| *of == part)
+            .map(|(file, ..)| file.clone())
+            .collect();
+        let read = verapdf(flavour(part), &files).expect("veraPDF answered for the inputs");
+        for (file, operation, _, described) in awaiting.iter().filter(|(.., of, _)| *of == part) {
+            let tally = census.entry(operation).or_default();
+            match read.get(file).map(Vec::as_slice) {
+                Some([]) => tally.kept += 1,
+                Some(failed) => tally.third.push(format!(
+                    "{operation}: {described} keeps part {part}, ours reads it met, veraPDF \
+                     fails {failed:?} ({})",
+                    file.display()
+                )),
+                None => tally.third.push(format!(
+                    "{operation}: {described}: veraPDF did not answer ({})",
+                    file.display()
+                )),
+            }
+        }
+    }
+    println!(
+        "pdf-ua-corpus: inputs {}, claiming part 1 {}, part 2 {}, read as meeting it by both {}",
+        inputs.len(),
+        claiming[0],
+        claiming[1],
+        walked.len()
+    );
+    // An input veraPDF fails and our check passes is the check's coverage, which is narrower than
+    // the part by design; one our check fails and veraPDF passes is a reading to take to the clause.
+    let coverage = disagreements
+        .iter()
+        .filter(|line| line.contains("ours reads part"))
+        .count();
+    println!(
+        "pdf-ua-corpus: inputs the readers disagree on: {}, of which veraPDF alone fails {coverage}",
+        disagreements.len()
+    );
+    for disagreement in &disagreements {
+        println!("  {disagreement}");
+    }
+    let mut failures = Vec::new();
+    for (operation, tally) in &census {
+        println!(
+            "pdf-ua-corpus: {operation}: (a) {} (b) {} refused {} (c) {}",
+            tally.kept,
+            tally.named,
+            tally.refused,
+            tally.third.len()
+        );
+        failures.extend(tally.third.iter().cloned());
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }

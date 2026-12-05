@@ -183,24 +183,30 @@ impl Carry {
     /// two flags state that something is *present*, so they are unions.
     pub(super) fn read_mark_info(&mut self, host: &mut dyn Host, contributing: &[usize]) {
         for at in contributing {
-            let flags = host.source(*at).and_then(|document| {
+            // Each flag is resolved as the dictionary is: §7.3.10 makes an indirect reference
+            // equivalent to the object it names, and `/Marked 42 0 R` naming `true` is a document
+            // that conforms to tagged PDF conventions all the same.
+            let flags: Option<(bool, bool, bool)> = host.source(*at).and_then(|document| {
                 let catalog = document.catalog().ok()?;
-                match catalog.get("MarkInfo").map(|v| document.resolve(v)) {
-                    Some(Object::Dictionary(dict)) => Some(dict),
-                    _ => None,
-                }
+                let Some(Object::Dictionary(dict)) =
+                    catalog.get("MarkInfo").map(|v| document.resolve(v))
+                else {
+                    return None;
+                };
+                let flag = |key: &str| {
+                    matches!(
+                        dict.get(key).map(|value| document.resolve(value)),
+                        Some(Object::Boolean(true))
+                    )
+                };
+                Some((flag("Marked"), flag("UserProperties"), flag("Suspects")))
             });
-            let flag = |key: &str| {
-                matches!(
-                    flags.as_ref().and_then(|dict| dict.get(key)),
-                    Some(&Object::Boolean(true))
-                )
-            };
-            if !flag("Marked") {
+            let (marked, user_properties, suspects) = flags.unwrap_or_default();
+            if !marked {
                 self.marked = false;
             }
-            self.user_properties |= flag("UserProperties");
-            self.suspects |= flag("Suspects");
+            self.user_properties |= user_properties;
+            self.suspects |= suspects;
         }
     }
 }

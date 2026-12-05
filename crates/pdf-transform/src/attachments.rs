@@ -528,12 +528,16 @@ fn file_in_tree(
     page: ObjectId,
     annotation: ObjectId,
 ) -> &'static [Unshown] {
-    if pdfua::Claim::of(document).is_none()
-        || pdfua::file_annotation(document, replacements, next, page, annotation).is_ok()
-    {
+    if pdfua::Claim::of(document).is_none() {
         &[]
-    } else {
+    } else if pdfua::file_annotation(document, replacements, next, page, annotation).is_err() {
         &[Unshown::AnnotationsOutsideTree]
+    } else if pdfua::language_undetermined(document) {
+        // The annotation's `/Contents` is the description, or the file's name, in a language
+        // nothing in the document determines (ISO 14289-1 section 7.2, ADR 4582).
+        &[Unshown::LanguageUndetermined]
+    } else {
+        &[]
     }
 }
 
