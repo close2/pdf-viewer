@@ -1512,7 +1512,7 @@ fn write_information(
     let packet = if entries.is_empty() {
         packet
     } else {
-        crate::update::restated_packet(&packet, entries)
+        crate::update::restated_packet(&packet, entries, None)
             .map_err(|error| Refusal::Assembly(format!("the XMP packet: {error}")))?
     };
     let (packet, settlement) = pdfua::settle_packet(&packet, because);

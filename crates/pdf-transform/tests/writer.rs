@@ -392,6 +392,7 @@ fn attach_to_page(source: &[u8], rect: Option<[f32; 4]>, icon: Option<&str>) -> 
                     page: 1,
                     rect,
                     icon: icon.map(str::to_owned),
+                    language: None,
                 }),
             },
         }),

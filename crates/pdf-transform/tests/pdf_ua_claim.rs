@@ -33,6 +33,7 @@ use pdf_transform::archive::{ArchivePlan, Authorisations, FormAnswers};
 use pdf_transform::attachments::{Action, AttachmentsPlan, OnPage, Payload};
 use pdf_transform::merge::{Input, MergePlan};
 use pdf_transform::optimize::OptimizePlan;
+use pdf_transform::optimize_images::ImageRecompression;
 use pdf_transform::pages::{Angle, PagesPlan};
 use pdf_transform::range::Selection;
 use pdf_transform::redact::{OnRefusal, RedactPlan};
@@ -294,6 +295,19 @@ fn operations() -> Vec<(&'static str, Plan, bool)> {
             false,
         ),
         (
+            "optimize --images",
+            Plan::Optimize(OptimizePlan {
+                source: 0,
+                names: names(),
+                prune: true,
+                object_streams: ObjectStreams::DEFAULT,
+                streams: Streams::DEFAULT,
+                linearize: false,
+                images: Some(ImageRecompression { quality: 75 }),
+            }),
+            false,
+        ),
+        (
             "redact",
             Plan::Redact(RedactPlan {
                 source: 0,
@@ -305,11 +319,23 @@ fn operations() -> Vec<(&'static str, Plan, bool)> {
         ),
         ("attachments --attach", attach(None), false),
         (
+            "attachments --remove",
+            Plan::Attachments(AttachmentsPlan {
+                source: 0,
+                action: Action::RemoveAt {
+                    ordinal: 1,
+                    names: names(),
+                },
+            }),
+            false,
+        ),
+        (
             "attachments --attach --to-page",
             attach(Some(OnPage {
                 page: 1,
                 rect: None,
                 icon: None,
+                language: None,
             })),
             false,
         ),
@@ -388,6 +414,23 @@ fn run(bytes: &[u8], plan: &Plan, second: bool) -> Result<(Report, Outputs), Ref
     Ok((report, sinks.into_outputs()))
 }
 
+/// ADR 4219's whole copy of `bytes`, with nothing edited and its encryption carried
+/// (`pdf_syntax::write::fresh_copy`): the copy the viewer's save writes where §7.5.6's update is
+/// refused.
+fn fresh_copy(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let document = Document::open(bytes.to_vec()).map_err(|error| error.to_string())?;
+    pdf_syntax::write::fresh_copy(
+        &document,
+        &BTreeMap::new(),
+        &[],
+        &pdf_syntax::object::Dictionary::new(),
+        pdf_syntax::write::CopyEncryption::Carried,
+        &mut pdf_syntax::SystemEntropy,
+    )
+    .map(|copy| copy.bytes)
+    .map_err(|error| error.to_string())
+}
+
 /// The gate's judgement of one output: the claim kept and the part met, or the claim gone and
 /// the loss named.
 fn judge(operation: &str, report: &Report, name: &str, bytes: &[u8]) -> Result<String, String> {
@@ -464,8 +507,27 @@ fn every_operation_keeps_the_claim_and_the_part_or_names_the_loss() {
                     ));
                 }
             }
-            runs.push((operation.to_owned(), plan, second, claiming(part, annots)));
+            // A removal is asked of the document an attachment wrote, so that it removes something.
+            let input = if operation == "attachments --remove" {
+                let (_, outputs) = run(
+                    &claiming(part, ""),
+                    &self::operation("attachments --attach"),
+                    false,
+                )
+                .expect("it attaches");
+                outputs[0].1.clone()
+            } else {
+                claiming(part, annots)
+            };
+            runs.push((operation.to_owned(), plan, second, input));
         }
+        // ADR 4219's whole copy, which the viewer's save writes where an update is refused: with
+        // nothing edited it changes nothing the part reads, so it keeps the claim and the part.
+        let input = claiming(part, "");
+        let copy = fresh_copy(&input).expect("the copy is written");
+        let copy = Document::open(copy).expect("the copy opens");
+        let claim = Claim::of(&copy).expect("the copy keeps the claim");
+        assert_eq!(pdfua::check(&copy, &claim), Vec::new(), "fresh copy");
         for (operation, plan, second, input) in runs {
             let operation = operation.as_str();
             if !operation.starts_with("redact") {
@@ -554,28 +616,145 @@ fn a_removed_title_takes_the_claim_with_it() {
     assert!(loss.contains("dc:title was removed"), "{loss}");
 }
 
-/// 2505-P06: pages inserted by the update carry marked content the holder's tree does not hold,
-/// so the holder's claim goes and the report names it.
-#[test]
-fn inserted_pages_take_the_claim_with_them() {
-    let plan = operations()
+/// Every page of `output`, each with the elements the parent tree names under its
+/// `/StructParents` (ISO 32000-2 §14.7.5.4), as the object numbers of the pages those elements
+/// state as their `/Pg`.
+fn parent_tree_pages(output: &Document) -> Vec<Vec<u32>> {
+    let catalog = output.catalog().expect("a catalog");
+    let root = output.get_key(&catalog, "StructTreeRoot");
+    let root = root.as_dict().expect("a structure tree root");
+    let tree = output.get_key(root, "ParentTree");
+    let tree = tree.as_dict().expect("a parent tree");
+    Pages::new(output)
+        .every()
         .into_iter()
-        .find(|(operation, ..)| *operation == "update InsertPages")
-        .expect("the operation is listed")
-        .1;
-    let bytes = claiming(Part::One, "");
-    let (report, outputs) = run(&bytes, &plan, true).expect("it inserts");
-    let output = Document::open(outputs[0].1.clone()).expect("it opens");
-    assert_eq!(Claim::of(&output), None);
-    let loss = report.accessibility[0]
-        .settlement
-        .loss()
-        .expect("the loss is named");
-    assert!(loss.contains("PDF/UA-1 identification removed"), "{loss}");
-    assert!(
-        outputs[0].1.starts_with(&bytes),
-        "§7.5.6: the producer's bytes are untouched underneath"
-    );
+        .map(|page| {
+            let page = page.expect("a page");
+            let key = page
+                .dict
+                .get("StructParents")
+                .and_then(Object::as_integer)
+                .expect("each page keeps its key");
+            let entry =
+                pdf_syntax::tree::lookup(tree, &pdf_syntax::tree::TreeKey::Number(key), &|value| {
+                    output.resolve(value)
+                })
+                .expect("the key is in the parent tree");
+            entry
+                .as_array()
+                .expect("a page's entry is an array")
+                .iter()
+                .filter_map(|element| {
+                    output
+                        .resolve(element)
+                        .as_dict()
+                        .and_then(|element| element.get("Pg"))
+                        .and_then(Object::as_reference)
+                        .map(|page| page.number)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// 2505-P06, built: pages the update inserts carry their structure into the holder's tree — the
+/// elements under the holder's root (part 2: under its one `Document`, ISO 14289-2 section
+/// 8.2.5.2), each page's key renumbered into the holder's parent tree (ISO 32000-2 §14.7.5.4) — so
+/// the claim stays and the part is still met (ADR 4601).
+#[test]
+fn inserted_pages_carry_their_structure_and_keep_the_claim() {
+    for part in [Part::One, Part::Two] {
+        let bytes = claiming(part, "");
+        let (report, outputs) =
+            run(&bytes, &operation("update InsertPages"), true).expect("it inserts");
+        assert!(
+            outputs[0].1.starts_with(&bytes),
+            "§7.5.6: the producer's bytes are untouched underneath"
+        );
+        let output = kept(&report, &outputs[0].1);
+        let pages: Vec<u32> = Pages::new(&output)
+            .every()
+            .into_iter()
+            .map(|page| page.and_then(|page| page.id).expect("an object").number)
+            .collect();
+        assert_eq!(pages.len(), 4);
+        // Every page's key names the elements drawn on that page, and on no other.
+        let named = parent_tree_pages(&output);
+        for (page, elements) in pages.iter().zip(&named) {
+            assert_eq!(elements, &vec![*page], "{named:?}");
+        }
+        let top = top_level(&output);
+        assert_eq!(top.len(), 1, "one Document under the root");
+        // The carried pages come first, so the carried `Document` comes before the holder's two
+        // elements in the logical order, inside the holder's one `Document`.
+        let kids = top[0].get("K").and_then(Object::as_array).expect("kids");
+        assert_eq!(kids.len(), 3);
+        let first = output.resolve(&kids[0]);
+        let first = first.as_dict().expect("an element");
+        assert_eq!(
+            first
+                .get("S")
+                .and_then(Object::as_name)
+                .map(|name| name.as_bytes().to_vec()),
+            Some(b"Document".to_vec())
+        );
+        assert_eq!(
+            kids[1],
+            Object::Reference(pdf_syntax::object::ObjectId {
+                number: 8,
+                generation: 0
+            })
+        );
+    }
+}
+
+/// A replaced page's elements leave the tree with it, and the carried pages' come in, so the
+/// update that replaces a page keeps the claim (ADR 4602; 2370-T06 was the replaced page's
+/// elements left naming a page no tree node holds).
+#[test]
+fn a_replaced_page_takes_its_structure_out_and_keeps_the_claim() {
+    for part in [Part::One, Part::Two] {
+        let bytes = claiming(part, "");
+        let (report, outputs) =
+            run(&bytes, &operation("update ReplacePage"), true).expect("it replaces");
+        let output = kept(&report, &outputs[0].1);
+        let pages: Vec<u32> = Pages::new(&output)
+            .every()
+            .into_iter()
+            .map(|page| page.and_then(|page| page.id).expect("an object").number)
+            .collect();
+        assert_eq!(pages.len(), 3);
+        assert!(!pages.contains(&3), "the replaced page is out of the tree");
+        let named = parent_tree_pages(&output);
+        for (page, elements) in pages.iter().zip(&named) {
+            assert_eq!(elements, &vec![*page], "{named:?}");
+        }
+        let tree = pdf_model::structure::Tree::of(&output).expect("a tree");
+        for (_, child) in tree.walk(&output).items {
+            if let pdf_model::structure::Child::Element(element) = child {
+                assert_ne!(
+                    element.get("Pg"),
+                    Some(&Object::Reference(pdf_syntax::object::ObjectId {
+                        number: 3,
+                        generation: 0
+                    })),
+                    "no element names the page taken out"
+                );
+            }
+        }
+    }
+}
+
+/// A page the update deletes takes its elements out of the tree, so the claim stays (ADR 4602).
+#[test]
+fn a_deleted_page_takes_its_structure_out_and_keeps_the_claim() {
+    for part in [Part::One, Part::Two] {
+        let bytes = claiming(part, "");
+        let (report, outputs) =
+            run(&bytes, &operation("update DeletePage"), false).expect("it deletes");
+        let output = kept(&report, &outputs[0].1);
+        assert_eq!(parent_tree_pages(&output), vec![vec![4]]);
+    }
 }
 
 /// Runs `plan` over two different documents, `first` as source 0 and `second` as source 1.
@@ -1359,6 +1538,102 @@ fn text_written_with_no_language_takes_the_claim() {
     }
 }
 
+/// ADR 4603: the language a person states for what they wrote is written where the part reads
+/// it — beside `x-default` in the packet's `dc:title` (ISO 16684-1 section 8.2.2.4), as the `/Lang`
+/// of the element an annotation is filed under (ISO 32000-2 §14.9.2.2) — so where the catalog
+/// states no `/Lang` both outputs keep the claim. A tag that is not BCP 47's shape is refused.
+#[test]
+fn a_language_the_person_states_keeps_the_claim() {
+    let input = fixture(Part::One, "", "", "P");
+    let names = || "out.pdf".parse().expect("a pattern");
+    let title = |language: &str| {
+        Plan::Update(UpdatePlan {
+            source: 0,
+            edit: Edit::SetInformationIn {
+                entries: vec![InfoEntry {
+                    key: "Title".to_owned(),
+                    value: Some("Zwei Seiten".to_owned()),
+                }],
+                language: language.to_owned(),
+            },
+            names: names(),
+        })
+    };
+    let attach = |language: &str| {
+        Plan::Attachments(AttachmentsPlan {
+            source: 0,
+            action: Action::Attach {
+                payload: Payload::new(b"eine Notiz".to_vec()),
+                name: "notiz.txt".to_owned(),
+                description: Some("Eine Notiz".to_owned()),
+                date: None,
+                names: names(),
+                on_page: Some(OnPage {
+                    page: 1,
+                    rect: None,
+                    icon: None,
+                    language: Some(language.to_owned()),
+                }),
+            },
+        })
+    };
+
+    let (report, outputs) = run(&input, &title("de-AT"), false).expect("it sets the title");
+    assert!(matches!(
+        settlement_of(&report, &outputs[0].0),
+        Settlement::Kept(_)
+    ));
+    let output = Document::open(outputs[0].1.clone()).expect("it opens");
+    let packet = Xmp::document(&output)
+        .expect("a packet")
+        .expect("a readable packet");
+    assert_eq!(
+        packet.text_in(pdf_model::xmp::DC, "title", "de-AT"),
+        Some("Zwei Seiten")
+    );
+    assert_eq!(packet.title(), Some("Zwei Seiten"));
+
+    let (report, outputs) = run(&input, &attach("de"), false).expect("it attaches");
+    assert!(matches!(
+        settlement_of(&report, &outputs[0].0),
+        Settlement::Kept(_)
+    ));
+    let output = Document::open(outputs[0].1.clone()).expect("it opens");
+    let annotation = Pages::new(&output)
+        .get(0)
+        .expect("a page")
+        .dict
+        .get("Annots")
+        .map(|annots| output.resolve(annots))
+        .and_then(|annots| annots.as_array().and_then(|annots| annots.first().cloned()))
+        .and_then(|annotation| annotation.as_reference())
+        .expect("the annotation");
+    let key = output
+        .get_key_of(annotation, "StructParent")
+        .and_then(|key| key.as_integer())
+        .expect("filed");
+    let catalog = output.catalog().expect("a catalog");
+    let root = output.get_key(&catalog, "StructTreeRoot");
+    let tree = output.get_key(root.as_dict().expect("a root"), "ParentTree");
+    let element = pdf_syntax::tree::lookup(
+        tree.as_dict().expect("a parent tree"),
+        &pdf_syntax::tree::TreeKey::Number(key),
+        &|value| output.resolve(value),
+    )
+    .expect("the element");
+    assert_eq!(
+        element.as_dict().and_then(|element| element.get("Lang")),
+        Some(&Object::String(b"de".to_vec().into()))
+    );
+
+    for plan in [title("not a tag"), attach("en_US")] {
+        assert!(matches!(
+            run(&input, &plan, false),
+            Err(Refusal::Pattern(_))
+        ));
+    }
+}
+
 /// The environment variable, and the `tools/places.sh` name, of the PDF/UA samples' directory: the
 /// PDF Association's reference suite, its techniques for accessible PDF, and the veraPDF corpus's
 /// two PDF/UA directories, each under its own licence and none of it committed.
@@ -1454,10 +1729,17 @@ fn flavour(part: u32) -> &'static str {
 fn verapdf(flavour: &str, files: &[PathBuf]) -> Option<BTreeMap<PathBuf, Vec<String>>> {
     let mut answered = BTreeMap::new();
     // One process per few hundred files: its start costs seconds, and a command line has a length.
+    // Each of veraPDF's worker JVMs takes a quarter of the machine's memory as its heap ceiling
+    // unless told otherwise, and four of them on the corpus's larger files passed the walk's
+    // 6 GiB tree bound on their own; three of a gigabyte each leave the walk its room. The bound is
+    // `JAVA_TOOL_OPTIONS`, which every JVM reads, the workers veraPDF starts included; a caller's
+    // own stands.
+    let java = std::env::var("JAVA_TOOL_OPTIONS").unwrap_or_else(|_| "-Xmx1g".to_owned());
     for chunk in files.chunks(200) {
         let done = Command::new("verapdf")
+            .env("JAVA_TOOL_OPTIONS", &java)
             .args(["--flavour", flavour, "--format", "text", "--verbose"])
-            .args(["--processes", "4"])
+            .args(["--processes", "3"])
             .args(chunk)
             .output()
             .ok()?;
@@ -1508,8 +1790,9 @@ enum Seen {
     /// (c), as it was found.
     Third(String),
     /// An output keeping its claim that our reading finds meeting the part: the part, what it was
-    /// made from, and its bytes, for veraPDF.
-    Kept(u32, String, Vec<u8>),
+    /// made from, and the file it was written to for veraPDF — written as it is judged, so that
+    /// the walk holds no output's bytes past its own operation.
+    Kept(u32, String, PathBuf),
 }
 
 /// `doc/todo/81` section 4 step 2: the gate over the PDF/UA corpus.
@@ -1590,6 +1873,11 @@ fn every_operation_over_the_pdf_ua_corpus_keeps_the_claim_or_names_the_loss() {
             }
         }
     }
+    let written = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pdf-ua-corpus");
+    if written.exists() {
+        std::fs::remove_dir_all(&written).expect("the last walk's outputs are removed");
+    }
+    std::fs::create_dir_all(&written).expect("the outputs' directory is made");
     let operations = operations();
     // Each input on a thread of its own rather than as an item of the pool's `par_iter`: an
     // operation's nested work (a decode, the archive's renders) would otherwise run the next input
@@ -1598,13 +1886,20 @@ fn every_operation_over_the_pdf_ua_corpus_keeps_the_claim_or_names_the_loss() {
         &walked,
         rayon::current_num_threads(),
         || (),
-        |(), _, (path, part, bytes)| {
+        |(), index, (path, part, bytes)| {
             let named = path
                 .strip_prefix(&root)
                 .unwrap_or(path)
                 .display()
                 .to_string();
             let mut seen = Vec::new();
+            let mut kept = 0_usize;
+            let mut keep = |output: &[u8]| {
+                let file = written.join(format!("{index:05}-{kept:03}.pdf"));
+                kept += 1;
+                std::fs::write(&file, output).expect("a kept output is written");
+                file
+            };
             for (operation, plan, second) in &operations {
                 match run(bytes, plan, *second) {
                     Err(refusal) => {
@@ -1644,7 +1939,7 @@ fn every_operation_over_the_pdf_ua_corpus_keeps_the_claim_or_names_the_loss() {
                                             && matches!(settled.settlement, Settlement::Kept(_))
                                     }) =>
                                 {
-                                    Seen::Kept(*part, format!("{named} -> {name}"), output)
+                                    Seen::Kept(*part, format!("{named} -> {name}"), keep(&output))
                                 }
                                 Ok(_) => Seen::Named,
                                 Err(failure) => Seen::Third(format!("{failure} ({named})")),
@@ -1654,17 +1949,29 @@ fn every_operation_over_the_pdf_ua_corpus_keeps_the_claim_or_names_the_loss() {
                     }
                 }
             }
+            // ADR 4219's whole copy writes no report, so it has no loss to name: a copy that does
+            // not keep the claim and meet the part is the third outcome.
+            let outcome = match fresh_copy(bytes) {
+                Err(refusal) => Seen::Refused(refusal, named.clone()),
+                Ok(copy) => {
+                    let unmet = Document::open(copy.clone())
+                        .ok()
+                        .map(|read| Claim::of(&read).map(|claim| pdfua::check(&read, &claim)));
+                    match unmet {
+                        Some(Some(unmet)) if unmet.is_empty() => {
+                            Seen::Kept(*part, format!("{named} -> fresh copy"), keep(&copy))
+                        }
+                        other => Seen::Third(format!("fresh copy of {named}: {other:?}")),
+                    }
+                }
+            };
+            seen.push(("fresh copy", outcome));
             seen
         },
     )
     .expect("the walk's threads start");
     let seen: Vec<(&'static str, Seen)> = seen.into_iter().flatten().collect();
     // Each kept output goes to veraPDF, the second reader (a) asks for.
-    let written = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pdf-ua-corpus");
-    if written.exists() {
-        std::fs::remove_dir_all(&written).expect("the last walk's outputs are removed");
-    }
-    std::fs::create_dir_all(&written).expect("the outputs' directory is made");
     let mut census: BTreeMap<&'static str, Outcomes> = BTreeMap::new();
     let mut awaiting: Vec<(PathBuf, &'static str, u32, String)> = Vec::new();
     for (operation, seen) in seen {
@@ -1673,11 +1980,7 @@ fn every_operation_over_the_pdf_ua_corpus_keeps_the_claim_or_names_the_loss() {
             Seen::Refused(why, input) => tally.refused.entry(why).or_default().push(input),
             Seen::Named => tally.named += 1,
             Seen::Third(what) => tally.third.push(what),
-            Seen::Kept(part, described, bytes) => {
-                let file = written.join(format!("{:05}.pdf", awaiting.len()));
-                std::fs::write(&file, bytes).expect("a kept output is written");
-                awaiting.push((file, operation, part, described));
-            }
+            Seen::Kept(part, described, file) => awaiting.push((file, operation, part, described)),
         }
     }
     for part in [1, 2] {

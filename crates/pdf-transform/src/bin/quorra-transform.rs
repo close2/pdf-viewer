@@ -257,6 +257,7 @@ const VALUED: &[&str] = &[
     "--to-page",
     "--rect",
     "--icon",
+    "--lang",
     "--remove",
     "--every",
     "--delete",
@@ -310,6 +311,7 @@ const KNOWN: &[&str] = &[
     "--to-page",
     "--rect",
     "--icon",
+    "--lang",
     "--remove",
     "--every",
     "--at-bookmarks",
@@ -469,6 +471,7 @@ fn options_of(verb: &str) -> Option<&'static [&'static str]> {
             "--to-page",
             "--rect",
             "--icon",
+            "--lang",
             "--remove",
         ],
         _ => return None,
@@ -2664,7 +2667,7 @@ fn attach_action(
         .transpose()?;
     let on_page = match arguments.parsed::<usize>(&["--to-page"])? {
         None => {
-            for flag in ["--rect", "--icon"] {
+            for flag in ["--rect", "--icon", "--lang"] {
                 if arguments.value(&[flag]).is_some() {
                     return Err(Failure::Usage(format!(
                         "{flag} places an annotation, which needs --to-page <n>"
@@ -2686,6 +2689,7 @@ fn attach_action(
                     )));
                 }
             },
+            language: arguments.value(&["--lang"]).map(str::to_owned),
         }),
     };
     Ok(Action::Attach {
@@ -3279,6 +3283,8 @@ attachments --attach:
   --rect 'x y w h'      the annotation's box in page units (default: a 20-unit square
                         20 units in from the crop box's upper-left corner)
   --icon <name>         Graph, PushPin (default), Paperclip or Tag — §12.5.6.15's four
+  --lang <tag>          the language the description (or the file's name) is written in,
+                        a BCP 47 tag such as en-US, stated on the annotation's element
 
 
 options for every verb:

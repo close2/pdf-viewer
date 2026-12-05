@@ -75,6 +75,7 @@ pub(super) fn attach_notice(
                 local: "UsageTerms",
                 value: notice.to_owned(),
                 form: pdf_model::xmp::Form::Alternative,
+                language: None,
             }],
         )
         .map_err(|_| Because::NotBuiltYet(EXISTING_NOTICE))?;

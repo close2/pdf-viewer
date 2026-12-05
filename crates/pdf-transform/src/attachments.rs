@@ -190,6 +190,11 @@ pub struct OnPage {
     /// table's default — where none is given, and written either way, because the table asks
     /// writers to include the entry.
     pub icon: Option<String>,
+    /// The language the annotation's `/Contents` — the description, or the file's name — is
+    /// written in, as a BCP 47 tag, where the person stated one (ADR 4603). It is stated as the
+    /// `/Lang` of the element the annotation is filed under (ISO 32000-2 §14.9.2.2); nothing
+    /// here guesses it.
+    pub language: Option<String>,
 }
 
 impl OnPage {
@@ -521,23 +526,75 @@ fn take(next: &mut u32) -> ObjectId {
 
 /// ISO 14289's annotations in the tree: where the document claims a part, the annotation is filed
 /// into the structure tree in this same update (ADR 4358), and what could not be is answered.
+///
+/// `language` is the person's for the annotation's `/Contents`; where it is stated it becomes the
+/// filed element's `/Lang`, which ISO 32000-2 §14.9.2.2 makes the language of what the element
+/// holds, and the text's language is then determined whatever the catalog states (ADR 4603).
 fn file_in_tree(
     document: &Document,
     replacements: &mut BTreeMap<ObjectId, Object>,
     next: &mut u32,
-    page: ObjectId,
-    annotation: ObjectId,
-) -> &'static [Unshown] {
+    (page, annotation): (ObjectId, ObjectId),
+    language: Option<&str>,
+) -> Result<&'static [Unshown], Refusal> {
+    if let Some(language) = language {
+        crate::update::language_tag(language)?;
+    }
     if pdfua::Claim::of(document).is_none() {
-        &[]
-    } else if pdfua::file_annotation(document, replacements, next, page, annotation).is_err() {
-        &[Unshown::AnnotationsOutsideTree]
-    } else if pdfua::language_undetermined(document) {
+        return Ok(&[]);
+    }
+    if pdfua::file_annotation(document, replacements, next, page, annotation).is_err() {
+        return Ok(&[Unshown::AnnotationsOutsideTree]);
+    }
+    if let Some(language) = language {
+        state_language(replacements, annotation, language);
+        return Ok(&[]);
+    }
+    if pdfua::language_undetermined(document) {
         // The annotation's `/Contents` is the description, or the file's name, in a language
         // nothing in the document determines (ISO 14289-1 section 7.2, ADR 4582).
-        &[Unshown::LanguageUndetermined]
-    } else {
-        &[]
+        return Ok(&[Unshown::LanguageUndetermined]);
+    }
+    Ok(&[])
+}
+
+/// Writes `language` as the `/Lang` of the element the update filed `annotation` under: the one
+/// whose `/K` holds Table 358's object reference to it.
+fn state_language(
+    replacements: &mut BTreeMap<ObjectId, Object>,
+    annotation: ObjectId,
+    language: &str,
+) {
+    let names_it = |item: &Object, replacements: &BTreeMap<ObjectId, Object>| {
+        let item = match item {
+            Object::Reference(id) => replacements.get(id),
+            other => Some(other),
+        };
+        item.and_then(Object::as_dict)
+            .and_then(|reference| reference.get("Obj"))
+            .and_then(Object::as_reference)
+            == Some(annotation)
+    };
+    let filed: Vec<ObjectId> = replacements
+        .iter()
+        .filter_map(|(id, object)| {
+            let element = object.as_dict()?;
+            let kids = match element.get("K")? {
+                Object::Array(items) => items.to_vec(),
+                one => vec![one.clone()],
+            };
+            kids.iter()
+                .any(|kid| names_it(kid, replacements))
+                .then_some(*id)
+        })
+        .collect();
+    for id in filed {
+        if let Some(Object::Dictionary(element)) = replacements.get_mut(&id) {
+            element.insert(
+                pdf_syntax::Name::new(&b"Lang"[..]),
+                Object::String(language.as_bytes().to_vec().into()),
+            );
+        }
     }
 }
 
@@ -591,9 +648,9 @@ fn attach(
             document,
             &mut replacements,
             &mut next,
-            page_id,
-            annotation_id,
-        )
+            (page_id, annotation_id),
+            on_page.language.as_deref(),
+        )?
     } else {
         let Tree {
             names_entry,
