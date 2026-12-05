@@ -805,6 +805,13 @@ pub(crate) struct Wire {
     /// `CCITTFaxDecode`'s parameter block, or an encode's [`DctParameters`].
     pub(crate) auxiliary: Vec<u8>,
     /// The length of the region the parent sent beside the request, or zero (ADR 4304).
+    #[cfg_attr(
+        all(not(target_os = "linux"), not(test)),
+        expect(
+            dead_code,
+            reason = "the region is a Linux shared mapping (ADRs 4304, 4503); elsewhere every answer travels inline"
+        )
+    )]
     pub(crate) region: u64,
 }
 
@@ -978,6 +985,13 @@ pub(crate) struct ResponseShape {
 
 impl ResponseShape {
     /// Whether this is a `DCTDecode` answer's shape, read before its payload is.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            dead_code,
+            reason = "the region is a Linux shared mapping (ADRs 4304, 4503); elsewhere every answer travels inline"
+        )
+    )]
     pub(crate) fn is_jpeg(self) -> bool {
         self.status == STATUS_JPEG
     }
@@ -1046,6 +1060,13 @@ pub(crate) fn parse_response(
 
 /// Splits a payload whose bulk is in the region ([`IN_REGION`]) into its head and the bulk's
 /// length, the eight bytes it ends with.
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "the region is a Linux shared mapping (ADRs 4304, 4503); elsewhere every answer travels inline"
+    )
+)]
 pub(crate) fn region_length(payload: &[u8]) -> Result<(&[u8], u64), SandboxError> {
     let Some((head, length)) = payload.split_last_chunk::<8>() else {
         return Err(SandboxError::Malformed {
@@ -1220,6 +1241,13 @@ fn parse_dct(payload: &[u8], bulk: Option<Vec<u8>>) -> Result<Decoded, SandboxEr
 
 /// The grid and the component count a `DCTDecode` answer's head states, read before the parent
 /// copies its bulk out of a region (audit 2466 B05); `None` where the head is too short for them.
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "the region is a Linux shared mapping (ADRs 4304, 4503); elsewhere every answer travels inline"
+    )
+)]
 pub(crate) fn jpeg_head(head: &[u8]) -> Option<((u32, u32), usize)> {
     let width = u32::from_be_bytes(head.get(0..4)?.try_into().ok()?);
     let height = u32::from_be_bytes(head.get(4..8)?.try_into().ok()?);

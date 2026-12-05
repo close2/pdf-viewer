@@ -1128,6 +1128,13 @@ fn sized_frame(data: &[u8]) -> Option<FrameHeader> {
 /// luminance plane, on [`sized_frame`]'s grid; `None` where no frame header can be read. It sizes
 /// the region the answer goes back in (ADR 4304).
 #[must_use]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "the region is a Linux shared mapping (ADRs 4304, 4503); elsewhere every answer travels inline"
+    )
+)]
 pub(crate) fn answer_bytes(data: &[u8], output: JpegOutput) -> Option<u64> {
     let frame = sized_frame(data)?;
     let per_pixel = match output {
