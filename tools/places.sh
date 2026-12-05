@@ -71,6 +71,12 @@
 # git-ignored, so it is derived from this file's place rather than from `$HOME`.
 : "${PDF_VIEWER_GWG:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/doc/corpora/gwg-output-suite}"
 
+# The PDF/UA samples `doc/todo/81`'s corpus gate walks: the PDF Association's PDF/UA reference
+# suite, its techniques-for-accessible-pdf repository and the veraPDF corpus's PDF_UA-1 and PDF_UA-2
+# directories, each under its own licence (CC BY 4.0 or theirs), so none of it is committed
+# (`crates/pdf-transform/tests/pdf_ua_claim.rs`).
+: "${PDF_UA_SAMPLES:=$PDF_VIEWER_SCRATCH/pdfua-samples}"
+
 # The lock the shared hardware graphics adapter is serialised on, taken by the code around each
 # device section and never by a shell around a build, a gate or a suite
 # (`tools/conformance/test-support/gpu_lock.rs`, ADR 2664). The default is the system's own file

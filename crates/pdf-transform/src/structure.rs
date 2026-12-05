@@ -242,7 +242,8 @@ pub(crate) struct Carry {
     tops: Vec<(usize, ObjectId)>,
     /// Each carried page's new `/StructParents`, by the page's number in the output.
     page_keys: BTreeMap<ObjectId, i64>,
-    /// Where each page key's parent-tree value comes from: the source, and the key it had.
+    /// Where each page's, and each form `XObject`'s, parent-tree array comes from: the source, the
+    /// key it had, and the key the output gives it.
     page_sources: Vec<(usize, i64, i64)>,
     /// The same for §14.7.5.4's objects, filled as the closure walk reaches them.
     object_keys: Vec<(usize, i64, i64)>,
@@ -435,6 +436,53 @@ impl Carry {
     pub(crate) fn duplicated_pages(&self) -> u64 {
         self.duplicated_pages
     }
+
+    /// The levels of the numbered headings the output holds, `H1` as 1, in its logical reading
+    /// order: each kept top-level element in the order the sources contribute, then its kept
+    /// children depth first — §14.7.2's order, which §14.8.2 calls the logical one.
+    ///
+    /// Each element's type is read through its own source's role map (§14.7.3), as
+    /// [`pdf_model::pdfua::Headings::numbered_levels`] reads a whole document's, so that ISO 14289-1
+    /// section 7.4.2 is asked of the output's sequence rather than the source's.
+    pub(crate) fn numbered_headings<'d>(
+        &self,
+        source: &dyn Fn(usize) -> Option<&'d Document>,
+    ) -> Vec<u32> {
+        let by_source: BTreeMap<(usize, ObjectId), &Element> = self
+            .elements
+            .iter()
+            .map(|element| ((element.at, element.source), element))
+            .collect();
+        let mut trees: BTreeMap<usize, Option<pdf_model::structure::Tree>> = BTreeMap::new();
+        let mut levels = Vec::new();
+        let mut pending: Vec<(usize, ObjectId)> = self.tops.iter().rev().copied().collect();
+        let mut seen: BTreeSet<(usize, ObjectId)> = BTreeSet::new();
+        while let Some((at, id)) = pending.pop() {
+            if !seen.insert((at, id)) {
+                continue;
+            }
+            let Some(element) = by_source.get(&(at, id)) else {
+                continue;
+            };
+            if let Some(document) = source(at) {
+                let tree = trees
+                    .entry(at)
+                    .or_insert_with(|| pdf_model::structure::Tree::of(document));
+                if let (Some(tree), Object::Dictionary(dict)) = (tree.as_ref(), document.get(id))
+                    && let Some(pdf_model::structure::StandardType::Heading(level)) =
+                        tree.standard_role(document, &dict)
+                {
+                    levels.push(level);
+                }
+            }
+            for child in element.children.iter().rev() {
+                if let Child::Element(child) = child {
+                    pending.push((at, *child));
+                }
+            }
+        }
+        levels
+    }
 }
 
 /// A dictionary's `/K` children, **unresolved**.
@@ -492,4 +540,32 @@ pub(crate) fn struct_parent(value: &Object) -> Option<i64> {
         _ => return None,
     };
     dict.get("StructParent").and_then(Object::as_integer)
+}
+
+/// Table 359's key for a form `XObject` whose content stream holds marked-content sequences that
+/// are content items, where it states one.
+///
+/// §14.7.5.4's Table 359 gives `/StructParents` "for all content streams containing marked-content
+/// sequences that are structural content items", and a form `XObject` is the content stream that is
+/// an object of its own; its key is the closure walk's to restate, as a page's is the carry's.
+pub(crate) fn struct_parents(value: &Object) -> Option<i64> {
+    let Object::Stream(stream) = value else {
+        return None;
+    };
+    let form = stream
+        .dict
+        .get("Subtype")
+        .and_then(Object::as_name)
+        .is_some_and(|subtype| subtype.as_bytes() == b"Form");
+    stream
+        .dict
+        .get("StructParents")
+        .and_then(Object::as_integer)
+        .filter(|_| form)
+}
+
+/// Whether `value` states either of Table 359's keys a closure walk restates
+/// ([`struct_parent`], [`struct_parents`]).
+pub(crate) fn states_a_key(value: &Object) -> bool {
+    struct_parent(value).is_some() || struct_parents(value).is_some()
 }

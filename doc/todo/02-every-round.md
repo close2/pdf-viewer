@@ -180,6 +180,7 @@ cargo test  --profile gates -p pdf-transform  --test merge_corpus   -- --ignored
 cargo test  --profile gates -p pdf-transform  --test pages_corpus   -- --ignored --nocapture   # RFC 0002 section 9: pages over the corpus, layers 2 and 3
 cargo test  --profile gates -p pdf-transform  --test optimize_corpus -- --ignored --nocapture   # RFC 0002 section 9: optimize over the corpus, layers 2 and 3 and its idempotence gate
 cargo test  --profile gates -p pdf-transform  --test foreign_corpus -- --ignored --nocapture   # RFC 0002 section 9: the five writers' output read by poppler, mupdf and qpdf
+cargo test  --profile gates -p pdf-transform  --test pdf_ua_claim  -- --ignored --nocapture   # doc/todo/81: every operation over the PDF/UA samples keeps the claim (our check and veraPDF) or names the loss (ADR 4581)
 cargo test  --profile gates -p pdf-archive    --test corpus          -- --ignored --nocapture   # the validator against the veraPDF corpus, clause by clause per target; `over` is the column that matters (ADR 1015)
 cargo test  --profile gates -p pdf-transform  --test archive_corpus  -- --ignored --nocapture   # the converter over the same corpus: conforms in, conforms out, no glyph moves — the walk that found ADR 1006's signature
 cargo test  --profile gates -p pdf-archive    --test cross_check     -- --ignored --nocapture   # A61: the survey's resource selections held to the interpreter's, within the constructs the survey walks; a disagreement names document, page, stream, operator and name (ADR 1055)

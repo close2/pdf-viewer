@@ -515,7 +515,7 @@ impl Merge<'_> {
         // structural parent tree" — this file's tree, so the key is rewritten. A stream is the
         // one object that crosses rebuilt *and* keeps its bytes: the dictionary is rewritten and
         // the encoded data is the same `Arc` the source holds.
-        if self.restating_keys && structure::struct_parent(&value).is_some() {
+        if self.restating_keys && structure::states_a_key(&value) {
             return true;
         }
         if !matches!(value, Object::Dictionary(_)) {
@@ -693,11 +693,32 @@ impl Merge<'_> {
     /// Removed rather than kept where the carry has nothing to point the key at, because a key
     /// into a tree the output *does* state, naming nothing, tells an assistive processor that
     /// the content has a parent element and then hands it none (ADR 0831 section 2's distinction).
+    ///
+    /// A form `XObject`'s `/StructParents` is restated the same way, its array carried as a page's
+    /// is ([`structure::Carry::stream_key`]).
     fn restate_structure_key(&mut self, from: usize, dict: &mut Dictionary) {
-        let Some(old) = dict.get("StructParent").and_then(Object::as_integer) else {
+        let Some(document) = self.documents.get(from) else {
             return;
         };
-        let Some(document) = self.documents.get(from) else {
+        let form = dict
+            .get("Subtype")
+            .and_then(Object::as_name)
+            .is_some_and(|subtype| subtype.as_bytes() == b"Form");
+        if let Some(old) = dict
+            .get("StructParents")
+            .and_then(Object::as_integer)
+            .filter(|_| form)
+        {
+            let key = self
+                .structure
+                .as_mut()
+                .and_then(|carry| carry.stream_key(document, from, old));
+            dict.remove("StructParents");
+            if let Some(key) = key {
+                dict.insert(Name::new(&b"StructParents"[..]), Object::Integer(key));
+            }
+        }
+        let Some(old) = dict.get("StructParent").and_then(Object::as_integer) else {
             return;
         };
         let key = self
@@ -1327,7 +1348,7 @@ fn write_packet(
     contributing: &[usize],
     information: &[InfoEntry],
 ) -> Result<(Option<ObjectId>, Settlement), Refusal> {
-    let because = packet_from.map_or_else(Vec::new, |_| unshown(merge, contributing));
+    let because = packet_from.map_or_else(Vec::new, |at| unshown(merge, at, contributing));
     let packet = packet_from
         .and_then(|at| merge.documents.get(at))
         .and_then(pdfua::catalog_packet);
@@ -1344,7 +1365,11 @@ fn write_packet(
 /// - Sources of which one uses the generic heading and another numbered headings alone make a
 ///   document ISO 14289-1 section 7.4.4 forbids, in its words "All documents shall be either
 ///   strongly or weakly structured, but not both" ([`pdfua::Headings`]).
-fn unshown(merge: &Merge<'_>, contributing: &[usize]) -> Vec<Unshown> {
+/// - A part 1 claim over sources none of which is strongly structured asks section 7.4.2 of the
+///   numbered headings the output carries, in its order: pages taken from inside a chapter, or a
+///   document joined after one that ends deeper than `H1`, can start or descend where the clause
+///   forbids ([`pdfua::numbered_sequence_met`], ADR 4577).
+fn unshown(merge: &Merge<'_>, packet_from: usize, contributing: &[usize]) -> Vec<Unshown> {
     let mut because = Vec::new();
     if let Some(carry) = &merge.structure {
         let untagged = contributing
@@ -1361,6 +1386,19 @@ fn unshown(merge: &Merge<'_>, contributing: &[usize]) -> Vec<Unshown> {
         .collect();
     if pdfua::Headings::mixed(&censuses) {
         because.push(Unshown::HeadingsMixed);
+    }
+    let part_one = merge
+        .documents
+        .get(packet_from)
+        .and_then(Claim::of)
+        .is_some_and(|claim| claim.part_number() == Some(1));
+    if part_one && !censuses.iter().any(|census| census.generic) {
+        let levels = merge.structure.as_ref().map_or_else(Vec::new, |carry| {
+            carry.numbered_headings(&|at| merge.documents.get(at))
+        });
+        if !pdfua::numbered_sequence_met(&levels) {
+            because.push(Unshown::HeadingSequence);
+        }
     }
     because
 }

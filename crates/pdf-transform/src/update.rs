@@ -1382,8 +1382,15 @@ fn set_information(
                     .as_deref()
                     .is_none_or(|title| title.trim().is_empty())
         });
+    // A title set where the catalog states no `/Lang` is text whose language nothing determines:
+    // the packet writes it as `x-default`, and the person's words are in a language this program
+    // cannot name (ISO 14289-1 section 7.2, ADR 4582).
+    let title_set =
+        packet_written && !title_removed && changes.iter().any(|entry| entry.key == "Title");
     let because: &[Unshown] = if title_removed {
         &[Unshown::TitleRemoved]
+    } else if title_set && pdfua::language_undetermined(document) {
+        &[Unshown::LanguageUndetermined]
     } else {
         &[]
     };
