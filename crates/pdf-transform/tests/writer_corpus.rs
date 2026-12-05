@@ -205,6 +205,7 @@ fn attach_action(on_page: bool) -> Action {
             page: 1,
             rect: None,
             icon: None,
+            language: None,
         }),
     }
 }

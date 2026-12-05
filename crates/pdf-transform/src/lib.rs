@@ -552,7 +552,9 @@ impl Plan {
                     sources.dedup();
                     sources
                 }
-                update::Edit::DeletePage { .. } | update::Edit::SetInformation { .. } => {
+                update::Edit::DeletePage { .. }
+                | update::Edit::SetInformation { .. }
+                | update::Edit::SetInformationIn { .. } => {
                     vec![plan.source]
                 }
             },
@@ -627,7 +629,9 @@ impl Plan {
                 update::Edit::InsertPages { .. }
                 | update::Edit::DeletePage { .. }
                 | update::Edit::ReplacePage { .. } => Operation::Assemble,
-                update::Edit::SetInformation { .. } => Operation::Modify,
+                update::Edit::SetInformation { .. } | update::Edit::SetInformationIn { .. } => {
+                    Operation::Modify
+                }
             }),
         }
     }

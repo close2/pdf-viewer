@@ -2024,6 +2024,7 @@ impl Gained {
             local: &self.local,
             value: self.value.clone(),
             form: self.form,
+            language: None,
         }
     }
 }

@@ -1959,6 +1959,11 @@ pub struct Supplement<'a> {
     pub value: String,
     /// Which of ISO 16684-1's shapes to write it in.
     pub form: Form,
+    /// For [`Form::Alternative`], the language the value is written in, where somebody stated
+    /// one: the value is then written twice, under `x-default` and under this language, which is
+    /// ISO 16684-1 section 8.2.2.4's shape for a default that is also a specific language. `None`
+    /// writes `x-default` alone; a simple or ordered value ignores it.
+    pub language: Option<String>,
 }
 
 /// `bytes` with each of `properties` added, and every property the packet already states left
@@ -2073,7 +2078,15 @@ fn supplements(prefix: &str, namespace: &str, properties: &[&&Supplement<'_>], o
             Form::Alternative => {
                 out.push_str("<rdf:Alt><rdf:li xml:lang=\"x-default\">");
                 escaped(&property.value, out);
-                out.push_str("</rdf:li></rdf:Alt>");
+                out.push_str("</rdf:li>");
+                if let Some(language) = &property.language {
+                    out.push_str("<rdf:li xml:lang=\"");
+                    escaped(language, out);
+                    out.push_str("\">");
+                    escaped(&property.value, out);
+                    out.push_str("</rdf:li>");
+                }
+                out.push_str("</rdf:Alt>");
             }
             Form::Ordered => {
                 out.push_str("<rdf:Seq><rdf:li>");
@@ -4751,6 +4764,7 @@ mod tests {
                     local: "title",
                     value: "Something else entirely".to_owned(),
                     form: Form::Alternative,
+                    language: None,
                 },
                 Supplement {
                     namespace: XMP,
@@ -4758,6 +4772,7 @@ mod tests {
                     local: "CreateDate",
                     value: "1999-01-01T00:00:00Z".to_owned(),
                     form: Form::Simple,
+                    language: None,
                 },
             ],
         )
@@ -4790,6 +4805,7 @@ mod tests {
                     local: "title",
                     value: "Annual report 2014".to_owned(),
                     form: Form::Alternative,
+                    language: None,
                 },
                 Supplement {
                     namespace: DC,
@@ -4797,6 +4813,7 @@ mod tests {
                     local: "creator",
                     value: "John Doe".to_owned(),
                     form: Form::Ordered,
+                    language: None,
                 },
                 Supplement {
                     namespace: XMP,
@@ -4804,6 +4821,7 @@ mod tests {
                     local: "CreateDate",
                     value: "2014-03-14T12:42:11+01:00".to_owned(),
                     form: Form::Simple,
+                    language: None,
                 },
                 Supplement {
                     namespace: PDF,
@@ -4811,6 +4829,7 @@ mod tests {
                     local: "Producer",
                     value: "Not this one".to_owned(),
                     form: Form::Simple,
+                    language: None,
                 },
             ],
         )
@@ -4867,6 +4886,7 @@ mod tests {
                 local: "title",
                 value: title.to_owned(),
                 form: Form::Alternative,
+                language: None,
             }],
         )
         .expect("a value XML admits is written");
@@ -4897,6 +4917,7 @@ mod tests {
             local: "title",
             value: "A\u{0}title".to_owned(),
             form: Form::Alternative,
+            language: None,
         };
         assert_eq!(supplement(BARE, &[title]), refused("dc:title", '\0'));
         let properties = vec![("part", "4\u{FFFE}".to_owned())];

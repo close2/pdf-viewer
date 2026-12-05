@@ -44,7 +44,9 @@
 //! It is marked free, and everything *below* it — its content stream, its resources, its fonts —
 //! is left in use, because nothing here can prove another page does not share it. **A deletion
 //! therefore does not destroy bytes**, which RFC 0003 section 5.3 insists be said where a person
-//! deletes: the page's content is still in the file under the append, unreferenced.
+//! deletes: the page's content is still in the file under the append, unreferenced. Its
+//! structure is not: the elements that held only its content leave the tree, and the parent tree
+//! loses its entries, in the same update (`structure`, ADR 4602).
 //!
 //! Freeing the page object is also what makes every reference to it correct rather than
 //! dangling. §7.3.10:
@@ -81,13 +83,16 @@
 //! - a page carrying a §12.7 widget annotation is **refused** by name, because §12.7.4.2 makes a
 //!   field's fully qualified name its identity and a widget whose field did not come with it is
 //!   a form this program would have invented;
-//! - `/StructParents` is stripped from each carried page and the loss is warned, because
-//!   §14.7.5.4's key is an index into *this* document's parent tree and a carried page's key
-//!   would name somebody else's elements — a wrong answer given silently, which is worse than a
-//!   page that is untagged;
-//! - a `/StructTreeRoot`, an `/OCProperties`, an `/AcroForm`, an `/Outlines` or a `/Names` in
-//!   the incoming document is warned about by name, because what those state about the carried
-//!   pages is not coming with them (trap 5).
+//! - §14.7's structure tree comes with the pages where the two trees can be made one
+//!   (`structure`, ADR 4601): the incoming elements join the holder's tree and each carried
+//!   `/StructParents` moves past the holder's keys. Where they cannot — an identifier, a class or
+//!   a role both state differently — `/StructParents` is stripped from each carried page and the
+//!   loss is warned, because §14.7.5.4's key is an index into *this* document's parent tree and
+//!   a carried page's key would name somebody else's elements — a wrong answer given silently,
+//!   which is worse than a page that is untagged;
+//! - an `/OCProperties`, an `/AcroForm`, an `/Outlines` or a `/Names` in the incoming document,
+//!   and a `/StructTreeRoot` that was not carried, is warned about by name, because what those
+//!   state about the carried pages is not coming with them (trap 5).
 //!
 //! §12.4.2's labels are positional:
 //!
@@ -143,6 +148,8 @@ use crate::merge::inherited;
 use crate::pattern::{Fill, Pattern};
 use crate::{Origin, Output, Refusal, Report, Sinks, Warning};
 
+mod structure;
+
 /// One document edited in place.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdatePlan {
@@ -182,6 +189,20 @@ pub enum Edit {
     SetInformation {
         /// One per Table 349 key the caller states; `None` removes the entry.
         entries: Vec<InfoEntry>,
+    },
+    /// [`Edit::SetInformation`], with the language the person wrote the values in.
+    ///
+    /// The language is the person's, passed by whoever took the text from them — the command
+    /// line's `--lang`, or a host that knows the language its text field was typed in — and
+    /// nothing here guesses it: not from the document's own text, and not from this machine's
+    /// locale, which says what the person reads menus in and nothing about what they typed
+    /// (ADR 4603). It is written where the part reads the title's language: as the packet's
+    /// alternative beside `x-default` (ISO 16684-1 section 8.2.2.4).
+    SetInformationIn {
+        /// One per Table 349 key the caller states; `None` removes the entry.
+        entries: Vec<InfoEntry>,
+        /// §14.9.2.2's language identifier: a BCP 47 language tag, such as `en-US`.
+        language: String,
     },
 }
 
@@ -263,7 +284,10 @@ pub(crate) fn run(
             let incoming = opened(*from, sources, documents)?;
             replace_page(document, incoming, at, *from, *page, report)?
         }
-        Edit::SetInformation { entries } => set_information(document, at, entries, report)?,
+        Edit::SetInformation { entries } => set_information(document, at, entries, None, report)?,
+        Edit::SetInformationIn { entries, language } => {
+            set_information(document, at, entries, Some(language), report)?
+        }
     };
 
     let expanded = plan.names.expand(&Fill {
@@ -294,13 +318,117 @@ pub(crate) fn run(
     Ok(())
 }
 
-/// What a replaced page does that it cannot show keeps a PDF/UA claim: the carried pages' marked
-/// content is outside the holder's tree (2505-P06), and the replaced page's elements stay
-/// (2370-T06).
+/// What a replaced page does that it cannot show keeps a PDF/UA claim where the trees could not
+/// be made one ([`structure`]): the carried pages' marked content is outside the holder's tree
+/// (2505-P06), and the replaced page's elements stay (2370-T06).
 const REPLACED: [Unshown; 2] = [
     Unshown::PagesCarriedUntagged,
     Unshown::DeletedContentStillTagged,
 ];
+
+/// The structure an edit carries in from `incoming` and takes out with `victim`, or `None`
+/// where the trees cannot be made one; the reason is a warning wherever a tree was there to
+/// carry.
+fn graft(
+    document: &Document,
+    incoming: Option<(&Document, usize)>,
+    victim: Option<ObjectId>,
+    at: usize,
+    report: &mut Report,
+) -> Option<structure::Graft> {
+    match structure::plan(document, incoming.map(|(incoming, _)| incoming), victim) {
+        Ok(graft) => Some(graft),
+        Err(why) => {
+            let tree = |document: &Document| {
+                document
+                    .catalog()
+                    .is_ok_and(|catalog| catalog.get("StructTreeRoot").is_some())
+            };
+            let (source, stated) = match incoming {
+                Some((incoming, from)) => (from, tree(incoming)),
+                None => (at, tree(document)),
+            };
+            if stated {
+                report.warnings.push(Warning {
+                    source,
+                    page: None,
+                    detail: format!("§14.7's structure tree is not carried by this update: {why}"),
+                });
+            }
+            None
+        }
+    }
+}
+
+/// What an edit did that it cannot show keeps the holder's PDF/UA claim.
+///
+/// Where the structure was not carried that is `untagged`, the edit's own list. Where it was,
+/// it is what a merge asks of the documents it joins (ADR 4357): an incoming document that does
+/// not make the holder's claim brings content nothing says is tagged for that part, and one using
+/// the generic heading beside one using numbered headings alone makes a document ISO 14289-1
+/// section 7.4.4 forbids, in its words "All documents shall be either strongly or weakly
+/// structured, but not both".
+fn unshown(
+    document: &Document,
+    incoming: Option<&Document>,
+    grafted: bool,
+    untagged: &[Unshown],
+) -> Vec<Unshown> {
+    if !grafted {
+        return untagged.to_vec();
+    }
+    let mut because = Vec::new();
+    if let Some(incoming) = incoming {
+        if pdfua::Claim::of(incoming) != pdfua::Claim::of(document) {
+            because.push(Unshown::SourcesClaimDifferently);
+        }
+        if pdfua::Headings::mixed(&[pdfua::Headings::of(document), pdfua::Headings::of(incoming)]) {
+            because.push(Unshown::HeadingsMixed);
+        }
+    }
+    because
+}
+
+/// The update written with the claim settled, and the settlement.
+///
+/// A part 1 claim the edit keeps is asked once more of the written file: section 7.4.2's
+/// numbered headings, read in the output's logical order, where the output is not strongly
+/// structured ([`pdfua::numbered_sequence_met`], ADR 4577) — pages put before a chapter's `H1`,
+/// or a page taken out of one, can leave a sequence that starts or descends where the clause
+/// forbids, which only the joined order shows.
+fn written(
+    document: &Document,
+    replacements: BTreeMap<ObjectId, Object>,
+    because: Vec<Unshown>,
+    freed: &[ObjectId],
+    at: usize,
+) -> Result<(Vec<u8>, pdfua::Settlement), Refusal> {
+    let write = |mut replacements: BTreeMap<ObjectId, Object>, because: &[Unshown]| {
+        let settlement = pdfua::settle_update(document, because, &mut replacements);
+        pdf_syntax::write::incremental_update_freeing(document, &replacements, freed)
+            .map(|bytes| (bytes, settlement))
+            .map_err(|error| Refusal::Update { at, error })
+    };
+    let (bytes, settlement) = write(replacements.clone(), &because)?;
+    let pdfua::Settlement::Kept(claim) = &settlement else {
+        return Ok((bytes, settlement));
+    };
+    if claim.part_number() != Some(1) {
+        return Ok((bytes, settlement));
+    }
+    // not a repair: a file this writer just wrote that does not open has no sequence to ask.
+    let Ok(output) = Document::open(bytes.clone()) else {
+        return Ok((bytes, settlement));
+    };
+    if pdfua::Headings::of(&output).generic
+        || pdfua::numbered_sequence_met(&pdfua::Headings::numbered_levels(&output))
+    {
+        return Ok((bytes, settlement));
+    }
+    let mut because = because;
+    because.push(Unshown::HeadingSequence);
+    write(replacements, &because)
+}
 
 /// What one edit wrote: the file, its page count, the sentence naming the edit, and what became
 /// of the document's PDF/UA claim.
@@ -584,7 +712,20 @@ fn delete_page(
 
     let tree_root = catalog.get("Pages").and_then(Object::as_reference);
 
-    let mut next = document.xref().next_object_number();
+    let mut replacements: BTreeMap<ObjectId, Object> = BTreeMap::new();
+    let graft = graft(document, None, Some(victim), at, report);
+    let grafted = graft.is_some();
+    // The carry carries nothing here: it is the numbering the rebuilt parent tree is given.
+    let mut carry = Carry::new(document, document.xref().next_object_number());
+    if let Some(graft) = graft {
+        graft.write(
+            document,
+            &mut carry,
+            page.saturating_sub(1),
+            &mut replacements,
+        )?;
+    }
+    let mut next = carry.finish(&mut replacements);
     let mut fresh = move || {
         let id = ObjectId {
             number: next,
@@ -593,7 +734,6 @@ fn delete_page(
         next = next.saturating_add(1);
         id
     };
-    let mut replacements: BTreeMap<ObjectId, Object> = BTreeMap::new();
     let mut freed: Vec<ObjectId> = vec![victim];
 
     // The nearest node loses the entry; every node above it loses one leaf. A node emptied by
@@ -624,7 +764,7 @@ fn delete_page(
         replacements.insert(*node, node_with(document, *node, kids, leaves));
         removing = None;
     }
-    if replacements.is_empty() {
+    if !chain.iter().any(|node| replacements.contains_key(node)) {
         return Err(Refusal::Assembly(format!(
             "taking page {page} out would leave §7.7.3.2's tree with no node holding a page"
         )));
@@ -645,13 +785,13 @@ fn delete_page(
         &mut replacements,
     );
     report.warnings.push(left_in_the_file(at, page));
-    let settlement = pdfua::settle_update(
+    let because = unshown(
         document,
+        None,
+        grafted,
         &[Unshown::DeletedContentStillTagged],
-        &mut replacements,
     );
-    let bytes = pdf_syntax::write::incremental_update_freeing(document, &replacements, &freed)
-        .map_err(|error| Refusal::Update { at, error })?;
+    let (bytes, settlement) = written(document, replacements, because, &freed, at)?;
     Ok((bytes, after, format!("page {page} deleted"), settlement))
 }
 
@@ -789,22 +929,21 @@ fn insert_pages(
 
     let ids = carried_ids(incoming, &there, from, carried_count)?;
 
-    let mut next = document.xref().next_object_number();
-    let mut carry = Carry::new(incoming, next);
-    // Every carried page is numbered before any of them is walked, so that a reference from one
-    // page's annotation to another page of the incoming block maps to the copy rather than to
-    // §7.3.10's null. `merge::reserve_pages` takes the numbering first for the same reason.
-    let placed: Vec<ObjectId> = ids.iter().map(|id| carry.reserve(*id)).collect();
-    let mut replacements: BTreeMap<ObjectId, Object> = BTreeMap::new();
-    let mut stripped = Vec::new();
-    for (index, (source, target)) in ids.iter().zip(&placed).enumerate() {
-        let page = build_page(incoming, &mut carry, *source, parent)?;
-        if page.1 {
-            stripped.push(index.saturating_add(1));
-        }
-        replacements.insert(*target, page.0);
-    }
-    next = carry.finish(&mut replacements);
+    let next = document.xref().next_object_number();
+    let Carried {
+        placed,
+        mut replacements,
+        stripped,
+        grafted,
+        mut next,
+    } = carry_pages(
+        document,
+        (incoming, from),
+        (&ids, parent),
+        None,
+        (position.saturating_sub(1), next),
+        report,
+    )?;
     let mut fresh = move || {
         let id = ObjectId {
             number: next,
@@ -842,7 +981,7 @@ fn insert_pages(
 
     raise_version(document, incoming, root_id, &catalog, &mut replacements);
 
-    report_losses(incoming, from, &stripped, report);
+    report_losses(incoming, from, &stripped, grafted, report);
     // A document whose cross-reference table this reader rebuilt by scanning is a document
     // somebody's copy may have been cut short in the middle of — and it is *also* what a
     // genuinely damaged file the caller meant to insert looks like, which is why this is a
@@ -850,19 +989,73 @@ fn insert_pages(
     // declined a file it can read would be deciding for the person holding it).
     report_recovered(incoming, from, carried_count, report);
 
-    let settlement = pdfua::settle_update(
+    let because = unshown(
         document,
+        Some(incoming),
+        grafted,
         &[Unshown::PagesCarriedUntagged],
-        &mut replacements,
     );
-    let bytes = pdf_syntax::write::incremental_update(document, &replacements)
-        .map_err(|error| Refusal::Update { at, error })?;
+    let (bytes, settlement) = written(document, replacements, because, &[], at)?;
     Ok((
         bytes,
         count.saturating_add(carried_count),
         format!("{carried_count} page(s) of source {from} inserted at position {position}"),
         settlement,
     ))
+}
+
+/// What [`carry_pages`] wrote: the carried pages' numbers, the update so far, the carried pages
+/// (counted from 1) whose `/StructParents` was stripped, whether the structure came with them, and
+/// the next free number.
+struct Carried {
+    placed: Vec<ObjectId>,
+    replacements: BTreeMap<ObjectId, Object>,
+    stripped: Vec<usize>,
+    grafted: bool,
+    next: u32,
+}
+
+/// The incoming pages `ids` carried under `parent`, numbered from `next`, with the incoming
+/// structure joined to the holder's and `victim`'s taken out where the two trees can be made one
+/// ([`structure`]); `position` is the holder's page index, from 0, the pages go before.
+fn carry_pages(
+    document: &Document,
+    (incoming, from): (&Document, usize),
+    (ids, parent): (&[ObjectId], ObjectId),
+    victim: Option<ObjectId>,
+    (position, next): (usize, u32),
+    report: &mut Report,
+) -> Result<Carried, Refusal> {
+    let graft = graft(document, Some((incoming, from)), victim, from, report);
+    let mut carry = Carry::new(incoming, next);
+    if let Some(graft) = &graft {
+        graft.prepare(document, &mut carry);
+    }
+    // Every carried page is numbered before any of them is walked, so that a reference from one
+    // page's annotation to another page of the incoming block maps to the copy rather than to
+    // §7.3.10's null. `merge::reserve_pages` takes the numbering first for the same reason.
+    let placed: Vec<ObjectId> = ids.iter().map(|id| carry.reserve(*id)).collect();
+    let mut replacements: BTreeMap<ObjectId, Object> = BTreeMap::new();
+    let mut stripped = Vec::new();
+    for (index, (source, target)) in ids.iter().zip(&placed).enumerate() {
+        let (built, unstructured) = build_page(incoming, &mut carry, *source, parent)?;
+        if unstructured {
+            stripped.push(index.saturating_add(1));
+        }
+        replacements.insert(*target, built);
+    }
+    let grafted = graft.is_some();
+    if let Some(graft) = graft {
+        graft.write(document, &mut carry, position, &mut replacements)?;
+    }
+    let next = carry.finish(&mut replacements);
+    Ok(Carried {
+        placed,
+        replacements,
+        stripped,
+        grafted,
+        next,
+    })
 }
 
 /// The warning a page taken out of the tree is given: §7.5.6 frees the object and keeps its bytes.
@@ -931,20 +1124,20 @@ fn replace_page(
     };
     the_catalog_reaches(&catalog, &chain, page)?;
 
-    let ids = carried_ids(incoming, &there, from, carried_count)?;
-    let mut carry = Carry::new(incoming, document.xref().next_object_number());
-    // Numbered before any is walked, for `insert_pages`'s reason.
-    let placed: Vec<ObjectId> = ids.iter().map(|id| carry.reserve(*id)).collect();
-    let mut replacements: BTreeMap<ObjectId, Object> = BTreeMap::new();
-    let mut stripped = Vec::new();
-    for (index, (source, target)) in ids.iter().zip(&placed).enumerate() {
-        let (built, unstructured) = build_page(incoming, &mut carry, *source, parent)?;
-        if unstructured {
-            stripped.push(index.saturating_add(1));
-        }
-        replacements.insert(*target, built);
-    }
-    let mut next = carry.finish(&mut replacements);
+    let Carried {
+        placed,
+        mut replacements,
+        stripped,
+        grafted,
+        mut next,
+    } = carry_pages(
+        document,
+        (incoming, from),
+        (&carried_ids(incoming, &there, from, carried_count)?, parent),
+        Some(victim),
+        (page.saturating_sub(1), document.xref().next_object_number()),
+        report,
+    )?;
     let mut fresh = move || {
         let id = ObjectId {
             number: next,
@@ -1004,13 +1197,12 @@ fn replace_page(
     );
     raise_version(document, incoming, root_id, &catalog, &mut replacements);
 
-    report_losses(incoming, from, &stripped, report);
+    report_losses(incoming, from, &stripped, grafted, report);
     report_recovered(incoming, from, carried_count, report);
     report.warnings.push(left_in_the_file(at, page));
 
-    let settlement = pdfua::settle_update(document, &REPLACED, &mut replacements);
-    let bytes = pdf_syntax::write::incremental_update_freeing(document, &replacements, &[victim])
-        .map_err(|error| Refusal::Update { at, error })?;
+    let because = unshown(document, Some(incoming), grafted, &REPLACED);
+    let (bytes, settlement) = written(document, replacements, because, &[victim], at)?;
     Ok((
         bytes,
         count.saturating_sub(1).saturating_add(carried_count),
@@ -1134,10 +1326,15 @@ fn build_page(
             // only on a page "within the range of a DPart": the incoming hierarchy is not
             // carried, and `the_document_parts_survive` has refused a holder that states one.
             b"Parent" | b"DPart" => {}
-            // §14.7.5.4's key indexes the *holder's* parent tree, and the incoming tree is not
-            // carried, so a key left here would name elements of this document that belong to
-            // another page.
-            b"StructParents" => stripped = true,
+            // §14.7.5.4's key indexes the *holder's* parent tree. Where the incoming tree is
+            // carried with the page the key moves with it; where it is not, a key left here
+            // would name elements of this document that belong to another page.
+            b"StructParents" => match carry.shifted(key, value) {
+                Some(shifted) => {
+                    out.insert(key.clone(), shifted);
+                }
+                None => stripped = true,
+            },
             _ => {
                 out.insert(key.clone(), carry.value(value, 0)?);
             }
@@ -1168,6 +1365,9 @@ struct Carry<'a> {
     out: BTreeMap<ObjectId, Object>,
     /// The next free number in the *target*.
     next: u32,
+    /// What every carried §14.7.5.4 key is moved by, where the incoming structure tree is
+    /// carried with the pages ([`structure`]); `None` where it is not.
+    shift: Option<i64>,
 }
 
 impl<'a> Carry<'a> {
@@ -1178,7 +1378,13 @@ impl<'a> Carry<'a> {
             map: BTreeMap::new(),
             out: BTreeMap::new(),
             next,
+            shift: None,
         }
+    }
+
+    /// Makes every reference to `source` carry as `target`, an object the target already holds.
+    fn alias(&mut self, source: ObjectId, target: ObjectId) {
+        self.map.insert(source, target);
     }
 
     /// A number for an object the caller will build itself.
@@ -1258,9 +1464,25 @@ impl<'a> Carry<'a> {
     fn dictionary(&mut self, dict: &Dictionary, depth: usize) -> Result<Dictionary, Refusal> {
         let mut out = Dictionary::new();
         for (key, value) in dict.iter() {
-            out.insert(key.clone(), self.value(value, depth.saturating_add(1))?);
+            let value = match (self.shifted(key, value), value) {
+                (Some(shifted), _) => shifted,
+                (None, value) => self.value(value, depth.saturating_add(1))?,
+            };
+            out.insert(key.clone(), value);
         }
         Ok(out)
+    }
+
+    /// A §14.7.5.4 key — a page's or a form `XObject`'s `/StructParents`, an annotation's
+    /// `/StructParent` — moved past the target's keys, where the incoming tree is carried.
+    fn shifted(&self, key: &Name, value: &Object) -> Option<Object> {
+        let shift = self.shift?;
+        if !matches!(key.as_bytes(), b"StructParents" | b"StructParent") {
+            return None;
+        }
+        value
+            .as_integer()
+            .map(|key| Object::Integer(key.saturating_add(shift)))
     }
 
     /// Hands everything carried to the update, and answers the next free number.
@@ -1287,10 +1509,14 @@ fn set_information(
     document: &Document,
     at: usize,
     entries: &[InfoEntry],
+    language: Option<&str>,
     report: &mut Report,
 ) -> Result<Amended, Refusal> {
     for entry in entries {
         validate(entry)?;
+    }
+    if let Some(language) = language {
+        language_tag(language)?;
     }
     keeps_the_required_date(document, entries)?;
     let version = document.version();
@@ -1323,8 +1549,14 @@ fn set_information(
         .cloned()
         .collect();
 
-    let packet_written =
-        restate_metadata(document, at, &changes, &mut next, &mut replacements, report)?;
+    let packet_written = restate_metadata(
+        document,
+        at,
+        (&changes, language),
+        &mut next,
+        &mut replacements,
+        report,
+    )?;
 
     // An entry PDF 2.0 deprecates leaves the dictionary where the packet now states it; where the
     // packet could not be written it stays, because a deprecated home is still a home and the
@@ -1384,12 +1616,13 @@ fn set_information(
         });
     // A title set where the catalog states no `/Lang` is text whose language nothing determines:
     // the packet writes it as `x-default`, and the person's words are in a language this program
-    // cannot name (ISO 14289-1 section 7.2, ADR 4582).
+    // cannot name (ISO 14289-1 section 7.2, ADR 4582) — unless the person named it, and then the
+    // packet states it beside `x-default` (ADR 4603).
     let title_set =
         packet_written && !title_removed && changes.iter().any(|entry| entry.key == "Title");
     let because: &[Unshown] = if title_removed {
         &[Unshown::TitleRemoved]
-    } else if title_set && pdfua::language_undetermined(document) {
+    } else if title_set && language.is_none() && pdfua::language_undetermined(document) {
         &[Unshown::LanguageUndetermined]
     } else {
         &[]
@@ -1501,7 +1734,7 @@ pub fn stated_information(document: &Document) -> Vec<InfoEntry> {
 fn restate_metadata(
     document: &Document,
     at: usize,
-    entries: &[InfoEntry],
+    (entries, language): (&[InfoEntry], Option<&str>),
     next: &mut u32,
     replacements: &mut BTreeMap<ObjectId, Object>,
     report: &mut Report,
@@ -1542,7 +1775,7 @@ fn restate_metadata(
             );
             return Ok(false);
         };
-        return match restated_packet(&packet, entries) {
+        return match restated_packet(&packet, entries, language) {
             Ok(restated) => {
                 replacements.insert(id, metadata_stream(&stream.dict, restated)?);
                 Ok(true)
@@ -1569,7 +1802,7 @@ fn restate_metadata(
         );
         return Ok(false);
     };
-    let packet = restated_packet(&xmp::empty_packet(), entries)
+    let packet = restated_packet(&xmp::empty_packet(), entries, language)
         .map_err(|error| Refusal::Assembly(format!("a fresh XMP packet: {error}")))?;
     let id = ObjectId {
         number: *next,
@@ -1688,6 +1921,7 @@ pub(crate) fn deprecated_in(version: Option<Version>, key: &str) -> bool {
 pub(crate) fn restated_packet(
     packet: &[u8],
     entries: &[InfoEntry],
+    language: Option<&str>,
 ) -> Result<Vec<u8>, xmp::WriteError> {
     let mut stated: Vec<xmp::Name> = Vec::new();
     let mut supplements: Vec<xmp::Supplement<'static>> = Vec::new();
@@ -1720,6 +1954,9 @@ pub(crate) fn restated_packet(
             local,
             value,
             form,
+            language: language
+                .filter(|_| form == xmp::Form::Alternative)
+                .map(str::to_owned),
         });
     }
     let cleared = xmp::remove(packet, &stated)?;
@@ -1759,6 +1996,31 @@ pub(crate) fn metadata_stream(base: &Dictionary, packet: Vec<u8>) -> Result<Obje
         data: packet.into(),
         decryption_failed: false,
     })))
+}
+
+/// Refuses a language that is not §14.9.2.2's language identifier.
+///
+/// ISO 32000-2 §14.9.2.2 makes the identifier a language tag as BCP 47 defines it, and ISO
+/// 14289-2 section 8.4.4 asks the same of every `/Lang`. What is checked is the tag's shape —
+/// subtags of one to eight letters or digits joined by hyphens, the first all letters — which
+/// is what lets the value be written into XML and a PDF string without being misread; whether
+/// a well-formed tag names a registered language is the registry's question, not a writer's.
+pub(crate) fn language_tag(language: &str) -> Result<(), Refusal> {
+    let mut subtags = language.split('-');
+    let first_ok = subtags.next().is_some_and(|first| {
+        (1..=8).contains(&first.len()) && first.bytes().all(|b| b.is_ascii_alphabetic())
+    });
+    let rest_ok = subtags.all(|subtag| {
+        (1..=8).contains(&subtag.len()) && subtag.bytes().all(|b| b.is_ascii_alphanumeric())
+    });
+    if first_ok && rest_ok {
+        Ok(())
+    } else {
+        Err(Refusal::Pattern(format!(
+            "{language:?} is not a language tag: §14.9.2.2 makes a language identifier a BCP 47 \
+             tag, subtags of one to eight letters or digits joined by hyphens"
+        )))
+    }
 }
 
 /// One entry held to Table 349, refused by name where it is not.
@@ -1863,7 +2125,13 @@ fn splice_into_tree(
 }
 
 /// What the carried pages arrive without, each named (trap 5).
-fn report_losses(incoming: &Document, from: usize, stripped: &[usize], report: &mut Report) {
+fn report_losses(
+    incoming: &Document,
+    from: usize,
+    stripped: &[usize],
+    grafted: bool,
+    report: &mut Report,
+) {
     if !stripped.is_empty() {
         report.warnings.push(Warning {
             source: from,
@@ -1878,6 +2146,9 @@ fn report_losses(incoming: &Document, from: usize, stripped: &[usize], report: &
         });
     }
     for (key, what) in NOT_CARRIED {
+        if grafted && key == "StructTreeRoot" {
+            continue;
+        }
         if incoming.catalog().is_ok_and(|root| root.get(key).is_some()) {
             report.warnings.push(Warning {
                 source: from,
