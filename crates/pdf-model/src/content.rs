@@ -1968,6 +1968,12 @@ impl<'a> Interpreter<'a> {
     ///
     /// The destructure is exhaustive for [`Interpreter::checkpoint`]'s reason, and every binding
     /// is used: a field this stopped installing would be a warning, and warnings are errors here.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one line per field of the checkpoint, twice over, as in `checkpoint` itself. \
+                  The length is the guard: shortening it means a `..`, which would let a field \
+                  this stopped installing pass without a word"
+    )]
     fn restore(&mut self, checkpoint: Checkpoint) {
         let Checkpoint {
             list,
@@ -2617,6 +2623,48 @@ fn report_glyph_coverage(interpreter: &mut Interpreter<'_>) {
     }
 }
 
+/// The passes a finished page's list takes once nothing more is drawn onto it.
+///
+/// §11.4.7's conversion out of a one-component page group whose component leaves through
+/// a curve, stated on the list for the backend to apply before the medium. Here rather
+/// than in `interpreted` so that `replace` — which rebuilds the list from a checkpoint
+/// under the same compositing — states it again.
+fn settle_finished_list(
+    list: &mut DisplayList,
+    readings: Readings,
+    transfers: pdf_render::TransferBuilder,
+    compositing: &Compositing,
+) {
+    // §11.4.6's seals, made where a scope painted under both readings of §11.6.4.3's `/AIS`,
+    // come off every command that did not become a direct element of a knockout group — the
+    // only place `Command::Shaped` may stand (`transparency::unseal_list`, ADR 1319).
+    if readings.sealed() {
+        transparency::unseal_list(list);
+    }
+    // §11.7.4.3's special overprinting blend mode, asked of the finished list for the reason
+    // `noninvertible_marks` is asked of it in `finished`: `Interpreter::overprint_blend` answers once
+    // per painting operator and per part, before the operator knows whether that part marks
+    // the page, and a group that gives up its own colour space runs its content again with
+    // what the first run drew thrown away. Both leave a chosen mode behind with no command
+    // under it, and a backend that refuses the list by name would then refuse a page for a
+    // mark that is not on it. One walk over what is actually here settles it, and it is taken
+    // only where the mode was chosen. ADR 1181.
+    list.settle_overprinting();
+    // §11.7.5.2's channel, where any mark on the page carried a function. `None` on every page
+    // that states none, which is what leaves those pages rasterising exactly as before.
+    if let Some(channel) = transfers.finish() {
+        list.set_transfers(channel);
+    }
+    match compositing {
+        Compositing::Calibrated(route) => list.set_grey_curve(route.curve().clone()),
+        Compositing::Additive(route) => list.set_colour_cube(route.cube().clone()),
+        Compositing::Device
+        | Compositing::Luminosity(_)
+        | Compositing::Grey
+        | Compositing::Subtractive(..) => {}
+    }
+}
+
 /// Turns the interpreter's accumulated state into what a caller reads.
 ///
 /// Split out because it is bookkeeping rather than interpretation, and because `interpret_with`
@@ -2669,39 +2717,13 @@ fn finished(document: &Document, mut interpreter: Interpreter<'_>) -> Interpreta
         .then(|| crate::structure::document_language(document))
         .flatten();
 
-    // §11.4.7's conversion out of a one-component page group whose component leaves through
-    // a curve, stated on the list for the backend to apply before the medium. Here rather
-    // than in `interpreted` so that `replace` — which rebuilds the list from a checkpoint
-    // under the same compositing — states it again.
     let mut list = interpreter.list;
-    // §11.4.6's seals, made where a scope painted under both readings of §11.6.4.3's `/AIS`,
-    // come off every command that did not become a direct element of a knockout group — the
-    // only place `Command::Shaped` may stand (`transparency::unseal_list`, ADR 1319).
-    if interpreter.readings.sealed() {
-        transparency::unseal_list(&mut list);
-    }
-    // §11.7.4.3's special overprinting blend mode, asked of the finished list for the reason
-    // `noninvertible_marks` is asked of it above: `Interpreter::overprint_blend` answers once
-    // per painting operator and per part, before the operator knows whether that part marks
-    // the page, and a group that gives up its own colour space runs its content again with
-    // what the first run drew thrown away. Both leave a chosen mode behind with no command
-    // under it, and a backend that refuses the list by name would then refuse a page for a
-    // mark that is not on it. One walk over what is actually here settles it, and it is taken
-    // only where the mode was chosen. ADR 1181.
-    list.settle_overprinting();
-    // §11.7.5.2's channel, where any mark on the page carried a function. `None` on every page
-    // that states none, which is what leaves those pages rasterising exactly as before.
-    if let Some(channel) = interpreter.transfers.finish() {
-        list.set_transfers(channel);
-    }
-    match &interpreter.compositing {
-        Compositing::Calibrated(route) => list.set_grey_curve(route.curve().clone()),
-        Compositing::Additive(route) => list.set_colour_cube(route.cube().clone()),
-        Compositing::Device
-        | Compositing::Luminosity(_)
-        | Compositing::Grey
-        | Compositing::Subtractive(..) => {}
-    }
+    settle_finished_list(
+        &mut list,
+        interpreter.readings,
+        interpreter.transfers,
+        &interpreter.compositing,
+    );
 
     // §14.8.2.2.2's second sentence, last of all because it is the *complement* of every route
     // into the structure tree and every one of them has to have been recorded first.
