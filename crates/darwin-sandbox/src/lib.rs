@@ -8,12 +8,12 @@
 //! crate: it reads no PDF byte, holds no state, and each `unsafe` block is one foreign call whose
 //! contract is written beside it (`doc/todo/35`, ADR 4521).
 //!
-//! - [`enter`] is `sandbox_init(3)`: the calling process enters a Seatbelt profile, irreversibly.
+//! - `enter` is `sandbox_init(3)`: the calling process enters a Seatbelt profile, irreversibly.
 //!   Apple marked the function deprecated in OS X 10.8 in favour of the App Sandbox's
 //!   entitlements, which attach to a signed application bundle when it is built and so cannot
 //!   confine a helper started with a pipe. The mechanism under both is the same kernel policy
 //!   module, and browsers still confine their renderers with it; ADR 4521 has the argument.
-//! - [`usage`] is `proc_pid_rusage(2)` with `RUSAGE_INFO_V2`: another process's physical
+//! - `usage` is `proc_pid_rusage(2)` with `RUSAGE_INFO_V2`: another process's physical
 //!   footprint, the number macOS itself charges a process for memory, and the start time that
 //!   says the process is still the one first asked about.
 //!

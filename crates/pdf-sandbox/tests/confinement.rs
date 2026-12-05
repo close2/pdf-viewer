@@ -31,10 +31,10 @@
     reason = "test code walking a 52x66 fixture whose every index is bounded by the \
               dimensions asserted two lines above it"
 )]
-// The helpers that unwrap are the Linux tests' alone, so off Linux the expectation would go
-// unfulfilled and fail the build (ADR 3377).
+// The helpers that unwrap are the Linux and macOS tests' alone, so on Windows the expectation
+// would go unfulfilled and fail the build (ADR 3377).
 #![cfg_attr(
-    target_os = "linux",
+    any(target_os = "linux", target_os = "macos"),
     expect(
         clippy::unwrap_used,
         reason = "`unwrap` in a helper called only from tests should fail as loudly as it does \

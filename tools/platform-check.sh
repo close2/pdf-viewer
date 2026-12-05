@@ -14,7 +14,7 @@ target=$1
 packages=(pdf-sandbox pdf-render viewer-confined viewer-ui viewer-ffi pdf-transform pdf-retrieve)
 case "$target" in
     x86_64-pc-windows-msvc) ;;
-    aarch64-apple-darwin) packages+=(pdf-vfs pdf-vfs-ffi) ;;
+    aarch64-apple-darwin) packages+=(pdf-vfs pdf-vfs-ffi darwin-sandbox) ;;
     *) usage ;;
 esac
 if "$list"; then
