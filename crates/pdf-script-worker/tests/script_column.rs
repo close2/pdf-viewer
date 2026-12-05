@@ -61,6 +61,11 @@ use rayon::prelude::{IntoParallelRefIterator, ParallelIterator};
 mod corpus_passwords;
 
 #[path = "../../pdf-model/tests/support/script_population.rs"]
+#[expect(
+    dead_code,
+    reason = "the held-only population and the walked list are the in-process column's; this \
+              walk takes the whole population through the worker"
+)]
 mod script_population;
 
 use script_population::{MAX_FILE_BYTES, password_for, population, repository};
@@ -261,8 +266,7 @@ fn examine(path: &Path, tally: &Arc<Tally>) -> usize {
     }
     let name = path
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
     tally.spawns.fetch_add(worker.spawns(), Ordering::Relaxed);
     let deaths = worker.deaths();
     if deaths.len() >= pdf_script_worker::MAX_DEATHS {
@@ -357,11 +361,7 @@ fn every_script_tier_0_does_not_run_is_run_in_the_confined_worker_and_its_deaths
         count(&tally.stopped),
         started.elapsed().as_secs()
     );
-    let kills = tally
-        .kills
-        .lock()
-        .map(|kills| kills.clone())
-        .unwrap_or_default();
+    let kills = tally.kills.lock().map_or_default(|kills| kills.clone());
     if let Ok(causes) = tally.causes.lock() {
         println!("workers lost, by cause: {causes:?}");
     }

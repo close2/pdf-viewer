@@ -217,9 +217,11 @@ fn unhandled(context: &Context) -> Vec<String> {
         .into_iter()
         .filter_map(
             |promise| match JsPromise::from_object(promise).ok()?.state() {
+                // The reason is the script's own words, cut as a thrown value's are (ADR 4392):
+                // in the XFA realm this sentence is the run's refusal, which no note cuts (ADR 4520).
                 PromiseState::Rejected(reason) => Some(format!(
                     "a promise was rejected and nothing handled it: {}",
-                    JsError::from_opaque(reason)
+                    super::thrown(&JsError::from_opaque(reason).to_string())
                 )),
                 PromiseState::Pending | PromiseState::Fulfilled(_) => None,
             },

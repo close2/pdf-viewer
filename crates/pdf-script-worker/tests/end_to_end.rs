@@ -319,6 +319,38 @@ fn a_run_past_its_deadline_is_killed_named_and_the_next_trigger_starts_another()
     assert_eq!(worker.spawns(), 2);
 }
 
+/// The same run moved after an `await` is a job, which Boa runs on its synchronous interpreter, so
+/// the step budget sees no more of it than of a native's callback (ADR 4517's Cost): it is the
+/// deadline that ends it, named as the run it belongs to, and the next trigger is run by another
+/// worker (ADR 4520).
+#[test]
+fn a_job_past_its_deadline_is_killed_named_and_the_next_trigger_starts_another() {
+    let worker = ScriptWorker::with_program(WORKER);
+    let started = Instant::now();
+    let lost = worker.run(&format_event(
+        "(async function () { \
+             await 0; \
+             var a = new Array(100000).fill(0); \
+             a.map(function () { for (var i = 0; i < 99999; i++) {} return 0; }); \
+             event.value = 'finished'; \
+         })();",
+    ));
+    let spent = started.elapsed();
+    assert_eq!(lost.value, None, "the field keeps its value");
+    assert!(
+        spent < DEADLINE * 4,
+        "killed near the deadline, not after {spent:?}"
+    );
+    let deaths = worker.deaths();
+    assert_eq!(deaths.len(), 1, "{deaths:?}");
+    assert_eq!(deaths[0].cause, Cause::Deadline(DEADLINE));
+    assert_eq!(deaths[0].subject, "the format script of Total");
+
+    let next = worker.run(&format_event("event.value = 'again';"));
+    assert_eq!(next.value.as_deref(), Some("again"), "{next:?}");
+    assert_eq!(worker.spawns(), 2);
+}
+
 /// Growth through an operator, which no per-call budget sees, meets the ceiling: the worker aborts
 /// with the allocator's sentence, the host names the trigger, and the next trigger is run.
 ///

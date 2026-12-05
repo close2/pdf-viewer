@@ -352,7 +352,7 @@ fn a_script_that_puts_too_many_questions_is_ended_with_a_sentence() {
         1,
         "the worker was not lost: it was told no"
     );
-    assert!(worker.deaths().is_empty());
+    assert!(worker.deaths().is_empty(), "{:?}", worker.deaths());
 }
 
 /// A run that reaches the deadline loses its worker, the activation ends there, and the next run
@@ -1093,7 +1093,8 @@ fn a_javascript_validation_script_runs_in_the_worker_and_its_failure_is_held_for
 
     view.set_field(&document, &name("Amount"), &Entered::Text("50".to_owned()));
     view.commit_field(&document, &name("Amount"));
-    assert!(view.take_form_validations().is_empty());
+    let validations = view.take_form_validations();
+    assert!(validations.is_empty(), "{validations:?}");
     view.set_field(&document, &name("Amount"), &Entered::Text("500".to_owned()));
     view.commit_field(&document, &name("Amount"));
     assert_eq!(view.take_form_validations().len(), 1);

@@ -284,13 +284,19 @@ fn a_script_that_never_ends_is_stopped_and_the_realm_goes_on() {
     );
 }
 
-/// A script that stays under every loop's limit and is handed every step there is is stopped by
-/// the realm's wall clock, and says so.
+/// A script handed every step and every loop iteration there is is stopped by the realm's wall
+/// clock, and says so.
+///
+/// Both limits are lifted, not only the steps: Boa counts loop iterations per call frame
+/// (`Budget::loop_iterations`), so the two nested loops below share one count, and under
+/// `FIELD_EVENT`'s hundred thousand that count and the clock race — on a machine that runs a
+/// hundred thousand iterations inside the 100 ms the loop limit ends the run first (ADR 4520).
 #[test]
 fn a_script_that_spends_no_limit_but_time_is_stopped_by_the_clock() {
     let host = Receipt::new();
     let mut realm = FormRealm::new(Budget {
         steps: u64::MAX,
+        loop_iterations: u64::MAX,
         ..Budget::FIELD_EVENT
     })
     .expect("a realm is built");
@@ -438,5 +444,31 @@ fn a_rejection_nothing_handled_is_the_runs_sentence() {
             .starts_with("a promise was rejected and nothing handled it")
             && sentence.contains("lost")),
         "{ran:?}"
+    );
+}
+
+/// The reason a rejection nothing handled carries is the script's own words, and it is cut as a
+/// thrown value's text is before it becomes the run's sentence (ADR 4392's thousand and
+/// twenty-four characters, ADR 4520): a script cannot make the sentence a host shows as long as a
+/// string it can build.
+#[test]
+fn a_rejections_reason_is_cut_as_a_thrown_values_text_is() {
+    let (mut realm, host) = (realm(), Receipt::new());
+    let ran = run(
+        &mut realm,
+        &host,
+        "(async function () { await 0; throw 'x'.repeat(100000); })(); 1",
+    );
+    let sentence = ran
+        .outcome
+        .expect_err("the rejection is the run's sentence");
+    assert!(
+        sentence.starts_with("a promise was rejected and nothing handled it"),
+        "{sentence:.200}"
+    );
+    assert!(
+        sentence.chars().count() <= 1024 + 100,
+        "{} characters",
+        sentence.chars().count()
     );
 }

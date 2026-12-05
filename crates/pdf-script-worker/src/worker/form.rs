@@ -15,8 +15,9 @@
 //! field's event ([`ScriptBudget::FIELD_EVENT`]: its wall clock, its loop, recursion and stack
 //! limits and its guards on what an argument can make large), in one realm kept for the worker's
 //! life so that the form's globals persist (XFA 3.3 page 414). The host holds the conversation to
-//! a deadline and to a count of questions ([`MAX_QUESTIONS`]) from its side, which is the side
-//! that is trusted, and the activation's sequence to its own clock, whichever the language.
+//! a deadline and to a count of questions ([`crate::form_wire::MAX_QUESTIONS`]) from its side,
+//! which is the side that is trusted, and the activation's sequence to its own clock, whichever the
+//! language.
 
 use std::cell::{Cell, RefCell};
 use std::io::Write;
