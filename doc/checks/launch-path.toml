@@ -6,12 +6,13 @@
 # than as a slower page". This file is what each of them may be. The merge runs them whole, clocks
 # on, as `tools/batch.sh gates`' `t2-launch_path` (ADR 1851); a round runs the counted half as
 # `tools/state.sh --round <session> launch`. The gate's line spelled out — a clock, so it takes both
-# lanes, and the two workers it spawns, which nothing else builds (trap 10), are its own `--build`s
-# inside the hold (trap 109, ADRs 1620, 1710):
+# lanes, and the three programs it spawns, which nothing else builds (trap 10), are its own
+# `--build`s inside the hold (trap 109, ADRs 1620, 1710, 4533):
 #
 #   ulimit -u 8192; tools/bounded.sh --lock --clock --round <session> --tree 12 \
 #       --build '--release -p pdf-sandbox --bins' \
-#       --build '--release -p pdf-script-worker --features engine --bins' -- \
+#       --build '--release -p pdf-script-worker --features engine --bins --example script_first_run' \
+#       --build '--release -p viewer-ui --example launch_heap' -- \
 #       cargo test --release -p viewer-ui --test launch_path -- --ignored --nocapture
 #
 # `crates/viewer-ui/tests/launch_path.rs` is the harness and its module comment says what each
@@ -194,6 +195,19 @@
 # row in one hold on 2026-10-14, interleaved with twelve of the machine's, each row's band this
 # file's allocation rule over its twelve. The gate refuses a figure whose child does not say its
 # pages were off, and prints the first-page children's own allocation beside it, unbanded.
+#
+# **What the program holds is banded as its live heap, and the resident figures are reported beside
+# it** (ADR 4533, `doc/questions/A1865`). `open_heap_mib` is the most bytes an open holds allocated at
+# once, and `peak_heap_mib` the most the open and page one hold beyond the device: the bytes asked of
+# `GlobalAlloc` less the bytes freed, counted by `viewer-ui`'s example `launch_heap`, which runs the
+# gate's own sequence (`tests/launch_sequence`) in a binary whose global allocator counts — a program
+# of its own, because a global allocator is the binary's, and in the gate's binary its bookkeeping
+# would be in every instruction count and clock. Each is the median of five such children. The count is exact, so its band is this file's
+# allocation rule rounded outwards to a hundredth of a mebibyte. It does not see what the C library's
+# allocator keeps resident after a free, which can rise when the code frees more, and that is why it
+# is the banded one. Nor does it see the driver's allocations, which are the C library's, or memory
+# the device maps: `peak_anon_mib` holds those, and keeps its band as the coarser figure beside it;
+# `open_anon_mib` keeps its band too, and a rise there with `open_heap_mib` still is the allocator's.
 #
 # **The figures with a clock in them are asked for rather than assumed, since round 938, and that
 # is `doc/questions/Q29`'s option 2 as the owner answered it.** `doc/todo/02` section 2 runs this
@@ -464,6 +478,12 @@ peak_anon_mib = 4.0 .. 6.5
 # two layouts, so the band is this file's allocation rule with the rounding to a tenth of a
 # mebibyte rather than half (ADR 4055). Twelve children of `9d2280faa` on 2026-11-30, 0.324 MiB.
 open_anon_mib = 0.2 .. 0.4
+# The open's live heap at its peak (ADR 4533): 0.215 MiB in all five children of each of five
+# runs on 2026-12-05, this file's allocation rule rounded outwards to a hundredth.
+open_heap_mib = 0.19 .. 0.24
+# The open's and page one's live heap at its peak beyond the device (ADR 4533): 16.492 to 16.515 MiB,
+# the median of five children in each of five runs on 2026-12-05, the same rule.
+peak_heap_mib = 14.84 .. 18.17
 read_kib = 86 .. 92
 read_calls = 23 .. 27
 # What this program's own object executes (ADR 2666): 2201.3 thousand in four children of HEAD on
@@ -509,6 +529,12 @@ peak_anon_mib = 6.5 .. 9.0
 # open's live heap fell and what glibc's per-thread arena keeps resident rose; ADR 4416 has the
 # breakdown.
 open_anon_mib = 0.8 .. 1.1
+# The open's live heap at its peak (ADR 4533): 0.871 MiB in all five children of each of five
+# runs on 2026-12-05, this file's allocation rule rounded outwards to a hundredth.
+open_heap_mib = 0.78 .. 0.96
+# The open's and page one's live heap at its peak beyond the device (ADR 4533): 18.439 to 18.446 MiB,
+# the median of five children in each of five runs on 2026-12-05, the same rule.
+peak_heap_mib = 16.59 .. 20.30
 read_kib = 115 .. 121
 read_calls = 28 .. 32
 # What this program's own object executes (ADR 2666): 10098.1 thousand in four children of HEAD built
@@ -548,6 +574,12 @@ clock_bands = machine
 peak_anon_mib = 13.5 .. 17.5
 # ADR 4055 (see the first row): 2.969 MiB in all twelve children.
 open_anon_mib = 2.6 .. 3.3
+# The open's live heap at its peak (ADR 4533): 4.891 MiB in all five children of each of five
+# runs on 2026-12-05, this file's allocation rule rounded outwards to a hundredth.
+open_heap_mib = 4.40 .. 5.39
+# The open's and page one's live heap at its peak beyond the device (ADR 4533): 23.654 to 23.937 MiB,
+# the median of five children in each of five runs on 2026-12-05, the same rule.
+peak_heap_mib = 21.28 .. 26.34
 read_kib = 99 .. 105
 read_calls = 25 .. 29
 # What this program's own object executes (ADR 2666): 54067.8 thousand in two children of this tree
@@ -592,6 +624,12 @@ clock_bands = machine
 peak_anon_mib = 33.0 .. 53.5
 # ADR 4055 (see the first row): 0.266 MiB in all twelve children.
 open_anon_mib = 0.2 .. 0.3
+# The open's live heap at its peak (ADR 4533): 0.144 MiB in all five children of each of five
+# runs on 2026-12-05, this file's allocation rule rounded outwards to a hundredth.
+open_heap_mib = 0.12 .. 0.16
+# The open's and page one's live heap at its peak beyond the device (ADR 4533): 37.042 to 37.060 MiB,
+# the median of five children in each of five runs on 2026-12-05, the same rule.
+peak_heap_mib = 33.33 .. 40.77
 read_kib = 83 .. 87
 read_calls = 23 .. 27
 # What this program's own object executes (ADR 2666): 1744.4 thousand in four children of HEAD on
@@ -649,6 +687,12 @@ clock_bands = machine
 peak_anon_mib = 1.5 .. 3.0
 # ADR 4055 (see the first row): 0.117 MiB in all twelve children.
 open_anon_mib = 0.1 .. 0.2
+# The open's live heap at its peak (ADR 4533): 0.068 MiB in all five children of each of five
+# runs on 2026-12-05, this file's allocation rule rounded outwards to a hundredth.
+open_heap_mib = 0.06 .. 0.08
+# The open's and page one's live heap at its peak beyond the device (ADR 4533): 12.747 to 12.759 MiB,
+# the median of five children in each of five runs on 2026-12-05, the same rule.
+peak_heap_mib = 11.47 .. 14.04
 # Moved for ADR 1543 (see the first row): 99 → 87 KiB in 26 → 24 calls, and 1821.4 → 1160.3
 # thousand instructions.
 read_kib = 85 .. 90
@@ -703,6 +747,12 @@ clock_bands = machine
 peak_anon_mib = 3.5 .. 6.0
 # ADR 4055 (see the first row): 0.113 MiB in all twelve children.
 open_anon_mib = 0.1 .. 0.2
+# The open's live heap at its peak (ADR 4533): 0.076 MiB in all five children of each of five
+# runs on 2026-12-05, this file's allocation rule rounded outwards to a hundredth.
+open_heap_mib = 0.06 .. 0.09
+# The open's and page one's live heap at its peak beyond the device (ADR 4533): 15.493 to 15.502 MiB,
+# the median of five children in each of five runs on 2026-12-05, the same rule.
+peak_heap_mib = 13.94 .. 17.06
 read_kib = 40 .. 44
 read_calls = 29 .. 33
 # What this program's own object executes (ADR 2666): 396.5 thousand in four children of HEAD on

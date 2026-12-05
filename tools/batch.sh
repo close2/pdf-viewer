@@ -399,9 +399,11 @@ gates() {
     # `doc/questions/A29`'s option 2 asks for — the merge's hold has the machine to itself, so the
     # cold open and the time to first page are judged beside the counted figures and a launch
     # regression fails the merge (ADR 1851). Its two workers in its own profile ahead of it: the
-    # sandbox's, which `require_the_sandbox` asks for, and the script stage's (ADR 1620).
+    # sandbox's, which `require_the_sandbox` asks for, and the script stage's (ADR 1620); and the
+    # program that counts the launch's live heap (ADR 4533).
     run build-launch-sandbox cargo build --release -p pdf-sandbox --bins
     run build-launch-script  cargo build --release -p pdf-script-worker --features engine --bins --example script_first_run
+    run build-launch-heap    cargo build --release -p viewer-ui --example launch_heap
     run t2-launch_path    env PDFVIEWER_LAUNCH_CLOCKS=1 \
         cargo test --release -p viewer-ui --test launch_path -- --ignored --nocapture
     # The toolkit windows' launch, banded on both lanes by the harness the two crates share; its band

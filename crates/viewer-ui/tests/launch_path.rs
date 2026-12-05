@@ -28,6 +28,8 @@
 //! | **page turn** | `Command::GoTo(Next)`, the interpretation it causes, and the frame drawn on the device | — |
 //! | **memory high-water** | `VmHWM` of a process that drew page one with its transparent huge pages off, less the resident pages of the files it has mapped — what the program touched of what the allocator asked the kernel for ([`SMALL_PAGES`], ADR 1902) — less what the same process had allocated once its device was up, which is the driver's, as the median of nine such processes ([`Row::peak_anon_mib`], ADRs 2667, 3957) | every shared object the Vulkan loader brought in, which is nine tenths of the process's own `VmHWM` and is the kernel's decision rather than this program's (ADR 0910); the device's own allocation at bring-up, printed and unbanded (ADR 2667) |
 //! | **what an open allocates** | `VmHWM` of a process that only opened the document, with its transparent huge pages off, less the resident pages of the files it has mapped, less its anonymous pages just before the open ([`Row::open_anon_mib`], ADRs 2244, 4055) | the test binary's and the C library's resident text, seven parts in eight of that process's `VmHWM`, whose size is the page cache's decision; the pages the dynamic loader wrote relocating the binary, whose number moves with code anywhere in the workspace |
+//! | **what an open holds live** | the most bytes the same open held allocated at once, counted from just before it by the global allocator of [`HEAP_PROGRAM`], a program of its own that runs `launch_sequence` (`counting_allocator.rs`); the median of five such processes ([`Row::open_heap_mib`], ADR 4533) | what glibc's allocator keeps resident after a free, which the row above carries; anything not allocated through `GlobalAlloc` |
+//! | **what page one holds live** | the same count in a [`HEAP_PROGRAM`] process that brings its device up, starts counting, then opens, interprets and draws page one as the high-water row's child does and joins its preparation; the median of five ([`Row::peak_heap_mib`], ADR 4533) | the device's bring-up; the driver's and the Vulkan loader's allocations, which are the C library's, and memory the device maps — the high-water row still holds those |
 //! | **bytes read** | `rchar` from `/proc/self/io` across the open, which is what principle 2's "reads the trailer and the objects page one needs — not the whole file" is a claim about | the binary's own loading, which is `mmap` rather than `read` |
 //! | **instructions an open executes** | every thread of a process that opens the document and stops, counted under callgrind in this program's own object — what principle 2's "cold open" asks about, with no clock in it (see [`open_kinstructions`]) | the disk, and how fast this machine happens to be executing today; the dynamic loader's relocation of the binary, which the link editor decides, and the C library's instructions, which the system's C library decides — both printed beside it (ADR 2666) |
 //! | **instructions a first frame executes** | every thread of a process that runs the program's sequence to page one's render request — the open, page one interpreted (`Viewer::anticipate`), and the first `Resize` at `quorra`'s default window, which arranges, raises Table 197's `/PV` and asks for the render — counted the same way (see [`phase_count_first_frame`], ADR 2944) | the device's encoding and draw of the request, and the window's own handling of the open's events; what the open alone executes is the row above |
@@ -162,6 +164,8 @@
 mod gpu_lock;
 #[path = "../../../tools/conformance/test-support/gpu_lock_hook.rs"]
 mod gpu_lock_hook;
+#[path = "launch_sequence/mod.rs"]
+mod launch_sequence;
 #[path = "../../../tools/conformance/test-support/machine_bands.rs"]
 mod machine_bands;
 #[path = "../../../tools/conformance/test-support/not_judged.rs"]
@@ -172,17 +176,15 @@ mod physical_cores;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command as Child;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pdf_render::Rasterizer as _;
-use pdf_script_worker::{OpenCost, ScriptWorker};
+use pdf_script_worker::OpenCost;
 use pdf_syntax::FileBytes;
 use render_raster::QuorraRasterizer;
-use viewer_core::{
-    Command, DocumentId, Event, PageTarget, Rendered, RestrictionLevel, ScriptRunners, Scripting,
-    Viewer,
-};
+use viewer_core::{Command, Event, PageTarget, Viewer};
+
+use launch_sequence::{Drawn, KeptWorkers, draw_one_timed, open_document};
 
 /// What a child's one line of numbers begins with.
 const MARKER: &str = "measured ";
@@ -288,9 +290,6 @@ const WARM_SPIN: Duration = Duration::from_millis(30);
 /// person's launch meets, and they print their own allocation beside this one, unbanded.
 const SMALL_PAGES: &str = "+small-pages";
 
-/// The identity a host gives the one document it opens — `quorra.rs`'s own.
-const DOCUMENT: DocumentId = DocumentId(0);
-
 /// The viewport every figure here is measured at, in device pixels at scale 1.0.
 ///
 /// Stated rather than derived: a page-turn latency is a function of how many pixels are drawn,
@@ -335,6 +334,17 @@ const TURNS: usize = 5;
 /// the whole gate still costs about six seconds, which is not a number worth tuning against
 /// (ADR 0884).
 const SAMPLES: usize = 9;
+
+/// The program that counts the launch's live heap: `viewer-ui`'s example of that name, a binary of
+/// its own because the counting allocator is a binary's global allocator, and in this one it would
+/// be in every instruction count and clock the gate takes (ADR 4533).
+const HEAP_PROGRAM: &str = "launch_heap";
+
+/// How many [`HEAP_PROGRAM`] children each row's [`Row::peak_heap_mib`] is the median of.
+const HEAP_SAMPLES: usize = 5;
+
+/// Bytes in a mebibyte, for the heap counts [`HEAP_PROGRAM`] prints in bytes.
+const MIB: f64 = 1024.0 * 1024.0;
 
 /// How many memory children each row's [`Row::peak_anon_mib`] is the median of.
 ///
@@ -818,97 +828,6 @@ fn ms(began: Instant) -> f64 {
     began.elapsed().as_secs_f64() * 1e3
 }
 
-/// What `quorra.rs`'s `open_document` does, with nothing added and nothing left out.
-///
-/// Kept as one function because that is what makes this gate a measurement of the launch path
-/// rather than of a sequence somebody wrote down beside it: the steps, their order and the
-/// commands are the host's, and the only difference is that no fragment and no `--page` are
-/// given.
-///
-/// `scripts` is a window whose reader's level runs scripts: the viewer is told so before the
-/// document opens, as a window tells it at its own start, so that the document is handed a runner
-/// as it opens — and the runner starts nothing until the first trigger (ADR 1620).
-fn open_document(path: &Path, scripts: Option<Arc<KeptWorkers>>) -> (Viewer, usize) {
-    let bytes = match FileBytes::on_disk(path) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            println!("failed cannot open {}: {error}", path.display());
-            std::process::exit(1);
-        }
-    };
-    let mut viewer = Viewer::new(0, 0, 1.0);
-    drop(
-        viewer.handle(Command::Restrict(viewer_core::RestrictionScope::Window(
-            viewer_core::RestrictionPolicy::uniform(RestrictionLevel::On),
-        ))),
-    );
-    if let Some(workers) = scripts {
-        drop(viewer.handle(Command::Scripts(Scripting::Run(workers))));
-    }
-    let opened: Vec<Event> = viewer
-        .handle(Command::Open {
-            id: DOCUMENT,
-            bytes,
-            password: None,
-            fragment: None,
-        })
-        .collect();
-    let pages = opened
-        .iter()
-        .find_map(|event| match event {
-            Event::Opened { pages, .. } => Some(*pages),
-            _ => None,
-        })
-        .unwrap_or(0);
-    (viewer, pages)
-}
-
-/// The runners a first-page child's viewer is handed, each kept so that the script stage can read
-/// what its worker cost.
-///
-/// **A test host's maker, and the only one this gate has**: `ScriptWorker` is the runner a window
-/// at `on` supplies, constructing one starts nothing, and the worker it starts at the first
-/// trigger is the program the windows install (ADR 1620).
-#[derive(Debug, Default)]
-struct KeptWorkers {
-    /// Every runner made, in order.
-    made: Mutex<Vec<Arc<ScriptWorker>>>,
-}
-
-impl KeptWorkers {
-    /// The runners made so far, from a lock nothing under it can poison.
-    fn made(&self) -> Vec<Arc<ScriptWorker>> {
-        self.made
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    /// How many workers the runners made so far have started between them.
-    fn spawns(&self) -> usize {
-        self.made()
-            .iter()
-            .map(|worker| worker.spawns())
-            .fold(0, usize::saturating_add)
-    }
-
-    /// What the first worker started and its first run cost, once both have happened.
-    fn open_cost(&self) -> Option<OpenCost> {
-        self.made().iter().find_map(|worker| worker.open_cost())
-    }
-}
-
-impl ScriptRunners for KeptWorkers {
-    fn runner(&self) -> Arc<dyn pdf_model::view::ScriptRunner> {
-        let worker = Arc::new(ScriptWorker::new());
-        self.made
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(Arc::clone(&worker));
-        worker
-    }
-}
-
 /// Gives the viewer a viewport and draws whatever it asks for, once.
 ///
 /// Returns the page's command count and its pixel count, which are the witnesses that the work
@@ -920,55 +839,6 @@ fn draw_one(
     command: Command,
 ) -> Option<(usize, usize)> {
     draw_one_timed(viewer, backend, command).map(|drawn| (drawn.commands, drawn.pixels))
-}
-
-/// What [`draw_one_timed`] drew, and when the request for it arrived.
-struct Drawn {
-    /// The display list's command count, the witness that a page was interpreted.
-    commands: usize,
-    /// The frame's pixel count, the witness that it was drawn.
-    pixels: usize,
-    /// The instant the viewer's request reached the host.
-    asked: Instant,
-    /// The frame's bytes, kept so that they can be hashed after the clock has stopped.
-    frame: Vec<u8>,
-}
-
-/// [`draw_one`], and the instant the viewer's request reached the host.
-///
-/// That instant divides a first page into the two halves principle 2 tells apart — what the
-/// document costs (the page interpreted, its fonts loaded, its display list built) and what the
-/// device costs (the scene, the encode, the frame) — so the run can say which half a slow first
-/// page is in without a profiler (ADR 1531).
-fn draw_one_timed(
-    viewer: &mut Viewer,
-    backend: &mut QuorraRasterizer,
-    command: Command,
-) -> Option<Drawn> {
-    let events: Vec<Event> = viewer.handle(command).collect();
-    let asked = Instant::now();
-    let request = events.into_iter().find_map(|event| match event {
-        Event::NeedsRender(request) => Some(request),
-        _ => None,
-    })?;
-    let commands = request.list.command_count();
-    let drawn = backend.rasterize(&request.list, request.target).ok()?;
-    let pixels = drawn.data.len() / 4;
-    // The answer matters rather than the events it produces: a request the host never answers
-    // leaves its page unrendered, so the next turn would be measured against a scheduler still
-    // waiting for this one.
-    viewer
-        .handle(Command::RenderReady {
-            token: request.token,
-            rendered: Rendered::Presented,
-        })
-        .for_each(drop);
-    Some(Drawn {
-        commands,
-        pixels,
-        asked,
-        frame: drawn.data,
-    })
 }
 
 /// How long before this phase began its process was spawned, in milliseconds, where the parent
@@ -1953,6 +1823,11 @@ struct Row {
     /// 5.3, 5.4 of the 8.9 being the pages the dynamic loader wrote relocating Debian's
     /// `libLLVM.so.19.1` for RADV; every row's first page read past its band by about that
     /// difference, and every row less its machine's bring-up read where the notebook's had.
+    ///
+    /// **The coarser of the two first-page figures, beside [`Row::peak_heap_mib`]** (ADR 4533):
+    /// it holds what the heap figure cannot see, the driver's allocations as page one is drawn,
+    /// and also what the C library's allocator keeps resident after a free, which is why its band
+    /// is rounded to half a mebibyte and the heap figure's to a tenth.
     peak_anon_mib: Pin,
     /// The band on how much *this program* had allocated at the high-water of a process that
     /// only *opened* it, in mebibytes, in a child whose transparent huge pages are off.
@@ -1972,7 +1847,29 @@ struct Row {
     /// **And less what the child held before the open** (ADR 4055): the pages the dynamic loader
     /// wrote relocating the binary are anonymous, and their number moved with code anywhere in the
     /// workspace while the open stayed the same. See [`open_allocation_mib`].
+    ///
+    /// **Printed beside [`Row::open_heap_mib`], which is the figure banded** (ADR 4533): an
+    /// open allocates nothing outside the Rust heap, so what this figure holds beyond that one
+    /// is what the C library's allocator keeps resident after a free, and a change that frees
+    /// more can read higher here.
     open_anon_mib: Pin,
+    /// The band on the most bytes the open held live at once, counted by [`HEAP_PROGRAM`]'s global
+    /// allocator, in mebibytes: the median of [`HEAP_SAMPLES`] children (ADR 4533).
+    ///
+    /// **What the code holds, and not what the C library's allocator keeps.** Every allocation
+    /// the reader makes goes through `GlobalAlloc`, and the count is the bytes asked for less the
+    /// bytes freed, from just before the open; how glibc's per-thread arenas keep freed pages
+    /// resident is not in it, and that is what moved [`Row::open_anon_mib`] against the code
+    /// (`doc/questions/A1865`).
+    open_heap_mib: Pin,
+    /// The band on the most bytes the open and page one held live at once beyond the device, in
+    /// mebibytes: the median of [`HEAP_SAMPLES`] [`HEAP_PROGRAM`] children, each counting from the
+    /// moment its device was up, as [`Row::peak_anon_mib`]'s children subtract theirs (ADR 4533).
+    ///
+    /// **Not the driver's**: Mesa's and the Vulkan loader's allocations are the C library's and
+    /// never reach `GlobalAlloc`, and neither does memory the device maps. Those are still in
+    /// [`Row::peak_anon_mib`], which keeps its band for them.
+    peak_heap_mib: Pin,
     /// The band on how many bytes of the file an open reads, in kibibytes.
     read_kib: Pin,
     /// The band on how many read calls an open makes.
@@ -2115,6 +2012,10 @@ struct Partial {
     peak_anon_mib: Option<Pin>,
     /// See [`Row::open_anon_mib`]. `None` here is "the key was not stated at all".
     open_anon_mib: Option<Pin>,
+    /// See [`Row::open_heap_mib`]. `None` here is "the key was not stated at all".
+    open_heap_mib: Option<Pin>,
+    /// See [`Row::peak_heap_mib`]. `None` here is "the key was not stated at all".
+    peak_heap_mib: Option<Pin>,
     /// See [`Row::read_kib`]. `None` here is "the key was not stated at all".
     read_kib: Option<Pin>,
     /// See [`Row::read_calls`]. `None` here is "the key was not stated at all".
@@ -2145,6 +2046,8 @@ fn finish(partial: Partial, at: usize, into: &mut Vec<Row>) -> Result<(), String
         script_first_run_ms: Some(script_first_run_ms),
         peak_anon_mib: Some(peak_anon_mib),
         open_anon_mib: Some(open_anon_mib),
+        open_heap_mib: Some(open_heap_mib),
+        peak_heap_mib: Some(peak_heap_mib),
         read_kib: Some(read_kib),
         read_calls: Some(read_calls),
         open_kinstructions: Some(open_kinstructions),
@@ -2157,7 +2060,8 @@ fn finish(partial: Partial, at: usize, into: &mut Vec<Row>) -> Result<(), String
             "the row ending at line {at} is missing one of path, pages, cold_open_ms, \
              warm_open_ms, first_page_ms, cold_first_page_ms, turn_ms, turn_ahead_ms, \
              turn_back_ms, script_spawn_ms, \
-             script_first_run_ms, peak_anon_mib, open_anon_mib, read_kib, read_calls, \
+             script_first_run_ms, peak_anon_mib, open_anon_mib, open_heap_mib, peak_heap_mib, \
+             read_kib, read_calls, \
              open_kinstructions, frame_kinstructions, script_first_run_kinstructions, why"
         ));
     };
@@ -2175,6 +2079,8 @@ fn finish(partial: Partial, at: usize, into: &mut Vec<Row>) -> Result<(), String
         script_first_run_ms,
         peak_anon_mib,
         open_anon_mib,
+        open_heap_mib,
+        peak_heap_mib,
         read_kib,
         read_calls,
         open_kinstructions,
@@ -2240,6 +2146,8 @@ fn parse(text: &str) -> Result<Check, String> {
                 "script_first_run_ms" => row.script_first_run_ms = Some(band(value, at)?),
                 "peak_anon_mib" => row.peak_anon_mib = Some(band(value, at)?),
                 "open_anon_mib" => row.open_anon_mib = Some(band(value, at)?),
+                "open_heap_mib" => row.open_heap_mib = Some(band(value, at)?),
+                "peak_heap_mib" => row.peak_heap_mib = Some(band(value, at)?),
                 "read_kib" => row.read_kib = Some(band(value, at)?),
                 "read_calls" => row.read_calls = Some(band(value, at)?),
                 "open_kinstructions" => row.open_kinstructions = Some(band(value, at)?),
@@ -2659,6 +2567,61 @@ fn memory_high_water(document: &Path) -> Result<HighWater, String> {
     }
 }
 
+/// The live heap's peak in `phase` of [`HEAP_PROGRAM`] on `document`: the median of `samples`
+/// children's, the least and the most of them, in mebibytes, and the median child's fields
+/// (ADR 4533).
+fn heap_peak(phase: &str, document: &Path, samples: usize) -> Result<HeapPeak, String> {
+    let program = heap_program().ok_or_else(|| {
+        format!(
+            "no {HEAP_PROGRAM} beside this binary: build it with `cargo build --release -p \
+             viewer-ui --example {HEAP_PROGRAM}`"
+        )
+    })?;
+    let mut children = Vec::with_capacity(samples);
+    for _ in 0..samples {
+        let fields = run_child(&program, &[], phase, Some(document))?;
+        let Some(bytes) = field(&fields, "heap_peak_bytes") else {
+            return Err(format!("a {HEAP_PROGRAM} child did not count its heap"));
+        };
+        children.push((bytes / MIB, fields));
+    }
+    children.sort_by(|one, other| one.0.total_cmp(&other.0));
+    let least = children.first().map(|child| child.0);
+    let most = children.last().map(|child| child.0);
+    let middle = children.len() / 2;
+    match (children.into_iter().nth(middle), least, most) {
+        (Some((held, fields)), Some(least), Some(most)) => Ok(HeapPeak {
+            held,
+            least,
+            most,
+            fields,
+        }),
+        _ => Err(format!("no {HEAP_PROGRAM} child was sampled")),
+    }
+}
+
+/// What [`heap_peak`] read.
+struct HeapPeak {
+    /// The figure banded: the median child's peak, in mebibytes.
+    held: f64,
+    /// The least of the children's peaks, printed beside the median.
+    least: f64,
+    /// The most of them, printed beside the median.
+    most: f64,
+    /// The median child's fields, for the figure's [`Sample`].
+    fields: Fields,
+}
+
+/// [`HEAP_PROGRAM`] in this Cargo profile's `examples/`, where it was built.
+fn heap_program() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let profile = pdf_sandbox::beside::cargo_profile_directory(&exe).ok()?;
+    let program = profile
+        .join("examples")
+        .join(format!("{HEAP_PROGRAM}{}", std::env::consts::EXE_SUFFIX));
+    program.is_file().then_some(program)
+}
+
 /// How much of a child's high-water mark was memory *this program* asked for, in mebibytes.
 ///
 /// **The figure judged in place of the process's own high-water, and the reason is measured
@@ -2834,6 +2797,22 @@ fn pinning() -> Option<String> {
 /// child's own line reach this process's pipe.
 fn run_phase(phase: &str, document: Option<&Path>) -> Result<Fields, String> {
     let exe = std::env::current_exe().map_err(|error| format!("no current exe: {error}"))?;
+    run_child(
+        &exe,
+        &["--exact", "launch_probe", "--nocapture", "--test-threads=1"],
+        phase,
+        document,
+    )
+}
+
+/// Runs `exe` with `arguments` as a child of [`run_phase`]'s kind — the same pinning, pool and
+/// environment — and reads the line it printed. [`HEAP_PROGRAM`] is the other program run so.
+fn run_child(
+    exe: &Path,
+    arguments: &[&str],
+    phase: &str,
+    document: Option<&Path>,
+) -> Result<Fields, String> {
     // Pinned to the machine's fastest cores where it has more than one kind, and never to a
     // list this file wrote down: see [`the_performance_cores`].
     //
@@ -2861,7 +2840,7 @@ fn run_phase(phase: &str, document: Option<&Path>) -> Result<Fields, String> {
         child.env(CALIBRATION_PATH, calibration);
     }
     child
-        .args(["--exact", "launch_probe", "--nocapture", "--test-threads=1"])
+        .args(arguments)
         // **No display, deliberately.** Every figure here is measured headless, and a graphics
         // stack that finds a `DISPLAY` it has no authority cookie for spends the difference
         // failing an X handshake — which this machine's agent user does on every run, printing
@@ -4091,6 +4070,9 @@ fn the_launch_path_stays_inside_its_bands() {
         let allocation = memory_high_water(cold_source);
         // And the open's, for the same reason (ADR 2244).
         let open_allocation = run_phase(&format!("open{SMALL_PAGES}"), Some(cold_source));
+        // And what the same launch holds live, counted in a program of its own (ADR 4533).
+        let open_heap = heap_peak("open", cold_source, HEAP_SAMPLES);
+        let page_heap = heap_peak("first-page", cold_source, HEAP_SAMPLES);
         // A one-page document has no page to turn to, and asking for one is not a defect to
         // report. Its row states `turn_ms = none` and this is the other half of that.
         let turn = if row.pages > 1 && clocks {
@@ -4459,7 +4441,7 @@ fn the_launch_path_stays_inside_its_bands() {
                         println!(
                             "launch-path:   {touched:.2} MiB allocated by the same open in a \
                              child with transparent huge pages off, beyond the {before:.2} MiB \
-                             the child had before it, the figure banded (ADRs 2244, 4055)"
+                             the child had before it, the coarser figure (ADRs 2244, 4055, 4533)"
                         );
                         band_it(
                             &mut judged,
@@ -4500,13 +4482,14 @@ fn the_launch_path_stays_inside_its_bands() {
                     "launch-path:   {:.1} MiB allocated by the same first page in a child with \
                      transparent huge pages off (ADR 1902), {:.2} MiB of it beyond the child's \
                      own device's {:.1}: the median of {MEMORY_SAMPLES} such children ({:.2} to \
-                     {:.2}), the figure banded (ADRs 2667, 3957)",
+                     {:.2}), the coarser figure (ADRs 2667, 3957, 4533)",
                     high_water.allocated,
                     high_water.beyond,
                     high_water.device,
                     high_water.least,
                     high_water.most
                 );
+
                 band_it(
                     &mut judged,
                     format!("{}: the memory high-water it allocates", row.path),
@@ -4522,6 +4505,44 @@ fn the_launch_path_stays_inside_its_bands() {
             }
             Err(complaint) => {
                 complaints.push(format!("{}: the memory high-water: {complaint}", row.path));
+            }
+        }
+        for (heap, what, key, pin) in [
+            (open_heap, "the open", "open_heap_mib", row.open_heap_mib),
+            (
+                page_heap,
+                "the open and page one beyond the device",
+                "peak_heap_mib",
+                row.peak_heap_mib,
+            ),
+        ] {
+            match heap {
+                Ok(peak) => {
+                    println!(
+                        "launch-path:   {:.3} MiB held live at once by {what}, counted by \
+                         {HEAP_PROGRAM}'s global allocator: the median of {HEAP_SAMPLES} children \
+                         ({:.3} to {:.3}), the figure banded (ADR 4533)",
+                        peak.held, peak.least, peak.most
+                    );
+                    band_it(
+                        &mut judged,
+                        format!("{}: the live heap's peak in {what}", row.path),
+                        key,
+                        peak.held,
+                        pin,
+                        true,
+                        Sample {
+                            fields: &peak.fields,
+                            waited: None,
+                        },
+                    );
+                }
+                Err(complaint) => {
+                    complaints.push(format!(
+                        "{}: the live heap of {what}: {complaint}",
+                        row.path
+                    ));
+                }
             }
         }
         match turn.unwrap_or_else(|| Err("not asked for".to_owned())) {
