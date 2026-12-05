@@ -35,6 +35,6 @@ save and `pdf-vfs` pass no language yet. (3) Record 2543's findings 3 and 4.
 pdf-archive, viewer-core, pdf-vfs and viewer-host under `xvfb-run -a`: 6791 passed, 0 failed,
 the manifest expecting none; rustdoc of pdf-model and pdf-transform 0 (pdf-transform's first
 run found one broken intra-doc link); `fuzz` 0; the walk 101 on ReplacePage's five third
-outcomes, finding (1) above, every other operation (c) 0 — read before `carry_pages` was split
-out for clippy, the rerun queued behind 2545's walks and stopped; conformance 0 after `git add
--N`, its first run failing on a Table 357 blockquote not verbatim (now prose) and this paragraph.
+outcomes, finding (1) above, every other operation (c) 0; rerun by round 2550 on this branch with
+ADR 4633, 0, every operation (c) 0; conformance 0 after `git add -N`, its first run failing on a
+Table 357 blockquote not verbatim (now prose) and this paragraph.

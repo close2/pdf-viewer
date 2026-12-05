@@ -384,22 +384,15 @@ pub fn incremental_update(
 ///
 /// §7.5.6 is a `shall` about what happens to a deleted object — "\[d]eleted objects shall be left
 /// unchanged in the PDF file, but shall be marked as deleted by means of their cross-reference
-/// entries" — and §7.5.4 gives a cross-reference section two ways to hold a free entry. The
-/// first is the linked list headed by object 0, which a deletion "shall be added to" with its
-/// generation "incremented by 1". An update may use either: Errata Collection 3's Issue #147
-/// strikes the closing sentence of §7.5.4's NOTE 3, which had said an update's subsections never
-/// start at object number zero, and makes a subsection's first object number non-negative. The
-/// second way is the one written here, because it states the freed entries and nothing else,
-/// where the first would restate object 0 and thread the new entries into a list whose earlier
-/// links stand in sections this update does not rewrite (ADR 3018):
+/// entries" — and §7.5.4 says how an entry is marked when its object is deleted:
 ///
-/// > Using the second mechanism, the table may contain other free entries that link back to
-/// > object number 0 and have a generation number of 65,535, even though these entries are not in
-/// > the linked list itself.
+/// > When an indirect object is deleted, its cross-reference entry shall be marked free and it
+/// > shall be added to the linked list of free entries.
 ///
-/// A generation of 65,535 is the one the clause says "shall never be reused", which is also the
-/// right statement about a number whose object's bytes are still in the file under it. Each
-/// freed id must not also be in `replacements`; the caller decides which an object is.
+/// So the update restates object 0, the list's head, and each freed entry joins the list under
+/// its generation incremented by 1 (ADR 4633). Errata Collection 3's Issue #147 makes a
+/// subsection's first object number non-negative, which is what lets an update restate object 0.
+/// Each freed id must not also be in `replacements`; the caller decides which an object is.
 ///
 /// # Errors
 ///
@@ -524,11 +517,7 @@ pub fn incremental_update_extending(
             generation: id.generation,
             state: State::InUse { offset: *offset },
         })
-        .chain(freed.iter().map(|id| Entry {
-            number: id.number,
-            generation: FREE_FOREVER,
-            state: State::Free,
-        }))
+        .chain(free_list_entries(document, freed))
         .collect();
     entries.sort_unstable_by_key(|entry| entry.number);
 
@@ -830,15 +819,73 @@ fn with_written_length(value: Object) -> Object {
     }))
 }
 
-/// §7.5.4's generation for a free entry outside the linked list: "shall never be reused".
+/// §7.5.4's generation for object 0, and the one past which an entry "shall never be reused".
 const FREE_FOREVER: u16 = 65_535;
+
+/// The entries that add `freed` to §7.5.4's free list: object 0 restated as its head, and each
+/// freed object under its next generation (ADR 4633).
+///
+/// > When an indirect object is deleted, its cross-reference entry shall be marked free and it
+/// > shall be added to the linked list of free entries. The entry's generation number shall be
+/// > incremented by 1 to indicate the generation number to be used the next time an object with
+/// > that object number is created.
+///
+/// The freed objects go in at the head, in ascending order, and the last links to the object the
+/// file's newest statement of object 0 named, which is Annex H.7.4's stage 3 where that is 0. At
+/// the head, because every earlier link stands in a section the update does not rewrite and still
+/// says what it said. An object already at 65,535 has no next generation and keeps 65,535, the
+/// number §7.5.4 says "shall never be reused"; it joins the list all the same, because the
+/// clause's "shall be added" names no exception.
+///
+/// Empty where nothing is freed: an update that deletes nothing has no reason to restate object 0.
+fn free_list_entries(document: &crate::Document, freed: &[ObjectId]) -> Vec<Entry> {
+    let mut numbered: Vec<ObjectId> = freed.to_vec();
+    numbered.sort_unstable_by_key(|id| id.number);
+    numbered.dedup_by_key(|id| id.number);
+    let Some(first) = numbered.first().map(|id| id.number) else {
+        return Vec::new();
+    };
+    let stated = crate::xref::sections(document.bytes(), document.limits())
+        .iter()
+        .find_map(|section| section.free_list_head)
+        // not a repair: a chain no section of which states object 0 states an empty list, and
+        // the update's own object 0 is then the list's first statement.
+        .unwrap_or(0);
+    // A head that names an object freed again here would close the list on itself; the rest of
+    // the old list is then behind a link this update replaces, and the tail ends at 0.
+    let tail = if numbered.iter().any(|id| id.number == stated) {
+        0
+    } else {
+        stated
+    };
+    let mut entries = Vec::with_capacity(numbered.len().saturating_add(1));
+    entries.push(Entry {
+        number: 0,
+        generation: FREE_FOREVER,
+        state: State::Free { next: first },
+    });
+    let links = numbered
+        .iter()
+        .skip(1)
+        .map(|id| id.number)
+        .chain(std::iter::once(tail));
+    for (id, next) in numbered.iter().zip(links) {
+        entries.push(Entry {
+            number: id.number,
+            generation: id.generation.saturating_add(1),
+            state: State::Free { next },
+        });
+    }
+    entries
+}
 
 /// One cross-reference entry the update writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Entry {
     /// The object number.
     number: u32,
-    /// The generation: the object's own for one in use, [`FREE_FOREVER`] for one freed.
+    /// The generation: the object's own for one in use, the next for one freed, and
+    /// [`FREE_FOREVER`] for object 0.
     generation: u16,
     /// In use at an offset, or free.
     state: State,
@@ -852,8 +899,11 @@ enum State {
         /// Where the object was written.
         offset: usize,
     },
-    /// `f`, linking back to object 0.
-    Free,
+    /// `f`, a member of §7.5.4's free list.
+    Free {
+        /// The next free object's number: 0 at the list's tail.
+        next: u32,
+    },
 }
 
 /// The `/Size` the update may only raise: one past the highest number the file states anywhere.
@@ -900,7 +950,7 @@ fn cross_reference_table(
             // §7.5.4's entry is exactly twenty bytes, and the clause spells out both halves:
             // ten digits of offset, five of generation, `n` for an in-use object, and a
             // two-character end-of-line marker. A free entry's first field is "the 10-digit
-            // object number of the next free object", which for one outside the list is 0.
+            // object number of the next free object".
             match entry.state {
                 State::InUse { offset } => {
                     if offset > MAX_TABLE_OFFSET {
@@ -908,8 +958,8 @@ fn cross_reference_table(
                     }
                     let _ = writeln!(text, "{offset:010} {:05} n ", entry.generation);
                 }
-                State::Free => {
-                    let _ = writeln!(text, "{:010} {:05} f ", 0, entry.generation);
+                State::Free { next } => {
+                    let _ = writeln!(text, "{next:010} {:05} f ", entry.generation);
                 }
             }
         }
@@ -968,16 +1018,16 @@ fn cross_reference_stream(
             // these bytes. Table 18's type 1 is an uncompressed object at an offset; type 0 is
             // a free object, whose second field is "the object number of the next free object"
             // and whose third is "the generation number to use if this object number is used
-            // again" — 0 and 65,535, for the reason `incremental_update_freeing` gives.
+            // again" — the list `free_list_entries` threads.
             match entry.state {
                 State::InUse { offset } => {
                     let field = u32::try_from(offset).map_err(|_| too_large(offset))?;
                     data.push(1);
                     data.extend_from_slice(&field.to_be_bytes());
                 }
-                State::Free => {
+                State::Free { next } => {
                     data.push(0);
-                    data.extend_from_slice(&0_u32.to_be_bytes());
+                    data.extend_from_slice(&next.to_be_bytes());
                 }
             }
             data.extend_from_slice(&entry.generation.to_be_bytes());

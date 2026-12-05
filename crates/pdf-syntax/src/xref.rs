@@ -881,6 +881,10 @@ pub struct SectionRecord {
     pub classic: bool,
     /// The trailer this section states, before any merge with the sections it points back to.
     pub trailer: Dictionary,
+    /// Where this section states object 0 free, the number its entry links to: §7.5.4's head of
+    /// "the linked list of free objects", or 0 for an empty list. `None` where the section does
+    /// not state object 0, which an update need not restate.
+    pub free_list_head: Option<u32>,
 }
 
 /// Every cross-reference section `startxref` and the `/Prev` chain name, newest first.
@@ -1182,11 +1186,7 @@ fn read_from_startxref(
         named_and_unread = false;
         table.newest_section_classic.get_or_insert(section.classic);
         if let Some(record) = record.as_mut() {
-            record.push(SectionRecord {
-                offset: next,
-                classic: section.classic,
-                trailer: section.trailer.clone(),
-            });
+            record.push(section.record(next));
         }
         entries.append(section.entries);
         table.entries_lost = table.entries_lost.saturating_add(section.lost);
@@ -1319,12 +1319,26 @@ struct Section {
     /// caller the distinction, because a rule about the bytes around `xref` has no subject in a
     /// section that states none.
     classic: bool,
+    /// Object 0's link where this section states object 0 free: §7.5.4's head of "the linked
+    /// list of free objects", read only so that [`sections`] can hand it to a writer that adds to
+    /// the list (ADR 4633). No reader resolves through it.
+    free_head: Option<u32>,
     /// The repairs reading this section needed, recorded by the chain's reader at the
     /// section's offset (ADR 3477).
     repaired: Vec<&'static RepairClass>,
 }
 
 impl Section {
+    /// What [`sections`] hands a caller of this section, read at `offset`.
+    fn record(&self, offset: usize) -> SectionRecord {
+        SectionRecord {
+            offset,
+            classic: self.classic,
+            trailer: self.trailer.clone(),
+            free_list_head: self.free_head,
+        }
+    }
+
     /// Whether this section's trailer could not be read, so that what it says of the sections
     /// before it is unknown rather than nothing.
     fn trailer_unread(&self) -> bool {
@@ -1411,6 +1425,7 @@ fn read_classic_table(
     let mut entries = Vec::new();
     let mut unread: Vec<(u32, u32)> = Vec::new();
     let mut repaired: Vec<&'static RepairClass> = Vec::new();
+    let mut free_head = None;
 
     loop {
         let rewind = lexer.position();
@@ -1456,6 +1471,7 @@ fn read_classic_table(
                             entry_at,
                             limits,
                             repaired,
+                            free_head,
                         ));
                     };
 
@@ -1479,6 +1495,11 @@ fn read_classic_table(
                             unread.push((number, 1));
                         }
                     } else if kind == b"f" {
+                        if number == 0 {
+                            // not a repair: a link no object number holds names no list member,
+                            // and no reader resolves through it (ADR 4633).
+                            free_head = u32::try_from(position).ok();
+                        }
                         subsection.push((number, None));
                     } else {
                         // §7.5.4's third field is "the keyword n" or "the keyword f" and
@@ -1508,6 +1529,7 @@ fn read_classic_table(
                     lost: 0,
                     unread,
                     classic: true,
+                    free_head,
                     repaired,
                 });
             }
@@ -1526,6 +1548,7 @@ fn read_classic_table(
         at,
         limits,
         repaired,
+        free_head,
     ))
 }
 
@@ -1652,6 +1675,7 @@ fn finish(
     offset: usize,
     limits: Limits,
     mut repaired: Vec<&'static RepairClass>,
+    free_head: Option<u32>,
 ) -> Section {
     let (trailer, looked) = find_trailer_from(lexer.input(), offset, limits);
     lexer.note_examined(looked);
@@ -1668,6 +1692,7 @@ fn finish(
         lost: 0,
         unread,
         classic: true,
+        free_head,
         repaired,
     }
 }
@@ -1769,6 +1794,7 @@ fn read_xref_stream(
         read_position,
         Statements::with_capacity(capacity),
     )?;
+    let free_head = object_zero_link(&data, row, &layout, &index);
     Some(StreamRead::Read(Section {
         entries,
         trailer: stream.dict.clone(),
@@ -1777,6 +1803,7 @@ fn read_xref_stream(
             subsections_from(&index, pair_index, first, offset)
         }),
         classic: false,
+        free_head,
         repaired,
     }))
 }
@@ -2049,6 +2076,37 @@ fn unrepresentable_records(data: &[u8], row: usize, layout: &RecordLayout, index
         }
     }
     false
+}
+
+/// Object 0's second field where a cross-reference stream states object 0 as a type 0 record:
+/// Table 18's "object number of the next free object", the head of §7.5.4's list (ADR 4633).
+///
+/// One record found by its place in `/Index`, outside the loop over every record, so that a
+/// stream's reading on the launch path pays nothing for a structure only a writer asks about.
+fn object_zero_link(data: &[u8], row: usize, layout: &RecordLayout, index: &[i64]) -> Option<u32> {
+    let mut before = 0_usize;
+    for pair in index.chunks(2) {
+        let (Some(&first), Some(&count)) = (pair.first(), pair.get(1)) else {
+            return None;
+        };
+        if first == 0 && count > 0 {
+            let at = before.checked_mul(row)?;
+            let record = data.get(at..at.checked_add(row)?)?;
+            let field = |slot: usize, default: u64| {
+                layout.fields[slot]
+                    .and_then(|(start, end)| record.get(start..end))
+                    .map_or(default, big_endian)
+            };
+            // Table 18's type defaults to 1 where `/W` gives it no bytes.
+            // not a repair: a link no object number holds names no list member (ADR 4633).
+            return (field(0, 1) == 0)
+                .then(|| u32::try_from(field(1, 0)).ok())
+                .flatten();
+        }
+        // not a repair: a count past the address space leaves object 0's record unreachable.
+        before = before.saturating_add(usize::try_from(count.max(0)).ok()?);
+    }
+    None
 }
 
 /// How many bytes of a Table 18 field fit a `u64`.
