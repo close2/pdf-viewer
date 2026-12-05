@@ -994,6 +994,7 @@ fn decide_every_failure(
         });
     }
     met_by_the_replacement(&mut conversion.decided, &prepared);
+    met_by_the_restatement(&mut conversion.decided, &prepared);
     met_by_the_retyping(&mut conversion.decided, &prepared);
     if let Ok(removals) = &prepared.actions {
         actions::met_by_the_removal(&mut conversion.decided, input, removals);
@@ -1132,6 +1133,28 @@ fn met_by_the_replacement(decided: &mut [Decided], prepared: &Prepared) {
         .filter(|row| met.contains(&row.requirement))
     {
         row.decision = replacement;
+    }
+}
+
+/// **ISO 19005-2 section 6.6.2.3.1 met by restating rather than removing** (ADR 4610).
+///
+/// Where every property the requirement failed at is an unordered array of one item that its
+/// schema defines as ordered, [`prepare::Cleaned::only_restated`] holds, and the row is the
+/// mechanical [`Rewrite::OneItemArrayOrdered`]: nothing is cut, so the loss the row's own answer
+/// names is not taken and needs nobody's authorisation.
+fn met_by_the_restatement(decided: &mut [Decided], prepared: &Prepared) {
+    if !prepared
+        .properties
+        .as_ref()
+        .is_ok_and(prepare::Cleaned::only_restated)
+    {
+        return;
+    }
+    for row in decided
+        .iter_mut()
+        .filter(|row| row.requirement == prepare::SCHEMA_REQUIREMENT)
+    {
+        row.decision = Decision::Mechanical(Rewrite::OneItemArrayOrdered);
     }
 }
 

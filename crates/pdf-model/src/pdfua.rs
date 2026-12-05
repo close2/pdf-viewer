@@ -29,15 +29,18 @@
 //!
 //! # What this module's own check reads
 //!
-//! [`check`] is the part of each part's requirements a reading of the document's own
-//! dictionaries can decide: the identification itself, §14.7's structure tree root and
-//! `/MarkInfo`, `dc:title` and `/DisplayDocTitle`, part 1 section 7.4.2's numbered heading sequence
-//! ([`numbered_sequence_met`]), the annotations of part 1's section 7.18.1 — a widget described by
-//! its field's `/TU` among them (ADR 4580) — and the tab order of section 7.18.3 and part 2's section 8.9.3.3, part 2 section 8.2.5.2's one `Document`
-//! under the structure tree root, and the file specifications of part 1's section 7.11 and
-//! part 2's section 8.14.1. It does **not** read content streams, so it cannot say that all real content
-//! is tagged (part 1 section 7.1, part 2 section 8.2.2); a writer that moves content says so as an [`Unshown`]
-//! rather than leaving that to this check.
+//! [`check`] is the part of each part's requirements a reading of the document's own dictionaries
+//! can decide: the identification itself, §14.7's structure tree root and `/MarkInfo`, `dc:title`
+//! and `/DisplayDocTitle`, part 1 section 7.4.2's numbered heading sequence
+//! ([`numbered_sequence_met`]) and section 7.4.4's one generic `H` per node, the annotations of
+//! part 1's section 7.18.1 — a widget described by its field's `/TU` among them (ADR 4580) — and
+//! the tab order of section 7.18.3 and part 2's section 8.9.3.3, part 2 section 8.2.5.2's one
+//! `Document` under the structure tree root, the file specifications of part 1's section 7.11 — a
+//! file attachment annotation's among them — and part 2's section 8.14.1, and the natural language
+//! of part 1's section 7.2 and part 2's section 8.4.4 as far as dictionaries and text strings
+//! declare it (`language`, ADR 4609). It does **not** read content streams, so it cannot say that
+//! all real content is tagged (part 1 section 7.1, part 2 section 8.2.2); a writer that moves
+//! content says so as an [`Unshown`] rather than leaving that to this check.
 //!
 //! # Filing what a writer adds
 //!
@@ -53,6 +56,7 @@ use pdf_syntax::{Dictionary, Document, Name as PdfName, Object, ObjectId, Stream
 use crate::xmp::{self, PDFUAID, Xmp};
 
 mod filing;
+mod language;
 
 pub use filing::{Unfiled, file_annotation};
 
@@ -620,6 +624,29 @@ pub enum Unmet {
         "the numbered headings do not begin with H1, or descend past a level (ISO 14289-1 7.4.2)"
     )]
     HeadingSequence,
+    /// Part 2's catalog states no `/Lang`, or an empty one (ISO 14289-2 section 8.4.4).
+    #[error("the catalog states no non-empty /Lang (ISO 14289-2 8.4.4)")]
+    NoLanguage,
+    /// A `/Lang` is not ISO 32000-2 §14.9.2.2's language identifier, or — part 2 section 8.4.4 —
+    /// names no specific language (part 1 section 7.2).
+    #[error("{at} states /Lang {value:?}, which is not a language identifier the part admits")]
+    LanguageIdentifier {
+        /// Where the entry stands.
+        at: &'static str,
+        /// What it states, or the type of object it is where that is not a string.
+        value: String,
+    },
+    /// The catalog states no default language and a text string declares none of its own (part 1
+    /// section 7.2, part 2 section 8.4.4).
+    #[error("{of} is text in no declared language, and the catalog states no /Lang")]
+    LanguageUndetermined {
+        /// Which strings.
+        of: &'static str,
+    },
+    /// A node of part 1's structure tree has more than one child whose standard type is the
+    /// generic `H` (ISO 14289-1 7.4.4).
+    #[error("an element has more than one generic H child (ISO 14289-1 7.4.4)")]
+    GenericHeadings,
     /// A file specification in `/EmbeddedFiles` lacks an entry the part requires (part 1 section 7.11's
     /// `/F` and `/UF`, part 2 section 8.14.1's `/Desc`), or one a file attachment annotation names
     /// lacks part 2 section 8.9.2.4.10's `/AFRelationship`.
@@ -688,6 +715,10 @@ pub fn check(document: &Document, claim: &Claim) -> Vec<Unmet> {
     {
         unmet.push(Unmet::HeadingSequence);
     }
+    if part == 1 && !one_generic_heading_per_node(document) {
+        unmet.push(Unmet::GenericHeadings);
+    }
+    language::language(document, &catalog, part, &mut unmet);
     annotations(document, part, &mut unmet);
     file_specifications(document, &catalog, part, &mut unmet);
     unmet
@@ -709,6 +740,37 @@ fn single_document_root(document: &Document) -> bool {
     };
     tree.standard_role(document, element) == Some(crate::structure::StandardType::Document)
         && tree.in_pdf_2_0_namespace(document, element)
+}
+
+/// ISO 14289-1 section 7.4.4: each node of the tag tree contains at most one child `H`.
+///
+/// The same section lets a strongly structured document use numbered headings as well, so a
+/// document using both the generic `H` and `H1` and up is not by that alone in breach of its
+/// sentence that a document be strongly or weakly structured and not both (ADR 4609).
+///
+/// [`crate::structure::Tree::walk`] gives each element with its depth, depth first, so the
+/// siblings counted at a depth are the run since the last item at a shallower one.
+fn one_generic_heading_per_node(document: &Document) -> bool {
+    let Some(tree) = crate::structure::Tree::of(document) else {
+        return true;
+    };
+    let mut generic_at: Vec<u32> = Vec::new();
+    for (depth, child) in tree.walk(document).items {
+        generic_at.truncate(depth.saturating_add(1));
+        generic_at.resize(depth.saturating_add(1), 0);
+        let crate::structure::Child::Element(element) = child else {
+            continue;
+        };
+        if tree.standard_role(document, &element)
+            == Some(crate::structure::StandardType::UnnumberedHeading)
+        {
+            generic_at[depth] = generic_at[depth].saturating_add(1);
+            if generic_at[depth] > 1 {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Table 167's bits that part 1 section 7.18.1 and part 2 section 8.9.2.2 read.
@@ -821,7 +883,9 @@ fn field_alternative_name(document: &Document, annot: &Dictionary) -> bool {
 }
 
 /// Part 2 section 8.9.2.4.10, which requires the file specification dictionary a file attachment
-/// annotation references to include an `/AFRelationship` entry.
+/// annotation references to include an `/AFRelationship` entry, and part 1 section 7.11, which
+/// names a file attachment annotation's file beside `/EmbeddedFiles` as an embedded file whose
+/// specification contains `/F` and `/UF`.
 fn relationship(
     document: &Document,
     annot: &Dictionary,
@@ -833,10 +897,27 @@ fn relationship(
         .get_key(annot, "Subtype")
         .as_name()
         .is_some_and(|subtype| subtype.as_bytes() == b"FileAttachment");
-    if part != 2 || !attachment {
+    if !attachment {
         return;
     }
     let specification = document.get_key(annot, "FS");
+    if part == 1 {
+        let Some(specification) = specification.as_dict() else {
+            return;
+        };
+        if specification.get("EF").is_none() {
+            return;
+        }
+        for entry in ["F", "UF"] {
+            if specification.get(entry).is_none() {
+                unmet.push(Unmet::FileSpecification {
+                    name: format!("the file attachment annotation on page {page}"),
+                    entry,
+                });
+            }
+        }
+        return;
+    }
     if specification
         .as_dict()
         .is_some_and(|specification| specification.get("AFRelationship").is_none())

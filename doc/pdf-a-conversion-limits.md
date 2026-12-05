@@ -598,6 +598,14 @@ the value is not one the schema describes.
   **half-edited**, and a half-edited packet refuses the document rather than being written. Every
   removal is recorded in the file's own `xmpMM:History` naming the properties (§4.2's audit
   trail), and a packet that will not take that entry does not get the removal either.
+- **One value is the schema's already, spelled the other way, and is restated** (ADR 4610). An
+  unordered array of one item where the schema defines an ordered array — `dc:creator` as an
+  `rdf:Bag` is the common one — states the same value as the ordered array of that item, because
+  one item has one order. `pdf_model::xmp::one_item_bag_as_seq` renames the array's element in
+  its two tags and nothing else, so the first route's objection (a corrected value is an invented
+  one) does not reach it: nothing about the value is chosen. Where every property the subclause
+  failed at is of this kind, the row is mechanical and needs nobody's authorisation; an array of
+  two or more items keeps the removal, because ordering them would state an order nobody wrote.
 
 ---
 

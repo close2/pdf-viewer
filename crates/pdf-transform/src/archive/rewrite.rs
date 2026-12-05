@@ -312,6 +312,14 @@ pub enum Rewrite {
     /// property out of the producer's own bytes by span, so **every other byte of the packet
     /// crosses unchanged** — what goes is the property and nothing beside it.
     PropertyOutsideItsSchema,
+    /// A metadata property its predefined schema defines as an ordered array, stated as an
+    /// unordered array of one item, is stated as the ordered array of that item.
+    ///
+    /// ISO 19005-2 section 6.6.2.3.1. ISO 16684-1 section 7.7's `rdf:Bag` and `rdf:Seq` differ in
+    /// whether their items are ordered, and one item has one order, so the two state the same
+    /// value: `pdf_model::xmp::one_item_bag_as_seq` renames the array's element and nothing else,
+    /// and nothing is lost (ADR 4610).
+    OneItemArrayOrdered,
     /// Every extension schema container field spelled with another prefix gains the required one.
     ///
     /// ISO 19005-2 section 6.6.2.3.3's four tables each name the prefix their fields are to be
@@ -1512,6 +1520,11 @@ impl Rewrite {
                 "a metadata property whose predefined schema does not define the value it holds \
                  is cut out of the packet, leaving every other byte of it as its producer wrote it"
             }
+            Self::OneItemArrayOrdered => {
+                "a metadata property its predefined schema defines as an ordered array, stated as \
+                 an unordered array of one item, is stated as the ordered array of that one item, \
+                 which is the same value"
+            }
             Self::MetadataStreamType => {
                 "a metadata stream a /Metadata entry names, and stating no /Type, states /Type \
                  /Metadata"
@@ -2065,6 +2078,7 @@ impl Rewrite {
             Self::AssociatedFileMediaType => "associated-file-media-type",
             Self::ToUnicode => "to-unicode",
             Self::PropertyOutsideItsSchema => "property-outside-its-schema",
+            Self::OneItemArrayOrdered => "one-item-array-ordered",
             Self::FreshMetadataPacket => "fresh-metadata-packet",
             Self::MetadataStreamType => "metadata-stream-type",
             Self::ExtensionSchemaPrefixes => "extension-schema-prefixes",
@@ -2239,6 +2253,12 @@ pub(super) fn convert(
     serialize(&assembly, version, options, &mut bytes)
         .map_err(|error| Refusal::Assembly(error.to_string()))?;
     count_what_has_no_place(wanted, prepared, &mut applied);
+    // Counted by property for `PropertyOutsideItsSchema`'s reason, in the function after it.
+    if wanted.contains(&Rewrite::OneItemArrayOrdered)
+        && let Ok(cleaned) = &prepared.properties
+    {
+        applied.insert(Rewrite::OneItemArrayOrdered, cleaned.restated.len());
+    }
     Ok(Converted { bytes, applied })
 }
 
@@ -4320,6 +4340,7 @@ impl Rewriter<'_> {
             || self.wants(Rewrite::DefaultCmyk)
             || self.wants(Rewrite::SuppliedDefaultCmyk)
             || self.wants(Rewrite::PropertyOutsideItsSchema)
+            || self.wants(Rewrite::OneItemArrayOrdered)
             || self.wants(Rewrite::ExtensionContainerDiscarded)
             || self.wants(Rewrite::FreshMetadataPacket)
             || self.wants(Rewrite::AmendmentIdentifierRemoved)

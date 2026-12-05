@@ -1383,6 +1383,74 @@ fn a_property_its_own_schema_does_not_define_is_removed_only_with_authorisation(
     );
 }
 
+/// ISO 19005-2 section 6.6.2.3.1 by restatement rather than removal (ADR 4610): the Dublin Core
+/// schema defines `dc:creator` as an ordered array, and an unordered array of one item states the
+/// same value as the ordered array of that item, because one item has one order. So the packet's
+/// `rdf:Bag` becomes an `rdf:Seq`, nothing is cut, and the conversion needs nobody's authorisation.
+/// An unordered array of two keeps the refusal: ordering its items would state an order its
+/// producer did not.
+#[test]
+fn an_unordered_creator_of_one_is_restated_as_ordered_and_nothing_is_lost() {
+    let packet = |creators: &str| {
+        let mut packet = String::new();
+        packet.push_str("<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n");
+        packet.push_str("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n");
+        packet.push_str("<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n");
+        packet.push_str("<rdf:Description rdf:about=\"\" ");
+        packet.push_str("xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" ");
+        packet.push_str("xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n");
+        packet
+            .push_str("<pdfaid:part>2</pdfaid:part>\n<pdfaid:conformance>B</pdfaid:conformance>\n");
+        packet.push_str("<dc:creator><rdf:Bag>");
+        packet.push_str(creators);
+        packet.push_str("</rdf:Bag></dc:creator>\n");
+        packet.push_str("</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>");
+        Conforming {
+            metadata: Packet::Stated(packet),
+            ..Conforming::part_two()
+        }
+        .build()
+    };
+    let target = Target::Two(Level::B);
+
+    let (report, output) = convert(
+        &packet("<rdf:li>Ada Writer</rdf:li>"),
+        target,
+        Authorisations::default(),
+    );
+    assert_eq!(
+        decision(&report, "metadata/properties-use-known-schemas"),
+        Decision::Mechanical(Rewrite::OneItemArrayOrdered)
+    );
+    let output = output.expect("nothing is lost, so it converts unauthorised");
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+    // For veraPDF, the second reader of every archive fixture's output.
+    if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+        let path = std::path::Path::new(&directory).join("one-item-creator.pdf");
+        std::fs::write(path, &output).expect("the artifact is written");
+    }
+    assert!(conversion(&report).removed.is_empty(), "no property went");
+    let written = String::from_utf8_lossy(&output);
+    assert!(
+        written.contains("<dc:creator><rdf:Seq><rdf:li>Ada Writer</rdf:li></rdf:Seq></dc:creator>"),
+        "the one item crosses, in the ordered array the schema defines"
+    );
+
+    let (report, output) = convert(
+        &packet("<rdf:li>Ada Writer</rdf:li><rdf:li>Bo Editor</rdf:li>"),
+        target,
+        Authorisations::default(),
+    );
+    assert!(output.is_none(), "two items have no order of their own");
+    assert_eq!(
+        decision(&report, "metadata/properties-use-known-schemas"),
+        Decision::Unauthorised {
+            losses: Losses::one(Loss::MetadataProperty),
+            rewrite: Rewrite::PropertyOutsideItsSchema,
+        }
+    );
+}
+
 /// One packet describing an extension schema, with the four value-type prefixes the caller
 /// chooses rather than the four ISO 19005-2 section 6.6.2.3.3's tables require.
 ///

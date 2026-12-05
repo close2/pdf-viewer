@@ -1493,16 +1493,16 @@ struct Outcomes {
     kept: usize,
     /// (b): the claim removed, and the loss named.
     named: usize,
-    /// No file written, and the refusal said why.
-    refused: usize,
+    /// No file written: each reason given, with the inputs it was given for.
+    refused: BTreeMap<String, Vec<String>>,
     /// (c): anything else, each with what it was.
     third: Vec<String>,
 }
 
 /// What one operation did with one input, before veraPDF reads what was kept.
 enum Seen {
-    /// A refusal, which writes no file and so no claim.
-    Refused,
+    /// A refusal, which writes no file and so no claim, and what it said.
+    Refused(String, String),
     /// (b): the identification removed and the loss named.
     Named,
     /// (c), as it was found.
@@ -1607,7 +1607,12 @@ fn every_operation_over_the_pdf_ua_corpus_keeps_the_claim_or_names_the_loss() {
             let mut seen = Vec::new();
             for (operation, plan, second) in &operations {
                 match run(bytes, plan, *second) {
-                    Err(_) => seen.push((*operation, Seen::Refused)),
+                    Err(refusal) => {
+                        seen.push((
+                            *operation,
+                            Seen::Refused(refusal.to_string(), named.clone()),
+                        ));
+                    }
                     Ok((report, outputs)) if outputs.is_empty() => {
                         seen.push((
                             *operation,
@@ -1616,7 +1621,17 @@ fn every_operation_over_the_pdf_ua_corpus_keeps_the_claim_or_names_the_loss() {
                                     "{operation} of {named}: wrote nothing and refused nothing"
                                 ))
                             } else {
-                                Seen::Refused
+                                Seen::Refused(
+                                    report
+                                        .refused
+                                        .iter()
+                                        .map(|declined| {
+                                            format!("{}: {}", declined.subject, declined.detail)
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join("; "),
+                                    named.clone(),
+                                )
                             },
                         ));
                     }
@@ -1655,7 +1670,7 @@ fn every_operation_over_the_pdf_ua_corpus_keeps_the_claim_or_names_the_loss() {
     for (operation, seen) in seen {
         let tally = census.entry(operation).or_default();
         match seen {
-            Seen::Refused => tally.refused += 1,
+            Seen::Refused(why, input) => tally.refused.entry(why).or_default().push(input),
             Seen::Named => tally.named += 1,
             Seen::Third(what) => tally.third.push(what),
             Seen::Kept(part, described, bytes) => {
@@ -1714,9 +1729,18 @@ fn every_operation_over_the_pdf_ua_corpus_keeps_the_claim_or_names_the_loss() {
             "pdf-ua-corpus: {operation}: (a) {} (b) {} refused {} (c) {}",
             tally.kept,
             tally.named,
-            tally.refused,
+            tally.refused.values().map(Vec::len).sum::<usize>(),
             tally.third.len()
         );
+        // Each reason with its count and one input it was given for, so that a refusal that is
+        // ours rather than the input's can be told from the input's own.
+        for (reason, given) in &tally.refused {
+            println!(
+                "  refused {} times, first {}: {reason}",
+                given.len(),
+                given[0]
+            );
+        }
         failures.extend(tally.third.iter().cloned());
     }
     assert!(failures.is_empty(), "{failures:#?}");
