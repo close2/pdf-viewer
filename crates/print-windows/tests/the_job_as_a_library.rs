@@ -5,7 +5,7 @@
 //! queue is read and nothing is spooled.
 
 #[path = "support/fixtures.rs"]
-#[expect(dead_code, reason = "these tests use three of the shared fixtures")]
+#[expect(dead_code, reason = "these tests use five of the shared fixtures")]
 mod fixtures;
 
 use print_windows::job::{Level, Output, Prepared, PrintJob, Stage, Status};
@@ -146,4 +146,51 @@ fn a_job_asked_for_native_colour_sends_its_iccbased_colours_and_says_so() {
             .any(|line| line.starts_with("native colour: ")),
         "off by default"
     );
+}
+
+/// ADR 4621: a job asked for native colour sends a `DeviceCMYK` page's fill, stroke and black text
+/// under the CMYK profile its output intent states (§14.11.5), and the same page under a
+/// `/DefaultCMYK` (§8.6.5.6) under the default's: one profile part each, nothing left in sRGB by
+/// the interpretation or the writer, and a package that reads back.
+#[test]
+fn a_job_asked_for_native_colour_sends_device_cmyk_under_the_stated_profile() {
+    for (name, bytes) in [
+        ("the output intent", fixtures::devicecmyk_intent()),
+        ("DefaultCMYK", fixtures::defaultcmyk_colour()),
+    ] {
+        let mut native = job(bytes, None);
+        native.set_native_colour(true);
+        assert_eq!(
+            native.prepare(),
+            Ok(Prepared::Ready),
+            "{name}: {:?}",
+            native.report()
+        );
+        let line = native
+            .report()
+            .iter()
+            .find(|line| line.starts_with("native colour: "))
+            .cloned()
+            .expect("a job that took native colour says so");
+        assert!(line.contains("(1 profile parts)"), "{name}: {line}");
+        assert!(
+            line.contains("by the writer []")
+                && line.contains(&format!("{:?}", pdf_render::ColoursInSrgb::default())),
+            "{name}: nothing left in sRGB: {line}"
+        );
+        let sent: usize = line
+            .trim_start_matches("native colour: ")
+            .split(' ')
+            .next()
+            .and_then(|count| count.parse().ok())
+            .expect("the count leads the line");
+        assert!(
+            sent >= 3,
+            "{name}: the fill, the stroke and the text's glyphs: {line}"
+        );
+        assert_eq!(native.deliver(), Ok(print_windows::job::Delivered::Package));
+        let package = native.package().expect("the package is handed over");
+        print_job::xps::read(package, &print_job::xps::Limits::default())
+            .expect("a CMYK ContextColor package reads back");
+    }
 }

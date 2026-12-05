@@ -14,8 +14,9 @@
 //! Prints each figure, and exits 1 naming each failure: a page count other than the copies of the
 //! original's, a page size more than a point from the original's, a text field value the original
 //! printed and the printed page's text lacks, an image on the printed page where the package held none, structural
-//! similarity at 72 dpi below [`SIMILAR`], or an `ICCBased` fill whose centre printed more than
-//! [`COLOUR_BOUND`] levels from the original's.
+//! similarity at 72 dpi below [`SIMILAR`], or a marked fill (an `ICCBased` colour, or a `DeviceCMYK`
+//! one under its output intent's profile) whose centre printed more than [`COLOUR_BOUND`] levels
+//! from the original's.
 #![expect(
     clippy::expect_used,
     clippy::panic,
@@ -35,7 +36,7 @@ use viewer_core::{
 /// ADR 4428 makes a disagreement a question about the consumer (ADR 4528 point 3).
 const SIMILAR: f64 = 0.9;
 
-/// How far, in eight-bit levels, a printed `ICCBased` fill's centre may be from the original's in
+/// How far, in eight-bit levels, a printed marked fill's centre may be from the original's in
 /// any channel. Evidence, not derived, as [`SIMILAR`] is: under `--native-colour` the colour was
 /// converted by the consumer's colour management from the document's own profile, which this tree
 /// does not control (ADR 4626).
@@ -174,7 +175,7 @@ fn main() {
     println!("check 3's Windows half holds");
 }
 
-/// Each `ICCBased` fill the original's print interpretation marked (ADR 4618), read at its centre
+/// Each fill the original's print interpretation marked (ADR 4618), read at its centre
 /// on both drawings: printed and compared, and a failure past [`COLOUR_BOUND`].
 fn colours_kept(
     original: &PrintPage,
@@ -207,7 +208,7 @@ fn colours_kept(
             raster.data.get(at..at.checked_add(3)?)?.try_into().ok()
         };
         let (Some(want), Some(got)) = (pixel(left), pixel(right)) else {
-            failures.push(format!("the ICCBased fill at ({x}, {y}) is off the page"));
+            failures.push(format!("the marked fill at ({x}, {y}) is off the page"));
             continue;
         };
         let worst = want
@@ -217,12 +218,12 @@ fn colours_kept(
             .max()
             .unwrap_or(0);
         println!(
-            "ICCBased fill {:?} at ({x}, {y}): original {want:?}, printed {got:?}",
+            "marked fill {:?} at ({x}, {y}): original {want:?}, printed {got:?}",
             mark.components
         );
         if worst > COLOUR_BOUND {
             failures.push(format!(
-                "the ICCBased fill {:?} printed {got:?} for {want:?}, past {COLOUR_BOUND} levels",
+                "the marked fill {:?} printed {got:?} for {want:?}, past {COLOUR_BOUND} levels",
                 mark.components
             ));
         }

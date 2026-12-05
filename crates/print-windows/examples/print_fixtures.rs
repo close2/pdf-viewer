@@ -1,5 +1,5 @@
 //! Writes the documents CI prints on Windows (ADR 4528; the Type 3 line, ADR 4570; the `ICCBased`
-//! page, ADR 4626), and the one
+//! page, ADR 4626; the two `DeviceCMYK` pages, ADR 4621), and the one
 //! whose loss it must refuse, into the directory named, from the same source the Linux tests open
 //! (`tests/support/fixtures.rs`).
 //!
@@ -34,6 +34,16 @@ fn main() {
     )
     .expect("the ICCBased page is written");
     std::fs::write(
+        directory.join("devicecmyk-intent.pdf"),
+        fixtures::devicecmyk_intent(),
+    )
+    .expect("the DeviceCMYK page under an output intent is written");
+    std::fs::write(
+        directory.join("defaultcmyk-colour.pdf"),
+        fixtures::defaultcmyk_colour(),
+    )
+    .expect("the DefaultCMYK page is written");
+    std::fs::write(
         directory.join("unprintable-stamp.pdf"),
         fixtures::unprintable_stamp(),
     )
@@ -41,10 +51,12 @@ fn main() {
     println!(
         "filled-form.pdf holds the field values {:?}; vector-page.pdf sets {:?}; \
          type3-text.pdf shows {:?} in a Type 3 font; iccbased-colour.pdf sets {:?} in an \
-         ICCBased colour; unprintable-stamp.pdf holds a loss",
+         ICCBased colour; devicecmyk-intent.pdf and defaultcmyk-colour.pdf set {:?} in \
+         DeviceCMYK under a stated profile; unprintable-stamp.pdf holds a loss",
         fixtures::VALUES,
         fixtures::LINE,
         fixtures::TYPE3_LINE,
-        fixtures::ICC_LINE
+        fixtures::ICC_LINE,
+        fixtures::CMYK_LINE
     );
 }

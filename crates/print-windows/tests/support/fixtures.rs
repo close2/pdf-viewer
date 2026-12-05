@@ -107,6 +107,69 @@ pub(crate) fn vector_page() -> Vec<u8> {
     ])
 }
 
+/// The line [`devicecmyk_intent`] and [`defaultcmyk_colour`] set in `DeviceCMYK` black.
+pub(crate) const CMYK_LINE: &str = "Under the stated press";
+
+/// A profile stream of `profile`'s bytes, `/N` components, in ASCII hexadecimal.
+fn profile_stream(components: u8, profile: &[u8]) -> String {
+    let mut hex = String::with_capacity(profile.len().saturating_mul(2));
+    for byte in profile {
+        let _ = write!(hex, "{byte:02X}");
+    }
+    format!(
+        "<< /N {components} /Filter /ASCIIHexDecode /Length {} >>\nstream\n{hex}>\nendstream",
+        hex.len().saturating_add(1)
+    )
+}
+
+/// A page of `DeviceCMYK` marks: a filled rectangle (§8.6.8's `k`), a stroked line (`K`), a line
+/// of text in black ink alone, and one `DeviceRGB` fill, which ADR 4620 keeps sRGB.
+fn cmyk_page(catalog: &str, resources: &str) -> Vec<u8> {
+    document(&[
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+             /Resources << /Font << /F1 4 0 R >> {resources} >> /Contents 5 0 R >>"
+        ),
+        HELVETICA.to_owned(),
+        stream(
+            "",
+            &format!(
+                "0.6 0.2 0 0.1 k 72 500 200 120 re f \
+                 0 0.8 0.9 0 K 6 w 72 460 m 540 380 l S \
+                 0.9 0.6 0.1 rg 320 500 200 120 re f \
+                 0 0 0 1 k BT /F1 24 Tf 72 680 Td ({CMYK_LINE}) Tj ET"
+            ),
+        ),
+        profile_stream(
+            4,
+            include_bytes!("../../../../data/icc/quorra-assumed-inks.icc"),
+        ),
+    ])
+}
+
+/// ADR 4621 point 2's page: [`cmyk_page`] under a catalog output intent (ISO 32000-2 §14.11.5,
+/// Table 401) whose `/DestOutputProfile` is a version 2 CMYK output profile, this tree's assumed
+/// inks (`data/icc/PROVENANCE.md`), which ECMA-388 section 15.1.8 admits. A job asked for native
+/// colour sends the three `DeviceCMYK` marks as their own components under that profile.
+#[must_use]
+pub(crate) fn devicecmyk_intent() -> Vec<u8> {
+    cmyk_page(
+        "/OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX \
+         /OutputConditionIdentifier (Custom) /DestOutputProfile 6 0 R >>]",
+        "",
+    )
+}
+
+/// ADR 4619's consequence for `DeviceCMYK`: [`cmyk_page`] with no output intent and its
+/// `/DefaultCMYK` (§8.6.5.6) an `ICCBased` space over the same profile, so every `k` and `K` is an
+/// `ICCBased` colour, sent under the default's profile (ADR 4621 point 1).
+#[must_use]
+pub(crate) fn defaultcmyk_colour() -> Vec<u8> {
+    cmyk_page("", "/ColorSpace << /DefaultCMYK [/ICCBased 6 0 R] >>")
+}
+
 /// The line [`iccbased_colour`] sets in its `ICCBased` colour.
 pub(crate) const ICC_LINE: &str = "Under its own profile";
 
