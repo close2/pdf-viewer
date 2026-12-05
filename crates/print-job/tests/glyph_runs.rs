@@ -306,3 +306,56 @@ fn a_fonts_key_does_not_reach_the_package() {
         "the font's key reached the bytes"
     );
 }
+
+/// ADR 4570: a Type 3 glyph's mark names its description's own path, in glyph space a thousand
+/// units an em under the usual `FontMatrix`, with the fill's transform — a linear part a thousandth
+/// of an ordinary glyph's. The run's `FontRenderingEmSize` is then a power of two below one and the
+/// font's units per em is small, and the outline and its placement still cross bit for bit.
+#[test]
+fn a_type_3_glyph_in_thousandths_crosses_as_a_run() {
+    let thousandths = |width: f32| {
+        let mut path = Path::new();
+        for command in outline(width).commands() {
+            let scaled = |p: &Point| Point::new(p.x * 1000.0, p.y * 1000.0);
+            path.push(match command {
+                PathCommand::MoveTo(p) => PathCommand::MoveTo(scaled(p)),
+                PathCommand::LineTo(p) => PathCommand::LineTo(scaled(p)),
+                PathCommand::CurveTo(a, b, c) => {
+                    PathCommand::CurveTo(scaled(a), scaled(b), scaled(c))
+                }
+                PathCommand::Close => PathCommand::Close,
+            });
+        }
+        Arc::new(path)
+    };
+    let mut list = DisplayList::new(Size::new(200.0, 100.0));
+    let mut marks = Vec::new();
+    let (a, b) = (thousandths(0.6), thousandths(0.55));
+    line(
+        &mut list,
+        &mut marks,
+        &[(&a, 600.0, "a"), (&a, 600.0, "a"), (&b, 600.0, "b")],
+        [0.03, 0.0, 0.0, 0.03],
+        (20.0, 50.0),
+    );
+    let (written, page) = round_trip(&list, &marks);
+    assert_eq!(written.glyphs.in_runs, 3);
+    assert_eq!(written.glyphs.as_paths, []);
+    assert_eq!(text(&page), "aab");
+    let fills: Vec<(&Arc<Path>, Transform)> = page
+        .list
+        .commands()
+        .iter()
+        .filter_map(|command| match command {
+            Command::Fill {
+                path, transform, ..
+            } => Some((path, *transform)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fills.len(), 3);
+    for ((path, transform), mark) in fills.iter().zip(&marks) {
+        assert_eq!(path.commands(), mark.outline.commands());
+        assert_eq!(*transform, mark.transform);
+    }
+}

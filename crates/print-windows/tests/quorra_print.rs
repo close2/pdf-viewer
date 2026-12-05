@@ -127,6 +127,28 @@ fn pdfium_932s_shape_dry_runs_to_a_package_holding_every_field_value() {
     }
 }
 
+/// ADR 4570: a Type 3 glyph whose description paints one fill is a glyph of a run over a font
+/// rebuilt from that fill, carrying its text; one that paints two stays two paths.
+#[test]
+fn a_type_3_glyph_of_one_fill_prints_as_text_and_one_of_two_as_paths() {
+    let directory = scratch("type3");
+    let document = file(&directory, "type3.pdf", &fixtures::type3_text());
+    let out = directory.join("type3.xps");
+    let out = out.to_string_lossy();
+    let (status, report, errors) = run(&["--dry-run", &out, &document]);
+    assert_eq!(status, 0, "{report}{errors}");
+    let package = std::fs::read(out.as_ref()).expect("the package was written");
+    let pages = print_job::xps::read_pages(&package, &print_job::xps::Limits::default())
+        .expect("the package reads back");
+    let read: String = pages[0]
+        .glyphs
+        .iter()
+        .map(|glyph| glyph.text.as_str())
+        .collect();
+    assert_eq!(read, "aa", "the one-fill glyphs' text, and nothing of b's");
+    assert_eq!(pages[0].glyphs.len(), 2, "{:?}", pages[0].glyphs);
+}
+
 #[test]
 fn table_147s_duplex_is_the_tickets_and_its_copies_need_the_readers_word() {
     let directory = scratch("vector");

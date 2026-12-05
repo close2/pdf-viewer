@@ -24,6 +24,11 @@
     reason = "a command-line program: its report and its usage are its output"
 )]
 
+// The documents the integration tests print, for the job's own tests (ADR 4569).
+#[cfg(test)]
+#[path = "../../../tests/support/fixtures.rs"]
+#[expect(dead_code, reason = "the job's tests use one of the shared fixtures")]
+mod fixtures;
 mod job;
 mod options;
 mod status;
