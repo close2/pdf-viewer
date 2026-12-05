@@ -59,7 +59,8 @@ pub struct ImageMark {
 /// and this is the count a report names.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UnmarkedGlyphs {
-    /// Glyphs of a Type 3 font (§9.6.4), whose descriptions paint as any content stream does.
+    /// Glyphs of a Type 3 font (§9.6.4), whose descriptions paint as any content stream does,
+    /// but for those whose description painted one fill, which are marked (ADR 4570).
     pub type3: usize,
     /// Glyphs stroked under §9.3.6's rendering modes 1, 2, 5 and 6: the stroke stays a path, and
     /// in modes 2 and 6 the fill beside it is marked.

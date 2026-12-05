@@ -402,3 +402,31 @@ fn an_image_on_two_pages_is_one_part() {
         assert!(compared.within_bound(), "{compared:?}");
     }
 }
+
+/// ADR 4571: an image's samples are keyed before they are encoded — by the `Arc` the list shares
+/// them through, and then by their content — so an image painted on two pages, and the same
+/// samples decoded again into another `Arc`, take one PNG encoding and are one part.
+#[test]
+fn a_repeated_image_is_encoded_once() {
+    let image = an_image();
+    let list = busy_page(&image);
+    let again = Image {
+        data: image.data.to_vec().into(),
+        ..image.clone()
+    };
+    assert!(!Arc::ptr_eq(&image.data, &again.data));
+    let other = busy_page(&again);
+    let written = written(&[&list, &list, &other]);
+    assert_eq!(written.samples_encoded, 1);
+    let parts = written
+        .package
+        .windows(4)
+        .filter(|window| *window == b".png")
+        .count();
+    assert_eq!(parts, 2, "one part, named in its header and the directory");
+    let read = xps::read(&written.package, &Limits::default()).expect("the package reads back");
+    for back in &read {
+        let compared = check::read_back(&list, back, target(&list)).expect("both draw");
+        assert!(compared.within_bound(), "{compared:?}");
+    }
+}

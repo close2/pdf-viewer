@@ -123,3 +123,44 @@ pub(crate) fn unprintable_stamp() -> Vec<u8> {
         "<< /Type /Annot /Subtype /Stamp /Rect [72 600 272 680] /F 4 /Name /Approved >>".to_owned(),
     ])
 }
+
+/// The text [`type3_text`] shows: two codes whose glyph descriptions each paint one fill, then one
+/// whose description paints two.
+pub(crate) const TYPE3_LINE: &str = "aab";
+
+/// A line in a Type 3 font (§9.6.4, Table 110): glyph `a` is one nonzero fill with a hole, under
+/// `d1`, and glyph `b` two fills, under `d1`; both uncoloured, so each paints the text's fill
+/// colour (§9.6.5). `/ToUnicode` names each code's text (§9.10.2).
+#[must_use]
+pub(crate) fn type3_text() -> Vec<u8> {
+    let to_unicode = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+                      /CMapName /QuorraType3 def 1 begincodespacerange <00> <FF> \
+                      endcodespacerange 2 beginbfchar <61> <0061> <62> <0062> endbfchar \
+                      endcmap CMapName currentdict /CMap defineresource pop end end";
+    document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+         /Resources << /Font << /T3 4 0 R >> >> /Contents 5 0 R >>"
+            .to_owned(),
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 600 700] \
+         /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 6 0 R /b 7 0 R >> \
+         /Encoding << /Type /Encoding /Differences [97 /a /b] >> /FirstChar 97 /LastChar 98 \
+         /Widths [600 600] /Resources << >> /ToUnicode 8 0 R >>"
+            .to_owned(),
+        stream(
+            "",
+            &format!("0 0 0.6 rg BT /T3 72 Tf 72 600 Td ({TYPE3_LINE}) Tj ET"),
+        ),
+        stream(
+            "",
+            "600 0 50 0 550 700 d1 50 0 m 550 0 l 550 700 l 50 700 l h \
+             150 100 m 150 600 l 450 600 l 450 100 l h f",
+        ),
+        stream(
+            "",
+            "600 0 50 0 550 700 d1 50 0 500 300 re f 50 400 500 300 re f",
+        ),
+        stream("", to_unicode),
+    ])
+}

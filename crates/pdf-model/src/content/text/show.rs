@@ -368,10 +368,15 @@ impl Interpreter<'_> {
                     if fills || strokes {
                         self.glyphs = self.glyphs.saturating_add(1);
                         if self.view.purpose() == crate::optional_content::Purpose::Print {
-                            self.unmarked_glyphs.type3 =
-                                self.unmarked_glyphs.type3.saturating_add(1);
+                            let before = self.list.commands().len();
+                            self.draw_type3_glyph(type3, code.value(), state, transform);
+                            if !self.note_type3_mark(show, type3, at, before) {
+                                self.unmarked_glyphs.type3 =
+                                    self.unmarked_glyphs.type3.saturating_add(1);
+                            }
+                        } else {
+                            self.draw_type3_glyph(type3, code.value(), state, transform);
                         }
-                        self.draw_type3_glyph(type3, code.value(), state, transform);
                         if painting.knockout_can_show {
                             // A Type 3 glyph's ink is whatever its description painted,
                             // which is not knowable without running it again.
@@ -401,15 +406,7 @@ impl Interpreter<'_> {
         at: &CodeAt,
         outline: &std::sync::Arc<pdf_render::Path>,
     ) {
-        let text = match at.read {
-            None => String::new(),
-            // not a repair: the piece this reader pushed for the code a moment ago, not a value
-            // the file states.
-            Some(_) if show.reversing => show.pieces.last().cloned().unwrap_or_default(),
-            // not a repair: a slice of the text this reader accumulated, not a value the file
-            // states.
-            Some(_) => self.text.get(at.start..).unwrap_or_default().to_owned(),
-        };
+        let text = Self::readback_of(&self.text, show, at);
         self.glyph_marks.push(pdf_render::GlyphMark {
             outline: std::sync::Arc::clone(outline),
             transform: at.transform,
@@ -418,6 +415,76 @@ impl Interpreter<'_> {
             advance: show.font.advance(at.code),
             text,
         });
+    }
+
+    /// The code's readback (§9.10.2) as a mark states it: what this reader appended for the code,
+    /// empty where nothing names it.
+    fn readback_of(text: &str, show: &ShowString<'_>, at: &CodeAt) -> String {
+        match at.read {
+            None => String::new(),
+            // not a repair: the piece this reader pushed for the code a moment ago, not a value
+            // the file states.
+            Some(_) if show.reversing => show.pieces.last().cloned().unwrap_or_default(),
+            // not a repair: a slice of the text this reader accumulated, not a value the file
+            // states.
+            Some(_) => text.get(at.start..).unwrap_or_default().to_owned(),
+        }
+    }
+
+    /// ADR 4570: a Type 3 glyph whose description painted exactly one fill, marked as a glyph of
+    /// its font so that a print job can write it as text; `false` where it painted anything else.
+    ///
+    /// The one fill's outline is the description's path (§9.6.4) and its transform is the fill's
+    /// own, so the mark names glyph space as the path's coordinates — Table 110's `FontMatrix`
+    /// and any `cm` of the description lie in the transform, and the mark changes nothing the
+    /// list draws. Whether that fill is one a font can hold (a solid colour, the nonzero rule, no
+    /// soft mask) is the print job's question, asked of every mark alike.
+    ///
+    /// Only at the outermost description: a glyph shown inside another's is part of the outer
+    /// glyph's marks, and a fill the side table already names — a glyph of an outline font that
+    /// the description showed — is not named twice.
+    #[cold]
+    fn note_type3_mark(
+        &mut self,
+        show: &ShowString<'_>,
+        font: &crate::type3::Type3Font,
+        at: &CodeAt,
+        before: usize,
+    ) -> bool {
+        if self.glyph_depth != 0 {
+            return false;
+        }
+        // not a repair: the list only grows while a description runs, so `before` lies within
+        // it, and an empty slice is a description that painted nothing, which marks nothing.
+        let painted = self.list.commands().get(before..).unwrap_or_default();
+        let [
+            pdf_render::Command::Fill {
+                path, transform, ..
+            },
+        ] = painted
+        else {
+            return false;
+        };
+        if self.glyph_marks.last().is_some_and(|mark| {
+            std::sync::Arc::ptr_eq(&mark.outline, path) && mark.transform == *transform
+        }) {
+            return false;
+        }
+        let (outline, transform) = (std::sync::Arc::clone(path), *transform);
+        // §9.6.5's width is a text-space displacement per unit of font size; the mark states it in
+        // the path's units along their x axis, which is what a rebuilt font's `hmtx` holds.
+        let per_text = (at.transform.a.hypot(at.transform.b)) / transform.a.hypot(transform.b);
+        let advance = show.font.advance(at.code) * per_text;
+        let text = Self::readback_of(&self.text, show, at);
+        self.glyph_marks.push(pdf_render::GlyphMark {
+            outline,
+            transform,
+            font: std::ptr::from_ref(font) as usize as u64,
+            code: at.code.value(),
+            advance: if advance.is_finite() { advance } else { 0.0 },
+            text,
+        });
+        true
     }
 
     /// ADR 4495: a glyph of an outline font whose stroke or clip the side table does not carry,

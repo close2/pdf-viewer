@@ -120,6 +120,9 @@ pub struct Written {
     /// Where the job asked for JPEGs passed through, how many were and why the rest were not
     /// (ADR 4493); empty where it did not ask.
     pub images: ImagesPassed,
+    /// How many times a list's own image samples were encoded as PNG: once for each distinct
+    /// image, however many times the pages paint it (ADR 4571).
+    pub samples_encoded: usize,
 }
 
 /// Why a package could not be written.
@@ -232,13 +235,30 @@ pub fn write(
         fallbacks.extend(written.fallbacks);
     }
     document.push_str("</FixedDocument>");
+    let mut package = sequence_parts(*ticket, document);
+    package.extend(parts);
+    let samples_encoded = images.samples_encoded;
+    package.extend(images.entries());
+    fonts_parts(&mut package, fonts.parts, &fonts_used);
+    Ok(Written {
+        package: zip::write(&package)?,
+        fallbacks,
+        glyphs,
+        images: passed,
+        samples_encoded,
+    })
+}
+
+/// The parts before the pages: content types, the package's and the sequence's relationships, the
+/// sequence, its ticket, and the fixed document.
+fn sequence_parts(ticket: Ticket, document: String) -> Vec<(Entry, bool)> {
     let sequence = format!(
         "<FixedDocumentSequence xmlns=\"{}\"><DocumentReference Source=\"{}\"/>\
          </FixedDocumentSequence>",
         names::NAMESPACE,
         names::reference(names::SEQUENCE, names::DOCUMENT)
     );
-    let mut package = vec![
+    vec![
         (part(names::CONTENT_TYPES, content_types()), false),
         (
             part(
@@ -257,16 +277,7 @@ pub fn write(
         ),
         (part(names::TICKET, ticket.markup()), false),
         (part(names::DOCUMENT, document), false),
-    ];
-    package.extend(parts);
-    package.extend(images.entries());
-    fonts_parts(&mut package, fonts.parts, &fonts_used);
-    Ok(Written {
-        package: zip::write(&package)?,
-        fallbacks,
-        glyphs,
-        images: passed,
-    })
+    ]
 }
 
 /// Each font a page names, obfuscated as its `OS/2` table's Editable `fsType` requires (section
@@ -347,26 +358,137 @@ fn page_units(list: &DisplayList) -> (f64, f64) {
 /// An image is its part's bytes — the PNG of the samples the oracle places, or the document's own
 /// codestream — so two uses are one part exactly where they would write the same bytes. The digest
 /// is `DefaultHasher::new`'s, whose keys are fixed, and a digest's parts are compared byte for byte.
+///
+/// A list's own samples are also keyed before they are encoded (ADR 4571): by the `Arc` they are
+/// shared through, and then by their content, so an image the pages paint again names its part
+/// without a second PNG encoding. The PNG encoder is a function of the samples and their size
+/// alone, so samples that compare equal would have written the same bytes and the same part.
 #[derive(Default)]
 struct ImageParts {
     parts: Vec<(String, Vec<u8>)>,
     by_digest: HashMap<u64, Vec<usize>>,
+    by_samples: SamplesKey,
+    /// [`Written::samples_encoded`].
+    samples_encoded: usize,
+}
+
+/// A list's own samples and the PNG part each was written as.
+///
+/// Every `Arc` keyed by its address is held here, so the address cannot be reused by another
+/// allocation while the table lives; the lists hold the same samples for the whole write, so this
+/// keeps nothing alive that would not be.
+#[derive(Default)]
+struct SamplesKey {
+    /// The samples' address, width and height to their part.
+    by_identity: HashMap<(usize, u32, u32), usize>,
+    /// A fixed-key digest of width, height and samples to the samples written with it.
+    by_content: HashMap<u64, Vec<SamplesPart>>,
+    /// Each `Arc` found by content under another address, held for its address.
+    held: Vec<Arc<[u8]>>,
+}
+
+/// One list's samples written as a PNG part.
+struct SamplesPart {
+    width: u32,
+    height: u32,
+    samples: Arc<[u8]>,
+    part: usize,
+}
+
+impl SamplesKey {
+    fn identity(image: &Image) -> (usize, u32, u32) {
+        (
+            Arc::as_ptr(&image.data).cast::<u8>() as usize,
+            image.width,
+            image.height,
+        )
+    }
+
+    /// The part already written for `image`'s samples, by identity and then by content; else the
+    /// content's digest, which [`Self::record`] files a new part under.
+    fn find(&mut self, image: &Image) -> Result<usize, u64> {
+        let identity = Self::identity(image);
+        if let Some(&part) = self.by_identity.get(&identity) {
+            return Ok(part);
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (image.width, image.height).hash(&mut hasher);
+        image.data.hash(&mut hasher);
+        let digest = hasher.finish();
+        let found = self.by_content.get(&digest).and_then(|bucket| {
+            bucket.iter().find(|entry| {
+                entry.width == image.width
+                    && entry.height == image.height
+                    && *entry.samples == *image.data
+            })
+        });
+        let Some(part) = found.map(|entry| entry.part) else {
+            return Err(digest);
+        };
+        self.held.push(Arc::clone(&image.data));
+        self.by_identity.insert(identity, part);
+        Ok(part)
+    }
+
+    /// Files `image`'s samples under `digest` as written to `part`.
+    fn record(&mut self, image: &Image, digest: u64, part: usize) {
+        self.by_content
+            .entry(digest)
+            .or_default()
+            .push(SamplesPart {
+                width: image.width,
+                height: image.height,
+                samples: Arc::clone(&image.data),
+                part,
+            });
+        self.by_identity.insert(Self::identity(image), part);
+    }
+
+    /// Forgets the parts made since there were `count`.
+    fn truncate(&mut self, count: usize) {
+        for bucket in self.by_content.values_mut() {
+            bucket.retain(|entry| entry.part < count);
+        }
+        self.by_identity.retain(|_, part| *part < count);
+    }
 }
 
 impl ImageParts {
+    /// The PNG part of a list's own samples, encoded only where no part holds them yet.
+    fn png_of_samples(&mut self, image: &Image) -> Result<String, WriteError> {
+        let found = self.by_samples.find(image);
+        if let Ok(part) = found
+            && let Some((name, _)) = self.parts.get(part)
+        {
+            return Ok(name.clone());
+        }
+        let png = encode(image)?;
+        self.samples_encoded = self.samples_encoded.saturating_add(1);
+        let (part, name) = self.part_for(png, ImagePart::Png);
+        if let Err(digest) = found {
+            self.by_samples.record(image, digest, part);
+        }
+        Ok(name)
+    }
+
     /// The part holding `bytes`, made where none does yet.
     fn name_for(&mut self, bytes: Vec<u8>, kind: ImagePart) -> String {
+        self.part_for(bytes, kind).1
+    }
+
+    /// The part holding `bytes`, its index and its name, made where none does yet.
+    fn part_for(&mut self, bytes: Vec<u8>, kind: ImagePart) -> (usize, String) {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         bytes.hash(&mut hasher);
         let digest = hasher.finish();
         let known = self.by_digest.entry(digest).or_default();
-        if let Some(name) = known.iter().find_map(|index| {
+        if let Some(found) = known.iter().find_map(|index| {
             self.parts
                 .get(*index)
                 .filter(|(_, data)| *data == bytes)
-                .map(|(name, _)| name.clone())
+                .map(|(name, _)| (*index, name.clone()))
         }) {
-            return name;
+            return found;
         }
         let index = self.parts.len();
         let name = match kind {
@@ -375,7 +497,7 @@ impl ImageParts {
         };
         known.push(index);
         self.parts.push((name.clone(), bytes));
-        name
+        (index, name)
     }
 
     /// The parts as the package's entries, in the order they were made.
@@ -388,6 +510,7 @@ impl ImageParts {
     /// Forgets the parts made since there were `count`: a page that became one raster.
     fn truncate(&mut self, count: usize) {
         self.parts.truncate(count);
+        self.by_samples.truncate(count);
         for indices in self.by_digest.values_mut() {
             indices.retain(|index| *index < count);
         }
@@ -1058,10 +1181,15 @@ impl<'a> PageWriter<'a> {
                         Err(reason) => self.as_png.push(reason),
                     }
                 }
+                // The list's own samples are keyed before they are encoded (ADR 4571); a
+                // reduction is this placement's, and is found by its PNG's bytes (ADR 4511).
+                let name = match &reduced {
+                    Some(reduced) => self.image_parts.name_for(encode(reduced)?, ImagePart::Png),
+                    None => self.image_parts.png_of_samples(image)?,
+                };
                 let image = reduced.as_ref().unwrap_or(image);
-                let png = encode(image)?;
                 let viewbox = (f64::from(image.width), f64::from(image.height));
-                self.image_path(png, ImagePart::Png, viewbox, *transform, *alpha);
+                self.image_path(name, viewbox, *transform, *alpha);
             }
             // The classification sent every other construct to a region.
             _ => return Err(WriteError::Inconsistent(self.index)),
@@ -1168,9 +1296,9 @@ impl<'a> PageWriter<'a> {
             matrix(transform)
         );
         self.elements = self.elements.saturating_add(3);
+        let name = self.image_parts.name_for(png, ImagePart::Png);
         self.image_path(
-            png,
-            ImagePart::Png,
+            name,
             (f64::from(samples.width), f64::from(samples.height)),
             on_device.then(to_page),
             alpha,
@@ -1189,26 +1317,21 @@ impl<'a> PageWriter<'a> {
     /// A qualifying codestream as a JPEG part, its `Viewbox` the frame at the resolution section
     /// 9.1.5.1's precedence gives it (ADR 4493).
     fn jpeg_path(&mut self, passed: &Passed, transform: Transform, alpha: f32) {
-        self.image_path(
-            passed.codestream.to_vec(),
-            ImagePart::Jpeg,
-            passed.facts.viewbox(),
-            transform,
-            alpha,
-        );
+        let name = self
+            .image_parts
+            .name_for(passed.codestream.to_vec(), ImagePart::Jpeg);
+        self.image_path(name, passed.facts.viewbox(), transform, alpha);
     }
 
-    /// An image part placed over the unit square of `transform`, `viewbox` its extent in its own
-    /// coordinate space (section 13.4.1).
+    /// The image part `name` placed over the unit square of `transform`, `viewbox` its extent in
+    /// its own coordinate space (section 13.4.1).
     fn image_path(
         &mut self,
-        bytes: Vec<u8>,
-        kind: ImagePart,
+        name: String,
         (width, height): (f64, f64),
         transform: Transform,
         alpha: f32,
     ) {
-        let name = self.image_parts.name_for(bytes, kind);
         let reference = names::reference(&self.part_name(), &format!("/{name}"));
         let _ = write!(self.out, "<Path Data=\"M0,0 L1,0 L1,1 L0,1 Z\"");
         self.opacity_and_transform(alpha, transform);
@@ -1266,13 +1389,8 @@ impl<'a> PageWriter<'a> {
         let placement =
             Transform::new(float(width), 0.0, 0.0, -float(height), float(x0), float(y1))
                 .then(to_list);
-        self.image_path(
-            png,
-            ImagePart::Png,
-            (f64::from(width), f64::from(height)),
-            placement,
-            1.0,
-        );
+        let name = self.image_parts.name_for(png, ImagePart::Png);
+        self.image_path(name, (f64::from(width), f64::from(height)), placement, 1.0);
         let rect = Rect::from_corners(
             to_list.apply(Point::new(float(x0), float(y0))),
             to_list.apply(Point::new(float(x1), float(y1))),

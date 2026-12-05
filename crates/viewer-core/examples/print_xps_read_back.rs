@@ -6,11 +6,11 @@
 //! cargo run --release -p viewer-core --example print_xps_read_back -- <file.pdf> [dpi] [--jpeg-passthrough]
 //! ```
 //!
-//! Prints one line a page — its fallbacks' area and constructs, the read-back's largest channel
-//! difference, the oracle's inked pixels it lost, and check 1 on the read-back's text (ADR 4422)
-//! — then the package's size in bytes, the fallback area as a share of the document's pixels, and
-//! the glyphs written as runs and those that stayed paths, by reason, and those the interpretation
-//! painted unmarked (ADR 4495). The resolution defaults to 300 dpi, the column RFC 0017 §2.3 prices
+//! Prints the writer's own time in milliseconds (ADR 4571); one line a page — its fallbacks' area
+//! and constructs, the read-back's largest channel difference, the oracle's inked pixels it lost,
+//! and check 1 on the read-back's text (ADR 4422) — then the package's size in bytes, the fallback
+//! area as a share of the document's pixels, and the glyphs written as runs and those that stayed
+//! paths, by reason, and those the interpretation painted unmarked (ADR 4495). The resolution defaults to 300 dpi, the column RFC 0017 §2.3 prices
 //! the raster routes at. `--jpeg-passthrough` asks the writer to pass `DCTDecode` codestreams
 //! through where they qualify (ADR 4493), and the last line counts those that did and why the rest
 //! did not.
@@ -100,8 +100,11 @@ fn main() {
             images: &page.images,
         })
         .collect();
+    let writing = std::time::Instant::now();
     let written = print_job::xps::write(&to_write, &print_job::ticket::Ticket::default(), &options)
         .expect("the job writes");
+    // The writer's own time, apart from interpretation and the read-back (ADR 4571's measure).
+    println!("write: {} ms", writing.elapsed().as_millis());
     let read = print_job::xps::read_pages(&written.package, &print_job::xps::Limits::default())
         .expect("the package reads back");
     let mut all_pixels = 0_u64;

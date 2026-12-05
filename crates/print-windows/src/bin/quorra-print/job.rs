@@ -161,7 +161,15 @@ fn prepare(
         outcome.say(line);
     }
     outcome.say(format!("resolution: {} dpi ({})", plan.dpi.0, plan.dpi.1));
-    let page_count_started = start(&mut viewer, plan.dpi.0, outcome)?;
+    let mode = if plan.devmode.is_some() {
+        Mode::Dialog
+    } else {
+        Mode::Silent
+    };
+    let Started {
+        pages: page_count_started,
+        asked,
+    } = start(&mut viewer, plan.dpi.0, mode, outcome)?;
     if page_count_started != page_count {
         return Err((
             Status::Refused,
@@ -199,12 +207,7 @@ fn prepare(
     let (package, written_losses) = package(&pages, ticket, options, outcome)?;
     let mut losses = losses_of(&pages);
     losses.extend(written_losses);
-    let mode = if plan.devmode.is_some() {
-        Mode::Dialog
-    } else {
-        Mode::Silent
-    };
-    decide(losses, options.level, mode, outcome)?;
+    decide(losses, &asked, options.level, mode, outcome)?;
     viewer
         .handle(Command::Print(Printing::Finish))
         .for_each(drop);
@@ -338,23 +341,102 @@ fn open(
     Ok((viewer, preferences, page_count))
 }
 
-/// The print job started at `dpi`: its page count, or the refusal of the document's restrictions.
-fn start(viewer: &mut Viewer, dpi: f32, outcome: &mut Outcome) -> Result<usize, Stop> {
-    let events: Vec<Event> = viewer
+/// What [`start`] found: the print job's page count, and each Table 22 restriction the viewer
+/// asked about under `--choose`, which the job's one question puts after the dialog (ADR 4569).
+struct Started {
+    /// The pages the print job counts.
+    pages: usize,
+    /// One sentence per restriction asked, each held for the question.
+    asked: Vec<String>,
+}
+
+/// The print job started at `dpi`, or the refusal of the document's restrictions.
+///
+/// Under `--choose` a question the viewer asks (`Event::Asking`, Table 22's bit 3 or bit 12 at
+/// `ask`) is answered yes **for the interpretation only**: the pages have to be read for paper
+/// before the job knows its losses, and the reader is owed one question naming the restriction and
+/// every loss together (ADR 4569). Nothing leaves this program until [`decide`] has put that
+/// question and had a yes; a no stops the job with nothing spooled. A silent job has nobody to ask,
+/// so a question refuses it, as ADR 4337 point 5 has it.
+fn start(
+    viewer: &mut Viewer,
+    dpi: f32,
+    mode: Mode,
+    outcome: &mut Outcome,
+) -> Result<Started, Stop> {
+    let mut events: Vec<Event> = viewer
         .handle(Command::Print(Printing::Start(Sheet {
             media: None,
             scale: dpi / 72.0,
             page_scale: 1.0,
         })))
         .collect();
-    let Some(page_count) = started(&events, outcome) else {
-        return Err((
-            Status::Restricted,
-            "refused: the document's restrictions on printing, at the reader's level".to_owned(),
-        ));
-    };
-    settle(viewer, events);
-    Ok(page_count)
+    let mut asked = Vec::new();
+    loop {
+        match started(&events, mode, outcome) {
+            Reading::Printing(pages) => {
+                settle(viewer, events);
+                return Ok(Started { pages, asked });
+            }
+            Reading::Asking(notes) => {
+                asked.extend(notes);
+                let answered: Vec<Event> = viewer
+                    .handle(Command::Answer {
+                        document: DOCUMENT,
+                        proceed: true,
+                    })
+                    .collect();
+                settle(viewer, events);
+                events = answered;
+            }
+            Reading::Refused => {
+                return Err((
+                    Status::Restricted,
+                    "refused: the document's restrictions on printing, at the reader's level"
+                        .to_owned(),
+                ));
+            }
+        }
+    }
+}
+
+/// What one batch of the viewer's events says about a print job.
+enum Reading {
+    /// It is printing, with this many pages.
+    Printing(usize),
+    /// It waits on a question, whose sentences these are.
+    Asking(Vec<String>),
+    /// A restriction refused it, or asked where nobody can answer, or it did not start.
+    Refused,
+}
+
+/// The print job's state in `events`, saying each restriction and each warned one.
+fn started(events: &[Event], mode: Mode, outcome: &mut Outcome) -> Reading {
+    let mut pages = None;
+    for event in events {
+        match event {
+            Event::Printing { pages: count, .. } => pages = Some(*count),
+            Event::Warned { notes, .. } => {
+                for note in notes {
+                    outcome.say(format!("restriction, printed at warn: {note}"));
+                }
+            }
+            Event::Asking { notes, .. } if mode == Mode::Dialog => {
+                for note in notes {
+                    outcome.say(format!("restriction, asked after the dialog: {note}"));
+                }
+                return Reading::Asking(notes.clone());
+            }
+            Event::Refused { notes, .. } | Event::Asking { notes, .. } => {
+                for note in notes {
+                    outcome.say(format!("restriction: {note}"));
+                }
+                return Reading::Refused;
+            }
+            _ => {}
+        }
+    }
+    pages.map_or(Reading::Refused, Reading::Printing)
 }
 
 /// What Table 147 asks of a print dialog, as this program's types.
@@ -600,14 +682,16 @@ fn package(
 }
 
 /// ADR 4512's one decision for the job. A silent job never asks; under `--choose` an `ask` — or
-/// no level stated — becomes one system question after the dialog, every loss in it (ADR 4542).
+/// no level stated — becomes one system question after the dialog, every loss in it (ADR 4542),
+/// and every Table 22 restriction [`start`] held for it (ADR 4569).
 fn decide(
     losses: Vec<Loss>,
+    asked: &[String],
     level: Option<Level>,
     mode: Mode,
     outcome: &mut Outcome,
 ) -> Result<(), Stop> {
-    match print_job::job::decide(losses, level, mode) {
+    match with_restrictions(print_job::job::decide(losses, level, mode), asked) {
         Decision::Print { said, warned } => {
             for loss in &said {
                 outcome.say(format!("printed with a loss: {}", loss.sentence));
@@ -618,14 +702,25 @@ fn decide(
             Ok(())
         }
         Decision::Ask(losses) => {
-            let detail: Vec<&str> = losses.iter().map(|loss| loss.sentence.as_str()).collect();
             let answer = print_windows::ask(
                 "quorra-print",
-                "Print with these losses? Each is a mark the printed page would not carry.",
-                &detail.join("\n"),
+                question(asked, &losses),
+                &detail(asked, &losses),
             );
+            // A no to a question that named a restriction is the restriction's refusal, status 4;
+            // one that named only losses is theirs, status 5.
+            let refused = if asked.is_empty() {
+                Status::Refused
+            } else {
+                Status::Restricted
+            };
             match answer {
                 Ok(true) => {
+                    for note in asked {
+                        outcome.say(format!(
+                            "printed past a restriction, as the reader answered: {note}"
+                        ));
+                    }
                     for loss in &losses {
                         outcome.say(format!(
                             "printed with a loss, as the reader answered: {}",
@@ -635,11 +730,11 @@ fn decide(
                     outcome.status = Status::Warned;
                     Ok(())
                 }
-                Ok(false) => refuse(&losses, outcome, Status::Refused, "the reader answered no"),
+                Ok(false) => refuse(&losses, outcome, refused, "the reader answered no"),
                 Err(error) => refuse(
                     &losses,
                     outcome,
-                    Status::Refused,
+                    refused,
                     &format!("the question could not be put: {error}"),
                 ),
             }
@@ -659,6 +754,39 @@ fn decide(
             )
         }
     }
+}
+
+/// The losses' decision with the restrictions [`start`] held for the question: a restriction the
+/// viewer asked about is asked about whatever the losses decided, so a job that would have printed
+/// asks, and one that would have asked asks about both. The losses' refusal stands; it is
+/// reachable only at `on`, where the viewer refuses rather than asks (ADR 4569).
+fn with_restrictions(decision: Decision, asked: &[String]) -> Decision {
+    match decision {
+        Decision::Print { said, .. } if !asked.is_empty() => Decision::Ask(said),
+        decided => decided,
+    }
+}
+
+/// The question's one line: what a yes prints past.
+fn question(asked: &[String], losses: &[Loss]) -> &'static str {
+    match (asked.is_empty(), losses.is_empty()) {
+        (false, true) => "Print past the document's restrictions?",
+        (false, false) => {
+            "Print past the document's restrictions, and with these losses? Each loss is a mark \
+             the printed page would not carry."
+        }
+        (true, _) => "Print with these losses? Each is a mark the printed page would not carry.",
+    }
+}
+
+/// The question's detail: each restriction, then each loss, one to a line.
+fn detail(asked: &[String], losses: &[Loss]) -> String {
+    asked
+        .iter()
+        .map(|note| format!("Restriction: {note}"))
+        .chain(losses.iter().map(|loss| loss.sentence.clone()))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Each loss said as refused, and the job stopped with `status` and `why`.
@@ -828,30 +956,6 @@ fn unopened(events: &[Event], supplied: bool) -> Option<String> {
     })
 }
 
-/// The page count of a print job the viewer started, saying a warned restriction; `None` where
-/// the document's restrictions refused it or asked, which a silent job cannot answer.
-fn started(events: &[Event], outcome: &mut Outcome) -> Option<usize> {
-    let mut pages = None;
-    for event in events {
-        match event {
-            Event::Printing { pages: count, .. } => pages = Some(*count),
-            Event::Warned { notes, .. } => {
-                for note in notes {
-                    outcome.say(format!("restriction, printed at warn: {note}"));
-                }
-            }
-            Event::Refused { notes, .. } | Event::Asking { notes, .. } => {
-                for note in notes {
-                    outcome.say(format!("restriction: {note}"));
-                }
-                return None;
-            }
-            _ => {}
-        }
-    }
-    pages
-}
-
 /// `--restrictions`' level as the viewer's (`CLAUDE.md`'s four).
 fn restriction_level(level: Level) -> RestrictionLevel {
     match level {
@@ -886,6 +990,122 @@ fn settle(viewer: &mut Viewer, events: Vec<Event>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::fixtures;
+
+    /// `clear` under §7.6.4's standard security handler with an empty user password and Table 22's
+    /// bit 3 clear: a document that opens and asserts that it may not be printed.
+    fn unprintable(clear: &[u8]) -> Vec<u8> {
+        use pdf_syntax::serialize::{Assembly, Form, Options};
+        let source =
+            pdf_syntax::Document::open_with_limits(clear.to_vec(), pdf_syntax::Limits::DEFAULT)
+                .expect("the fixture opens");
+        let mut assembly = Assembly::new(vec![&source]);
+        for number in 1..=64 {
+            let id = pdf_syntax::ObjectId::new(number, 0);
+            if matches!(source.get(id), pdf_syntax::Object::Null) {
+                break;
+            }
+            assembly.copy(0, id).expect("the assembly takes it");
+        }
+        assembly.set_root(pdf_syntax::ObjectId::new(1, 0));
+        let mut out = Vec::new();
+        pdf_syntax::serialize_encrypted(
+            &assembly,
+            pdf_syntax::Version { major: 1, minor: 7 },
+            Options::new(Form::of(&source)),
+            &pdf_syntax::Protection {
+                user_password: "",
+                owner_password: "the owner's",
+                access: pdf_syntax::Access {
+                    print: false,
+                    ..pdf_syntax::Access::ALL
+                },
+                encrypt_metadata: true,
+            },
+            &mut pdf_syntax::SystemEntropy,
+            &mut out,
+        )
+        .expect("the fixture is encrypted");
+        out
+    }
+
+    /// A viewer holding `bytes` with print at the reader's `ask`.
+    fn asking_viewer(bytes: Vec<u8>) -> Viewer {
+        let mut viewer = Viewer::new(800, 800, 1.0);
+        let policy = RestrictionPolicy::default()
+            .with(Operation::Print, RestrictionLevel::Ask)
+            .with(Operation::PrintFaithfully, RestrictionLevel::Ask);
+        let events: Vec<Event> = viewer
+            .handle(Command::Restrict(RestrictionScope::Window(policy)))
+            .collect();
+        settle(&mut viewer, events);
+        let events: Vec<Event> = viewer
+            .handle(Command::Open {
+                id: DOCUMENT,
+                bytes: bytes.into(),
+                password: None,
+                fragment: None,
+            })
+            .collect();
+        settle(&mut viewer, events);
+        viewer
+    }
+
+    /// Table 22's bit 3 at `ask` under `--choose` is held for the job's one question rather than
+    /// refused (ADR 4569); a silent job, with nobody to ask, refuses it with status 4.
+    #[test]
+    fn a_restriction_at_ask_joins_the_question_under_choose_and_refuses_a_silent_job() {
+        let bytes = unprintable(&fixtures::vector_page());
+        let mut outcome = Outcome::new();
+        let mut viewer = asking_viewer(bytes.clone());
+        let started = start(&mut viewer, 72.0, Mode::Dialog, &mut outcome)
+            .unwrap_or_else(|(_, line)| panic!("the dialog's job started: {line}"));
+        assert_eq!(started.pages, 1);
+        assert_eq!(
+            started.asked.len(),
+            1,
+            "bit 3 alone is clear: {:?}",
+            started.asked
+        );
+        assert!(
+            matches!(viewer.query(Query::PrintPage(0)), Answer::PrintPage(_)),
+            "the page is read for paper before the question"
+        );
+
+        let mut viewer = asking_viewer(bytes);
+        let refused = start(&mut viewer, 72.0, Mode::Silent, &mut Outcome::new());
+        assert!(matches!(refused, Err((Status::Restricted, _))));
+    }
+
+    /// The question asks wherever a restriction was held, names it before every loss, and a job
+    /// with neither prints as the losses' decision said.
+    #[test]
+    fn the_one_question_names_each_restriction_and_every_loss() {
+        let asked = vec!["printing is not permitted (Table 22, bit 3)".to_owned()];
+        let loss = Loss {
+            page: 0,
+            sentence: "page 1: an annotation (object 6) was not drawn".to_owned(),
+        };
+        let printing = print_job::job::decide(Vec::new(), Some(Level::Ask), Mode::Dialog);
+        assert_eq!(
+            with_restrictions(printing.clone(), &asked),
+            Decision::Ask(Vec::new())
+        );
+        assert_eq!(with_restrictions(printing.clone(), &[]), printing);
+        let asking = print_job::job::decide(vec![loss.clone()], Some(Level::Ask), Mode::Dialog);
+        assert_eq!(
+            with_restrictions(asking, &asked),
+            Decision::Ask(vec![loss.clone()])
+        );
+        assert_eq!(
+            detail(&asked, std::slice::from_ref(&loss)),
+            format!("Restriction: {}\n{}", asked[0], loss.sentence)
+        );
+        assert!(question(&asked, &[]).contains("restrictions"));
+        assert!(question(&asked, std::slice::from_ref(&loss)).contains("losses"));
+        assert!(!question(&[], std::slice::from_ref(&loss)).contains("restrictions"));
+    }
 
     #[test]
     fn ranges_select_each_page_once_and_in_order_within_the_document() {
