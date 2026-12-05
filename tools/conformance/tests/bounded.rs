@@ -1453,6 +1453,11 @@ const SPAWNED_PROGRAMS: [(&str, &str); 3] = [
     ("pdf_script_worker::WORKER_PROGRAM", "pdf-script-worker"),
 ];
 
+/// The examples a gate's test spawns, which Cargo does not build for an integration test even in
+/// the test's own package, so each is owed a build whichever package the gate is: what the test
+/// file says that names it, and its package. The launch gate's live-heap child is one (ADR 4533).
+const SPAWNED_EXAMPLES: [(&str, &str); 1] = [("\"launch_heap\"", "viewer-ui")];
+
 /// The cargo subcommand a gate's command runs and the words of that command up to its own `--`:
 /// a command under `tools/bounded.sh` is read after the wrapper's `--`.
 fn cargo_command(call: &str) -> Option<(String, Vec<String>)> {
@@ -1517,8 +1522,12 @@ fn merge_build_findings(
             continue;
         };
         let mut spawns = false;
-        for (marker, program) in SPAWNED_PROGRAMS {
-            if !source.contains(marker) || package == program {
+        let programs = SPAWNED_PROGRAMS
+            .iter()
+            .filter(|(_, program)| package != *program)
+            .chain(SPAWNED_EXAMPLES.iter());
+        for &(marker, program) in programs {
+            if !source.contains(marker) {
                 continue;
             }
             spawns = true;
@@ -1553,8 +1562,9 @@ fn merge_build_findings(
 /// the reason for: the `pdf-vfs` and `viewer-confined` builds were their packages' own programs,
 /// which Cargo builds for the package's integration tests. Calibrated by planting (trap 13): the
 /// reader names a gate with no build, one whose build is another profile's, one whose build comes
-/// after it, and a build of a gate's own package; it passes a gate that spawns nothing and one whose
-/// exemption names the requirement without calling it.
+/// after it, a build of a gate's own package, and a gate that spawns its own package's example with
+/// no build ahead of it, which Cargo does not build for the test; it passes a gate that spawns
+/// nothing and one whose exemption names the requirement without calling it.
 #[test]
 fn every_program_a_merge_gate_spawns_is_built_ahead_of_it_and_no_build_is_idle() {
     let planted = "gates() {\n    run build-sandbox cargo build --profile gates -p pdf-sandbox --bins\n    \
@@ -1564,7 +1574,8 @@ fn every_program_a_merge_gate_spawns_is_built_ahead_of_it_and_no_build_is_idle()
                    run t2-says cargo test --release -p m --test says -- --ignored\n    \
                    run t2-wrapped tools/bounded.sh --data 8 --tree 12 -- cargo test --profile gates -p m --test asks -- --ignored\n    \
                    run build-hayro cargo build --profile gates -p hayro-compare --bin pdfref-hayro\n    \
-                   run t3-own cargo test --profile gates -p own --test plain -- --ignored\n}\n";
+                   run t3-own cargo test --profile gates -p own --test plain -- --ignored\n    \
+                   run t2-heap cargo test --release -p viewer-ui --test heap -- --ignored\n}\n";
     let (found, spawning) = merge_build_findings(planted, |gate| {
         Some(
             match gate.rsplit(' ').next() {
@@ -1573,6 +1584,7 @@ fn every_program_a_merge_gate_spawns_is_built_ahead_of_it_and_no_build_is_idle()
                 Some("says") => {
                     "// no sandbox worker: a page that adds one owes `require_the_sandbox`"
                 }
+                Some("heap") => "const HEAP_PROGRAM: &str = \"launch_heap\";",
                 _ => "// no sandbox worker: none",
             }
             .to_owned(),
@@ -1588,6 +1600,9 @@ fn every_program_a_merge_gate_spawns_is_built_ahead_of_it_and_no_build_is_idle()
                 "t2-wrapped: its test spawns hayro-compare's program under `--profile gates` and no \
                  build ahead of it makes one"
                     .to_owned(),
+                "t2-heap: its test spawns viewer-ui's program under `--release` and no build ahead \
+                 of it makes one"
+                    .to_owned(),
                 "build-own: builds own under `--profile gates` and no gate after it spawns that \
                  program from another package"
                     .to_owned(),
@@ -1595,7 +1610,7 @@ fn every_program_a_merge_gate_spawns_is_built_ahead_of_it_and_no_build_is_idle()
                  spawns that program from another package"
                     .to_owned(),
             ],
-            3
+            4
         ),
         "the merge's build reader is not the shape it states"
     );

@@ -106,7 +106,8 @@ gate_args() {
     case $1 in
         launch) args=(-p viewer-ui --test launch_path)
                 build=(--build '--release -p pdf-sandbox --bins'
-                       --build '--release -p pdf-script-worker --features engine --bins --example script_first_run')
+                       --build '--release -p pdf-script-worker --features engine --bins --example script_first_run'
+                       --build '--release -p viewer-ui --example launch_heap')
                 clocks+=(PDFVIEWER_LAUNCH_CLOCKS=1) ;;
         turn) args=(-p render-raster --test turn_path) ;;
         toolkit) args=(--no-fail-fast -p viewer-qt -p viewer-gtk --test launch_path) ;;

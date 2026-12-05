@@ -526,11 +526,12 @@ section_writer() {
 # `t2-launch_path` runs the same command with the variable set, inside its own clock hold, so the
 # clocks are judged once a batch on a machine with nothing else on it.
 section_launch() {
-    # The script stage's worker, trap 10's shape once more (ADR 1620), and the example that counts
-    # its first run (ADR 3934).
+    # The script stage's worker, trap 10's shape once more (ADR 1620), the example that counts
+    # its first run (ADR 3934), and the one that counts the launch's live heap (ADR 4533).
     run "the launch path (principle 2's four numbers, doc/checks/launch-path.toml)" \
         '^launch-path:' \
-        walk clock --build '--release -p pdf-script-worker --features engine --bins --example script_first_run' -- \
+        walk clock --build '--release -p pdf-script-worker --features engine --bins --example script_first_run' \
+        --build '--release -p viewer-ui --example launch_heap' -- \
         cargo test --release -p viewer-ui --test launch_path -- --ignored --nocapture
 }
 
