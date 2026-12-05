@@ -740,6 +740,9 @@ jobs:
           # is built now and would open the system's dialog on this runner, so `--raster` stands in.
           & "$bin/quorra-print.exe" --raster (Join-Path $work 'filled-form.pdf')
           if ($LASTEXITCODE -ne 9) { throw "--raster exited $LASTEXITCODE, not 9" }
+          # The runner ends a PowerShell step with the last native command's status, and the last one
+          # here is meant to fail; every expectation above has been met, so the step has passed.
+          exit 0
 
   # A rolling pre-release, retagged at every push to main that passes its gates.
   #
