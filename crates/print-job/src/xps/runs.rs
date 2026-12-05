@@ -369,8 +369,9 @@ impl Run {
         self.font
     }
 
-    /// The run as a `<Glyphs>` element naming `font_part`.
-    pub(crate) fn markup(&self, font_part: &str) -> String {
+    /// The run as a `<Glyphs>` element whose `FontUri` is `font_reference`, the font part's
+    /// relative-path reference from the page (`names::reference`).
+    pub(crate) fn markup(&self, font_reference: &str) -> String {
         let [m11, m12, m21, m22] = self.linear;
         // `em` is a power of two, so each quotient is exact.
         #[expect(
@@ -428,7 +429,7 @@ impl Run {
             }
         }
         let mut out = format!(
-            "<Glyphs FontUri=\"{font_part}\" FontRenderingEmSize=\"{}\" OriginX=\"0\" OriginY=\"0\" \
+            "<Glyphs FontUri=\"{font_reference}\" FontRenderingEmSize=\"{}\" OriginX=\"0\" OriginY=\"0\" \
              RenderTransform=\"{render}\" Fill=\"{}\"",
             self.em, self.fill
         );
