@@ -909,6 +909,16 @@ pub(crate) fn encode_response_into(
     frame(status | IN_REGION, &head)
 }
 
+/// A successful decode framed whose bulk the decoder already wrote into the region, its first
+/// `length` bytes, so that nothing is copied there (ADR 4561); `decoded`'s own bulk is empty and
+/// only its head is read.
+#[cfg(target_os = "linux")]
+pub(crate) fn encode_written(decoded: &Decoded, length: usize) -> Vec<u8> {
+    let (status, mut head, _) = response_parts(decoded);
+    head.extend_from_slice(&u64::try_from(length).unwrap_or(u64::MAX).to_be_bytes());
+    frame(status | IN_REGION, &head)
+}
+
 /// A response's status, the head of its payload, and its bulk: the one part of every answer that
 /// grows with the image, which [`encode_response_into`] may send through a region.
 fn response_parts(decoded: &Decoded) -> (u8, Vec<u8>, &[u8]) {

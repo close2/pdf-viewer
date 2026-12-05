@@ -71,10 +71,9 @@
 //! dependencies carry it (ADR 2138), and `zune-jpeg`, which decodes `DCTDecode`, carries `unsafe`
 //! of its own — so a process that turns the worker off runs that code over a document's bytes in
 //! itself. `pdf-model` runs `zune-jpeg` in place whatever the flag says, through
-//! [`jpeg::decode_in_place`]: the worker decodes in bands on threads and answers through a region it
-//! keeps across requests (ADRs 4303, 4304, 4321, 4503), and that route still measures outside the
-//! page turn's bands (ADRs 4323, 4504). `doc/questions/A1727` orders what is built next: the decode
-//! written straight into the region, then a small pool of workers.
+//! [`jpeg::decode_in_place`]: the worker decodes in bands on threads straight into a region it keeps
+//! across requests (ADRs 4303, 4304, 4321, 4503, 4561), and that route still measures outside the
+//! page turn's bands with a pool of workers too (ADRs 4323, 4504, 4562, 4563).
 //!
 //! # The one encoder
 //!

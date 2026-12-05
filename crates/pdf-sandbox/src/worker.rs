@@ -93,6 +93,10 @@ pub fn serve() -> Result<(), std::io::Error> {
 
 /// [`answer`], with its bulk written into the request's region where one came, and the region
 /// unmapped before this returns (ADR 4304).
+///
+/// The region is mapped before the decode rather than after it, so that a `DCTDecode` raster is
+/// decoded straight into it and never copied there (ADR 4561); every other answer, and a raster
+/// the region cannot hold, is copied in by [`protocol::encode_response_into`].
 #[cfg(target_os = "linux")]
 fn answer_into(
     request: &protocol::Request<'_>,
@@ -101,21 +105,49 @@ fn answer_into(
 ) -> Vec<u8> {
     use std::os::fd::AsRawFd as _;
 
-    match answer(request, admitted) {
-        Ok(decoded) => {
-            let mut mapping = region.and_then(|(object, length)| {
-                inherited_descriptors::shared_mapping::Writer::map_populated(
-                    object.as_raw_fd(),
-                    *length,
-                )
-                .ok()
-            });
-            let response = protocol::encode_response_into(&decoded, mapping.as_mut());
-            drop(mapping);
-            response
+    let mut mapping = region.and_then(|(object, length)| {
+        inherited_descriptors::shared_mapping::Writer::map_populated(object.as_raw_fd(), *length)
+            .ok()
+    });
+    let decoded = match request {
+        protocol::Request::Jpeg {
+            data,
+            colour_transform,
+            output,
+            alone: _,
+        } => {
+            let into = mapping
+                .as_mut()
+                .and_then(|mapping| mapping.region_mut(0, mapping.len()))
+                .map_or(
+                    crate::jpeg::Destination::Made,
+                    crate::jpeg::Destination::Given,
+                );
+            // In bands, as [`answer`] decodes it (ADRs 4303, 4321).
+            match crate::jpeg::answer_to(
+                data,
+                *colour_transform,
+                *output,
+                (crate::jpeg::Bands::AtRestartsOrRows, admitted),
+                into,
+            ) {
+                Ok(crate::jpeg::Delivered::Given { frame, length }) => {
+                    let response = protocol::encode_written(&Decoded::Jpeg(frame), length);
+                    drop(mapping);
+                    return response;
+                }
+                Ok(crate::jpeg::Delivered::Owned(frame)) => Ok(Decoded::Jpeg(frame)),
+                Err(detail) => Err(detail),
+            }
         }
+        _ => answer(request, admitted),
+    };
+    let response = match decoded {
+        Ok(decoded) => protocol::encode_response_into(&decoded, mapping.as_mut()),
         Err(detail) => protocol::encode_error(&detail),
-    }
+    };
+    drop(mapping);
+    response
 }
 
 /// Decodes one request, or says why not.
