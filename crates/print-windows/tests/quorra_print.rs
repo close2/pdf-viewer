@@ -378,3 +378,43 @@ fn native_colour_sends_device_cmyk_under_the_stated_profile() {
         );
     }
 }
+
+/// ADRs 4702 and 4703 from the command line: the two mesh fixtures CI prints on Windows dry-run to
+/// packages whose report names no region, and the meshes read back as meshes.
+#[test]
+fn a_mesh_shading_dry_runs_to_brushes_with_no_region() {
+    let directory = scratch("meshes");
+    for (name, bytes) in [
+        ("triangle-mesh", fixtures::triangle_mesh()),
+        ("patch-mesh", fixtures::patch_mesh()),
+    ] {
+        let page = file(&directory, &format!("{name}.pdf"), &bytes);
+        let out = directory
+            .join(format!("{name}.xps"))
+            .to_string_lossy()
+            .into_owned();
+        let (status, report, errors) = run(&["--dry-run", &out, &page]);
+        assert_eq!(status, 0, "{name}: {report}{errors}");
+        let read = print_job::xps::read_pages(
+            &std::fs::read(&out).expect("the package was written"),
+            &print_job::xps::Limits::default(),
+        )
+        .expect("the package reads back");
+        assert!(
+            read[0].list.commands().iter().any(|command| matches!(
+                command,
+                pdf_render::Command::Fill { paint: pdf_render::Paint::Shading(shading), .. }
+                    if matches!(shading.kind.as_ref(), pdf_render::ShadingKind::Mesh { .. })
+            )),
+            "{name}: {report}"
+        );
+        assert!(
+            !read[0]
+                .list
+                .commands()
+                .iter()
+                .any(|command| matches!(command, pdf_render::Command::Image { .. })),
+            "{name}: no region: {report}"
+        );
+    }
+}

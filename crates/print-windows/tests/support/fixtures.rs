@@ -266,3 +266,159 @@ pub(crate) fn type3_text() -> Vec<u8> {
         stream("", to_unicode),
     ])
 }
+
+/// A shading stream of `dictionary`'s entries over `data`, in ASCII hexadecimal (§7.4.2), so that
+/// the binary mesh data §8.7.4.5.5 packs travels as text.
+fn mesh_stream(dictionary: &str, data: &[u8]) -> String {
+    let mut hex = String::with_capacity(data.len().saturating_mul(2));
+    for byte in data {
+        let _ = write!(hex, "{byte:02X}");
+    }
+    format!(
+        "<< {dictionary} /Filter /ASCIIHexDecode /Length {} >>\nstream\n{hex}>\nendstream",
+        hex.len().saturating_add(1)
+    )
+}
+
+/// A coordinate as 16 bits under a `/Decode` of `[0 612 0 792]`: `x` over 612 points, `y` over
+/// 792, each the nearest of 65 536 levels (§8.7.4.5.5's `Decode`).
+fn coordinate(out: &mut Vec<u8>, (x, y): (f32, f32)) {
+    for (value, span) in [(x, 612.0_f32), (y, 792.0_f32)] {
+        // `value` lies within its span, so the level lies in 0..=65535.
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to 0..=65535 first"
+        )]
+        let level = (value / span * 65535.0).round().clamp(0.0, 65535.0) as u16;
+        out.extend_from_slice(&level.to_be_bytes());
+    }
+}
+
+/// The decode array and bit depths a mesh of `DeviceRGB` colours states: coordinates over the
+/// page, one 16-bit value per component.
+const MESH_GEOMETRY: &str = "/BitsPerCoordinate 16 /BitsPerComponent 16 \
+                             /Decode [0 612 0 792 0 1 0 1 0 1]";
+
+/// The same for a mesh of one parameter each vertex, a `/Function`'s input.
+const PARAMETRIC_GEOMETRY: &str = "/BitsPerCoordinate 16 /BitsPerComponent 16 \
+                                   /Decode [0 612 0 792 0 1]";
+
+/// A component as 16 bits under a `/Decode` of `[0 1]`.
+fn component(out: &mut Vec<u8>, value: f32) {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to 0..=65535 first"
+    )]
+    let level = (value * 65535.0).round().clamp(0.0, 65535.0) as u16;
+    out.extend_from_slice(&level.to_be_bytes());
+}
+
+/// Two meshes a job writes as linear gradient brushes on an aliased canvas (ADR 4702): a type 4
+/// free-form mesh (§8.7.4.5.5) whose `/Function` stitches three colours (§7.10.4), two triangles
+/// of parameters; and a type 5 lattice (§8.7.4.5.6) of greys, whose colours lie on one line in
+/// colour space, so each triangle is one two-stop brush.
+#[must_use]
+pub(crate) fn triangle_mesh() -> Vec<u8> {
+    let mut free_form = Vec::new();
+    for (x, y, t) in [
+        (72.0, 450.0, 0.0),
+        (540.0, 450.0, 0.3),
+        (540.0, 720.0, 1.0),
+        (72.0, 450.0, 0.0),
+        (540.0, 720.0, 1.0),
+        (72.0, 720.0, 0.6),
+    ] {
+        free_form.push(0);
+        coordinate(&mut free_form, (x, y));
+        component(&mut free_form, t);
+    }
+    let mut lattice = Vec::new();
+    for (x, y, grey) in [
+        (72.0, 72.0, 0.1),
+        (540.0, 72.0, 0.9),
+        (72.0, 400.0, 0.4),
+        (540.0, 400.0, 0.7),
+    ] {
+        coordinate(&mut lattice, (x, y));
+        for _ in 0..3 {
+            component(&mut lattice, grey);
+        }
+    }
+    document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+         /Resources << /Shading << /Free 5 0 R /Lattice 6 0 R >> >> /Contents 4 0 R >>"
+            .to_owned(),
+        stream("", "/Free sh /Lattice sh"),
+        mesh_stream(
+            &format!(
+                "/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerFlag 8 {PARAMETRIC_GEOMETRY} \
+                 /Function << /FunctionType 3 /Domain [0 1] /Bounds [0.4] /Encode [0 1 0 1] \
+                 /Functions [<< /FunctionType 2 /Domain [0 1] /C0 [0.9 0.1 0.2] \
+                 /C1 [0.2 0.8 0.3] /N 1 >> << /FunctionType 2 /Domain [0 1] /C0 [0.2 0.8 0.3] \
+                 /C1 [0.1 0.2 0.95] /N 1 >>] >>"
+            ),
+            &free_form,
+        ),
+        mesh_stream(
+            &format!("/ShadingType 5 /ColorSpace /DeviceRGB /VerticesPerRow 2 {MESH_GEOMETRY}"),
+            &lattice,
+        ),
+    ])
+}
+
+/// A type 6 Coons patch (§8.7.4.5.7) with a `/Function`: flat, its edges straight at thirds, and
+/// its four corners' parameters different, so it is tessellated where the job's pixels say, as
+/// the oracle tessellates it, and each triangle written as a linear brush (ADR 4703).
+#[must_use]
+pub(crate) fn patch_mesh() -> Vec<u8> {
+    let (x0, y0, x1, y1) = (72.0_f32, 200.0_f32, 540.0_f32, 600.0_f32);
+    let along = |from: (f32, f32), to: (f32, f32), third: f32| {
+        (
+            (to.0 - from.0).mul_add(third / 3.0, from.0),
+            (to.1 - from.1).mul_add(third / 3.0, from.1),
+        )
+    };
+    let (lower_left, upper_left, upper_right, lower_right) =
+        ((x0, y0), (x0, y1), (x1, y1), (x1, y0));
+    let mut patch = vec![0];
+    // §8.7.4.5.7's twelve boundary points, from the lower left up, across, down and back.
+    for point in [
+        lower_left,
+        along(lower_left, upper_left, 1.0),
+        along(lower_left, upper_left, 2.0),
+        upper_left,
+        along(upper_left, upper_right, 1.0),
+        along(upper_left, upper_right, 2.0),
+        upper_right,
+        along(upper_right, lower_right, 1.0),
+        along(upper_right, lower_right, 2.0),
+        lower_right,
+        along(lower_right, lower_left, 1.0),
+        along(lower_right, lower_left, 2.0),
+    ] {
+        coordinate(&mut patch, point);
+    }
+    for t in [0.0, 0.25, 1.0, 0.5] {
+        component(&mut patch, t);
+    }
+    document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+         /Resources << /Shading << /Patch 5 0 R >> >> /Contents 4 0 R >>"
+            .to_owned(),
+        stream("", "/Patch sh"),
+        mesh_stream(
+            &format!(
+                "/ShadingType 6 /ColorSpace /DeviceRGB /BitsPerFlag 8 {PARAMETRIC_GEOMETRY} \
+                 /Function << /FunctionType 2 /Domain [0 1] /C0 [0.95 0.6 0.1] /C1 [0.1 0.3 0.7] \
+                 /N 1 >>"
+            ),
+            &patch,
+        ),
+    ])
+}

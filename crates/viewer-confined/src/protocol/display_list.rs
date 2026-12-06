@@ -341,6 +341,7 @@ fn write_colour_marks(writer: &mut Writer, paths: &Interned<Path>, marked: &Mark
         writer.u32(path);
         write_transform(writer, mark.transform);
         writer.bool(mark.stroke);
+        writer.bool(mark.output_intent);
         write_colour(writer, mark.painted);
         writer.usize(mark.components.len());
         for component in &mark.components {
@@ -462,6 +463,8 @@ fn read_colour_marks(
                 })?;
             let transform = read_transform(reader, "a colour mark's transform")?;
             let stroke = reader.bool("whether a colour mark strokes")?;
+            let output_intent =
+                reader.bool("whether a colour mark's profile is the output intent's")?;
             let painted = read_colour(reader, "a colour mark's painted colour")?;
             let components = table(reader, "a colour mark's components", 4, |reader| {
                 reader.f32("a colour mark's component")
@@ -489,6 +492,7 @@ fn read_colour_marks(
                 painted,
                 components,
                 profile,
+                output_intent,
             })
         },
     )?;
@@ -1779,9 +1783,9 @@ mod least {
     pub(super) const GLYPH_MARK: usize = 4 + 24 + 8 + 4 + 4 + 8;
     /// An image mark: a samples index and a codestream's length.
     pub(super) const IMAGE_MARK: usize = 4 + 8;
-    /// A colour mark: a path index, a transform, a stroke flag, a colour, a component count, one
-    /// component and a profile index.
-    pub(super) const COLOUR_MARK: usize = 4 + 24 + 1 + 16 + 8 + 4 + 8;
+    /// A colour mark: a path index, a transform, a stroke flag, an output-intent flag, a colour, a
+    /// component count, one component and a profile index.
+    pub(super) const COLOUR_MARK: usize = 4 + 24 + 1 + 1 + 16 + 8 + 4 + 8;
     /// A length-prefixed run of samples.
     pub(super) const SAMPLES: usize = 8;
     /// A shading kind: a tag and the smallest body any of them has.

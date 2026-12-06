@@ -4,6 +4,7 @@ pub mod classify;
 mod font;
 mod gradient;
 mod markup;
+mod mesh;
 mod names;
 pub mod native;
 pub mod passthrough;
