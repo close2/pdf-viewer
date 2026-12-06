@@ -305,7 +305,7 @@ fn choosing_by_index_commits_the_item_as_a_person_s_choice() {
     let described = pdf_model::form::fields(&document, &page, &view);
     let colour = described
         .iter()
-        .find(|field| field.partial == "Colour")
+        .find(|field| field.partial() == "Colour")
         .expect("the list box is on page one");
     let pdf_model::form::Control::Choice(choice) = &colour.control else {
         panic!("{:?}", colour.control)
@@ -353,7 +353,7 @@ fn control(view: &ViewState, document: &Document) -> (Vec<String>, Vec<usize>) {
     let described = pdf_model::form::fields(document, &page, view);
     let colour = described
         .iter()
-        .find(|field| field.partial == "Colour")
+        .find(|field| field.partial() == "Colour")
         .expect("the list box is on page one");
     // A control of another kind answers with itself in place of the options, so the assertion
     // that reads this prints what was found.

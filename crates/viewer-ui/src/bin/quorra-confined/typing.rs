@@ -158,7 +158,7 @@ impl Host {
             );
             return None;
         }
-        Some(field.name.qualified)
+        Some(field.name.qualified.to_string())
     }
 
     /// What a field says now, read from the worker.

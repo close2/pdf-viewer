@@ -3388,7 +3388,7 @@ fn a_page_states_its_whole_form_as_controls_a_host_can_build() {
     // §12.7.5.3, with Table 232's `/MaxLen` and §14.9.3's `/TU` beside it.
     let first = &fields[0];
     assert_eq!(first.name.qualified, "firstName");
-    assert_eq!(first.partial, "firstName");
+    assert_eq!(first.partial(), "firstName");
     assert_eq!(first.name.shown(), "First name");
     let shown = first.value.as_ref().expect("a text field states a value");
     assert_eq!(shown.text, "Lucía");
@@ -3519,7 +3519,7 @@ fn a_password_fields_value_says_that_it_is_not_the_fields_characters() {
     // case that matters, because it is the one a host would write back.
     viewer
         .handle(Command::Edit(Edit::SetField {
-            field: secret.name.qualified.clone(),
+            field: secret.name.qualified.to_string(),
             value: Entered::Text("hunter2".to_owned()),
         }))
         .for_each(drop);
@@ -3592,7 +3592,7 @@ fn a_host_can_check_a_box_with_the_name_the_page_gave_it() {
 
     let events: Vec<_> = viewer
         .handle(Command::Edit(Edit::SetField {
-            field: field.name.qualified.clone(),
+            field: field.name.qualified.to_string(),
             value: Entered::Text(state),
         }))
         .collect();
@@ -3688,7 +3688,7 @@ fn a_host_can_select_several_items_of_a_list_box_and_save_them() {
 
     let _events: Vec<_> = viewer
         .handle(Command::Edit(Edit::SetField {
-            field: field.name.qualified.clone(),
+            field: field.name.qualified.to_string(),
             value: Entered::Chosen(vec![2, 0]),
         }))
         .collect();
@@ -3750,10 +3750,10 @@ fn find<'a>(
 }
 
 /// Every field's qualified name, for a failure that has to say what was there instead.
-fn named(fields: &[viewer_core::FormField]) -> Vec<&str> {
+fn named(fields: &[viewer_core::FormField]) -> Vec<String> {
     fields
         .iter()
-        .map(|field| field.name.qualified.as_str())
+        .map(|field| field.name.qualified.to_string())
         .collect()
 }
 

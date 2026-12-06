@@ -1244,11 +1244,11 @@ pub(super) fn field_name_of(document: &Document, widget: ObjectId) -> String {
         || format!("the field of object {}", widget.number),
         |(qualified, _)| {
             FieldName {
-                qualified: qualified.to_string(),
+                qualified,
                 alternative: alternative_name(document, widget),
             }
             .shown()
-            .to_owned()
+            .into_owned()
         },
     )
 }
@@ -1261,23 +1261,33 @@ pub(super) fn field_name_of(document: &Document, widget: ObjectId) -> String {
 /// not for a loop over fields.
 #[must_use]
 pub fn field_name(document: &Document, qualified: &str) -> FieldName {
-    let alternative = widgets_by_field_name(document)
-        .get(qualified)
-        .and_then(|widgets| widgets.first())
-        .and_then(|widget| alternative_name(document, *widget));
+    let table = widgets_by_field_name(document);
+    let Some((name, widgets)) = table.get_key_value(qualified) else {
+        return FieldName {
+            qualified: super::QualifiedName::parse(qualified),
+            alternative: None,
+        };
+    };
     FieldName {
-        qualified: qualified.to_owned(),
-        alternative,
+        qualified: name.clone(),
+        alternative: widgets
+            .first()
+            .and_then(|widget| alternative_name(document, *widget)),
     }
 }
 
 impl FieldName {
     /// The name §14.9.3 says a user interface shall show, which is `/TU` where there is one.
+    ///
+    /// Borrowed where it is `/TU`; the qualified name's text is made for the call where it is not.
     #[must_use]
-    pub fn shown(&self) -> &str {
+    pub fn shown(&self) -> std::borrow::Cow<'_, str> {
         // not a repair: ISO 32000-2 §14.9.3, as the doc comment says: the name shown is /TU where
         //   there is one, else the field's own name.
-        self.alternative.as_deref().unwrap_or(&self.qualified)
+        self.alternative.as_deref().map_or_else(
+            || std::borrow::Cow::Owned(self.qualified.to_string()),
+            std::borrow::Cow::Borrowed,
+        )
     }
 }
 
@@ -1347,9 +1357,8 @@ fn named(document: &Document, page: &crate::Page, widgets: &[ObjectId]) -> Optio
     for id in widgets {
         found = names.get(id).map(|qualified| (qualified, *id)).or(found);
     }
-    // The text is made for the one field the pointer is over.
     found.map(|(qualified, id)| FieldName {
-        qualified: qualified.to_string(),
+        qualified: qualified.clone(),
         alternative: alternative_name(document, id),
     })
 }

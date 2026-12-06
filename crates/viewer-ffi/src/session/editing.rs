@@ -55,7 +55,9 @@ impl Session {
     /// [`Status::NoAnswer`] where no field is there.
     pub fn field_at(&self, at: (f32, f32)) -> Result<(String, String), Status> {
         match self.viewer.query(Query::FieldAt(at)) {
-            Answer::Field { name, .. } => Ok((name.qualified.clone(), name.shown().to_owned())),
+            Answer::Field { name, .. } => {
+                Ok((name.qualified.to_string(), name.shown().into_owned()))
+            }
             _ => Err(Status::NoAnswer),
         }
     }

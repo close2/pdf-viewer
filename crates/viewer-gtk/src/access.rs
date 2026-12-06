@@ -297,7 +297,7 @@ impl Host {
                     format_args!("setting the field {} to {value}", name.shown()),
                 );
                 self.dispatch(Command::Edit(viewer_core::Edit::SetField {
-                    field: name.qualified,
+                    field: name.qualified.to_string(),
                     value: entered,
                 }));
             }

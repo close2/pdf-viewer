@@ -205,7 +205,6 @@ impl Viewer {
                         let displayed = field.value.as_ref().map(|shown| shown.text.clone());
                         Some(crate::FormField {
                             name: field.name,
-                            partial: field.partial,
                             control: field.control,
                             value: field.value,
                             displayed,
@@ -773,12 +772,14 @@ pub(super) fn displayed(open: &Open, fields: &mut [crate::FormField]) {
     if formatted.is_empty() {
         return;
     }
-    let answers = open.view.displayed_values(
-        &open.document,
-        formatted
-            .iter()
-            .map(|&index| fields[index].name.qualified.as_str()),
-    );
+    // Text for the fields a format script displays, which the script is told by name.
+    let names: Vec<String> = formatted
+        .iter()
+        .map(|&index| fields[index].name.qualified.to_string())
+        .collect();
+    let answers = open
+        .view
+        .displayed_values(&open.document, names.iter().map(String::as_str));
     for (index, answer) in formatted.into_iter().zip(answers) {
         if let Some(answer) = answer {
             fields[index].displayed = Some(answer);
@@ -818,12 +819,14 @@ pub(super) fn as_displayed(open: &Open, fields: &mut [pdf_model::form::FormField
     if formatted.is_empty() {
         return;
     }
-    let answers = open.view.displayed_values(
-        &open.document,
-        formatted
-            .iter()
-            .map(|&index| fields[index].name.qualified.as_str()),
-    );
+    // Text for the fields a format script displays, which the script is told by name.
+    let names: Vec<String> = formatted
+        .iter()
+        .map(|&index| fields[index].name.qualified.to_string())
+        .collect();
+    let answers = open
+        .view
+        .displayed_values(&open.document, names.iter().map(String::as_str));
     for (index, answer) in formatted.into_iter().zip(answers) {
         if let (Some(answer), Some(shown)) = (answer, fields[index].value.as_mut()) {
             shown.text = answer;

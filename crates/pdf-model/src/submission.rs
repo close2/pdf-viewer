@@ -1301,12 +1301,9 @@ fn shown_name(document: &Document, table: &crate::view::FieldTable, qualified: &
         .get(qualified)
         .and_then(|widgets| widgets.first())
         .and_then(|widget| crate::view::alternative_name(document, *widget));
-    crate::view::FieldName {
-        qualified: qualified.to_owned(),
-        alternative,
-    }
-    .shown()
-    .to_owned()
+    // not a repair: ISO 32000-2 §14.9.3, as the doc comment says: the name shown is /TU where
+    //   there is one, else the field's own name.
+    alternative.unwrap_or_else(|| qualified.to_owned())
 }
 
 /// The fully qualified names the action selects, before `NoExport` and before values.

@@ -58,7 +58,9 @@ impl Drop for Link {
 
 impl QualifiedName {
     /// The name of a field with no named parent: its partial name alone.
-    pub(crate) fn root(partial: Arc<str>) -> Self {
+    #[must_use]
+    pub fn root(partial: impl Into<Arc<str>>) -> Self {
+        let partial = partial.into();
         let length = partial.len();
         Self(Arc::new(Link {
             parent: None,
@@ -69,7 +71,9 @@ impl QualifiedName {
     }
 
     /// The name of a child of this field whose partial name is `partial`.
-    pub(crate) fn child(&self, partial: Arc<str>) -> Self {
+    #[must_use]
+    pub fn child(&self, partial: impl Into<Arc<str>>) -> Self {
+        let partial = partial.into();
         // The PERIOD between the two, and the child's own bytes.
         let length = self
             .0
@@ -82,6 +86,25 @@ impl QualifiedName {
             depth: self.0.depth.saturating_add(1),
             length,
         }))
+    }
+
+    /// The name a text spells under §12.7.4.2, split into partial names at each PERIOD: "\[b]ecause
+    /// the PERIOD is used as a separator for fully qualified names, a partial name shall not
+    /// contain a PERIOD character".
+    ///
+    /// For a name given as text — by a host, a script, a submission's field list or a message from
+    /// another process — where no field tree says where one partial name ends. It compares, orders
+    /// and prints as `text` whichever way the text was split.
+    #[must_use]
+    pub fn parse(text: &str) -> Self {
+        let mut partials = text.split('.');
+        // not a repair: `split` yields at least one item, the whole text where it holds no
+        //   PERIOD, so the default is never taken.
+        let mut name = Self::root(partials.next().unwrap_or_default());
+        for partial in partials {
+            name = name.child(partial);
+        }
+        name
     }
 
     /// This field's own partial name, the last of the names joined.
@@ -259,6 +282,38 @@ impl PartialEq<&str> for QualifiedName {
 impl PartialEq<String> for QualifiedName {
     fn eq(&self, other: &String) -> bool {
         self.eq_text(other)
+    }
+}
+
+impl PartialEq<QualifiedName> for str {
+    fn eq(&self, other: &QualifiedName) -> bool {
+        other.eq_text(self)
+    }
+}
+
+impl PartialEq<QualifiedName> for &str {
+    fn eq(&self, other: &QualifiedName) -> bool {
+        other.eq_text(self)
+    }
+}
+
+impl PartialEq<QualifiedName> for String {
+    fn eq(&self, other: &QualifiedName) -> bool {
+        other.eq_text(self)
+    }
+}
+
+impl From<&str> for QualifiedName {
+    /// [`QualifiedName::parse`].
+    fn from(text: &str) -> Self {
+        Self::parse(text)
+    }
+}
+
+impl From<String> for QualifiedName {
+    /// [`QualifiedName::parse`].
+    fn from(text: String) -> Self {
+        Self::parse(&text)
     }
 }
 
@@ -525,5 +580,21 @@ mod tests {
         assert_eq!(table.get("a.b"), Some(&vec![widget(2), widget(3)]));
         assert_eq!(table.get("b"), Some(&vec![widget(1)]));
         assert!(table.get("a").is_none());
+    }
+
+    /// §12.7.4.2: "\[b]ecause the PERIOD is used as a separator for fully qualified names, a
+    /// partial name shall not contain a PERIOD character", so a name given as text is split at
+    /// each one; it is the same name as the tree's, however the tree's partial names lie.
+    #[test]
+    fn a_name_given_as_text_is_split_at_each_period() {
+        let parsed = QualifiedName::parse("a.b.c");
+        assert_eq!(parsed.partials(), ["a", "b", "c"]);
+        assert_eq!(parsed.partial(), "c");
+        assert_eq!(parsed, name(&["a.b", "c"]));
+        assert_eq!(QualifiedName::parse("").partials(), [""]);
+        assert_eq!(QualifiedName::parse("a.").partials(), ["a", ""]);
+        assert_eq!("a.b.c", parsed);
+        assert_eq!(parsed, "a.b.c");
+        assert_eq!(QualifiedName::root("a").child("b").to_string(), "a.b");
     }
 }

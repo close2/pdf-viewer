@@ -1049,7 +1049,7 @@ fn a_form_crosses_the_boundary_and_can_be_filled_in_through_it() {
         .expect("§12.7.5.2.3's on state");
     confined
         .handle(&Command::Edit(viewer_core::Edit::SetField {
-            field: field.name.qualified.clone(),
+            field: field.name.qualified.to_string(),
             value: pdf_model::view::Entered::Text(state),
         }))
         .expect("an edit crosses");
@@ -1112,7 +1112,7 @@ fn a_confined_host_selects_several_items_of_a_list_box() {
 
     confined
         .handle(&Command::Edit(viewer_core::Edit::SetField {
-            field: field.name.qualified.clone(),
+            field: field.name.qualified.to_string(),
             value: pdf_model::view::Entered::Chosen(vec![0, 2]),
         }))
         .expect("a selection crosses");

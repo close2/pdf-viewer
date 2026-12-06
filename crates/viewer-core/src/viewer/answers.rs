@@ -162,7 +162,9 @@ impl Viewer {
                     // The characters and whether they *are* the characters, from one reading:
                     // a host that asked twice could be told the string is the field's own after
                     // being handed the bullets. ADR 0247.
-                    let value = open.view.field_value(&open.document, &name.qualified);
+                    let value = open
+                        .view
+                        .field_value(&open.document, &name.qualified.to_string());
                     Answer::Field { name, value }
                 }),
             Query::Fields => Answer::Fields(self.form_fields(open)),

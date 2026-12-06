@@ -741,7 +741,7 @@ mod tests {
     /// A field with both of §14.9.3's names, so that a note is checked against the one it shows.
     fn named() -> FieldName {
         FieldName {
-            qualified: "form1[0].page1[0].box[0]".to_owned(),
+            qualified: "form1[0].page1[0].box[0]".into(),
             alternative: Some("Check box, unchecked".to_owned()),
         }
     }

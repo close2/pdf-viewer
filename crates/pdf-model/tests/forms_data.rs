@@ -2129,7 +2129,7 @@ fn field<'a>(
 ) -> &'a pdf_model::form::FormField {
     fields
         .iter()
-        .find(|field| field.partial == name)
+        .find(|field| field.partial() == name)
         .expect("the field is on page one")
 }
 

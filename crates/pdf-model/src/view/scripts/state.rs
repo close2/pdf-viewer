@@ -134,7 +134,28 @@ impl ViewState {
             return None;
         }
         crate::view::field_of_widget(document, widget)
-            .and_then(|(name, _)| self.script_read_only(&name.to_string()))
+            .and_then(|(name, _)| self.script_read_only_of(&name))
+    }
+
+    /// [`Self::script_read_only`] for a name the field tree holds, compared with each field a
+    /// script has set a property of rather than written out as text: a page asks this of every
+    /// field on it (ADR 4693).
+    pub(crate) fn script_read_only_of(&self, name: &crate::view::QualifiedName) -> Option<bool> {
+        self.overrides_of(name).and_then(Overrides::read_only)
+    }
+
+    /// [`Self::script_required`] for a name the field tree holds, as [`Self::script_read_only_of`].
+    pub(crate) fn script_required_of(&self, name: &crate::view::QualifiedName) -> Option<bool> {
+        self.overrides_of(name).and_then(Overrides::required)
+    }
+
+    /// The properties a script has set on the field `name` names, found by comparing it with the
+    /// names of the fields a script has touched, which are few, without making its text.
+    fn overrides_of(&self, name: &crate::view::QualifiedName) -> Option<&Overrides> {
+        self.scripting
+            .overrides
+            .iter()
+            .find_map(|(key, overrides)| name.eq_text(key).then_some(overrides))
     }
 
     /// Whether a script has set this field required (`Some(true)`), optional (`Some(false)`), or

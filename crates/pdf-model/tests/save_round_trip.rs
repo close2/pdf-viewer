@@ -343,15 +343,16 @@ fn fillable_text_field(document: &Document, pages: &Pages) -> Option<(String, us
             if field.read_only {
                 continue;
             }
+            let name = field.name.qualified.to_string();
             if let pdf_model::form::Control::Text(control) = field.control
                 && !control.password
                 && ViewState::of(document).set_field(
                     document,
-                    &field.name.qualified,
-                    &Entered::Text(witness_for(document, &field.name.qualified)),
+                    &name,
+                    &Entered::Text(witness_for(document, &name)),
                 ) > 0
             {
-                return Some((field.name.qualified, index));
+                return Some((name, index));
             }
         }
     }

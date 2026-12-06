@@ -157,7 +157,7 @@ pub(crate) fn encode_answer(answer: &Answer<'_>, marks: &Marks) -> Result<Vec<u8
         Answer::Field { name, value } => {
             writer
                 .u8(k::FIELD)
-                .str(&name.qualified)
+                .str(&name.qualified.to_string())
                 .option_str(name.alternative.as_deref());
             panels::encode_shown(&mut writer, value.as_ref());
         }
