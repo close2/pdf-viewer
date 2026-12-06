@@ -266,3 +266,23 @@ pub(crate) fn type3_text() -> Vec<u8> {
         stream("", to_unicode),
     ])
 }
+
+/// A rectangle painted under the blend mode `Multiply` (§11.3.5.2) over a filled one: ECMA-388
+/// section 18.5 composes by the painter's model alone, so RFC 0017 section 3.5's row "blend mode
+/// other than Normal" makes the overlap a fallback region the oracle draws.
+#[must_use]
+pub(crate) fn multiplied_page() -> Vec<u8> {
+    document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+         /Resources << /ExtGState << /M 4 0 R >> >> /Contents 5 0 R >>"
+            .to_owned(),
+        "<< /Type /ExtGState /BM /Multiply >>".to_owned(),
+        stream(
+            "",
+            "0.2 0.4 0.8 rg 72 500 200 120 re f \
+             /M gs 1 0.8 0 rg 172 540 200 120 re f",
+        ),
+    ])
+}

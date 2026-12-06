@@ -378,3 +378,119 @@ fn native_colour_sends_device_cmyk_under_the_stated_profile() {
         );
     }
 }
+
+/// RFC 0017 section 3.8: a job whose spool passes `--max-spool` is not started — status 6, the
+/// figure and the budget said, and nothing written — and one inside it is sent as before.
+#[test]
+fn a_package_past_max_spool_is_refused_before_it_is_sent_with_its_figure() {
+    let directory = scratch("max-spool");
+    let page = file(&directory, "page.pdf", &fixtures::vector_page());
+    let out = directory.join("page.xps").to_string_lossy().into_owned();
+    let (status, report, errors) = run(&["--max-spool", "1kB", "--dry-run", &out, &page]);
+    assert_eq!(status, 6, "{report}{errors}");
+    assert!(report.contains("past --max-spool's 1000 bytes"), "{report}");
+    assert!(!std::path::Path::new(&out).exists(), "nothing was written");
+    let (status, report, _) = run(&["--max-spool=10MiB", "--dry-run", &out, &page]);
+    assert_eq!(status, 0, "{report}");
+    assert!(
+        std::path::Path::new(&out).exists(),
+        "the package was written"
+    );
+    for size in ["0", "lots", "-5MB", "12 parsecs"] {
+        assert_eq!(
+            run(&["--max-spool", size, "--dry-run", &out, &page]).0,
+            2,
+            "{size}"
+        );
+    }
+}
+
+/// RFC 0017 section 3.8: `--no-fallback` refuses (status 5) rather than draw a region as the
+/// oracle's raster, naming each region; without it the region is drawn and said.
+#[test]
+fn no_fallback_refuses_a_region_the_oracle_would_draw_and_names_it() {
+    let directory = scratch("no-fallback");
+    let page = file(&directory, "multiply.pdf", &fixtures::multiplied_page());
+    let out = directory
+        .join("multiply.xps")
+        .to_string_lossy()
+        .into_owned();
+    let (status, report, _) = run(&["--dry-run", &out, &page]);
+    assert_eq!(status, 0, "{report}");
+    assert!(report.contains("fallback: page 1, "), "{report}");
+    assert!(report.contains("blend mode other than Normal"), "{report}");
+    std::fs::remove_file(&out).expect("the package was written");
+    let (status, report, _) = run(&["--no-fallback", "--dry-run", &out, &page]);
+    assert_eq!(status, 5, "{report}");
+    assert!(
+        report.contains("refused: fallback: page 1, ") && report.contains("--no-fallback"),
+        "{report}"
+    );
+    assert!(!std::path::Path::new(&out).exists(), "nothing was written");
+    let vector = file(&directory, "vector.pdf", &fixtures::vector_page());
+    assert_eq!(
+        run(&["--no-fallback", "--dry-run", &out, &vector]).0,
+        0,
+        "a page with no fallback prints under --no-fallback"
+    );
+}
+
+/// RFC 0017 section 4.2's `--report json`: one JSON object a document on standard output, with
+/// the printer, route, resolution, pages, predicted and sent bytes, every loss and repair, and
+/// every fallback region with its page, rectangle, construct and cost (ADR 4711's schema).
+#[test]
+fn report_json_is_one_object_a_document_holding_what_the_text_report_says() {
+    let directory = scratch("report-json");
+    let page = file(&directory, "multiply.pdf", &fixtures::multiplied_page());
+    let out = directory
+        .join("multiply.xps")
+        .to_string_lossy()
+        .into_owned();
+    let (status, report, errors) = run(&["--report", "json", "--dry-run", &out, &page]);
+    assert_eq!(status, 0, "{report}{errors}");
+    assert_eq!(report.lines().count(), 1, "{report}");
+    let job: serde_json::Value = serde_json::from_str(&report).expect("one JSON object");
+    assert_eq!(job["schema"], "quorra-print-report/1");
+    assert_eq!(job["document"], page.as_str());
+    assert_eq!(job["status"], 0);
+    assert_eq!(job["route"], "xps");
+    assert_eq!(job["pages"]["selected"], 1);
+    assert_eq!(job["pages"]["of"], 1);
+    assert_eq!(job["dpi"]["value"], 300.0);
+    let written = std::fs::metadata(&out)
+        .expect("the package was written")
+        .len();
+    assert_eq!(job["bytes"]["predicted"], written);
+    assert_eq!(job["bytes"]["sent"], written);
+    assert_eq!(job["bytes"]["max_spool"], 512_000_000_u64);
+    assert_eq!(job["dry_run"]["path"], out.as_str());
+    let fallback = &job["fallbacks"][0];
+    assert_eq!(fallback["page"], 1);
+    assert_eq!(fallback["construct"], "blend_mode");
+    assert!(
+        fallback["bytes"].as_u64().is_some_and(|bytes| bytes > 0),
+        "{fallback}"
+    );
+    assert_eq!(
+        fallback["rect"].as_array().map(Vec::len),
+        Some(4),
+        "{fallback}"
+    );
+    assert!(job["losses"].as_array().is_some_and(Vec::is_empty), "{job}");
+    let stamp = file(&directory, "stamp.pdf", &fixtures::unprintable_stamp());
+    let (status, report, _) = run(&["--report=json", "--dry-run", &out, &stamp]);
+    assert_eq!(status, 5, "{report}");
+    let job: serde_json::Value = serde_json::from_str(&report).expect("one JSON object");
+    assert_eq!(job["status"], 5);
+    assert_eq!(job["losses"][0]["page"], 1);
+    assert!(
+        job["stopped"].as_str().is_some_and(|why| !why.is_empty()),
+        "{job}"
+    );
+    assert_eq!(job["bytes"]["sent"], serde_json::Value::Null);
+    assert_eq!(
+        run(&["--report", "xml", &page]).0,
+        2,
+        "a report form not stated"
+    );
+}

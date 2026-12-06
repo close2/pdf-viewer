@@ -22,6 +22,9 @@ pdf-model.workspace = true
 pdf-render.workspace = true
 render-cpu.workspace = true
 thiserror.workspace = true
+# `--report json`'s object (RFC 0017 section 4.2, ADR 4711): the workspace's own JSON writer, so the
+# report is escaped by a writer every other JSON this tree emits is escaped by.
+serde_json.workspace = true
 
 [dev-dependencies]
 raster-compare.workspace = true

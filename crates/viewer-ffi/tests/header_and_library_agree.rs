@@ -152,7 +152,7 @@ fn every_entry_point_is_declared_once_in_the_header_and_nowhere_else() {
     let exported = exported_names();
     assert_eq!(
         exported.len(),
-        440,
+        441,
         "the count `unsafe_position.rs` also states"
     );
     let missing: Vec<&String> = exported.difference(&declared).collect();
@@ -1280,6 +1280,7 @@ fn the_print_job(expected: &mut BTreeMap<String, i64>) {
         ("QUORRA_PRINT_UNOPENED", Status::Unopened),
         ("QUORRA_PRINT_RESTRICTED", Status::Restricted),
         ("QUORRA_PRINT_REFUSED", Status::Refused),
+        ("QUORRA_PRINT_SPOOL_TOO_LARGE", Status::SpoolTooLarge),
         ("QUORRA_PRINT_UNSENT", Status::Unsent),
         ("QUORRA_PRINT_CANCELLED", Status::Cancelled),
         ("QUORRA_PRINT_NOT_BUILT", Status::NotBuilt),

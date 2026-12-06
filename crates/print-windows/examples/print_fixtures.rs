@@ -3,6 +3,9 @@
 //! whose loss it must refuse, into the directory named, from the same source the Linux tests open
 //! (`tests/support/fixtures.rs`).
 //!
+//! The page with a `Multiply` blend, whose overlap is a fallback region `--no-fallback` refuses
+//! (ADR 4710), is written beside them.
+//!
 //! ```text
 //! cargo run -p print-windows --example print_fixtures -- <directory>
 //! ```
@@ -48,11 +51,17 @@ fn main() {
         fixtures::unprintable_stamp(),
     )
     .expect("the stamp is written");
+    std::fs::write(
+        directory.join("multiplied.pdf"),
+        fixtures::multiplied_page(),
+    )
+    .expect("the multiplied page is written");
     println!(
         "filled-form.pdf holds the field values {:?}; vector-page.pdf sets {:?}; \
          type3-text.pdf shows {:?} in a Type 3 font; iccbased-colour.pdf sets {:?} in an \
          ICCBased colour; devicecmyk-intent.pdf and defaultcmyk-colour.pdf set {:?} in \
-         DeviceCMYK under a stated profile; unprintable-stamp.pdf holds a loss",
+         DeviceCMYK under a stated profile; unprintable-stamp.pdf holds a loss; multiplied.pdf \
+         holds a region --no-fallback refuses",
         fixtures::VALUES,
         fixtures::LINE,
         fixtures::TYPE3_LINE,

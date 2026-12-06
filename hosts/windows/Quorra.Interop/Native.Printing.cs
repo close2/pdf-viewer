@@ -15,6 +15,7 @@ internal static unsafe partial class Native
     internal const int QUORRA_PRINT_UNOPENED = 3;
     internal const int QUORRA_PRINT_RESTRICTED = 4;
     internal const int QUORRA_PRINT_REFUSED = 5;
+    internal const int QUORRA_PRINT_SPOOL_TOO_LARGE = 6;
     internal const int QUORRA_PRINT_UNSENT = 7;
     internal const int QUORRA_PRINT_CANCELLED = 8;
     internal const int QUORRA_PRINT_NOT_BUILT = 9;
@@ -74,6 +75,10 @@ internal static unsafe partial class Native
     [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     internal static partial int quorra_print_job_set_wait(nint job, uint seconds);
+
+    [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    internal static partial int quorra_print_job_set_max_spool(nint job, ulong bytes);
 
     [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]

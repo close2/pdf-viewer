@@ -473,7 +473,8 @@ A fallback is not a loss of content, because the oracle drew it, so it does not 
   document under `#![forbid(unsafe_code)]`; `quorra_print_job_open` takes the document's bytes
   rather than a path, each step writes the exit status through an `exit_status` out-parameter,
   `_at` is three accessors (`_kind`, `_page`, `_sentence`), the batch's C type is
-  `quorra_print_loss_batch`, and `_route`, `_scaling`, `_tray` and `_max_spool` wait for phase 3.
+  `quorra_print_loss_batch`, `_max_spool` takes bytes (ADR 4709), and `_route`, `_scaling` and
+  `_tray` wait for phase 3.
 
 ### 4.2 The command line
 
@@ -496,7 +497,7 @@ A fallback is not a loss of content, because the oracle drew it, so it does not 
 | `--max-spool SIZE` | section 3.8 |
 | `--restrictions off/warn/ask/on` | the reader's level for Table 22 bits 3 and 12 *and* for ADR 4337's losses; `ask` refuses without `--choose` |
 | `--password-stdin` | §7.6's user password, never on the command line |
-| `--report json/text` | the job's report on standard output: printer, route, DPI, pages, predicted and sent bytes, every loss and repair by name, and every fallback region with its page, rectangle, construct and cost |
+| `--report json/text` | the job's report on standard output: printer, route, DPI, pages, predicted and sent bytes, every loss and repair by name, and every fallback region with its page, rectangle, construct and cost; `json` is one object a document, ADR 4711's schema |
 | `--dry-run OUT` | writes the transport's bytes to a file instead of a queue (ADR 4340 check 3 reads it) |
 
 Exit statuses:
@@ -509,7 +510,7 @@ Exit statuses:
 | 3 | the document cannot be opened, or the password is wrong |
 | 4 | refused by a restriction |
 | 5 | refused for losses, each named |
-| 6 | the predicted spool passes `--max-spool` |
+| 6 | the predicted spool passes `--max-spool`; on the native XPS route, the package as written (ADR 4709) |
 | 7 | the printer was not found, or refused the job |
 | 8 | the dialog was cancelled |
 

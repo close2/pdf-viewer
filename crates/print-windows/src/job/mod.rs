@@ -28,12 +28,14 @@
 //! handed the package's bytes, the ticket, and names, as before (ADR 4585 point 3).
 #![forbid(unsafe_code)]
 
+mod report;
 mod steps;
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
 
 pub use print_job::job::{Level, Loss};
+pub use report::REPORT_SCHEMA;
 use viewer_core::Secret;
 
 use crate::{Duplex, Paper, Spooled};
@@ -53,8 +55,12 @@ pub enum Status {
     Unopened,
     /// 4: refused by a restriction: Table 22's, or the level `on` over a loss.
     Restricted,
-    /// 5: refused for losses, each named.
+    /// 5: refused for losses, each named, or, under [`PrintJob::set_no_fallback`], for the
+    /// regions the oracle would have drawn as a raster, each named (RFC 0017 section 3.8).
     Refused,
+    /// 6: the package passes the job's spool budget ([`PrintJob::set_max_spool`]), so it was not
+    /// started; its figure and the budget are said (RFC 0017 section 3.8, ADR 4709).
+    SpoolTooLarge,
     /// 7: the printer was not found, or refused the job, or the dry run's file was not written;
     /// under a wait, the job failed or was cancelled in the queue.
     Unsent,
@@ -77,6 +83,7 @@ impl Status {
             Self::Unopened => 3,
             Self::Restricted => 4,
             Self::Refused => 5,
+            Self::SpoolTooLarge => 6,
             Self::Unsent => 7,
             Self::Cancelled => 8,
             Self::NotBuilt => 9,
@@ -211,8 +218,21 @@ pub struct DpiOutOfRange(pub f32);
 /// past 2400 one A4 page's raster passes half a gigabyte.
 pub const DPI_RANGE: std::ops::RangeInclusive<f32> = 36.0..=2400.0;
 
+/// The spool budget a job has where none was set: RFC 0017 section 3.8's 512 MB (A1762 item 1),
+/// in decimal megabytes as [`spool_size`] reads `MB`.
+pub const DEFAULT_MAX_SPOOL: NonZeroU64 = match NonZeroU64::new(512_000_000) {
+    Some(budget) => budget,
+    // A literal 512 000 000 is not zero; the arm is written because the workspace forbids an
+    // `unwrap` outside a test even where the compiler can see through it.
+    None => NonZeroU64::MIN,
+};
+
 /// What the job was told, one setter each (RFC 0017 section 4.1's `quorra_print_job_set_*`).
 #[derive(Debug, Clone, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is one setter's yes or no, as RFC 0017 section 4.2 states the option it mirrors"
+)]
 struct Settings {
     printer: Option<String>,
     copies: Option<u32>,
@@ -226,6 +246,15 @@ struct Settings {
     wait: Option<Duration>,
     output: Output,
     interactive: bool,
+    max_spool: Option<NonZeroU64>,
+    no_fallback: bool,
+}
+
+impl Settings {
+    /// The spool budget: the setter's, else [`DEFAULT_MAX_SPOOL`].
+    fn max_spool(&self) -> NonZeroU64 {
+        self.max_spool.unwrap_or(DEFAULT_MAX_SPOOL)
+    }
 }
 
 /// One document's print job. See the module documentation for the order of its steps.
@@ -347,6 +376,21 @@ impl PrintJob {
     /// `None` returns once the spooler holds it.
     pub fn set_wait(&mut self, ceiling: Option<Duration>) {
         self.settings.wait = ceiling;
+    }
+
+    /// The spool budget in bytes (RFC 0017 section 3.8): a package past it is not started, and
+    /// the job stops with status 6, its figure and the budget said (ADR 4709). [`DEFAULT_MAX_SPOOL`]
+    /// where `None`. A package the caller takes is held to it as well, so that a dry run is the
+    /// queue's job rehearsed.
+    pub fn set_max_spool(&mut self, budget: Option<NonZeroU64>) {
+        self.settings.max_spool = budget;
+    }
+
+    /// Whether a region XPS cannot hold refuses the job (status 5, each region named) rather than
+    /// going as the oracle's raster of it (RFC 0017 section 3.8, ADR 4710); off unless a person
+    /// asks.
+    pub fn set_no_fallback(&mut self, refuse: bool) {
+        self.settings.no_fallback = refuse;
     }
 
     /// Where the package goes.
@@ -602,6 +646,30 @@ pub fn page_ranges(text: &str) -> Option<Vec<(usize, usize)>> {
             (first >= 1 && first <= last).then_some((first, last))
         })
         .collect()
+}
+
+/// A spool budget as RFC 0017 section 4.2's `--max-spool SIZE` takes it: a whole number of bytes,
+/// or one followed by `kB`, `MB` or `GB` (powers of 1000, the units section 3.8's "512 MB" is
+/// written in) or by `KiB`, `MiB` or `GiB` (powers of 1024), in any case; `None` for zero, for a
+/// size past `u64`, and for anything else (ADR 4709).
+#[must_use]
+pub fn spool_size(text: &str) -> Option<NonZeroU64> {
+    let digits = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(digits);
+    let scale: u64 = match unit.to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "kb" => 1_000,
+        "mb" => 1_000_000,
+        "gb" => 1_000_000_000,
+        "kib" => 1 << 10,
+        "mib" => 1 << 20,
+        "gib" => 1 << 30,
+        _ => return None,
+    };
+    let number: u64 = number.parse().ok()?;
+    NonZeroU64::new(number.checked_mul(scale)?)
 }
 
 /// A paper by the name RFC 0017 section 4.2's `--paper` takes, in any case.

@@ -11,7 +11,9 @@
 //! report goes to standard output; the exit status is RFC 0017 section 4.2's, and for several documents
 //! the largest of theirs. `--choose` opens the system's print dialog first (ADR 4541), `--wait`
 //! follows each job in the queue (ADR 4543), and `--password-stdin` reads §7.6's password from
-//! standard input (ADR 4544). The options RFC 0017 section 6 places in a later phase answer status
+//! standard input (ADR 4544). `--max-spool` holds the package to a budget (ADR 4709),
+//! `--no-fallback` refuses a region XPS cannot hold (ADR 4710), and `--report json` writes each
+//! document's report as one JSON object (ADR 4711). The options RFC 0017 section 6 places in a later phase answer status
 //! 9 and name the phase, rather than printing as though they had been honoured.
 //!
 //! The job is the library's (`print_windows::job`, ADR 4585), which `viewer-ffi`'s
@@ -77,23 +79,30 @@ fn main() {
     };
     let mut worst = Status::Printed;
     for file in &options.files {
-        let (lines, status) = job(file, &options, password.as_ref());
-        for line in &lines {
-            println!("{line}");
+        let (lines, status, report) = job(file, &options, password.as_ref());
+        if options.json {
+            // One object a document, one to a line (ADR 4711 point 1), so a reader of several
+            // documents' reports splits them at line ends.
+            println!("{report}");
+        } else {
+            for line in &lines {
+                println!("{line}");
+            }
+            println!("status: {}", status.code());
         }
-        println!("status: {}", status.code());
         worst = worst.max(status);
     }
     std::process::exit(worst.code());
 }
 
 /// One document's job: its file read, the library's job set from the options and run, and, under
-/// `--dry-run`, its package written to the file named. Answers the report's lines and the status.
+/// `--dry-run`, its package written to the file named. Answers the report's lines, the status,
+/// and the report as ADR 4711's object.
 fn job(
     path: &str,
     options: &Options,
     password: Option<&viewer_core::Secret>,
-) -> (Vec<String>, Status) {
+) -> (Vec<String>, Status, serde_json::Value) {
     let mut lines = vec![
         format!("document: {path}"),
         format!("confinement: {CONFINEMENT}"),
@@ -101,8 +110,10 @@ fn job(
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) => {
-            lines.push(format!("the file cannot be read: {error}"));
-            return (lines, Status::Unopened);
+            let why = format!("the file cannot be read: {error}");
+            lines.push(why.clone());
+            let report = not_run(path, Status::Unopened, &why, &lines, options);
+            return (lines, Status::Unopened, report);
         }
     };
     // The job's name in the queue is the file's, without its directory.
@@ -119,13 +130,17 @@ fn job(
     if job.set_dpi(options.dpi).is_err() {
         // `options::parse` holds `--dpi` to the same range, so this is a usage error it already
         // refused; said rather than assumed.
-        lines.push("--dpi is outside the range the job takes".to_owned());
-        return (lines, Status::Usage);
+        let why = "--dpi is outside the range the job takes";
+        lines.push(why.to_owned());
+        let report = not_run(path, Status::Usage, why, &lines, options);
+        return (lines, Status::Usage, report);
     }
     job.set_jpeg_passthrough(options.jpeg_passthrough);
     job.set_native_colour(options.native_colour);
     job.set_restrictions(options.level);
     job.set_wait(options.wait);
+    job.set_max_spool(options.max_spool);
+    job.set_no_fallback(options.no_fallback);
     if options.dry_run.is_some() {
         job.set_output(Output::Package);
     }
@@ -135,18 +150,70 @@ fn job(
     }
     let mut status = job.run();
     lines.extend_from_slice(job.report());
+    let mut dry_run = serde_json::Value::Null;
     if let (Some(out), Some(package)) = (&options.dry_run, job.package())
         && job.stop().is_none()
     {
-        match std::fs::write(out, package) {
-            Ok(()) => lines.push(format!("dry run: the package is written to {out}")),
+        let written = match std::fs::write(out, package) {
+            Ok(()) => {
+                lines.push(format!("dry run: the package is written to {out}"));
+                None
+            }
             Err(error) => {
                 lines.push(format!("dry run: {out} could not be written: {error}"));
                 status = Status::Unsent;
+                Some(error.to_string())
             }
-        }
+        };
+        dry_run = serde_json::json!({ "path": out, "error": written });
     }
-    (lines, status)
+    let mut report = job.report_json();
+    if let Some(object) = report.as_object_mut() {
+        object.insert("document".to_owned(), path.into());
+        object.insert("confinement".to_owned(), CONFINEMENT.into());
+        object.insert("dry_run".to_owned(), dry_run);
+        // The program's status, which a dry run's unwritten file makes 7 after the job's own.
+        object.insert("status".to_owned(), status.code().into());
+        object.insert("lines".to_owned(), lines.clone().into());
+    }
+    (lines, status, report)
+}
+
+/// ADR 4711's object for a job that never ran — its file not read, or a setting it refused:
+/// every field the schema states, those only a run knows `null` or empty.
+fn not_run(
+    path: &str,
+    status: Status,
+    why: &str,
+    lines: &[String],
+    options: &Options,
+) -> serde_json::Value {
+    serde_json::json!({
+        "schema": print_windows::job::REPORT_SCHEMA,
+        "status": status.code(),
+        "stage": "stopped",
+        "stopped": why,
+        "printer": options.printer,
+        "route": "xps",
+        "dpi": null,
+        "pages": null,
+        "bytes": {
+            "predicted": null,
+            "sent": null,
+            "max_spool": options
+                .max_spool
+                .unwrap_or(print_windows::job::DEFAULT_MAX_SPOOL)
+                .get(),
+        },
+        "losses": [],
+        "restrictions": [],
+        "notes": [],
+        "fallbacks": [],
+        "lines": lines,
+        "document": path,
+        "confinement": CONFINEMENT,
+        "dry_run": null,
+    })
 }
 
 /// §7.6.4.1's password, the first line of standard input without its line ending, read once for
