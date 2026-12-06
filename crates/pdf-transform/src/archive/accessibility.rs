@@ -162,6 +162,7 @@ pub(super) fn bearing(rewrite: Rewrite, photographed: bool) -> Option<Unshown> {
         // same value (ADR 4610).
         Rewrite::IdentificationSchema
         | Rewrite::OneItemArrayOrdered
+        | Rewrite::DateZoneInOneFormat
         | Rewrite::MetadataStreamType
         | Rewrite::ExtensionSchemaPrefixes
         | Rewrite::ExtensionSchemaDescribed

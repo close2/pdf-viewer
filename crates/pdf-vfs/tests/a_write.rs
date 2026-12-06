@@ -321,6 +321,43 @@ fn info_json_reads_a_pdf_2_0_files_title_from_its_packet_and_writing_it_back_lea
     assert!(packet.contains("A new title"), "{packet}");
 }
 
+/// The title a person types into `meta/info.json` is stated in the language the host says its
+/// person types in (ADR 4603, ADR 4719): ISO 16684-1 section 8.2.2.4's shape, the language beside
+/// `x-default`, and with no setting no language is written, because nothing else here knows it.
+#[test]
+fn a_title_written_through_the_mount_is_stated_in_the_hosts_language_and_only_there() {
+    let changed = |vfs: &Vfs| {
+        let text = String::from_utf8(read(vfs, "/meta/info.json")).expect("UTF-8");
+        text.replace("The packet's title", "Ein neuer Titel")
+    };
+    let backing = Arc::new(MemoryBacking::new("titled.pdf", titled_in_its_packet()));
+    let vfs = Vfs::new(
+        Box::new(SharedBacking(Arc::clone(&backing))),
+        Box::new(InProcessWorkers),
+        Config {
+            language: Some(String::from("de-AT")),
+            ..Config::default()
+        },
+    );
+    vfs.write("/meta/info.json", changed(&vfs).as_bytes())
+        .expect("set");
+    let packet = String::from_utf8(packet_on_disk(&backing)).expect("an XMP packet is text");
+    assert!(
+        packet.contains("xml:lang=\"de-AT\">Ein neuer Titel<"),
+        "the host's language beside x-default: {packet}"
+    );
+
+    let (backing, vfs) = mounted_bytes("titled.pdf", titled_in_its_packet());
+    vfs.write("/meta/info.json", changed(&vfs).as_bytes())
+        .expect("set");
+    let packet = String::from_utf8(packet_on_disk(&backing)).expect("an XMP packet is text");
+    assert!(packet.contains("Ein neuer Titel"), "{packet}");
+    assert!(
+        !packet.contains("de-AT"),
+        "no setting, no language: {packet}"
+    );
+}
+
 /// A file this file is not: refused by name rather than coerced into an entry.
 #[test]
 fn a_meta_info_file_that_is_not_one_is_refused() {

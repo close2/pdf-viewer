@@ -989,6 +989,64 @@ pub fn one_item_bag_as_seq(bytes: &[u8], property: &Name) -> Result<Vec<u8>, Wri
     Ok(out.into_bytes())
 }
 
+/// `bytes` with the simple value of `property` replaced by what `restate` returns for it, wherever
+/// it returns something, and every other byte of the packet unchanged.
+///
+/// The property is found as [`remove_items`] finds one, directly inside an `rdf:Description`, or
+/// as an attribute of one (ISO 16684-1 section 7.5's two spellings of a simple value). `restate`
+/// is given the value as the packet writes it, and a value holding a reference or markup is not
+/// offered at all: its written form is not the value, and a restatement written over it would
+/// have to be escaped back by rules this writer does not apply. A restatement holding a character
+/// that would need escaping is not written either. What a restatement may change is the caller's
+/// to decide; this writer decides only where the value is (ADR 4717).
+///
+/// # Errors
+///
+/// [`WriteError`], every variant of which leaves the packet untouched. A property that is absent,
+/// or holds an array or a structure, comes back unchanged; the caller reads the result back.
+pub fn restate_simple_value(
+    bytes: &[u8],
+    property: &Name,
+    restate: impl Fn(&str) -> Option<String>,
+) -> Result<Vec<u8>, WriteError> {
+    if bytes.len() > MAX_BYTES {
+        return Err(WriteError::TooLarge { bytes: bytes.len() });
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| WriteError::NotUtf8)?;
+    let edit = Editor::run(
+        text,
+        Cut::Items {
+            property,
+            positions: &[],
+        },
+    )?;
+    let mut values = edit.values;
+    values.sort_unstable();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0usize;
+    for (from, to) in values {
+        // not a repair: slice bounds of a span this program's tokenizer found in the text, not a
+        // value the file states.
+        let written = text.get(from..to).unwrap_or_default();
+        if from < copied || written.contains(['&', '<', '>']) {
+            continue;
+        }
+        let Some(restated) =
+            restate(written).filter(|restated| !restated.contains(['&', '<', '>', '"', '\'']))
+        else {
+            continue;
+        };
+        // not a repair: a slice bound of a position this program found in the text, not a value
+        // the file states.
+        out.push_str(text.get(copied..from).unwrap_or_default());
+        out.push_str(&restated);
+        copied = to;
+    }
+    // not a repair: the same, from the last position found to the packet's end.
+    out.push_str(text.get(copied..).unwrap_or_default());
+    Ok(out.into_bytes())
+}
+
 /// One namespace, and the prefix a standard requires a packet to spell it with.
 ///
 /// A prefix is usually not a name — this module's own opening says so — and this type is for the
@@ -2496,6 +2554,10 @@ struct Editor {
     history_elements: usize,
     /// The arrays the property [`Cut::Items`] names holds, each closed by a tag of its own.
     arrays: Vec<ArraySpan>,
+    /// Where each text the property [`Cut::Items`] names holds directly begins and ends, and the
+    /// value of each attribute stating it on a description: ISO 16684-1 section 7.5's two
+    /// spellings of a simple value, which [`restate_simple_value`] may rewrite.
+    values: Vec<(usize, usize)>,
 }
 
 impl Editor {
@@ -2510,6 +2572,7 @@ impl Editor {
             history_seq_end: None,
             history_elements: 0,
             arrays: Vec::new(),
+            values: Vec::new(),
         };
         // An element's own prefix may be bound by an attribute of that same element, so nothing
         // is resolved until the element's attributes have all arrived — [`Reader::run`] takes
@@ -2517,6 +2580,7 @@ impl Editor {
         let mut pending: Option<(String, String, usize)> = None;
         let mut local_at = 0usize;
         let mut attributes: Vec<(String, String, String, usize, usize)> = Vec::new();
+        let mut attribute_values: Vec<(usize, usize)> = Vec::new();
         for token in xmlparser::Tokenizer::from(text) {
             let token = token.map_err(|error| WriteError::Malformed {
                 detail: error.to_string(),
@@ -2530,23 +2594,37 @@ impl Editor {
                     pending = Some((prefix.to_string(), local.to_string(), span.start()));
                     local_at = local.start();
                     attributes.clear();
+                    attribute_values.clear();
                 }
                 xmlparser::Token::Attribute {
                     prefix,
                     local,
                     value,
                     span,
-                } => attributes.push((
-                    prefix.to_string(),
-                    local.to_string(),
-                    value.to_string(),
-                    span.start(),
-                    span.end(),
-                )),
+                } => {
+                    attributes.push((
+                        prefix.to_string(),
+                        local.to_string(),
+                        value.to_string(),
+                        span.start(),
+                        span.end(),
+                    ));
+                    attribute_values.push((value.start(), value.end()));
+                }
+                xmlparser::Token::Text { text } => {
+                    if editor
+                        .stack
+                        .last()
+                        .is_some_and(|opened| opened.landmark == Landmark::ItemsProperty)
+                    {
+                        editor.values.push((text.start(), text.end()));
+                    }
+                }
                 xmlparser::Token::ElementEnd { end, span } => match end {
                     xmlparser::ElementEnd::Open => {
                         let Some(open) = pending.take() else { continue };
                         editor.open(&open, &attributes, cut)?;
+                        editor.attribute_values(&attributes, &attribute_values, cut);
                         if let Some(opened) = editor.stack.last_mut()
                             && opened.landmark == Landmark::ItemsArray
                         {
@@ -2557,6 +2635,7 @@ impl Editor {
                         let Some(open) = pending.take() else { continue };
                         let tag = (open.0.clone(), open.1.clone());
                         editor.open(&open, &attributes, cut)?;
+                        editor.attribute_values(&attributes, &attribute_values, cut);
                         // A self-closing element has no inside, so an `rdf:RDF` written this way
                         // is not a place a description can go: `closed` is told so.
                         editor.close(&tag, span.end(), None, None)?;
@@ -2576,6 +2655,36 @@ impl Editor {
         }
         editor.deletions.sort_unstable();
         Ok(editor)
+    }
+
+    /// Records the value of each attribute of the element just opened that states the property
+    /// [`Cut::Items`] names, where that element is a description: section 7.5's attribute
+    /// spelling of a simple value. Asked after [`Self::open`], so the element's own bindings
+    /// resolve its attributes' prefixes.
+    fn attribute_values(
+        &mut self,
+        attributes: &[(String, String, String, usize, usize)],
+        spans: &[(usize, usize)],
+        cut: Cut<'_>,
+    ) {
+        let Cut::Items { property, .. } = cut else {
+            return;
+        };
+        if self
+            .stack
+            .last()
+            .is_none_or(|opened| opened.landmark != Landmark::Description)
+        {
+            return;
+        }
+        for ((prefix, local, ..), span) in attributes.iter().zip(spans) {
+            if !prefix.is_empty()
+                && *local == property.local
+                && self.namespace(prefix) == property.namespace
+            {
+                self.values.push(*span);
+            }
+        }
     }
 
     /// Resolves a prefix against the bindings in scope, innermost first.
@@ -3592,7 +3701,8 @@ mod tests {
         DC, EXTENSION, Event, Form, Name, PDF, PropertyDescription, RDF, RESOURCE_EVENT,
         RequiredPrefix, Schema, SchemaDescription, Supplement, Value, WriteError, XMP, XMP_MM, Xmp,
         XmpError, describe, empty_packet, instant, one_item_bag_as_seq, packet, record, remove,
-        remove_items, remove_stray_character_data, respell, restate, spelled_date, supplement,
+        remove_items, remove_stray_character_data, respell, restate, restate_simple_value,
+        spelled_date, supplement,
     };
     use super::{
         EXTENSION_FIELD, EXTENSION_SCHEMA, EXTENSION_TYPE, FieldDescription, describe_fields,
@@ -4114,6 +4224,52 @@ mod tests {
             THREE_ITEMS,
             "three items have no order of their own, and the one-item bag inside the first is a \
              field of that item rather than the property"
+        );
+    }
+
+    /// ADR 4717: a simple value is restated where it is written, in either of section 7.5's
+    /// spellings; the same local name in another namespace, a value the closure declines, and a
+    /// value written with a reference are left byte for byte.
+    #[test]
+    fn a_simple_value_is_restated_in_either_spelling_and_nothing_else_moves() {
+        let modify = Name {
+            namespace: XMP.to_owned(),
+            local: "ModifyDate".to_owned(),
+        };
+        let packet: &[u8] = br#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:o="urn:other">
+<xmp:ModifyDate>2025-01-15T02:23:57+0100</xmp:ModifyDate>
+<o:ModifyDate>2025-01-15T02:23:57+0100</o:ModifyDate>
+</rdf:Description>
+<rdf:Description rdf:about="" xmlns:x2="http://ns.adobe.com/xap/1.0/" x2:ModifyDate="2025-01-16T00:00:00+0100"/>
+<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/">
+<xmp:ModifyDate>2025&#45;01-17T00:00:00+0100</xmp:ModifyDate>
+</rdf:Description>
+</rdf:RDF>"#;
+        let colon = |value: &str| value.strip_suffix("00").map(|head| format!("{head}:00"));
+        let after =
+            restate_simple_value(packet, &modify, colon).expect("a packet this writer edits");
+        let text = String::from_utf8_lossy(&after);
+        assert!(
+            text.contains("<xmp:ModifyDate>2025-01-15T02:23:57+01:00</xmp:ModifyDate>"),
+            "{text}"
+        );
+        assert!(
+            text.contains(r#"x2:ModifyDate="2025-01-16T00:00:00+01:00""#),
+            "the attribute spelling, under another prefix for the same namespace: {text}"
+        );
+        assert!(
+            text.contains("<o:ModifyDate>2025-01-15T02:23:57+0100</o:ModifyDate>"),
+            "another namespace's property of the same local name stays: {text}"
+        );
+        assert!(
+            text.contains("2025&#45;01-17T00:00:00+0100"),
+            "a value written with a reference is not offered: {text}"
+        );
+        assert_eq!(
+            restate_simple_value(packet, &modify, |_| None).expect("editable"),
+            packet,
+            "a value the closure declines is left as it was"
         );
     }
 

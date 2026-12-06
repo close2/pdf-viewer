@@ -1053,6 +1053,11 @@ pub struct Conversion {
     /// way. With those three a user can put the property back by hand, or go back to the source
     /// and correct it there.
     pub removed: Vec<MisusedProperty>,
+    /// Every metadata property this conversion restated rather than removed, with the value the
+    /// producer wrote and why its schema did not admit it as written: an unordered array of one
+    /// item (ADR 4610) or a date's difference from UTC in the other format (ADR 4717). Nothing is
+    /// lost, and the list is what lets a reader see the spelling the producer chose.
+    pub restated_properties: Vec<MisusedProperty>,
     /// Every metadata stream whose packet this conversion replaced with one of its own.
     ///
     /// The same obligation the list above carries, for the same reason: a packet this tree
@@ -1457,6 +1462,15 @@ impl Conversion {
             (
                 "removed_metadata_properties".to_owned(),
                 Value::Array(self.removed.iter().map(removed_to_json).collect()),
+            ),
+            (
+                "restated_metadata_properties".to_owned(),
+                Value::Array(
+                    self.restated_properties
+                        .iter()
+                        .map(removed_to_json)
+                        .collect(),
+                ),
             ),
             (
                 "removed_annotations".to_owned(),

@@ -606,6 +606,11 @@ the value is not one the schema describes.
   one) does not reach it: nothing about the value is chosen. Where every property the subclause
   failed at is of this kind, the row is mechanical and needs nobody's authorisation; an array of
   two or more items keeps the removal, because ordering them would state an order nobody wrote.
+- **A date whose difference from UTC alone is in the other format is restated** (ADR 4717).
+  `2025-01-15T02:23:57+0100` names one instant — the basic `±hhmm` is hours then minutes, as the
+  extended `±hh:mm` is — and only the working draft's one-format rule refuses it; the colon writes
+  the same instant in its date's and time's format. A basic date or time beside extended elements
+  keeps the removal. Every restated property is listed in the report with the producer's value.
 
 ---
 
@@ -1187,6 +1192,12 @@ is here so the decision is visible rather than buried.
 must be written with a `%PDF-1.n` header (§6.1.2), which means every PDF 2.0-only construct in it
 is either translated or is a **Refuse**. That is the mirror of this section and is the reason
 PDF/A-4 is the natural target for anything recent.
+
+What the converter will translate, and in which order, is ADR 4718: over the PDF/UA samples, the
+only constructs PDF 2.0 added that occur are the header, the catalog's `/Version` and the structure
+namespaces, and each has a restatement in ISO 32000-1's terms except a structure type no mapping
+in the file reaches. None is built until a survey can say that nothing else in the file is PDF
+2.0's; until then the refusal stands.
 
 ---
 

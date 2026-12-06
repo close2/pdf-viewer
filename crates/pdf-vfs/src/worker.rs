@@ -138,6 +138,9 @@ pub enum Query {
     SetInformation {
         /// The file the caller wrote.
         json: Vec<u8>,
+        /// The language the person typed it in, from the host's setting ([`crate::Config`]'s
+        /// `language`); `None` states none (ADR 4603).
+        language: Option<String>,
     },
     /// **Would this operation be restricted, and why** — the first of ADR 0874's two round
     /// trips, and the only query here that changes nothing and reads no page.
@@ -943,13 +946,19 @@ impl InProcess {
                 )?;
                 written(report, files)
             }
-            Query::SetInformation { json } => self.amend(
-                update::Edit::SetInformation {
-                    entries: information_entries(json)?,
-                },
-                None,
-                level,
-            ),
+            Query::SetInformation { json, language } => {
+                let entries = information_entries(json)?;
+                // The host's setting is the only source of a language here (ADR 4603), so an
+                // edit with none states none rather than one this worker chose.
+                let edit = match language {
+                    Some(language) => update::Edit::SetInformationIn {
+                        entries,
+                        language: language.clone(),
+                    },
+                    None => update::Edit::SetInformation { entries },
+                };
+                self.amend(edit, None, level)
+            }
             // Every question about the document is `Worker::ask`'s, which is this function's one
             // caller; naming them keeps the wire's own property — nothing is dropped in silence.
             Query::PageCount

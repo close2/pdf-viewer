@@ -86,6 +86,7 @@ fn every_question() -> Vec<Query> {
     });
     questions.push(Query::SetInformation {
         json: br#"{"title": "set across the boundary"}"#.to_vec(),
+        language: Some(String::from("en-GB")),
     });
     // A place past the end of the inventory: the refusal has to cross as the same refusal.
     questions.push(Query::Detach { ordinal: 9999 });

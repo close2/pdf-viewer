@@ -239,6 +239,9 @@ pub(super) struct Cleaned {
     /// Every property restated as the ordered array of one item its schema defines rather than
     /// removed ([`Rewrite::OneItemArrayOrdered`]), for the report.
     pub(super) restated: Vec<MisusedProperty>,
+    /// Every date restated with its difference from UTC in the format of the rest of its
+    /// expression rather than removed ([`Rewrite::DateZoneInOneFormat`]), for the report.
+    pub(super) dates: Vec<MisusedProperty>,
     /// How many streams the requirement failed at carry a fresh packet instead, which states no
     /// property and so none outside its schema.
     pub(super) replaced: usize,
@@ -254,7 +257,9 @@ impl Cleaned {
     /// Whether every property the requirement failed at was restated and none cut or replaced,
     /// so that the restatement meets the requirement and nothing is lost (ADR 4610).
     pub(in crate::archive) fn only_restated(&self) -> bool {
-        self.removed.is_empty() && self.replaced == 0 && !self.restated.is_empty()
+        self.removed.is_empty()
+            && self.replaced == 0
+            && !(self.restated.is_empty() && self.dates.is_empty())
     }
 }
 
@@ -2150,9 +2155,9 @@ impl Prepared {
             Rewrite::MarkInfo => self.structure.as_ref().err().copied(),
             Rewrite::ParentTreeRebuilt => self.parent_tree.as_ref().err().copied(),
             Rewrite::ToUnicode => self.to_unicode.as_ref().err().copied(),
-            Rewrite::PropertyOutsideItsSchema | Rewrite::OneItemArrayOrdered => {
-                self.properties.as_ref().err().copied()
-            }
+            Rewrite::PropertyOutsideItsSchema
+            | Rewrite::OneItemArrayOrdered
+            | Rewrite::DateZoneInOneFormat => self.properties.as_ref().err().copied(),
             Rewrite::FreshMetadataPacket => self.fresh.as_ref().err().copied(),
             Rewrite::AmendmentIdentifierRemoved => self.amended.as_ref().err().copied(),
             Rewrite::ExtensionSchemaDescribed => self.described.as_ref().err().copied(),
