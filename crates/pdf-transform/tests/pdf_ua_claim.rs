@@ -757,6 +757,117 @@ fn a_deleted_page_takes_its_structure_out_and_keeps_the_claim() {
     }
 }
 
+/// A fixture whose page 1 holds a `Table` in place of its `P`, and whose page 2 holds its `P` or,
+/// where `second_row_on_page_two`, the table's second row.
+///
+/// The table is regular (ISO 14289-2 section 8.2.5.26): its first row holds a cell spanning both
+/// rows (ISO 32000-2 Table 385's `/RowSpan`) and an empty cell, its second row one cell, which the
+/// span puts in the second column. Where the second row is on page 2 the spanning cell holds page
+/// 1's marked content; otherwise it is empty, as veraPDF's 7.2-t15-pass-a's is, and the second row
+/// holds page 1's marked content.
+fn tabled(part: Part, second_row_on_page_two: bool) -> Vec<u8> {
+    let spanning = if second_row_on_page_two {
+        "/Pg 3 0 R /K 0 "
+    } else {
+        ""
+    };
+    let (row_page, document_kids, entries) = if second_row_on_page_two {
+        ("4", "[8 0 R]", "0 [16 0 R] 1 [19 0 R]")
+    } else {
+        ("3", "[8 0 R 13 0 R]", "0 [19 0 R] 1 [13 0 R]")
+    };
+    let extra = [
+        format!("<< /Type /StructElem /S /TD /P 17 0 R {spanning}/A << /O /Table /RowSpan 2 >> >>"),
+        "<< /Type /StructElem /S /TR /P 8 0 R /K [16 0 R 20 0 R] >>".to_owned(),
+        "<< /Type /StructElem /S /TR /P 8 0 R /K 19 0 R >>".to_owned(),
+        format!("<< /Type /StructElem /S /TD /P 18 0 R /Pg {row_page} 0 R /K 0 >>"),
+        "<< /Type /StructElem /S /TD /P 17 0 R >>".to_owned(),
+    ];
+    let bytes = build_with(part, ("", "en", "P", Marks::Text), REDACT, &extra);
+    let text = String::from_utf8(bytes).expect("the fixture is text");
+    let text = text
+        .replacen(
+            "/S /P /P 7 0 R /Pg 3 0 R /K 0 >>",
+            "/S /Table /P 7 0 R /K [17 0 R 18 0 R] >>",
+            1,
+        )
+        .replacen("/K [8 0 R 13 0 R] >>", &format!("/K {document_kids} >>"), 1)
+        .replacen(
+            "/Nums [0 [8 0 R] 1 [13 0 R]]",
+            &format!("/Nums [{entries}]"),
+            1,
+        );
+    with_offsets(&text)
+}
+
+/// A replaced or deleted page that held a whole table takes the table with it, the empty cell
+/// that spanned its rows included, so no row span is left reaching past the rows that remain (ADR
+/// 4681; veraPDF's 7.2-t15-pass-a and 8.2.5.26-t01-pass-a over `update ReplacePage` were the
+/// cases).
+#[test]
+fn a_table_whose_page_goes_leaves_no_cell_behind() {
+    for part in [Part::One, Part::Two] {
+        let bytes = tabled(part, false);
+        let source = Document::open(bytes.clone()).expect("it opens");
+        let claim = Claim::of(&source).expect("it claims");
+        assert_eq!(
+            pdfua::check(&source, &claim),
+            Vec::new(),
+            "{}",
+            claim.name()
+        );
+        for (name, second) in [("update ReplacePage", true), ("update DeletePage", false)] {
+            let (report, outputs) = run(&bytes, &operation(name), second).expect("it updates");
+            let output = kept(&report, &outputs[0].1);
+            let tree = pdf_model::structure::Tree::of(&output).expect("a tree");
+            let spanning = tree
+                .walk(&output)
+                .items
+                .into_iter()
+                .filter(|(_, child)| {
+                    matches!(child, pdf_model::structure::Child::Element(element)
+                        if element.get("A").is_some())
+                })
+                .count();
+            assert_eq!(
+                spanning,
+                usize::from(second),
+                "{name}: the only spanning cell left is the one carried in"
+            );
+        }
+    }
+}
+
+/// A page that held one row of a table spanning two pages leaves a cell whose row span reaches
+/// the row that went. Rewriting the producer's `/RowSpan` would state a table the producer did
+/// not, so the claim goes, with the loss named (ADR 4681).
+#[test]
+fn a_table_cut_by_a_deleted_page_takes_the_claim() {
+    for part in [Part::One, Part::Two] {
+        let bytes = tabled(part, true);
+        let source = Document::open(bytes.clone()).expect("it opens");
+        let claim = Claim::of(&source).expect("it claims");
+        assert_eq!(
+            pdfua::check(&source, &claim),
+            Vec::new(),
+            "{}",
+            claim.name()
+        );
+        let plan = Plan::Update(UpdatePlan {
+            source: 0,
+            edit: Edit::DeletePage { page: 2 },
+            names: "out.pdf".parse().expect("a pattern"),
+        });
+        let (report, _) = run(&bytes, &plan, false).expect("it deletes");
+        assert!(
+            matches!(settlement_of(&report, "out.pdf"), Settlement::Removed { because, .. }
+                if because == &[Unshown::TableCut]),
+            "{:?}",
+            report.accessibility
+        );
+    }
+}
+
 /// Runs `plan` over two different documents, `first` as source 0 and `second` as source 1.
 fn run_two(first: &[u8], second: &[u8], plan: &Plan) -> (Report, Outputs) {
     let sinks = MemorySinks::new();

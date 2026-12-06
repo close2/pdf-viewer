@@ -249,6 +249,16 @@ pub enum Unshown {
          (ISO 14289-1 7.2, ISO 14289-2 8.4.4)"
     )]
     LanguageUndetermined,
+    /// A page was taken out that held some of a table's rows and not all, and the rows left do not
+    /// lay out as a table where the source's did ([`table_breaches`]): a cell's `/RowSpan` reaches
+    /// a row that went, or a cell of a row that went spanned rows that stay. ISO 32000-1 Table 349
+    /// makes `/RowSpan` the number of rows of the enclosing table the cell spans, and rewriting it
+    /// would state a table its producer did not (ADR 4681).
+    #[error(
+        "a page was taken out that held part of a table, and the rows left do not lay out as a \
+         table (ISO 32000-1 Tables 337 and 349, ISO 14289-2 8.2.5.26)"
+    )]
+    TableCut,
 }
 
 /// Whether text a writer adds without a language of its own would have none: the catalog states
@@ -692,6 +702,22 @@ pub enum Unmet {
         /// The entry it lacks.
         entry: &'static str,
     },
+}
+
+/// Every breach of a table's grid that `part` asks of `document`'s structure tree, each kind once
+/// (ADR 4651): the reading [`check`] makes of tables, asked alone by a writer that changed a table's
+/// rows and must show it kept the part (ADR 4681).
+#[must_use]
+pub fn table_breaches(document: &Document, part: u32) -> Vec<TableBreach> {
+    let mut unmet = Vec::new();
+    tables::tables(document, part, &mut unmet);
+    unmet
+        .into_iter()
+        .filter_map(|unmet| match unmet {
+            Unmet::Table { breach } => Some(breach),
+            _ => None,
+        })
+        .collect()
 }
 
 /// What of `claim`'s part this module's reading finds unmet in `document`; empty where it finds
