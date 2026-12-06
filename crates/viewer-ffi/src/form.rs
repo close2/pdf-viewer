@@ -27,6 +27,9 @@
 //! with nothing in it answers the empty string. A host deciding where to send the keyboard needs
 //! exactly that distinction, and folding them together is the silence trap 5 is about.
 
+use std::sync::OnceLock;
+
+use pdf_model::view::{FieldName, NameLinks};
 use viewer_core::{FormField, FormWidget};
 use viewer_host::control_kind;
 
@@ -88,21 +91,38 @@ pub struct PlacedWidget {
 }
 
 /// §12.7's fields on the page being shown, owned.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// **A field's name is held as the field tree links it, and its text is made when a caller asks**
+/// (ADR 4741). §12.7.4.2 forms a name by appending a partial name to the parent's, and written out
+/// for every field of a page a chain `d` deep is `d²/2` partial names — review 2496's B01 page of
+/// 4096 fields, each `/T` one 64 KiB string, about 512 GiB. So the qualified text is made for the
+/// field a caller names, once, and [`Self::name_link`], [`Self::link`] and [`Self::partial`] hand a
+/// caller that wants every field's name the same links: each a parent and a partial name, each
+/// partial name's text once.
+#[derive(Debug, Clone)]
 pub struct Form {
     /// One entry per field, in the `/Annots` order `pdf_model::form::fields` answers in.
     fields: Vec<Entry>,
+    /// Every field's name as links, parents first.
+    links: NameLinks,
+}
+
+impl PartialEq for Form {
+    /// The fields, which the links are made from.
+    fn eq(&self, other: &Self) -> bool {
+        self.fields == other.fields
+    }
 }
 
 /// One field.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 struct Entry {
-    /// §12.7.4.2's fully qualified name.
-    qualified: String,
-    /// What §14.9.3 requires a user interface to show.
-    shown: String,
-    /// Table 226's `/T`.
-    partial: String,
+    /// §12.7.4.2's fully qualified name, and Table 226's `/TU` where the field states one.
+    name: FieldName,
+    /// The qualified name's text, made the first time a caller asks for it.
+    qualified: OnceLock<String>,
+    /// The index of the name's own link in [`Form::links`].
+    link: usize,
     /// Which platform control it is.
     kind: ControlKind,
     /// Every boolean of Tables 227, 229, 231 and 233 that crosses, as one word.
@@ -149,8 +169,13 @@ impl Form {
     /// Flattens what [`viewer_core::Answer::Fields`] answered with.
     #[must_use]
     pub fn of(fields: &[FormField]) -> Self {
+        let mut links = NameLinks::new();
         Self {
-            fields: fields.iter().map(Entry::of).collect(),
+            fields: fields
+                .iter()
+                .map(|field| Entry::of(field, links.place(&field.name.qualified)))
+                .collect(),
+            links,
         }
     }
 
@@ -168,6 +193,9 @@ impl Form {
 
     /// One of the three names a field carries.
     ///
+    /// The qualified name's text is made on the first call that asks for it — or for the shown
+    /// name of a field with no `/TU`, which is the same text — and kept for the next.
+    ///
     /// # Errors
     ///
     /// [`Status::OutOfRange`] where there is no such field, [`Status::WrongKind`] for a `which`
@@ -175,11 +203,53 @@ impl Form {
     pub fn name(&self, field: usize, which: TextKind) -> Result<&str, Status> {
         let entry = self.fields.get(field).ok_or(Status::OutOfRange)?;
         Ok(match which {
-            TextKind::Qualified => entry.qualified.as_str(),
-            TextKind::Shown => entry.shown.as_str(),
-            TextKind::Partial => entry.partial.as_str(),
+            TextKind::Qualified => entry.qualified_text(),
+            // ISO 32000-2 §14.9.3: `/TU`, where there is one, is the name a user interface shows.
+            TextKind::Shown => match entry.name.alternative.as_deref() {
+                Some(alternative) => alternative,
+                None => entry.qualified_text(),
+            },
+            TextKind::Partial => entry.name.qualified.partial(),
             TextKind::Label | TextKind::Export => return Err(Status::WrongKind),
         })
+    }
+
+    /// The index of the field's name's own link among [`Self::links_len`]'s.
+    ///
+    /// # Errors
+    ///
+    /// [`Status::OutOfRange`] where there is no such field.
+    pub fn name_link(&self, field: usize) -> Result<usize, Status> {
+        self.fields
+            .get(field)
+            .map(|entry| entry.link)
+            .ok_or(Status::OutOfRange)
+    }
+
+    /// How many links the fields' names hold: one for each distinct field or ancestor named.
+    #[must_use]
+    pub fn links_len(&self) -> usize {
+        self.links.len()
+    }
+
+    /// One link: its parent's link, `None` for a name with no named parent and always below
+    /// `link` otherwise, and its partial name's index for [`Self::partial`].
+    ///
+    /// # Errors
+    ///
+    /// [`Status::OutOfRange`] where there is no such link.
+    pub fn link(&self, link: usize) -> Result<(Option<usize>, usize), Status> {
+        self.links.link(link).ok_or(Status::OutOfRange)
+    }
+
+    /// One partial name's text, Table 226's `/T` whole; partial names the fields share are one
+    /// index.
+    ///
+    /// # Errors
+    ///
+    /// [`Status::OutOfRange`] where there is no such partial name.
+    pub fn partial(&self, partial: usize) -> Result<&str, Status> {
+        self.links.partial(partial).ok_or(Status::OutOfRange)
     }
 
     /// Which control the field is, and every boolean that decides how it is built.
@@ -343,14 +413,34 @@ impl Form {
     }
 }
 
+impl PartialEq for Entry {
+    /// Everything but the qualified name's text, which is the name's and made on demand.
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.kind == other.kind
+            && self.flags == other.flags
+            && self.value == other.value
+            && self.displayed == other.displayed
+            && self.limits == other.limits
+            && self.options == other.options
+            && self.widgets == other.widgets
+    }
+}
+
 impl Entry {
-    /// One field of the answer.
-    fn of(field: &FormField) -> Self {
+    /// The qualified name's text, made on the first call.
+    fn qualified_text(&self) -> &str {
+        self.qualified
+            .get_or_init(|| self.name.qualified.to_string())
+    }
+
+    /// One field of the answer, whose name is the link at `link`.
+    fn of(field: &FormField, link: usize) -> Self {
         let control = &field.control;
         Self {
-            qualified: field.name.qualified.to_string(),
-            shown: field.name.shown().into_owned(),
-            partial: field.partial().to_owned(),
+            name: field.name.clone(),
+            qualified: OnceLock::new(),
+            link,
             kind: ControlKind::of(&control_kind(control)),
             flags: flags_of(field),
             value: field.value.as_ref().map(|shown| shown.text.clone()),

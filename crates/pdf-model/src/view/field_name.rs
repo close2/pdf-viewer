@@ -15,6 +15,7 @@
 //! builds these names is bounded by the file's own objects (ADR 2448).
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -335,6 +336,211 @@ impl fmt::Debug for QualifiedName {
     }
 }
 
+/// Names written as links, each link and each partial name once: what a process boundary carries
+/// in place of a list of names' texts (ADR 4741).
+///
+/// A list of fields that each name themselves by joining every ancestor's partial name, written
+/// out as text, holds `d²/2` partial names for a chain `d` deep — and B01's chain of 4096 fields,
+/// each `/T` one 64 KiB string, about 512 GiB of them. Written as this table, it holds one link a
+/// field and one copy of each partial name the names share: [`Self::place`] gives every link an
+/// index after its parent's, so a reader rebuilds each name from names it has already rebuilt.
+///
+/// A link is recognised by its own address and a partial name by its text's, which is what the
+/// field tree shares (`field_tree`'s memo hands one `/T` the same text wherever it is read), so
+/// building the table compares no names at all. Two equal names that were built apart are two
+/// links here, and still compare equal once rebuilt; the table holds every name it placed, so no
+/// address it keys by can be reused while it lives.
+#[derive(Clone, Default)]
+pub struct NameLinks {
+    /// Each placed link: the name it ends, its parent's index and its partial name's index.
+    links: Vec<(QualifiedName, Option<usize>, usize)>,
+    /// Each distinct partial name, in the order first placed.
+    partials: Vec<Arc<str>>,
+    /// The index in `links` of each placed link, keyed by the link's address.
+    link_at: HashMap<usize, usize>,
+    /// The index in `partials` of each placed partial name, keyed by its text's address.
+    partial_at: HashMap<usize, usize>,
+}
+
+impl NameLinks {
+    /// An empty table.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The index of `name`'s own link, placing it — and every ancestor link not yet placed, each
+    /// before its child — if it is not there already.
+    ///
+    /// The work is one step per link placed and one for the placed link the climb stops at, so a
+    /// whole list of names costs the number of distinct links among them, whatever their depth.
+    pub fn place(&mut self, name: &QualifiedName) -> usize {
+        let mut unplaced = Vec::new();
+        let mut link = Some(name);
+        let mut parent = None;
+        while let Some(at) = link {
+            if let Some(&index) = self.link_at.get(&Arc::as_ptr(&at.0).addr()) {
+                parent = Some(index);
+                break;
+            }
+            unplaced.push(at);
+            link = at.parent();
+        }
+        for at in unplaced.into_iter().rev() {
+            let partial = self.place_partial(&at.0.partial);
+            let index = self.links.len();
+            self.links.push((at.clone(), parent, partial));
+            self.link_at.insert(Arc::as_ptr(&at.0).addr(), index);
+            parent = Some(index);
+        }
+        // not a repair: the climb either stopped at a placed link or placed `name`'s own last, so
+        //   `parent` is `name`'s index and is never `None` here.
+        parent.unwrap_or_default()
+    }
+
+    /// The index of one partial name's text, placing it if it is not there already.
+    fn place_partial(&mut self, partial: &Arc<str>) -> usize {
+        let address = Arc::as_ptr(partial).addr();
+        if let Some(&index) = self.partial_at.get(&address) {
+            return index;
+        }
+        let index = self.partials.len();
+        self.partials.push(Arc::clone(partial));
+        self.partial_at.insert(address, index);
+        index
+    }
+
+    /// Every placed link as its parent's index — always below the link's own — and its partial
+    /// name's index into [`Self::partials`], in the order placed.
+    pub fn links(&self) -> impl ExactSizeIterator<Item = (Option<usize>, usize)> + '_ {
+        self.links
+            .iter()
+            .map(|&(_, parent, partial)| (parent, partial))
+    }
+
+    /// Every distinct partial name, in the order placed.
+    pub fn partials(&self) -> impl ExactSizeIterator<Item = &str> + '_ {
+        self.partials.iter().map(|partial| &**partial)
+    }
+
+    /// The link at `index`, as [`Self::links`] hands each out.
+    #[must_use]
+    pub fn link(&self, index: usize) -> Option<(Option<usize>, usize)> {
+        self.links
+            .get(index)
+            .map(|&(_, parent, partial)| (parent, partial))
+    }
+
+    /// The partial name at `index`, as [`Self::partials`] hands each out.
+    #[must_use]
+    pub fn partial(&self, index: usize) -> Option<&str> {
+        self.partials.get(index).map(|partial| &**partial)
+    }
+
+    /// The name the link at `index` ends.
+    #[must_use]
+    pub fn name(&self, index: usize) -> Option<&QualifiedName> {
+        self.links.get(index).map(|(name, _, _)| name)
+    }
+
+    /// The number of links placed.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.links.len()
+    }
+
+    /// Whether no link is placed.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.links.is_empty()
+    }
+}
+
+/// The counts: a name's text is what this table exists not to write.
+impl fmt::Debug for NameLinks {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("NameLinks")
+            .field("links", &self.links.len())
+            .field("partials", &self.partials.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Rebuilds names written as [`NameLinks`]' links: each link's parent from the links rebuilt before
+/// it, so a reader holds one link a name and shares each partial name's text as the writer did.
+#[derive(Debug, Clone, Default)]
+pub struct NameLinksReader {
+    /// The partial names, as written.
+    partials: Vec<Arc<str>>,
+    /// The names rebuilt so far.
+    names: Vec<QualifiedName>,
+}
+
+/// Why a link could not be rebuilt: it named an entry not written before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{what} names entry {index} of the {held} written before it")]
+pub struct UnwrittenLink {
+    /// Which index it was: a link's parent, a link's partial name, or a name's own link.
+    pub what: &'static str,
+    /// The index stated.
+    pub index: usize,
+    /// How many entries that table held when it was read.
+    pub held: usize,
+}
+
+impl NameLinksReader {
+    /// A reader holding `partials`, the texts [`NameLinks::partials`] wrote.
+    #[must_use]
+    pub fn new(partials: Vec<Arc<str>>) -> Self {
+        Self {
+            partials,
+            names: Vec::new(),
+        }
+    }
+
+    /// Rebuilds the next link from its parent's index and its partial name's.
+    ///
+    /// # Errors
+    ///
+    /// [`UnwrittenLink`] where either index names an entry not read before it — a parent's index
+    /// must be below the link's own, which is what makes a cycle impossible to state.
+    pub fn push(&mut self, parent: Option<usize>, partial: usize) -> Result<(), UnwrittenLink> {
+        let text = self.partials.get(partial).ok_or(UnwrittenLink {
+            what: "a field name's partial name",
+            index: partial,
+            held: self.partials.len(),
+        })?;
+        let name = match parent {
+            None => QualifiedName::root(Arc::clone(text)),
+            Some(parent) => self
+                .names
+                .get(parent)
+                .ok_or(UnwrittenLink {
+                    what: "a field name's parent link",
+                    index: parent,
+                    held: self.names.len(),
+                })?
+                .child(Arc::clone(text)),
+        };
+        self.names.push(name);
+        Ok(())
+    }
+
+    /// The name the link at `index` ends.
+    ///
+    /// # Errors
+    ///
+    /// [`UnwrittenLink`] where no link of that index was read.
+    pub fn name(&self, index: usize) -> Result<QualifiedName, UnwrittenLink> {
+        self.names.get(index).cloned().ok_or(UnwrittenLink {
+            what: "a field's name link",
+            index,
+            held: self.names.len(),
+        })
+    }
+}
+
 /// Every field's fully qualified name and the widget annotations under it, in the order of the
 /// names' text.
 ///
@@ -596,5 +802,54 @@ mod tests {
         assert_eq!("a.b.c", parsed);
         assert_eq!(parsed, "a.b.c");
         assert_eq!(QualifiedName::root("a").child("b").to_string(), "a.b");
+    }
+
+    /// A chain's names placed as links hold each link and each shared partial name once, parents
+    /// before children, and rebuild to the same names (ADR 4741).
+    #[test]
+    fn names_placed_as_links_hold_each_link_once_and_rebuild_equal() {
+        let shared: Arc<str> = Arc::from("x".repeat(64));
+        let mut chain = vec![QualifiedName::root(Arc::clone(&shared))];
+        for _ in 1..100 {
+            let next = chain[chain.len() - 1].child(Arc::clone(&shared));
+            chain.push(next);
+        }
+        let sibling = chain[49].child(Arc::from("other"));
+        let mut links = NameLinks::new();
+        let mut places: Vec<usize> = chain.iter().rev().map(|name| links.place(name)).collect();
+        places.push(links.place(&sibling));
+        assert_eq!(
+            links.len(),
+            101,
+            "one link a name, the sibling's own one more"
+        );
+        assert_eq!(
+            links.partials().count(),
+            2,
+            "the shared text once, and the sibling's"
+        );
+        assert!(
+            links
+                .links()
+                .enumerate()
+                .all(|(index, (parent, _))| parent.is_none_or(|parent| parent < index)),
+            "every parent is placed before its child"
+        );
+        let mut reader = NameLinksReader::new(links.partials().map(Arc::from).collect());
+        for (parent, partial) in links.links() {
+            reader.push(parent, partial).expect("written by the table");
+        }
+        for (name, place) in chain.iter().rev().chain([&sibling]).zip(places) {
+            assert_eq!(&reader.name(place).expect("placed"), name);
+        }
+        assert_eq!(
+            reader.push(Some(500), 0),
+            Err(UnwrittenLink {
+                what: "a field name's parent link",
+                index: 500,
+                held: 101
+            }),
+            "a parent not yet written is refused"
+        );
     }
 }

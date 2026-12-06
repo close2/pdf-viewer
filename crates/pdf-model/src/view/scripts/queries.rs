@@ -37,7 +37,9 @@ impl ViewState {
     /// says is recorded — this answers a question (ADR 1603).
     #[must_use]
     pub fn displayed_value(&self, document: &Document, name: &str) -> Option<String> {
-        self.displayed_values(document, [name]).pop().flatten()
+        self.displayed_values(document, [&crate::view::QualifiedName::parse(name)])
+            .pop()
+            .flatten()
     }
 
     /// [`Self::displayed_value`] for each of several fields, with §12.7.4.1's field tree walked
@@ -47,17 +49,21 @@ impl ViewState {
     /// per field made that question grow with the square of the form — 0.54 ms became 5.2 ms on
     /// `160F-2019.pdf`'s first page, the corpus's most formatted, in `viewer-core`'s
     /// `examples/fields_cost.rs` (ADR 1604).
+    ///
+    /// The names are §12.7.4.2's as the field tree links them, so a host asking for every field
+    /// of a page makes no text of them; a field's name is written out only for a format script
+    /// this call runs, which is told it (ADR 4742).
     #[must_use]
     pub fn displayed_values<'n>(
         &self,
         document: &Document,
-        names: impl IntoIterator<Item = &'n str>,
+        names: impl IntoIterator<Item = &'n crate::view::QualifiedName>,
     ) -> Vec<Option<String>> {
         // Asked on every repaint, so the pages are walked for a root `/Fields` omits only where a
         // name asked is not a field it lists — a document that has one on screen (ADR 1653).
-        let names: Vec<&str> = names.into_iter().collect();
+        let names: Vec<&crate::view::QualifiedName> = names.into_iter().collect();
         let mut table = crate::view::field_table(document, crate::view::Omitted::Listed);
-        if names.iter().any(|name| !table.contains_key(name)) {
+        if names.iter().any(|name| table.widgets_of(name).is_none()) {
             table = crate::view::widgets_by_field_name(document);
         }
         names
@@ -71,9 +77,9 @@ impl ViewState {
         &self,
         document: &Document,
         table: &crate::view::FieldTable,
-        name: &str,
+        name: &crate::view::QualifiedName,
     ) -> Option<String> {
-        let widget = table.get(name)?.first().copied()?;
+        let widget = table.widgets_of(name)?.first().copied()?;
         let object = document.get(widget);
         let dictionary = object.as_dict()?;
         // `Self::field_value`'s reading, from the same table.
@@ -97,22 +103,21 @@ impl ViewState {
                         return Some(displayed.shown.clone());
                     }
                     let at = shown.text.len();
-                    let event = ScriptEvent {
-                        value: &shown.text,
-                        selection: (at, at),
-                        ..ScriptEvent::at(ScriptSite::Field(Trigger::Format), name)
-                    };
                     self.runner
                         .0
                         .as_ref()
                         .zip(supplied_script(document, dictionary, Trigger::Format))
                         .and_then(|(runner, script)| {
+                            // The text `event.target`'s name reads, made for the script told it.
+                            let field = name.to_string();
                             runner
                                 .run(&ScriptEvent {
                                     script: &script,
+                                    value: &shown.text,
+                                    selection: (at, at),
                                     pages: crate::page::Pages::new(document).len(),
                                     view: self.window_view(document),
-                                    ..event
+                                    ..ScriptEvent::at(ScriptSite::Field(Trigger::Format), &field)
                                 })
                                 .value
                         })

@@ -156,11 +156,12 @@ fn every_unsafe_token_in_this_crate_is_in_one_file_and_is_one_of_three_forms() {
     // 4220 two for the whole copy a refused save offers, and 4243 one for the caller's idle
     // notice, which reads the next page ahead, and 4331 two for the same copy at revision 6, and
     // 4586 twenty-nine for the print job (RFC 0017 section 4.1's `quorra_print_*`), and 4625 one
-    // for its native colour, and 4709 one for its spool budget.
-    assert_eq!(no_mangle, 441, "one `#[unsafe(no_mangle)]` per entry point");
+    // for its native colour, and 4709 one for its spool budget, and 4741 four for a page's field
+    // names as links.
+    assert_eq!(no_mangle, 445, "one `#[unsafe(no_mangle)]` per entry point");
     assert_eq!(
-        signatures, 422,
-        "419 `unsafe` entry points and three helpers"
+        signatures, 426,
+        "423 `unsafe` entry points and three helpers"
     );
 }
 

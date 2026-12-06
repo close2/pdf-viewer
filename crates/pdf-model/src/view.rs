@@ -51,7 +51,9 @@ pub use annotations::{
     annotation_at, annotation_interacts, annotation_present, hover_changes_appearance, link_at,
     press_changes_appearance,
 };
-pub use field_name::{FieldTable, FieldTableIter, QualifiedName};
+pub use field_name::{
+    FieldTable, FieldTableIter, NameLinks, NameLinksReader, QualifiedName, UnwrittenLink,
+};
 pub(crate) use field_tree::{Omitted, field_table, field_table_on_page, widgets_under};
 pub use field_tree::{field_of_widget, widgets_by_field_name, widgets_on_page_by_field_name};
 pub(crate) use fields::alternative_name;
