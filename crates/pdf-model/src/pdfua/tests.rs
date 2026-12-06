@@ -1371,3 +1371,245 @@ fn the_exempt_collections_are_each_part_s_own() {
     );
     assert_eq!(font_rules(&document, &part_2()), []);
 }
+
+/// A part 1 file whose one page holds the annotation `annot` (object 10, `/StructParent 1`
+/// where it states one), filed under an element of type `element` (object 11) with `extra` in
+/// it, and `more` numbered from object 12.
+fn annotated(annot: &str, element: &str, extra: &str, more: &[&str]) -> Document {
+    let content = "/P <</MCID 0>> BDC EMC";
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo << \
+         /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> /Lang (en-GB) >>"
+            .to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /StructParents 0 /Contents 8 0 R \
+         /Tabs /S /Annots [10 0 R] >>"
+            .to_owned(),
+        format!(
+            "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{PART_1}\nendstream",
+            PART_1.len()
+        ),
+        "<< /Type /StructTreeRoot /K 6 0 R /ParentTree 7 0 R /ParentTreeNextKey 2 >>".to_owned(),
+        "<< /Type /StructElem /S /Document /P 5 0 R /K [9 0 R 11 0 R] >>".to_owned(),
+        "<< /Nums [0 [9 0 R] 1 11 0 R] >>".to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+        "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 0 >>".to_owned(),
+        format!("<< /Type /Annot /Rect [10 10 30 30] {annot} >>"),
+        format!(
+            "<< /Type /StructElem /S /{element} /P 6 0 R /Pg 3 0 R /K << /Type /OBJR /Obj 10 0 \
+             R >> {extra} >>"
+        ),
+    ];
+    objects.extend(more.iter().map(|object| (*object).to_owned()));
+    file_of(&objects)
+}
+
+/// ADR 4733: part 1 section 7.18.1 with ISO 32000-1:2008, 14.8.4.4.3 — "Annotation elements
+/// shall be used for all types of annotations other than links ... and forms" —, section 7.18.4's
+/// `Form` for a widget and section 7.18.5's `Link` for a link.
+#[test]
+fn an_annotation_is_filed_under_the_element_its_subtype_names() {
+    let highlight = "/Subtype /Highlight /Contents (Marked) /StructParent 1";
+    let link = "/Subtype /Link /Contents (Home) /StructParent 1";
+    let widget = "/Subtype /Widget /FT /Tx /T (name) /TU (Your name) /StructParent 1";
+    for (annot, element) in [(highlight, "Annot"), (link, "Link"), (widget, "Form")] {
+        assert_eq!(
+            unmet_in(&annotated(annot, element, "", &[])),
+            Vec::new(),
+            "{annot}"
+        );
+    }
+    for (annot, subtype, wanted) in [
+        (highlight, "Highlight", "Annot"),
+        (link, "Link", "Link"),
+        (widget, "Widget", "Form"),
+    ] {
+        assert_eq!(
+            unmet_in(&annotated(annot, "Span", "", &[])),
+            vec![Unmet::AnnotationElement {
+                page: 1,
+                subtype: subtype.to_owned(),
+                wanted,
+            }],
+            "{annot}"
+        );
+    }
+}
+
+/// ADR 4733: part 1 section 7.18.1's "alternative description" and section 7.18.5's "alternate
+/// description via their Contents key" are read as text, so an empty string describes nothing;
+/// section 7.18.1 still asks only for the `/Contents` key.
+#[test]
+fn an_empty_description_describes_nothing() {
+    let undescribed = "/Subtype /Highlight /StructParent 1";
+    assert_eq!(
+        unmet_in(&annotated(
+            undescribed,
+            "Annot",
+            "/Alt (A marked passage)",
+            &[]
+        )),
+        Vec::new()
+    );
+    assert_eq!(
+        unmet_in(&annotated(undescribed, "Annot", "/Alt ()", &[])),
+        vec![Unmet::AnnotationUndescribed { page: 1 }]
+    );
+    let link = |contents: &str| format!("/Subtype /Link /StructParent 1 {contents}");
+    assert_eq!(
+        unmet_in(&annotated(&link("/Contents (Home)"), "Link", "", &[])),
+        Vec::new()
+    );
+    for contents in ["/Contents ()", ""] {
+        assert_eq!(
+            unmet_in(&annotated(&link(contents), "Link", "/Alt (Home)", &[])),
+            vec![Unmet::LinkUndescribed { page: 1 }],
+            "{contents:?}"
+        );
+    }
+}
+
+/// ADR 4733: part 1 section 7.18.2, "Annotations of subtype TrapNet shall not be permitted", and
+/// section 7.18.8's `PrinterMark`, an incidental artifact outside the tree; section 7.18.1's
+/// first sentence exempts a hidden annotation from both.
+#[test]
+fn a_trap_network_is_refused_and_a_printers_mark_stays_out_of_the_tree() {
+    assert_eq!(
+        unmet_in(&annotated(
+            "/Subtype /TrapNet /Contents (Traps) /StructParent 1",
+            "Annot",
+            "",
+            &[]
+        )),
+        vec![Unmet::TrapNet { page: 1 }]
+    );
+    assert_eq!(
+        unmet_in(&annotated(
+            "/Subtype /TrapNet /Contents (Traps) /F 2 /StructParent 1",
+            "Annot",
+            "",
+            &[]
+        )),
+        Vec::new()
+    );
+    assert_eq!(
+        unmet_in(&annotated(
+            "/Subtype /PrinterMark /StructParent 1",
+            "Annot",
+            "",
+            &[]
+        )),
+        vec![Unmet::PrinterMarkTagged { page: 1 }]
+    );
+    assert_eq!(
+        unmet_in(&annotated("/Subtype /PrinterMark", "Annot", "", &[])),
+        Vec::new()
+    );
+}
+
+/// ADR 4733: part 1 section 7.18.6.2 — "In the media clip data dictionary, the optional CT and
+/// Alt keys (ISO 32000-1:2008, 13.2.4.2, Table 274) are required" —, reached through a screen
+/// annotation's rendition action and its media rendition.
+#[test]
+fn a_media_clip_states_its_type_and_its_alternative() {
+    let screen = |clip: &str| {
+        annotated(
+            "/Subtype /Screen /Contents (A film) /StructParent 1 /A << /S /Rendition /R << /S /MR \
+             /C 12 0 R >> >>",
+            "Annot",
+            "",
+            &[&format!("<< /Type /MediaClip /S /MCD {clip} >>")],
+        )
+    };
+    assert_eq!(
+        unmet_in(&screen("/CT (video/mp4) /Alt [(en) (A film)]")),
+        Vec::new()
+    );
+    assert_eq!(
+        unmet_in(&screen("/Alt [(en) (A film)]")),
+        vec![Unmet::MediaClip {
+            page: 1,
+            entry: "CT"
+        }]
+    );
+    assert_eq!(
+        unmet_in(&screen("/CT (video/mp4)")),
+        vec![Unmet::MediaClip {
+            page: 1,
+            entry: "Alt"
+        }]
+    );
+}
+
+/// [`structured_with`]'s file under a part 2 claim: what section 8.2.4 finds of it.
+fn structure_types(elements: &[(&str, &str, &[usize])], role_map: &str) -> Vec<Unmet> {
+    check(&structured_with(elements, role_map), &part_2())
+        .into_iter()
+        .filter(|unmet| matches!(unmet, Unmet::StructureType { .. }))
+        .collect()
+}
+
+/// ADR 4734: part 2 section 8.2.4 — every element ends in the PDF 1.7, PDF 2.0 or `MathML`
+/// namespace, one stating none at a PDF 1.7 type, and no type of an explicit namespace is mapped
+/// to another of the same.
+#[test]
+fn every_element_ends_in_a_namespace_the_part_admits() {
+    const PDF_2: &str = "<< /NS (http://iso.org/pdf2/ssn) >>";
+    const XHTML: &str = "(http://www.w3.org/1999/xhtml)";
+    let met = structure_types(
+        &[("Document", "", &[1]), ("Standard", "", &[])],
+        "/Standard /P",
+    );
+    assert_eq!(met, Vec::new());
+    let mathml = "/NS << /NS (http://www.w3.org/1998/Math/MathML) >>";
+    assert_eq!(
+        structure_types(&[("Document", "", &[1]), ("math", mathml, &[])], ""),
+        Vec::new()
+    );
+    let breach = |element: &str, breach: &'static str| {
+        vec![Unmet::StructureType {
+            element: element.to_owned(),
+            breach,
+        }]
+    };
+    assert_eq!(
+        structure_types(
+            &[("Document", "", &[1]), ("Standard", "", &[])],
+            "/Standard /p"
+        ),
+        breach("Standard", super::namespaces::NO_NAMESPACE)
+    );
+    assert_eq!(
+        structure_types(
+            &[("Document", "", &[1]), ("Standard", "", &[])],
+            "/Standard /Body /Body /Standard"
+        ),
+        breach("Standard", super::namespaces::NO_NAMESPACE)
+    );
+    assert_eq!(
+        structure_types(&[("Document", "", &[1]), ("Title", "", &[])], ""),
+        breach("Title", super::namespaces::NOT_PDF_1_7)
+    );
+    let to_pdf_2 = format!("/NS {XHTML} /RoleMapNS << /Q [/P {PDF_2}] >>");
+    assert_eq!(
+        structure_types(
+            &[
+                ("Document", "", &[1]),
+                ("Q", &format!("/NS << {to_pdf_2} >>"), &[])
+            ],
+            ""
+        ),
+        Vec::new()
+    );
+    let same = format!(
+        "/NS << /NS {XHTML} /RoleMapNS << /Q [/R << /NS {XHTML} /RoleMapNS << /R [/P {PDF_2}] >> \
+         >>] >> >>"
+    );
+    assert_eq!(
+        structure_types(&[("Document", "", &[1]), ("Q", &same, &[])], ""),
+        breach("Q", super::namespaces::SAME_NAMESPACE)
+    );
+}

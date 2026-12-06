@@ -1949,6 +1949,16 @@ pub struct MappedRole {
     pub standard: Result<StandardType, Nonstandard>,
 }
 
+/// One type an element's role map takes it through: [`Tree::role_steps`]'s item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleStep {
+    /// The structure type's name.
+    pub name: String,
+    /// The namespace name it is in where one is stated explicitly — by the element's `/NS`, or by
+    /// a `/RoleMapNS` value's second item — and `None` for §14.8.6.1's default, stated by nothing.
+    pub namespace: Option<String>,
+}
+
 /// Why an element's type, after its role map, is not one of §14.8.4's standard types.
 ///
 /// Four answers rather than one because a person told "this is not a standard type" is owed the

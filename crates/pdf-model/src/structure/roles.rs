@@ -12,9 +12,15 @@ use pdf_syntax::{Dictionary, Document, Name, Object, ObjectId};
 
 use super::{
     Child, DEFAULT_STANDARD_NAMESPACE, ForeignNamespace, MATHML_MATH_TYPE, MATHML_NAMESPACE,
-    MAX_DEPTH, MAX_ELEMENTS, MappedRole, Namespace, Nonstandard, RoleMapEnd,
+    MAX_DEPTH, MAX_ELEMENTS, MappedRole, Namespace, Nonstandard, RoleMapEnd, RoleStep,
     STANDARD_NAMESPACE_2_0, StandardType, Tree, UnenclosedMathml, permitted_namespace, standard_in,
 };
+
+/// [`Tree::role_chain`]'s answer: the pairs walked, and the pair the walk returned to, if any.
+type RoleChain = (
+    Vec<(Name, Option<Dictionary>)>,
+    Option<(Name, Option<Dictionary>)>,
+);
 
 /// What [`Tree::walk_role_map`] keeps beside a document (ADR 4462): the root's `/RoleMap`
 /// resolved, and each walk's end by the type and the namespace's reference.
@@ -130,14 +136,42 @@ impl Tree {
         end
     }
 
-    /// [`Self::walk_role_map`]'s walk, from the element's own `/S`.
-    fn walk_role_map_from(
+    /// Each type the role maps take `element` through, its own `/S` first, with the namespace
+    /// it is in — §14.7.3's and §14.8.6.2's walk as [`Self::mapped_role`] makes it, stopped
+    /// where it returns to a pair it met.
+    ///
+    /// ISO 14289-2 section 8.2.4 asks a question of the chain rather than of its end: "\[w]ithin a
+    /// given explicitly provided namespace, structure types shall not be role mapped to other
+    /// structure types in the same namespace", and "\[s]uch role mapping may be transitive".
+    #[must_use]
+    pub fn role_steps(&self, document: &Document, element: &Dictionary) -> Vec<RoleStep> {
+        let Some(first) = document.get_key(element, "S").as_name().cloned() else {
+            return Vec::new();
+        };
+        let memo = document.derived::<RoleMaps>();
+        let (chain, _) = self.role_chain(document, element, first, &memo);
+        chain
+            .into_iter()
+            .map(|(name, namespace)| RoleStep {
+                name: String::from_utf8_lossy(name.as_bytes()).into_owned(),
+                namespace: namespace.map(|space| {
+                    // A namespace dictionary stating no `/NS` is named by nothing; Table 356
+                    // makes the entry required, and the empty name stands for that one.
+                    Namespace::read(document, &space).map_or_else(String::new, |space| space.name)
+                }),
+            })
+            .collect()
+    }
+
+    /// The pairs of type and namespace §14.7.3's and §14.8.6.2's role maps take an element
+    /// through, its own first, and the pair the walk returned to where it closed a circle.
+    fn role_chain(
         &self,
         document: &Document,
         element: &Dictionary,
         first: Name,
         memo: &RoleMaps,
-    ) -> Option<RoleMapEnd> {
+    ) -> RoleChain {
         // The element's own namespace, if it states one. `None` means §14.8.6.1's default
         // standard structure namespace, which is where the root's `/RoleMap` applies.
         let mut chain: Vec<(Name, Option<Dictionary>)> =
@@ -192,6 +226,18 @@ impl Tree {
             }
             chain.push(next);
         }
+        (chain, returned_to)
+    }
+
+    /// [`Self::walk_role_map`]'s walk, from the element's own `/S`.
+    fn walk_role_map_from(
+        &self,
+        document: &Document,
+        element: &Dictionary,
+        first: Name,
+        memo: &RoleMaps,
+    ) -> Option<RoleMapEnd> {
+        let (mut chain, returned_to) = self.role_chain(document, element, first, memo);
         let Some(returned_to) = returned_to else {
             let (name, namespace) = chain.pop()?;
             return Some(RoleMapEnd {
