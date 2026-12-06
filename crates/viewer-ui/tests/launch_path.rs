@@ -33,7 +33,7 @@
 //! | **bytes read** | `rchar` from `/proc/self/io` across the open, which is what principle 2's "reads the trailer and the objects page one needs — not the whole file" is a claim about | the binary's own loading, which is `mmap` rather than `read` |
 //! | **instructions an open executes** | every thread of a process that opens the document and stops, counted under callgrind in this program's own object — what principle 2's "cold open" asks about, with no clock in it (see [`open_kinstructions`]) | the disk, and how fast this machine happens to be executing today; the dynamic loader's relocation of the binary, which the link editor decides, and the C library's instructions, which the system's C library decides — both printed beside it (ADR 2666) |
 //! | **instructions a first frame executes** | every thread of a process that runs the program's sequence to page one's render request — the open, page one interpreted (`Viewer::anticipate`), and the first `Resize` at `quorra`'s default window, which arranges, raises Table 197's `/PV` and asks for the render — counted the same way (see [`phase_count_first_frame`], ADR 2944) | the device's encoding and draw of the request, and the window's own handling of the open's events; what the open alone executes is the row above |
-//! | **instructions the script stage's first run executes** | the open sequence's first run, made in `pdf-script-worker`'s example [`FIRST_RUN_PROGRAM`] rather than in the worker: the realm constructed under the worker's budget with the bridge installed, and the document's first script run, collected by callgrind inside that one function, in the example's own object (ADR 3934) | the worker's process, its confinement and its frames, which valgrind cannot run confined and which the clocks keep; the open before the run |
+//! | **instructions the script stage's first run executes** | the open sequence's first run, made in `pdf-script-worker`'s example [`FIRST_RUN_PROGRAM`] rather than in the worker: the realm constructed under the worker's budget, its wall ceiling lifted so that the load decides nothing (ADR 4729), with the bridge installed, and the document's first script run, collected by callgrind inside that one function, in the example's own object (ADR 3934) | the worker's process, its confinement and its frames, which valgrind cannot run confined and which the clocks keep; the open before the run |
 //!
 //! **Every duration above is elapsed time less the time the thread spent waiting for a
 //! processor**, which the kernel counts exactly and which is not this program's (see
@@ -443,6 +443,81 @@ fn every_machine_s_clock_bands_merge_and_parse() {
             panic!("{}: {complaint}", dir.display());
         }
     }
+}
+
+/// A counted child's `measured` line — the script stage's example prints the same shape — read into
+/// its `key=number` fields.
+fn stage_said(line: &str) -> HashMap<String, f64> {
+    line.split_whitespace()
+        .filter_map(|piece| piece.split_once('='))
+        .filter_map(|(key, value)| Some((key.to_owned(), value.parse::<f64>().ok()?)))
+        .collect()
+}
+
+/// **A counted script stage whose first run did not finish fails the gate on a line the gate's
+/// filter keeps, naming the row** (ADR 4730). Four runs exited 101 with "0 outside" because this
+/// reason reached only the panic's message, which `tools/state.sh launch` drops.
+#[test]
+fn a_script_stage_that_did_not_finish_is_named_on_a_report_line() {
+    let path = "doc/pdf.js/test/pdfs/bug1815476.pdf";
+    let reading = read_counted_stage(
+        path,
+        &stage_said("measured pages=1 runs=3 finished=0"),
+        true,
+    );
+    let StageReading::Complaint(complaint) = reading else {
+        panic!("a first run that did not finish was read as {reading:?}");
+    };
+    let line = failure_line(&complaint);
+    assert!(
+        line.starts_with("launch-path: "),
+        "the filter drops {line:?}"
+    );
+    assert!(line.contains(path), "{line:?} does not name the row");
+    assert!(line.contains("did not finish"), "{line:?} does not say why");
+}
+
+/// The other readings of the same line: a finished run is the figure, a banded row that ran no
+/// script is a complaint, and an unbanded one is nothing to judge (trap 16).
+#[test]
+fn a_counted_script_stage_is_read_by_what_its_run_did() {
+    let path = "row.pdf";
+    assert_eq!(
+        read_counted_stage(
+            path,
+            &stage_said("measured pages=1 runs=2 finished=1"),
+            true
+        ),
+        StageReading::Counts
+    );
+    assert_eq!(
+        read_counted_stage(
+            path,
+            &stage_said("measured pages=1 runs=0 finished=0"),
+            false
+        ),
+        StageReading::RanNothing
+    );
+    assert!(matches!(
+        read_counted_stage(path, &stage_said("measured pages=1 runs=0 finished=0"), true),
+        StageReading::Complaint(complaint) if complaint.contains("ran no script")
+    ));
+    // A line with no `finished` at all is a run that did not say it finished.
+    assert!(matches!(
+        read_counted_stage(path, &stage_said("measured pages=1 runs=1"), true),
+        StageReading::Complaint(_)
+    ));
+}
+
+/// A reason written over several lines reaches the report as one, so that the filter, which keeps
+/// lines, keeps all of it.
+#[test]
+fn a_reason_over_several_lines_is_one_report_line() {
+    let line = failure_line("row.pdf: the counted open said nothing:\n  exit status: 1");
+    assert_eq!(
+        line,
+        "launch-path: FAILED row.pdf: the counted open said nothing: / exit status: 1"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2989,13 +3064,8 @@ fn counted_kinstructions(
     let fields: HashMap<String, f64> = said
         .lines()
         .find_map(|line| line.find(MARKER).map(|at| &line[at..]))
-        .map(|line| {
-            line.split_whitespace()
-                .filter_map(|piece| piece.split_once('='))
-                .filter_map(|(key, value)| Some((key.to_owned(), value.parse::<f64>().ok()?)))
-                .collect()
-        })
-        .filter(|fields: &HashMap<String, f64>| fields.contains_key("pages"))
+        .map(stage_said)
+        .filter(|fields| fields.contains_key("pages"))
         .ok_or_else(|| {
             format!(
                 "the counted {phase} said nothing: {} / {}",
@@ -3027,6 +3097,59 @@ fn counted_kinstructions(
         .into_owned();
     let own = instructions_in_object(&text, &own_name)?;
     Ok((own / 1e3, total / 1e3, fields))
+}
+
+/// What the counted script stage's own line, `measured pages=<n> runs=<n> finished=<0|1>`, says
+/// about the run it counted.
+#[derive(Debug, PartialEq, Eq)]
+enum StageReading {
+    /// The first run ran and finished, so its count is the figure.
+    Counts,
+    /// No script ran at the open, and the row bands no count, so there is nothing to judge.
+    RanNothing,
+    /// The count is not the first run's: a reason, naming the row, the gate fails with.
+    Complaint(String),
+}
+
+/// Reads the counted script stage's line for the row at `path`, whose band on the count is
+/// `banded`.
+///
+/// A row banded on a first run that ran none, or whose first run did not finish, counted less than
+/// the run and would read as a win (trap 16), so each is a complaint that names the row and what
+/// the run did.
+fn read_counted_stage(path: &str, said: &HashMap<String, f64>, banded: bool) -> StageReading {
+    if said.get("runs").is_none_or(|&runs| runs < 1.0) {
+        if banded {
+            StageReading::Complaint(format!(
+                "{path}: the counted script stage ran no script at the open"
+            ))
+        } else {
+            StageReading::RanNothing
+        }
+    } else if said.get("finished").is_none_or(|&ran| ran < 1.0) {
+        StageReading::Complaint(format!(
+            "{path}: the counted script stage's first run did not finish"
+        ))
+    } else {
+        StageReading::Counts
+    }
+}
+
+/// A reason the gate fails, as a line of the report's own prefix (ADR 4730).
+///
+/// `tools/state.sh launch` keeps only the lines that open `launch-path:`, so a reason that reached
+/// only the panic's message left a failed run printing a table in which every figure held its
+/// band. A reason spread over lines is joined onto one, because the filter keeps a line, not a
+/// message.
+fn failure_line(complaint: &str) -> String {
+    format!(
+        "launch-path: FAILED {}",
+        complaint
+            .split('\n')
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join(" / ")
+    )
 }
 
 /// The instructions a callgrind profile charges to the object whose file name is `own`, as the
@@ -4247,48 +4370,41 @@ fn the_launch_path_stays_inside_its_bands() {
                     // A row whose open sequence runs nothing has no first run to count, and says
                     // so; a row banded on one that ran none, or whose first run did not finish,
                     // counted less than the run and would read as a win (trap 16).
-                    Some(Ok((_, _, said))) if said.get("runs").is_none_or(|&runs| runs < 1.0) => {
-                        if row.script_first_run_kinstructions.band().is_some() {
-                            complaints.push(format!(
-                                "{}: the counted script stage ran no script at the open",
-                                row.path
-                            ));
-                        } else {
+                    Some(Ok((value, whole, said))) => match read_counted_stage(
+                        &row.path,
+                        &said,
+                        row.script_first_run_kinstructions.band().is_some(),
+                    ) {
+                        StageReading::Complaint(complaint) => complaints.push(complaint),
+                        StageReading::RanNothing => println!(
+                            "launch-path:   the script stage counts nothing: no script ran at \
+                             the open"
+                        ),
+                        StageReading::Counts => {
                             println!(
-                                "launch-path:   the script stage counts nothing: no script ran \
-                                 at the open"
+                                "launch-path:   the script stage's first run executes \
+                                 {value:.1} thousand instructions, the first of {:.0} run(s) at \
+                                 the open, {whole:.1} thousand with the C library's under it \
+                                 (ADR 3934)",
+                                said.get("runs").copied().unwrap_or(0.0)
+                            );
+                            band_it(
+                                &mut judged,
+                                format!(
+                                    "{}: the instructions the script stage's first run executes",
+                                    row.path
+                                ),
+                                "script_first_run_kinstructions",
+                                value,
+                                row.script_first_run_kinstructions,
+                                true,
+                                Sample {
+                                    fields: &Vec::new(),
+                                    waited: None,
+                                },
                             );
                         }
-                    }
-                    Some(Ok((_, _, said))) if said.get("finished").is_none_or(|&ran| ran < 1.0) => {
-                        complaints.push(format!(
-                            "{}: the counted script stage's first run did not finish",
-                            row.path
-                        ));
-                    }
-                    Some(Ok((value, whole, said))) => {
-                        println!(
-                            "launch-path:   the script stage's first run executes {value:.1} \
-                             thousand instructions, the first of {:.0} run(s) at the open, \
-                             {whole:.1} thousand with the C library's under it (ADR 3934)",
-                            said.get("runs").copied().unwrap_or(0.0)
-                        );
-                        band_it(
-                            &mut judged,
-                            format!(
-                                "{}: the instructions the script stage's first run executes",
-                                row.path
-                            ),
-                            "script_first_run_kinstructions",
-                            value,
-                            row.script_first_run_kinstructions,
-                            true,
-                            Sample {
-                                fields: &Vec::new(),
-                                waited: None,
-                            },
-                        );
-                    }
+                    },
                     Some(Err(complaint)) => complaints.push(format!(
                         "{}: the counted script stage: {complaint}",
                         row.path
@@ -4669,6 +4785,14 @@ fn the_launch_path_stays_inside_its_bands() {
         }
     }
 
+    // **Every reason the gate fails besides a figure outside its band goes out under the report's
+    // own prefix** (ADR 4730): a script stage that did not finish, a child that said nothing, a
+    // profile that was not written. Only the band loop below adds to the list after this, and it
+    // prints its own lines, so these are the rest, counted again in the summary.
+    for complaint in &complaints {
+        println!("{}", failure_line(complaint));
+    }
+    let failed_otherwise = complaints.len();
     let mut unjudged = 0_usize;
     // The figures with a clock in them, and how many of those were judged: a run that judged
     // none of them ends NOT JUDGED (ADR 3958).
@@ -4865,7 +4989,7 @@ fn the_launch_path_stays_inside_its_bands() {
          {uncounted} not counted, {unmeasured_scripts} script stages not measured, {} figures \
          banded, {unjudged} not judged ({for_load} of them for load, {for_carve_out} for the \
          carve-out), {quicker} warm opens quicker than their floors with their work done, {} \
-         outside{}",
+         outside{}, {failed_otherwise} failed otherwise",
         judged.len(),
         outside.len(),
         if outside.is_empty() {

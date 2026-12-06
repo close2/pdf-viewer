@@ -527,7 +527,10 @@ section_writer() {
 # The filter keeps every `launch-path:` line, which is the whole report: it is four documents deep
 # and a reader wants the table rather than a total. `NOT JUDGED` is one of those lines — see ADR
 # 0884 for why a wall-clock gate on this machine says that rather than failing — and so is each
-# figure outside its band, by name, with the summary naming them again (ADR 1851).
+# figure outside its band, by name, with the summary naming them again (ADR 1851). Every other
+# reason the gate fails is a `launch-path: FAILED` line and a count in the summary (ADR 4730), and the
+# filter keeps a panic's `panicked at` line as well, so that a failure the test did not foresee names
+# its place: four runs exited 101 printing a table in which every figure held its band.
 #
 # **This is the counted half, the one a round runs**: with no `PDFVIEWER_LAUNCH_CLOCKS` in the
 # environment the clock figures are printed and not judged (`doc/questions/A29`). The merge's
@@ -537,7 +540,7 @@ section_launch() {
     # The script stage's worker, trap 10's shape once more (ADR 1620), the example that counts
     # its first run (ADR 3934), and the one that counts the launch's live heap (ADR 4533).
     run "the launch path (principle 2's four numbers, doc/checks/launch-path.toml)" \
-        '^launch-path:' \
+        '^launch-path:| panicked at ' \
         walk clock --build '--release -p pdf-script-worker --features engine --bins --example script_first_run' \
         --build '--release -p viewer-ui --example launch_heap' -- \
         cargo test --release -p viewer-ui --test launch_path -- --ignored --nocapture
