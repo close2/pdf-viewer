@@ -10,7 +10,7 @@
 
 use pdf_render::{
     BlendMode, ClipId, Command, DisplayList, Image, ImageSource, LineJoin, Paint, Rect,
-    SoftMaskKind, Stroke, TargetSpec,
+    ShadingKind, SoftMaskKind, Stroke, TargetSpec,
 };
 
 use super::markup;
@@ -25,9 +25,11 @@ pub const DEEPEST_CANVAS: usize = 16;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Construct {
-    /// A shading no gradient brush states (§8.7.4.5): a function-based, sampled or mesh shading,
-    /// a radial one whose circles form a cone or keep one radius, one with `/Background` or
-    /// `/AntiAlias`, one whose alpha varies, or any shading as a stroke's paint (ADRs 4424, 4509).
+    /// A shading no gradient brush states (§8.7.4.5): a function-based one (ADR 4701), a radial
+    /// one whose circles form a cone or keep one radius, a mesh whose colours no linear brushes
+    /// follow within a quarter of a level under the mesh's bound (ADR 4702), one with
+    /// `/Background` or `/AntiAlias`, one whose alpha varies, or any shading as a stroke's paint
+    /// (ADRs 4424, 4509).
     Shading,
     /// An axial or radial shading whose ramp no 100 stops follow within a quarter of a level
     /// (ECMA-388 section 18.2; ADR 4509).
@@ -168,7 +170,15 @@ impl Context<'_> {
                 paint,
                 ..
             } => Self::geometry(path, *transform).or_else(|| match paint {
-                Paint::Shading(shading) => super::gradient::brush(shading, *transform).err(),
+                Paint::Shading(shading) => {
+                    super::gradient::brush(shading, *transform, self.target.transform)
+                        .err()
+                        .or_else(|| {
+                            // A mesh's triangles sit in one more canvas, its brush's visual.
+                            let mesh = matches!(shading.kind.as_ref(), ShadingKind::Mesh { .. });
+                            (mesh && own >= DEEPEST_CANVAS).then_some(Construct::NestedTooDeep)
+                        })
+                }
                 _ => solid(paint),
             }),
             Command::Stroke {

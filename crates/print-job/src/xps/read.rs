@@ -19,9 +19,9 @@ use std::sync::Arc;
 
 use pdf_render::paint::{BlendMode, Image, ImageSource, SampleAlpha};
 use pdf_render::{
-    Clip, ClipId, Color, Command, DisplayList, FillRule, LineCap, LineJoin, Paint, Path, Point,
-    Ramp, Rect, Shading, ShadingKind, Size, SoftMask, SoftMaskId, SoftMaskKind, Stop, Stroke,
-    Transform,
+    Clip, ClipId, Color, Command, Corners, DisplayList, FillRule, LineCap, LineJoin, Paint, Path,
+    PathCommand, Point, Ramp, Rect, Shading, ShadingKind, Size, SoftMask, SoftMaskId, SoftMaskKind,
+    Stop, Stroke, Transform, Triangle,
 };
 
 use super::markup::{self, SyntaxError, parse_colour, parse_matrix, parse_path_data};
@@ -136,6 +136,9 @@ pub struct ReadPage {
     pub list: DisplayList,
     /// Every glyph of every `<Glyphs>` run on it.
     pub glyphs: Vec<ReadGlyph>,
+    /// The profile part the page's own `PrintTicket` names as ECMA-388 section 15.1.7's
+    /// output-ready profile, by its part name; `None` where the page has no ticket (ADR 4705).
+    pub device_profile: Option<String>,
 }
 
 /// A part's XML as a tree: the element's local name (with any `x:` prefix kept, as `x:Key`),
@@ -145,6 +148,8 @@ struct Element {
     name: String,
     attributes: Vec<(String, String)>,
     children: Vec<Element>,
+    /// Character data: only a `PrintTicket`'s `psf:Value` holds any (`crate::ticket`).
+    text: Option<String>,
 }
 
 impl Element {
@@ -289,14 +294,57 @@ pub fn read_pages(bytes: &[u8], limits: &Limits) -> Result<Vec<ReadPage>, ReadEr
         };
         let page_fonts = |uri: &str| font(&resolve(&page_name, uri)?);
         let page_profiles = |uri: &str| profile(&resolve(&page_name, uri)?);
-        lists.push(PageReader::read(
-            &page,
-            &images,
-            &page_fonts,
-            &page_profiles,
-        )?);
+        let mut read = PageReader::read(&page, &images, &page_fonts, &page_profiles)?;
+        read.device_profile = page_ticket(&page_name, &part)?;
+        lists.push(read);
     }
     Ok(lists)
+}
+
+/// The part name page `page_name`'s `PrintTicket` gives `PageDeviceColorSpaceProfileURI` under
+/// `PageDeviceColorSpaceUsage`'s `MatchToDefault` (`crate::ticket::device_profile`), or `None`
+/// where the page relates no ticket. A ticket holding anything else is not this writer's.
+fn page_ticket(
+    page_name: &str,
+    part: &dyn Fn(&str) -> Result<Element, ReadError>,
+) -> Result<Option<String>, ReadError> {
+    let Some((folder, file)) = page_name.rsplit_once('/') else {
+        return Ok(None);
+    };
+    let relationships = match part(&format!("{folder}/_rels/{file}.rels")) {
+        Ok(relationships) => relationships,
+        Err(ReadError::Missing(_)) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let Some(name) = relationships
+        .children
+        .iter()
+        .find(|relationship| relationship.attribute("Type") == Some(names::PRINT_TICKET))
+        .map(|relationship| relationship.required("Target"))
+        .transpose()?
+    else {
+        return Ok(None);
+    };
+    let ticket = part(name)?;
+    let unexpected = || ReadError::Unexpected(format!("the page ticket {name}"));
+    let [usage, profile] = ticket.children.as_slice() else {
+        return Err(unexpected());
+    };
+    let matched = usage.name == "psf:Feature"
+        && usage.attribute("name") == Some("psk:PageDeviceColorSpaceUsage")
+        && matches!(usage.children.as_slice(), [option]
+            if option.name == "psf:Option"
+                && option.attribute("name") == Some("psk:MatchToDefault"));
+    if !matched
+        || profile.name != "psf:ParameterInit"
+        || profile.attribute("name") != Some("psk:PageDeviceColorSpaceProfileURI")
+    {
+        return Err(unexpected());
+    }
+    let [value] = profile.children.as_slice() else {
+        return Err(unexpected());
+    };
+    value.text.clone().map(Some).ok_or_else(unexpected)
 }
 
 /// A `ContextColor`'s profile part (ECMA-388 section 15.2; ADR 4619), parsed once a job by the
@@ -464,6 +512,15 @@ fn parse(name: &str, data: &[u8], limits: &Limits) -> Result<Element, ReadError>
                 }
             }
             xmlparser::Token::Text { text } if text.as_str().trim().is_empty() => {}
+            xmlparser::Token::Text { text } => match stack.last_mut() {
+                Some(element) if element.name == "psf:Value" && element.text.is_none() => {
+                    element.text = Some(
+                        markup::unescape(text.as_str())
+                            .ok_or_else(|| xml_error("an entity reference".to_owned()))?,
+                    );
+                }
+                _ => return Err(xml_error("content the writer never writes".to_owned())),
+            },
             xmlparser::Token::Declaration { .. } => {}
             _ => return Err(xml_error("content the writer never writes".to_owned())),
         }
@@ -568,6 +625,7 @@ impl<'a> PageReader<'a> {
         Ok(ReadPage {
             list: reader.list,
             glyphs: reader.glyphs,
+            device_profile: None,
         })
     }
 
@@ -916,6 +974,17 @@ impl<'a> PageReader<'a> {
                 blend: BlendMode::Normal,
             });
         }
+        if let Some(shading) = self.mesh(fill, transform, alpha)? {
+            return Ok(Command::Fill {
+                path,
+                transform,
+                fill_rule: rule.unwrap_or(FillRule::EvenOdd),
+                paint: Paint::Shading(Arc::new(shading)),
+                clip,
+                mask,
+                blend: BlendMode::Normal,
+            });
+        }
         let brush = fill
             .child("ImageBrush")
             .ok_or_else(|| ReadError::Unexpected("a path with no brush".to_owned()))?;
@@ -953,6 +1022,120 @@ impl<'a> PageReader<'a> {
             mask,
             blend: BlendMode::Normal,
         })
+    }
+
+    /// A `VisualBrush` whose visual is an aliased canvas of triangles as the mesh a consumer that
+    /// honours section 10.2's `RenderOptions.EdgeMode` draws (`super::mesh`'s construction read
+    /// backwards, ADR 4704), or `None` for another brush.
+    ///
+    /// Each triangle keeps its points in the path's space, and its corners are what its brush
+    /// gives them: a solid colour's three times; a two-stop gradient whose corners all lie within
+    /// it, the colour at each, which is exact, the brush being affine across the triangle; any
+    /// other gradient, the offset of each corner measured in the list's space (section 18.3.2 step
+    /// 8), under the one ramp every such triangle of the mesh must share.
+    fn mesh(
+        &self,
+        fill: &Element,
+        transform: Transform,
+        alpha: f32,
+    ) -> Result<Option<Shading>, ReadError> {
+        let Some(brush) = fill.child("VisualBrush") else {
+            return Ok(None);
+        };
+        let unexpected = |what: &str| ReadError::Unexpected(format!("a mesh's {what}"));
+        brush.only(&[
+            "Viewbox",
+            "ViewboxUnits",
+            "Viewport",
+            "ViewportUnits",
+            "TileMode",
+        ])?;
+        if brush.required("Viewbox")? != brush.required("Viewport")?
+            || brush.required("ViewboxUnits")? != "Absolute"
+            || brush.required("ViewportUnits")? != "Absolute"
+            || brush.required("TileMode")? != "None"
+        {
+            return Err(unexpected("box"));
+        }
+        let canvas = match brush
+            .child("VisualBrush.Visual")
+            .map(|visual| visual.children.as_slice())
+        {
+            Some([canvas]) if canvas.name == "Canvas" => canvas,
+            _ => return Err(unexpected("visual")),
+        };
+        canvas.only(&["RenderOptions.EdgeMode"])?;
+        if canvas.required("RenderOptions.EdgeMode")? != "Aliased" {
+            return Err(unexpected("edge mode"));
+        }
+        let mut triangles = Vec::with_capacity(canvas.children.len());
+        let mut shared: Option<Ramp> = None;
+        for element in &canvas.children {
+            if element.name != "Path" {
+                return Err(ReadError::Unexpected(element.name.clone()));
+            }
+            let (_, path) = self.data(element.required("Data")?)?;
+            let points = match path.commands() {
+                [
+                    PathCommand::MoveTo(a),
+                    PathCommand::LineTo(b),
+                    PathCommand::LineTo(c),
+                    PathCommand::Close,
+                ] => [*a, *b, *c],
+                _ => return Err(unexpected("triangle")),
+            };
+            let corners = if let Some(colour) = element.attribute("Fill") {
+                element.only(&["Data", "Fill"])?;
+                Corners::Colours([self.colour(colour, alpha)?; 3])
+            } else {
+                element.only(&["Data"])?;
+                let brush_fill = element
+                    .child("Path.Fill")
+                    .ok_or_else(|| unexpected("triangle with no brush"))?;
+                let Some(Shading { kind, .. }) = gradient(brush_fill, transform, alpha)? else {
+                    return Err(unexpected("triangle's brush"));
+                };
+                let ShadingKind::Axial {
+                    start, end, ramp, ..
+                } = kind.as_ref()
+                else {
+                    return Err(unexpected("triangle's brush"));
+                };
+                let span = Point::new(end.x - start.x, end.y - start.y);
+                let length = span.x.mul_add(span.x, span.y * span.y);
+                let offsets = points.map(|point| {
+                    let at = transform.apply(point);
+                    (at.x - start.x).mul_add(span.x, (at.y - start.y) * span.y) / length
+                });
+                // A corner within a millionth of the brush's ends is on it: the writer placed it
+                // there, and the arithmetic above is single precision.
+                let within = offsets
+                    .iter()
+                    .all(|offset| (-1.0e-6..=1.0 + 1.0e-6).contains(offset));
+                let ends = matches!(ramp.stops.as_ref(), [first, last] if first.at <= 0.0 && last.at >= 1.0);
+                if within && ends {
+                    Corners::Colours(offsets.map(|offset| ramp.colour_at(offset)))
+                } else {
+                    match &shared {
+                        Some(held) if held != ramp => return Err(unexpected("ramps")),
+                        Some(_) => {}
+                        None => shared = Some(ramp.clone()),
+                    }
+                    Corners::Parameters(offsets)
+                }
+            };
+            triangles.push(Triangle { points, corners });
+        }
+        Ok(Some(Shading {
+            kind: Arc::new(ShadingKind::Mesh {
+                triangles: triangles.into(),
+                patches: None,
+                ramp: shared,
+            }),
+            transform: Transform::IDENTITY,
+            background: None,
+            anti_alias: false,
+        }))
     }
 
     /// A `Data` attribute: a resource reference or inline geometry.

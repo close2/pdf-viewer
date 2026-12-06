@@ -80,6 +80,11 @@ pub struct ColourMark {
     pub components: Vec<f32>,
     /// The profile's bytes, as the document's stream holds them after its filters.
     pub profile: Arc<[u8]>,
+    /// Whether the profile is the `/DestOutputProfile` of the output intent the oracle drew a
+    /// `DeviceCMYK` colour through (ISO 32000-2 §14.11.5, ADR 4665) rather than an `ICCBased`
+    /// space's own: the profile of the device the document was prepared for, which a print may
+    /// name to the printer as its output-ready profile (ECMA-388 section 15.1.7, ADR 4705).
+    pub output_intent: bool,
 }
 
 /// The solid `ICCBased` colours a print interpretation painted without a [`ColourMark`], by why
