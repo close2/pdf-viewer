@@ -2,8 +2,8 @@
 //! the document's own profile, and why each other stays the oracle's sRGB (ADRs 4618, 4619 and
 //! 4625; the owner's `A1835`).
 //!
-//! A fill, stroke or glyph fill is written as ECMA-388 section 15.2's `ContextColor` where every one
-//! of these holds, tested in this order, and the first that fails is its reason ([`ColourAsSrgb`]):
+//! A fill or a stroke is written as ECMA-388 section 15.2's `ContextColor` where every one of these
+//! holds, tested in this order, and the first that fails is its reason ([`ColourAsSrgb`]):
 //!
 //! 1. the interpretation named it in its side table (`pdf_render::ColourMark`), which it does only
 //!    for an opaque `ICCBased` colour nothing but the profile's transform reached (ADR 4618 point
@@ -12,7 +12,9 @@
 //! 3. nothing it is written inside composes it: no group canvas below an opacity of one and no
 //!    opacity mask, since section 15.5 leaves "non-sRGB alpha and gradient blending" to the
 //!    consumer;
-//! 4. and its profile is one section 15.1.8 lets a package carry (`usable`).
+//! 4. it is not the glyph of a `<Glyphs>` run, which keeps the oracle's sRGB so that its text is
+//!    printed (ADR 4725; a glyph written as a `<Path>` is not one);
+//! 5. and its profile is one section 15.1.8 lets a package carry (`usable`).
 //!
 //! A profile is a part of its own, one per distinct profile in the job, named under section 2's
 //! recommended `/Documents/1/Metadata/` [S2.30] and related to every page that uses it by a Required
@@ -35,6 +37,13 @@ pub enum ColourAsSrgb {
     NotTheMarksColour,
     /// It is written inside a group canvas below an opacity of one, or inside an opacity mask.
     Composed,
+    /// It fills a glyph of a `<Glyphs>` run. Section 15.2 lists the `Fill` of a `<Glyphs>` element
+    /// among a context colour's places, and [M8.44] binds a consumer to use its profile, but the
+    /// one consumer this tree's print check reads, Windows' XPS print path into "Microsoft Print
+    /// to PDF", made a PDF that draws such a run as no marks at all while it draws the same
+    /// `ContextColor` on a `<Path>`; a run's text in the oracle's sRGB, which [M8.1] binds every consumer to, is what
+    /// keeps the text on the paper (ADR 4725).
+    GlyphRun,
     /// The bytes are not an ICC profile, or are past `pdf-colour`'s bound on one.
     NotAProfile,
     /// The profile's class is not one [M8.13] lists for its colour space.

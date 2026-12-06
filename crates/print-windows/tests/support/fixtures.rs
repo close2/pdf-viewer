@@ -152,7 +152,8 @@ fn cmyk_page(catalog: &str, resources: &str) -> Vec<u8> {
 /// ADR 4621 point 2's page: [`cmyk_page`] under a catalog output intent (ISO 32000-2 §14.11.5,
 /// Table 401) whose `/DestOutputProfile` is a version 2 CMYK output profile, this tree's assumed
 /// inks (`data/icc/PROVENANCE.md`), which ECMA-388 section 15.1.8 admits. A job asked for native
-/// colour sends the three `DeviceCMYK` marks as their own components under that profile.
+/// colour sends the fill and the stroke as their own components under that profile, and the black
+/// line's glyph run in the oracle's sRGB (ADR 4725).
 #[must_use]
 pub(crate) fn devicecmyk_intent() -> Vec<u8> {
     cmyk_page(
@@ -176,15 +177,11 @@ pub(crate) const ICC_LINE: &str = "Under its own profile";
 /// ADR 4619's page: a filled rectangle, a stroked line and a line of text, each in an `ICCBased`
 /// colour (§8.6.5.5) over the ICC's own sRGB v2 profile (`data/icc/PROVENANCE.md`), a version 2
 /// display profile of three channels, which ECMA-388 section 15.1.8 admits; and one `DeviceRGB`
-/// fill, which ADR 4620 keeps sRGB. A job asked for native colour sends the first three as their
-/// own components under the profile.
+/// fill, which ADR 4620 keeps sRGB. A job asked for native colour sends the fill and the stroke as
+/// their own components under the profile, and the line's glyph run in the oracle's sRGB (ADR
+/// 4725).
 #[must_use]
 pub(crate) fn iccbased_colour() -> Vec<u8> {
-    let profile = include_bytes!("../../../../data/icc/sRGB2014.icc");
-    let mut hex = String::with_capacity(profile.len().saturating_mul(2));
-    for byte in profile {
-        let _ = write!(hex, "{byte:02X}");
-    }
     document(&[
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
@@ -202,10 +199,45 @@ pub(crate) fn iccbased_colour() -> Vec<u8> {
                  /P cs 0.1 0.5 0.2 sc BT /F1 24 Tf 72 680 Td ({ICC_LINE}) Tj ET"
             ),
         ),
-        format!(
-            "<< /N 3 /Filter /ASCIIHexDecode /Length {} >>\nstream\n{hex}>\nendstream",
-            hex.len().saturating_add(1)
+        srgb_profile(),
+    ])
+}
+
+/// The ICC's own sRGB v2 profile (`data/icc/PROVENANCE.md`) as an `ICCBased` stream of three
+/// components, in ASCII hexadecimal.
+fn srgb_profile() -> String {
+    let profile = include_bytes!("../../../../data/icc/sRGB2014.icc");
+    let mut hex = String::with_capacity(profile.len().saturating_mul(2));
+    for byte in profile {
+        let _ = write!(hex, "{byte:02X}");
+    }
+    format!(
+        "<< /N 3 /Filter /ASCIIHexDecode /Length {} >>\nstream\n{hex}>\nendstream",
+        hex.len().saturating_add(1)
+    )
+}
+
+/// [`iccbased_colour`]'s line filled with an axial shading pattern (§8.7.3.3, §8.7.4.5.3) between
+/// two colours of the same `ICCBased` space: a pattern is not a solid colour, so nothing of it is a
+/// marked colour, and ADR 4624 keeps a gradient the oracle's sRGB.
+#[must_use]
+pub(crate) fn pattern_text() -> Vec<u8> {
+    document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+         /Resources << /Font << /F1 4 0 R >> /Pattern << /Sh 7 0 R >> >> /Contents 5 0 R >>"
+            .to_owned(),
+        HELVETICA.to_owned(),
+        stream(
+            "",
+            &format!("/Pattern cs /Sh scn BT /F1 24 Tf 72 680 Td ({ICC_LINE}) Tj ET"),
         ),
+        srgb_profile(),
+        "<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace [/ICCBased 6 0 R] \
+         /Coords [72 680 330 680] /Function << /FunctionType 2 /Domain [0 1] \
+         /C0 [0.1 0.5 0.2] /C1 [0.2 0.4 0.8] /N 1 >> >> >>"
+            .to_owned(),
     ])
 }
 
@@ -235,16 +267,35 @@ pub(crate) const TYPE3_LINE: &str = "aab";
 /// colour (§9.6.5). `/ToUnicode` names each code's text (§9.10.2).
 #[must_use]
 pub(crate) fn type3_text() -> Vec<u8> {
+    type3_page("", "0 0 0.6 rg", &[])
+}
+
+/// [`type3_text`]'s line in the `ICCBased` colour [`iccbased_colour`] sets its line in, over the
+/// same profile: each glyph's fills paint that colour (§9.6.5); `a`, one fill, is a glyph a
+/// `<Glyphs>` run carries (ADR 4570), and `b`'s two fills are `<Path>` elements (ADR 4725).
+#[must_use]
+pub(crate) fn type3_iccbased() -> Vec<u8> {
+    type3_page(
+        "/ColorSpace << /P [/ICCBased 9 0 R] >>",
+        "/P cs 0.1 0.5 0.2 sc",
+        &[srgb_profile()],
+    )
+}
+
+/// The Type 3 page under the page resources `resources` beside its font, its line painted after
+/// `colour`, with `more` as objects 9 onward.
+fn type3_page(resources: &str, colour: &str, more: &[String]) -> Vec<u8> {
     let to_unicode = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
                       /CMapName /QuorraType3 def 1 begincodespacerange <00> <FF> \
                       endcodespacerange 2 beginbfchar <61> <0061> <62> <0062> endbfchar \
                       endcmap CMapName currentdict /CMap defineresource pop end end";
-    document(&[
+    let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
-         /Resources << /Font << /T3 4 0 R >> >> /Contents 5 0 R >>"
-            .to_owned(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+             /Resources << /Font << /T3 4 0 R >> {resources} >> /Contents 5 0 R >>"
+        ),
         "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 600 700] \
          /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 6 0 R /b 7 0 R >> \
          /Encoding << /Type /Encoding /Differences [97 /a /b] >> /FirstChar 97 /LastChar 98 \
@@ -252,7 +303,7 @@ pub(crate) fn type3_text() -> Vec<u8> {
             .to_owned(),
         stream(
             "",
-            &format!("0 0 0.6 rg BT /T3 72 Tf 72 600 Td ({TYPE3_LINE}) Tj ET"),
+            &format!("{colour} BT /T3 72 Tf 72 600 Td ({TYPE3_LINE}) Tj ET"),
         ),
         stream(
             "",
@@ -264,7 +315,9 @@ pub(crate) fn type3_text() -> Vec<u8> {
             "600 0 50 0 550 700 d1 50 0 500 300 re f 50 400 500 300 re f",
         ),
         stream("", to_unicode),
-    ])
+    ];
+    objects.extend_from_slice(more);
+    document(&objects)
 }
 
 /// A shading stream of `dictionary`'s entries over `data`, in ASCII hexadecimal (§7.4.2), so that

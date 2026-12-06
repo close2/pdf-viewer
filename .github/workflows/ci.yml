@@ -723,6 +723,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'the fixtures were not written' }
           $driver = Get-PrinterDriver | Where-Object { $_.Name -like 'Microsoft Print To PDF' }
           if (-not $driver) { throw 'the runner has no Microsoft Print To PDF driver' }
+          # Every document is printed and checked, and the step fails at the end naming each that
+          # failed, so one run answers for all eight (ADR 4725).
+          $failed = @()
           foreach ($name in @('filled-form', 'vector-page', 'type3-text', 'triangle-mesh', 'patch-mesh', 'iccbased-colour', 'devicecmyk-intent', 'defaultcmyk-colour')) {
             $out = Join-Path $work "$name.printed.pdf"
             $printer = "Quorra print check $name"
@@ -738,6 +741,8 @@ jobs:
             # and splatting a string passes it one character at a time.
             $native = @()
             if ($name -in @('iccbased-colour', 'devicecmyk-intent', 'defaultcmyk-colour')) { $native = @('--native-colour') }
+            # The package itself, beside the PDF the driver makes of it, for the artifact below.
+            & "$bin/quorra-print.exe" --paper Letter @native --dry-run (Join-Path $work "$name.xps") (Join-Path $work "$name.pdf") | Out-Null
             & "$bin/quorra-print.exe" --printer $printer --paper Letter @native (Join-Path $work "$name.pdf")
             if ($LASTEXITCODE -ne 0) { throw "quorra-print exited $LASTEXITCODE for $name" }
             $waited = 0
@@ -748,8 +753,9 @@ jobs:
             # The driver may still be writing; a size that holds for two seconds is a finished file.
             do { $size = (Get-Item $out).Length; Start-Sleep -Seconds 2 } while ($size -ne (Get-Item $out).Length)
             & "$bin/examples/printed_check.exe" (Join-Path $work "$name.pdf") $out
-            if ($LASTEXITCODE -ne 0) { throw "check 3's Windows half failed for $name" }
+            if ($LASTEXITCODE -ne 0) { $failed += $name; Write-Output "check 3's Windows half failed for $name" }
           }
+          if ($failed.Count -gt 0) { throw "check 3's Windows half failed for $($failed -join ', ')" }
           & "$bin/quorra-print.exe" --printer 'Quorra print check vector-page' (Join-Path $work 'unprintable-stamp.pdf')
           if ($LASTEXITCODE -ne 5) { throw "a silent job with a loss exited $LASTEXITCODE, not 5" }
           # A later phase's option says so rather than doing something else (ADR 4527). `--choose`
@@ -759,6 +765,17 @@ jobs:
           # The runner ends a PowerShell step with the last native command's status, and the last one
           # here is meant to fail; every expectation above has been met, so the step has passed.
           exit 0
+
+      # Each fixture, its package and the PDF the driver printed of it, kept whatever the check
+      # said: a page that printed wrong is read from these bytes, not guessed at (ADR 4725).
+      - name: Keep the printed documents
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: print-check
+          path: ${{ runner.temp }}/print-check/
+          if-no-files-found: warn
+          retention-days: 14
 
       # The same job from C (ADR 4617): `c/print_a_job.c` against the DLL, its package-only half as
       # on Linux, then its Windows half, which spools `vector-page` to a queue of its own and waits

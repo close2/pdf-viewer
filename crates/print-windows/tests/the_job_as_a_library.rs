@@ -94,9 +94,42 @@ fn a_resolution_outside_the_range_is_refused() {
     );
 }
 
-/// ADRs 4618 and 4619: a job asked for native colour sends the fixture's three `ICCBased` marks
-/// under the document's own profile, says so in its report with nothing left in sRGB, and its
-/// package reads back through `print_job`'s reader; a job that did not ask says nothing of it.
+/// The colours a `native colour: ` line says went under a profile, and the colours it says the
+/// writer kept in sRGB as glyphs of a run; `None` where the line has another shape or the writer
+/// gives another reason, the only one these fixtures may give being a run's.
+fn sent_and_kept(line: &str) -> Option<(usize, usize)> {
+    let sent = line
+        .trim_start_matches("native colour: ")
+        .split(' ')
+        .next()?
+        .parse()
+        .ok()?;
+    let writer = line.split("by the writer ").nth(1)?;
+    let mut kept = 0_usize;
+    for entry in writer
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split("), (")
+        .filter(|entry| !entry.is_empty())
+    {
+        let fields: Vec<&str> = entry.trim_matches(['(', ')']).split(", ").collect();
+        if fields.get(1) != Some(&"GlyphRun") {
+            return None;
+        }
+        kept = kept.checked_add(fields.get(2)?.parse().ok()?)?;
+    }
+    Some((sent, kept))
+}
+
+/// The glyphs a line sets: one for each character but a space, whose glyph has no outline.
+fn glyphs(line: &str) -> usize {
+    line.chars().filter(|c| !c.is_whitespace()).count()
+}
+
+/// ADRs 4618 and 4619: a job asked for native colour sends the fixture's `ICCBased` fill and
+/// stroke under the document's own profile and its line's glyph run in the oracle's sRGB (ADR
+/// 4725), says so in its report, and its package reads back through `print_job`'s reader; a job
+/// that did not ask says nothing of it.
 #[test]
 fn a_job_asked_for_native_colour_sends_its_iccbased_colours_and_says_so() {
     let mut native = job(fixtures::iccbased_colour(), None);
@@ -118,19 +151,14 @@ fn a_job_asked_for_native_colour_sends_its_iccbased_colours_and_says_so() {
         "one profile, one part: {line}"
     );
     assert!(
-        line.contains("by the writer []")
-            && line.contains(&format!("{:?}", pdf_render::ColoursInSrgb::default())),
-        "nothing left in sRGB: {line}"
+        line.contains(&format!("{:?}", pdf_render::ColoursInSrgb::default())),
+        "nothing left in sRGB by the interpretation: {line}"
     );
-    let sent: usize = line
-        .trim_start_matches("native colour: ")
-        .split(' ')
-        .next()
-        .and_then(|count| count.parse().ok())
-        .expect("the count leads the line");
-    assert!(
-        sent >= 3,
-        "the fill, the stroke and the text's glyphs: {line}"
+    assert_eq!(
+        sent_and_kept(&line).expect("the line's shape"),
+        (2, glyphs(fixtures::ICC_LINE)),
+        "the fill and the stroke under the profile, each of the line's glyphs in sRGB as a glyph \
+         run's (ADR 4725): {line}"
     );
     assert_eq!(native.deliver(), Ok(print_windows::job::Delivered::Package));
     let package = native.package().expect("the package is handed over");
@@ -148,10 +176,11 @@ fn a_job_asked_for_native_colour_sends_its_iccbased_colours_and_says_so() {
     );
 }
 
-/// ADR 4621: a job asked for native colour sends a `DeviceCMYK` page's fill, stroke and black text
-/// under the CMYK profile its output intent states (§14.11.5), and the same page under a
-/// `/DefaultCMYK` (§8.6.5.6) under the default's: one profile part each, nothing left in sRGB by
-/// the interpretation or the writer, and a package that reads back.
+/// ADR 4621: a job asked for native colour sends a `DeviceCMYK` page's fill and stroke under the
+/// CMYK profile its output intent states (§14.11.5), and the same page under a `/DefaultCMYK`
+/// (§8.6.5.6) under the default's: one profile part each, nothing left in sRGB by the
+/// interpretation, the black text's glyph run alone in sRGB by the writer (ADR 4725), and a
+/// package that reads back.
 #[test]
 fn a_job_asked_for_native_colour_sends_device_cmyk_under_the_stated_profile() {
     for (name, bytes) in [
@@ -174,19 +203,14 @@ fn a_job_asked_for_native_colour_sends_device_cmyk_under_the_stated_profile() {
             .expect("a job that took native colour says so");
         assert!(line.contains("(1 profile parts)"), "{name}: {line}");
         assert!(
-            line.contains("by the writer []")
-                && line.contains(&format!("{:?}", pdf_render::ColoursInSrgb::default())),
-            "{name}: nothing left in sRGB: {line}"
+            line.contains(&format!("{:?}", pdf_render::ColoursInSrgb::default())),
+            "{name}: nothing left in sRGB by the interpretation: {line}"
         );
-        let sent: usize = line
-            .trim_start_matches("native colour: ")
-            .split(' ')
-            .next()
-            .and_then(|count| count.parse().ok())
-            .expect("the count leads the line");
-        assert!(
-            sent >= 3,
-            "{name}: the fill, the stroke and the text's glyphs: {line}"
+        assert_eq!(
+            sent_and_kept(&line).expect("the line's shape"),
+            (2, glyphs(fixtures::CMYK_LINE)),
+            "{name}: the fill and the stroke under the profile, the black line's glyphs in sRGB \
+             as a glyph run's (ADR 4725): {line}"
         );
         assert_eq!(native.deliver(), Ok(print_windows::job::Delivered::Package));
         let package = native.package().expect("the package is handed over");
@@ -235,6 +259,56 @@ fn a_mesh_shading_prints_as_brushes_and_no_region() {
                 .any(|command| matches!(command, pdf_render::Command::Image { .. })),
             "{name}: no region was drawn as an image: {:?}",
             job.report()
+        );
+    }
+}
+
+/// ADR 4725's other two text routes under native colour, each by name: a Type 3 line in an
+/// `ICCBased` colour, where glyph `a`'s one fill is a glyph a run carries (ADR 4570) and so is kept
+/// in sRGB, while `b`'s two fills are `<Path>` elements and keep the profile; and a line filled with
+/// a shading pattern, which is no marked colour at all, so nothing goes under a profile and the
+/// writer keeps nothing back. Each is written, with the text its runs carry.
+#[test]
+fn a_type3_line_keeps_its_profile_and_a_pattern_line_sends_none() {
+    for (name, bytes, line_text, expected) in [
+        // "aab": the two `a`s in a run, which carries their text, `b`'s two fills as paths.
+        ("Type 3", fixtures::type3_iccbased(), "aa", (2, 2)),
+        // A pattern fill is no glyph a run carries (`print_job::xps::runs`), so the line is its
+        // marks alone.
+        ("pattern", fixtures::pattern_text(), "", (0, 0)),
+    ] {
+        let mut native = job(bytes, None);
+        native.set_native_colour(true);
+        assert_eq!(
+            native.prepare(),
+            Ok(Prepared::Ready),
+            "{name}: {:?}",
+            native.report()
+        );
+        let line = native
+            .report()
+            .iter()
+            .find(|line| line.starts_with("native colour: "))
+            .cloned()
+            .expect("a job that took native colour says so");
+        assert_eq!(
+            sent_and_kept(&line).expect("the line's shape"),
+            expected,
+            "{name}: under a profile, and kept back as a run's: {line}"
+        );
+        assert_eq!(native.deliver(), Ok(print_windows::job::Delivered::Package));
+        let package = native.package().expect("the package is handed over");
+        let pages = print_job::xps::read_pages(package, &print_job::xps::Limits::default())
+            .expect("the package reads back");
+        let text: String = pages[0]
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.text.as_str())
+            .collect();
+        assert_eq!(text, line_text, "{name}: the text the runs carry");
+        assert!(
+            !pages[0].list.commands().is_empty(),
+            "{name}: the line's marks are written"
         );
     }
 }
