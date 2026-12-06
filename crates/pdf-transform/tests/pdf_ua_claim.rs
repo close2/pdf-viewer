@@ -111,8 +111,11 @@ xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\">\
     );
     let content = |word: &str| {
         let body = match marks {
+            // Rendering mode 3: the fixture's Helvetica embeds no program, which part 1 section
+            // 7.21.4.1's NOTE 2 exempts only for text that is not rendered (ADR 4687), and what
+            // these fixtures exercise is the structure, not the glyphs.
             Marks::Text => {
-                format!("/P <</MCID 0>> BDC BT /F1 12 Tf 20 100 Td ({word}) Tj ET EMC")
+                format!("/P <</MCID 0>> BDC BT 3 Tr /F1 12 Tf 20 100 Td ({word}) Tj ET EMC")
             }
             Marks::Line => "/Figure <</MCID 0>> BDC 0 G 20 20 m 180 180 l S EMC".to_owned(),
         };
@@ -1478,7 +1481,8 @@ fn drawn_through_a_form() -> Vec<u8> {
 xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\">\
 <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Two pages</rdf:li></rdf:Alt></dc:title>\
 <pdfuaid:part>1</pdfuaid:part></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>";
-    let form = "/P <</MCID 0>> BDC BT /F1 12 Tf 20 100 Td (One) Tj ET EMC";
+    // Mode 3 for the reason `build_with` gives.
+    let form = "/P <</MCID 0>> BDC BT 3 Tr /F1 12 Tf 20 100 Td (One) Tj ET EMC";
     let page = "q /Fm0 Do Q";
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo << \

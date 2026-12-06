@@ -127,8 +127,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use pdf_font::LoadedFont;
 use pdf_font::encoding;
 use pdf_font::encoding::SymbolicEncoding;
+use pdf_font::shown::{
+    CONSISTENT, NotdefReference, consistent, embedded_under, program_glyph_count,
+};
 use pdf_font::stated::{
     CidToGidMap, ToUnicodeOwed, TrueTypeEncoding, UseCMap, base_encoding_name, carries_a_program,
     cid_to_gid_map, cmap_collection, collection_disagreements, descendant, descriptor, is_symbolic,
@@ -137,7 +141,6 @@ use pdf_font::stated::{
 };
 pub use pdf_font::stated::{cmap_is_predefined, owes_a_cid_to_gid_map};
 use pdf_font::tounicode::{Mapping, ToUnicode};
-use pdf_font::{LoadedFont, NOTDEF_GLYPH};
 use pdf_model::structure::ParentTree;
 use pdf_syntax::{Dictionary, Document, Lexer, Name, Object, ObjectId, Token, text_string};
 
@@ -1940,21 +1943,6 @@ pub fn table_124_rows(dictionary: &str, program: &[u8]) -> Option<Vec<Table124Ro
     Some(rows)
 }
 
-/// The descriptor key a font's program is embedded under, and the stream it names.
-///
-/// §9.8.1 lets at most one of the three be present; the first that names a stream is the one read.
-fn embedded_under(
-    document: &Document,
-    descriptor: &Dictionary,
-) -> Option<(&'static str, ObjectId)> {
-    ["FontFile", "FontFile2", "FontFile3"]
-        .into_iter()
-        .find_map(|key| {
-            let at = descriptor.get(key).and_then(Object::as_reference)?;
-            matches!(document.get(at), Object::Stream(_)).then_some((key, at))
-        })
-}
-
 /// ISO 19005-2 section 6.2.11.4.1, ISO 19005-4 section 6.2.10.4.1: a font program is embedded *as
 /// ISO 32000 section 9.9 defines it*, and ISO 32000-2 §9.9's Table 124 "summarises the ways in
 /// which font programs shall be embedded in a PDF file, depending on the representation of the font
@@ -2163,37 +2151,6 @@ fn type1_portions_stated(
 // 6.2.11.4.2 — subset embedding, which part 4 dropped and part 2 alone still states.
 // --------------------------------------------------------------------------------------------
 
-/// The glyph name the base standard requires a `/CharSet` string to leave out.
-///
-/// §9.8.1's Table 122, on `/CharSet`:
-///
-/// > The name .notdef shall be omitted; it shall exist in the font subset.
-///
-/// So a program's set and a conforming `/CharSet`'s set differ by this one name by the base
-/// standard's own instruction, and subtracting it is not a licence taken here.
-const OMITTED_FROM_CHARSET: &str = ".notdef";
-
-/// The names a `/CharSet` string lists, read as the PDF name syntax §9.8.1 requires it to be.
-///
-/// > The names in this string shall be in PDF syntax - that is, each name preceded by a slash
-/// > (/).
-///
-/// So the string's *contents* are lexed rather than split on a byte: a name may carry `#`
-/// escapes, and the lexer is what resolves them. An empty result is `None` rather than an empty
-/// set — a string this crate could read nothing out of is not a claim that the font has no
-/// glyphs, and treating it as one would report every font whose `/CharSet` is written in a form
-/// not read here.
-fn charset_names(bytes: &[u8]) -> Option<BTreeSet<String>> {
-    let mut lexer = Lexer::new(bytes);
-    let mut names = BTreeSet::new();
-    while let Some(token) = lexer.next_token() {
-        if let Token::Name(name) = token {
-            names.insert(String::from_utf8_lossy(&name).into_owned());
-        }
-    }
-    (!names.is_empty()).then_some(names)
-}
-
 /// ISO 19005-2 section 6.2.11.4.2, second requirement, and part 2 only: ISO 19005-4 section
 /// 6.2.10.4.2 dropped both of this subclause's rules and states none.
 ///
@@ -2201,7 +2158,7 @@ fn charset_names(bytes: &[u8]) -> Option<BTreeSet<String>> {
 /// embedded Type 1 font's descriptor names every glyph **in the program**, not merely the glyphs
 /// the file uses. So the comparison is against
 /// [`LoadedFont::program_glyph_names`], which answers for the program's own charset, less
-/// [`OMITTED_FROM_CHARSET`].
+/// [`pdf_font::shown::OMITTED_FROM_CHARSET`].
 ///
 /// # What is passed over, and why each would otherwise accuse a sound file
 ///
@@ -2209,7 +2166,7 @@ fn charset_names(bytes: &[u8]) -> Option<BTreeSet<String>> {
 /// - **A substituted font, or one `pdf-font` refuses.** The names would be this machine's.
 /// - **A font whose program is an sfnt.** It keys glyphs by index and has no charset to compare;
 ///   `/CharSet` is "meaningful only in Type 1 fonts" by Table 122's own words.
-/// - **A `/CharSet` this crate read no name out of.** See [`charset_names`]. **A string of
+/// - **A `/CharSet` this crate read no name out of.** See [`pdf_font::shown::charset_names`]. **A string of
 ///   nothing but white space is not one of those**: it is written in the one form every reading
 ///   agrees on, it lists no name, and so it omits every glyph the program has (`issue2462`'s
 ///   `/CharSet ()`, `doc/adr/3374`).
@@ -2220,41 +2177,9 @@ fn charset_names(bytes: &[u8]) -> Option<BTreeSet<String>> {
 fn charset_lists_every_glyph_in_the_program(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     for_each_font(exam, |site, font| {
-        if !matches!(
-            subtype(document, font).as_deref(),
-            Some("Type1" | "MMType1")
-        ) {
-            return;
-        }
-        let Some(descriptor) = descriptor(document, font) else {
+        let Some(missing) = pdf_font::shown::charset_omissions(document, font) else {
             return;
         };
-        let Some(stated) = document
-            .get_key(&descriptor, "CharSet")
-            .as_string()
-            .and_then(|bytes| {
-                if bytes
-                    .iter()
-                    .all(|byte| pdf_syntax::lexer::is_whitespace(*byte))
-                {
-                    Some(BTreeSet::new())
-                } else {
-                    charset_names(bytes)
-                }
-            })
-        else {
-            return;
-        };
-        let Ok(loaded) = LoadedFont::load(document, font, "CharSet") else {
-            return;
-        };
-        let Some(present) = loaded.program_glyph_names() else {
-            return;
-        };
-        let missing: Vec<String> = present
-            .into_iter()
-            .filter(|name| name != OMITTED_FROM_CHARSET && !stated.contains(name))
-            .collect();
         if missing.is_empty() {
             return;
         }
@@ -2305,115 +2230,30 @@ fn charset_lists_every_glyph_in_the_program(exam: &Examination<'_>, findings: &m
 fn cidset_lists_every_cid_in_the_program(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     for_each_font(exam, |site, font| {
-        if subtype(document, font).as_deref() != Some("Type0") {
-            return;
-        }
-        let Some((_, cid_font)) = descendant(document, font) else {
+        let Some(disagreement) = pdf_font::shown::cidset_disagreement(document, font) else {
             return;
         };
-        // The identity map is Table 115's default, so an absent entry is it.
-        let map = match document.get_key(&cid_font, "CIDToGIDMap") {
-            Object::Null => None,
-            Object::Name(name) if name.as_bytes() == b"Identity" => None,
-            Object::Stream(map)
-                if subtype(document, &cid_font).as_deref() == Some("CIDFontType2") =>
-            {
-                let Some(map) = document.decoded_stream_data(&map) else {
-                    return;
-                };
-                Some(map)
-            }
-            _ => return,
-        };
-        let Some(descriptor) = descriptor(document, &cid_font) else {
-            return;
-        };
-        let Object::Stream(stream) = document.get_key(&descriptor, "CIDSet") else {
-            return;
-        };
-        let Some(bits) = document.decoded_stream_data(&stream) else {
-            return;
-        };
-        let Ok(loaded) = LoadedFont::load(document, font, "CIDSet") else {
-            return;
-        };
-        let Some(glyphs) = loaded.program_character_identifiers() else {
-            return;
-        };
-        let present = match map {
-            None => glyphs,
-            Some(map) => present_under_a_map_stream(&map, &glyphs),
-        };
-        // Table 124: bits indexed by CID, high-order bit of the first byte being CID 0.
-        let marked = |cid: u16| {
-            let at = usize::from(cid) / 8;
-            let bit = 7u32.saturating_sub(u32::from(cid) % 8);
-            bits.get(at).is_some_and(|byte| byte & (1u8 << bit) != 0)
-        };
-        let missing: Vec<u16> = present
-            .iter()
-            .copied()
-            .filter(|cid| !marked(*cid))
-            .collect();
-        if let Some(&first) = missing.first() {
+        if let Some(&first) = disagreement.unmarked.first() {
             findings.record(
                 site.place_named("CIDSet"),
                 format!(
                     "the CIDSet stream leaves {} of the font program's CIDs unmarked, including \
                      CID {first}",
-                    missing.len(),
+                    disagreement.unmarked.len(),
                 ),
             );
         }
-        let absent = marked_but_absent(&bits, &present);
-        if let Some(&first) = absent.first() {
+        if let Some(&first) = disagreement.absent.first() {
             findings.record(
                 site.place_named("CIDSet"),
                 format!(
                     "the CIDSet stream marks {} CIDs the font program does not hold, including \
                      CID {first}",
-                    absent.len(),
+                    disagreement.absent.len(),
                 ),
             );
         }
     });
-}
-
-/// The CIDs a `/CIDSet` stream's `bits` mark that are not among `present` (ascending): the other
-/// half of section 6.2.11.4.2's sentence, which asks the set to *identify* the CIDs present in
-/// the program, and Table 124 calls the stream one identifying which CIDs are present in the
-/// `CIDFont` file — so a bit set for a CID the program does not hold identifies an absent CID as
-/// present (`doc/adr/3265`).
-///
-/// A bit past CID 65 535 names a CID no two-byte code can select, and a stream's bytes past that
-/// are not read.
-fn marked_but_absent(bits: &[u8], present: &[u16]) -> Vec<u16> {
-    bits.iter()
-        .enumerate()
-        .flat_map(|(at, byte)| {
-            (0..8_usize)
-                .filter(move |bit| byte & (0x80_u8 >> bit) != 0)
-                .map(move |bit| at.saturating_mul(8).saturating_add(bit))
-        })
-        .map_while(|cid| u16::try_from(cid).ok())
-        .filter(|cid| present.binary_search(cid).is_err())
-        .collect()
-}
-
-/// The CIDs a `/CIDToGIDMap` stream `map` makes present in a program holding `glyphs`: each CID
-/// whose two bytes the stream holds, sending it to a glyph the program has (`doc/adr/3255`).
-///
-/// Table 115 indexes the stream from CID 0, two bytes a CID, the high-order byte first; a last
-/// odd byte holds no whole index, and a CID past 65 535 is one no two-byte code can select.
-/// `glyphs` is ascending, as [`LoadedFont::program_character_identifiers`] returns it.
-fn present_under_a_map_stream(map: &[u8], glyphs: &[u16]) -> Vec<u16> {
-    let (pairs, _) = map.as_chunks::<2>();
-    pairs
-        .iter()
-        .enumerate()
-        .filter(|(_, pair)| glyphs.binary_search(&u16::from_be_bytes(**pair)).is_ok())
-        .filter_map(|(cid, _)| u16::try_from(cid).ok())
-        .collect()
 }
 
 // --------------------------------------------------------------------------------------------
@@ -2437,22 +2277,7 @@ fn present_under_a_map_stream(map: &[u8], glyphs: &[u16]) -> Vec<u16> {
 /// - **A Type 3 font is passed over**, because ISO 32000-2 §9.6.4 makes its glyphs content
 ///   streams in the font dictionary; it has no program for a glyph to be absent from.
 fn font_with_its_own_program(document: &Document, used: &SelectedFont) -> Option<LoadedFont> {
-    let subtype = subtype(document, &used.dict)?;
-    if subtype == "Type3" {
-        return None;
-    }
-    let holder = if subtype == "Type0" {
-        descendant(document, &used.dict)?.1
-    } else {
-        used.dict.clone()
-    };
-    if !descriptor(document, &holder)
-        .is_some_and(|descriptor| carries_a_program(document, &descriptor))
-    {
-        return None;
-    }
-    let font = LoadedFont::load(document, &used.dict, &used.name).ok()?;
-    (!font.is_substituted()).then_some(font)
+    pdf_font::shown::with_its_own_program(document, &used.dict, &used.name)
 }
 
 /// Where a selected font's fault is reported, by object where it has one.
@@ -2595,8 +2420,6 @@ fn truetype_codes_reach_glyphs_by_the_standard_route(
 /// selects them, so a code the encoding names `.notdef` references the glyph of that name
 /// whatever its procedure draws (ADR 1942).
 fn no_notdef_glyph_shown(exam: &Examination<'_>, findings: &mut Findings) {
-    /// CID 0, §9.7.4.2's analogue of `.notdef` in a `CIDFont`.
-    const NOTDEF_CID: u32 = 0;
     let document = exam.document;
     for used in exam.survey().fonts() {
         if subtype(document, &used.dict).as_deref() == Some("Type3") {
@@ -2611,12 +2434,14 @@ fn no_notdef_glyph_shown(exam: &Examination<'_>, findings: &mut Findings) {
         let mut reported = BTreeSet::new();
         for text in used.shown.keys() {
             for code in font.decode(text) {
-                let what = if font.drawn_cid(code) == Some(NOTDEF_CID) {
-                    "which selects CID 0, the CIDFont's .notdef character"
-                } else if font.glyph_index(code) == Some(NOTDEF_GLYPH) {
-                    "which its embedded program maps to the .notdef glyph"
-                } else {
-                    continue;
+                let what = match pdf_font::shown::notdef_reference(&font, code) {
+                    Some(NotdefReference::Cid0) => {
+                        "which selects CID 0, the CIDFont's .notdef character"
+                    }
+                    Some(NotdefReference::Glyph0) => {
+                        "which its embedded program maps to the .notdef glyph"
+                    }
+                    None => continue,
                 };
                 if !reported.insert(code.value()) {
                     continue;
@@ -2711,9 +2536,7 @@ fn embedded_programs_define_every_glyph_shown(exam: &Examination<'_>, findings: 
         let mut reported = BTreeSet::new();
         for text in used.shown.keys() {
             for code in font.decode(text) {
-                let defined = font.glyph_index(code).is_some_and(|glyph| {
-                    glyph != NOTDEF_GLYPH && glyphs.is_none_or(|count| u32::from(glyph) < count)
-                });
+                let defined = pdf_font::shown::defines(&font, glyphs, code);
                 if defined || !reported.insert(code.value()) {
                     continue;
                 }
@@ -2786,50 +2609,9 @@ fn type3_glyphs_shown_are_described(
     }
 }
 
-/// How many glyphs the program a font renders from holds, where its format states the count.
-///
-/// A glyph index is a position in the program, so one at or past the count names no glyph the
-/// program defines: ISO 32000-2 §9.7.4.2 lets a `/CIDToGIDMap` send a CID to any index, and
-/// nothing in the dictionary stops it naming one the subset does not hold. The count is the
-/// program's own statement — `maxp`'s for an sfnt, the `CharStrings` INDEX's length for a bare
-/// CFF ([`pdf_font::embedding::glyph_count`]); a Type 1 program states none, and is read by name.
-fn program_glyph_count(document: &Document, font: &Dictionary) -> Option<u32> {
-    let holder = if subtype(document, font).as_deref() == Some("Type0") {
-        descendant(document, font)?.1
-    } else {
-        font.clone()
-    };
-    let descriptor = descriptor(document, &holder)?;
-    let (_, at) = embedded_under(document, &descriptor)?;
-    let Object::Stream(stream) = document.get(at) else {
-        return None;
-    };
-    let program = document.decoded_stream_data(&stream)?;
-    let format = pdf_font::standard::program_format(&program)?;
-    pdf_font::embedding::glyph_count(&program, format).map(u32::from)
-}
-
 // --------------------------------------------------------------------------------------------
 // 6.2.10.5 — font metrics, in the one shape that can be read without the font program.
 // --------------------------------------------------------------------------------------------
-
-/// What both parts mean by consistent: a difference of no more than a thousandth of a
-/// text-space unit (ISO 19005-2 section 6.2.11.5, ISO 19005-4 section 6.2.10.5).
-const CONSISTENT: f64 = 0.001;
-
-/// Whether two widths, in text space units, differ by no more than [`CONSISTENT`].
-///
-/// Both arrive as `f32`, which holds no thousandth exactly: a dictionary's 544 and a program's
-/// 543 at the usual `0.001` matrix are stored as 0.544 and 0.543 and subtract to 0.00100005,
-/// so a one-unit difference — exactly the thousandth of a unit the clause allows —
-/// would be reported. The margin is the operands' own rounding, four `f32` epsilons of each
-/// magnitude (a stored value and the one product that scaled it, with room), about 2.4e-7 of
-/// a unit for a width of 0.5: a thousand times below the tolerance it widens.
-fn consistent(stated: f32, program: f32) -> bool {
-    let margin =
-        4.0 * f64::from(f32::EPSILON) * (f64::from(stated.abs()) + f64::from(program.abs()));
-    (f64::from(stated) - f64::from(program)).abs() <= CONSISTENT + margin
-}
 
 /// How many tokens of a glyph procedure are read looking for its first operator.
 ///
@@ -3077,42 +2859,28 @@ fn widths_agree_with_the_program(exam: &Examination<'_>, findings: &mut Findings
                 if !reported.insert(code.value()) {
                     continue;
                 }
-                let Some(program) = font.program_advance(code) else {
-                    continue;
-                };
-                let stated = font.advance(code);
-                if !consistent(stated, program) {
-                    findings.record(
-                        font_place(used).named(used.name.clone()),
-                        format!(
-                            "the font {} draws code {}, which its dictionary makes {} wide and \
-                             its embedded program {} wide",
-                            used.name,
-                            code.value(),
-                            stated,
-                            program
-                        ),
-                    );
-                    continue;
-                }
                 // An `OpenType` program with PostScript outlines states the advance a second
                 // time, as its `CFF ` table's charstring width, and the clause names the program
-                // rather than one of its tables.
-                if let Some(charstring) = font.program_charstring_advance(code)
-                    && !consistent(stated, charstring)
-                {
-                    findings.record(
-                        font_place(used).named(used.name.clone()),
-                        format!(
-                            "the font {} draws code {}, which its dictionary makes {} wide and \
-                             its embedded OpenType program's CFF table {} wide",
-                            used.name,
-                            code.value(),
-                            stated,
-                            charstring
-                        ),
-                    );
-                }
+                // rather than one of its tables; `width_disagreement` asks both.
+                let Some(disagreement) = pdf_font::shown::width_disagreement(&font, code) else {
+                    continue;
+                };
+                let program = if disagreement.charstring {
+                    "embedded OpenType program's CFF table"
+                } else {
+                    "embedded program"
+                };
+                findings.record(
+                    font_place(used).named(used.name.clone()),
+                    format!(
+                        "the font {} draws code {}, which its dictionary makes {} wide and \
+                         its {program} {} wide",
+                        used.name,
+                        code.value(),
+                        disagreement.stated,
+                        disagreement.program
+                    ),
+                );
             }
         }
     }
@@ -3972,6 +3740,7 @@ fn actual_text_states_no_private_use(exam: &Examination<'_>, findings: &mut Find
 mod tests {
     use crate::Examination;
     use crate::{Flavour, Level, Target};
+    use pdf_font::shown::charset_names;
     use std::fmt::Write as _;
 
     use pdf_font::tounicode::ToUnicode;
@@ -3979,7 +3748,7 @@ mod tests {
 
     use super::{
         Findings, actual_text_covers_private_use_characters, actual_text_states_no_private_use,
-        charset_names, cid_system_info_agrees_with_the_cmap, cid_to_gid_map_present,
+        cid_system_info_agrees_with_the_cmap, cid_to_gid_map_present,
         cidfonttype0_glyphs_selected_by_cid, cmap_embedded_or_predefined,
         compact_font_reals_state_a_number, consistent, descendant_fonts_holds_one_cidfont,
         embedded_cmap_states_its_own_write_mode, encoding_cmap_maps_codes_to_cids,
@@ -5353,7 +5122,8 @@ mod tests {
     /// stream does not reach. A CID the stream sends past the program's last glyph is absent.
     #[test]
     fn a_cidset_under_a_map_stream_marks_every_cid_the_stream_gives_a_glyph() {
-        use super::{cidset_lists_every_cid_in_the_program, present_under_a_map_stream};
+        use super::cidset_lists_every_cid_in_the_program;
+        use pdf_font::shown::present_under_a_map_stream;
         let rule = cidset_lists_every_cid_in_the_program;
         assert_eq!(
             findings(&cid_page_marking(36, 0..=36), rule),
@@ -5386,7 +5156,8 @@ mod tests {
     /// glyph 60 000, which `maxp`'s 681 glyphs do not reach, CID 36 is absent too.
     #[test]
     fn a_cidset_marking_a_cid_the_program_does_not_hold_fails() {
-        use super::{cidset_lists_every_cid_in_the_program, marked_but_absent};
+        use super::cidset_lists_every_cid_in_the_program;
+        use pdf_font::shown::marked_but_absent;
         let rule = cidset_lists_every_cid_in_the_program;
         let found = findings(&cid_page_marking(60_000, 0..=36), rule);
         assert_eq!(found.len(), 1, "{found:?}");

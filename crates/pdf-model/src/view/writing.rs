@@ -1073,8 +1073,59 @@ impl ViewState {
             if added.dict.get("Contents").is_none() {
                 update.unshown(crate::pdfua::Unshown::AnnotationUndescribed);
             }
+            // The dictionary as this update writes it, which is where its appearance was put.
+            let written = update
+                .current(document, added.id)
+                .unwrap_or_else(|| added.dict.clone());
+            if appearance_names_an_unembedded_font(document, update, &written) {
+                update.unshown(crate::pdfua::Unshown::AppearanceFontNotEmbedded);
+            }
         }
     }
+}
+
+/// Whether an added annotation's normal appearance names, in its resources, a font that embeds no
+/// program — part 1 section 7.21.4.1's and part 2 section 8.4.5.5.1's "font programs for all fonts
+/// used for rendering" reach an appearance stream as they reach a page's (ADR 4689).
+///
+/// The objects are read from the update first, where this save wrote them, and from the document
+/// where it did not. A font named and never shown counts, which can only remove a claim a stricter
+/// reading would have kept, never keep one it would have refused.
+fn appearance_names_an_unembedded_font(
+    document: &Document,
+    update: &Update,
+    annotation: &Dictionary,
+) -> bool {
+    let resolve = |object: Option<&Object>| -> Option<Object> {
+        match object? {
+            Object::Reference(id) => Some(
+                update
+                    .replacements
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| document.get(*id)),
+            ),
+            direct => Some(direct.clone()),
+        }
+    };
+    let Some(Object::Dictionary(appearances)) = resolve(annotation.get("AP")) else {
+        return false;
+    };
+    let Some(Object::Stream(normal)) = resolve(appearances.get("N")) else {
+        return false;
+    };
+    let Some(Object::Dictionary(resources)) = resolve(normal.dict.get("Resources")) else {
+        return false;
+    };
+    let Some(Object::Dictionary(fonts)) = resolve(resources.get("Font")) else {
+        return false;
+    };
+    fonts.iter().any(|(_, font)| {
+        matches!(resolve(Some(font)), Some(Object::Dictionary(font)) if matches!(
+            pdf_font::shown::embedding(document, &font),
+            pdf_font::shown::Embedding::NoDescriptor | pdf_font::shown::Embedding::NoProgram
+        ))
+    })
 }
 
 /// The objects one save writes, and the object numbers it is allowed to invent.

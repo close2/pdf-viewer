@@ -72,12 +72,26 @@ impl Interpreter<'_> {
     /// code back, [`Self::place_in_text_layer`] builds the text rendering matrix and the text
     /// layer's quadrilateral, [`Self::draw_code`] paints the glyph or accounts for the mark
     /// that was not made, and [`Self::advance_past`] moves the text matrix.
+    /// Files `bytes` under the font the text state's survey names, where a survey is being made
+    /// (ADR 4685).
+    fn survey_shown(&self, bytes: &[u8], state: &GraphicsState) {
+        if let Some(surveyed) = &state.text.surveyed_font
+            && let Some(ledger) = self.ledger
+            && let Some((_, survey)) = ledger.borrow_mut().surveyed()
+        {
+            // §9.3.6: mode 3 neither fills, strokes nor clips, and is the one that renders
+            // nothing.
+            survey.shown(surveyed, bytes, state.text.render_mode != 3);
+        }
+    }
+
     pub(in crate::content) fn show_text(
         &mut self,
         bytes: &[u8],
         state: &GraphicsState,
         text: &mut TextObject,
     ) {
+        self.survey_shown(bytes, state);
         let Some(font) = state.text.font.clone() else {
             // Text we cannot draw is counted so the page says it is incomplete — unless the
             // layer it belongs to is off, in which case not drawing it is correct. A font name

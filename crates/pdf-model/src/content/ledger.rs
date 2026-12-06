@@ -31,6 +31,8 @@ use std::collections::BTreeMap;
 
 use pdf_syntax::{Object, ObjectId};
 
+use super::survey::Survey;
+
 /// How many distinct selections one ledger keeps before it stops and says so.
 ///
 /// A ledger is asked for by a test over a corpus, and every entry it keeps is one a content
@@ -120,6 +122,9 @@ pub struct Ledger {
     selections: BTreeMap<Selection, Occurrence>,
     /// Whether [`MAX_SELECTIONS`] stopped the ledger keeping more.
     truncated: bool,
+    /// What the marks and the shown strings came to, where the caller asked for it
+    /// ([`Ledger::surveying`]).
+    survey: Option<Survey>,
 }
 
 impl Ledger {
@@ -127,6 +132,39 @@ impl Ledger {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An empty ledger that also keeps a [`Survey`] of the marks and the shown strings.
+    #[must_use]
+    pub fn surveying() -> Self {
+        Self {
+            survey: Some(Survey::default()),
+            ..Self::default()
+        }
+    }
+
+    /// The survey, where this ledger was made by [`Ledger::surveying`].
+    #[must_use]
+    pub const fn survey(&self) -> Option<&Survey> {
+        self.survey.as_ref()
+    }
+
+    /// The survey, where this ledger was made by [`Ledger::surveying`], and the ledger spent.
+    #[must_use]
+    pub fn into_survey(self) -> Option<Survey> {
+        self.survey
+    }
+
+    /// Whether this ledger keeps a survey.
+    #[must_use]
+    pub const fn surveys(&self) -> bool {
+        self.survey.is_some()
+    }
+
+    /// The streams being run, outermost first, and the survey, for the interpreter to fill.
+    pub(super) fn surveyed(&mut self) -> Option<(&[Frame], &mut Survey)> {
+        let survey = self.survey.as_mut()?;
+        Some((&self.frames, survey))
     }
 
     /// A content stream has started running.
