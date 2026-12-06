@@ -33,16 +33,18 @@
 //! can decide: the identification itself, §14.7's structure tree root and `/MarkInfo`, `dc:title`
 //! and `/DisplayDocTitle`, part 1 section 7.4.2's numbered heading sequence
 //! ([`numbered_sequence_met`]) and section 7.4.4's one generic `H` per node, the annotations of
-//! part 1's section 7.18.1 — a widget described by its field's `/TU` among them (ADR 4580) — and
-//! the tab order of section 7.18.3 and part 2's section 8.9.3.3, part 2 section 8.2.5.2's one
-//! `Document` under the structure tree root, the file specifications of part 1's section 7.11 — a
+//! part 1's section 7.18 — the element each is filed under and its description, a widget described
+//! by its field's `/TU` among them (ADR 4580), a link's `/Contents`, `TrapNet`, `PrinterMark` and
+//! the media clip data an annotation plays (ADR 4733) — and the tab order of section 7.18.3 and
+//! part 2's section 8.9.3.3, part 2 section 8.2.5.2's one `Document` under the structure tree root,
+//! the namespaces part 2 section 8.2.4 lets every element end in (`namespaces`, ADR 4734), the file specifications of part 1's section 7.11 — a
 //! file attachment annotation's among them — and part 2's section 8.14.1, and the natural language
 //! of part 1's section 7.2 and part 2's section 8.4.4 as far as dictionaries and text strings
 //! declare it (`language`, ADR 4609), and where part 1's table, list and table of contents
 //! elements stand and what they hold, as ISO 32000-1:2008, 14.8.4 describes them (`nesting`, ADR
-//! 4642). It does **not** read content streams, so it cannot say that
-//! all real content is tagged (part 1 section 7.1, part 2 section 8.2.2); a writer that moves
-//! content says so as an [`Unshown`] rather than leaving that to this check.
+//! 4642). What the pages show — content tagged or an artifact, the fonts it is drawn in — is
+//! `content`'s reading of the interpreter's survey (ADR 4687); a writer that moves content says so
+//! as an [`Unshown`] rather than leaving that to this check.
 //!
 //! # Filing what a writer adds
 //!
@@ -61,6 +63,7 @@ mod content;
 mod filing;
 mod fonts;
 mod language;
+mod namespaces;
 mod nesting;
 mod tables;
 
@@ -630,12 +633,69 @@ pub enum Unmet {
         /// The page, counted from 1.
         page: usize,
     },
-    /// An annotation part 1 section 7.18.1 binds has neither `/Contents` nor an `/Alt` on its
-    /// element.
-    #[error("page {page}: an annotation has no /Contents and no /Alt (ISO 14289-1 7.18.1)")]
+    /// An annotation part 1 section 7.18.1 binds has neither `/Contents` nor an `/Alt` stating a
+    /// description on its element (ADR 4733).
+    #[error(
+        "page {page}: an annotation has no /Contents and no /Alt stating a description (ISO \
+         14289-1 7.18.1)"
+    )]
     AnnotationUndescribed {
         /// The page, counted from 1.
         page: usize,
+    },
+    /// An annotation part 1 section 7.18.1 binds is filed under an element of the wrong type: a
+    /// `Link` under ISO 32000-1:2008, 14.8.4.4.2's `Link` (section 7.18.5), a `Widget` under its
+    /// Table 340's `Form` (section 7.18.4), and every other under its 14.8.4.4.3's `Annot`
+    /// (section 7.18.1).
+    #[error(
+        "page {page}: a {subtype} annotation is filed under an element that is not {wanted} \
+         (ISO 14289-1 {})",
+        match *wanted { "Link" => "7.18.5", "Form" => "7.18.4", _ => "7.18.1" }
+    )]
+    AnnotationElement {
+        /// The page, counted from 1.
+        page: usize,
+        /// The annotation's `/Subtype`.
+        subtype: String,
+        /// The standard type its element should have.
+        wanted: &'static str,
+    },
+    /// A link annotation part 1 section 7.18.1 binds has no `/Contents` stating a description
+    /// (section 7.18.5).
+    #[error("page {page}: a link states no description in /Contents (ISO 14289-1 7.18.5)")]
+    LinkUndescribed {
+        /// The page, counted from 1.
+        page: usize,
+    },
+    /// A `TrapNet` annotation part 1 section 7.18.1 binds (section 7.18.2).
+    #[error("page {page}: a TrapNet annotation (ISO 14289-1 7.18.2)")]
+    TrapNet {
+        /// The page, counted from 1.
+        page: usize,
+    },
+    /// A `PrinterMark` annotation stands in the structure tree, where section 7.18.8 makes it an
+    /// incidental artifact.
+    #[error("page {page}: a PrinterMark annotation is in the structure tree (ISO 14289-1 7.18.8)")]
+    PrinterMarkTagged {
+        /// The page, counted from 1.
+        page: usize,
+    },
+    /// A media clip data dictionary an annotation's action plays lacks Table 274's `/CT` or
+    /// `/Alt`, which part 1 section 7.18.6.2 requires.
+    #[error("page {page}: a media clip data dictionary states no /{entry} (ISO 14289-1 7.18.6.2)")]
+    MediaClip {
+        /// The page, counted from 1.
+        page: usize,
+        /// The entry it lacks.
+        entry: &'static str,
+    },
+    /// A structure element's type or role map breaches part 2 section 8.2.4 (ADR 4734).
+    #[error("a structure element of type {element:?} {breach} (ISO 14289-2 8.2.4)")]
+    StructureType {
+        /// The element's own `/S`.
+        element: String,
+        /// Which of the section's requirements it breaches.
+        breach: &'static str,
     },
     /// A page with annotations states no `/Tabs` the part allows (part 1 section 7.18.3, part 2
     /// section 8.9.3.3).
@@ -830,6 +890,8 @@ pub fn check(document: &Document, claim: &Claim) -> Vec<Unmet> {
     }
     if part == 1 {
         nesting::nesting(document, &mut unmet);
+    } else {
+        namespaces::namespaces(document, &mut unmet);
     }
     tables::tables(document, part, &mut unmet);
     fonts::fonts(document, part, &mut unmet);
@@ -893,8 +955,9 @@ fn one_generic_heading_per_node(document: &Document) -> bool {
 /// Table 167's bits that part 1 section 7.18.1 and part 2 section 8.9.2.2 read.
 const HIDDEN: i64 = 1 << 1;
 
-/// Part 1 section 7.18.1 and section 7.18.3, and part 2 section 8.9.3.3, page by page.
+/// Part 1 sections 7.18.1 to 7.18.8, and part 2 section 8.9.3.3, page by page (ADR 4733).
 fn annotations(document: &Document, part: u32, unmet: &mut Vec<Unmet>) {
+    let tree = crate::structure::Tree::of(document);
     for (index, page) in crate::Pages::new(document).every().into_iter().enumerate() {
         let Some(page) = page else { continue };
         let page_number = index.saturating_add(1);
@@ -915,16 +978,16 @@ fn annotations(document: &Document, part: u32, unmet: &mut Vec<Unmet>) {
         if !allowed {
             unmet.push(Unmet::TabOrder { page: page_number });
         }
-        let (mut untagged, mut misfiled, mut undescribed) = (false, false, false);
+        let mut found = Found::default();
         for entry in annots {
             let annot = document.resolve(entry);
             let Some(annot) = annot.as_dict() else {
                 continue;
             };
-            let popup = document
-                .get_key(annot, "Subtype")
-                .as_name()
-                .is_some_and(|subtype| subtype.as_bytes() == b"Popup");
+            let subtype = document.get_key(annot, "Subtype");
+            let subtype = subtype.as_name().map_or_else(String::new, |name| {
+                String::from_utf8_lossy(name.as_bytes()).into_owned()
+            });
             let hidden = document
                 .get_key(annot, "F")
                 .as_integer()
@@ -933,40 +996,199 @@ fn annotations(document: &Document, part: u32, unmet: &mut Vec<Unmet>) {
                 let [c0, d0, c1, d1] = page.crop_box;
                 x1 < c0 || x0 > c1 || y1 < d0 || y0 > d1
             });
-            if popup || hidden || outside {
+            // Section 7.18.1's first sentence exempts these from "the requirements of this
+            // clause", read as all of clause 7.18, whose general subclause it opens (ADR 4733).
+            if subtype == "Popup" || hidden || outside {
                 continue;
             }
-            let element = match document.get_key(annot, "StructParent").as_integer() {
+            let filed = |key| {
+                entry
+                    .as_reference()
+                    .and_then(|id| filed_element(document, key, id))
+            };
+            let key = document.get_key(annot, "StructParent").as_integer();
+            if part == 1 && subtype == "PrinterMark" {
+                // Section 7.18.8: an incidental artifact, "as if" a hidden page element — so
+                // outside the tree, and bound by nothing else section 7.18 asks of an annotation.
+                found.once(
+                    key.and_then(filed).is_some(),
+                    Unmet::PrinterMarkTagged { page: page_number },
+                );
+                continue;
+            }
+            let element = match key {
                 // Part 2 section 8.9.2.2 lets any annotation be an artifact outside the tree, so its
                 // absence from the tree is not, by itself, a reading this check can make.
                 None => {
-                    untagged |= part == 1;
+                    found.once(part == 1, Unmet::AnnotationUntagged { page: page_number });
                     None
                 }
                 Some(key) => {
-                    let element = entry
-                        .as_reference()
-                        .and_then(|id| filed_element(document, key, id));
-                    misfiled |= entry.as_reference().is_some() && element.is_none();
+                    let element = filed(key);
+                    found.once(
+                        entry.as_reference().is_some() && element.is_none(),
+                        Unmet::AnnotationMisfiled { page: page_number },
+                    );
                     element
                 }
             };
             relationship(document, annot, part, page_number, unmet);
+            let alternative = element
+                .as_ref()
+                .is_some_and(|element| stated(&document.get_key(element, "Alt")));
             let described = annot.get("Contents").is_some()
-                || element.is_some_and(|element| element.get("Alt").is_some())
+                || alternative
                 || field_alternative_name(document, annot);
-            undescribed |= part == 1 && !described;
+            if part == 1 {
+                let annotation = Annotation {
+                    annot,
+                    subtype: &subtype,
+                    element: element.as_ref(),
+                    described,
+                    page: page_number,
+                };
+                section_7_18(document, tree.as_ref(), &annotation, &mut found);
+            }
         }
-        if untagged {
-            unmet.push(Unmet::AnnotationUntagged { page: page_number });
-        }
-        if misfiled {
-            unmet.push(Unmet::AnnotationMisfiled { page: page_number });
-        }
-        if undescribed {
-            unmet.push(Unmet::AnnotationUndescribed { page: page_number });
+        unmet.extend(found.0);
+    }
+}
+
+/// One annotation part 1 section 7.18.1's first sentence does not exempt, as
+/// [`section_7_18`] reads it.
+struct Annotation<'a> {
+    annot: &'a Dictionary,
+    subtype: &'a str,
+    /// The element its `/StructParent` files it under, where one does.
+    element: Option<&'a Dictionary>,
+    /// Whether it has `/Contents`, an `/Alt` stating a description, or a field's `/TU`.
+    described: bool,
+    /// The page, counted from 1.
+    page: usize,
+}
+
+/// Part 1 sections 7.18.1, 7.18.2, 7.18.4, 7.18.5 and 7.18.6.2 of one annotation (ADR 4733).
+fn section_7_18(
+    document: &Document,
+    tree: Option<&crate::structure::Tree>,
+    annotation: &Annotation<'_>,
+    found: &mut Found,
+) {
+    found.once(
+        !annotation.described,
+        Unmet::AnnotationUndescribed {
+            page: annotation.page,
+        },
+    );
+    found.once(
+        annotation.subtype == "TrapNet",
+        Unmet::TrapNet {
+            page: annotation.page,
+        },
+    );
+    found.once(
+        annotation.subtype == "Link" && !stated(&document.get_key(annotation.annot, "Contents")),
+        Unmet::LinkUndescribed {
+            page: annotation.page,
+        },
+    );
+    if let (Some(element), Some(tree)) = (annotation.element, tree) {
+        let wanted = match annotation.subtype {
+            "Link" => ("Link", crate::structure::StandardType::Link),
+            "Widget" => ("Form", crate::structure::StandardType::Form),
+            _ => ("Annot", crate::structure::StandardType::Annotation),
+        };
+        found.once(
+            tree.standard_role(document, element).as_ref() != Some(&wanted.1),
+            Unmet::AnnotationElement {
+                page: annotation.page,
+                subtype: annotation.subtype.to_owned(),
+                wanted: wanted.0,
+            },
+        );
+    }
+    for entry in media_clips(document, annotation.annot) {
+        found.once(
+            true,
+            Unmet::MediaClip {
+                page: annotation.page,
+                entry,
+            },
+        );
+    }
+}
+
+/// What one page's annotations show of part 1 section 7.18 and part 2 section 8.9, each breach
+/// once, in the order first met.
+#[derive(Default)]
+struct Found(Vec<Unmet>);
+
+impl Found {
+    /// Records `unmet` where `breached`, unless the page has it already.
+    fn once(&mut self, breached: bool, unmet: Unmet) {
+        if breached && !self.0.contains(&unmet) {
+            self.0.push(unmet);
         }
     }
+}
+
+/// Whether `object` is a text string with something in it. Section 7.18.1 asks an annotation
+/// without `/Contents` for "an alternative description", and section 7.18.5 a link for "an
+/// alternate description via their Contents key": an empty string describes nothing (ADR 4733).
+fn stated(object: &Object) -> bool {
+    object.as_string().is_some_and(|text| !text.is_empty())
+}
+
+/// More actions, renditions or media clips than this behind one annotation is a file built to
+/// make the walk the cost (`CLAUDE.md` principle 3).
+const MAX_PLAYED: usize = 256;
+
+/// Part 1 section 7.18.6.2: "In the media clip data dictionary, the optional CT and Alt keys (ISO
+/// 32000-1:2008, 13.2.4.2, Table 274) are required."
+///
+/// The dictionaries read are the ones `annot` plays: its `/A` and each `/AA` action and their
+/// `/Next` chains (§12.6.3), a rendition action's `/R` (§12.6.4.13), a selector rendition's `/R`
+/// array and a media rendition's `/C` (§13.2.3), and a media clip section's `/D` (§13.2.4.3). The
+/// keys are asked to be present, which is what the sentence says.
+fn media_clips(document: &Document, annot: &Dictionary) -> Vec<&'static str> {
+    let mut missing = Vec::new();
+    let mut queue: Vec<Object> = vec![document.get_key(annot, "A")];
+    if let Some(additional) = document.get_key(annot, "AA").as_dict() {
+        queue.extend(
+            additional
+                .iter()
+                .map(|(_, action)| document.resolve(action)),
+        );
+    }
+    for _ in 0..MAX_PLAYED {
+        let Some(object) = queue.pop() else { break };
+        if let Some(items) = object.as_array() {
+            queue.extend(items.iter().map(|item| document.resolve(item)));
+            continue;
+        }
+        let Some(dict) = object.as_dict() else {
+            continue;
+        };
+        let kind = document.get_key(dict, "S");
+        match kind.as_name().map(PdfName::as_bytes) {
+            Some(b"Rendition") => {
+                queue.push(document.get_key(dict, "R"));
+                queue.push(document.get_key(dict, "Next"));
+            }
+            Some(b"MR") => queue.push(document.get_key(dict, "C")),
+            Some(b"SR") => queue.push(document.get_key(dict, "R")),
+            Some(b"MCS") => queue.push(document.get_key(dict, "D")),
+            Some(b"MCD") => {
+                for entry in ["CT", "Alt"] {
+                    if dict.get(entry).is_none() && !missing.contains(&entry) {
+                        missing.push(entry);
+                    }
+                }
+            }
+            _ => queue.push(document.get_key(dict, "Next")),
+        }
+    }
+    missing
 }
 
 /// Whether `annot` is a widget whose field states §12.7.4.1's `/TU`.
