@@ -238,6 +238,10 @@ pub struct TypeAlternative {
     /// The value type.
     pub kind: PdfType,
     /// Object types this may link to, for `dictionary`, `stream` and `array` values.
+    ///
+    /// Each item verbatim, a predicate kept whole (`fn:SinceVersion(2.0,ActionGoToDp)`);
+    /// [`crate::items`] reads the object type and the version out of one, and
+    /// [`TypeAlternative::link_items`] does so for all of them.
     pub links: &'static [&'static str],
     /// Permitted values, verbatim from Arlington, if constrained.
     ///
@@ -249,6 +253,19 @@ pub struct TypeAlternative {
     pub indirect: Indirectness,
     /// A condition restricting when this alternative applies.
     pub gate: TypeGate,
+}
+
+impl TypeAlternative {
+    /// The links, each read through the predicate that wraps it.
+    pub fn link_items(&self) -> impl Iterator<Item = crate::Item<'static>> {
+        self.links.iter().flat_map(|link| crate::items(link))
+    }
+
+    /// The permitted values, each read through the predicate that wraps it; none where the
+    /// values are unconstrained.
+    pub fn value_items(&self) -> impl Iterator<Item = crate::Item<'static>> {
+        self.possible_values.into_iter().flat_map(crate::items)
+    }
 }
 
 /// One row of an Arlington object definition.
@@ -357,4 +374,34 @@ impl ObjectSpec {
             .iter()
             .any(|spec| spec.pattern == KeyPattern::Wildcard)
     }
+}
+
+/// Which column of a key's row a [`GatedItem`] is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum GatedColumn {
+    /// `Link`: the item is an object type the key's value may be.
+    Links,
+    /// `PossibleValues`: the item is a value the key may hold.
+    Values,
+}
+
+/// One `Link` or `PossibleValues` item that an edition of the standard later than its key added.
+///
+/// Read from the model's `latest` revision, which writes `fn:SinceVersion(2.0,EncryptedPayload)`
+/// where the version-specific directory the tables are built from writes `EncryptedPayload`
+/// alone. A key's own `SinceVersion` cannot carry this, because a key PDF 1.2 defined may still
+/// have gained a value in PDF 2.0 (ADR 4773).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GatedItem {
+    /// The Arlington type whose row it is in.
+    pub object: &'static str,
+    /// The key, as the model writes it.
+    pub key: &'static str,
+    /// The column.
+    pub column: GatedColumn,
+    /// The item's name: an object type for [`GatedColumn::Links`], a value for
+    /// [`GatedColumn::Values`].
+    pub item: &'static str,
+    /// The version the predicate states.
+    pub since: Version,
 }

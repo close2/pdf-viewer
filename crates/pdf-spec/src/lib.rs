@@ -35,25 +35,27 @@
 
 #![forbid(unsafe_code)]
 
+mod item;
 mod model;
 
+pub use item::{Item, items};
 pub use model::{
-    Availability, Indirectness, KeyPattern, KeySpec, ObjectSpec, PdfType, Requirement,
-    TypeAlternative, TypeGate, Version,
+    Availability, GatedColumn, GatedItem, Indirectness, KeyPattern, KeySpec, ObjectSpec, PdfType,
+    Requirement, TypeAlternative, TypeGate, Version,
 };
 
 // The generated tables. Kept in a private module so that only the curated API below is
 // public, rather than whatever shape the generator happens to emit.
 mod generated {
     use super::model::{
-        Availability, Indirectness, KeyPattern, KeySpec, ObjectSpec, PdfType, Requirement,
-        TypeAlternative, TypeGate, Version,
+        Availability, GatedColumn, GatedItem, Indirectness, KeyPattern, KeySpec, ObjectSpec,
+        PdfType, Requirement, TypeAlternative, TypeGate, Version,
     };
 
     include!(concat!(env!("OUT_DIR"), "/arlington.rs"));
 }
 
-pub use generated::{KEY_COUNT, OBJECT_COUNT, OBJECTS};
+pub use generated::{GATED, KEY_COUNT, OBJECT_COUNT, OBJECTS};
 
 /// Looks up an object definition by its Arlington name.
 ///
@@ -69,6 +71,17 @@ pub fn object(name: &str) -> Option<&'static ObjectSpec> {
         .binary_search_by(|candidate| candidate.name.cmp(name))
         .ok()
         .and_then(|index| OBJECTS.get(index))
+}
+
+/// Every item of one key's row that a `fn:SinceVersion` predicate gates, in both columns.
+///
+/// Empty for a key whose every link and value is as old as the key. A binary search over
+/// [`GATED`], which is sorted by object and key at generation time.
+#[must_use]
+pub fn gated(object: &str, key: &str) -> &'static [GatedItem] {
+    let start = GATED.partition_point(|item| (item.object, item.key) < (object, key));
+    let end = GATED.partition_point(|item| (item.object, item.key) <= (object, key));
+    GATED.get(start..end).unwrap_or(&[])
 }
 
 /// Returns every object definition whose name starts with `prefix`.

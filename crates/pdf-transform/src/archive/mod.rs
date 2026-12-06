@@ -176,6 +176,7 @@ mod integer_reals;
 mod jpeg2000;
 mod languages;
 mod larger_units;
+mod lowering;
 mod overprint;
 pub(crate) mod page_tree;
 mod parent_tree;
@@ -865,6 +866,7 @@ fn conversion_before_deciding(
         recorded: None,
         removed: Vec::new(),
         restated_properties: Vec::new(),
+        past_iso_32000_1: Vec::new(),
         replaced_packets: Vec::new(),
         removed_identifiers: Vec::new(),
         restated_languages: Vec::new(),
@@ -976,6 +978,7 @@ fn decide_every_failure(
                 Ok(stated) => version = Some(stated),
                 Err(because) => decision = Decision::Refused(because),
             }
+            conversion.past_iso_32000_1 = past_iso_32000_1(document, plan.target);
         }
         // Named only where the step it was handed to carried the site: a refusal of that step is
         // the site's reason, and a statement nobody composed is no part of it.
@@ -1809,15 +1812,19 @@ fn apply_the_decisions(
 ) -> Result<Written, Refusal> {
     // Asked here for a document whose header already conformed, which is every document that
     // reaches this line without a `FileHeader` decision.
-    let version = match version {
-        Some(version) => version,
-        None => version_for(document, plan.target).map_err(|because| {
+    let version = if let Some(version) = version {
+        version
+    } else {
+        if conversion.past_iso_32000_1.is_empty() {
+            conversion.past_iso_32000_1 = past_iso_32000_1(document, plan.target);
+        }
+        version_for(document, plan.target).map_err(|because| {
             Refusal::Assembly(format!(
                 "the header's version cannot be stated for {}: {}",
                 plan.target,
                 because.sentence()
             ))
-        })?,
+        })?
     };
     let has_relocations = prepared
         .preserved
@@ -1838,6 +1845,13 @@ fn apply_the_decisions(
     let header_recorded = header_recorded.as_deref();
     if header_recorded.is_some() {
         wanted.insert(Rewrite::IdentificationSchema);
+    }
+    // A source stating PDF 2.0 written at part 2 states 1.7 in its catalog as well as in its
+    // header: Table 29's `/Version` is the version the document conforms to where it is later
+    // than the header's, and a `/Version` 2.0 over `%PDF-1.7` would state the version the header
+    // was lowered from (`doc/adr/4774`).
+    if version.major == 1 && catalog_states_later(document, version) {
+        wanted.insert(Rewrite::CatalogVersion);
     }
     // The device colour an unreadable profile's alternate brings into the output is licensed by
     // the output intent its preparation asked for (`doc/adr/1990`).
@@ -2697,10 +2711,12 @@ fn hold_the_output_to_the_target(
 ///   defines, ISO 32000-2 still defines; what changes is that some are deprecated, and ISO
 ///   19005-4 section 5.1's prohibition on deprecated features is a requirement the validator
 ///   reports as not checked either way, so the raise asserts nothing the report conceals.
-/// - **Lowering** (a PDF 2.x source to a part-2 target): refused. section 6 of
+/// - **Lowering** (a PDF 2.x source to a part-2 target): 1.7 where [`lowering::of`] finds nothing
+///   in the file past ISO 32000-1 but the structure namespaces, and those read alike by a PDF 1.7
+///   reader; refused otherwise, naming each construct. Section 6 of
 ///   `doc/pdf-a-conversion-limits.md` states the cost — every PDF 2.0-only construct is
-///   translated or refused — and this converter translates none of them, so a `%PDF-1.7` header
-///   over 2.0 constructs would be a file whose own header disowned its contents.
+///   translated or refused — and a `%PDF-1.7` header over a construct nothing translated would be
+///   a file whose own header disowned its contents (`doc/adr/4718`, `doc/adr/4774`).
 /// - A source whose header and catalogs state no version this tree can read: the target's own
 ///   ([`header::target_version`]). The output is a file this program writes, and ISO 32000-2
 ///   §7.5.2 has a writer state the version of the file it wrote; what the producer put where its
@@ -2738,18 +2754,53 @@ fn version_for(document: &Document, target: Target) -> Result<Version, Because> 
         pdf_archive::Part::Four if header::later_than_the_standard(stated) => {
             Ok(header::target_version(target))
         }
+        pdf_archive::Part::Two if lowering::answers(stated) => {
+            match lowering::of(document).refusal() {
+                None => Ok(header::target_version(target)),
+                Some(because) => Err(Because::NotThisTarget(because)),
+            }
+        }
         _ => Err(Because::NotThisTarget(LOWERED_TO_PART_TWO)),
     }
 }
 
-/// Why a source stating PDF 2.0 or later is not written as PDF/A-2.
+/// Why a source stating a version later than PDF 2.0 is not written as PDF/A-2.
 ///
-/// Reached only at part 2: at part 4 a 2.n source keeps its version and a later one is written
-/// as 2.0 with its own header recorded, so the sentence names the part it is true of.
-const LOWERED_TO_PART_TWO: &str = "this document states PDF 2.0 or a later version and PDF/A-2 \
-     requires a %PDF-1.n header (ISO 19005-2 section 6.1.2), so every construct PDF 2.0 added would \
-     have to be translated or refused one at a time — doc/pdf-a-conversion-limits.md section 6 — \
-     and this converter translates none of them; PDF/A-4 admits its header";
+/// Reached only at part 2: at part 4 such a source is written as 2.0 with its own header recorded,
+/// and a 2.n source at part 2 is [`lowering`]'s question. A later version states at least what PDF
+/// 2.0 added and whatever a standard this tree was not written against adds besides, which no
+/// survey over ISO 32000-2's model can rule out (`doc/adr/2692`).
+const LOWERED_TO_PART_TWO: &str = "this document states a version later than PDF 2.0 and PDF/A-2 \
+     requires a %PDF-1.n header (ISO 19005-2 section 6.1.2), so every construct PDF 2.0 and later \
+     added would have to be translated or refused one at a time — doc/pdf-a-conversion-limits.md \
+     section 6 — and nothing here reads a standard later than ISO 32000-2; PDF/A-4 admits its \
+     header";
+
+/// The report's account of what a source stating PDF 2.0 holds past ISO 32000-1, at a part 2
+/// target; empty otherwise.
+fn past_iso_32000_1(document: &Document, target: Target) -> Vec<String> {
+    match (target.part(), document.version()) {
+        (pdf_archive::Part::Two, Some(stated)) if lowering::answers(stated) => {
+            lowering::of(document).lines()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Whether the catalog's `/Version` names a version later than the one the output's header
+/// states.
+fn catalog_states_later(document: &Document, written: Version) -> bool {
+    document
+        .catalog()
+        .ok()
+        .and_then(|catalog| {
+            document
+                .get_key(&catalog, "Version")
+                .as_name()
+                .and_then(|name| Version::parse(&name.0))
+        })
+        .is_some_and(|stated| stated > written)
+}
 
 /// Prepared attachments and shape answers precede unrelated blanket authorisations.
 fn configured_prepared(

@@ -1193,11 +1193,14 @@ must be written with a `%PDF-1.n` header (§6.1.2), which means every PDF 2.0-on
 is either translated or is a **Refuse**. That is the mirror of this section and is the reason
 PDF/A-4 is the natural target for anything recent.
 
-What the converter will translate, and in which order, is ADR 4718: over the PDF/UA samples, the
-only constructs PDF 2.0 added that occur are the header, the catalog's `/Version` and the structure
-namespaces, and each has a restatement in ISO 32000-1's terms except a structure type no mapping
-in the file reaches. None is built until a survey can say that nothing else in the file is PDF
-2.0's; until then the refusal stands.
+What the converter translates, and in which order, is ADR 4718. A survey of every key, value and
+object type the Arlington model says PDF 2.0 added (ADR 4773) decides it: where it finds nothing but
+the structure namespaces, and a PDF 1.7 reader reads every element's type as its producer stated it,
+the header and the catalog's `/Version` are written 1.7, the namespace keys are kept, the source's
+header is kept in `xmpMM:History` (ADRs 4774, 4775), and a PDF/UA-2 claim goes with the version,
+named (`doc/questions/Q2069`). Anything else the survey finds is refused by name and listed in the
+report's `past_iso_32000_1`; a structure type no mapping in the file reaches is among them, since
+ADR 4718's named loss for it at 2b and 2u is not built.
 
 ---
 

@@ -846,24 +846,155 @@ fn a_header_stating_no_version_is_written_as_the_targets_and_kept_in_the_history
 }
 
 #[test]
-fn a_pdf_two_source_cannot_be_lowered_to_part_two() {
-    // ISO 19005-2 section 6.1.2 requires a %PDF-1.n header, so a PDF 2.0 source would have every
-    // construct PDF 2.0 added translated or refused one at a time
-    // (doc/pdf-a-conversion-limits.md section 6). This converter translates none of them, so it
-    // says so rather than writing a file whose header disowns its contents.
+fn a_pdf_two_source_holding_a_construct_past_iso_32000_1_is_refused_naming_it() {
+    // ISO 19005-2 section 6.1.2 requires a %PDF-1.n header and section 5.1 a file meeting ISO
+    // 32000-1. Table 31's `/Tabs` value `/A` is "(PDF 2.0)", and nothing restates it in ISO
+    // 32000-1's terms, so the conversion refuses and names the construct rather than the version
+    // (doc/adr/4718, doc/adr/4774).
+    let source = Conforming {
+        header: Some("%PDF-2.0"),
+        page: "/Tabs /A".to_owned(),
+        ..Conforming::part_two()
+    }
+    .build();
+    let (report, output) = convert(&source, Target::Two(Level::B), Authorisations::default());
+    assert!(output.is_none(), "no file is written");
+    assert_eq!(report.exit(false, false), Exit::Refused);
+    let Decision::Refused(Because::NotThisTarget(sentence)) =
+        decision(&report, "file-structure/file-header")
+    else {
+        panic!("the header is refused as not this target's");
+    };
+    assert!(
+        sentence.starts_with(
+            "this document states PDF 2.0 and holds constructs ISO 32000-1 does not define"
+        ),
+        "{sentence}"
+    );
+    assert_eq!(
+        conversion(&report).past_iso_32000_1,
+        ["the value /A of a PageObject's /Tabs (1): no restatement reaches it"]
+    );
+}
+
+#[test]
+fn a_pdf_two_source_holding_nothing_past_iso_32000_1_is_written_as_one_point_seven() {
+    // ISO 19005-2 section 5.1 says the version number decides nothing about conformance, so a
+    // source whose header and catalog state 2.0 over constructs ISO 32000-1 all defines is an ISO
+    // 32000-1 file with a later number. Both are written 1.7 — Table 29's `/Version` is the
+    // document's version where it is later than the header's — and Annex I.2's *should* is answered
+    // by the record of the source's header (doc/adr/3748, doc/adr/4774).
+    let source = Conforming {
+        header: Some("%PDF-2.0"),
+        catalog: "/Version /2.0".to_owned(),
+        ..Conforming::part_two()
+    }
+    .build();
+    let target = Target::Two(Level::B);
+    let (report, output) = convert(&source, target, Authorisations::default());
+    assert_eq!(
+        decision(&report, "file-structure/file-header"),
+        Decision::Mechanical(Rewrite::FileHeader)
+    );
+    let output = output.expect("the document converts to PDF/A-2b");
+    assert!(output.starts_with(b"%PDF-1.7\n"));
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+    let held = Document::open(output).expect("the output opens");
+    assert_eq!(
+        held.version(),
+        Some(pdf_syntax::Version { major: 1, minor: 7 }),
+        "the catalog states no later version than the header"
+    );
+    let recorded = "the header %PDF-1.7 written for PDF/A-2b, because the source states PDF 2.0, \
+                    and ISO 19005-2 section 6.1.2 admits only %PDF-1.0 to %PDF-1.7; nothing in it \
+                    is past ISO 32000-1 but what a PDF 1.7 reader reads alike (doc/adr/4774); the \
+                    source's first line was \"%PDF-2.0\"";
+    assert!(
+        the_packet_of(&held).contains(recorded),
+        "{}",
+        the_packet_of(&held)
+    );
+    assert_eq!(conversion(&report).past_iso_32000_1, Vec::<String>::new());
+}
+
+/// A structure tree of one element in the PDF 2.0 namespace, of type `kind`, with the role maps
+/// the test states: objects 6 to 8.
+fn namespaced(kind: &str, role_map: &str, role_map_ns: &str) -> Conforming {
+    Conforming {
+        header: Some("%PDF-2.0"),
+        catalog: "/StructTreeRoot 6 0 R /MarkInfo << /Marked true >>".to_owned(),
+        page: "/StructParents 0".to_owned(),
+        objects: vec![
+            format!(
+                "<< /Type /StructTreeRoot /K 7 0 R /Namespaces [8 0 R] {role_map} \
+                 /ParentTree << /Nums [0 [7 0 R]] >> >>"
+            ),
+            format!("<< /Type /StructElem /S /{kind} /P 6 0 R /NS 8 0 R /Pg 3 0 R >>"),
+            format!("<< /Type /Namespace /NS (http://iso.org/pdf2/ssn) {role_map_ns} >>"),
+        ],
+        ..Conforming::part_two()
+    }
+}
+
+#[test]
+fn namespaces_a_pdf_one_point_seven_reader_reads_alike_are_kept_and_the_file_is_one_point_seven() {
+    // §14.8.6.1 has an element stating no namespace read in the default namespace, the PDF 1.7
+    // one. `P` is defined in both namespaces (Annex M; ISO/TS 32005 clause 5.3), so a PDF 1.7
+    // reader that ignores `/NS` reads the element as its producer stated it, and the keys ISO
+    // 32000-1 does not define are kept, since it does not forbid them (doc/adr/4775).
+    let source = namespaced("P", "", "").build();
+    let target = Target::Two(Level::B);
+    let (report, output) = convert(&source, target, Authorisations::default());
+    let output = output.expect("the document converts to PDF/A-2b");
+    assert!(output.starts_with(b"%PDF-1.7\n"));
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+    let past = &conversion(&report).past_iso_32000_1;
+    assert_eq!(past.len(), 2, "{past:?}");
+    assert!(past.iter().all(|line| line.contains("kept")), "{past:?}");
+}
+
+#[test]
+fn a_type_only_pdf_two_defines_is_read_alike_only_through_the_documents_own_maps() {
+    // `Title` is defined in the PDF 2.0 namespace alone (Annex M). With no map a PDF 1.7 reader
+    // reads it as no standard type, and the conversion refuses naming the element; where the
+    // namespace's `/RoleMapNS` maps it to `H1` and `/RoleMap` states the same, the PDF 1.7 reading
+    // and the stated one end at the same type and the file is written (doc/adr/4775).
     let (report, output) = convert(
-        &Conforming::default().build(),
+        &namespaced("Title", "", "").build(),
         Target::Two(Level::B),
         Authorisations::default(),
     );
     assert!(output.is_none(), "no file is written");
-    assert_eq!(report.exit(false, false), Exit::Refused);
+    let past = &conversion(&report).past_iso_32000_1;
     assert!(
-        matches!(
-            decision(&report, "file-structure/file-header"),
-            Decision::Refused(Because::NotThisTarget(_))
-        ),
-        "and the refusal says the target is the problem rather than the tool"
+        past.iter().any(|line| line.starts_with(
+            "a structure element of type Title, which a PDF 1.7 reader reads as another type or \
+             none (1)"
+        )),
+        "{past:?}"
+    );
+    let mapped = namespaced(
+        "Title",
+        "/RoleMap << /Title /H1 >>",
+        "/RoleMapNS << /Title [/H1 9 0 R] >>",
+    );
+    let mapped = Conforming {
+        objects: [
+            mapped.objects.clone(),
+            vec!["<< /Type /Namespace /NS (http://iso.org/pdf/ssn) >>".to_owned()],
+        ]
+        .concat(),
+        ..mapped
+    };
+    let (report, output) = convert(
+        &mapped.build(),
+        Target::Two(Level::B),
+        Authorisations::default(),
+    );
+    assert!(
+        output.is_some(),
+        "{:?}",
+        conversion(&report).past_iso_32000_1
     );
 }
 
@@ -917,9 +1048,10 @@ fn a_source_later_than_the_standard_is_written_as_part_four_with_its_header_kept
 #[test]
 fn a_source_later_than_the_standard_is_refused_at_part_two_by_a_sentence_true_of_part_two() {
     // ISO 19005-2 section 6.1.2 requires `%PDF-1.n`, and a source stating 3.1 states at least what
-    // PDF 2.0 added, so it is refused as a 2.0 source is; the sentence names the part it is true
-    // of and the part that admits the header (`doc/adr/2692`).
-    for header in ["%PDF-3.1", "%PDF-2.0"] {
+    // PDF 2.0 added and whatever a later standard adds, which no survey over ISO 32000-2's model
+    // can rule out; the sentence names the part it is true of and the part that admits the header
+    // (`doc/adr/2692`).
+    for header in ["%PDF-3.1", "%PDF-4.0"] {
         let source = Conforming {
             header: Some(header),
             ..Conforming::part_two()
@@ -934,7 +1066,7 @@ fn a_source_later_than_the_standard_is_refused_at_part_two_by_a_sentence_true_of
         };
         assert!(
             sentence.starts_with(
-                "this document states PDF 2.0 or a later version and PDF/A-2 requires a \
+                "this document states a version later than PDF 2.0 and PDF/A-2 requires a \
                  %PDF-1.n header (ISO 19005-2 section 6.1.2)"
             ),
             "{sentence}"

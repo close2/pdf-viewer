@@ -93,7 +93,32 @@ fn main() {
         objects.insert(name.clone(), parse_object(&name, &text));
     }
 
-    let generated = emit(&objects);
+    // The version-specific directories write each item a later edition added without the
+    // predicate that says so; `latest` keeps `fn:SinceVersion(2.0,EncryptedPayload)`. The gates
+    // are read from there, and only the gates: the tables above stay the 2.0 model's (ADR 4773).
+    let latest_dir = manifest.join("../../doc/arlington-pdf-model/tsv/latest");
+    let mut latest: Vec<PathBuf> = std::fs::read_dir(&latest_dir)
+        .expect("the model's latest directory is readable")
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "tsv"))
+        .collect();
+    latest.sort();
+    let mut gated = Vec::new();
+    for path in &latest {
+        let name = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .expect("a .tsv path has a UTF-8 stem")
+            .to_owned();
+        let text = std::fs::read_to_string(path)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+        gated.extend(gated_items(&name, &text));
+    }
+    gated.sort();
+    gated.dedup();
+
+    let mut generated = emit(&objects);
+    generated.push_str(&emit_gated(&gated));
     let out =
         PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets this")).join("arlington.rs");
     std::fs::write(&out, generated)
@@ -102,7 +127,8 @@ fn main() {
     // Regenerate when the model changes. The submodule is pinned, so in practice this
     // fires when the pin moves.
     println!("cargo:rerun-if-changed={}", tsv_dir.display());
-    for path in &files {
+    println!("cargo:rerun-if-changed={}", latest_dir.display());
+    for path in files.iter().chain(&latest) {
         println!("cargo:rerun-if-changed={}", path.display());
     }
 }
@@ -171,10 +197,8 @@ fn parse_row(fields: &[&str], at: &dyn Fn() -> String) -> Row {
             format!(
                 "TypeAlternative {{ kind: PdfType::{kind}, links: &[{}], \
                  possible_values: {}, indirect: {}, gate: {gate} }}",
-                link_group.map_or_default(|group| group
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|item| !item.is_empty())
+                link_group.map_or_default(|group| split_items(group)
+                    .into_iter()
                     .map(|item| format!("{item:?}"))
                     .collect::<Vec<_>>()
                     .join(", ")),
@@ -237,6 +261,115 @@ fn split_groups(cell: &str) -> Vec<String> {
                 .to_owned()
         })
         .collect()
+}
+
+/// Splits one group's items at the commas outside every predicate's parentheses.
+///
+/// A link item may be wrapped in a predicate that has a comma of its own —
+/// `fn:SinceVersion(2.0,ActionGoToDp)` — and splitting on every comma would leave the version
+/// and the object's name as two halves, neither of them an item. Kept whole, the predicate is
+/// what `pdf_spec::Item` reads the version an item appeared in from.
+fn split_items(group: &str) -> Vec<&str> {
+    let mut items = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (at, byte) in group.bytes().enumerate() {
+        match byte {
+            b'(' => depth = depth.saturating_add(1),
+            b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                items.push(group.get(start..at).unwrap_or("").trim());
+                start = at.saturating_add(1);
+            }
+            _ => {}
+        }
+    }
+    items.push(group.get(start..).unwrap_or("").trim());
+    items.retain(|item| !item.is_empty());
+    items
+}
+
+/// One item a `fn:SinceVersion` predicate gates: object, key, column, item, version.
+type Gated = (String, String, &'static str, String, String);
+
+/// Every `Link` and `PossibleValues` item of one `latest` table that a `fn:SinceVersion` wraps.
+///
+/// An item nested in further predicates (`fn:SinceVersion(2.0,fn:Extension(X,STEP))`) is read
+/// through them to its name, and an extension's item is left out: what this table answers is
+/// which edition of the *standard* added the item.
+fn gated_items(object: &str, text: &str) -> Vec<Gated> {
+    let mut found = Vec::new();
+    for line in text.lines().skip(1) {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let Some(key) = fields.get(column::KEY) else {
+            continue;
+        };
+        for (label, at) in [("Values", column::POSSIBLE_VALUES), ("Links", column::LINK)] {
+            let Some(cell) = fields.get(at) else {
+                continue;
+            };
+            for group in split_groups(cell) {
+                for item in split_items(&group) {
+                    if let Some((name, since)) = unwrap_gate(item) {
+                        found.push((
+                            object.to_owned(),
+                            key.trim().to_owned(),
+                            label,
+                            name.to_owned(),
+                            since,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The name and the version of an item a `fn:SinceVersion` wraps; `None` for any other item, an
+/// extension's, or an expression.
+fn unwrap_gate(item: &str) -> Option<(&str, String)> {
+    let mut since = None;
+    let mut inner = item.trim();
+    while let Some(rest) = inner.strip_prefix("fn:") {
+        let open = rest.find('(')?;
+        let function = rest.get(..open)?;
+        let arguments = rest.get(open.saturating_add(1)..)?.strip_suffix(')')?;
+        let comma = split_items(arguments);
+        let (first, last) = (comma.first()?, comma.last()?);
+        if comma.len() < 2 || function == "Extension" {
+            return None;
+        }
+        if function == "SinceVersion" {
+            since = Some(parse_version(first, &|| {
+                format!("SinceVersion item {item:?}")
+            }));
+        }
+        inner = last;
+    }
+    let plain = !inner.is_empty()
+        && inner
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'));
+    since.filter(|_| plain).map(|since| (inner, since))
+}
+
+/// The gated items as a sorted static table.
+fn emit_gated(gated: &[Gated]) -> String {
+    let mut out = String::from(
+        "\n/// Every `Link` and `PossibleValues` item the model's `latest` revision wraps in \
+         `fn:SinceVersion`,\n/// sorted by object, key, column and item.\n\
+         pub static GATED: &[GatedItem] = &[\n",
+    );
+    for (object, key, column, item, since) in gated {
+        let _ = writeln!(
+            out,
+            "    GatedItem {{ object: {object:?}, key: {key:?}, column: GatedColumn::{column}, \
+             item: {item:?}, since: Version::{since} }},"
+        );
+    }
+    out.push_str("];\n");
+    out
 }
 
 /// Picks the group for a type alternative, allowing a single group to apply to all.

@@ -1162,6 +1162,33 @@ fn an_archive_to_pdf_a_4_takes_a_part_one_claim() {
     );
 }
 
+/// The mirror at part 2: ISO/TS 32005 5.1, which ISO 14289-2 section 6.2 requires, has a
+/// conforming file versioned as PDF 2.0 in its header or its catalog, and PDF/A-2 writes the
+/// source's 2.0 as 1.7 (`doc/adr/4774`), so the claim goes, named by the header's rewrite.
+#[test]
+fn an_archive_to_pdf_a_2_takes_a_part_two_claim() {
+    for name in ["archive 2b", "archive 2u"] {
+        let (report, outputs) = run(&drawn(Part::Two), &operation(name), false).expect("it runs");
+        assert_eq!(outputs.len(), 1, "{name}: {:?}", report.refused);
+        assert!(outputs[0].1.starts_with(b"%PDF-1.7"), "{name}");
+        let output = Document::open(outputs[0].1.clone()).expect("it opens");
+        assert_eq!(Claim::of(&output), None, "{name}");
+        let Settlement::Removed { because, .. } = &report.accessibility[0].settlement else {
+            panic!("{name}: {:?}", report.accessibility);
+        };
+        assert!(
+            because.iter().any(|reason| matches!(
+                reason,
+                Unshown::ArchivalRewrite {
+                    rewrite: "file-header",
+                    ..
+                }
+            )),
+            "{name}: {because:?}"
+        );
+    }
+}
+
 /// Each page of `bytes`, its content stream decoded.
 fn page_contents(bytes: &[u8]) -> Vec<String> {
     let document = Document::open(bytes.to_vec()).expect("the output opens");

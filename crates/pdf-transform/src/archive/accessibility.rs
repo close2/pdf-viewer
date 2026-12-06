@@ -64,6 +64,9 @@ const FILES: &str = "the files the document embeds, which a structure element ma
 /// The file's version, past the range part 1 states.
 const VERSION: &str = "the file's version, which ISO 14289-1 6.1 says may be any value from 1.0 \
      to 1.7";
+/// The file's version, which part 2 has stated as PDF 2.0.
+const VERSION_TWO: &str = "the file's version, which ISO/TS 32005 5.1 has a conforming file state \
+     as PDF 2.0 in its header or its catalog, and ISO 14289-2 6.2 requires ISO/TS 32005";
 /// The standard structure type an element is read as.
 const ROLES: &str = "the standard structure type an element is read as, now the operator's \
      choice rather than the producer's (ISO 14289-1 7.1, ISO 14289-2 8.2.4)";
@@ -267,7 +270,9 @@ pub(super) fn bearing(rewrite: Rewrite, photographed: bool) -> Option<Unshown> {
 /// 2.0, so a part 1 claim does not cross a header rewritten for that part. The same section says
 /// the value "shall not be used in determining whether a file is in conformance"; the claim is
 /// cut all the same, because a file outside the range the part states is not one this conversion
-/// can show the part was written for.
+/// can show the part was written for. Part 2 is the mirror: ISO/TS 32005 5.1, which part 2's
+/// section 6.2 requires, has a conforming file versioned as PDF 2.0, so a part 2 claim does not
+/// cross a source stating 2.0 written at PDF/A-2 as 1.7.
 #[must_use]
 pub(super) fn unshown(
     document: &Document,
@@ -289,6 +294,19 @@ pub(super) fn unshown(
         because.push(Unshown::ArchivalRewrite {
             rewrite: Rewrite::FileHeader.word(),
             reads: VERSION,
+        });
+    }
+    // The mirror at part 2: a part 2 claim over a source stating PDF 2.0 does not cross a header
+    // and a catalog lowered to 1.7, since ISO/TS 32005, which part 2 requires, asks the file to be
+    // versioned as PDF 2.0 (`doc/adr/4774`).
+    if claim.part_number() == Some(2)
+        && target.part() == Part::Two
+        && document.version().is_some_and(|stated| stated.major == 2)
+        && (rewrites.contains(&Rewrite::FileHeader) || rewrites.contains(&Rewrite::CatalogVersion))
+    {
+        because.push(Unshown::ArchivalRewrite {
+            rewrite: Rewrite::FileHeader.word(),
+            reads: VERSION_TWO,
         });
     }
     for rewrite in rewrites {

@@ -1058,6 +1058,14 @@ pub struct Conversion {
     /// item (ADR 4610) or a date's difference from UTC in the other format (ADR 4717). Nothing is
     /// lost, and the list is what lets a reader see the spelling the producer chose.
     pub restated_properties: Vec<MisusedProperty>,
+    /// What a source stating PDF 2.0 holds past ISO 32000-1, where the target is PDF/A-2: each
+    /// construct `pdf_archive::version_survey` found, with how many places hold it and whether it
+    /// was kept or stopped the conversion (`doc/adr/4718`, `doc/adr/4774`).
+    ///
+    /// A list rather than a sentence because the refusal it explains is one per construct: a user
+    /// told only that the file "states PDF 2.0" cannot tell a file that needs PDF/A-4 from one a
+    /// single edit would bring to PDF/A-2. Empty for every other source and target.
+    pub past_iso_32000_1: Vec<String>,
     /// Every metadata stream whose packet this conversion replaced with one of its own.
     ///
     /// The same obligation the list above carries, for the same reason: a packet this tree
@@ -1469,6 +1477,15 @@ impl Conversion {
                     self.restated_properties
                         .iter()
                         .map(removed_to_json)
+                        .collect(),
+                ),
+            ),
+            (
+                "past_iso_32000_1".to_owned(),
+                Value::Array(
+                    self.past_iso_32000_1
+                        .iter()
+                        .map(|line| Value::text(line.clone()))
                         .collect(),
                 ),
             ),
@@ -1931,6 +1948,9 @@ impl Conversion {
                 out,
                 "  recorded in this file's own xmpMM:History: {recorded}"
             );
+        }
+        for line in &self.past_iso_32000_1 {
+            let _ = writeln!(out, "  past ISO 32000-1: {line}");
         }
         out.push_str(&self.render_what_was_written());
         out.push_str(&self.render_departures());

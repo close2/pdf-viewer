@@ -18,7 +18,11 @@
 //!   as it refuses a PDF 2.0 one ([`super::version_for`]);
 //! - `%PDF-1.8` or `%PDF-1.9`, versions §7.5.2 does not define, converted to PDF/A-2: written
 //!   `%PDF-1.7`, the highest ISO 19005-2 section 6.1.2 admits, and recorded for the same *should*
-//!   (`doc/adr/3748`).
+//!   (`doc/adr/3748`);
+//! - PDF 2.0, converted to PDF/A-2 where nothing in the file is past ISO 32000-1 but what a PDF
+//!   1.7 reader reads alike ([`super::lowering`]): written `%PDF-1.7` and recorded for the same
+//!   *should* (`doc/adr/4774`). Reached only where the conversion proceeds; where the lowering is
+//!   refused no file is written and the record is never read.
 
 use std::fmt::Write as _;
 
@@ -64,7 +68,10 @@ pub(super) fn later_than_the_standard(stated: Version) -> bool {
 /// they state one later than ISO 32000-2's and the target is PDF/A-4, the only target such a
 /// source converts to; and where they state `1.8` or `1.9` and the target is PDF/A-2, which writes
 /// `%PDF-1.7` — an older version than the source's, which Annex I.2 says a writer "should not"
-/// write, so the choice is recorded where the 3.x one is (ADR 3748). `None` otherwise, since then
+/// write, so the choice is recorded where the 3.x one is (ADR 3748); and where they state `2.n`
+/// and the target is PDF/A-2, which writes `%PDF-1.7` for the same reason where
+/// [`super::lowering`] finds nothing past ISO 32000-1 a PDF 1.7 reader reads otherwise (ADR
+/// 4774). `None` otherwise, since then
 /// the output's header follows what the producer said, or raises it, and nothing was lowered.
 #[must_use]
 pub(super) fn history(source: &Document, target: Target) -> Option<String> {
@@ -77,6 +84,16 @@ pub(super) fn history(source: &Document, target: Target) -> Option<String> {
             format!(
                 "the source states PDF {stated}, a version later than any ISO 32000-2 \u{a7}7.5.2 \
                  defines, and ISO 19005-4 section 6.1.2 admits only %PDF-2.n"
+            )
+        }
+        Some(stated)
+            if super::lowering::answers(stated)
+                && matches!(target.part(), pdf_archive::Part::Two) =>
+        {
+            format!(
+                "the source states PDF {stated}, and ISO 19005-2 section 6.1.2 admits only \
+                 %PDF-1.0 to %PDF-1.7; nothing in it is past ISO 32000-1 but what a PDF 1.7 \
+                 reader reads alike (doc/adr/4774)"
             )
         }
         Some(stated)

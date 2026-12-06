@@ -1,6 +1,7 @@
 # 4718 — A PDF 2.0 source reaches PDF/A-2 construct by construct, and the namespaces come first
 
-Session 2561. Status: **accepted**; decided, not yet built. Context: ISO 19005-2 sections 5.1 and
+Session 2561. Status: **accepted**; the survey is ADR 4773, the first decision ADR 4774 and the
+second ADR 4775, built in session 2571; the third is not built. Context: ISO 19005-2 sections 5.1 and
 6.1.2; ISO 32000-2 §7.2.2's version, §14.7.4, §14.8.6 and Annexes I, L and M; ISO/TS 32005:2023
 clauses 5.2 to 5.4; `doc/pdf-a-conversion-limits.md` section 6; ADRs 2692, 3748; record 2547;
 the owner's "elegant remedy first, else a stated loss".

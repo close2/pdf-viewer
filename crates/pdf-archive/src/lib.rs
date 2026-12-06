@@ -49,6 +49,7 @@ pub mod survey;
 pub mod table;
 pub mod target;
 pub mod type1_sections;
+pub mod version_survey;
 pub mod withdrawal;
 
 use pdf_syntax::Document;
