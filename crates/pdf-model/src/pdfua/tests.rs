@@ -960,9 +960,11 @@ fn tables_lists_and_contents_built_as_described_meet_the_part() {
         ("TOCI", &[28]),
         ("P", &[]),
     ];
+    // Its `TH` states no `Scope` and its `TD` no `Headers`: that is section 7.5's sentence, which
+    // `a_header_states_its_scope_where_headers_do_not_determine_the_table` reads.
     assert_eq!(
         check(&structured(elements, "/Row /TR"), &part_1()),
-        Vec::new()
+        vec![Unmet::HeaderScope]
     );
 }
 
@@ -1376,6 +1378,19 @@ fn the_exempt_collections_are_each_part_s_own() {
 /// where it states one), filed under an element of type `element` (object 11) with `extra` in
 /// it, and `more` numbered from object 12.
 fn annotated(annot: &str, element: &str, extra: &str, more: &[&str]) -> Document {
+    annotated_at("[10 10 30 30]", annot, element, "", extra, more)
+}
+
+/// [`annotated`]'s file, the annotation's `/Rect` being `rect` and its element's `/K` holding
+/// `kids` after the object reference.
+fn annotated_at(
+    rect: &str,
+    annot: &str,
+    element: &str,
+    kids: &str,
+    extra: &str,
+    more: &[&str],
+) -> Document {
     let content = "/P <</MCID 0>> BDC EMC";
     let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo << \
@@ -1397,10 +1412,10 @@ fn annotated(annot: &str, element: &str, extra: &str, more: &[&str]) -> Document
             content.len()
         ),
         "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 0 >>".to_owned(),
-        format!("<< /Type /Annot /Rect [10 10 30 30] {annot} >>"),
+        format!("<< /Type /Annot /Rect {rect} {annot} >>"),
         format!(
-            "<< /Type /StructElem /S /{element} /P 6 0 R /Pg 3 0 R /K << /Type /OBJR /Obj 10 0 \
-             R >> {extra} >>"
+            "<< /Type /StructElem /S /{element} /P 6 0 R /Pg 3 0 R /K [<< /Type /OBJR /Obj 10 \
+             0 R >> {kids}] {extra} >>"
         ),
     ];
     objects.extend(more.iter().map(|object| (*object).to_owned()));
@@ -1612,4 +1627,356 @@ fn every_element_ends_in_a_namespace_the_part_admits() {
         structure_types(&[("Document", "", &[1]), ("Q", &same, &[])], ""),
         breach("Q", super::namespaces::SAME_NAMESPACE)
     );
+}
+
+/// What part 2 section 8.9 finds of `document` (ADR 4753).
+fn annotation_rules(document: &Document) -> Vec<(&'static str, String)> {
+    check(document, &part_2())
+        .into_iter()
+        .filter_map(|unmet| match unmet {
+            Unmet::AnnotationRule {
+                section, subtype, ..
+            } => Some((section, subtype)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// One section 8.9 breach of the annotation `subtype`.
+fn rule(section: &'static str, subtype: &str) -> Vec<(&'static str, String)> {
+    vec![(section, subtype.to_owned())]
+}
+
+/// ADR 4753: part 2 section 8.9.2.2 — an annotation whose `Invisible` flag is set, or whose
+/// `NoView` flag is set without `ToggleNoView`, is an artifact: outside the tree or inside an
+/// `Artifact` element — and sections 8.9.2.4.13 and 8.9.2.4.14's zero-sized widget and printer's
+/// mark, which are artifacts too.
+#[test]
+fn an_annotation_its_flags_hide_for_good_is_an_artifact() {
+    let highlight =
+        |flags: u32| format!("/Subtype /Highlight /Contents (Seen) /F {flags} /StructParent 1");
+    assert_eq!(
+        annotation_rules(&annotated(&highlight(1), "Annot", "", &[])),
+        rule("8.9.2.2", "Highlight")
+    );
+    assert_eq!(
+        annotation_rules(&annotated(&highlight(32), "Annot", "", &[])),
+        rule("8.9.2.2", "Highlight")
+    );
+    for (flags, element) in [(1, "Artifact"), (288, "Annot"), (4, "Annot")] {
+        assert_eq!(
+            annotation_rules(&annotated(&highlight(flags), element, "", &[])),
+            Vec::new(),
+            "{flags} {element}"
+        );
+    }
+    assert_eq!(
+        annotation_rules(&annotated(
+            "/Subtype /Highlight /Contents (Seen) /F 1",
+            "Annot",
+            "",
+            &[]
+        )),
+        Vec::new()
+    );
+    assert_eq!(
+        annotation_rules(&annotated(
+            "/Subtype /PrinterMark /StructParent 1",
+            "Annot",
+            "",
+            &[]
+        )),
+        rule("8.9.2.4.14", "PrinterMark")
+    );
+    let widget = "/Subtype /Widget /FT /Tx /T (sig) /TU (Signature) /StructParent 1";
+    assert_eq!(
+        annotation_rules(&annotated_at("[10 10 10 10]", widget, "Form", "", "", &[])),
+        rule("8.9.2.4.13", "Widget")
+    );
+    assert_eq!(
+        annotation_rules(&annotated_at(
+            "[10 10 10 10]",
+            widget,
+            "Artifact",
+            "",
+            "",
+            &[]
+        )),
+        Vec::new()
+    );
+    assert_eq!(
+        annotation_rules(&annotated(widget, "Form", "", &[])),
+        Vec::new()
+    );
+}
+
+/// ADR 4753: part 2 sections 8.9.1, 8.9.2.3 and 8.9.2.4.9 — no deprecated type, a markup
+/// annotation that is real content enclosed in `Annot`, and no popup in the tree.
+#[test]
+fn each_annotation_type_stands_where_part_2_puts_it() {
+    let highlight = "/Subtype /Highlight /Contents (Marked) /StructParent 1";
+    assert_eq!(
+        annotation_rules(&annotated(highlight, "Annot", "", &[])),
+        Vec::new()
+    );
+    assert_eq!(
+        annotation_rules(&annotated(highlight, "Span", "", &[])),
+        rule("8.9.2.3", "Highlight")
+    );
+    assert_eq!(
+        annotation_rules(&annotated(highlight, "Artifact", "", &[])),
+        Vec::new()
+    );
+    assert_eq!(
+        annotation_rules(&annotated(
+            "/Subtype /Sound /Contents (A bell) /StructParent 1",
+            "Annot",
+            "",
+            &[]
+        )),
+        rule("8.9.1", "Sound")
+    );
+    assert_eq!(
+        annotation_rules(&annotated(
+            "/Subtype /Popup /StructParent 1",
+            "Annot",
+            "",
+            &[]
+        )),
+        rule("8.9.2.4.9", "Popup")
+    );
+    assert_eq!(
+        annotation_rules(&annotated("/Subtype /Popup", "Annot", "", &[])),
+        Vec::new()
+    );
+}
+
+/// ADR 4753: part 2 sections 8.9.2.4.8, 8.9.2.4.12 and 8.9.2.4.19 — an ink annotation's
+/// `/Contents` describes it, a screen annotation states one, and a 3D or rich media annotation's
+/// describes it; and section 8.9.4.2, an element's `/Alt` repeats the `/Contents` it encloses.
+#[test]
+fn an_annotation_states_the_contents_its_type_asks() {
+    let ink = |contents: &str| format!("/Subtype /Ink {contents} /StructParent 1");
+    assert_eq!(
+        annotation_rules(&annotated(&ink("/Contents (A tick)"), "Annot", "", &[])),
+        Vec::new()
+    );
+    for contents in ["", "/Contents ()"] {
+        assert_eq!(
+            annotation_rules(&annotated(&ink(contents), "Annot", "", &[])),
+            rule("8.9.2.4.8", "Ink"),
+            "{contents:?}"
+        );
+    }
+    assert_eq!(
+        annotation_rules(&annotated(
+            "/Subtype /Screen /StructParent 1",
+            "Annot",
+            "",
+            &[]
+        )),
+        rule("8.9.2.4.12", "Screen")
+    );
+    assert_eq!(
+        annotation_rules(&annotated(
+            "/Subtype /Screen /Contents () /StructParent 1",
+            "Annot",
+            "",
+            &[]
+        )),
+        Vec::new()
+    );
+    assert_eq!(
+        annotation_rules(&annotated(
+            "/Subtype /RichMedia /Contents () /StructParent 1",
+            "Annot",
+            "",
+            &[]
+        )),
+        rule("8.9.2.4.19", "RichMedia")
+    );
+    let marked = "/Subtype /Highlight /Contents (Marked) /StructParent 1";
+    assert_eq!(
+        annotation_rules(&annotated(marked, "Annot", "/Alt (Marked)", &[])),
+        Vec::new()
+    );
+    assert_eq!(
+        annotation_rules(&annotated(marked, "Annot", "/Alt (Underlined)", &[])),
+        rule("8.9.4.2", "Highlight")
+    );
+}
+
+/// ADR 4753: part 2 section 8.9.2.1 — no marked-content reference into an annotation's
+/// appearance stream.
+#[test]
+fn an_appearance_stream_is_not_substructured() {
+    let appearance =
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length 0 >>\nstream\n\nendstream";
+    let annot = "/Subtype /Highlight /Contents (Marked) /StructParent 1 /AP << /N 12 0 R >>";
+    let reference = "<< /Type /MCR /Stm 12 0 R /Pg 3 0 R /MCID 0 >>";
+    assert_eq!(
+        annotation_rules(&annotated_at(
+            "[10 10 30 30]",
+            annot,
+            "Annot",
+            reference,
+            "",
+            &[appearance]
+        )),
+        rule("8.9.2.1", "Highlight")
+    );
+    assert_eq!(
+        annotation_rules(&annotated_at(
+            "[10 10 30 30]",
+            annot,
+            "Annot",
+            "",
+            "",
+            &[appearance]
+        )),
+        Vec::new()
+    );
+}
+
+/// [`structured_with`]'s file under a part 2 claim: what ISO/TS 32005 Table 5 finds of it.
+fn contained(elements: &[(&str, &str, &[usize])], role_map: &str) -> Vec<Unmet> {
+    check(&structured_with(elements, role_map), &part_2())
+        .into_iter()
+        .filter(|unmet| matches!(unmet, Unmet::Containment { .. }))
+        .collect()
+}
+
+/// ADR 4754: part 2 section 8.2.4's last paragraph with ISO/TS 32005 clause 7.2 — a child Table 5
+/// does not list under its parent, or one listed `0..1` standing twice, read after role mapping;
+/// and clause 5.2's exemption for a tree of PDF 1.7 elements alone.
+#[test]
+fn an_element_holds_what_table_5_lists() {
+    const PDF_2: &str = "/NS << /NS (http://iso.org/pdf2/ssn) >>";
+    let breach = |parent: &str, child: &str, breach: &'static str| {
+        vec![Unmet::Containment {
+            parent: parent.to_owned(),
+            child: child.to_owned(),
+            breach,
+        }]
+    };
+    assert_eq!(
+        contained(
+            &[("Document", PDF_2, &[1, 2]), ("P", "", &[]), ("H", "", &[])],
+            ""
+        ),
+        Vec::new()
+    );
+    assert_eq!(
+        contained(&[("Document", PDF_2, &[1]), ("TR", "", &[])], ""),
+        breach("Document", "TR", super::containment::NOT_LISTED)
+    );
+    assert_eq!(
+        contained(&[("Document", PDF_2, &[1]), ("Row", "", &[])], "/Row /TR"),
+        breach("Document", "TR", super::containment::NOT_LISTED)
+    );
+    assert_eq!(
+        contained(
+            &[("Document", PDF_2, &[1, 2]), ("H", "", &[]), ("H", "", &[])],
+            ""
+        ),
+        breach("Document", "H", super::containment::MORE_THAN_ONCE)
+    );
+    assert_eq!(
+        contained(&[("Document", PDF_2, &[1]), ("H3", "", &[])], ""),
+        Vec::new()
+    );
+    assert_eq!(
+        contained(&[("Document", "", &[1]), ("TR", "", &[])], ""),
+        Vec::new()
+    );
+}
+
+/// ADR 4755: part 1 section 7.1 — a non-standard type maps, directly or through others, to a
+/// standard one, a standard type is not remapped, and a circle of non-standard types terminates
+/// nowhere; a type mapped to itself remaps nothing.
+#[test]
+fn every_type_ends_at_a_standard_type_and_none_is_remapped() {
+    let role_map = |elements: &[(&str, &str, &[usize])], map: &str| {
+        check(&structured_with(elements, map), &part_1())
+            .into_iter()
+            .filter(|unmet| matches!(unmet, Unmet::RoleMap { .. }))
+            .collect::<Vec<_>>()
+    };
+    let breach = |element: &str, breach: &'static str| Unmet::RoleMap {
+        element: element.to_owned(),
+        breach,
+    };
+    let custom: &[(&str, &str, &[usize])] = &[("Document", "", &[1]), ("Standard", "", &[])];
+    assert_eq!(role_map(custom, "/Standard /P"), Vec::new());
+    assert_eq!(
+        role_map(custom, "/Standard /Sect2 /Sect2 /Sect"),
+        Vec::new()
+    );
+    assert_eq!(
+        role_map(custom, "/Standard /Body"),
+        vec![breach("Standard", super::role_map::UNMAPPED)]
+    );
+    assert_eq!(
+        role_map(custom, "/Standard /Body /Body /Standard"),
+        vec![breach("Standard", super::role_map::UNMAPPED)]
+    );
+    let paragraph: &[(&str, &str, &[usize])] = &[("Document", "", &[1]), ("P", "", &[])];
+    assert_eq!(
+        role_map(paragraph, "/P /Span"),
+        vec![breach("P", super::role_map::REMAPPED)]
+    );
+    assert_eq!(role_map(paragraph, "/P /P"), Vec::new());
+}
+
+/// ADR 4755: part 1 section 7.1, "Files claiming conformance with this International Standard
+/// shall have a Suspects value of false".
+#[test]
+fn a_part_1_file_states_no_tag_suspects() {
+    let suspected = |mark_info: &str| {
+        let objects = vec![
+            format!(
+                "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo \
+                 << {mark_info} >> >>"
+            ),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_owned(),
+            format!(
+                "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{PART_1}\nendstream",
+                PART_1.len()
+            ),
+            "<< /Type /StructTreeRoot /K 6 0 R >>".to_owned(),
+            "<< /Type /StructElem /S /Document /P 5 0 R >>".to_owned(),
+        ];
+        check(&file_of(&objects), &part_1()).contains(&Unmet::Suspects)
+    };
+    assert!(suspected("/Marked true /Suspects true"));
+    assert!(!suspected("/Marked true /Suspects false"));
+    assert!(!suspected("/Marked true"));
+}
+
+/// ADR 4756: part 1 section 7.5 — where `Headers` and `ID` do not determine a table, each `TH`
+/// states `Scope`.
+#[test]
+fn a_header_states_its_scope_where_headers_do_not_determine_the_table() {
+    let scoped = |header: &str, data: &str| {
+        check(
+            &structured_with(
+                &[
+                    ("Document", "", &[1]),
+                    ("Table", "", &[2, 5]),
+                    ("TR", "", &[3]),
+                    ("TH", header, &[]),
+                    ("TD", data, &[]),
+                    ("TR", "", &[4]),
+                ],
+                "",
+            ),
+            &part_1(),
+        )
+        .contains(&Unmet::HeaderScope)
+    };
+    assert!(scoped("", ""));
+    assert!(!scoped("/A << /O /Table /Scope /Column >>", ""));
+    assert!(!scoped("/ID (h1)", "/A << /O /Table /Headers [(h1)] >>"));
+    assert!(scoped("/ID (h1)", "/A << /O /Table /Headers [(h2)] >>"));
 }

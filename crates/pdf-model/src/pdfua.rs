@@ -42,7 +42,11 @@
 //! of part 1's section 7.2 and part 2's section 8.4.4 as far as dictionaries and text strings
 //! declare it (`language`, ADR 4609), and where part 1's table, list and table of contents
 //! elements stand and what they hold, as ISO 32000-1:2008, 14.8.4 describes them (`nesting`, ADR
-//! 4642). What the pages show — content tagged or an artifact, the fonts it is drawn in — is
+//! 4642). Beside them it reads part 1 section 7.1's role map and `Suspects` (`role_map`, ADR 4755)
+//! and section 7.5's `Scope` where `Headers` and IDs do not determine a table (`headers`, ADR
+//! 4756), and part 2's annotation rules of sections 8.9.1, 8.9.2 and 8.9.4
+//! (`annotation_semantics`, ADR 4753) and the containment section 8.2.4 binds by ISO/TS 32005's
+//! Table 5 (`containment`, ADR 4754). What the pages show — content tagged or an artifact, the fonts it is drawn in — is
 //! `content`'s reading of the interpreter's survey (ADR 4687); a writer that moves content says so
 //! as an [`Unshown`] rather than leaving that to this check.
 //!
@@ -59,12 +63,16 @@ use pdf_syntax::{Dictionary, Document, Name as PdfName, Object, ObjectId, Stream
 
 use crate::xmp::{self, PDFUAID, Xmp};
 
+mod annotation_semantics;
+mod containment;
 mod content;
 mod filing;
 mod fonts;
+mod headers;
 mod language;
 mod namespaces;
 mod nesting;
+mod role_map;
 mod tables;
 
 pub use filing::{Unfiled, file_annotation};
@@ -689,6 +697,49 @@ pub enum Unmet {
         /// The entry it lacks.
         entry: &'static str,
     },
+    /// A part 1 table whose structure `Headers` and `ID` do not determine has a `TH` stating no
+    /// `Scope` (ISO 14289-1 section 7.5; ADR 4756).
+    #[error(
+        "a table that Headers and IDs do not determine has a TH stating no Scope (ISO 14289-1 7.5)"
+    )]
+    HeaderScope,
+    /// A part 2 element stands under a parent ISO/TS 32005 Table 5 does not list it under, or
+    /// more often than the table allows (ISO 14289-2 section 8.2.4; ADR 4754).
+    #[error(
+        "a structure element of type {child:?} under one of type {parent:?} {breach} (ISO/TS \
+         32005 Table 5, ISO 14289-2 8.2.4)"
+    )]
+    Containment {
+        /// The parent's type, as Table 5 spells it.
+        parent: String,
+        /// The child's type, as Table 5 spells it.
+        child: String,
+        /// What the table finds.
+        breach: &'static str,
+    },
+    /// Part 1's `/MarkInfo /Suspects` is true (ISO 14289-1 section 7.1; ADR 4755).
+    #[error("/MarkInfo /Suspects is true (ISO 14289-1 7.1)")]
+    Suspects,
+    /// A part 1 structure type breaches section 7.1's role-map sentences (ADR 4755).
+    #[error("a structure type {element:?} {breach} (ISO 14289-1 7.1)")]
+    RoleMap {
+        /// The element's own `/S`, or the role map's key.
+        element: String,
+        /// Which of the section's sentences it breaches.
+        breach: &'static str,
+    },
+    /// A part 2 annotation breaches a sentence of section 8.9.1, 8.9.2 or 8.9.4 (ADR 4753).
+    #[error("page {page}: a {subtype} annotation {breach} (ISO 14289-2 {section})")]
+    AnnotationRule {
+        /// The page, counted from 1.
+        page: usize,
+        /// The annotation's `/Subtype`.
+        subtype: String,
+        /// The section whose sentence it breaches.
+        section: &'static str,
+        /// What the sentence finds.
+        breach: &'static str,
+    },
     /// A structure element's type or role map breaches part 2 section 8.2.4 (ADR 4734).
     #[error("a structure element of type {element:?} {breach} (ISO 14289-2 8.2.4)")]
     StructureType {
@@ -890,8 +941,11 @@ pub fn check(document: &Document, claim: &Claim) -> Vec<Unmet> {
     }
     if part == 1 {
         nesting::nesting(document, &mut unmet);
+        role_map::role_map(document, &catalog, &mut unmet);
+        headers::headers(document, &mut unmet);
     } else {
         namespaces::namespaces(document, &mut unmet);
+        containment::containment(document, &mut unmet);
     }
     tables::tables(document, part, &mut unmet);
     fonts::fonts(document, part, &mut unmet);
@@ -955,9 +1009,15 @@ fn one_generic_heading_per_node(document: &Document) -> bool {
 /// Table 167's bits that part 1 section 7.18.1 and part 2 section 8.9.2.2 read.
 const HIDDEN: i64 = 1 << 1;
 
-/// Part 1 sections 7.18.1 to 7.18.8, and part 2 section 8.9.3.3, page by page (ADR 4733).
+/// Part 1 sections 7.18.1 to 7.18.8, and part 2 sections 8.9.1 to 8.9.4, page by page (ADRs 4733,
+/// 4753).
 fn annotations(document: &Document, part: u32, unmet: &mut Vec<Unmet>) {
     let tree = crate::structure::Tree::of(document);
+    let referenced = if part == 2 {
+        annotation_semantics::referenced_streams(document, tree.as_ref())
+    } else {
+        std::collections::BTreeSet::new()
+    };
     for (index, page) in crate::Pages::new(document).every().into_iter().enumerate() {
         let Some(page) = page else { continue };
         let page_number = index.saturating_add(1);
@@ -988,17 +1048,7 @@ fn annotations(document: &Document, part: u32, unmet: &mut Vec<Unmet>) {
             let subtype = subtype.as_name().map_or_else(String::new, |name| {
                 String::from_utf8_lossy(name.as_bytes()).into_owned()
             });
-            let hidden = document
-                .get_key(annot, "F")
-                .as_integer()
-                .is_some_and(|flags| flags & HIDDEN != 0);
-            let outside = rect(document, annot).is_some_and(|[x0, y0, x1, y1]| {
-                let [c0, d0, c1, d1] = page.crop_box;
-                x1 < c0 || x0 > c1 || y1 < d0 || y0 > d1
-            });
-            // Section 7.18.1's first sentence exempts these from "the requirements of this
-            // clause", read as all of clause 7.18, whose general subclause it opens (ADR 4733).
-            if subtype == "Popup" || hidden || outside {
+            if part == 1 && exempt_in_part_1(document, page.crop_box, annot, &subtype) {
                 continue;
             }
             let filed = |key| {
@@ -1048,10 +1098,45 @@ fn annotations(document: &Document, part: u32, unmet: &mut Vec<Unmet>) {
                     page: page_number,
                 };
                 section_7_18(document, tree.as_ref(), &annotation, &mut found);
+            } else {
+                let placed = annotation_semantics::Placed {
+                    annot,
+                    subtype: &subtype,
+                    element: element.as_ref(),
+                    page: page_number,
+                };
+                annotation_semantics::section_8_9(
+                    document,
+                    tree.as_ref(),
+                    &referenced,
+                    &placed,
+                    &mut found,
+                );
             }
         }
         unmet.extend(found.0);
     }
+}
+
+/// Whether part 1 section 7.18.1's first sentence exempts the annotation from "the requirements of
+/// this clause", read as all of clause 7.18, whose general subclause it opens (ADR 4733): a popup,
+/// a hidden annotation, or one whose rectangle is outside the crop box. Part 2 has no such sentence,
+/// and its section 8.9.2.4.9 reads popups (ADR 4753).
+fn exempt_in_part_1(
+    document: &Document,
+    crop_box: [f32; 4],
+    annot: &Dictionary,
+    subtype: &str,
+) -> bool {
+    let hidden = document
+        .get_key(annot, "F")
+        .as_integer()
+        .is_some_and(|flags| flags & HIDDEN != 0);
+    let outside = rect(document, annot).is_some_and(|[x0, y0, x1, y1]| {
+        let [c0, d0, c1, d1] = crop_box;
+        x1 < c0 || x0 > c1 || y1 < d0 || y0 > d1
+    });
+    subtype == "Popup" || hidden || outside
 }
 
 /// One annotation part 1 section 7.18.1's first sentence does not exempt, as
