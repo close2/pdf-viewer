@@ -647,8 +647,13 @@ pub(crate) fn displayed(
 ) -> bool {
     let flags = stated_flags(document, annotation, view);
     // §12.6.4.11's hide action "hides or shows one or more annotations on the screen by setting
-    // or clearing their Hidden flags", so it is the same bit on both devices: an action that
-    // cleared it beats what the file wrote, wherever the page is going.
+    // or clearing their Hidden flags", so it is the same bit on both devices: an action that set
+    // it or cleared it beats what the file wrote, wherever the page is going. Both halves are
+    // here, so a caller asking whether a widget is on the page — the print check above all —
+    // has the drawing pass's answer and not the file's alone (ADR 4791).
+    if view.hidden_by_action == Some(true) {
+        return false;
+    }
     if flags & FLAG_HIDDEN != 0 && view.hidden_by_action != Some(false) {
         return false;
     }

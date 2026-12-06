@@ -173,6 +173,33 @@ impl Opening {
         settings: viewer_host::Settings,
         reader: viewer_host::ReaderWords,
     ) -> Result<Self, HostError> {
+        // This window plays a sound itself where its helper is there (ADR 3417), shows a clip's
+        // pictures itself too (ADR 3545), and in a window of their own where the rendition asks
+        // for one (ADR 3587).
+        let hearing =
+            viewer_host::sound::Hearing::of_a_window_opening_windows(media_window::SCREENS);
+        Self::start_hearing(
+            path,
+            fragment,
+            widget_appearances,
+            settings,
+            reader,
+            hearing,
+        )
+    }
+
+    /// [`Self::start`] with who plays a clip settled by the caller rather than by a look for the
+    /// sound helper beside this executable: a test of what the window shows states the player it
+    /// shows for, so its result does not depend on which programs the build that ran it built
+    /// (ADR 4789).
+    fn start_hearing(
+        path: &Path,
+        fragment: Option<String>,
+        widget_appearances: WidgetAppearances,
+        settings: viewer_host::Settings,
+        reader: viewer_host::ReaderWords,
+        hearing: viewer_host::sound::Hearing,
+    ) -> Result<Self, HostError> {
         // Open on disk rather than read whole: the core reads what page one needs through the
         // handle, and the file's size stops being the launch's cost (ADR 0809).
         let bytes =
@@ -189,10 +216,7 @@ impl Opening {
                 settings,
                 reader,
                 Refusals::Held,
-                // This window plays a sound itself where its helper is there (ADR 3417), shows a
-                // clip's pictures itself too (ADR 3545), and in a window of their own where the
-                // rendition asks for one (ADR 3587).
-                viewer_host::sound::Hearing::of_a_window_opening_windows(media_window::SCREENS),
+                hearing,
             ),
         })
     }

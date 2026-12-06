@@ -1684,11 +1684,19 @@ impl<'a> Interpreter<'a> {
             state.separation_simulation(),
             Some(across),
         );
-        let delegated = match state.widget_appearances() {
-            crate::view::WidgetAppearances::Drawn => BTreeSet::new(),
-            crate::view::WidgetAppearances::Delegated => {
+        // §6.3.2.2's "unless otherwise instructed" is a host's control standing on the screen in
+        // a widget's place; a sheet of paper or an exported file holds no control, so a page made
+        // for either draws every widget's appearance whoever draws it on the screen, and a filled
+        // form never prints blank from a window that delegates its fields (ADR 4790).
+        let delegated = match (state.purpose(), state.widget_appearances()) {
+            (crate::optional_content::Purpose::View, crate::view::WidgetAppearances::Delegated) => {
                 crate::form::delegated_widgets(document, page, state)
             }
+            (
+                crate::optional_content::Purpose::Print | crate::optional_content::Purpose::Export,
+                _,
+            )
+            | (_, crate::view::WidgetAppearances::Drawn) => BTreeSet::new(),
         };
         Self {
             document,

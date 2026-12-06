@@ -23,7 +23,7 @@
 use std::fmt::Write as _;
 
 use pdf_model::printed::{FieldOnPaper, Verdict};
-use pdf_model::view::Entered;
+use pdf_model::view::{Entered, WidgetAppearances};
 use pdf_render::Rasterizer;
 use print_job::job::{Decision, Level, Loss, Mode, decide};
 use render_cpu::CpuRasterizer;
@@ -107,7 +107,14 @@ fn text_field(name: &str, more: &str) -> String {
 
 /// A viewer with `bytes` open, its first page drawn, the edits made, and a print job started.
 fn printing(bytes: Vec<u8>, edits: Vec<Edit>) -> Viewer {
+    printing_under(bytes, edits, WidgetAppearances::Drawn)
+}
+
+/// [`printing`] in a window whose host has said who draws its form widgets on the screen.
+fn printing_under(bytes: Vec<u8>, edits: Vec<Edit>, widgets: WidgetAppearances) -> Viewer {
     let mut viewer = Viewer::new(400, 400, 1.0);
+    let events: Vec<Event> = viewer.handle(Command::Delegate(widgets)).collect();
+    settle(&mut viewer, events);
     let events: Vec<Event> = viewer
         .handle(Command::Open {
             id: DOCUMENT,
@@ -449,6 +456,39 @@ fn a_combo_box_prints_its_selection() {
         Vec::new(),
     );
     prints_value(&page, "Gamma");
+}
+
+/// ISO 32000-2 §6.3.2.2's "unless otherwise instructed" is a host drawing a field in a control of
+/// its own on the screen, as `quorra-gtk` and `quorra-qt` do; a sheet of paper has no control, so
+/// the printed page draws the widget's appearance whoever draws it on the screen (§12.5.3's Table
+/// 167 Print flag, §12.7.4.3), and the value is on paper — pdfium issue 932's shape in a
+/// delegating window (ADR 4790).
+#[test]
+fn a_window_drawing_its_fields_in_controls_prints_their_values() {
+    let viewer = printing_under(
+        form("", "6 0 R", "6 0 R", &[text_field("name", "/V (Jane Doe)")]),
+        Vec::new(),
+        WidgetAppearances::Delegated,
+    );
+    let page = page_one(&viewer);
+    read_back(&page);
+    prints_value(&page, "Jane Doe");
+}
+
+/// ISO 32000-2 §12.7.5.4: an `/Opt` element may be a pair of an export value and a name, and `/V`
+/// "is a text string representing the selected item, as given in the field dictionary's Opt
+/// array", and "\[f]or items represented in the Opt array by a two-element array, the name string
+/// is the second of the two array elements". So a combo box of pairs holds the chosen name, and the
+/// paper shows that name and not the export value beside it.
+#[test]
+fn a_combo_box_of_export_pairs_prints_the_name_it_shows() {
+    let field = "<< /Type /Annot /Subtype /Widget /FT /Ch /T (pick) /F 4 /Ff 131072 \
+                 /Rect [20 180 200 270] /P 3 0 R /DA (/Helv 12 Tf 0 g) \
+                 /Opt [[(a) (Alpha)] [(g) (Gamma)]] /V (Gamma) >>";
+    let page = printed(form("", "6 0 R", "6 0 R", &[field.to_owned()]), Vec::new());
+    let checked = only(&page);
+    assert_eq!(checked.verdict, Verdict::Printed, "{checked:?}");
+    assert_eq!(checked.printed.replace(' ', ""), "Gamma");
 }
 
 /// A check box whose on state `/Yes` fills a square and whose `/Off` draws nothing.

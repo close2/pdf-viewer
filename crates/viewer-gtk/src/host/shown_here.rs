@@ -105,7 +105,11 @@ fn a_window_of(
         pcm_stream::stream(count, 16, 16, pcm_stream::Coding::Progressive);
     let clip = pcm_stream::mp4(&sets, &units, 16, 16);
     std::fs::write(document, of(&clip)).expect("write the document");
-    let opening = Opening::start(
+    // The window shows a clip's pictures itself and opens windows of its own for them, as GTK's
+    // does with its sound helper beside it; stated here rather than looked for, because whether
+    // `quorra-sound` was built is the build's and not the window's (ADR 4789). The sound itself
+    // goes to the recording double below.
+    let opening = Opening::start_hearing(
         document,
         None,
         WidgetAppearances::Delegated,
@@ -125,6 +129,7 @@ fn a_window_of(
             full_screen: viewer_host::FullScreen::Ask,
         },
         ReaderWords::default(),
+        viewer_host::sound::Hearing::HereWithPicturesInWindows(super::media_window::SCREENS),
     )
     .expect("the video document is on disk");
     let app = super::test_application::registered();
