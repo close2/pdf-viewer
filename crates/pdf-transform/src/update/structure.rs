@@ -15,7 +15,8 @@
 //! - **What goes out leaves the tree.** A content item drawn on a page taken out — an integer
 //!   marked-content identifier or a marked-content reference whose page is that page, an object
 //!   reference whose page is that page or whose object is one of its annotations — is removed
-//!   from the `/K` that holds it, an element left holding nothing goes with it, and the parent
+//!   from the `/K` that holds it, an element left holding no content goes with it — the empty
+//!   elements under it included, an empty table cell among them (ADR 4681) — and the parent
 //!   tree loses the entries of that page and its annotations. Which page an item is on is
 //!   §14.7.5.2's Table 357 (and Table 358 for an object reference): the item's own `/Pg` where it
 //!   states one, which overrides its element's, and the element's otherwise.
@@ -127,7 +128,7 @@ pub(super) fn plan(
         changed: BTreeMap::new(),
         removed: BTreeSet::new(),
     };
-    let (root_kids, _) = prune.kids(root.get("K"), None, 0)?;
+    let root_kids = prune.kids(root.get("K"), None, 0)?.kids;
     let (changed, removed) = (prune.changed, prune.removed);
 
     let mut gone: BTreeSet<i64> = BTreeSet::new();
@@ -604,6 +605,14 @@ fn namespace_name(document: &Document, id: ObjectId) -> Object {
     }
 }
 
+/// A `/K` after the walk: the kids kept, whether any went, and whether those kept hold content —
+/// a marked-content identifier, a marked-content or object reference, or an element holding one.
+struct Kept {
+    kids: Vec<Object>,
+    any_taken: bool,
+    content: bool,
+}
+
 /// The walk that takes a page's content out of the holder's tree.
 struct Prune<'a> {
     document: &'a Document,
@@ -615,14 +624,14 @@ struct Prune<'a> {
 }
 
 impl Prune<'_> {
-    /// `kids` with every item drawn on the victim taken out, and whether any was; `page` is the
-    /// holding element's `/Pg`.
+    /// `kids` with every item drawn on the victim taken out, whether any was, and whether what is
+    /// kept holds content; `page` is the holding element's `/Pg`.
     fn kids(
         &mut self,
         kids: Option<&Object>,
         page: Option<ObjectId>,
         depth: usize,
-    ) -> Result<(Vec<Object>, bool), String> {
+    ) -> Result<Kept, String> {
         if depth >= MAX_DEPTH || self.visited.len() >= MAX_ELEMENTS {
             return Err(
                 "the structure tree holds more elements than this update reads, or nests deeper \
@@ -630,65 +639,79 @@ impl Prune<'_> {
                     .to_owned(),
             );
         }
-        let mut kept = Vec::new();
-        let mut any = false;
+        let mut kept = Kept {
+            kids: Vec::new(),
+            any_taken: false,
+            content: false,
+        };
         for kid in kid_list(kids) {
-            if self.keeps(&kid, page, depth)? {
-                kept.push(kid);
-            } else {
-                any = true;
+            match self.keeps(&kid, page, depth)? {
+                Some(content) => {
+                    kept.kids.push(kid);
+                    kept.content |= content;
+                }
+                None => kept.any_taken = true,
             }
         }
-        Ok((kept, any))
+        Ok(kept)
     }
 
-    /// Whether `kid` stays.
+    /// Whether `kid` stays: `None` where it goes, else whether it holds content.
+    ///
+    /// An element the walk changed that is left holding no content goes, empty elements under it
+    /// included (ADR 4681): what it described was drawn on the page that went, and an empty
+    /// element's meaning is its place among what went — the empty cell of a table whose every
+    /// filled cell was on that page spans rows no longer there. One stating an `/ID` stays without
+    /// its `/K`, as below. An element the walk did not change keeps its emptiness, which is its
+    /// producer's.
     fn keeps(
         &mut self,
         kid: &Object,
         page: Option<ObjectId>,
         depth: usize,
-    ) -> Result<bool, String> {
+    ) -> Result<Option<bool>, String> {
         let victim = self.victim;
         let on_victim = |page: Option<ObjectId>| page.is_some() && page == victim;
         match kid {
-            Object::Integer(_) => Ok(!on_victim(page)),
+            Object::Integer(_) => Ok((!on_victim(page)).then_some(true)),
             Object::Reference(id) => {
                 let resolved = self.document.get(*id);
                 let Some(dict) = resolved.as_dict() else {
-                    return Ok(true);
+                    return Ok(Some(true));
                 };
                 if is_content_item(dict) {
-                    return Ok(!self.item_on_victim(dict, page));
+                    return Ok((!self.item_on_victim(dict, page)).then_some(true));
                 }
+                // an element met twice is shared or in a cycle; it is counted as holding content,
+                // so that nothing goes on a reading this walk did not finish.
                 if !self.visited.insert(*id) {
-                    return Ok(true);
+                    return Ok(Some(true));
                 }
                 let own = dict.get("Pg").and_then(Object::as_reference);
-                let (kept, any) = self.kids(dict.get("K"), own, depth.saturating_add(1))?;
-                if !any {
-                    return Ok(true);
+                let kept = self.kids(dict.get("K"), own, depth.saturating_add(1))?;
+                if !kept.any_taken {
+                    return Ok(Some(kept.content));
                 }
                 let mut element = dict.clone();
-                if kept.is_empty() {
+                if kept.content {
+                    element.insert(Name::new(&b"K"[..]), Object::Array(kept.kids.into()));
+                } else {
                     element.remove("K");
                     if dict.get("ID").is_none() {
                         self.removed.insert(*id);
-                        return Ok(false);
+                        return Ok(None);
                     }
-                } else {
-                    element.insert(Name::new(&b"K"[..]), Object::Array(kept.into()));
                 }
                 if on_victim(own) {
                     element.remove("Pg");
                 }
                 self.changed.insert(*id, element);
-                Ok(true)
+                Ok(Some(kept.content))
             }
             Object::Dictionary(dict) if is_content_item(dict) => {
-                Ok(!self.item_on_victim(dict, page))
+                Ok((!self.item_on_victim(dict, page)).then_some(true))
             }
-            _ => Ok(true),
+            _ => Ok(Some(true)),
         }
     }
 

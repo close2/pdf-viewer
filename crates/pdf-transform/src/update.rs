@@ -391,11 +391,12 @@ fn unshown(
 
 /// The update written with the claim settled, and the settlement.
 ///
-/// A part 1 claim the edit keeps is asked once more of the written file: section 7.4.2's
+/// A claim the edit keeps is asked once more of the written file. For part 1, section 7.4.2's
 /// numbered headings, read in the output's logical order, where the output is not strongly
 /// structured ([`pdfua::numbered_sequence_met`], ADR 4577) — pages put before a chapter's `H1`,
 /// or a page taken out of one, can leave a sequence that starts or descends where the clause
-/// forbids, which only the joined order shows.
+/// forbids, which only the joined order shows. For both parts, the tables' grids ([`table_cut`],
+/// ADR 4681).
 fn written(
     document: &Document,
     replacements: BTreeMap<ObjectId, Object>,
@@ -413,21 +414,42 @@ fn written(
     let pdfua::Settlement::Kept(claim) = &settlement else {
         return Ok((bytes, settlement));
     };
-    if claim.part_number() != Some(1) {
+    let Some(part) = claim.part_number() else {
         return Ok((bytes, settlement));
-    }
-    // not a repair: a file this writer just wrote that does not open has no sequence to ask.
+    };
+    // not a repair: a file this writer just wrote that does not open has nothing to ask.
     let Ok(output) = Document::open(bytes.clone()) else {
         return Ok((bytes, settlement));
     };
-    if pdfua::Headings::of(&output).generic
-        || pdfua::numbered_sequence_met(&pdfua::Headings::numbered_levels(&output))
+    let mut because = because;
+    let asked = because.len();
+    if part == 1
+        && !pdfua::Headings::of(&output).generic
+        && !pdfua::numbered_sequence_met(&pdfua::Headings::numbered_levels(&output))
     {
+        because.push(Unshown::HeadingSequence);
+    }
+    if table_cut(document, &output, part) {
+        because.push(Unshown::TableCut);
+    }
+    if because.len() == asked {
         return Ok((bytes, settlement));
     }
-    let mut because = because;
-    because.push(Unshown::HeadingSequence);
     write(replacements, &because)
+}
+
+/// Whether `output`'s tables breach their grid in a way `document`'s did not (ADR 4681).
+///
+/// A page taken out that held some of a table's rows leaves the rest, and a row span can then
+/// reach a row that went, or a row that stays can lose a cell an earlier row's span gave it. The
+/// structure walk takes out what a page drew and nothing else, so whether the rows left still lay
+/// out as a table is asked of the written file, with [`pdfua::table_breaches`]'s reading. A breach
+/// the source already had is the source's, and is not this edit's to answer for here.
+fn table_cut(document: &Document, output: &Document, part: u32) -> bool {
+    let before = pdfua::table_breaches(document, part);
+    pdfua::table_breaches(output, part)
+        .iter()
+        .any(|breach| !before.contains(breach))
 }
 
 /// What one edit wrote: the file, its page count, the sentence naming the edit, and what became
