@@ -1,6 +1,7 @@
 //! ECMA-388's XPS: the package [`write()`] makes from print display lists, and [`read()`] takes back.
 
 pub mod classify;
+mod figures;
 mod font;
 mod gradient;
 mod markup;

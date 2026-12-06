@@ -145,7 +145,6 @@ pub(crate) fn read(bytes: &[u8], budget: u64) -> Result<Vec<Entry>, ZipError> {
         let flags = get16(bytes, at.saturating_add(8))?;
         let method = get16(bytes, at.saturating_add(10))?;
         let crc = get32(bytes, at.saturating_add(16))?;
-        let compressed = get32(bytes, at.saturating_add(20))?;
         let size = get32(bytes, at.saturating_add(24))?;
         let name_length = usize::from(get16(bytes, at.saturating_add(28))?);
         let extra_length = usize::from(get16(bytes, at.saturating_add(30))?);
@@ -163,7 +162,7 @@ pub(crate) fn read(bytes: &[u8], budget: u64) -> Result<Vec<Entry>, ZipError> {
             return Err(ZipError::OverBudget(budget));
         }
         left = left.saturating_sub(u64::from(size));
-        let body = local_body(bytes, local, compressed)?;
+        let body = local_body(bytes, local, at)?;
         let data = match method {
             STORED => body.to_vec(),
             DEFLATED => inflate(body, size)?,
@@ -203,13 +202,27 @@ fn find_end(bytes: &[u8]) -> Result<usize, ZipError> {
         .ok_or(ZipError::Malformed("no end-of-central-directory record"))
 }
 
-/// The compressed bytes after the local header at `at`.
-fn local_body(bytes: &[u8], at: usize, compressed: u32) -> Result<&[u8], ZipError> {
+/// The compressed bytes after the local header at `at`, as long as its directory record states.
+///
+/// The local header's flags, method, time, date, CRC-32, sizes and name are the central record's
+/// (`central`, the record's offset) byte for byte: APPNOTE section 4.4 states each in both, and a
+/// local header that says otherwise is damage the directory alone would not show.
+fn local_body(bytes: &[u8], at: usize, central: usize) -> Result<&[u8], ZipError> {
     if get32(bytes, at)? != LOCAL_HEADER {
         return Err(ZipError::Malformed("local header"));
     }
     let name_length = usize::from(get16(bytes, at.saturating_add(26))?);
     let extra_length = usize::from(get16(bytes, at.saturating_add(28))?);
+    let central_name_length = usize::from(get16(bytes, central.saturating_add(28))?);
+    if slice(bytes, at.saturating_add(6), 20)? != slice(bytes, central.saturating_add(8), 20)?
+        || slice(bytes, at.saturating_add(30), name_length)?
+            != slice(bytes, central.saturating_add(46), central_name_length)?
+    {
+        return Err(ZipError::Malformed(
+            "a local header that is not its directory record's",
+        ));
+    }
+    let compressed = get32(bytes, central.saturating_add(20))?;
     let start = at
         .saturating_add(30)
         .saturating_add(name_length)

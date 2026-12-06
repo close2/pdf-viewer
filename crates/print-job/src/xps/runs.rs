@@ -29,7 +29,8 @@
 //! sum of the calculated (that is, rounded) advance widths of the preceding glyphs" [M5.6]. A glyph
 //! joins a run only where the origin the reader computes back lies within `PLACEMENT_BOUND`
 //! device pixels of the list's, and section 12.1.3's "The advance MUST be 0 or greater" [M5.26]
-//! ends a run at a glyph that steps back.
+//! ends a run at a glyph that steps back, as Table 18–1's 5 000 glyphs of a `<Glyphs>` element ends
+//! one at the next (`MOST_GLYPHS_PER_RUN`).
 //!
 //! # How a run carries its text
 //!
@@ -54,6 +55,10 @@ use super::names;
 /// a run may lie from the list's: a ten-thousandth of a pixel moves an edge pixel's coverage by
 /// 0.0255 of a level, far inside check 3's one level (ADR 4448).
 pub(crate) const PLACEMENT_BOUND: f64 = 1.0e-4;
+
+/// ECMA-388 section 18.2's Table 18–1: "Number of glyphs per \<Glyphs> element", 5 000, the most a
+/// run holds (ADR 4784).
+pub(crate) const MOST_GLYPHS_PER_RUN: usize = 5_000;
 
 /// Why a glyph the side table names was not written as a glyph of a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -378,6 +383,7 @@ impl Run {
             String::new()
         };
         if glyph.font != self.font
+            || self.glyphs.len() >= MOST_GLYPHS_PER_RUN
             || [transform.a, transform.b, transform.c, transform.d].map(f32::to_bits)
                 != self.linear.map(f32::to_bits)
             || *fill != self.fill
@@ -521,5 +527,62 @@ fn escape_into(out: &mut String, text: &str) {
             '\r' => out.push_str("&#13;"),
             other => out.push(other),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pdf_render::paint::{BlendMode, Color, Paint};
+    use pdf_render::{Command, FillRule, Path, Transform};
+
+    use super::{GlyphUse, MOST_GLYPHS_PER_RUN, Run, RunFill};
+
+    fn glyph_at(x: f32) -> Command {
+        Command::Fill {
+            path: Arc::new(Path::new()),
+            transform: Transform::new(10.0, 0.0, 0.0, 10.0, x, 50.0),
+            fill_rule: FillRule::NonZero,
+            paint: Paint::Solid(Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0,
+            }),
+            clip: None,
+            mask: None,
+            blend: BlendMode::Normal,
+        }
+    }
+
+    fn glyph() -> GlyphUse {
+        GlyphUse {
+            font: 0,
+            glyph: 1,
+            text: "a".to_owned(),
+        }
+    }
+
+    /// ECMA-388 section 18.2's Table 18–1: a consumer is recommended to hold 5 000 glyphs of a
+    /// `<Glyphs>` element, and a producer "SHOULD produce only `OpenXPS` Documents that stay within
+    /// these implementation limits" \[S11.8]; a consumer past its own "MUST instantiate an error
+    /// condition" \[M11.5], which loses the page. So a run ends at the 5 000th glyph.
+    #[test]
+    fn a_run_ends_at_table_18_1s_five_thousand_glyphs() {
+        let fill = RunFill::Colour("#FF000000".to_owned());
+        let mut run = Run::start(glyph(), &glyph_at(0.0), fill.clone(), 1.0).expect("a run");
+        let mut held = 1_usize;
+        for step in 1_u16..=5_000 {
+            if run
+                .extend(glyph(), &glyph_at(f32::from(step) * 5.0), (&fill, 1.0), 1.0)
+                .is_err()
+            {
+                break;
+            }
+            held += 1;
+        }
+        assert_eq!(held, MOST_GLYPHS_PER_RUN);
+        assert_eq!(run.len(), MOST_GLYPHS_PER_RUN);
     }
 }

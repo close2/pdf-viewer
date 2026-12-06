@@ -56,6 +56,7 @@ use pdf_render::{
 };
 
 use super::classify::{self, Construct, Link, Mitre};
+use super::figures;
 use super::markup::{colour, fill_rule_name, matrix, path_data};
 use super::names;
 use super::native::{self, ColourAsSrgb, ColoursSent, PageColours, ProfileParts};
@@ -297,8 +298,8 @@ pub fn write(
     })
 }
 
-/// The parts before the pages: content types, the package's and the sequence's relationships, the
-/// sequence, its ticket, and the fixed document.
+/// The parts before the pages: content types, the package's relationships, the job's ticket, the
+/// sequence's relationships, the sequence, and the fixed document.
 fn sequence_parts(ticket: Ticket, document: String, page_tickets: &[String]) -> Vec<(Entry, bool)> {
     let sequence = format!(
         "<FixedDocumentSequence xmlns=\"{}\"><DocumentReference Source=\"{}\"/>\
@@ -318,7 +319,11 @@ fn sequence_parts(ticket: Ticket, document: String, page_tickets: &[String]) -> 
             ),
             false,
         ),
-        (part(names::SEQUENCE, sequence), false),
+        // Section 17.1: the ticket "SHOULD be written to the package before the part to which
+        // [it is] attached" \[S10.2], and the relationship attaching it before that part or close
+        // to it \[S10.3], so that a consumer reading the package as it arrives has the job's
+        // settings before its first page.
+        (part(names::TICKET, ticket.markup()), false),
         (
             part(
                 names::SEQUENCE_RELATIONSHIPS,
@@ -326,7 +331,7 @@ fn sequence_parts(ticket: Ticket, document: String, page_tickets: &[String]) -> 
             ),
             false,
         ),
-        (part(names::TICKET, ticket.markup()), false),
+        (part(names::SEQUENCE, sequence), false),
         (part(names::DOCUMENT, document), false),
     ]
 }
@@ -959,10 +964,15 @@ impl<'a> PageWriter<'a> {
         match command {
             // A glyph a run carries is no geometry of the page's.
             Command::Fill { .. } if self.table.glyph_of(command, true).is_some() => {}
+            // A path written as other figures (`figures`) is no geometry to share.
             Command::Fill {
                 path, fill_rule, ..
-            } => self.note(path, *fill_rule),
-            Command::Stroke { path, .. } => self.note(path, FillRule::EvenOdd),
+            } if !path.collapses() => self.note(path, *fill_rule),
+            Command::Stroke { path, stroke, .. }
+                if figures::stroked(path, stroke.cap, stroke.width).is_none() =>
+            {
+                self.note(path, FillRule::EvenOdd);
+            }
             Command::Group { commands, .. } => {
                 for inner in commands {
                     self.count_geometry(inner);
@@ -1056,6 +1066,23 @@ impl<'a> PageWriter<'a> {
             Some(key) => format!("{{StaticResource P{key}}}"),
             None => path_data(path, inline_rule),
         }
+    }
+
+    /// The `Data` of each `<Path>` a fill is written as: its geometry, or where a subpath
+    /// collapses under the job's pixels, the subpaths that enclose an area under the command's
+    /// rule and §10.7.4's marks under the non-zero rule (`figures::filled`, ADR 4781). Each beyond
+    /// the first is counted as an element here.
+    fn fill_data(&mut self, path: &Arc<Path>, transform: Transform, rule: FillRule) -> Vec<String> {
+        let Some(split) = figures::filled(path, transform.then(self.target.transform)) else {
+            return vec![self.data(path, rule, Some(rule))];
+        };
+        let data: Vec<String> = [(&split.filled, rule), (&split.marks, FillRule::NonZero)]
+            .into_iter()
+            .filter(|(figures, _)| !figures.is_empty())
+            .map(|(figures, rule)| path_data(figures, Some(rule)))
+            .collect();
+        self.elements = self.elements.saturating_add(data.len().saturating_sub(1));
+        data
     }
 
     /// Writes one command inside the clip canvases `stack` holds open in the current scope.
@@ -1254,10 +1281,11 @@ impl<'a> PageWriter<'a> {
                 let (fill, native) = self.paint_text(command, false);
                 self.note_colour(native);
                 let alpha = color.a;
-                let data = self.data(path, *fill_rule, Some(*fill_rule));
-                let _ = write!(self.out, "<Path Data=\"{data}\" Fill=\"{fill}\"");
-                self.opacity_and_transform(alpha, *transform);
-                self.out.push_str("/>");
+                for data in self.fill_data(path, *transform, *fill_rule) {
+                    let _ = write!(self.out, "<Path Data=\"{data}\" Fill=\"{fill}\"");
+                    self.opacity_and_transform(alpha, *transform);
+                    self.out.push_str("/>");
+                }
             }
             // §8.7.4.5.3 and §8.7.4.5.4 as gradient brushes (ADR 4509); the classification
             // admitted this one, so the brush exists.
@@ -1273,13 +1301,14 @@ impl<'a> PageWriter<'a> {
                 }
                 let brush = super::gradient::brush(shading, *transform, self.target.transform)
                     .map_err(|_| WriteError::Inconsistent(self.index))?;
-                let data = self.data(path, *fill_rule, Some(*fill_rule));
-                let _ = write!(self.out, "<Path Data=\"{data}\"");
-                self.opacity_and_transform(brush.alpha, *transform);
-                self.out.push_str("><Path.Fill>");
-                self.out.push_str(&brush.markup);
-                self.out.push_str("</Path.Fill></Path>");
-                self.elements = self.elements.saturating_add(brush.elements);
+                for data in self.fill_data(path, *transform, *fill_rule) {
+                    let _ = write!(self.out, "<Path Data=\"{data}\"");
+                    self.opacity_and_transform(brush.alpha, *transform);
+                    self.out.push_str("><Path.Fill>");
+                    self.out.push_str(&brush.markup);
+                    self.out.push_str("</Path.Fill></Path>");
+                    self.elements = self.elements.saturating_add(brush.elements);
+                }
             }
             Command::Stroke {
                 path,
@@ -1291,14 +1320,7 @@ impl<'a> PageWriter<'a> {
                 if path.commands().is_empty() {
                     return Ok(());
                 }
-                let (fill, native) = self.paint_text(command, false);
-                self.note_colour(native);
-                let alpha = color.a;
-                let data = self.data(path, FillRule::EvenOdd, None);
-                let _ = write!(self.out, "<Path Data=\"{data}\" Stroke=\"{fill}\"");
-                self.pen(path, stroke);
-                self.opacity_and_transform(alpha, *transform);
-                self.out.push_str("/>");
+                self.stroke_element(command, path, *transform, stroke, color.a);
             }
             Command::Image {
                 image: ImageSource::Decoded(image),
@@ -1341,6 +1363,43 @@ impl<'a> PageWriter<'a> {
             _ => return Err(WriteError::Inconsistent(self.index)),
         }
         Ok(())
+    }
+
+    /// A solid stroke as the `<Path>` elements `figures::stroked` makes of it (ADRs 4782, 4783).
+    fn stroke_element(
+        &mut self,
+        command: &Command,
+        path: &Arc<Path>,
+        transform: Transform,
+        stroke: &Stroke,
+        alpha: f32,
+    ) {
+        let (fill, native) = self.paint_text(command, false);
+        self.note_colour(native);
+        let Some(written) = figures::stroked(path, stroke.cap, stroke.width) else {
+            let data = self.data(path, FillRule::EvenOdd, None);
+            let _ = write!(self.out, "<Path Data=\"{data}\" Stroke=\"{fill}\"");
+            self.pen(path, stroke);
+            self.opacity_and_transform(alpha, transform);
+            self.out.push_str("/>");
+            return;
+        };
+        if !written.figures.is_empty() {
+            let data = path_data(&written.figures, None);
+            let _ = write!(self.out, "<Path Data=\"{data}\" Stroke=\"{fill}\"");
+            self.pen(&written.figures, stroke);
+            self.opacity_and_transform(alpha, transform);
+            self.out.push_str("/>");
+        }
+        // §8.5.3.2's circles are the stroke's own marks, painted after the rest as the
+        // oracle paints them.
+        if !written.dots.is_empty() {
+            let data = path_data(&written.dots, Some(FillRule::NonZero));
+            let _ = write!(self.out, "<Path Data=\"{data}\" Fill=\"{fill}\"");
+            self.opacity_and_transform(alpha, transform);
+            self.out.push_str("/>");
+            self.elements = self.elements.saturating_add(1);
+        }
     }
 
     /// A solid command's colour as markup: section 15.2's `ContextColor` under the document's own

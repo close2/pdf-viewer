@@ -1,0 +1,281 @@
+//! ECMA-388 clause 18's rendering rules where they part from ISO 32000-2 §8.5.3's painting: the
+//! package states figures clause 18 draws as the oracle paints them (ADRs 4781 to 4783), and still
+//! reads back within check 3's level.
+//!
+//! Check 3 renders the read-back with the oracle, which follows ISO 32000-2, so it cannot see a
+//! figure clause 18 would draw differently; each test therefore also reads the figures themselves.
+#![expect(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "test fixtures of a known shape, and offsets inside the package this test wrote"
+)]
+
+use std::sync::Arc;
+
+use pdf_render::paint::{BlendMode, Color, Paint};
+use pdf_render::{
+    Command, DisplayList, FillRule, LineCap, LineJoin, Path, PathCommand, Point, Rect, Size,
+    Stroke, TargetSpec, Transform,
+};
+use print_job::check;
+use print_job::ticket::Ticket;
+use print_job::xps::{self, Limits, PageToWrite, Written};
+
+fn page() -> DisplayList {
+    let mut list = DisplayList::new(Size::new(200.0, 100.0));
+    list.set_content_clip(Rect::from_corners(
+        Point::new(0.0, 0.0),
+        Point::new(200.0, 100.0),
+    ));
+    list
+}
+
+fn target(list: &DisplayList) -> TargetSpec {
+    TargetSpec::for_page(list, 150.0 / 72.0, 1 << 26).expect("a small page has a target")
+}
+
+fn path(commands: &[PathCommand]) -> Path {
+    let mut path = Path::new();
+    for command in commands {
+        path.push(*command);
+    }
+    path
+}
+
+fn at(x: f32, y: f32) -> Point {
+    Point::new(x, y)
+}
+
+const INK: Paint = Paint::Solid(Color {
+    r: 0.1,
+    g: 0.2,
+    b: 0.6,
+    a: 1.0,
+});
+
+fn stroke(path: Path, cap: LineCap, join: LineJoin, width: f32) -> Command {
+    Command::Stroke {
+        path: Arc::new(path),
+        transform: Transform::IDENTITY,
+        stroke: Stroke {
+            width,
+            adjust: false,
+            cap,
+            join,
+            miter_limit: 10.0,
+            dash_array: vec![],
+            dash_phase: 0.0,
+        },
+        paint: INK,
+        clip: None,
+        mask: None,
+        blend: BlendMode::Normal,
+    }
+}
+
+/// Writes the page, reads it back, checks it within the level and keeping every mark, and returns
+/// the package and the page read back.
+fn written_and_read(list: &DisplayList) -> (Written, DisplayList) {
+    let target = target(list);
+    let written = xps::write(
+        &[PageToWrite {
+            list,
+            target,
+            glyphs: &[],
+            images: &[],
+            colours: &[],
+        }],
+        &Ticket::default(),
+        &xps::Options::default(),
+    )
+    .expect("the page writes");
+    assert_eq!(written.fallbacks, []);
+    let mut read = xps::read(&written.package, &Limits::default()).expect("the package reads");
+    let page = read.pop().expect("one page");
+    let compared = check::read_back(list, &page, target).expect("both draw");
+    assert!(
+        compared.within_bound() && compared.keeps_every_mark(),
+        "{compared:?}"
+    );
+    (written, page)
+}
+
+/// Each subpath of `path` as its commands.
+fn subpaths(path: &Path) -> Vec<Vec<PathCommand>> {
+    let mut out: Vec<Vec<PathCommand>> = Vec::new();
+    for command in path.commands() {
+        if matches!(command, PathCommand::MoveTo(_)) || out.is_empty() {
+            out.push(Vec::new());
+        }
+        if let Some(last) = out.last_mut() {
+            last.push(*command);
+        }
+    }
+    out
+}
+
+/// ADR 4781: `0 50 m 200 50 l 200 50 l 0 50 l h f` — a rule of no height, which §10.7.4 paints as
+/// the device pixels under it and section 18.1.4 says "does not touch or cover any pixel
+/// centers" — is written as those pixels, so that no figure of the package encloses no area.
+#[test]
+fn a_fill_of_no_area_is_written_as_the_pixels_the_oracle_paints() {
+    let mut list = page();
+    list.push(Command::Fill {
+        path: Arc::new(path(&[
+            PathCommand::MoveTo(at(10.0, 50.0)),
+            PathCommand::LineTo(at(190.0, 50.0)),
+            PathCommand::LineTo(at(190.0, 50.0)),
+            PathCommand::LineTo(at(10.0, 50.0)),
+            PathCommand::Close,
+        ])),
+        transform: Transform::IDENTITY,
+        fill_rule: FillRule::NonZero,
+        paint: INK,
+        clip: None,
+        mask: None,
+        blend: BlendMode::Normal,
+    });
+    let (_, page) = written_and_read(&list);
+    let fills: Vec<&Arc<Path>> = page
+        .commands()
+        .iter()
+        .filter_map(|command| match command {
+            Command::Fill { path, .. } => Some(path),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fills.len(), 1);
+    assert!(
+        !fills[0].collapses(),
+        "a figure enclosing no area: {:?}",
+        fills[0]
+    );
+}
+
+/// ADR 4782: §8.5.3.2 paints a subpath of no length as a circle under a round cap and nothing
+/// under a butt or a projecting square cap; section 18.6.8 would draw a closed one as a dot and an
+/// open one's square caps. No stroked figure of the package has no length, and the round cap's
+/// circle is a fill.
+#[test]
+fn a_stroked_subpath_of_no_length_is_a_dot_under_a_round_cap_and_nothing_otherwise() {
+    let line_and_points = || {
+        path(&[
+            PathCommand::MoveTo(at(20.0, 20.0)),
+            PathCommand::LineTo(at(80.0, 20.0)),
+            PathCommand::MoveTo(at(50.0, 60.0)),
+            PathCommand::Close,
+            PathCommand::MoveTo(at(120.0, 60.0)),
+            PathCommand::LineTo(at(120.0, 60.0)),
+        ])
+    };
+    for cap in [LineCap::Butt, LineCap::Square, LineCap::Round] {
+        let mut list = page();
+        list.push(stroke(line_and_points(), cap, LineJoin::Miter, 6.0));
+        let (_, page) = written_and_read(&list);
+        let mut fills = 0;
+        for command in page.commands() {
+            match command {
+                Command::Stroke { path, .. } => assert_eq!(
+                    subpaths(path.as_ref()),
+                    [vec![
+                        PathCommand::MoveTo(at(20.0, 20.0)),
+                        PathCommand::LineTo(at(80.0, 20.0)),
+                    ]],
+                    "{cap:?}"
+                ),
+                Command::Fill { .. } => fills += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(fills, usize::from(cap == LineCap::Round), "{cap:?}");
+    }
+}
+
+/// ADR 4783: the rectangle `m l l l l h` with a repeated corner, mitred. Section 18.6.7.3 cuts a
+/// mitre across a segment of no length to a limit of 1, and the `Z` after a line back to the start
+/// is one; the package states neither, and the `Z` draws the line back.
+#[test]
+fn a_stroked_figure_states_no_segment_of_no_length() {
+    let mut list = page();
+    list.push(stroke(
+        path(&[
+            PathCommand::MoveTo(at(20.0, 20.0)),
+            PathCommand::LineTo(at(120.0, 20.0)),
+            PathCommand::LineTo(at(120.0, 20.0)),
+            PathCommand::LineTo(at(120.0, 80.0)),
+            PathCommand::LineTo(at(20.0, 80.0)),
+            PathCommand::LineTo(at(20.0, 20.0)),
+            PathCommand::Close,
+        ]),
+        LineCap::Butt,
+        LineJoin::Miter,
+        8.0,
+    ));
+    let (_, page) = written_and_read(&list);
+    let strokes: Vec<Vec<Vec<PathCommand>>> = page
+        .commands()
+        .iter()
+        .filter_map(|command| command.path().map(|path| subpaths(path)))
+        .collect();
+    assert_eq!(
+        strokes,
+        [[vec![
+            PathCommand::MoveTo(at(20.0, 20.0)),
+            PathCommand::LineTo(at(120.0, 20.0)),
+            PathCommand::LineTo(at(120.0, 80.0)),
+            PathCommand::LineTo(at(20.0, 80.0)),
+            PathCommand::Close,
+        ]]]
+    );
+}
+
+/// The names of a package's ZIP items, in the order they are written.
+fn item_names(package: &[u8]) -> Vec<String> {
+    let word = |at: usize| usize::from(u16::from_le_bytes([package[at], package[at + 1]]));
+    let long = |at: usize| {
+        u32::from_le_bytes([
+            package[at],
+            package[at + 1],
+            package[at + 2],
+            package[at + 3],
+        ])
+    };
+    let mut names = Vec::new();
+    let mut at = 0;
+    while long(at) == 0x0403_4b50 {
+        let (compressed, name, extra) = (long(at + 18) as usize, word(at + 26), word(at + 28));
+        names.push(String::from_utf8_lossy(&package[at + 30..at + 30 + name]).into_owned());
+        at += 30 + name + extra + compressed;
+    }
+    names
+}
+
+/// Section 17.1 \[S10.2]: "`PrintTicket` parts SHOULD be written to the package before the part to
+/// which they are attached", so that a consumer reading the package as it arrives has the job's
+/// settings before its sequence.
+#[test]
+fn the_jobs_ticket_is_written_before_the_sequence_it_is_attached_to() {
+    let mut list = page();
+    list.push(stroke(
+        path(&[
+            PathCommand::MoveTo(at(20.0, 20.0)),
+            PathCommand::LineTo(at(80.0, 20.0)),
+        ]),
+        LineCap::Butt,
+        LineJoin::Miter,
+        2.0,
+    ));
+    let (written, _) = written_and_read(&list);
+    let names = item_names(&written.package);
+    let place = |name: &str| {
+        names
+            .iter()
+            .position(|item| item == name)
+            .unwrap_or_else(|| panic!("{name} in {names:?}"))
+    };
+    assert!(
+        place("Metadata/Job_PT.xml") < place("FixedDocumentSequence.fdseq"),
+        "{names:?}"
+    );
+}
