@@ -85,6 +85,7 @@ fn mark(path: &Arc<Path>, stroke: bool, profile: &Arc<[u8]>, components: &[f32])
         painted: oracle(profile, components),
         components: components.to_vec(),
         profile: Arc::clone(profile),
+        output_intent: false,
     }
 }
 
@@ -312,4 +313,53 @@ fn a_cmyk_colour_under_an_output_profile_is_written_with_four_channels_and_reads
     let read = xps::read(&written.package, &Limits::default()).expect("the package reads back");
     let compared = check::read_back(&list, &read[0], target(&list)).expect("both draw");
     assert!(compared.within_bound(), "{compared:?}");
+}
+
+/// ADR 4705: a page whose `DeviceCMYK` colours went under the output intent's profile names that
+/// profile part in its own `PrintTicket` as ECMA-388 section 15.1.7's output-ready profile; the
+/// same colour under an `ICCBased` space's own profile names nothing, since a document's own space
+/// says nothing about the device.
+#[test]
+fn a_page_under_its_output_intent_names_the_intents_profile_in_its_ticket() {
+    let profile: Arc<[u8]> =
+        Arc::from(&include_bytes!("../../../data/icc/quorra-assumed-inks.icc")[..]);
+    let square = rectangle(20.0, 10.0, 90.0, 90.0);
+    let values = [0.6, 0.2, 0.0, 0.1];
+    let mut list = page();
+    list.push(fill(&square, oracle(&profile, &values)));
+    let intent = [ColourMark {
+        output_intent: true,
+        ..mark(&square, false, &profile, &values)
+    }];
+    let written = write(&list, &intent, true);
+    let text = text_of(&written);
+    assert!(
+        text.contains("Target=\"/Documents/1/Metadata/Page1_PT.xml\""),
+        "the page relates its ticket"
+    );
+    assert!(
+        text.contains(
+            "<Override PartName=\"/Documents/1/Metadata/Page1_PT.xml\" \
+             ContentType=\"application/vnd.ms-printing.printticket+xml\"/>"
+        ),
+        "the ticket has the ticket's content type"
+    );
+    let pages = xps::read_pages(&written.package, &Limits::default()).expect("the package reads");
+    assert_eq!(
+        pages[0].device_profile.as_deref(),
+        Some("/Documents/1/Metadata/0.icc"),
+        "the ticket names the part the page's ContextColor references"
+    );
+    let own = [mark(&square, false, &profile, &values)];
+    let written = write(&list, &own, true);
+    assert_eq!(written.colours.native, 1, "{:?}", written.colours);
+    let pages = xps::read_pages(&written.package, &Limits::default()).expect("the package reads");
+    assert_eq!(pages[0].device_profile, None);
+    assert!(!text_of(&written).contains("PageDeviceColorSpace"));
+    let srgb = write(&list, &intent, false);
+    let pages = xps::read_pages(&srgb.package, &Limits::default()).expect("the package reads");
+    assert_eq!(
+        pages[0].device_profile, None,
+        "no native colour, no profile to name"
+    );
 }

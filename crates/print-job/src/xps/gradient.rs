@@ -78,15 +78,20 @@ pub(crate) struct Brush {
 
 /// One stop as written: its offset and its colour, alpha 0 or 1.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Written {
-    offset: f32,
-    colour: Color,
-    opaque: bool,
+pub(crate) struct Written {
+    pub(crate) offset: f32,
+    pub(crate) colour: Color,
+    pub(crate) opaque: bool,
 }
 
 /// The brush that fills a path, drawn under `command` (the path's space onto the list's), with
-/// `shading`; the construct that sends it to a region where there is none.
-pub(crate) fn brush(shading: &Shading, command: Transform) -> Result<Brush, Construct> {
+/// `shading`; the construct that sends it to a region where there is none. `device` maps the list's
+/// space onto the job's pixels, where a mesh's patches are tessellated ([`super::mesh`]).
+pub(crate) fn brush(
+    shading: &Shading,
+    command: Transform,
+    device: Transform,
+) -> Result<Brush, Construct> {
     // `/Background` and `/AntiAlias` are the oracle's own raster of the shading (ADR 3024).
     if shading.is_rastered() || shading.paints_nothing() {
         return Err(Construct::Shading);
@@ -112,6 +117,9 @@ pub(crate) fn brush(shading: &Shading, command: Transform) -> Result<Brush, Cons
             ramp,
             *extend,
         ),
+        // §8.7.4.5.5 to §8.7.4.5.8 (ADRs 4702 and 4703).
+        ShadingKind::Mesh { .. } => super::mesh::brush(shading, command, device),
+        // §8.7.4.5.2's function of two coordinates has no brush (ADR 4701).
         _ => Err(Construct::Shading),
     }
 }
@@ -242,7 +250,7 @@ fn reversed(ramp: &Ramp) -> Ramp {
 /// The stops written for `ramp` placed on `[low, high]` of the brush's offsets, with `extend`'s
 /// transparent ends, and `fill_below` a stop at offset 0 holding the colour (or the transparency)
 /// below `low`; and the ramp's one alpha.
-fn stops(
+pub(crate) fn stops(
     ramp: &Ramp,
     (low, high): (f32, f32),
     extend: (bool, bool),
@@ -348,7 +356,7 @@ fn spans(a: &Stop, b: &Stop, between: &[Stop]) -> bool {
     })
 }
 
-fn write_stops(markup: &mut String, stops: &[Written]) {
+pub(crate) fn write_stops(markup: &mut String, stops: &[Written]) {
     for stop in stops {
         let _ = write!(
             markup,

@@ -5,7 +5,7 @@
 //! queue is read and nothing is spooled.
 
 #[path = "support/fixtures.rs"]
-#[expect(dead_code, reason = "these tests use five of the shared fixtures")]
+#[expect(dead_code, reason = "these tests use seven of the shared fixtures")]
 mod fixtures;
 
 use print_windows::job::{Level, Output, Prepared, PrintJob, Stage, Status};
@@ -190,7 +190,51 @@ fn a_job_asked_for_native_colour_sends_device_cmyk_under_the_stated_profile() {
         );
         assert_eq!(native.deliver(), Ok(print_windows::job::Delivered::Package));
         let package = native.package().expect("the package is handed over");
-        print_job::xps::read(package, &print_job::xps::Limits::default())
+        let pages = print_job::xps::read_pages(package, &print_job::xps::Limits::default())
             .expect("a CMYK ContextColor package reads back");
+        // ADR 4705: the output intent's profile is named to the printer as section 15.1.7's
+        // output-ready profile; a `DefaultCMYK` is the document's own space and names nothing.
+        let named = pages[0].device_profile.is_some();
+        assert_eq!(named, name == "the output intent", "{name}");
+    }
+}
+
+/// ADRs 4702 and 4703: a page of a type 4 and a type 5 mesh, and a page of a type 6 patch, each
+/// prepared with no region — every mesh written as linear brushes on an aliased canvas — and read
+/// back as a mesh.
+#[test]
+fn a_mesh_shading_prints_as_brushes_and_no_region() {
+    for (name, bytes, meshes) in [
+        ("triangle-mesh", fixtures::triangle_mesh(), 2),
+        ("patch-mesh", fixtures::patch_mesh(), 1),
+    ] {
+        let mut job = job(bytes, None);
+        assert_eq!(
+            job.prepare(),
+            Ok(Prepared::Ready),
+            "{name}: {:?}",
+            job.report()
+        );
+        assert_eq!(job.deliver(), Ok(print_windows::job::Delivered::Package));
+        let package = job.package().expect("the package is handed over");
+        let pages = print_job::xps::read_pages(package, &print_job::xps::Limits::default())
+            .expect("the package reads back");
+        let commands = pages[0].list.commands();
+        let read: usize = commands
+            .iter()
+            .filter(|command| {
+                matches!(command, pdf_render::Command::Fill {
+                    paint: pdf_render::Paint::Shading(shading), ..
+                } if matches!(shading.kind.as_ref(), pdf_render::ShadingKind::Mesh { .. }))
+            })
+            .count();
+        assert_eq!(read, meshes, "{name}: {:?}", job.report());
+        assert!(
+            !commands
+                .iter()
+                .any(|command| matches!(command, pdf_render::Command::Image { .. })),
+            "{name}: no region was drawn as an image: {:?}",
+            job.report()
+        );
     }
 }

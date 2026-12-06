@@ -80,9 +80,12 @@ impl Interpreter<'_> {
             Some(ColourSpace::Icc { profile }) if profile.channels() == 4 => Some(profile),
             _ => None,
         };
-        let Some((profile, values)) =
-            source.and_then(|source| source.icc().or_else(|| intent.zip(source.device_cmyk())))
-        else {
+        let Some(((profile, values), output_intent)) = source.and_then(|source| {
+            source
+                .icc()
+                .map(|icc| (icc, false))
+                .or_else(|| intent.zip(source.device_cmyk()).map(|cmyk| (cmyk, true)))
+        }) else {
             return;
         };
         let overprinting = if stroke {
@@ -132,6 +135,7 @@ impl Interpreter<'_> {
             // already found is the unit interval, and ECMA-388 section 15.2 clamps it the same way.
             components: values.iter().map(|value| value.clamp(0.0, 1.0)).collect(),
             profile: Arc::clone(bytes),
+            output_intent,
         });
     }
 }

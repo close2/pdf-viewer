@@ -1,7 +1,7 @@
 //! Writes the documents CI prints on Windows (ADR 4528; the Type 3 line, ADR 4570; the `ICCBased`
-//! page, ADR 4626; the two `DeviceCMYK` pages, ADR 4621), and the one
-//! whose loss it must refuse, into the directory named, from the same source the Linux tests open
-//! (`tests/support/fixtures.rs`).
+//! page, ADR 4626; the two `DeviceCMYK` pages, ADR 4621; the two mesh pages, ADRs 4702 and 4703),
+//! and the one whose loss it must refuse, into the directory named, from the same source the Linux
+//! tests open (`tests/support/fixtures.rs`).
 //!
 //! The page with a `Multiply` blend, whose overlap is a fallback region `--no-fallback` refuses
 //! (ADR 4710), is written beside them.
@@ -47,6 +47,13 @@ fn main() {
     )
     .expect("the DefaultCMYK page is written");
     std::fs::write(
+        directory.join("triangle-mesh.pdf"),
+        fixtures::triangle_mesh(),
+    )
+    .expect("the triangle meshes are written");
+    std::fs::write(directory.join("patch-mesh.pdf"), fixtures::patch_mesh())
+        .expect("the patch mesh is written");
+    std::fs::write(
         directory.join("unprintable-stamp.pdf"),
         fixtures::unprintable_stamp(),
     )
@@ -60,8 +67,9 @@ fn main() {
         "filled-form.pdf holds the field values {:?}; vector-page.pdf sets {:?}; \
          type3-text.pdf shows {:?} in a Type 3 font; iccbased-colour.pdf sets {:?} in an \
          ICCBased colour; devicecmyk-intent.pdf and defaultcmyk-colour.pdf set {:?} in \
-         DeviceCMYK under a stated profile; unprintable-stamp.pdf holds a loss; multiplied.pdf \
-         holds a region --no-fallback refuses",
+         DeviceCMYK under a stated profile; triangle-mesh.pdf and patch-mesh.pdf hold mesh \
+         shadings; unprintable-stamp.pdf holds a loss; multiplied.pdf holds a region \
+         --no-fallback refuses",
         fixtures::VALUES,
         fixtures::LINE,
         fixtures::TYPE3_LINE,

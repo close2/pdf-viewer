@@ -74,16 +74,45 @@ const FRAMEWORK: &str =
     "http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework";
 const KEYWORDS: &str = "http://schemas.microsoft.com/windows/2003/08/printing/printschemakeywords";
 
+/// A Print Schema `PrintTicket` document's opening, up to its first setting.
+fn opening() -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+         <psf:PrintTicket xmlns:psf=\"{FRAMEWORK}\" xmlns:psk=\"{KEYWORDS}\" \
+         xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" \
+         xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" version=\"1\">"
+    )
+}
+
+/// A page's `PrintTicket` naming `profile`, a profile part of the package, as ECMA-388 section
+/// 15.1.7's output-ready profile: the clause lets a `PrintTicket` setting identify an ICC profile
+/// "corresponding to a color space suitable for a particular device or device type".
+///
+/// The setting is the Print Schema's page-scoped pair, the `PageDeviceColorSpaceProfileURI`
+/// parameter (a part name of this package) under the `PageDeviceColorSpaceUsage` feature's
+/// `MatchToDefault`, whose consumer uses the profile as the device's colour space only where it
+/// "determines that the profile ... can be used as a device color space profile" — section
+/// 15.1.7's own condition, that the profile "is suitable for the output device conditions", left
+/// where the clause leaves it (ADR 4705).
+pub(crate) fn device_profile(profile: &str) -> String {
+    let mut out = opening();
+    // Writing to a `String` cannot fail.
+    let _ = write!(
+        out,
+        "<psf:Feature name=\"psk:PageDeviceColorSpaceUsage\">\
+         <psf:Option name=\"psk:MatchToDefault\"/></psf:Feature>\
+         <psf:ParameterInit name=\"psk:PageDeviceColorSpaceProfileURI\">\
+         <psf:Value xsi:type=\"xsd:string\">{profile}</psf:Value></psf:ParameterInit>\
+         </psf:PrintTicket>"
+    );
+    out
+}
+
 impl Ticket {
     /// The ticket as a Print Schema `PrintTicket` document.
     #[must_use]
     pub fn markup(&self) -> String {
-        let mut out = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
-             <psf:PrintTicket xmlns:psf=\"{FRAMEWORK}\" xmlns:psk=\"{KEYWORDS}\" \
-             xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" \
-             xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" version=\"1\">"
-        );
+        let mut out = opening();
         if let Some(copies) = self.copies {
             // Writing to a `String` cannot fail.
             let _ = write!(
@@ -133,5 +162,22 @@ mod tests {
         assert!(ticket.contains("psk:TwoSidedLongEdge"), "{ticket}");
         let silent = Ticket::default().markup();
         assert!(!silent.contains("psf:Feature"), "{silent}");
+    }
+
+    /// ECMA-388 section 15.1.7's output-ready profile, named by its part.
+    #[test]
+    fn a_page_ticket_names_its_device_profile_under_match_to_default() {
+        let ticket = device_profile("/Documents/1/Metadata/0.icc");
+        assert!(
+            ticket.contains(
+                "<psf:Feature name=\"psk:PageDeviceColorSpaceUsage\">\
+                 <psf:Option name=\"psk:MatchToDefault\"/></psf:Feature>"
+            ),
+            "{ticket}"
+        );
+        assert!(
+            ticket.contains(">/Documents/1/Metadata/0.icc</psf:Value>"),
+            "{ticket}"
+        );
     }
 }

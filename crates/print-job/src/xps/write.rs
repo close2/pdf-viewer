@@ -197,6 +197,7 @@ pub fn write(
     let mut passed = ImagesPassed::default();
     let mut profiles = ProfileParts::default();
     let mut colours = ColoursSent::default();
+    let mut page_tickets = Vec::new();
     for ((index, page), table) in pages.iter().enumerate().zip(tables) {
         let number = index.saturating_add(1);
         let written = PageWriter::page(
@@ -243,6 +244,12 @@ pub fn write(
                 relationships.push((names::REQUIRED_RESOURCE, name.to_owned()));
             }
         }
+        if let Some(name) = written.device_profile.and_then(|at| profiles.name(at)) {
+            let (relationship, ticket) = page_ticket(number, name);
+            page_tickets.push(relationship.1.clone());
+            relationships.push(relationship);
+            parts.push(ticket);
+        }
         parts.push((
             Entry {
                 name: names::page(number).trim_start_matches('/').to_owned(),
@@ -262,7 +269,7 @@ pub fn write(
         fallbacks.extend(written.fallbacks);
     }
     document.push_str("</FixedDocument>");
-    let mut package = sequence_parts(*ticket, document);
+    let mut package = sequence_parts(*ticket, document, &page_tickets);
     package.extend(parts);
     let samples_encoded = images.samples_encoded;
     package.extend(images.entries());
@@ -281,7 +288,7 @@ pub fn write(
 
 /// The parts before the pages: content types, the package's and the sequence's relationships, the
 /// sequence, its ticket, and the fixed document.
-fn sequence_parts(ticket: Ticket, document: String) -> Vec<(Entry, bool)> {
+fn sequence_parts(ticket: Ticket, document: String, page_tickets: &[String]) -> Vec<(Entry, bool)> {
     let sequence = format!(
         "<FixedDocumentSequence xmlns=\"{}\"><DocumentReference Source=\"{}\"/>\
          </FixedDocumentSequence>",
@@ -289,7 +296,10 @@ fn sequence_parts(ticket: Ticket, document: String) -> Vec<(Entry, bool)> {
         names::reference(names::SEQUENCE, names::DOCUMENT)
     );
     vec![
-        (part(names::CONTENT_TYPES, content_types()), false),
+        (
+            part(names::CONTENT_TYPES, content_types(page_tickets)),
+            false,
+        ),
         (
             part(
                 names::ROOT_RELATIONSHIPS,
@@ -331,6 +341,26 @@ fn fonts_parts(
     }
 }
 
+/// Page `number`'s own ticket naming the profile part `profile` as section 15.1.7's output-ready
+/// profile, and the page's relationship to it. A page-level intent may differ from page to page
+/// (§14.11.5), and the Print Schema setting is page-scoped (ADR 4705); section 9.1.9 attaches at
+/// most one ticket to a part \[M2.59], and a page has no other.
+fn page_ticket(number: usize, profile: &str) -> ((&'static str, String), (Entry, bool)) {
+    let name = names::page_ticket(number);
+    let entry = part(&name, crate::ticket::device_profile(profile));
+    ((names::PRINT_TICKET, name), (entry, false))
+}
+
+/// The one member of `set`, or `None` where it has none or several: §14.11.5 selects one intent
+/// for a page, so a page names at most one device profile, and were it ever two, neither is the
+/// device's.
+fn the_one(set: &std::collections::BTreeSet<usize>) -> Option<usize> {
+    match set.len() {
+        1 => set.first().copied(),
+        _ => None,
+    }
+}
+
 fn part(name: &str, text: String) -> Entry {
     Entry {
         name: name.trim_start_matches('/').to_owned(),
@@ -338,10 +368,10 @@ fn part(name: &str, text: String) -> Entry {
     }
 }
 
-/// ECMA-376 Part 2's content types part: one default per extension this writer uses, and the
-/// ticket's own type, since `.xml` names nothing.
-fn content_types() -> String {
-    format!(
+/// ECMA-376 Part 2's content types part: one default per extension this writer uses, and the job's
+/// and each page's ticket by name, since `.xml` names nothing.
+fn content_types(page_tickets: &[String]) -> String {
+    let mut types = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
          <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
          <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
@@ -352,15 +382,25 @@ fn content_types() -> String {
          <Default Extension=\"jpg\" ContentType=\"image/jpeg\"/>\
          <Default Extension=\"{}\" ContentType=\"{}\"/>\
          <Default Extension=\"{}\" ContentType=\"{}\"/>\
-         <Override PartName=\"{}\" ContentType=\"application/vnd.ms-printing.printticket+xml\"/>\
-         </Types>",
+         <Override PartName=\"{}\" ContentType=\"{TICKET_TYPE}\"/>",
         names::FONT_EXTENSION,
         names::OBFUSCATED_FONT,
         native::PROFILE_EXTENSION,
         native::PROFILE_CONTENT_TYPE,
         names::TICKET
-    )
+    );
+    for ticket in page_tickets {
+        let _ = write!(
+            types,
+            "<Override PartName=\"{ticket}\" ContentType=\"{TICKET_TYPE}\"/>"
+        );
+    }
+    types.push_str("</Types>");
+    types
 }
+
+/// A `PrintTicket` part's content type (ECMA-388 Annex's content-type table).
+const TICKET_TYPE: &str = "application/vnd.ms-printing.printticket+xml";
 
 fn relationships_part(relationships: &[(&str, String)]) -> String {
     let mut out = String::from(
@@ -563,6 +603,9 @@ struct WrittenPage {
     as_png: Vec<(ImageAsPng, usize)>,
     /// The job's profile parts its colours name.
     profiles: std::collections::BTreeSet<usize>,
+    /// The profile part of the output intent its `DeviceCMYK` colours were written under, which
+    /// its own `PrintTicket` names (ADR 4705).
+    device_profile: Option<usize>,
     native: usize,
     as_srgb: Vec<(ColourAsSrgb, usize)>,
 }
@@ -621,6 +664,8 @@ struct PageWriter<'a> {
     colours: PageColours<'a>,
     /// The profile parts this page's colours name.
     profiles: std::collections::BTreeSet<usize>,
+    /// Of those, the ones a mark names as its output intent's (§14.11.5, ADR 4665).
+    device_profiles: std::collections::BTreeSet<usize>,
     native: usize,
     as_srgb: Vec<ColourAsSrgb>,
     /// How many enclosing scopes compose what is written in them: group canvases below an opacity
@@ -666,6 +711,7 @@ impl<'a> PageWriter<'a> {
             profile_parts,
             colours,
             profiles: std::collections::BTreeSet::new(),
+            device_profiles: std::collections::BTreeSet::new(),
             native: 0,
             as_srgb: Vec::new(),
             composed: 0,
@@ -675,13 +721,7 @@ impl<'a> PageWriter<'a> {
             None => writer.plan(),
         };
         let refused = match plan {
-            Ok(plan) => {
-                if writer.vector_page(&plan)? {
-                    None
-                } else {
-                    Some(Construct::PastTheLimits)
-                }
-            }
+            Ok(plan) => (!writer.vector_page(&plan)?).then_some(Construct::PastTheLimits),
             Err(construct) => Some(construct),
         };
         if let Some(construct) = refused {
@@ -699,6 +739,7 @@ impl<'a> PageWriter<'a> {
                 parts.truncate(first_profile);
             }
             writer.profiles.clear();
+            writer.device_profiles.clear();
             writer.native = 0;
             writer.as_srgb.clear();
             writer.out.clear();
@@ -723,6 +764,7 @@ impl<'a> PageWriter<'a> {
             as_srgb.insert(ColourAsSrgb::NotWritten, unwritten);
         }
         Ok(WrittenPage {
+            device_profile: the_one(&writer.device_profiles),
             profiles: writer.profiles,
             native: writer.native,
             as_srgb: as_srgb.into_iter().collect(),
@@ -1207,7 +1249,7 @@ impl<'a> PageWriter<'a> {
                 if path.commands().is_empty() {
                     return Ok(());
                 }
-                let brush = super::gradient::brush(shading, *transform)
+                let brush = super::gradient::brush(shading, *transform, self.target.transform)
                     .map_err(|_| WriteError::Inconsistent(self.index))?;
                 let data = self.data(path, *fill_rule, Some(*fill_rule));
                 let _ = write!(self.out, "<Path Data=\"{data}\"");
@@ -1316,6 +1358,9 @@ impl<'a> PageWriter<'a> {
                 let Some(name) = parts.name(part) else {
                     return (srgb, None);
                 };
+                if mark.output_intent {
+                    self.device_profiles.insert(part);
+                }
                 let reference = names::reference(&page_name, name);
                 (
                     native::context_colour(&reference, &mark.components),

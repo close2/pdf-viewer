@@ -34,6 +34,13 @@ pub(crate) fn page(number: usize) -> String {
     format!("/Documents/1/Pages/{number}.fpage")
 }
 
+/// The part name of page `number`'s own `PrintTicket`: four segments under
+/// `/Documents/n/Metadata/`, the name section 9.1.11's \[S2.32] gives a `PrintTicket` part
+/// associated with a particular fixed page.
+pub(crate) fn page_ticket(number: usize) -> String {
+    format!("/Documents/1/Metadata/Page{number}_PT.xml")
+}
+
 /// The ZIP item name of page `number`'s relationships part (OPC: `_rels/` beside the part).
 pub(crate) fn page_relationships(number: usize) -> String {
     format!("Documents/1/Pages/_rels/{number}.fpage.rels")
