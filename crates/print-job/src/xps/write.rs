@@ -1058,7 +1058,7 @@ impl<'a> PageWriter<'a> {
             && self.run.is_some()
         {
             let scale = f64::from(self.target.transform.max_stretch());
-            let (fill, colour) = self.paint_text(command);
+            let (fill, colour) = self.paint_text(command, true);
             if let Some(run) = self.run.as_mut()
                 && run.extend(glyph.clone(), command, &fill, scale).is_ok()
             {
@@ -1078,7 +1078,7 @@ impl<'a> PageWriter<'a> {
             stack.push(*link);
         }
         if let Some(glyph) = glyph {
-            let (fill, colour) = self.paint_text(command);
+            let (fill, colour) = self.paint_text(command, true);
             if let Some(run) = Run::start(glyph, command, fill) {
                 self.note_colour(colour);
                 self.run = Some(run);
@@ -1229,7 +1229,7 @@ impl<'a> PageWriter<'a> {
                 if path.commands().is_empty() {
                     return Ok(());
                 }
-                let (fill, native) = self.paint_text(command);
+                let (fill, native) = self.paint_text(command, false);
                 self.note_colour(native);
                 let alpha = color.a;
                 let data = self.data(path, *fill_rule, Some(*fill_rule));
@@ -1269,7 +1269,7 @@ impl<'a> PageWriter<'a> {
                 if path.commands().is_empty() {
                     return Ok(());
                 }
-                let (fill, native) = self.paint_text(command);
+                let (fill, native) = self.paint_text(command, false);
                 self.note_colour(native);
                 let alpha = color.a;
                 let data = self.data(path, FillRule::EvenOdd, None);
@@ -1322,9 +1322,14 @@ impl<'a> PageWriter<'a> {
     }
 
     /// A solid command's colour as markup: section 15.2's `ContextColor` under the document's own
-    /// profile where [`super::native`] finds it qualifies, else the oracle's sRGB. Beside it, what
-    /// the job's report counts once the colour is written ([`PageWriter::note_colour`]).
-    fn paint_text(&mut self, command: &Command) -> (String, Option<Result<usize, ColourAsSrgb>>) {
+    /// profile where [`super::native`] finds it qualifies and the command is not the glyph of a
+    /// run (`in_run`; ADR 4725), else the oracle's sRGB. Beside it, what the job's report counts
+    /// once the colour is written ([`PageWriter::note_colour`]).
+    fn paint_text(
+        &mut self,
+        command: &Command,
+        in_run: bool,
+    ) -> (String, Option<Result<usize, ColourAsSrgb>>) {
         let srgb = match command {
             Command::Fill {
                 paint: Paint::Solid(color),
@@ -1349,6 +1354,9 @@ impl<'a> PageWriter<'a> {
         let verdict = found.and_then(|mark| {
             if self.composed > 0 {
                 return Err(ColourAsSrgb::Composed);
+            }
+            if in_run {
+                return Err(ColourAsSrgb::GlyphRun);
             }
             let part = parts.part_of(mark)?;
             Ok((part, mark))

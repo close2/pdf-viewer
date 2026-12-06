@@ -363,3 +363,138 @@ fn a_page_under_its_output_intent_names_the_intents_profile_in_its_ticket() {
         "no native colour, no profile to name"
     );
 }
+
+/// A glyph-like outline in ems: a square with a square hole, both closed.
+fn glyph_outline() -> Arc<Path> {
+    let mut path = Path::new();
+    for (x0, y0, x1, y1) in [(0.05, 0.0, 0.6, 0.7), (0.15, 0.1, 0.5, 0.6)] {
+        path.push(PathCommand::MoveTo(Point::new(x0, y0)));
+        path.push(PathCommand::LineTo(Point::new(x1, y0)));
+        path.push(PathCommand::LineTo(Point::new(x1, y1)));
+        path.push(PathCommand::LineTo(Point::new(x0, y1)));
+        path.push(PathCommand::Close);
+    }
+    Arc::new(path)
+}
+
+/// A marked rectangle, then a line of three glyphs of one font, each glyph's fill marked under
+/// `profile` with `values` as the rectangle is: what a page sets text in an `ICCBased` or an
+/// output intent's `DeviceCMYK` colour on (`print-windows`' `iccbased_colour` and
+/// `devicecmyk_intent` fixtures).
+fn text_page(
+    profile: &Arc<[u8]>,
+    values: &[f32],
+    output_intent: bool,
+) -> (DisplayList, Vec<pdf_render::GlyphMark>, Vec<ColourMark>) {
+    let painted = oracle(profile, values);
+    let square = rectangle(20.0, 10.0, 90.0, 40.0);
+    let mut list = page();
+    list.push(fill(&square, painted));
+    let mut colours = vec![ColourMark {
+        output_intent,
+        ..mark(&square, false, profile, values)
+    }];
+    let outline = glyph_outline();
+    let mut glyphs = Vec::new();
+    for ((code, x), text) in (0_u32..).zip([20.0, 36.0, 52.0]).zip(["Q", "u", "o"]) {
+        let transform = Transform::new(24.0, 0.0, 0.0, 24.0, x, 60.0);
+        list.push(Command::Fill {
+            path: Arc::clone(&outline),
+            transform,
+            fill_rule: FillRule::NonZero,
+            paint: Paint::Solid(painted),
+            clip: None,
+            mask: None,
+            blend: BlendMode::Normal,
+        });
+        glyphs.push(pdf_render::GlyphMark {
+            outline: Arc::clone(&outline),
+            transform,
+            font: 7,
+            code,
+            advance: 0.66,
+            text: text.to_owned(),
+        });
+        colours.push(ColourMark {
+            transform,
+            output_intent,
+            ..mark(&outline, false, profile, values)
+        });
+    }
+    (list, glyphs, colours)
+}
+
+fn write_text(
+    list: &DisplayList,
+    glyphs: &[pdf_render::GlyphMark],
+    colours: &[ColourMark],
+) -> Written {
+    xps::write(
+        &[PageToWrite {
+            list,
+            target: target(list),
+            glyphs,
+            images: &[],
+            colours,
+        }],
+        &Ticket::default(),
+        &xps::Options {
+            jpeg_passthrough: false,
+            native_colour: true,
+        },
+    )
+    .expect("the page writes")
+}
+
+/// ADR 4725: under native colour a `<Glyphs>` run is filled with the oracle's sRGB, which [M8.1]
+/// binds every consumer to, and the job says so by its own reason, while the `<Path>` filled in the
+/// same marked colour beside it keeps section 15.2's `ContextColor`. Each of the two native routes
+/// whose text a print sets in a marked colour: an `ICCBased` space's own profile (ADR 4619) and a
+/// `DeviceCMYK` colour under the output intent's (ADR 4621), whose page still names the intent's
+/// profile in its ticket for the path that uses it (ADR 4705).
+#[test]
+fn a_glyph_run_in_a_marked_colour_is_filled_in_srgb_and_its_path_neighbour_is_not() {
+    let rgb: Arc<[u8]> = Arc::from(SRGB2014);
+    let cmyk: Arc<[u8]> =
+        Arc::from(&include_bytes!("../../../data/icc/quorra-assumed-inks.icc")[..]);
+    for (profile, values, output_intent) in [
+        (&rgb, &[0.1_f32, 0.5, 0.2][..], false),
+        (&cmyk, &[0.0, 0.0, 0.0, 1.0][..], true),
+    ] {
+        let (list, glyphs, colours) = text_page(profile, values, output_intent);
+        let written = write_text(&list, &glyphs, &colours);
+        let text = text_of(&written);
+        assert_eq!(text.matches("<Glyphs").count(), 1, "one run: {text}");
+        let run = text
+            .split("<Glyphs")
+            .nth(1)
+            .and_then(|tail| tail.split("/>").next())
+            .expect("the run's attributes");
+        assert!(
+            run.contains("Fill=\"#FF"),
+            "the run is filled in sRGB, the oracle's colour read back below: {run}"
+        );
+        assert!(!run.contains("ContextColor"), "{run}");
+        assert_eq!(
+            text.matches("Fill=\"ContextColor ../Metadata/0.icc 1,")
+                .count(),
+            1,
+            "the path keeps its own profile: {text}"
+        );
+        assert_eq!(written.colours.native, 1, "{:?}", written.colours);
+        assert_eq!(
+            written.colours.as_srgb,
+            [(0, ColourAsSrgb::GlyphRun, 3)],
+            "each glyph is said, by its own reason"
+        );
+        assert_eq!(
+            text.contains("PageDeviceColorSpaceProfileURI"),
+            output_intent,
+            "the intent's profile is named where a path uses it"
+        );
+        let read = xps::read(&written.package, &Limits::default()).expect("the package reads back");
+        let compared = check::read_back(&list, &read[0], target(&list)).expect("both draw");
+        assert!(compared.within_bound(), "{compared:?}");
+        assert!(compared.keeps_every_mark(), "{compared:?}");
+    }
+}

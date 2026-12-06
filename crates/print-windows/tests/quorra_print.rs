@@ -344,6 +344,40 @@ fn native_colour_sends_iccbased_colours_under_the_documents_profile() {
     );
 }
 
+/// `--native-colour` over a Type 3 line and a pattern-filled line (ADR 4725): the command prints
+/// each, and says which of its colours went under the profile and which glyphs it kept in sRGB as
+/// a run's.
+#[test]
+fn native_colour_says_a_type3_lines_route_and_a_pattern_lines() {
+    let directory = scratch("native-text-routes");
+    for (name, bytes, said) in [
+        (
+            "type3",
+            fixtures::type3_iccbased(),
+            "native colour: 2 colours under",
+        ),
+        (
+            "pattern",
+            fixtures::pattern_text(),
+            "native colour: 0 colours under",
+        ),
+    ] {
+        let page = file(&directory, &format!("{name}.pdf"), &bytes);
+        let out = directory
+            .join(format!("{name}.xps"))
+            .to_string_lossy()
+            .into_owned();
+        let (status, report, errors) = run(&["--native-colour", "--dry-run", &out, &page]);
+        assert_eq!(status, 0, "{name}: {report}{errors}");
+        assert!(report.contains(said), "{name}: {report}");
+        assert_eq!(
+            report.contains("by the writer [(0, GlyphRun, 2)]"),
+            name == "type3",
+            "{name}: {report}"
+        );
+    }
+}
+
 /// `--native-colour` over the two `DeviceCMYK` fixtures (ADR 4621): each package carries one
 /// profile part, the output intent's or the `/DefaultCMYK`'s, and keeps the black line's text.
 #[test]

@@ -4,7 +4,8 @@
 //! tests open (`tests/support/fixtures.rs`).
 //!
 //! The page with a `Multiply` blend, whose overlap is a fallback region `--no-fallback` refuses
-//! (ADR 4710), is written beside them.
+//! (ADR 4710), is written beside them, and so are ADR 4725's two other text routes under native
+//! colour, a Type 3 line in an `ICCBased` colour and a line filled with a shading pattern.
 //!
 //! ```text
 //! cargo run -p print-windows --example print_fixtures -- <directory>
@@ -63,13 +64,21 @@ fn main() {
         fixtures::multiplied_page(),
     )
     .expect("the multiplied page is written");
+    std::fs::write(
+        directory.join("type3-iccbased.pdf"),
+        fixtures::type3_iccbased(),
+    )
+    .expect("the Type 3 line in an ICCBased colour is written");
+    std::fs::write(directory.join("pattern-text.pdf"), fixtures::pattern_text())
+        .expect("the pattern-filled line is written");
     println!(
         "filled-form.pdf holds the field values {:?}; vector-page.pdf sets {:?}; \
          type3-text.pdf shows {:?} in a Type 3 font; iccbased-colour.pdf sets {:?} in an \
          ICCBased colour; devicecmyk-intent.pdf and defaultcmyk-colour.pdf set {:?} in \
          DeviceCMYK under a stated profile; triangle-mesh.pdf and patch-mesh.pdf hold mesh \
          shadings; unprintable-stamp.pdf holds a loss; multiplied.pdf holds a region \
-         --no-fallback refuses",
+         --no-fallback refuses; type3-iccbased.pdf and pattern-text.pdf set text in an ICCBased \
+         colour by a Type 3 font and by a pattern",
         fixtures::VALUES,
         fixtures::LINE,
         fixtures::TYPE3_LINE,
