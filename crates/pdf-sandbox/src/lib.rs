@@ -923,23 +923,51 @@ impl Connection {
 
         #[cfg(target_os = "linux")]
         let region = self.region_for(request, bounds)?;
+        // A region the worker kept a mapping of, at this length, is named rather than sent, so the
+        // worker neither maps nor unmaps it again (ADR 4675); one it is to keep is sent so.
+        #[cfg(target_os = "linux")]
+        let passed = match &region {
+            Some((region, asked)) if region.held() == Some(*asked) => protocol::Passed::Held,
+            Some((region, _)) if region.is_kept() => protocol::Passed::SentToKeep,
+            _ => protocol::Passed::Sent,
+        };
         #[cfg(target_os = "linux")]
         let encoded = protocol::encode_request_beside(
             request,
             region
                 .as_ref()
                 .map_or(0, |(_, asked)| u64::try_from(*asked).unwrap_or(u64::MAX)),
+            passed,
         );
         #[cfg(not(target_os = "linux"))]
         let encoded = protocol::encode_request(request);
         #[cfg(target_os = "linux")]
-        let sent = self.send(&encoded, region.as_ref().map(|(region, _)| region));
+        let sent = self.send(
+            &encoded,
+            region
+                .as_ref()
+                .filter(|_| passed != protocol::Passed::Held)
+                .map(|(region, _)| region),
+        );
+        // A region sent replaces whatever the worker held, and is held afterwards only where it
+        // was sent to be kept; the region it replaced, if any, was dropped by `region_for`.
+        #[cfg(target_os = "linux")]
+        let region = region.map(|(mut region, asked)| {
+            if passed != protocol::Passed::Held {
+                region.set_held((passed == protocol::Passed::SentToKeep).then_some(asked));
+            }
+            (region, asked)
+        });
         #[cfg(not(target_os = "linux"))]
         let sent = self
             .to_worker
             .write_all(&encoded)
             .and_then(|()| self.to_worker.flush());
         sent.map_err(|error| self.explain(error))?;
+        // The raster's destination is faulted in while the worker decodes, which is time this thread
+        // would spend waiting for its answer (ADR 4673).
+        #[cfg(target_os = "linux")]
+        let destination = region.as_ref().map(|(_, asked)| region::faulted(*asked));
 
         let mut header = [0u8; protocol::RESPONSE_HEADER_LEN];
         self.read_exactly(&mut header, &allowance)?;
@@ -973,7 +1001,7 @@ impl Connection {
             return Ok(decoded);
         }
         #[cfg(target_os = "linux")]
-        if let Some((region, asked)) = region {
+        if let Some((mut region, asked)) = region {
             let (head, bulk) = protocol::region_length(&payload)?;
             // Held to the request before the region is mapped or a byte of it read.
             if let Some(expected) = expected {
@@ -987,7 +1015,7 @@ impl Connection {
                 };
                 expected.holds(grid, components, bulk)?;
             }
-            let samples = region.take(asked, bulk)?;
+            let samples = region.take(asked, bulk, destination.unwrap_or_default())?;
             if region.is_kept() {
                 self.kept = Some(region);
             }

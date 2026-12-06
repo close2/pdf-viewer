@@ -93,6 +93,23 @@ const FLAG_LUMINANCE: u8 = 1 << 1;
 /// Request flag: the frame is decoded alone, so a process that may decode in bands may cut it
 /// at the rows an entropy pass finds. `DCTDecode` only.
 const FLAG_ALONE: u8 = 1 << 2;
+/// Request flag: the worker keeps its mapping of the region sent beside this request after it
+/// answers, for a later request to name with [`FLAG_HELD_REGION`] (ADR 4675). Any request.
+const FLAG_KEEP_REGION: u8 = 1 << 6;
+/// Request flag: no descriptor travels with this request, which names the region whose mapping the
+/// worker kept, of exactly the stated length (ADR 4675). Any request.
+const FLAG_HELD_REGION: u8 = 1 << 7;
+
+/// How the region a request names reaches the worker (ADRs 4304, 4675).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Passed {
+    /// Its descriptor travels beside the request, and the worker unmaps it once it has answered.
+    Sent,
+    /// Its descriptor travels beside the request, and the worker keeps its mapping afterwards.
+    SentToKeep,
+    /// No descriptor travels: the worker answers into the mapping it kept from an earlier request.
+    Held,
+}
 
 /// Response status: the decoder refused, and the payload says why.
 const STATUS_ERROR: u8 = 0;
@@ -675,11 +692,12 @@ pub(crate) fn parse_handshake(greeting: &[u8; HANDSHAKE_LEN]) -> Result<Confinem
 
 /// Encodes a request.
 pub(crate) fn encode_request(request: &Request<'_>) -> Vec<u8> {
-    encode_request_beside(request, 0)
+    encode_request_beside(request, 0, Passed::Sent)
 }
 
-/// [`encode_request`] for a request sent beside a region of `region` bytes (ADR 4304).
-pub(crate) fn encode_request_beside(request: &Request<'_>, region: u64) -> Vec<u8> {
+/// [`encode_request`] for a request naming a region of `region` bytes, `passed` as the flags say
+/// (ADRs 4304, 4675).
+pub(crate) fn encode_request_beside(request: &Request<'_>, region: u64, passed: Passed) -> Vec<u8> {
     // Outlive the borrow the match arm takes of them, which is why they are declared here.
     let encoded_parameters;
     let encoded_samples;
@@ -744,8 +762,13 @@ pub(crate) fn encode_request_beside(request: &Request<'_>, region: u64) -> Vec<u
             .saturating_add(primary.len())
             .saturating_add(auxiliary.len()),
     );
+    let passed = match passed {
+        Passed::Sent => 0,
+        Passed::SentToKeep => FLAG_KEEP_REGION,
+        Passed::Held => FLAG_HELD_REGION,
+    };
     out.push(kind);
-    out.push(flags);
+    out.push(flags | passed);
     out.extend_from_slice(&length(primary));
     out.extend_from_slice(&length(auxiliary));
     out.extend_from_slice(&region.to_be_bytes());
@@ -818,6 +841,26 @@ pub(crate) struct Wire {
         )
     )]
     pub(crate) region: u64,
+}
+
+impl Wire {
+    /// How the request says its region reached the worker (ADR 4675).
+    #[cfg_attr(
+        all(not(target_os = "linux"), not(test)),
+        expect(
+            dead_code,
+            reason = "the region is a Linux shared mapping (ADRs 4304, 4503); elsewhere every answer travels inline"
+        )
+    )]
+    pub(crate) fn passed(&self) -> Passed {
+        if self.flags & FLAG_HELD_REGION != 0 {
+            Passed::Held
+        } else if self.flags & FLAG_KEEP_REGION != 0 {
+            Passed::SentToKeep
+        } else {
+            Passed::Sent
+        }
+    }
 }
 
 /// Reads a big-endian length from `at`.
@@ -2027,7 +2070,8 @@ mod tests {
         );
     }
 
-    /// A request states the length of the region sent beside it, and a worker reads it back.
+    /// A request states the length of its region and how the region was passed, and a worker reads
+    /// both back with the request itself unchanged (ADR 4675).
     #[test]
     fn a_request_states_its_region() {
         let request = Request::Jpeg {
@@ -2036,9 +2080,12 @@ mod tests {
             output: JpegOutput::Raster,
             alone: true,
         };
-        let encoded = encode_request_beside(&request, 4096);
-        let wire = read_request(&mut encoded.as_slice()).unwrap().unwrap();
-        assert_eq!(wire.region, 4096);
-        assert_eq!(typed_request(&wire), Some(request));
+        for passed in [Passed::Sent, Passed::SentToKeep, Passed::Held] {
+            let encoded = encode_request_beside(&request, 4096, passed);
+            let wire = read_request(&mut encoded.as_slice()).unwrap().unwrap();
+            assert_eq!(wire.region, 4096);
+            assert_eq!(wire.passed(), passed);
+            assert_eq!(typed_request(&wire), Some(request));
+        }
     }
 }

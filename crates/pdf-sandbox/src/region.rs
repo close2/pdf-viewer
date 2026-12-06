@@ -19,6 +19,13 @@
 //!    it asked for, maps the object read-only, and copies the bulk out through a pointer, never a
 //!    reference (`inherited_descriptors::shared_mapping`'s argument).
 //!
+//! **What the copy writes into was faulted in while the worker decoded** ([`faulted`], ADR 4673).
+//! The copy's destination is the image's own memory, fresh for every frame, and a fresh allocation's
+//! pages are each faulted in the first time they are written. The parent's thread waits for the
+//! worker with nothing else to do, so it touches those pages then, and the copy is a copy alone. The
+//! parent's read-only view of a kept region is made once and kept with it, so a later answer is not
+//! mapped and populated again (ADR 4674).
+//!
 //! **One region is kept for the worker's life and used again** (ADR 4503), up to [`KEPT`] bytes.
 //! A fresh `memfd` had every page allocated and zeroed by the kernel as the worker first wrote it,
 //! eighty megabytes of faults on every frame; a kept one has its pages already, and the worker's
@@ -28,6 +35,8 @@
 //! bytes, and a worker could have sent any bytes as its answer.
 
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
+
+use inherited_descriptors::shared_mapping::Reader;
 
 use rayon::iter::{IndexedParallelIterator as _, ParallelIterator as _};
 use rayon::slice::ParallelSliceMut as _;
@@ -47,11 +56,41 @@ const COPY_SLICE: usize = 1 << 20;
 /// frame goes on holding for nothing until it ends (ADR 4503).
 pub(crate) const KEPT: usize = 128 << 20;
 
+/// The stride at which [`faulted`] touches its allocation: the smallest page size of the targets
+/// the region is built for, so every page is written once whatever the size of this machine's pages.
+const PAGE: usize = 4096;
+
+/// A destination of `length` bytes whose pages are faulted in now rather than by the copy that
+/// fills it ([`Region::take`]).
+///
+/// One byte a page is written, so the kernel allocates every page of the fresh allocation here, on
+/// a thread that would otherwise wait for the worker (ADR 4673). The written value passes through
+/// [`std::hint::black_box`]: the allocation is known to be zeroed, and a store of zero the compiler
+/// could prove redundant would be removed with the fault it exists to take.
+#[must_use]
+pub(crate) fn faulted(length: usize) -> Vec<u8> {
+    let mut destination = vec![0u8; length];
+    for page in destination.chunks_mut(PAGE) {
+        if let Some(first) = page.first_mut() {
+            *first = std::hint::black_box(0);
+        }
+    }
+    destination
+}
+
 /// The parent's half of a region.
 #[derive(Debug)]
 pub(crate) struct Region {
     object: OwnedFd,
     capacity: usize,
+    /// The parent's read-only view of the region, made at the first answer read from it and kept
+    /// as long as the region is: a kept region's pages are the same object's at every request, and
+    /// mapping and populating eighty megabytes again cost ten milliseconds a frame (ADR 4674).
+    view: Option<Reader>,
+    /// The length of the region the worker holds mapped, where this region was last sent to it to
+    /// be kept, and `None` where the worker holds none of it (ADR 4675). A region sent replaces the
+    /// worker's mapping of any other, which the parent has dropped by then.
+    held: Option<usize>,
 }
 
 impl Region {
@@ -71,7 +110,12 @@ impl Region {
             .map_err(system)?;
         rustix::fs::fcntl_add_seals(&object, SealFlags::SHRINK | SealFlags::GROW)
             .map_err(system)?;
-        Ok(Self { object, capacity })
+        Ok(Self {
+            object,
+            capacity,
+            view: None,
+            held: None,
+        })
     }
 
     /// The region's size in bytes, which every request it is sent beside asks for at most.
@@ -84,20 +128,37 @@ impl Region {
         self.capacity <= KEPT
     }
 
+    /// The length of this region the worker holds mapped, if it holds it ([`Self::set_held`]).
+    pub(crate) fn held(&self) -> Option<usize> {
+        self.held
+    }
+
+    /// Records that this region was sent to the worker, which holds `held` bytes of it mapped
+    /// afterwards where it was asked to keep its mapping, and none otherwise.
+    pub(crate) fn set_held(&mut self, held: Option<usize>) {
+        self.held = held;
+    }
+
     /// The descriptor sent beside the request.
     pub(crate) fn descriptor(&self) -> BorrowedFd<'_> {
         self.object.as_fd()
     }
 
     /// Checks the region and copies out the `bulk` bytes the worker said it wrote, of the `asked`
-    /// bytes the request let it fill.
+    /// bytes the request let it fill, into `destination` made `bulk` bytes long: a [`faulted`]
+    /// allocation of `asked` bytes where the caller made one, so the copy takes no fault.
     ///
     /// # Errors
     ///
     /// [`SandboxError::Malformed`] where the seals or the size are not the ones this made, or where
     /// `bulk` is more than the request asked for; [`SandboxError::Connection`] where the kernel
     /// refuses the mapping.
-    pub(crate) fn take(&self, asked: usize, bulk: u64) -> Result<Vec<u8>, SandboxError> {
+    pub(crate) fn take(
+        &mut self,
+        asked: usize,
+        bulk: u64,
+        mut destination: Vec<u8>,
+    ) -> Result<Vec<u8>, SandboxError> {
         let malformed = |detail: String| SandboxError::Malformed { detail };
         let bulk = usize::try_from(bulk)
             .ok()
@@ -120,17 +181,24 @@ impl Region {
                 "the region reads back as {size} bytes under seals {sealed:?}"
             )));
         }
-        let mut samples = vec![0u8; bulk];
+        destination.resize(bulk, 0);
         if bulk == 0 {
-            return Ok(samples);
+            return Ok(destination);
         }
-        let view =
-            inherited_descriptors::shared_mapping::Reader::map_populated(self.object.as_fd(), bulk)
-                .map_err(SandboxError::Connection)?;
-        // A mebibyte a task across the pool, as the worker wrote it (`protocol::encode_response_into`):
-        // the copy and the faults of the fresh destination's pages are spread over the threads
-        // rather than taken on one (ADR 4502).
-        let copied = samples
+        // A kept region is viewed whole, so that its view serves every later answer; a region of
+        // one answer is viewed as far as that answer reaches.
+        let view = match self.view.take() {
+            Some(view) if view.len() >= bulk => view,
+            _ => {
+                let length = if self.is_kept() { self.capacity } else { bulk };
+                Reader::map_populated(self.object.as_fd(), length)
+                    .map_err(SandboxError::Connection)?
+            }
+        };
+        let view = self.view.insert(view);
+        // A mebibyte a task across the pool, as the worker wrote it (`protocol::encode_response_into`),
+        // so the copy is spread over the threads rather than taken on one (ADR 4502).
+        let copied = destination
             .par_chunks_mut(COPY_SLICE)
             .enumerate()
             .all(|(index, into)| view.copy_out(index.saturating_mul(COPY_SLICE), into));
@@ -140,13 +208,13 @@ impl Region {
                 view.len()
             )));
         }
-        Ok(samples)
+        Ok(destination)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{KEPT, Region};
+    use super::{KEPT, Region, faulted};
     use crate::SandboxError;
     use inherited_descriptors::shared_mapping::Writer;
     use std::os::fd::AsRawFd as _;
@@ -154,21 +222,21 @@ mod tests {
     /// What a worker writes reaches the parent, and only as many bytes as it says it wrote.
     #[test]
     fn a_region_carries_what_was_written() {
-        let region = Region::create(64).expect("a region");
+        let mut region = Region::create(64).expect("a region");
         let mut writer = Writer::map(region.descriptor().as_raw_fd(), 64).expect("a mapping");
         writer
             .region_mut(0, 5)
             .expect("inside")
             .copy_from_slice(b"hello");
         drop(writer);
-        assert_eq!(region.take(64, 5).expect("taken"), b"hello");
+        assert_eq!(region.take(64, 5, Vec::new()).expect("taken"), b"hello");
     }
 
     /// A kept region carries each answer in turn: the second request's bytes are read, over the
     /// first's, and a shorter second answer is read to its own length (ADR 4503).
     #[test]
     fn a_kept_region_carries_one_answer_after_another() {
-        let region = Region::create(64).expect("a region");
+        let mut region = Region::create(64).expect("a region");
         for (answer, asked) in [(&b"first answer"[..], 64), (&b"second"[..], 16)] {
             let mut writer =
                 Writer::map_populated(region.descriptor().as_raw_fd(), asked).expect("a mapping");
@@ -178,7 +246,10 @@ mod tests {
                 .copy_from_slice(answer);
             drop(writer);
             let bulk = u64::try_from(answer.len()).expect("a short answer");
-            assert_eq!(region.take(asked, bulk).expect("taken"), answer);
+            assert_eq!(
+                region.take(asked, bulk, faulted(asked)).expect("taken"),
+                answer
+            );
         }
         assert!(region.is_kept());
         assert!(!Region::create(KEPT + 1).expect("a region").is_kept());
@@ -188,9 +259,9 @@ mod tests {
     /// the region itself is larger.
     #[test]
     fn an_answer_longer_than_was_asked_for_is_refused() {
-        let region = Region::create(64).expect("a region");
+        let mut region = Region::create(64).expect("a region");
         for (asked, bulk) in [(64, 65), (16, 17)] {
-            let outcome = region.take(asked, bulk);
+            let outcome = region.take(asked, bulk, Vec::new());
             assert!(
                 matches!(outcome, Err(SandboxError::Malformed { .. })),
                 "{outcome:?}"

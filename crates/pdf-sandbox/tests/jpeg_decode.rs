@@ -84,6 +84,39 @@ fn the_confined_worker_answers_the_frame_this_process_decodes_in_place() {
     }
 }
 
+/// **A worker's kept mapping answers a frame of the length it was kept at, and a frame of another
+/// length is sent a region of its own**: one worker of its own answers frames of two sizes in the
+/// order first, first, second, first, first, so the kept region is sent, named, replaced, sent again
+/// and named (ADR 4675), and every answer is the frame decoded in place.
+#[test]
+fn a_held_region_answers_each_frame_as_in_place() {
+    let sandbox = Sandbox::with_timeout(std::time::Duration::from_secs(30));
+    let larger = flat_frame(96, 64);
+    let (first, second) = (FIXTURES[0], ("flat 96 x 64", larger.as_slice()));
+    let grid = |data| {
+        frame(pdf_sandbox::decode_here(&request(
+            data,
+            JpegOutput::Raster,
+            true,
+        )))
+        .map(|here| here.grid)
+        .unwrap()
+    };
+    assert_ne!(grid(first.1), grid(second.1), "two frames of two sizes");
+    for (name, data) in [first, first, second, first, first] {
+        let confined = frame(sandbox.decode(&request(data, JpegOutput::Raster, true)))
+            .unwrap_or_else(|error| panic!("{name}: the worker refused: {error}"));
+        let here = frame(pdf_sandbox::decode_here(&request(
+            data,
+            JpegOutput::Raster,
+            true,
+        )))
+        .unwrap_or_else(|error| panic!("{name}: refused in place: {error}"));
+        assert_eq!(confined.grid, here.grid, "{name}");
+        assert!(confined.samples == here.samples, "{name}: the same samples");
+    }
+}
+
 /// A grey frame's luminance plane crosses as one byte a pixel, and a colour frame's is refused,
 /// which `pdf-model`'s soft mask reads as "take the raster".
 #[test]
