@@ -731,7 +731,10 @@ jobs:
             # The ICCBased page goes under its own profile (ADRs 4625 to 4627), the DeviceCMYK pages
             # under their output intent's or DefaultCMYK's (ADR 4621), and `printed_check` reads
             # each of their fills' colour back against the original's.
-            $native = if ($name -in @('iccbased-colour', 'devicecmyk-intent', 'defaultcmyk-colour')) { @('--native-colour') } else { @() }
+            # Assigned, not taken from an `if`: an `if` gives back a one-item array as its bare string,
+            # and splatting a string passes it one character at a time.
+            $native = @()
+            if ($name -in @('iccbased-colour', 'devicecmyk-intent', 'defaultcmyk-colour')) { $native = @('--native-colour') }
             & "$bin/quorra-print.exe" --printer $printer --paper Letter @native (Join-Path $work "$name.pdf")
             if ($LASTEXITCODE -ne 0) { throw "quorra-print exited $LASTEXITCODE for $name" }
             $waited = 0
