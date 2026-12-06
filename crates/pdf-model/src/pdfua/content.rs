@@ -1,0 +1,219 @@
+//! The requirements a page's content decides, read from [`crate::content::survey()`]: that every mark
+//! is tagged or an artifact and never both (part 1 section 7.1, part 2 sections 8.2.2 and 8.3.1),
+//! and the font rules whose population is what the content showed (part 1 sections 7.21.4.1,
+//! 7.21.5 and 7.21.8, part 2 sections 8.4.5.5.1, 8.4.5.6 and 8.4.5.9). ADR 4687.
+//!
+//! # Tagged, an artifact, or neither
+//!
+//! Part 1 section 7.1: "All real content shall be tagged as defined in ISO 32000-1:2008, 14.8.
+//! Artifacts (ISO 32000-1:2008, 14.8.2.2.2) shall not be tagged in the structure tree." ISO
+//! 32000-1:2008 14.8.2.2.2 makes the artifact a mark of its own — "An artifact shall be explicitly
+//! distinguished from real content by enclosing it in a marked-content sequence with the tag
+//! Artifact" — so a mark in neither kind of sequence is real content left untagged or an artifact
+//! left unmarked, a breach either way, and a mark in both is an artifact tagged.
+//!
+//! Part 2 reaches the same three answers by its own route. Section 8.3.1 strengthens ISO 32000-2's
+//! "should" to a requirement — any content, annotations aside, "that is not real content as
+//! specified in ISO 32000-2:2020, 14.8.2.2 shall be explicitly identified using one of the two
+//! methods" — and ISO 32000-2 §14.8.2.2.1 says that "\[w]here artifacts are to be included in the
+//! structure tree, they shall be included through the Artifact structure element type", which an
+//! `Artifact` sequence inside a tagged one is not. A mark whose sequence names an `Artifact`
+//! *element* stands tagged, which is that element's whole purpose (part 2 section 8.3.2).
+//!
+//! Only a page's own content and the forms it draws are judged; the survey says why the rest is
+//! not.
+//!
+//! # The font rules the content decides
+//!
+//! Each reads the fonts the content showed, merged over every page, through
+//! [`pdf_font::shown`], the reading `pdf-archive`'s ISO 19005 rules share (ADR 4686). A survey
+//! that reached [`crate::content::survey::MAX_SHOWN_BYTES`] judges no font, because a rule read
+//! over part of what was shown would pass what it never saw.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use pdf_font::shown::{
+    Embedding, defines, embedding, notdef_reference, program_glyph_count, type3_notdef_codes,
+    width_disagreement, with_its_own_program,
+};
+use pdf_syntax::{Document, Object, ObjectId};
+
+use super::{FontRule, Unmet};
+use crate::content::survey::{Mark, ShownFont, Standing};
+use crate::structure::{Child, StandardType, Tree};
+
+/// What a report calls a mark.
+const fn mark_name(mark: Mark) -> &'static str {
+    match mark {
+        Mark::Path => "a painted path",
+        Mark::Text => "shown text",
+        Mark::Image => "an image",
+        Mark::InlineImage => "an inline image",
+        Mark::Shading => "a shading",
+    }
+}
+
+/// Every breach the content's survey shows, each kind once per page and each font rule once per
+/// font.
+pub(super) fn content(document: &Document, part: u32, unmet: &mut Vec<Unmet>) {
+    let mut fonts: BTreeMap<(Option<ObjectId>, String), ShownFont> = BTreeMap::new();
+    let mut truncated = false;
+    for (index, page) in crate::Pages::new(document).every().into_iter().enumerate() {
+        let Some(page) = page else {
+            continue;
+        };
+        let survey = crate::content::survey(document, &page);
+        for (standing, mark, _) in survey.marks() {
+            let breach = match standing {
+                Standing::Tagged | Standing::Artifact => continue,
+                Standing::Both => Unmet::ArtifactTagged {
+                    part,
+                    page: index.saturating_add(1),
+                    what: mark_name(mark),
+                },
+                Standing::Neither => Unmet::ContentUnmarked {
+                    part,
+                    page: index.saturating_add(1),
+                    what: mark_name(mark),
+                },
+            };
+            if !unmet.contains(&breach) {
+                unmet.push(breach);
+            }
+        }
+        truncated |= survey.truncated();
+        for shown in survey.fonts() {
+            let key = (
+                shown.font.id,
+                if shown.font.id.is_some() {
+                    String::new()
+                } else {
+                    shown.font.name.clone()
+                },
+            );
+            let merged = fonts.entry(key).or_insert_with(|| ShownFont {
+                font: shown.font.clone(),
+                strings: BTreeMap::new(),
+            });
+            for (string, rendered) in &shown.strings {
+                *merged.strings.entry(string.clone()).or_default() |= *rendered;
+            }
+        }
+    }
+    if truncated {
+        return;
+    }
+    for shown in fonts.values() {
+        font(document, part, shown, unmet);
+    }
+}
+
+/// The content-decided font rules over one font.
+fn font(document: &Document, part: u32, shown: &ShownFont, unmet: &mut Vec<Unmet>) {
+    let label = shown.font.id.map_or_else(
+        || format!("/{}", shown.font.name),
+        |id| format!("{} {} R", id.number, id.generation),
+    );
+    let mut found = |rule: FontRule| {
+        let breach = Unmet::Font {
+            part,
+            font: label.clone(),
+            rule,
+        };
+        if !unmet.contains(&breach) {
+            unmet.push(breach);
+        }
+    };
+    let dict = &shown.font.dict;
+    let embedded = embedding(document, dict);
+    if shown.rendered() && matches!(embedded, Embedding::NoDescriptor | Embedding::NoProgram) {
+        found(FontRule::NotEmbedded);
+    }
+    if embedded == Embedding::Type3 {
+        // §9.6.4: a Type 3 font is asked by name — the codes its `/Differences` sends to
+        // `.notdef` — because it has no program and no glyph 0.
+        let notdef = type3_notdef_codes(document, dict);
+        let first = shown
+            .strings
+            .keys()
+            .flatten()
+            .map(|byte| i64::from(*byte))
+            .find(|code| notdef.contains(code));
+        // not a repair: the code is one byte of a shown string, which every `u32` holds.
+        if let Some(code) = first.and_then(|code| u32::try_from(code).ok()) {
+            found(FontRule::Notdef(code));
+        }
+        return;
+    }
+    let Some(loaded) = with_its_own_program(document, dict, &shown.font.name) else {
+        return;
+    };
+    let glyphs = program_glyph_count(document, dict);
+    let mut asked = BTreeSet::new();
+    let (mut notdef, mut undefined, mut width) = (None, None, None);
+    for (string, rendered) in &shown.strings {
+        for code in loaded.decode(string) {
+            // A code is asked once in each mode that matters: every rule asks a rendered showing,
+            // and `.notdef` asks every showing "regardless of text rendering mode".
+            if !asked.insert((code.value(), *rendered)) {
+                continue;
+            }
+            if notdef.is_none() && notdef_reference(&loaded, code).is_some() {
+                notdef = Some(code.value());
+            }
+            if !rendered {
+                continue;
+            }
+            if undefined.is_none() && !defines(&loaded, glyphs, code) {
+                undefined = Some(code.value());
+            }
+            if width.is_none() && width_disagreement(&loaded, code).is_some() {
+                width = Some(code.value());
+            }
+        }
+    }
+    if let Some(code) = notdef {
+        found(FontRule::Notdef(code));
+    }
+    // A `.notdef` reference is also a glyph the program does not define; it is said once, as
+    // the rule that names it.
+    if let Some(code) = undefined.filter(|code| Some(*code) != notdef) {
+        found(FontRule::GlyphUndefined(code));
+    }
+    if let Some(code) = width {
+        found(FontRule::Widths(code));
+    }
+}
+
+/// Part 1 section 7.3's and part 2 section 8.2.5.28.2's `Figure`, which shall have an `/Alt` or an
+/// `/ActualText`, and part 1 section 7.7's `Formula`, which "shall have an Alt attribute" — each
+/// read after the role map, as Annex L reads a type. ADR 4688.
+pub(super) fn descriptions(document: &Document, part: u32, unmet: &mut Vec<Unmet>) {
+    let Some(tree) = Tree::of(document) else {
+        return;
+    };
+    for (_, child) in tree.walk(document).items {
+        let Child::Element(element) = child else {
+            continue;
+        };
+        // The clauses ask that the property be present; an empty `/ActualText` is §14.9.4's
+        // replacement by nothing, which is replacement text all the same.
+        let states = |key: &str| matches!(document.get_key(&element, key), Object::String(_));
+        let breach = match tree.standard_role(document, &element) {
+            Some(StandardType::Figure) if !states("Alt") && !states("ActualText") => {
+                Unmet::Undescribed {
+                    part,
+                    element: "Figure",
+                }
+            }
+            Some(StandardType::Formula) if part == 1 && !states("Alt") => Unmet::Undescribed {
+                part,
+                element: "Formula",
+            },
+            _ => continue,
+        };
+        if !unmet.contains(&breach) {
+            unmet.push(breach);
+        }
+    }
+}

@@ -773,6 +773,16 @@ impl Interpreter<'_> {
             let font_dict = target.as_dict().cloned();
             let name = format!("object {} {}", id.number, id.generation);
             let substituted = self.substitutes_for(&target);
+            // The survey files a show under the dictionary whichever route selected it (ADR 4685).
+            if self.ledger.is_some_and(|ledger| ledger.borrow().surveys()) {
+                state.text.surveyed_font = font_dict.clone().map(|dict| {
+                    Arc::new(super::survey::SurveyedFont {
+                        id: Some(id),
+                        dict,
+                        name: name.clone(),
+                    })
+                });
+            }
             state.text.owed_font_report = font_dict
                 .is_none()
                 .then(|| Absent::NotAFontDictionary.said(&name, substituted));

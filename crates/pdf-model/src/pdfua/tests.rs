@@ -241,14 +241,21 @@ fn file_of(objects: &[String]) -> Document {
 /// A part 1 file meeting its part: one page whose one marked-content sequence is a `P` in a
 /// `Document`, reached through §14.7.5.4's parent tree, and no annotation yet.
 fn conforming_part_1() -> Document {
-    let content = "/P <</MCID 0>> BDC EMC";
-    file_of(&[
+    part_1_drawing("/P <</MCID 0>> BDC EMC", "", &[])
+}
+
+/// [`conforming_part_1`]'s file with `content` as the page's content, `resources` inside its
+/// resource dictionary, and `extra` numbered from object 10.
+fn part_1_drawing(content: &str, resources: &str, extra: &[&str]) -> Document {
+    let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo << \
          /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> /Lang (en-GB) >>"
             .to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /StructParents 0 /Contents 8 0 R >>"
-            .to_owned(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /StructParents 0 /Contents 8 0 \
+             R /Resources << {resources} >> >>"
+        ),
         format!(
             "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{PART_1}\nendstream",
             PART_1.len()
@@ -261,7 +268,213 @@ fn conforming_part_1() -> Document {
             content.len()
         ),
         "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 0 >>".to_owned(),
-    ])
+    ];
+    objects.extend(extra.iter().map(|object| (*object).to_owned()));
+    file_of(&objects)
+}
+
+/// What [`check`] finds of `document` under its own part 1 claim.
+fn unmet_in(document: &Document) -> Vec<Unmet> {
+    check(document, &Claim::of(document).expect("a claim"))
+}
+
+/// ADR 4687: part 1 section 7.1 with ISO 32000-1:2008 14.8.2.2.2 — a path painted in no
+/// sequence is neither tagged nor an artifact, and an artifact sequence inside a tagged one is
+/// both; a path inside either alone is neither breach.
+#[test]
+fn content_is_tagged_or_an_artifact_and_never_both() {
+    let unmarked = part_1_drawing("0 0 10 10 re f /P <</MCID 0>> BDC EMC", "", &[]);
+    assert_eq!(
+        unmet_in(&unmarked),
+        vec![Unmet::ContentUnmarked {
+            part: 1,
+            page: 1,
+            what: "a painted path"
+        }]
+    );
+    let both = part_1_drawing(
+        "/P <</MCID 0>> BDC /Artifact BMC 0 0 10 10 re f EMC EMC",
+        "",
+        &[],
+    );
+    assert_eq!(
+        unmet_in(&both),
+        vec![Unmet::ArtifactTagged {
+            part: 1,
+            page: 1,
+            what: "a painted path"
+        }]
+    );
+    let either = part_1_drawing(
+        "/P <</MCID 0>> BDC 0 0 10 10 re f EMC /Artifact BMC 0 0 5 5 re S EMC 0 0 1 1 re n",
+        "",
+        &[],
+    );
+    assert_eq!(
+        unmet_in(&either),
+        Vec::new(),
+        "a path no operator paints is no mark"
+    );
+    let claimed = part_1_drawing("/Artifact <</MCID 0>> BDC 0 0 10 10 re f EMC", "", &[]);
+    assert_eq!(
+        unmet_in(&claimed),
+        Vec::new(),
+        "one sequence the tree claims is the tree's, whatever its tag"
+    );
+    let unclaimed = part_1_drawing(
+        "/P <</MCID 7>> BDC 0 0 10 10 re f EMC /P <</MCID 0>> BDC EMC",
+        "",
+        &[],
+    );
+    assert_eq!(
+        unmet_in(&unclaimed),
+        vec![Unmet::ContentUnmarked {
+            part: 1,
+            page: 1,
+            what: "a painted path"
+        }],
+        "an /MCID no element claims tags nothing"
+    );
+}
+
+/// Part 2 section 8.3.1 makes ISO 32000-2's "should" of an explicit artifact a requirement, so
+/// unmarked content is a breach under part 2 too, cited there.
+#[test]
+fn part_2_asks_unmarked_content_be_explicitly_an_artifact() {
+    let unmarked = part_1_drawing("0 0 10 10 re f /P <</MCID 0>> BDC EMC", "", &[]);
+    let claim = Claim {
+        part: "2".to_owned(),
+        revision: Some("2024".to_owned()),
+        amendment: None,
+        corrigenda: None,
+    };
+    let found = check(&unmarked, &claim);
+    let breach = Unmet::ContentUnmarked {
+        part: 2,
+        page: 1,
+        what: "a painted path",
+    };
+    assert!(found.contains(&breach), "{found:?}");
+    assert!(breach.to_string().ends_with("(ISO 14289-2 8.3.1)"));
+}
+
+/// A form's marks stand by the sections around the `Do` that drew it as well as by its own.
+#[test]
+fn a_form_stands_by_the_sections_around_its_do() {
+    let form = "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 14 >>\nstream\n0 0 10 10 re f\nendstream";
+    let resources = "/XObject << /Fm0 10 0 R >>";
+    let inside = part_1_drawing("/P <</MCID 0>> BDC /Fm0 Do EMC", resources, &[form]);
+    assert_eq!(unmet_in(&inside), Vec::new());
+    let outside = part_1_drawing("/Fm0 Do /P <</MCID 0>> BDC EMC", resources, &[form]);
+    assert_eq!(
+        unmet_in(&outside),
+        vec![Unmet::ContentUnmarked {
+            part: 1,
+            page: 1,
+            what: "a painted path"
+        }]
+    );
+}
+
+/// ADR 4687: part 1 section 7.21.4.1 — a font used for rendering embeds its program, and NOTE 2
+/// exempts one shown only in rendering mode 3.
+#[test]
+fn a_font_rendered_from_no_program_is_unmet_and_mode_3_is_exempt() {
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
+    let resources = "/Font << /F1 10 0 R >>";
+    let rendered = part_1_drawing(
+        "/P <</MCID 0>> BDC BT /F1 12 Tf (A) Tj ET EMC",
+        resources,
+        &[font],
+    );
+    assert_eq!(
+        unmet_in(&rendered),
+        vec![Unmet::Font {
+            part: 1,
+            font: "10 0 R".to_owned(),
+            rule: FontRule::NotEmbedded
+        }]
+    );
+    let invisible = part_1_drawing(
+        "/P <</MCID 0>> BDC BT 3 Tr /F1 12 Tf (A) Tj ET EMC",
+        resources,
+        &[font],
+    );
+    assert_eq!(unmet_in(&invisible), Vec::new());
+}
+
+/// Part 1 section 7.21.8: a code a Type 3 font's encoding sends to `.notdef` is a reference to it
+/// "regardless of text rendering mode".
+#[test]
+fn a_type_3_code_named_notdef_is_a_reference_in_every_mode() {
+    let font = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [0.001 0 0 0.001 0 \
+                0] /CharProcs << /a 11 0 R >> /Encoding << /Differences [0 /.notdef /a] >> \
+                /FirstChar 0 /LastChar 1 /Widths [0 500] /ToUnicode 12 0 R >>";
+    let procedure = "<< /Length 8 >>\nstream\n500 0 d0\nendstream";
+    let map = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /T3 def 1 \
+               begincodespacerange <00> <01> endcodespacerange 2 beginbfchar <00> <0041> <01> \
+               <0061> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+    let map = format!("<< /Length {} >>\nstream\n{map}\nendstream", map.len());
+    let resources = "/Font << /T3 10 0 R >>";
+    let shown = part_1_drawing(
+        "/P <</MCID 0>> BDC BT 3 Tr /T3 12 Tf <0001> Tj ET EMC",
+        resources,
+        &[font, procedure, &map],
+    );
+    assert_eq!(
+        unmet_in(&shown),
+        vec![Unmet::Font {
+            part: 1,
+            font: "10 0 R".to_owned(),
+            rule: FontRule::Notdef(0)
+        }]
+    );
+}
+
+/// ADR 4688: part 1 section 7.3's `Figure` states `/Alt` or `/ActualText`, and section 7.7's
+/// `Formula` states `/Alt`, each read through the role map.
+#[test]
+fn a_figure_or_a_formula_without_a_description_is_unmet() {
+    let undescribed =
+        |element: &str| {
+            let content = "/P <</MCID 0>> BDC EMC";
+            let document = file_of(&[
+            "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo << \
+             /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> /Lang (en-GB) >>"
+                .to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /StructParents 0 /Contents 8 0 \
+             R >>"
+                .to_owned(),
+            format!(
+                "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{PART_1}\nendstream",
+                PART_1.len()
+            ),
+            "<< /Type /StructTreeRoot /K 6 0 R /ParentTree 7 0 R /ParentTreeNextKey 1 /RoleMap << \
+             /Picture /Figure >> >>"
+                .to_owned(),
+            "<< /Type /StructElem /S /Document /P 5 0 R /K [9 0 R] >>".to_owned(),
+            "<< /Nums [0 [9 0 R]] >>".to_owned(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+            format!("<< /Type /StructElem /S /{element} /P 6 0 R /Pg 3 0 R /K 0 >>"),
+        ]);
+            unmet_in(&document)
+        };
+    assert_eq!(
+        undescribed("Picture"),
+        vec![Unmet::Undescribed {
+            part: 1,
+            element: "Figure"
+        }]
+    );
+    assert_eq!(
+        undescribed("Formula"),
+        vec![Unmet::Undescribed {
+            part: 1,
+            element: "Formula"
+        }]
+    );
+    assert_eq!(undescribed("P"), Vec::new());
 }
 
 /// The page of [`conforming_part_1`].
@@ -273,9 +486,11 @@ const PAGE: ObjectId = ObjectId {
 /// 2505-P02: a note a person adds to a PDF/UA document is filed into the structure tree in the
 /// same update — an `Annot` element holding Table 358's object reference, after the page's own
 /// content, its key in the parent tree and `/Tabs /S` on the page (ISO 14289-1 sections 7.18.1 and
-/// 7.18.3) — so the save keeps the claim and the part is still met.
+/// 7.18.3). Its appearance sets its text in a standard font that embeds no program, which part 1
+/// section 7.21.4.1 refuses of a font used for rendering in any content stream, so the save takes
+/// the claim and names that (ADR 4689) — and the filing is still what the parts ask.
 #[test]
-fn a_note_added_by_the_viewer_is_filed_and_keeps_the_claim() {
+fn a_note_added_by_the_viewer_is_filed_and_its_unembedded_font_takes_the_claim() {
     let document = conforming_part_1();
     let claim = Claim::of(&document).expect("a claim");
     assert_eq!(
@@ -295,12 +510,25 @@ fn a_note_added_by_the_viewer_is_filed_and_keeps_the_claim() {
         .expect("a box is something to write in");
     let written = view.save(&document).expect("it can be written");
     assert!(
-        matches!(written.accessibility, Settlement::Kept(_)),
+        matches!(
+            &written.accessibility,
+            Settlement::Removed { because, .. }
+                if because == &[Unshown::AppearanceFontNotEmbedded]
+        ),
         "{:?}",
         written.accessibility.loss()
     );
     let saved = Document::open(written.bytes).expect("what was written opens");
-    assert_eq!(check(&saved, &claim), Vec::new());
+    assert!(
+        check(&saved, &claim).iter().all(|unmet| matches!(
+            unmet,
+            Unmet::Font {
+                rule: FontRule::NotEmbedded,
+                ..
+            }
+        )),
+        "the font is the only thing the part finds unmet"
+    );
     let annot = saved.get(note);
     let key = saved
         .get_key(annot.as_dict().expect("a dictionary"), "StructParent")
@@ -407,7 +635,11 @@ fn a_note_on_a_table_is_filed_beside_the_table() {
         )
         .expect("a box is something to write in");
     let written = view.save(&document).expect("it can be written");
-    assert!(matches!(written.accessibility, Settlement::Kept(_)));
+    // The filing is kept; the claim goes only for the note's unembedded font (ADR 4689).
+    assert!(matches!(
+        &written.accessibility,
+        Settlement::Removed { because, .. } if because == &[Unshown::AppearanceFontNotEmbedded]
+    ));
     let saved = Document::open(written.bytes).expect("what was written opens");
     let annot = saved.get(note);
     let key = saved

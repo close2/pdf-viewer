@@ -90,6 +90,31 @@ pub enum FontRule {
     /// A `ToUnicode` `CMap` maps a code to U+0000, U+FEFF or U+FFFE.
     #[error("maps a code to U+{:04X} in its ToUnicode CMap", u32::from(*.0))]
     ToUnicodeValue(char),
+    /// The font is used for rendering and embeds no program (part 1 section 7.21.4.1, part 2
+    /// section 8.4.5.5.1).
+    #[error("is used for rendering and embeds no font program")]
+    NotEmbedded,
+    /// The embedded program defines no glyph for a code rendered with it (the same sections'
+    /// "Embedded fonts shall define all glyphs referenced for rendering").
+    #[error("is rendered with code {0}, and its embedded program defines no glyph for it")]
+    GlyphUndefined(u32),
+    /// A Type 1 font's `/CharSet` omits a glyph its program holds (part 1 section 7.21.4.2).
+    #[error("states a CharSet that omits /{0}, a glyph its program holds")]
+    CharSet(String),
+    /// A `CIDFont`'s `/CIDSet` disagrees with the CIDs its program holds (part 1 section
+    /// 7.21.4.2).
+    #[error("states a CIDSet that disagrees with its program at CID {0}")]
+    CidSet(u16),
+    /// The dictionary and the program state a rendered code's width differently (part 1 section
+    /// 7.21.5, part 2 section 8.4.5.6).
+    #[error(
+        "is rendered with code {0}, whose width its dictionary and its program state differently"
+    )]
+    Widths(u32),
+    /// A text-showing operator references `.notdef` (part 1 section 7.21.8, part 2 section
+    /// 8.4.5.9).
+    #[error("is shown with code {0}, which references the .notdef glyph")]
+    Notdef(u32),
 }
 
 impl FontRule {
@@ -106,6 +131,10 @@ impl FontRule {
                 ("7.21.6", "8.4.5.7")
             }
             Self::ToUnicodeAbsent | Self::ToUnicodeValue(_) => ("7.21.7", "8.4.5.8"),
+            Self::NotEmbedded | Self::GlyphUndefined(_) => ("7.21.4.1", "8.4.5.5.1"),
+            Self::CharSet(_) | Self::CidSet(_) => ("7.21.4.2", "8.4.5.5.2"),
+            Self::Widths(_) => ("7.21.5", "8.4.5.6"),
+            Self::Notdef(_) => ("7.21.8", "8.4.5.9"),
         };
         if part == 2 { two } else { one }
     }
@@ -171,6 +200,23 @@ pub(super) fn fonts(document: &Document, part: u32, unmet: &mut Vec<Unmet>) {
         }
         for (_, character) in stated::unusable_to_unicode_values(document, &dict) {
             found(FontRule::ToUnicodeValue(character));
+        }
+        // Part 2 section 8.4.5.5.2 permits subsets and states nothing of `/CharSet` or `/CIDSet`;
+        // part 1 section 7.21.4.2 makes ISO 32000-1's descriptions of both normative.
+        if part == 1 {
+            if let Some(missing) = pdf_font::shown::charset_omissions(document, &dict)
+                && let Some(first) = missing.into_iter().next()
+            {
+                found(FontRule::CharSet(first));
+            }
+            if let Some(disagreement) = pdf_font::shown::cidset_disagreement(document, &dict)
+                && let Some(&cid) = disagreement
+                    .unmarked
+                    .first()
+                    .or(disagreement.absent.first())
+            {
+                found(FontRule::CidSet(cid));
+            }
         }
     }
 }

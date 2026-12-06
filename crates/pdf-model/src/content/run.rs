@@ -383,6 +383,10 @@ impl Interpreter<'_> {
         resources: &Dictionary,
         machine: &mut Machine,
     ) {
+        let surveying = self.ledger.is_some_and(|ledger| ledger.borrow().surveys());
+        if surveying {
+            self.survey_operator(operator, operands, resources, machine);
+        }
         // One method per family of Table 50: the loop knows which family an operator is in
         // and nothing of what the family does with it.
         match operator {
@@ -456,6 +460,11 @@ impl Interpreter<'_> {
                 self.run_text_showing_op(operator, operands, machine);
             }
             Operator::GlyphWidth | Operator::GlyphWidthAndBox => self.run_type3_op(operator),
+            Operator::XObject if surveying => {
+                self.survey_do(Some(self.open_sections(&machine.marked)));
+                self.run_xobject_op(operands, resources, machine);
+                self.survey_do(None);
+            }
             Operator::XObject => self.run_xobject_op(operands, resources, machine),
             Operator::Shade => self.run_shading_op(operands, resources, machine),
             Operator::BeginImage | Operator::ImageData | Operator::EndImage => {
@@ -470,6 +479,107 @@ impl Interpreter<'_> {
             }
             Operator::BeginCompatibility | Operator::EndCompatibility => {
                 self.run_compatibility_op(operator, machine);
+            }
+        }
+    }
+
+    /// What `operator` adds to the [`super::Survey`] being made: the mark it makes, with the
+    /// sections open around it, and the font a `Tf` names (ADR 4685).
+    fn survey_operator(
+        &self,
+        operator: Operator,
+        operands: &[Object],
+        resources: &Dictionary,
+        machine: &mut Machine,
+    ) {
+        use super::survey::{Mark, SurveyedFont};
+        let mark = match operator {
+            Operator::Fill
+            | Operator::FillObsolete
+            | Operator::FillEvenOdd
+            | Operator::Stroke
+            | Operator::CloseStroke
+            | Operator::FillStroke
+            | Operator::FillStrokeEvenOdd
+            | Operator::CloseFillStroke
+            | Operator::CloseFillStrokeEvenOdd => Mark::Path,
+            Operator::ShowText
+            | Operator::ShowTextAdjusted
+            | Operator::NextLineShowText
+            | Operator::NextLineShowTextSpaced => Mark::Text,
+            Operator::BeginImage => Mark::InlineImage,
+            Operator::Shade => Mark::Shading,
+            Operator::XObject => {
+                let Some(name) = name_at(operands, 0) else {
+                    return;
+                };
+                let entry = self.unresolved_resource(resources, "XObject", &name);
+                let image = entry.and_then(|entry| match self.document.resolve(&entry) {
+                    Object::Stream(stream) => Some(stream),
+                    _ => None,
+                });
+                if !image.is_some_and(|stream| {
+                    self.document
+                        .get_key(&stream.dict, "Subtype")
+                        .as_name()
+                        .is_some_and(|subtype| subtype.as_bytes() == b"Image")
+                }) {
+                    return;
+                }
+                Mark::Image
+            }
+            Operator::Font => {
+                machine.state.text.surveyed_font = name_at(operands, 0).and_then(|name| {
+                    let entry = self.unresolved_resource(resources, "Font", &name)?;
+                    let Object::Dictionary(dict) = self.document.resolve(&entry) else {
+                        return None;
+                    };
+                    Some(Arc::new(SurveyedFont {
+                        id: entry.as_reference(),
+                        dict,
+                        name: String::from_utf8_lossy(name.as_bytes()).into_owned(),
+                    }))
+                });
+                return;
+            }
+            _ => return,
+        };
+        let open = self.open_sections(&machine.marked);
+        if let Some(ledger) = self.ledger
+            && let Some((frames, survey)) = ledger.borrow_mut().surveyed()
+        {
+            survey.mark(frames, open, mark);
+        }
+    }
+
+    /// What the sections `open` in the running stream state, read against the parent tree of the
+    /// stream they are in (§14.7.5.4), which is the one in force here (ADR 4685).
+    ///
+    /// One sequence that is tagged `Artifact` and states an `/MCID` the tree claims is the tree's:
+    /// §14.7.5.2 makes it a content item of the element that claims it, and that element's type is
+    /// what says whether the item is real content or, as an `Artifact` element, an artifact
+    /// (ADR 4687). Only two sequences, one inside the other, make a mark both.
+    fn open_sections(&self, open: &[super::marked::Marked]) -> super::survey::Open {
+        let mut sections = super::survey::Open::default();
+        for section in open {
+            if section.mcid.is_some_and(|mcid| self.structure.names(mcid)) {
+                sections.tagged = true;
+            } else if section.artifact.is_some() {
+                sections.artifact = true;
+            }
+        }
+        sections
+    }
+
+    /// A `Do` begins, with `open` what the sections around it state, or ends, with `None` (ADR
+    /// 4685).
+    fn survey_do(&self, open: Option<super::survey::Open>) {
+        if let Some(ledger) = self.ledger
+            && let Some((_, survey)) = ledger.borrow_mut().surveyed()
+        {
+            match open {
+                Some(open) => survey.enter_do(open),
+                None => survey.leave_do(),
             }
         }
     }

@@ -66,6 +66,7 @@ mod report;
 mod resident;
 mod resources;
 mod run;
+pub mod survey;
 mod text;
 mod transparency;
 mod xobject;
@@ -80,6 +81,7 @@ pub use report::{
     UnnamedCodes, Unsupported, named_sequences,
 };
 pub use resident::{RESIDENT_BYTES, RESIDENT_HEADROOM, ResidentLines};
+pub use survey::Survey;
 
 /// Deepest nesting of `q`/`Q` that will be tracked.
 ///
@@ -327,6 +329,11 @@ struct TextState {
     font: Option<Font>,
     /// The `/Font` resource name `Tf` last selected, for a report that has to name it.
     font_name: String,
+    /// The font the last `Tf` named, as its resource dictionary holds it — kept only while a
+    /// [`Survey`] is being made, so that a show is filed under the dictionary rather than under
+    /// the loaded program, which knows no object. `None` costs every other reading one word per
+    /// saved state.
+    surveyed_font: Option<Arc<survey::SurveyedFont>>,
     /// The report a show owes where the font last selected reaches no font dictionary.
     ///
     /// Set beside [`Self::font`] by `Tf` and by Table 57's `/Font`, and said by the first show that
@@ -362,6 +369,7 @@ impl Default for TextState {
         Self {
             font: None,
             font_name: String::new(),
+            surveyed_font: None,
             owed_font_report: None,
             size: 0.0,
             char_spacing: 0.0,
@@ -618,6 +626,31 @@ pub fn interpret_importing(
         None,
     )
     .0
+}
+
+/// Interprets a page for what ISO 14289's content rules read of it: a [`Survey`] of how each
+/// mark stood towards the structure tree and which strings each font showed.
+///
+/// The page is interpreted as [`interpret_ledgered`] interprets it, and what is drawn is
+/// discarded: the survey is filled where the interpreter has already produced each fact, so it
+/// reads the content streams exactly as the renderer does and is never a second reading of
+/// them (ADR 4685). Nothing on the open path asks for one; `crate::pdfua::check`, which every
+/// writer runs on what it writes, is the caller.
+#[must_use]
+pub fn survey(document: &Document, page: &Page) -> Survey {
+    let ledger = std::cell::RefCell::new(Ledger::surveying());
+    let _drawn = interpreted(
+        document,
+        page,
+        &crate::view::ViewState::of(document),
+        &FontCache::new(),
+        &Supply::NONE,
+        Keep::Nothing,
+        Some(&ledger),
+    );
+    // not a repair: the ledger was made by `Ledger::surveying`, so it holds a survey; no value the
+    // file states is defaulted.
+    ledger.into_inner().into_survey().unwrap_or_default()
 }
 
 /// Interprets a page and hands back every named resource its content selected.

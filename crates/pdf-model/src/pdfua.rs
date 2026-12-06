@@ -57,6 +57,7 @@ use pdf_syntax::{Dictionary, Document, Name as PdfName, Object, ObjectId, Stream
 
 use crate::xmp::{self, PDFUAID, Xmp};
 
+mod content;
 mod filing;
 mod fonts;
 mod language;
@@ -152,6 +153,14 @@ pub enum Unshown {
          7.18.1)"
     )]
     AnnotationUndescribed,
+    /// An annotation was added whose appearance names a font that embeds no program (part 1
+    /// section 7.21.4.1, part 2 section 8.4.5.5.1); the font is the appearance's construction,
+    /// and embedding one is not something this save does.
+    #[error(
+        "an annotation was added whose appearance uses a font that is not embedded (ISO 14289-1 \
+         7.21.4.1, ISO 14289-2 8.4.5.5.1)"
+    )]
+    AppearanceFontNotEmbedded,
     /// Pages were carried in whose marked content the structure tree does not hold (part 1 section 7.1,
     /// part 2 section 8.2.2).
     #[error(
@@ -685,6 +694,46 @@ pub enum Unmet {
         /// The rule.
         rule: FontRule,
     },
+    /// Page content stands in no tagged sequence and no artifact (part 1 section 7.1 with ISO
+    /// 32000-1:2008 14.8.2.2.2, part 2 section 8.3.1).
+    #[error(
+        "page {page}: {what} is neither tagged nor marked as an artifact (ISO 14289-{part} {})",
+        if *part == 2 { "8.3.1" } else { "7.1" }
+    )]
+    ContentUnmarked {
+        /// The part claimed.
+        part: u32,
+        /// The page, counted from 1.
+        page: usize,
+        /// What kind of mark it is.
+        what: &'static str,
+    },
+    /// Page content stands in an artifact sequence and a tagged one at once (part 1 section 7.1,
+    /// part 2 section 8.2.2 with ISO 32000-2 §14.8.2.2.1).
+    #[error(
+        "page {page}: {what} is an artifact and tagged content at once (ISO 14289-{part} {})",
+        if *part == 2 { "8.2.2" } else { "7.1" }
+    )]
+    ArtifactTagged {
+        /// The part claimed.
+        part: u32,
+        /// The page, counted from 1.
+        page: usize,
+        /// What kind of mark it is.
+        what: &'static str,
+    },
+    /// A `Figure` states no `/Alt` and no `/ActualText` (part 1 section 7.3, part 2 section
+    /// 8.2.5.28.2), or a part 1 `Formula` no `/Alt` (part 1 section 7.7).
+    #[error(
+        "a {element} element states no alternate description (ISO 14289-{part} {})",
+        match (*part, *element) { (2, _) => "8.2.5.28.2", (_, "Formula") => "7.7", _ => "7.3" }
+    )]
+    Undescribed {
+        /// The part claimed.
+        part: u32,
+        /// The element's standard type.
+        element: &'static str,
+    },
     /// A table's cells overlap, reach past it, or — in part 2 — leave its rows or row groups
     /// irregular (ADR 4651).
     #[error("a table {breach}")]
@@ -784,6 +833,8 @@ pub fn check(document: &Document, claim: &Claim) -> Vec<Unmet> {
     }
     tables::tables(document, part, &mut unmet);
     fonts::fonts(document, part, &mut unmet);
+    content::content(document, part, &mut unmet);
+    content::descriptions(document, part, &mut unmet);
     language::language(document, &catalog, part, &mut unmet);
     annotations(document, part, &mut unmet);
     file_specifications(document, &catalog, part, &mut unmet);
