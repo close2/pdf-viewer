@@ -55,6 +55,10 @@ pub fn serve() -> Result<(), std::io::Error> {
 
     #[cfg(target_os = "linux")]
     let mut input = received::Received::default();
+    // The mapping of the region a request asked this worker to keep (ADR 4675): one at most, for
+    // the parent keeps one region, and replaced by the next region whose descriptor arrives.
+    #[cfg(target_os = "linux")]
+    let mut held: Option<inherited_descriptors::shared_mapping::Writer> = None;
     #[cfg(not(target_os = "linux"))]
     let stdin = std::io::stdin();
     #[cfg(not(target_os = "linux"))]
@@ -63,15 +67,48 @@ pub fn serve() -> Result<(), std::io::Error> {
     while let Some(wire) = protocol::read_request(&mut input)? {
         #[cfg(target_os = "linux")]
         let response = {
-            let region = input.region(wire.region)?;
+            use std::os::fd::AsRawFd as _;
+
+            let passed = wire.passed();
+            let region = input.region(if passed == protocol::Passed::Held {
+                0
+            } else {
+                wire.region
+            })?;
+            let mut mapping = if passed == protocol::Passed::Held {
+                // Only a mapping of exactly the stated length answers, so no answer is written
+                // past what the request let it fill.
+                held.take().filter(|mapping| {
+                    u64::try_from(mapping.len()).is_ok_and(|length| length == wire.region)
+                })
+            } else {
+                region.as_ref().and_then(|(object, length)| {
+                    // A region whose descriptor arrived replaces the one kept, which the parent
+                    // has stopped sending.
+                    held = None;
+                    inherited_descriptors::shared_mapping::Writer::map_populated(
+                        object.as_raw_fd(),
+                        *length,
+                    )
+                    .ok()
+                })
+            };
             let response = match protocol::typed_request(&wire) {
-                Some(request) => answer_into(&request, admitted, region.as_ref()),
+                Some(_) if passed == protocol::Passed::Held && mapping.is_none() => {
+                    protocol::encode_error("the request names a region this worker does not hold")
+                }
+                Some(request) => answer_into(&request, admitted, mapping.as_mut()),
                 None => {
                     protocol::encode_error(&format!("request kind {} is not defined", wire.kind))
                 }
             };
+            if passed != protocol::Passed::Sent {
+                held = mapping.take();
+            }
+            drop(mapping);
             // Given back before the answer, so that no descriptor of this process is left on the
-            // region the parent reads and keeps (`crate::region`).
+            // region the parent reads and keeps (`crate::region`); a mapping kept is the one way
+            // this worker reaches it afterwards (ADR 4675).
             if let Some((object, _)) = region {
                 inherited_descriptors::give_back(object)?;
             }
@@ -91,8 +128,8 @@ pub fn serve() -> Result<(), std::io::Error> {
     Ok(())
 }
 
-/// [`answer`], with its bulk written into the request's region where one came, and the region
-/// unmapped before this returns (ADR 4304).
+/// [`answer`], with its bulk written into `mapping`, the request's region where it has one (ADR
+/// 4304), which the caller unmaps or keeps (ADR 4675).
 ///
 /// The region is mapped before the decode rather than after it, so that a `DCTDecode` raster is
 /// decoded straight into it and never copied there (ADR 4561); every other answer, and a raster
@@ -101,14 +138,8 @@ pub fn serve() -> Result<(), std::io::Error> {
 fn answer_into(
     request: &protocol::Request<'_>,
     admitted: u64,
-    region: Option<&(std::os::fd::OwnedFd, usize)>,
+    mut mapping: Option<&mut inherited_descriptors::shared_mapping::Writer>,
 ) -> Vec<u8> {
-    use std::os::fd::AsRawFd as _;
-
-    let mut mapping = region.and_then(|(object, length)| {
-        inherited_descriptors::shared_mapping::Writer::map_populated(object.as_raw_fd(), *length)
-            .ok()
-    });
     let decoded = match request {
         protocol::Request::Jpeg {
             data,
@@ -117,7 +148,7 @@ fn answer_into(
             alone: _,
         } => {
             let into = mapping
-                .as_mut()
+                .as_deref_mut()
                 .and_then(|mapping| mapping.region_mut(0, mapping.len()))
                 .map_or(
                     crate::jpeg::Destination::Made,
@@ -132,9 +163,7 @@ fn answer_into(
                 into,
             ) {
                 Ok(crate::jpeg::Delivered::Given { frame, length }) => {
-                    let response = protocol::encode_written(&Decoded::Jpeg(frame), length);
-                    drop(mapping);
-                    return response;
+                    return protocol::encode_written(&Decoded::Jpeg(frame), length);
                 }
                 Ok(crate::jpeg::Delivered::Owned(frame)) => Ok(Decoded::Jpeg(frame)),
                 Err(detail) => Err(detail),
@@ -142,12 +171,10 @@ fn answer_into(
         }
         _ => answer(request, admitted),
     };
-    let response = match decoded {
-        Ok(decoded) => protocol::encode_response_into(&decoded, mapping.as_mut()),
+    match decoded {
+        Ok(decoded) => protocol::encode_response_into(&decoded, mapping),
         Err(detail) => protocol::encode_error(&detail),
-    };
-    drop(mapping);
-    response
+    }
 }
 
 /// Decodes one request, or says why not.
