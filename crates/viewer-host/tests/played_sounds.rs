@@ -22,6 +22,11 @@ use viewer_core::{
 use viewer_host::sound::{DeviceFormat, Heard, Held, Played, Player, Progress, Report, Sink};
 use viewer_host::{Handed, Handing, MediaFiles};
 
+/// The check before a test spawns `pdf-media-worker`, which Cargo does not build for this
+/// package's tests (trap 10, ADR 4750).
+#[path = "../../../tools/conformance/test-support/worker_programs.rs"]
+mod worker_programs;
+
 /// What the recording sink saw.
 #[derive(Debug, Default)]
 struct Record {
@@ -107,6 +112,7 @@ impl Sink for Recording {
 
 /// A player over a recording sink of `format`, and what wakes the test.
 fn player(format: DeviceFormat, ends: bool) -> (Player, Arc<Mutex<Record>>, Receiver<()>) {
+    worker_programs::require(&worker_programs::MEDIA);
     let record = Arc::new(Mutex::new(Record::default()));
     let shared = Arc::clone(&record);
     let (wake, woken) = channel();
@@ -373,6 +379,7 @@ fn a_refused_sound_is_said_and_opens_no_device() {
 /// A device that will not open is said, and the next sound tries it again.
 #[test]
 fn a_device_that_will_not_open_is_said_and_tried_again() {
+    worker_programs::require(&worker_programs::MEDIA);
     let (wake, woken) = channel();
     let attempts = Arc::new(Mutex::new(0_usize));
     let counted = Arc::clone(&attempts);
@@ -444,6 +451,7 @@ fn the_four_levels_answer_a_sound_played_here() {
 /// next sound is tried again, and the player is still there for it (ADR 3317).
 #[test]
 fn a_missing_sound_helper_is_said_and_the_player_goes_on() {
+    worker_programs::require(&worker_programs::MEDIA);
     let missing = std::env::temp_dir().join("quorra-sound-that-is-not-there");
     let (wake, woken) = channel();
     let mut player = Player::new(

@@ -77,6 +77,16 @@ something else. That is trap 16, and it is trap 10 wearing another trap's clothe
 check, and `tools/conformance/tests/sandbox_gates.rs` fails a gate line in `doc/todo/02` §2 that
 neither checks nor says why it needs none (ADR 0557).
 
+**And the window tests met it as a timeout** (records 2562, 2563, 2565; ADR 4750). `pdf-media-worker` and
+`quorra-transform-worker` are other packages' binaries to every window test in `viewer-host`, `viewer-gtk`,
+`viewer-qt`, `viewer-ffi` and `viewer-ui`. The production path says a missing one in a sentence naming its build
+command — to the window, asynchronously — and a test waiting for a picture or a converted file heard nothing until
+its own deadline: three rounds in one week read 6 to 62 failures at 30 s and 120 s before building the two
+programs. Every such test now calls `require(&MEDIA)` or `require(&TRANSFORM)` from
+`tools/conformance/test-support/worker_programs.rs` before it spawns, which searches as the production path does and
+panics at once with the program's name and `cargo build -p <package> --bins`. A new test that spawns a worker
+program calls it too; `quorra-sound` needs none today, because every sound test hands the player a recording sink.
+
 **The other half of the lesson: `CCITTFaxDecode` travels this pipe too.** The paragraph above names
 JBIG2, and §7.4.6's fax decoder is the third program on the far end of it beside §7.4.7's and
 §7.4.9's. A round narrowing a test command to save time meets six CCITT tests that are red for no

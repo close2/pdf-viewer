@@ -74,6 +74,9 @@ pdf-archive.workspace = true
 # pipe made, opened without waiting and shrunk to one page, which is the stand-in device's buffer.
 # Safe functions of the sandbox's own `rustix`; the `fs` and `pipe` modules are what it adds.
 rustix = { workspace = true, features = ["fs", "pipe"] }
+# `tools/conformance/test-support/worker_programs.rs`, which the tests that spawn a worker program
+# include, finds it by the sandbox's own search before they wait for it (ADR 4750).
+pdf-sandbox.workspace = true
 
 [lints]
 workspace = true

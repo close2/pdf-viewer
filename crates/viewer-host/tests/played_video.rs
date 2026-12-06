@@ -28,6 +28,11 @@ use pdf_syntax::ObjectId;
 use viewer_core::{DocumentId, MediaOperation};
 use viewer_host::video::{Frame, Seen, Shown, VideoPlayer};
 
+/// The check before a test spawns `pdf-media-worker`, which Cargo does not build for this
+/// package's tests (trap 10, ADR 4750).
+#[path = "../../../tools/conformance/test-support/worker_programs.rs"]
+mod worker_programs;
+
 #[path = "../../pdf-media-worker/tests/support/pcm_stream.rs"]
 #[expect(
     dead_code,
@@ -76,6 +81,7 @@ fn shown(file: Arc<[u8]>) -> Shown {
 
 /// A player whose wake is a channel the test waits on, as a window's loop waits on its waker.
 fn player() -> (VideoPlayer, Receiver<()>) {
+    worker_programs::require(&worker_programs::MEDIA);
     let (woken, wakes) = channel();
     let player = VideoPlayer::new(Box::new(move || {
         let _ = woken.send(());

@@ -49,6 +49,7 @@ fn a_window_over(
     count: u32,
     built: fn(&[u8]) -> Vec<u8>,
 ) -> (Window, Vec<pdf_media_worker::video::Picture>) {
+    super::worker_programs::require(&super::worker_programs::MEDIA);
     let (sets, units, pictures) =
         pcm_stream::stream(count, 16, 16, pcm_stream::Coding::Progressive);
     let clip = pcm_stream::mp4(&sets, &units, 16, 16);
@@ -383,6 +384,7 @@ fn a_host_that_draws_no_pictures_is_handed_the_clip() {
 /// button pauses it and never reaches the page (ADR 3610); `quorra_window_controller` says so.
 #[test]
 fn a_movie_s_poster_and_its_bar_reach_a_window_driven_from_c() {
+    super::worker_programs::require(&super::worker_programs::MEDIA);
     let document = temporary("poster.pdf");
     let (sets, units, pictures) = pcm_stream::stream(8, 16, 16, pcm_stream::Coding::Progressive);
     let clip = pcm_stream::mp4(&sets, &units, 16, 16);

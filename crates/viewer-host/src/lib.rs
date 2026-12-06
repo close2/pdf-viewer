@@ -193,6 +193,10 @@ pub mod trace;
 pub mod trusted_list_fetch;
 pub mod video;
 pub mod wheel;
+/// The check a test makes before it spawns another package's worker program (trap 10, ADR 4750).
+#[cfg(test)]
+#[path = "../../../tools/conformance/test-support/worker_programs.rs"]
+mod worker_programs;
 
 pub use annotating::{Annotating, Placed};
 pub use arrangement::next_layout;

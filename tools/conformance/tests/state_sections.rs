@@ -511,17 +511,14 @@ fn the_batches_section_counts_the_paths_a_body_names_outside_the_tree() {
 
 /// What `tools/state.sh` prints and exits with after one `run` of `script`.
 fn one_run(script: &str) -> (Option<i32>, String) {
+    one_run_filtered("^gate:", script)
+}
+
+/// What `tools/state.sh` prints and exits with after one `run` of `script` under `filter`.
+fn one_run_filtered(filter: &str, script: &str) -> (Option<i32>, String) {
     let output = Command::new("bash")
         .arg(repository_root().join("tools/state.sh"))
-        .args([
-            "--run-one",
-            "a clock gate",
-            "^gate:",
-            "--",
-            "sh",
-            "-c",
-            script,
-        ])
+        .args(["--run-one", "a gate", filter, "--", "sh", "-c", script])
         .output()
         .expect("bash runs tools/state.sh");
     (
@@ -553,4 +550,82 @@ fn a_gate_that_judged_nothing_exits_three_and_is_named_not_judged() {
 
     let (code, said) = one_run("echo 'gate: 33 judged'");
     assert_eq!(code, Some(0), "{said}");
+}
+
+/// **A gate that failed says why, whatever its section's filter keeps** (ADR 4749, after ADR 4730).
+/// One case per shape of filter `tools/state.sh` uses: a test runner's summary line, under which a
+/// failing test's name and its panic were dropped; a gate's own report lines, beside which an
+/// assertion's panic was dropped; and a command that printed no reason at all, whose last lines
+/// stand in for one. A green run prints no more than its filter keeps.
+#[test]
+fn a_failed_gate_says_why_whatever_its_filter_keeps() {
+    // A test runner's summary, with libtest's and nextest's own failure lines and a Cargo error.
+    let (code, said) = one_run_filtered(
+        "test result|Summary",
+        "printf 'test a ... FAILED\\n\\nthread '\\''a'\\'' panicked at src/a.rs:3:5:\\n\
+         the worker program `pdf-media-worker` is not built\\nnote: run with \\n\
+         test result: FAILED. 1 passed; 1 failed\\n        FAIL [ 120.002s] viewer-ui b\\n\
+         error: test failed\\n'; exit 101",
+    );
+    assert_eq!(code, Some(101), "{said}");
+    // The heading echoes the command, so the reasons are read below their own line.
+    let (_, said) = said
+        .split_once("the gate said why:")
+        .unwrap_or_else(|| panic!("the reasons have their line: {said}"));
+    for reason in [
+        "test a ... FAILED",
+        "panicked at src/a.rs:3:5:",
+        "the worker program `pdf-media-worker` is not built",
+        "FAIL [ 120.002s] viewer-ui b",
+        "error: test failed",
+    ] {
+        assert!(
+            said.contains(reason),
+            "the reason {reason:?} is said: {said}"
+        );
+    }
+    assert!(
+        !said.contains("note: run with"),
+        "a panic's note is not a reason: {said}"
+    );
+
+    // A gate's own report lines, every one inside its band, and an assertion elsewhere.
+    let (code, said) = one_run_filtered(
+        "^gate:",
+        "echo 'gate: 0 outside'; echo 'thread main panicked at gate.rs:9:1:'; \
+         echo 'the profile was not written'; exit 101",
+    );
+    assert_eq!(code, Some(101), "{said}");
+    assert!(said.contains("the profile was not written"), "{said}");
+
+    // No line of any reason's shape: the command's last lines stand in.
+    let (code, said) =
+        one_run_filtered("^gate:", "echo 'gate: 0 outside'; echo 'Killed'; exit 137");
+    assert_eq!(code, Some(137), "{said}");
+    assert!(
+        said.contains("no line says why") && said.contains("Killed"),
+        "{said}"
+    );
+
+    // The reasons are bounded, and the rest counted.
+    let (_, said) = one_run_filtered(
+        "^gate:",
+        "echo 'gate: 20 failed'; for n in $(seq 1 20); do echo \"test t$n ... FAILED\"; done; exit 1",
+    );
+    assert!(
+        said.contains("test t16 ... FAILED") && !said.contains("test t17 ... FAILED"),
+        "{said}"
+    );
+    assert!(said.contains("and 4 more such line(s)"), "{said}");
+
+    // A green run reads as its filter keeps it.
+    let (code, said) =
+        one_run_filtered("^gate:", "echo 'gate: 0 outside'; echo 'test x ... FAILED'");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!said.contains("said why"), "{said}");
+    assert_eq!(
+        said.matches("test x ... FAILED").count(),
+        1,
+        "the heading's alone: {said}"
+    );
 }

@@ -100,6 +100,7 @@ fn a_window_over(document: &Path, bytes: &[u8], sounds: Sounds) -> Rc<RefCell<Ho
 /// player.
 #[gtk4::test]
 fn a_sound_plays_in_the_gtk_window_and_escape_stops_it() {
+    super::worker_programs::require(&super::worker_programs::MEDIA);
     let document = temporary("sounding.pdf");
     let (open, record) = sounding::recording();
     let host = a_window(&document, Sounds::opening_with(open));
@@ -164,6 +165,7 @@ fn a_sound_plays_in_the_gtk_window_and_escape_stops_it() {
 /// the helper and how to build it, in the status line and the title.
 #[gtk4::test]
 fn a_missing_sound_helper_is_said_in_the_gtk_window() {
+    super::worker_programs::require(&super::worker_programs::MEDIA);
     let document = temporary("helperless.pdf");
     let missing = temporary("no-such-helper");
     let host = a_window(
@@ -253,6 +255,7 @@ fn a_window_without_its_helper_hands_the_sound_to_this_machines_player() {
 /// pause that leaves the device sounding, and a resume that opens a second device.
 #[gtk4::test]
 fn a_rendition_pauses_resumes_and_stops_the_sound_in_the_gtk_window() {
+    super::worker_programs::require(&super::worker_programs::MEDIA);
     let document = temporary("rendition.pdf");
     let (open, record) = sounding::recording();
     let host = a_window_over(

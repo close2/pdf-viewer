@@ -411,6 +411,7 @@ fn drawn_only_in_its_rectangle(app: &App) {
 /// held still, resumed by Space and stopped by Escape before its end (ADR 3545).
 #[test]
 fn a_clip_plays_in_its_screen_annotation_and_stops_and_pauses() {
+    super::worker_programs::require(&super::worker_programs::MEDIA);
     let (sets, units, pictures) = pcm_stream::stream(8, 16, 16, pcm_stream::Coding::Progressive);
     let clip = pcm_stream::mp4(&sets, &units, 16, 16);
     let document = temporary("video.pdf");
@@ -501,6 +502,7 @@ fn a_clip_plays_in_its_screen_annotation_and_stops_and_pauses() {
 /// choice over two stand-in monitors), and a person watching it.
 #[test]
 fn a_clip_that_asks_for_a_floating_window_is_shown_in_one_of_its_own() {
+    super::worker_programs::require(&super::worker_programs::MEDIA);
     let (sets, units, pictures) = pcm_stream::stream(8, 16, 16, pcm_stream::Coding::Progressive);
     let clip = pcm_stream::mp4(&sets, &units, 16, 16);
     let document = temporary("floating.pdf");
@@ -579,6 +581,7 @@ fn a_clip_that_asks_for_a_floating_window_is_shown_in_one_of_its_own() {
 #[test]
 fn a_floating_window_opens_shows_its_clip_and_closes_with_it_under_a_running_loop() {
     const CHILD: &str = "QUORRA_RUNNING_LOOP_TEST";
+    super::worker_programs::require(&super::worker_programs::MEDIA);
     if std::env::var_os(CHILD).is_some() {
         the_floating_window_under_a_running_loop();
         return;
@@ -713,6 +716,7 @@ fn the_floating_window_under_a_running_loop() {
 /// again.
 #[test]
 fn a_movie_s_poster_stands_until_it_plays_and_its_bar_takes_a_press() {
+    super::worker_programs::require(&super::worker_programs::MEDIA);
     let (sets, units, pictures) = pcm_stream::stream(8, 16, 16, pcm_stream::Coding::Progressive);
     let clip = pcm_stream::mp4(&sets, &units, 16, 16);
     let document = temporary("poster.pdf");
@@ -800,6 +804,7 @@ fn snapshot_drawn(app: &App) -> bool {
 /// picture of the clip is put up over it, and the controller bar is (ADR 4080).
 #[test]
 fn a_rich_media_snapshot_stands_while_the_clip_plays() {
+    super::worker_programs::require(&super::worker_programs::MEDIA);
     let (sets, units, _) = pcm_stream::stream(12, 16, 16, pcm_stream::Coding::Progressive);
     let clip = pcm_stream::mp4(&sets, &units, 16, 16);
     let document = temporary("snapshot.pdf");
@@ -841,6 +846,7 @@ fn a_rich_media_snapshot_stands_while_the_clip_plays() {
 /// under the picture.
 #[test]
 fn an_overflowing_scroll_clip_is_scrolled_by_the_wheel() {
+    super::worker_programs::require(&super::worker_programs::MEDIA);
     let (sets, units, _) = pcm_stream::stream(200, 16, 16, pcm_stream::Coding::Progressive);
     let clip = pcm_stream::mp4(&sets, &units, 16, 16);
     let document = temporary("scrolls.pdf");
@@ -878,6 +884,7 @@ fn an_overflowing_scroll_clip_is_scrolled_by_the_wheel() {
 /// written beside the document opening as a document.
 #[test]
 fn shift_a_converts_in_the_worker_and_the_file_beside_the_document_reads_back() {
+    super::worker_programs::require(&super::worker_programs::TRANSFORM);
     let directory = temporary("archive");
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).expect("a directory");

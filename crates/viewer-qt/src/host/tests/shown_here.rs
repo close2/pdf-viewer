@@ -46,6 +46,7 @@ fn a_window_of(
     count: u32,
     of: impl FnOnce(&[u8]) -> Vec<u8>,
 ) -> (Host, Vec<pdf_media_worker::video::Picture>) {
+    super::worker_programs::require(&super::worker_programs::MEDIA);
     let (sets, units, pictures) =
         pcm_stream::stream(count, 16, 16, pcm_stream::Coding::Progressive);
     let clip = pcm_stream::mp4(&sets, &units, 16, 16);

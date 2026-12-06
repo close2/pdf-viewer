@@ -93,6 +93,7 @@ fn timer_until(host: &mut Host, what: &str, done: impl Fn(&Host) -> bool) {
 /// each stop the one sounding.
 #[test]
 fn a_sound_plays_in_the_qt_window_and_escape_stops_it() {
+    super::worker_programs::require(&super::worker_programs::MEDIA);
     let document = temporary("sounding.pdf");
     let (open, record) = sounding::recording();
     let mut host = a_window(&document, Sounds::opening_with(open));
@@ -153,6 +154,7 @@ fn a_sound_plays_in_the_qt_window_and_escape_stops_it() {
 /// the helper and how to build it, in the status line and the title, and the timer stops.
 #[test]
 fn a_missing_sound_helper_is_said_in_the_qt_window() {
+    super::worker_programs::require(&super::worker_programs::MEDIA);
     let document = temporary("helperless.pdf");
     let missing = temporary("no-such-helper");
     let mut host = a_window(
@@ -186,6 +188,7 @@ fn a_missing_sound_helper_is_said_in_the_qt_window() {
 /// pause that leaves the device sounding, and a resume that opens a second device.
 #[test]
 fn a_rendition_pauses_resumes_and_stops_the_sound_in_the_qt_window() {
+    super::worker_programs::require(&super::worker_programs::MEDIA);
     let document = temporary("rendition.pdf");
     let (open, record) = sounding::recording();
     let mut host = a_window_over(

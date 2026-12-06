@@ -65,6 +65,10 @@ mod turn_tests;
 #[cfg(test)]
 mod warning_tests;
 mod wheel;
+/// The check a test makes before it spawns another package's worker program (trap 10, ADR 4750).
+#[cfg(test)]
+#[path = "../../../tools/conformance/test-support/worker_programs.rs"]
+mod worker_programs;
 
 use std::collections::VecDeque;
 use std::path::Path;

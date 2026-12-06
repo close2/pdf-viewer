@@ -57,7 +57,7 @@ run() {
     heading "$title" "$*"
     local output
     output=$("$@" 2>&1)
-    local code=$?
+    local code=$? failed=0
     # A gate that fails is named where it failed, not only in the script's exit status: a
     # non-zero exit that set `status` and printed nothing would let a reader of the printed state
     # see every gate's summary line and not the one that had failed.
@@ -70,14 +70,61 @@ run() {
         printf '  ✗ the gate exited 3: NOT JUDGED — it judged none of its figures\n'
     elif [ $code -ne 0 ]; then
         status=$code
+        failed=1
         printf '  ✗ the gate exited %s\n' "$code"
     fi
     printf '%s\n' "$output" | grep -E "$filter" || {
         printf 'no line matched %s — the gate said:\n' "$filter"
         printf '%s\n' "$output" | tail -20
         status=1
+        return 0
     }
+    # A gate that failed is also said *why*, whatever its filter keeps (ADR 4749). A filter is chosen
+    # for the summary of a run that went to its end, so a failure the gate did not turn into a summary
+    # line — a test's panic under a `test result` filter, an assertion beside a report's own lines, a
+    # build that stopped — kept the status and dropped the reason. The lines that say why are the
+    # program's own, found by their shape, and only on a failure: a green section reads as it did.
+    if [ $failed -eq 1 ]; then
+        local reasons
+        reasons=$(printf '%s\n' "$output" | grep -vE "$filter" | failure_reasons)
+        if [ -n "$reasons" ]; then
+            printf '  the gate said why:\n%s\n' "$reasons"
+        else
+            printf '  no line says why — the gate ended:\n'
+            printf '%s\n' "$output" | tail -20
+        fi
+    fi
     return 0
+}
+
+# The lines of a failed command's output that name why it failed, in the order it printed them, each
+# once, and at most `failure_reason_lines` of them (ADR 4749): a Rust panic's `panicked at` line and
+# the message lines under it, a test runner's line naming a failed test (nextest's `FAIL [`,
+# `TIMEOUT [` and the signals', libtest's `test … FAILED`), and Cargo's or rustc's `error:` line. A
+# shape and not a gate's vocabulary, because every gate here is a Rust program or Cargo, and those are
+# the three ways they say a thing went wrong when the gate's own report did not.
+failure_reason_lines=16
+failure_reasons() {
+    awk -v cap="$failure_reason_lines" '
+        function keep(line) {
+            if (seen[line]++) return
+            if (++kept <= cap) print line
+        }
+        message > 0 {
+            if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^(note: |stack backtrace:)/ || $0 ~ /panicked at /) {
+                message = 0
+            } else {
+                keep($0)
+                message--
+                next
+            }
+        }
+        /panicked at / { keep($0); message = 3; next }
+        /^[[:space:]]*(FAIL|TIMEOUT|SIGSEGV|SIGABRT|SIGBUS|SIGKILL|SIGILL|ABORT|LEAK-FAIL) +\[/ { keep($0); next }
+        /^test .* \.\.\. FAILED$/ { keep($0); next }
+        /^error(\[E[0-9]+\])?: / { keep($0); next }
+        END { if (kept > cap) printf "  … and %d more such line(s)\n", kept - cap }
+    '
 }
 
 # A corpus walk, behind the heavy-walk lock in the lane its kind takes: `walk <kind>
@@ -299,6 +346,8 @@ prose_line() {
     # The ledger gate holds more than the program-name sweep, so a failure prints what it found:
     # a line naming no program is another of the gate's problems, read before this line is.
     [ $code -ne 0 ] && printf '%s\n' "$output" | grep -E '^  §' | head -10
+    # And, as `run` does, the lines that say why a sweep failed beyond its findings (ADR 4749).
+    [ $code -ne 0 ] && printf '%s\n' "$output" | grep -vE "$filter|^  §" | failure_reasons
     return 0
 }
 

@@ -21,6 +21,11 @@ use pdf_syntax::ObjectId;
 use viewer_core::{Associated, Command, DocumentId, MediaOperation, Screen, SoundData};
 use viewer_host::sound::{DeviceFormat, Heard, Held, Played, Player, Progress, Report, Sink};
 
+/// The check before a test spawns `pdf-media-worker`, which Cargo does not build for this
+/// package's tests (trap 10, ADR 4750).
+#[path = "../../../tools/conformance/test-support/worker_programs.rs"]
+mod worker_programs;
+
 /// The frames the stand-in device says it has played of each start before it is stopped.
 const PLAYED: u64 = 2;
 
@@ -93,6 +98,7 @@ fn player() -> (Player, Arc<Mutex<Record>>, Receiver<()>) {
 
 /// [`player`] over a device that answers a pause with `reached` frames.
 fn player_reaching(reached: Option<u64>) -> (Player, Arc<Mutex<Record>>, Receiver<()>) {
+    worker_programs::require(&worker_programs::MEDIA);
     let record = Arc::new(Mutex::new(Record::default()));
     let shared = Arc::clone(&record);
     let (wake, woken) = channel();

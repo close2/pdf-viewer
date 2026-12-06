@@ -24,6 +24,11 @@ use viewer_host::sound::{
 };
 use viewer_host::{Handed, Handing, MediaFiles};
 
+/// The check before a test spawns `pdf-media-worker`, which Cargo does not build for this
+/// package's tests (trap 10, ADR 4750).
+#[path = "../../../tools/conformance/test-support/worker_programs.rs"]
+mod worker_programs;
+
 /// The device: 8000 Hz, mono, so that a sound's 8-bit `Signed` samples reach it unconverted —
 /// `0x40` as `+½` of full scale and `0xC0` as `−½` (Table 305, §13.3).
 const FORMAT: DeviceFormat = DeviceFormat {
@@ -109,6 +114,7 @@ fn record(record: &Arc<Mutex<Record>>) -> MutexGuard<'_, Record> {
 
 /// A player over the double, its record, and what wakes the test.
 fn player(device: Device) -> (Player, Arc<Mutex<Record>>, Receiver<()>) {
+    worker_programs::require(&worker_programs::MEDIA);
     let kept = Arc::new(Mutex::new(Record::default()));
     let shared = Arc::clone(&kept);
     let (wake, woken) = channel();
@@ -356,6 +362,7 @@ fn a_sound_that_does_not_play_at_once_is_held_until_resumed() {
 /// 3343) — the one key it takes.
 #[test]
 fn a_sound_action_s_parameters_reach_the_device_and_hold_the_reader() {
+    worker_programs::require(&worker_programs::MEDIA);
     let document = assembled(&[
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
@@ -438,6 +445,7 @@ fn a_sound_action_s_parameters_reach_the_device_and_hold_the_reader() {
 /// file's sixteen-bit `±½` at half its level, `±¼`.
 #[test]
 fn a_rendition_s_wave_clip_is_held_at_its_start_until_resumed() {
+    worker_programs::require(&worker_programs::MEDIA);
     // RIFF, 40 bytes of WAVE: a 16-byte fmt chunk (PCM, mono, 8000 Hz, 16000 bytes a second, a
     // two-byte block, 16 bits) and a 4-byte data chunk of 0x4000 and 0xC000, least significant
     // byte first.

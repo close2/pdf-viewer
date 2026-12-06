@@ -1258,6 +1258,10 @@ const BAR_CELLS: usize = 20;
 #[cfg(test)]
 #[path = "window/headless.rs"]
 mod headless;
+/// The check a test makes before it spawns another package's worker program (trap 10, ADR 4750).
+#[cfg(test)]
+#[path = "../../../../../tools/conformance/test-support/worker_programs.rs"]
+mod worker_programs;
 
 #[cfg(test)]
 mod tests {

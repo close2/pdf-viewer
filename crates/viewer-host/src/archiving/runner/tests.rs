@@ -69,6 +69,7 @@ fn still_running(process: u32) -> bool {
 /// window's, and its file comes back across the broker.
 #[test]
 fn a_conversion_runs_in_the_worker_and_its_file_comes_back() {
+    crate::worker_programs::require(&crate::worker_programs::TRANSFORM);
     let mut converter = Converter::new();
     let said = converter
         .start(
@@ -277,9 +278,7 @@ fn a_pass_reaches_the_window_only_at_its_commit() {
 /// keeps the transport's descriptors, so what runs after it is the worker itself.
 fn a_worker_that_leaves_a_mark(test: &str) -> (PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt as _;
-    let worker =
-        confined_transport::program_beside_executable(WORKER_PROGRAM, WORKER_PATH_VARIABLE)
-            .expect("the worker is built (`cargo build -p pdf-transform --bins`)");
+    let worker = crate::worker_programs::require(&crate::worker_programs::TRANSFORM);
     let directory =
         std::env::temp_dir().join(format!("viewer-host-runner-{}-{test}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("a directory");
@@ -354,6 +353,7 @@ fn a_waited_conversion_with_no_worker_converts_nothing_and_says_why() {
 #[test]
 fn an_encrypted_document_converts_in_the_worker_under_its_password() {
     const PASSWORD: &str = "kestrel-4554";
+    crate::worker_programs::require(&crate::worker_programs::TRANSFORM);
     let bytes = super::super::tests::encrypted(&super::super::tests::test_document(), PASSWORD);
     let converter = Converter::new();
     let refused = converter.convert_and_wait(DocumentId(1), bytes.clone().into(), asked(), None);
@@ -378,5 +378,24 @@ fn an_encrypted_document_converts_in_the_worker_under_its_password() {
             && !opened.json.as_deref().unwrap_or("").contains(PASSWORD),
         "the password is said nowhere: {:#?}",
         opened.lines
+    );
+}
+
+/// The workers `tools/conformance/test-support/worker_programs.rs` looks for are the ones the
+/// packages that build them name, so a renamed program is a failure here and never a test that
+/// waits for a program that no longer exists (ADR 4750).
+#[test]
+fn the_workers_a_test_requires_are_the_ones_their_packages_name() {
+    use crate::worker_programs::{MEDIA, TRANSFORM};
+    assert_eq!(
+        (MEDIA.program, MEDIA.variable),
+        (
+            pdf_media_worker::WORKER_PROGRAM,
+            pdf_media_worker::WORKER_PATH_VARIABLE
+        )
+    );
+    assert_eq!(
+        (TRANSFORM.program, TRANSFORM.variable),
+        (WORKER_PROGRAM, WORKER_PATH_VARIABLE)
     );
 }

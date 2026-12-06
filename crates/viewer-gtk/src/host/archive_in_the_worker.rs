@@ -17,6 +17,7 @@ fn document() -> PathBuf {
 
 #[gtk4::test]
 fn shift_a_converts_in_the_worker_and_shift_escape_ends_it() {
+    super::worker_programs::require(&super::worker_programs::TRANSFORM);
     let opening = Opening::start(
         &document(),
         None,
