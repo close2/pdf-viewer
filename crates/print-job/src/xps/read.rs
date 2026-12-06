@@ -771,7 +771,7 @@ impl<'a> PageReader<'a> {
         }
         let render = parse_matrix(element.required("RenderTransform")?)?;
         let opacity = element.attribute("Opacity").map_or(Ok(1.0), number)?;
-        let paint = Paint::Solid(self.colour(element.required("Fill")?, opacity)?);
+        let paint = self.run_paint(element, render, opacity)?;
         let unicode: Vec<u16> = element
             .attribute("UnicodeString")
             .map_or("", |text| text.strip_prefix("{}").unwrap_or(text))
@@ -808,11 +808,12 @@ impl<'a> PageReader<'a> {
             let centre = centre_of(outline, transform);
             self.glyphs.push(ReadGlyph { text, centre });
             if !outline.commands().is_empty() {
+                let paint = glyph_paint(&paint, render, transform)?;
                 out.push(Command::Fill {
                     path: Arc::clone(outline),
                     transform,
                     fill_rule: FillRule::NonZero,
-                    paint: paint.clone(),
+                    paint,
                     clip,
                     mask: None,
                     blend: BlendMode::Normal,
@@ -835,6 +836,30 @@ impl<'a> PageReader<'a> {
             ));
         }
         Ok(())
+    }
+
+    /// A run's paint as its markup states it, in the run's own space `render`: a colour in the
+    /// `Fill` attribute, or a gradient or mesh brush in the `<Glyphs.Fill>` property element, which
+    /// a glyph's fill takes into the glyph's space (ADR 4746).
+    fn run_paint(
+        &self,
+        element: &Element,
+        render: Transform,
+        opacity: f32,
+    ) -> Result<Paint, ReadError> {
+        if let Some(colour) = element.attribute("Fill") {
+            return Ok(Paint::Solid(self.colour(colour, opacity)?));
+        }
+        let fill = element
+            .child("Glyphs.Fill")
+            .ok_or_else(|| ReadError::Unexpected("a run with no fill".to_owned()))?;
+        let shading = match gradient(fill, render, opacity)? {
+            Some(shading) => shading,
+            None => self.mesh(fill, render, opacity)?.ok_or_else(|| {
+                ReadError::Unexpected("a run with a brush the writer does not make".to_owned())
+            })?,
+        };
+        Ok(Paint::Shading(Arc::new(shading)))
     }
 
     /// A canvas's `OpacityMask`, read into the list's mask table, and the canvas's other children.
@@ -1256,6 +1281,21 @@ fn gradient(
         background: None,
         anti_alias: false,
     }))
+}
+
+/// A run's `paint` ([`PageReader::run_paint`]) as the fill of one of its glyphs, drawn under
+/// `transform`: a colour as it is, a shading taken from the run's space `render` into the glyph's.
+fn glyph_paint(paint: &Paint, render: Transform, transform: Transform) -> Result<Paint, ReadError> {
+    let Paint::Shading(shading) = paint else {
+        return Ok(paint.clone());
+    };
+    let into_glyph = transform
+        .invert()
+        .ok_or_else(|| ReadError::Unexpected("a glyph under a singular transform".to_owned()))?;
+    Ok(Paint::Shading(Arc::new(Shading {
+        transform: shading.transform.then(render).then(into_glyph),
+        ..shading.as_ref().clone()
+    })))
 }
 
 /// A gradient brush's `GradientStops`, each stop's alpha times the path's `alpha`.

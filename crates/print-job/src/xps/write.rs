@@ -60,7 +60,7 @@ use super::markup::{colour, fill_rule_name, matrix, path_data};
 use super::names;
 use super::native::{self, ColourAsSrgb, ColoursSent, PageColours, ProfileParts};
 use super::passthrough::{ImageAsPng, ImagesPassed, Passed, Verdicts};
-use super::runs::{self, GlyphAsPath, GlyphsAsPaths, PageGlyphs, Run};
+use super::runs::{self, GlyphAsPath, GlyphsAsPaths, PageGlyphs, Run, RunFill};
 use super::zip::{self, Entry, ZipError};
 use crate::ticket::Ticket;
 
@@ -99,7 +99,17 @@ pub struct Options {
     /// other colour stays the oracle's sRGB. Off by default: the owner's `A1835` keeps sRGB, which
     /// is what the screen showed, unless a person asks.
     pub native_colour: bool,
+    /// Under [`Self::native_colour`], fill a glyph of a `<Glyphs>` run in section 15.2's
+    /// `ContextColor` as a `<Path>` is filled, rather than in the oracle's sRGB (ADR 4725 point 1).
+    /// Off by default, and no command line sets it: it exists for the probe that prints such a run
+    /// to read back where its colour is lost (`print-windows`' `glyph_run_probe` example, ADR
+    /// 4745), and for a consumer a printed PDF shows prints one.
+    pub context_colour_in_runs: bool,
 }
+
+/// What [`PageWriter::paint_text`] decided of a colour, for the report: the profile part it went
+/// under, why it stayed sRGB, or `None` where nothing marked it.
+type Decided = Option<Result<usize, ColourAsSrgb>>;
 
 /// A region the oracle drew because XPS markup could not state it (ADR 4427).
 #[derive(Debug, Clone, PartialEq)]
@@ -207,6 +217,7 @@ pub fn write(
             table,
             &fonts.parts,
             options.native_colour.then_some(&mut profiles),
+            options.context_colour_in_runs,
         )?;
         colours.native = colours.native.saturating_add(written.native);
         for (reason, count) in &written.as_srgb {
@@ -671,6 +682,8 @@ struct PageWriter<'a> {
     /// How many enclosing scopes compose what is written in them: group canvases below an opacity
     /// of one, and opacity masks.
     composed: usize,
+    /// [`Options::context_colour_in_runs`].
+    context_colour_in_runs: bool,
 }
 
 impl<'a> PageWriter<'a> {
@@ -681,6 +694,7 @@ impl<'a> PageWriter<'a> {
         table: PageGlyphs,
         font_parts: &'a [(String, Vec<u8>)],
         profile_parts: Option<&'a mut ProfileParts>,
+        context_colour_in_runs: bool,
     ) -> Result<WrittenPage, WriteError> {
         let first_image = image_parts.parts.len();
         let first_profile = profile_parts.as_ref().map_or(0, |parts| parts.len());
@@ -715,6 +729,7 @@ impl<'a> PageWriter<'a> {
             native: 0,
             as_srgb: Vec::new(),
             composed: 0,
+            context_colour_in_runs,
         };
         let plan = match classify::page_state(page.list) {
             Some(construct) => Err(construct),
@@ -1055,12 +1070,14 @@ impl<'a> PageWriter<'a> {
         let glyph = self.table.glyph_of(command, false);
         if let Some(glyph) = glyph.as_ref()
             && stack.as_slice() == chain.as_slice()
-            && self.run.is_some()
+            && let Some(space) = self.run.as_ref().and_then(Run::space)
+            && let Some((fill, alpha, colour)) = self.run_fill(command, space)
         {
             let scale = f64::from(self.target.transform.max_stretch());
-            let (fill, colour) = self.paint_text(command, true);
             if let Some(run) = self.run.as_mut()
-                && run.extend(glyph.clone(), command, &fill, scale).is_ok()
+                && run
+                    .extend(glyph.clone(), command, (&fill, alpha), scale)
+                    .is_ok()
             {
                 self.note_colour(colour);
                 return Ok(());
@@ -1077,13 +1094,15 @@ impl<'a> PageWriter<'a> {
             self.open_clip(link.written)?;
             stack.push(*link);
         }
-        if let Some(glyph) = glyph {
-            let (fill, colour) = self.paint_text(command, true);
-            if let Some(run) = Run::start(glyph, command, fill) {
-                self.note_colour(colour);
-                self.run = Some(run);
-                return Ok(());
-            }
+        if let Some(glyph) = glyph
+            && let Command::Fill { transform, .. } = command
+            && let Some((_, space)) = runs::run_space(*transform)
+            && let Some((fill, alpha, colour)) = self.run_fill(command, space)
+            && let Some(run) = Run::start(glyph, command, fill, alpha)
+        {
+            self.note_colour(colour);
+            self.run = Some(run);
+            return Ok(());
         }
         if let Command::Group {
             commands,
@@ -1147,7 +1166,10 @@ impl<'a> PageWriter<'a> {
         };
         let reference = names::reference(&self.part_name(), part);
         self.out.push_str(&run.markup(&reference));
-        self.elements = self.elements.saturating_add(1);
+        self.elements = self
+            .elements
+            .saturating_add(1)
+            .saturating_add(run.brush_elements());
         self.in_runs = self.in_runs.saturating_add(run.len());
         self.fonts.insert(run.font());
     }
@@ -1254,9 +1276,9 @@ impl<'a> PageWriter<'a> {
                 let data = self.data(path, *fill_rule, Some(*fill_rule));
                 let _ = write!(self.out, "<Path Data=\"{data}\"");
                 self.opacity_and_transform(brush.alpha, *transform);
-                self.out.push('>');
+                self.out.push_str("><Path.Fill>");
                 self.out.push_str(&brush.markup);
-                self.out.push_str("</Path>");
+                self.out.push_str("</Path.Fill></Path>");
                 self.elements = self.elements.saturating_add(brush.elements);
             }
             Command::Stroke {
@@ -1323,8 +1345,9 @@ impl<'a> PageWriter<'a> {
 
     /// A solid command's colour as markup: section 15.2's `ContextColor` under the document's own
     /// profile where [`super::native`] finds it qualifies and the command is not the glyph of a
-    /// run (`in_run`; ADR 4725), else the oracle's sRGB. Beside it, what the job's report counts
-    /// once the colour is written ([`PageWriter::note_colour`]).
+    /// run (`in_run`; ADR 4725) where the job did not ask for runs in it too
+    /// ([`Options::context_colour_in_runs`]), else the oracle's sRGB. Beside it, what the job's
+    /// report counts once the colour is written ([`PageWriter::note_colour`]).
     fn paint_text(
         &mut self,
         command: &Command,
@@ -1355,7 +1378,7 @@ impl<'a> PageWriter<'a> {
             if self.composed > 0 {
                 return Err(ColourAsSrgb::Composed);
             }
-            if in_run {
+            if in_run && !self.context_colour_in_runs {
                 return Err(ColourAsSrgb::GlyphRun);
             }
             let part = parts.part_of(mark)?;
@@ -1376,6 +1399,45 @@ impl<'a> PageWriter<'a> {
                 )
             }
             Err(reason) => (srgb, Some(Err(reason))),
+        }
+    }
+
+    /// How a glyph fill `command` is stated as the fill of a run drawn in `space`
+    /// ([`runs::run_space`]): a solid colour as [`PageWriter::paint_text`] writes it, with what the
+    /// report counts of it; a shading as the brush a `<Path>` takes (ADR 4509), moved into the
+    /// run's space, since section 12.2 lets a run take any brush (ADR 4746). Beside each, the
+    /// run's `Opacity`. `None` where the shading has no brush, and the glyph stays a path.
+    fn run_fill(&mut self, command: &Command, space: Transform) -> Option<(RunFill, f32, Decided)> {
+        let Command::Fill {
+            transform, paint, ..
+        } = command
+        else {
+            return None;
+        };
+        match paint {
+            Paint::Solid(color) => {
+                let (fill, decided) = self.paint_text(command, true);
+                Some((RunFill::Colour(fill), color.a, decided))
+            }
+            Paint::Shading(shading) => {
+                // The shading maps its own space into the glyph's outline space; the brush is
+                // stated in the run's, the same marks seen from the run's `RenderTransform`.
+                let into_run = shading.transform.then(*transform).then(space.invert()?);
+                let moved = pdf_render::Shading {
+                    transform: into_run,
+                    ..shading.as_ref().clone()
+                };
+                let brush = super::gradient::brush(&moved, space, self.target.transform).ok()?;
+                Some((
+                    RunFill::Brush {
+                        markup: brush.markup,
+                        elements: brush.elements,
+                    },
+                    brush.alpha,
+                    None,
+                ))
+            }
+            _ => None,
         }
     }
 

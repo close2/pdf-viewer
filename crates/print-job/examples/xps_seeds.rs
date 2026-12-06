@@ -224,6 +224,7 @@ fn jpeg_seed() -> Vec<u8> {
         &xps::Options {
             jpeg_passthrough: true,
             native_colour: false,
+            context_colour_in_runs: false,
         },
     )
     .expect("the page writes");

@@ -267,15 +267,20 @@ fn a_mesh_shading_prints_as_brushes_and_no_region() {
 /// `ICCBased` colour, where glyph `a`'s one fill is a glyph a run carries (ADR 4570) and so is kept
 /// in sRGB, while `b`'s two fills are `<Path>` elements and keep the profile; and a line filled with
 /// a shading pattern, which is no marked colour at all, so nothing goes under a profile and the
-/// writer keeps nothing back. Each is written, with the text its runs carry.
+/// writer keeps nothing back, while its runs take the gradient brush section 12.2 lets a run take
+/// (ADR 4746). Each is written, with the text its runs carry.
 #[test]
 fn a_type3_line_keeps_its_profile_and_a_pattern_line_sends_none() {
     for (name, bytes, line_text, expected) in [
         // "aab": the two `a`s in a run, which carries their text, `b`'s two fills as paths.
         ("Type 3", fixtures::type3_iccbased(), "aa", (2, 2)),
-        // A pattern fill is no glyph a run carries (`print_job::xps::runs`), so the line is its
-        // marks alone.
-        ("pattern", fixtures::pattern_text(), "", (0, 0)),
+        // A pattern's gradient is a brush a run takes, so the whole line is text.
+        (
+            "pattern",
+            fixtures::pattern_text(),
+            fixtures::ICC_LINE,
+            (0, 0),
+        ),
     ] {
         let mut native = job(bytes, None);
         native.set_native_colour(true);
@@ -305,7 +310,12 @@ fn a_type3_line_keeps_its_profile_and_a_pattern_line_sends_none() {
             .iter()
             .map(|glyph| glyph.text.as_str())
             .collect();
-        assert_eq!(text, line_text, "{name}: the text the runs carry");
+        // A space has no outline to fill, so no run carries it (as `quorra_print`'s tests read).
+        assert_eq!(
+            text,
+            line_text.replace(' ', ""),
+            "{name}: the text the runs carry"
+        );
         assert!(
             !pages[0].list.commands().is_empty(),
             "{name}: the line's marks are written"

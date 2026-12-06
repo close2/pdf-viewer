@@ -2,7 +2,7 @@
 //! Print to PDF" made of `quorra-print`'s job, both read by this tree, compared.
 //!
 //! ```text
-//! cargo run -p print-windows --example printed_check -- <original.pdf> <printed.pdf> [COPIES]
+//! cargo run -p print-windows --example printed_check -- <original.pdf> <printed.pdf> [COPIES [TEXT]]
 //! ```
 //!
 //! `COPIES` is the count the job printed, which its report's `copies:` line states — 1 where the
@@ -11,9 +11,12 @@
 //! that many times as many; a document's `/NumCopies` printed by a job that was not given it is a failure
 //! here, not a pass.
 //!
+//! `TEXT`, where given, is a line the original sets, which the printed page's text must hold,
+//! white space aside: text the package wrote as glyph runs that the print kept as text (ADR 4746).
+//!
 //! Prints each figure, and exits 1 naming each failure: a page count other than the copies of the
 //! original's, a page size more than a point from the original's, a text field value the original
-//! printed and the printed page's text lacks, an image on the printed page where the package held none, structural
+//! printed and the printed page's text lacks, a `TEXT` it lacks, an image on the printed page where the package held none, structural
 //! similarity at 72 dpi below [`SIMILAR`], or a marked fill (an `ICCBased` colour, or a `DeviceCMYK`
 //! one under its output intent's profile) whose centre printed more than [`COLOUR_BOUND`] levels
 //! from the original's.
@@ -93,19 +96,19 @@ fn read(path: &str) -> Read {
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let (original, printed, copies) = match arguments.as_slice() {
-        [original, printed] => (original, printed, 1),
-        [original, printed, copies] => (
-            original,
-            printed,
-            copies
-                .parse::<usize>()
-                .ok()
-                .filter(|copies| *copies > 0)
-                .expect("COPIES is a whole number of at least one"),
-        ),
-        _ => panic!("usage: printed_check <original.pdf> <printed.pdf> [COPIES]"),
+    let usage = "usage: printed_check <original.pdf> <printed.pdf> [COPIES [TEXT]]";
+    let (original, printed, rest) = match arguments.as_slice() {
+        [original, printed, rest @ ..] if rest.len() <= 2 => (original, printed, rest),
+        _ => panic!("{usage}"),
     };
+    let copies = rest.first().map_or(1, |copies| {
+        copies
+            .parse::<usize>()
+            .ok()
+            .filter(|copies| *copies > 0)
+            .expect("COPIES is a whole number of at least one")
+    });
+    let line = rest.get(1);
     let original = read(original);
     let printed = read(printed);
     let mut failures = Vec::new();
@@ -130,6 +133,13 @@ fn main() {
     let compact = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
     let text = compact(&printed.text);
     println!("printed text: {:?}", printed.text);
+    if let Some(line) = line {
+        let found = text.contains(&compact(line));
+        println!("line {line:?} found {found}");
+        if !found {
+            failures.push(format!("the line {line:?} is not in the printed text"));
+        }
+    }
     for field in &original.page.fields {
         if field.is_text && !field.printed.is_empty() {
             let found = text.contains(&compact(&field.printed));

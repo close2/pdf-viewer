@@ -5,15 +5,21 @@
 //!
 //! The list holds glyphs as fills of shared outlines; the interpretation's side table
 //! ([`GlyphMark`]) says which fill is which glyph, by the outline's `Arc` and the fill's transform.
-//! A fill the table names, painted in a solid colour with no soft mask and the nonzero rule
-//! (§9.2.3's glyph fill), with an invertible transform and an outline the font holds
+//! A fill the table names, painted in a solid colour or a shading with no soft mask and the
+//! nonzero rule (§9.2.3's glyph fill), with an invertible transform and an outline the font holds
 //! (`font::carried`), is a glyph of a run; any other fill — a Type 3 glyph's own commands, a
-//! glyph filled with a pattern or under a mask, an outline the format does not hold — stays the
+//! glyph under a mask, an outline the format does not hold, a shading no brush states — stays the
 //! path it was, and [`GlyphsAsPaths`] counts it by reason (ADR 4480).
+//!
+//! A solid colour is the run's `Fill` attribute. A shading is the brush a `<Path>` filled with it
+//! takes (ADR 4509), in the run's `<Glyphs.Fill>`: section 12.2 says "The Fill property specifies
+//! the brush that fills a glyph. Any brush can be used." The brush is stated in the run's own
+//! space, `RenderTransform`'s (`run_space`), and a glyph joins a run only where its brush, so
+//! stated, is the run's to the byte (ADR 4746).
 //!
 //! # How a run places its glyphs
 //!
-//! A run is consecutive glyph fills of one font, colour and clip chain whose transforms share
+//! A run is consecutive glyph fills of one font, fill and clip chain whose transforms share
 //! their linear part `A` and whose origins lie along `A`'s x axis in increasing order. Its
 //! `RenderTransform` is `A` with y flipped (a font's y axis points up and section 12.1's down),
 //! divided by `FontRenderingEmSize`, which is the power of two nearest `A`'s scale so that the
@@ -57,8 +63,8 @@ pub enum GlyphAsPath {
     OutlineNotCarried,
     /// Its font already holds 65 535 glyphs, the OpenType `maxp` table's most.
     FontFull,
-    /// Its fill is not a glyph fill section 12.1 states: a pattern or shading paint, a soft
-    /// mask, a singular transform, or a fill no command of the written list carries (one inside an
+    /// Its fill is not a glyph fill section 12.1 states: a soft mask, a singular transform, a
+    /// shading no brush states, or a fill no command of the written list carries (one inside an
     /// oracle's region, or one the interpretation wrapped into something else).
     NotAGlyphFill,
 }
@@ -105,7 +111,7 @@ impl PageGlyphs {
             path,
             transform,
             fill_rule: FillRule::NonZero,
-            paint: Paint::Solid(_),
+            paint: Paint::Solid(_) | Paint::Shading(_),
             mask: None,
             ..
         } = command
@@ -246,6 +252,23 @@ fn guid(font: &[u8], place: usize) -> [u8; 16] {
     out
 }
 
+/// How a run is filled: by section 12.1's `Fill` attribute, or by a brush in the `<Glyphs.Fill>`
+/// property element, of which section 12.2 says "The Fill property specifies the brush that fills
+/// a glyph. Any brush can be used." (ADR 4746).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RunFill {
+    /// The attribute's text: a colour, `#AARRGGBB` or `ContextColor`.
+    Colour(String),
+    /// A brush's markup in the run's own coordinate space ([`run_space`]), and the elements it
+    /// adds to the page's count.
+    Brush {
+        /// The brush element.
+        markup: String,
+        /// Its elements, the brush's own included.
+        elements: usize,
+    },
+}
+
 /// A run being gathered.
 #[derive(Debug)]
 pub(crate) struct Run {
@@ -253,7 +276,7 @@ pub(crate) struct Run {
     linear: [f32; 4],
     origin: [f64; 2],
     em: f64,
-    fill: String,
+    fill: RunFill,
     alpha: f32,
     has_text: bool,
     /// Each glyph: its index, its origin along the baseline in ems, its readback.
@@ -279,21 +302,47 @@ fn xml_safe(text: &str) -> bool {
     })
 }
 
+/// The coordinate space a run begun by a glyph under `transform` is drawn in: its
+/// `FontRenderingEmSize` and its `RenderTransform`, which is `transform`'s linear part with y
+/// flipped and divided by the em size, at `transform`'s offset. A brush a run is filled with is
+/// stated in this space (section 13: "All brushes are defined relative to a coordinate space").
+pub(crate) fn run_space(transform: Transform) -> Option<(f64, Transform)> {
+    let linear = [transform.a, transform.b, transform.c, transform.d];
+    let em = em_size(linear)?;
+    // `em` is a power of two, so each quotient is exact.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a power of two between 2^-60 and 2^60, exact in f32"
+    )]
+    let em32 = em as f32;
+    let [m11, m12, m21, m22] = linear;
+    Some((
+        em,
+        Transform::new(
+            m11 / em32,
+            m12 / em32,
+            -m21 / em32,
+            -m22 / em32,
+            transform.e,
+            transform.f,
+        ),
+    ))
+}
+
 impl Run {
-    /// A run of `glyph`, filled by `command`.
-    /// `fill` is the `Fill` attribute the writer states the command's colour as.
-    pub(crate) fn start(glyph: GlyphUse, command: &Command, fill: String) -> Option<Self> {
-        let Command::Fill {
-            transform,
-            paint: Paint::Solid(color),
-            ..
-        } = command
-        else {
+    /// A run of `glyph`, filled by `command`: `fill` is how the writer states the command's paint
+    /// in the run's space ([`run_space`]), and `alpha` the run's `Opacity`.
+    pub(crate) fn start(
+        glyph: GlyphUse,
+        command: &Command,
+        fill: RunFill,
+        alpha: f32,
+    ) -> Option<Self> {
+        let Command::Fill { transform, .. } = command else {
             return None;
         };
         let linear = [transform.a, transform.b, transform.c, transform.d];
         let em = em_size(linear)?;
-        let alpha = color.a;
         let text = if xml_safe(&glyph.text) {
             glyph.text
         } else {
@@ -311,20 +360,16 @@ impl Run {
         })
     }
 
-    /// Adds `glyph` filled by `command` where it continues this run; else hands it back.
+    /// Adds `glyph` filled by `command` where it continues this run; else hands it back. `fill`
+    /// and `alpha` are the command's paint stated in this run's space ([`Self::space`]).
     pub(crate) fn extend(
         &mut self,
         glyph: GlyphUse,
         command: &Command,
-        fill: &str,
+        (fill, alpha): (&RunFill, f32),
         device_scale: f64,
     ) -> Result<(), GlyphUse> {
-        let Command::Fill {
-            transform,
-            paint: Paint::Solid(color),
-            ..
-        } = command
-        else {
+        let Command::Fill { transform, .. } = command else {
             return Err(glyph);
         };
         let text = if xml_safe(&glyph.text) {
@@ -335,8 +380,8 @@ impl Run {
         if glyph.font != self.font
             || [transform.a, transform.b, transform.c, transform.d].map(f32::to_bits)
                 != self.linear.map(f32::to_bits)
-            || fill != self.fill
-            || color.a.to_bits() != self.alpha.to_bits()
+            || *fill != self.fill
+            || alpha.to_bits() != self.alpha.to_bits()
             || (!self.has_text && !text.is_empty())
         {
             return Err(glyph);
@@ -362,6 +407,25 @@ impl Run {
         Ok(())
     }
 
+    /// The space the run is drawn in, [`run_space`] of its first glyph.
+    pub(crate) fn space(&self) -> Option<Transform> {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the list's own f32 translation, widened and narrowed"
+        )]
+        let origin = self.origin.map(|at| at as f32);
+        let [m11, m12, m21, m22] = self.linear;
+        run_space(Transform::new(m11, m12, m21, m22, origin[0], origin[1])).map(|(_, space)| space)
+    }
+
+    /// The elements the run's brush adds to the page's count beside the run's own.
+    pub(crate) fn brush_elements(&self) -> usize {
+        match &self.fill {
+            RunFill::Colour(_) => 0,
+            RunFill::Brush { elements, .. } => *elements,
+        }
+    }
+
     /// How many glyphs the run holds.
     pub(crate) fn len(&self) -> usize {
         self.glyphs.len()
@@ -375,28 +439,10 @@ impl Run {
     /// The run as a `<Glyphs>` element whose `FontUri` is `font_reference`, the font part's
     /// relative-path reference from the page (`names::reference`).
     pub(crate) fn markup(&self, font_reference: &str) -> String {
-        let [m11, m12, m21, m22] = self.linear;
-        // `em` is a power of two, so each quotient is exact.
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "an f32 divided by a power of two, exact in f32"
-        )]
-        let em32 = self.em as f32;
-        // The origin is the list's own `f32` offset, widened when the run began and narrowed
-        // back here without change.
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "the list's own f32 translation, widened and narrowed"
-        )]
-        let (e, f) = (self.origin[0] as f32, self.origin[1] as f32);
-        let render = matrix(Transform::new(
-            m11 / em32,
-            m12 / em32,
-            -m21 / em32,
-            -m22 / em32,
-            e,
-            f,
-        ));
+        // The run began only where its first glyph's transform has a space, and this is that
+        // transform again: the linear part kept, the origin its own `f32` offset widened when the
+        // run began and narrowed back without change.
+        let render = matrix(self.space().unwrap_or(Transform::IDENTITY));
         let mut indices = String::new();
         let mut unicode = String::new();
         let mut clusters: Vec<(usize, usize)> = Vec::new();
@@ -433,9 +479,12 @@ impl Run {
         }
         let mut out = format!(
             "<Glyphs FontUri=\"{font_reference}\" FontRenderingEmSize=\"{}\" OriginX=\"0\" OriginY=\"0\" \
-             RenderTransform=\"{render}\" Fill=\"{}\"",
-            self.em, self.fill
+             RenderTransform=\"{render}\"",
+            self.em
         );
+        if let RunFill::Colour(colour) = &self.fill {
+            let _ = write!(out, " Fill=\"{colour}\"");
+        }
         if self.alpha < 1.0 {
             let _ = write!(out, " Opacity=\"{}\"", self.alpha);
         }
@@ -447,7 +496,13 @@ impl Run {
             escape_into(&mut out, &unicode);
             out.push('"');
         }
-        let _ = write!(out, " Indices=\"{indices}\"/>");
+        let _ = write!(out, " Indices=\"{indices}\"");
+        match &self.fill {
+            RunFill::Colour(_) => out.push_str("/>"),
+            RunFill::Brush { markup, .. } => {
+                let _ = write!(out, "><Glyphs.Fill>{markup}</Glyphs.Fill></Glyphs>");
+            }
+        }
         out
     }
 }

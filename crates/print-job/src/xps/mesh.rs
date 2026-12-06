@@ -114,10 +114,9 @@ pub(crate) fn brush(
     }
     let box_ = format!("{x0},{y0},{width},{height}");
     let markup = format!(
-        "<Path.Fill><VisualBrush Viewbox=\"{box_}\" ViewboxUnits=\"Absolute\" Viewport=\"{box_}\" \
+        "<VisualBrush Viewbox=\"{box_}\" ViewboxUnits=\"Absolute\" Viewport=\"{box_}\" \
          ViewportUnits=\"Absolute\" TileMode=\"None\"><VisualBrush.Visual>\
-         <Canvas RenderOptions.EdgeMode=\"Aliased\">{}</Canvas></VisualBrush.Visual></VisualBrush>\
-         </Path.Fill>",
+         <Canvas RenderOptions.EdgeMode=\"Aliased\">{}</Canvas></VisualBrush.Visual></VisualBrush>",
         canvas.out
     );
     Ok(Brush {

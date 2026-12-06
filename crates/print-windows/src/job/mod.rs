@@ -242,6 +242,7 @@ struct Settings {
     dpi: Option<f32>,
     jpeg_passthrough: bool,
     native_colour: bool,
+    context_colour_in_runs: bool,
     level: Option<Level>,
     wait: Option<Duration>,
     output: Output,
@@ -364,6 +365,15 @@ impl PrintJob {
     /// profile rather than as the screen's sRGB (ADRs 4618 and 4619): off unless a person asks.
     pub fn set_native_colour(&mut self, native: bool) {
         self.settings.native_colour = native;
+    }
+
+    /// Under native colour, whether a glyph run's colour goes under its profile as a path's does,
+    /// rather than as the oracle's sRGB ADR 4725 keeps it in
+    /// ([`print_job::xps::Options::context_colour_in_runs`]). No option of `quorra-print` and no
+    /// setter of the C ABI reaches it: it is the `glyph_run_probe` example's, which prints such a
+    /// run so that the printed PDF says where its colour is lost (ADR 4745).
+    pub fn set_context_colour_in_runs(&mut self, keep: bool) {
+        self.settings.context_colour_in_runs = keep;
     }
 
     /// The reader's level for Table 22's bits 3 and 12 and for ADR 4337's losses; `None` where

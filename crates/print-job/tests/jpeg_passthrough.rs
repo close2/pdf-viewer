@@ -103,6 +103,7 @@ fn write(list: &DisplayList, marks: &[ImageMark], jpeg_passthrough: bool) -> (Wr
         &Options {
             jpeg_passthrough,
             native_colour: false,
+            context_colour_in_runs: false,
         },
     )
     .expect("the page writes");

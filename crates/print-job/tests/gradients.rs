@@ -431,3 +431,95 @@ fn a_repeated_image_is_encoded_once() {
         assert!(compared.within_bound(), "{compared:?}");
     }
 }
+
+/// A line of glyphs filled with a shading pattern (§8.7.3.3: the pattern's space is fixed to the
+/// page, so each glyph's shading transform is the pattern's seen from that glyph's outline space),
+/// written as glyph runs whose `<Glyphs.Fill>` holds the gradient brush a `<Path>` takes — section
+/// 12.2: "The Fill property specifies the brush that fills a glyph. Any brush can be used." (ADR
+/// 4746). Every glyph goes into a run, the runs carry the line's text, and the page reads back
+/// within the level, for an axial and a radial shading alike.
+#[test]
+fn glyphs_filled_with_a_shading_pattern_are_runs_that_keep_their_text() {
+    let mut outline = Path::new();
+    for (x0, y0, x1, y1) in [(0.05, 0.0, 0.6, 0.7), (0.15, 0.1, 0.5, 0.6)] {
+        outline.push(PathCommand::MoveTo(Point::new(x0, y0)));
+        outline.push(PathCommand::LineTo(Point::new(x1, y0)));
+        outline.push(PathCommand::LineTo(Point::new(x1, y1)));
+        outline.push(PathCommand::LineTo(Point::new(x0, y1)));
+        outline.push(PathCommand::Close);
+    }
+    let outline = Arc::new(outline);
+    let axial = ShadingKind::Axial {
+        start: Point::new(20.0, 0.0),
+        end: Point::new(70.0, 0.0),
+        ramp: three(1.0),
+        extend: (true, true),
+    };
+    let radial = ShadingKind::Radial {
+        start: Point::new(40.0, 70.0),
+        start_radius: 0.0,
+        end: Point::new(45.0, 70.0),
+        end_radius: 40.0,
+        ramp: three(0.8),
+        extend: (true, true),
+    };
+    for kind in [axial, radial] {
+        let kind = Arc::new(kind);
+        let mut list = page();
+        let mut glyphs = Vec::new();
+        for ((code, x), text) in (0_u32..).zip([20.0, 36.0, 52.0]).zip(["Q", "u", "o"]) {
+            let transform = Transform::new(24.0, 0.0, 0.0, 24.0, x, 60.0);
+            let seen_from_glyph = transform.invert().expect("a glyph's transform inverts");
+            list.push(fill_under(
+                outline.as_ref().clone(),
+                transform,
+                Paint::Shading(Arc::new(Shading {
+                    kind: Arc::clone(&kind),
+                    transform: seen_from_glyph,
+                    background: None,
+                    anti_alias: false,
+                })),
+            ));
+            let Some(Command::Fill { path, .. }) = list.commands().last() else {
+                unreachable!("the fill was just pushed");
+            };
+            glyphs.push(pdf_render::GlyphMark {
+                outline: Arc::clone(path),
+                transform,
+                font: 7,
+                code,
+                advance: 0.66,
+                text: text.to_owned(),
+            });
+        }
+        let page_to_write = PageToWrite {
+            list: &list,
+            target: target(&list),
+            glyphs: &glyphs,
+            images: &[],
+            colours: &[],
+        };
+        let written = xps::write(
+            &[page_to_write],
+            &Ticket::default(),
+            &xps::Options::default(),
+        )
+        .expect("the job writes");
+        assert!(written.fallbacks.is_empty(), "{:?}", written.fallbacks);
+        assert_eq!(written.glyphs.in_runs, 3, "{:?}", written.glyphs);
+        assert!(written.glyphs.as_paths.is_empty(), "{:?}", written.glyphs);
+        let pages =
+            xps::read_pages(&written.package, &Limits::default()).expect("the package reads back");
+        let text: String = pages[0]
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.text.as_str())
+            .collect();
+        assert_eq!(text, "Quo", "the runs carry the line's text");
+        let read = xps::read(&written.package, &Limits::default()).expect("the package reads");
+        let compared = check::read_back(&list, &read[0], target(&list)).expect("both draw");
+        assert!(compared.within_bound(), "{compared:?}");
+        assert!(compared.keeps_every_mark(), "{compared:?}");
+        assert!(compared.inked > 0, "the fixture drew something");
+    }
+}

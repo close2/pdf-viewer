@@ -700,6 +700,7 @@ fn package(
         &print_job::xps::Options {
             jpeg_passthrough: settings.jpeg_passthrough,
             native_colour: settings.native_colour,
+            context_colour_in_runs: settings.context_colour_in_runs,
         },
     )
     .map_err(|error| {

@@ -65,10 +65,11 @@ pub(crate) const STOP_TOLERANCE: f32 = 0.25 / 255.0;
 /// ECMA-388 section 18.2's Table 18–1: "Gradient stops per gradient brush", 100.
 pub(crate) const MOST_STOPS: usize = 100;
 
-/// A gradient brush as markup, and the alpha its path carries as `Opacity`.
+/// A gradient brush as markup, and the alpha the element it fills carries as `Opacity`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Brush {
-    /// The `<Path.Fill>` property element.
+    /// The brush element, which the writer puts in the `<Path.Fill>` or `<Glyphs.Fill>` property
+    /// element of what it fills.
     pub(crate) markup: String,
     /// The ramp's one alpha.
     pub(crate) alpha: f32,
@@ -156,13 +157,13 @@ fn axial(
     }
     let (stops, alpha) = stops(ramp, (0.0, 1.0), extend, false)?;
     let mut markup = format!(
-        "<Path.Fill><LinearGradientBrush MappingMode=\"Absolute\" StartPoint=\"{},{}\" \
+        "<LinearGradientBrush MappingMode=\"Absolute\" StartPoint=\"{},{}\" \
          EndPoint=\"{},{}\" SpreadMethod=\"Pad\" ColorInterpolationMode=\"SRgbLinearInterpolation\">\
          <LinearGradientBrush.GradientStops>",
         from.x, from.y, to.x, to.y
     );
     write_stops(&mut markup, &stops);
-    markup.push_str("</LinearGradientBrush.GradientStops></LinearGradientBrush></Path.Fill>");
+    markup.push_str("</LinearGradientBrush.GradientStops></LinearGradientBrush>");
     Ok(Brush {
         markup,
         alpha,
@@ -214,7 +215,7 @@ fn radial(
         inner > 0.0,
     )?;
     let mut markup = format!(
-        "<Path.Fill><RadialGradientBrush MappingMode=\"Absolute\" Center=\"{},{}\" \
+        "<RadialGradientBrush MappingMode=\"Absolute\" Center=\"{},{}\" \
          GradientOrigin=\"{},{}\" RadiusX=\"{large_radius}\" RadiusY=\"{large_radius}\" \
          SpreadMethod=\"Pad\" ColorInterpolationMode=\"SRgbLinearInterpolation\"",
         large.x, large.y, origin.x, origin.y
@@ -224,7 +225,7 @@ fn radial(
     }
     markup.push_str("><RadialGradientBrush.GradientStops>");
     write_stops(&mut markup, &stops);
-    markup.push_str("</RadialGradientBrush.GradientStops></RadialGradientBrush></Path.Fill>");
+    markup.push_str("</RadialGradientBrush.GradientStops></RadialGradientBrush>");
     Ok(Brush {
         markup,
         alpha,

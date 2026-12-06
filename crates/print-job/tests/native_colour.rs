@@ -102,6 +102,7 @@ fn write(list: &DisplayList, colours: &[ColourMark], native_colour: bool) -> Wri
         &xps::Options {
             jpeg_passthrough: false,
             native_colour,
+            context_colour_in_runs: false,
         },
     )
     .expect("the page writes")
@@ -428,6 +429,7 @@ fn write_text(
     list: &DisplayList,
     glyphs: &[pdf_render::GlyphMark],
     colours: &[ColourMark],
+    context_colour_in_runs: bool,
 ) -> Written {
     xps::write(
         &[PageToWrite {
@@ -441,6 +443,7 @@ fn write_text(
         &xps::Options {
             jpeg_passthrough: false,
             native_colour: true,
+            context_colour_in_runs,
         },
     )
     .expect("the page writes")
@@ -462,7 +465,7 @@ fn a_glyph_run_in_a_marked_colour_is_filled_in_srgb_and_its_path_neighbour_is_no
         (&cmyk, &[0.0, 0.0, 0.0, 1.0][..], true),
     ] {
         let (list, glyphs, colours) = text_page(profile, values, output_intent);
-        let written = write_text(&list, &glyphs, &colours);
+        let written = write_text(&list, &glyphs, &colours, false);
         let text = text_of(&written);
         assert_eq!(text.matches("<Glyphs").count(), 1, "one run: {text}");
         let run = text
@@ -497,4 +500,37 @@ fn a_glyph_run_in_a_marked_colour_is_filled_in_srgb_and_its_path_neighbour_is_no
         assert!(compared.within_bound(), "{compared:?}");
         assert!(compared.keeps_every_mark(), "{compared:?}");
     }
+}
+
+/// ADR 4745's probe: a job that asks for `ContextColor` in runs too gets the markup ADR 4725 keeps
+/// back — the run's `Fill` is byte for byte the path's, under the same profile part — and nothing is
+/// counted as kept in sRGB. The package reads back within check 3's bound, so whatever a consumer
+/// prints of it is the consumer's reading of section 15.2, not a different page.
+#[test]
+fn a_probe_asking_for_context_colour_in_runs_gets_the_paths_fill_in_the_run() {
+    let rgb: Arc<[u8]> = Arc::from(SRGB2014);
+    let (list, glyphs, colours) = text_page(&rgb, &[0.1, 0.5, 0.2], false);
+    let written = write_text(&list, &glyphs, &colours, true);
+    let text = text_of(&written);
+    let run = text
+        .split("<Glyphs")
+        .nth(1)
+        .and_then(|tail| tail.split("/>").next())
+        .expect("the run's attributes");
+    assert!(
+        run.contains("Fill=\"ContextColor ../Metadata/0.icc 1,"),
+        "the run keeps its profile: {run}"
+    );
+    assert_eq!(
+        text.matches("Fill=\"ContextColor ../Metadata/0.icc 1,")
+            .count(),
+        2,
+        "the run's and the path's: {text}"
+    );
+    assert_eq!(written.colours.native, 4, "{:?}", written.colours);
+    assert!(written.colours.as_srgb.is_empty(), "{:?}", written.colours);
+    let read = xps::read(&written.package, &Limits::default()).expect("the package reads back");
+    let compared = check::read_back(&list, &read[0], target(&list)).expect("both draw");
+    assert!(compared.within_bound(), "{compared:?}");
+    assert!(compared.keeps_every_mark(), "{compared:?}");
 }
