@@ -1,5 +1,0 @@
-@startebnf "PDF Generation Number"
-
-PDF_Generation_Number = "0" | "1 - 9", [{"0 - 9"}-] ;
-
-@endebnf

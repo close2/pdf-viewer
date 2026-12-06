@@ -1,3 +1,0 @@
-@startebnf
-PDF_RealObject = [ ( "+" | "-" ) ], ((".", {DecimalDigit}-) | ({DecimalDigit}-, ".", {DecimalDigit}));
-@endebnf
