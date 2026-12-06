@@ -170,11 +170,21 @@ pub struct Config {
     /// manager survives. Past this the listing is refused by name rather than truncated, because
     /// a truncated directory is a wrong answer that looks like a right one.
     pub max_entries: usize,
+    /// The language the person types in, as the host knows it: a BCP 47 language tag such as
+    /// `en-US`, or `None` where the host has no such setting.
+    ///
+    /// Text a write puts into the file — the title `meta/info.json` states — has a language that
+    /// only the person who typed it knows, and ISO 14289's claim asks for it (ADR 4603). So it
+    /// comes from the host's own setting for what its person types, never from the document's
+    /// text and never from the machine's locale, and with `None` nothing is stated and a write
+    /// into a document claiming ISO 14289 takes the claim with it by name.
+    pub language: Option<String>,
 }
 
 impl Default for Config {
     /// 64 MiB of cache, the transform seam's own budget, restrictions off, both resolutions,
-    /// 512 MiB of one write in flight and 1 GiB of all of them, and 65 536 entries a directory.
+    /// 512 MiB of one write in flight and 1 GiB of all of them, 65 536 entries a directory, and
+    /// no language stated.
     ///
     /// The cache figure is a stated choice rather than a measurement: it is a few pages of a
     /// large document at 300 dpi, which is the working set a `cp -r` of one directory has. A
@@ -188,6 +198,7 @@ impl Default for Config {
             max_staged_bytes: 512 << 20,
             max_staged_total: 1 << 30,
             max_entries: 1 << 16,
+            language: None,
         }
     }
 }

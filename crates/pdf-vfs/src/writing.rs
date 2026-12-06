@@ -415,7 +415,7 @@ impl Vfs {
         if let Some(ordinal) = supersedes {
             steps.push(Query::Detach { ordinal });
         }
-        steps.push(target.query(bytes));
+        steps.push(target.query(bytes, self.config.language.clone()));
         let outcome = self.apply_update(&mut held, &current, &path, &steps);
         let bytes = steps.pop().map_or_default(Target::bytes_of);
         if let Some(staged) = held.staged.get_mut(&id.0) {
@@ -790,8 +790,9 @@ enum Target {
 }
 
 impl Target {
-    /// The question that files `bytes`.
-    fn query(self, bytes: Vec<u8>) -> Query {
+    /// The question that files `bytes`, typed by a person in `language` where the host states
+    /// one.
+    fn query(self, bytes: Vec<u8>, language: Option<String>) -> Query {
         match self {
             Self::Pages(at) => Query::InsertPages {
                 at,
@@ -802,7 +803,10 @@ impl Target {
                 document: bytes,
             },
             Self::File(name) => Query::Attach { name, bytes },
-            Self::Information => Query::SetInformation { json: bytes },
+            Self::Information => Query::SetInformation {
+                json: bytes,
+                language,
+            },
         }
     }
 
@@ -811,7 +815,7 @@ impl Target {
         match query {
             Query::InsertPages { document, .. } | Query::ReplacePage { document, .. } => document,
             Query::Attach { bytes, .. } => bytes,
-            Query::SetInformation { json } => json,
+            Query::SetInformation { json, .. } => json,
             _ => Vec::new(),
         }
     }

@@ -86,13 +86,17 @@ struct Arguments {
     /// descriptor is an integer, and [`run`] reads one line from it at the moment the mount is
     /// built.
     password_fd: Option<u32>,
+    /// The language the person types in, a BCP 47 tag, where `--lang` named one: the title a
+    /// write to `meta/info.json` states is stated in it (`pdf_vfs::Config::language`, ADR 4719).
+    language: Option<String>,
 }
 
 /// The usage line, which is also the whole of this program's interface.
 const USAGE: &str = "usage: quorrafs [--allow-other] [--foreground] [--machine-fonts] \
-                     [--password-fd <n>] <file.pdf> <mountpoint>\n  --password-fd <n>  read \
-                     §7.6.4.1's password, one line, from descriptor n; there is no --password, \
-                     because argv is public";
+                     [--password-fd <n>] [--lang <tag>] <file.pdf> <mountpoint>\n  --password-fd <n>  \
+                     read §7.6.4.1's password, one line, from descriptor n; there is no \
+                     --password, because argv is public\n  --lang <tag>  the BCP 47 language \
+                     the text you write into the document is in";
 
 /// Reads the command line, or says what is wrong with it.
 ///
@@ -109,7 +113,14 @@ fn arguments(raw: impl Iterator<Item = OsString>) -> Result<Arguments, String> {
     // accepts both spellings of every valued flag and a person moving between the two programs
     // should not have to remember which.
     let mut wants_a_descriptor = false;
+    let mut language = None;
+    let mut wants_a_language = false;
     for argument in raw {
+        if wants_a_language {
+            wants_a_language = false;
+            language = Some(argument.to_string_lossy().into_owned());
+            continue;
+        }
         if wants_a_descriptor {
             wants_a_descriptor = false;
             password_fd = Some(descriptor(argument.to_str().unwrap_or_default())?);
@@ -123,6 +134,12 @@ fn arguments(raw: impl Iterator<Item = OsString>) -> Result<Arguments, String> {
             Some("--machine-fonts") => faces = MachineFaces::Offered,
             Some("--foreground") => {}
             Some("--password-fd") => wants_a_descriptor = true,
+            // The person's own statement of what they type in; nothing else on this side of
+            // the mount knows it (ADR 4603).
+            Some("--lang") => wants_a_language = true,
+            Some(flag) if flag.starts_with("--lang=") => {
+                language = Some(flag["--lang=".len()..].to_owned());
+            }
             Some(flag) if flag.starts_with("--password-fd=") => {
                 password_fd = Some(descriptor(&flag["--password-fd=".len()..])?);
             }
@@ -154,6 +171,7 @@ fn arguments(raw: impl Iterator<Item = OsString>) -> Result<Arguments, String> {
         allow_other,
         faces,
         password_fd,
+        language,
     })
 }
 
@@ -218,7 +236,10 @@ fn run(arguments: &Arguments) -> Result<(), String> {
     let workers = Box::new(ConfinedWorkers {
         faces: arguments.faces,
     });
-    let config = pdf_vfs::Config::default();
+    let config = pdf_vfs::Config {
+        language: arguments.language.clone(),
+        ..pdf_vfs::Config::default()
+    };
     // §7.6.4.1's password is read here and nowhere else: before the mount exists, while this
     // program still has a terminal and a caller, and once — because the mount holds it from then
     // on and a `readdir` has nobody to ask.
@@ -321,6 +342,7 @@ mod tests {
                 allow_other: false,
                 faces: MachineFaces::Withheld,
                 password_fd: None,
+                language: None,
             }),
             "`--allow-other` is off by default, which RFC 0003 section 7 states, and so is \
              `--machine-fonts`, which `doc/todo/59` states"
@@ -339,6 +361,17 @@ mod tests {
         // Trap 5: an option this program does not have is said rather than ignored, because an
         // ignored `--read-only` is a mount somebody believes is read-only.
         assert!(read(&["--read-only", "doc.pdf", "mnt"]).is_err());
+        // ADR 4719: the language is the person's statement, in either spelling of a valued flag,
+        // and nothing is assumed where it is not written.
+        for words in [
+            ["--lang", "de-AT", "doc.pdf", "mnt"].as_slice(),
+            ["doc.pdf", "--lang=de-AT", "mnt"].as_slice(),
+        ] {
+            assert_eq!(
+                read(words).map(|arguments| arguments.language),
+                Ok(Some(String::from("de-AT")))
+            );
+        }
         assert!(read(&["doc.pdf"]).is_err());
         assert!(read(&["a.pdf", "b.pdf", "mnt"]).is_err());
     }

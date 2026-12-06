@@ -349,6 +349,7 @@ pub(super) fn prepare_properties(
     let mut packets = BTreeMap::new();
     let mut removed = Vec::new();
     let mut restated = Vec::new();
+    let mut dates = Vec::new();
     let mut replaced: usize = 0;
     for at in schema_packets(document, input, SCHEMA_REQUIREMENT) {
         // The fresh packet states no property at all, so there is nothing here to cut out of it
@@ -386,6 +387,25 @@ pub(super) fn prepare_properties(
             {
                 bytes = candidate;
                 restated.push(property);
+                continue;
+            }
+            // A date whose difference from UTC alone is written in basic format beside an
+            // extended date and time is the same instant with a colon between the difference's
+            // hours and minutes (ADR 4717), restated as the array is: kept only where the
+            // property is inside its schema afterwards.
+            let candidate = xmp::restate_simple_value(
+                &bytes,
+                &property.name,
+                pdf_archive::iso_8601::zone_in_the_expressions_format,
+            )
+            .map_err(|_| Because::NotBuiltYet(PACKET_NOT_CUTTABLE))?;
+            if candidate != bytes
+                && !outside_their_schemas(&candidate, catalog_packet.as_deref())
+                    .iter()
+                    .any(|still| still.name == property.name)
+            {
+                bytes = candidate;
+                dates.push(property);
             }
         }
         let misused = outside_their_schemas(&bytes, catalog_packet.as_deref());
@@ -411,6 +431,7 @@ pub(super) fn prepare_properties(
         packets,
         removed,
         restated,
+        dates,
         replaced,
     })
 }

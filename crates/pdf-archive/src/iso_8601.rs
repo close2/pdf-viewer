@@ -524,6 +524,41 @@ pub fn read(text: &str) -> Result<Form, Refusal> {
     Ok(Form { date, time })
 }
 
+/// `text` with its difference from UTC written in extended format, where that difference is the
+/// one element of the expression 4.3.3 d) finds in the other format; `None` for every other value.
+///
+/// The case is a date and a time of day in extended format followed by a basic `±hhmm`, as in
+/// `2025-01-15T02:23:57+0100`. Each element reads one way on its own — 4.2.5.1's basic `±hhmm`
+/// is hours then minutes, as its extended `±hh:mm` is — so only the expression's uniformity is
+/// broken, and a colon between the two pairs of digits restates the same instant in the one
+/// format the date and the time already chose, which is also the form the XMP Specification's
+/// profile writes a zone in. Nothing else is restated: a basic date or a basic time beside
+/// extended elements would be respelled in more than one place, and the corpus that asked for
+/// this (ADR 4717) writes neither. The result is read again and kept only where it is one of the
+/// forms [`read`] admits.
+#[must_use]
+pub fn zone_in_the_expressions_format(text: &str) -> Option<String> {
+    if read(text) != Err(Refusal::Mixed) {
+        return None;
+    }
+    let sign_at = text.rfind(['+', '-', '\u{2212}'])?;
+    let (head, zone) = text.split_at(sign_at);
+    let mut zone_chars = zone.chars();
+    let sign = zone_chars.next()?;
+    let digits = zone_chars.as_str();
+    if digits.len() != 4 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let (hours, minutes) = digits.split_at(2);
+    let restated = format!("{head}{sign}{hours}:{minutes}");
+    let form = read(&restated).ok()?;
+    let extended = form.date.format() == Some(Format::Extended)
+        && form
+            .time
+            .is_some_and(|time| time.format == Some(Format::Extended));
+    extended.then_some(restated)
+}
+
 /// A cursor over the value's characters, remembering what it last read for a refusal's phrase.
 struct Cursor {
     chars: Vec<char>,
@@ -948,7 +983,7 @@ fn read_time(cursor: &mut Cursor) -> Result<Time, Refusal> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Refusal, Year, read};
+    use super::{Refusal, Year, read, zone_in_the_expressions_format};
 
     /// The form a value has, printed the WD's way, or the refusal's phrase.
     fn form(text: &str) -> String {
@@ -1300,6 +1335,55 @@ mod tests {
             assert!(
                 !phrase.ends_with('.'),
                 "{phrase:?} closes the sentence itself"
+            );
+        }
+    }
+
+    /// ADR 4717: a basic `±hhmm` after an extended date and time is the one element out of the
+    /// expression's format (4.3.3 d), and the colon restates it; every other value is left alone,
+    /// a basic date or time beside extended elements included.
+    #[test]
+    fn a_basic_difference_after_an_extended_time_is_restated_and_nothing_else_is() {
+        assert_eq!(
+            read("2025-01-15T02:23:57+0100"),
+            Err(Refusal::Mixed),
+            "the corpus's value is refused as it stands"
+        );
+        for (written, restated) in [
+            ("2025-01-15T02:23:57+0100", "2025-01-15T02:23:57+01:00"),
+            (
+                "2025-01-15T02:23:57.25-0530",
+                "2025-01-15T02:23:57.25-05:30",
+            ),
+            ("2025-01-15T02:23+0000", "2025-01-15T02:23+00:00"),
+            (
+                "2025-01-15T02:23:57\u{2212}0100",
+                "2025-01-15T02:23:57\u{2212}01:00",
+            ),
+        ] {
+            assert_eq!(
+                zone_in_the_expressions_format(written).as_deref(),
+                Some(restated),
+                "{written}"
+            );
+            assert!(
+                read(restated).is_ok(),
+                "{restated} is a form the WD defines"
+            );
+        }
+        for untouched in [
+            "2025-01-15T02:23:57+01:00",
+            "20250115T022357+0100",
+            "20250115T02:23:57+01:00",
+            "2025-01-15T022357+01:00",
+            "2025-01-15T022357+0100",
+            "2025-01-15T02:23:57Z+0100",
+            "D:20250115022357+01'00",
+        ] {
+            assert_eq!(
+                zone_in_the_expressions_format(untouched),
+                None,
+                "{untouched}"
             );
         }
     }

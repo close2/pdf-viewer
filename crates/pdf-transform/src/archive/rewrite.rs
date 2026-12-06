@@ -320,6 +320,15 @@ pub enum Rewrite {
     /// value: `pdf_model::xmp::one_item_bag_as_seq` renames the array's element and nothing else,
     /// and nothing is lost (ADR 4610).
     OneItemArrayOrdered,
+    /// A metadata date whose difference from UTC is written `±hhmm` after an extended-format
+    /// date and time is stated with that difference as `±hh:mm`.
+    ///
+    /// ISO 19005-2 section 6.6.2.3.1, and `TechNote 0010` A020's reading of an XMP `Date` as ISO
+    /// 8601: the working draft this tree holds gives the basic `±hhmm` one reading, hours then
+    /// minutes, and keeps one expression in one format, so the value names one instant and only
+    /// its spelling is outside the grammar. `pdf_archive::iso_8601::zone_in_the_expressions_format`
+    /// adds the colon and nothing else, and nothing is lost (ADR 4717).
+    DateZoneInOneFormat,
     /// Every extension schema container field spelled with another prefix gains the required one.
     ///
     /// ISO 19005-2 section 6.6.2.3.3's four tables each name the prefix their fields are to be
@@ -1525,6 +1534,11 @@ impl Rewrite {
                  an unordered array of one item, is stated as the ordered array of that one item, \
                  which is the same value"
             }
+            Self::DateZoneInOneFormat => {
+                "a metadata date whose difference from UTC alone is written in basic format, \
+                 beside an extended-format date and time, is stated with that difference in \
+                 extended format, which is the same instant"
+            }
             Self::MetadataStreamType => {
                 "a metadata stream a /Metadata entry names, and stating no /Type, states /Type \
                  /Metadata"
@@ -2079,6 +2093,7 @@ impl Rewrite {
             Self::ToUnicode => "to-unicode",
             Self::PropertyOutsideItsSchema => "property-outside-its-schema",
             Self::OneItemArrayOrdered => "one-item-array-ordered",
+            Self::DateZoneInOneFormat => "date-zone-in-one-format",
             Self::FreshMetadataPacket => "fresh-metadata-packet",
             Self::MetadataStreamType => "metadata-stream-type",
             Self::ExtensionSchemaPrefixes => "extension-schema-prefixes",
@@ -2254,10 +2269,19 @@ pub(super) fn convert(
         .map_err(|error| Refusal::Assembly(error.to_string()))?;
     count_what_has_no_place(wanted, prepared, &mut applied);
     // Counted by property for `PropertyOutsideItsSchema`'s reason, in the function after it.
-    if wanted.contains(&Rewrite::OneItemArrayOrdered)
+    // The packet a restating row writes carries both restatements wherever the property row's
+    // decision named one of them, so each is counted under its own name (ADR 4717).
+    if (wanted.contains(&Rewrite::OneItemArrayOrdered)
+        || wanted.contains(&Rewrite::DateZoneInOneFormat)
+        || wanted.contains(&Rewrite::PropertyOutsideItsSchema))
         && let Ok(cleaned) = &prepared.properties
     {
-        applied.insert(Rewrite::OneItemArrayOrdered, cleaned.restated.len());
+        if !cleaned.restated.is_empty() {
+            applied.insert(Rewrite::OneItemArrayOrdered, cleaned.restated.len());
+        }
+        if !cleaned.dates.is_empty() {
+            applied.insert(Rewrite::DateZoneInOneFormat, cleaned.dates.len());
+        }
     }
     Ok(Converted { bytes, applied })
 }
@@ -4341,6 +4365,7 @@ impl Rewriter<'_> {
             || self.wants(Rewrite::SuppliedDefaultCmyk)
             || self.wants(Rewrite::PropertyOutsideItsSchema)
             || self.wants(Rewrite::OneItemArrayOrdered)
+            || self.wants(Rewrite::DateZoneInOneFormat)
             || self.wants(Rewrite::ExtensionContainerDiscarded)
             || self.wants(Rewrite::FreshMetadataPacket)
             || self.wants(Rewrite::AmendmentIdentifierRemoved)

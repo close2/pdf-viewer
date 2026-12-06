@@ -864,6 +864,7 @@ fn conversion_before_deciding(
         profile: None,
         recorded: None,
         removed: Vec::new(),
+        restated_properties: Vec::new(),
         replaced_packets: Vec::new(),
         removed_identifiers: Vec::new(),
         restated_languages: Vec::new(),
@@ -1139,22 +1140,29 @@ fn met_by_the_replacement(decided: &mut [Decided], prepared: &Prepared) {
 /// **ISO 19005-2 section 6.6.2.3.1 met by restating rather than removing** (ADR 4610).
 ///
 /// Where every property the requirement failed at is an unordered array of one item that its
-/// schema defines as ordered, [`prepare::Cleaned::only_restated`] holds, and the row is the
-/// mechanical [`Rewrite::OneItemArrayOrdered`]: nothing is cut, so the loss the row's own answer
-/// names is not taken and needs nobody's authorisation.
+/// schema defines as ordered, or a date whose difference from UTC alone is in the other format
+/// (ADR 4717), [`prepare::Cleaned::only_restated`] holds, and the row is mechanical: nothing is
+/// cut, so the loss the row's own answer names is not taken and needs nobody's authorisation.
+/// The row names [`Rewrite::OneItemArrayOrdered`] where an array was restated and
+/// [`Rewrite::DateZoneInOneFormat`] where only dates were; the report lists every property
+/// restated either way.
 fn met_by_the_restatement(decided: &mut [Decided], prepared: &Prepared) {
-    if !prepared
-        .properties
-        .as_ref()
-        .is_ok_and(prepare::Cleaned::only_restated)
-    {
+    let Ok(cleaned) = prepared.properties.as_ref() else {
+        return;
+    };
+    if !cleaned.only_restated() {
         return;
     }
+    let rewrite = if cleaned.restated.is_empty() {
+        Rewrite::DateZoneInOneFormat
+    } else {
+        Rewrite::OneItemArrayOrdered
+    };
     for row in decided
         .iter_mut()
         .filter(|row| row.requirement == prepare::SCHEMA_REQUIREMENT)
     {
-        row.decision = Decision::Mechanical(Rewrite::OneItemArrayOrdered);
+        row.decision = Decision::Mechanical(rewrite);
     }
 }
 
@@ -2114,6 +2122,20 @@ fn apply_the_decisions(
         && let Ok(cleaned) = &prepared.properties
     {
         conversion.removed.clone_from(&cleaned.removed);
+    }
+    // What a restating row wrote in place of the producer's spelling, named per property with
+    // the value the producer wrote (ADR 4717).
+    if (wanted.contains(&Rewrite::PropertyOutsideItsSchema)
+        || wanted.contains(&Rewrite::OneItemArrayOrdered)
+        || wanted.contains(&Rewrite::DateZoneInOneFormat))
+        && let Ok(cleaned) = &prepared.properties
+    {
+        conversion.restated_properties = cleaned
+            .restated
+            .iter()
+            .chain(&cleaned.dates)
+            .cloned()
+            .collect();
     }
     // The same condition on the same loss, where a container missing a field the file states
     // nowhere was discarded with the properties it described.

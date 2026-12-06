@@ -398,8 +398,11 @@ pub(crate) fn encode_query(query: &Query) -> Vec<u8> {
         Query::Detach { ordinal } => {
             writer.u8(k::DETACH).count(*ordinal);
         }
-        Query::SetInformation { json } => {
-            writer.u8(k::SET_INFORMATION).bytes(json);
+        Query::SetInformation { json, language } => {
+            writer
+                .u8(k::SET_INFORMATION)
+                .bytes(json)
+                .optional(language.as_deref());
         }
         Query::Consult { operation } => {
             writer.u8(k::CONSULT).u8(operation_code(*operation));
@@ -478,6 +481,7 @@ pub(crate) fn decode_query(bytes: &[u8]) -> Result<Query, WireError> {
         },
         k::SET_INFORMATION => Query::SetInformation {
             json: reader.bytes("the information file")?.to_vec(),
+            language: reader.optional("the language it was typed in")?,
         },
         k::CONSULT => Query::Consult {
             operation: operation_of(reader.u8("an operation")?)?,

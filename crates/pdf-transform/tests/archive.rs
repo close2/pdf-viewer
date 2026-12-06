@@ -1451,6 +1451,85 @@ fn an_unordered_creator_of_one_is_restated_as_ordered_and_nothing_is_lost() {
     );
 }
 
+/// ISO 19005-2 section 6.6.2.3.1 by restatement rather than removal (ADR 4717): `xmp:ModifyDate`
+/// is a `Date`, `TechNote 0010` A020 reads that as ISO 8601, and the working draft this tree holds
+/// keeps one expression in one format, so `2025-01-15T02:23:57+0100` — eleven PDF/UA samples write
+/// it — is refused as written. Its basic `+0100` has one reading, one hour and no minutes, so the
+/// same instant written `+01:00` is in the format its date and time already chose; nothing is
+/// cut, the conversion needs nobody's authorisation, and the report lists what the producer wrote.
+/// A basic date beside an extended time is not restated, and keeps the refusal.
+#[test]
+fn a_date_whose_zone_alone_is_basic_is_restated_and_nothing_is_lost() {
+    let packet = |date: &str| {
+        let mut packet = String::new();
+        packet.push_str("<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n");
+        packet.push_str("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n");
+        packet.push_str("<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n");
+        packet.push_str("<rdf:Description rdf:about=\"\" ");
+        packet.push_str("xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" ");
+        packet.push_str("xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\">\n");
+        packet
+            .push_str("<pdfaid:part>2</pdfaid:part>\n<pdfaid:conformance>B</pdfaid:conformance>\n");
+        packet.push_str("<xmp:MetadataDate>");
+        packet.push_str(date);
+        packet.push_str("</xmp:MetadataDate>\n");
+        packet.push_str("</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>");
+        Conforming {
+            metadata: Packet::Stated(packet),
+            ..Conforming::part_two()
+        }
+        .build()
+    };
+    let target = Target::Two(Level::B);
+
+    let (report, output) = convert(
+        &packet("2025-01-15T02:23:57+0100"),
+        target,
+        Authorisations::default(),
+    );
+    assert_eq!(
+        decision(&report, "metadata/properties-use-known-schemas"),
+        Decision::Mechanical(Rewrite::DateZoneInOneFormat)
+    );
+    let output = output.expect("nothing is lost, so it converts unauthorised");
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+    // For veraPDF, the second reader of every archive fixture's output.
+    if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+        let path = std::path::Path::new(&directory).join("date-zone-in-one-format.pdf");
+        std::fs::write(path, &output).expect("the artifact is written");
+    }
+    let conversion = conversion(&report);
+    assert!(conversion.removed.is_empty(), "no property went");
+    assert_eq!(
+        conversion
+            .restated_properties
+            .iter()
+            .map(|property| property.stated.as_str())
+            .collect::<Vec<_>>(),
+        ["2025-01-15T02:23:57+0100"],
+        "the report keeps the producer's spelling"
+    );
+    let written = String::from_utf8_lossy(&output);
+    assert!(
+        written.contains("<xmp:MetadataDate>2025-01-15T02:23:57+01:00</xmp:MetadataDate>"),
+        "the same instant crosses, in the extended format of its date and time"
+    );
+
+    let (report, output) = convert(
+        &packet("20250115T02:23:57+01:00"),
+        target,
+        Authorisations::default(),
+    );
+    assert!(output.is_none(), "a basic date is not respelled");
+    assert_eq!(
+        decision(&report, "metadata/properties-use-known-schemas"),
+        Decision::Unauthorised {
+            losses: Losses::one(Loss::MetadataProperty),
+            rewrite: Rewrite::PropertyOutsideItsSchema,
+        }
+    );
+}
+
 /// One packet describing an extension schema, with the four value-type prefixes the caller
 /// chooses rather than the four ISO 19005-2 section 6.6.2.3.3's tables require.
 ///

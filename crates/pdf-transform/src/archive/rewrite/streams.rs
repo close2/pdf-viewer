@@ -276,7 +276,8 @@ impl Rewriter<'_> {
             return Rewritten::Changed(metadata_stream(&stream.dict, packet));
         }
         if (self.wants(Rewrite::PropertyOutsideItsSchema)
-            || self.wants(Rewrite::OneItemArrayOrdered))
+            || self.wants(Rewrite::OneItemArrayOrdered)
+            || self.wants(Rewrite::DateZoneInOneFormat))
             && let Some(packet) = self.cleaned.and_then(|cleaned| cleaned.packets.get(&id))
         {
             self.count_framing(id, applied);
