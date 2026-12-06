@@ -8,7 +8,7 @@
 //! owned batch, no callback, and progress read by polling.
 
 use core::ffi::{c_char, c_int};
-use core::num::NonZeroU32;
+use core::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
 
 use print_windows::job::{Output, PrintJob};
@@ -240,6 +240,22 @@ pub unsafe extern "C" fn quorra_print_job_set_wait(job: *mut PrintJob, seconds: 
         return Status::NullArgument.code();
     };
     job.set_wait((seconds != 0).then(|| Duration::from_secs(u64::from(seconds))));
+    Status::Ok.code()
+}
+
+/// The spool budget in bytes (RFC 0017 section 3.8, ADR 4709): a package past it is not started,
+/// and the job stops at `QUORRA_PRINT_SPOOL_TOO_LARGE` with its figure in the report; 0 gives it
+/// back to the default, 512 MB.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_set_max_spool(job: *mut PrintJob, bytes: u64) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    job.set_max_spool(NonZeroU64::new(bytes));
     Status::Ok.code()
 }
 

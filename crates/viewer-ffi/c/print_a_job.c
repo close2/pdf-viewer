@@ -146,6 +146,16 @@ int main(int argc, char **argv) {
     free(report);
     quorra_print_job_free(clean);
 
+    /* A budget of one byte: the package passes it, so nothing is handed over (ADR 4709). */
+    quorra_print_job *budgeted = opened(page, page_len, "page.pdf");
+    quorra_print_job_set_restrictions(budgeted, QUORRA_RESTRICT_WARN);
+    quorra_print_job_set_max_spool(budgeted, 1u);
+    quorra_print_job_run(budgeted, &exit_status);
+    quorra_print_job_progress(budgeted, &stage);
+    printf("budgeted: exit %d, stage %u, too large %d\n", exit_status, stage,
+           exit_status == QUORRA_PRINT_SPOOL_TOO_LARGE);
+    quorra_print_job_free(budgeted);
+
     /* To a queue: the named one, waited for, or none, which is status 7, said. No copy count is
      * set, so a document's /NumCopies is said and not printed (ADR 4546). */
     quorra_print_job *queued = opened(page, page_len, "page.pdf");

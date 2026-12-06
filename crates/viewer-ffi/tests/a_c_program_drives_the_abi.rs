@@ -1052,6 +1052,8 @@ fn a_c_program_prepares_a_print_job_reads_its_losses_and_takes_its_package() {
         "copies: 2 (option)",
         "duplex: FlipLongEdge (option)",
         "resolution: 150 dpi (option)",
+        // QUORRA_PRINT_SPOOL_TOO_LARGE at QUORRA_PRINT_STAGE_STOPPED (ADR 4709).
+        "budgeted: exit 6, stage 5, too large 1",
         "queued: exit 7",
         "not spooled: ",
         "broken: exit 3, stage 5",

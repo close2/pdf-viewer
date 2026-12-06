@@ -8,6 +8,8 @@
 //! text field's printed characters found again among the package's own glyph runs (ADR 4481). A
 //! loss goes through `print_job::job::decide` once for the whole job (ADR 4512).
 
+use std::num::NonZeroU64;
+
 use pdf_model::restriction::Operation;
 use pdf_render::Rasterizer as _;
 use print_job::job::{Decision, Level, Loss, Mode};
@@ -42,6 +44,19 @@ pub(super) struct Record {
     pub(super) restrictions: Vec<Restriction>,
     /// Every loss the job's decision weighed.
     pub(super) losses: Vec<Loss>,
+    /// The queue the plan names; `None` where the caller takes the package or none was planned.
+    pub(super) printer: Option<String>,
+    /// The resolution fallback regions are drawn at, and where it came from.
+    pub(super) dpi: Option<(f32, &'static str)>,
+    /// The pages selected, and the document's count.
+    pub(super) pages: Option<(usize, usize)>,
+    /// What each page's interpretation said, zero-based page first (`PrintPage::reports`): a
+    /// repair the interpretation made, or a mark that prints otherwise than shown.
+    pub(super) notes: Vec<(usize, String)>,
+    /// Every region the package carries as the oracle's raster.
+    pub(super) fallbacks: Vec<print_job::xps::Fallback>,
+    /// The package's size as written, which is what the queue or the caller is given.
+    pub(super) package_bytes: Option<usize>,
 }
 
 impl Record {
@@ -51,6 +66,12 @@ impl Record {
             status: Status::Printed,
             restrictions: Vec::new(),
             losses: Vec::new(),
+            printer: None,
+            dpi: None,
+            pages: None,
+            notes: Vec::new(),
+            fallbacks: Vec::new(),
+            package_bytes: None,
         }
     }
 
@@ -208,6 +229,7 @@ pub(super) fn prepare(
     for page in &pages {
         for report in &page.reports {
             record.say(format!("page {}: {report}", page.page.saturating_add(1)));
+            record.notes.push((page.page, report.clone()));
         }
     }
     let ticket = print_job::ticket::Ticket {
@@ -238,6 +260,9 @@ pub(super) fn prepare(
 
 /// The plan's report lines: the pages, each setting and where it came from, and the resolution.
 fn say_plan(plan: &Plan, selected: usize, page_count: usize, record: &mut Record) {
+    record.printer.clone_from(&plan.printer);
+    record.dpi = Some(plan.dpi);
+    record.pages = Some((selected, page_count));
     record.say(format!(
         "pages: {} of {page_count} ({})",
         selected,
@@ -683,20 +708,8 @@ fn package(
             format!("the package was not written: {error}"),
         )
     })?;
-    for fallback in &written.fallbacks {
-        record.say(format!(
-            "fallback: page {}, {} at {:?}, {} px, {} bytes, {}",
-            fallback.page.saturating_add(1),
-            if fallback.whole_page {
-                "the page"
-            } else {
-                "a region"
-            },
-            fallback.rect,
-            fallback.pixels,
-            fallback.bytes,
-            fallback.construct.row(),
-        ));
+    for line in fallback_lines(&written.fallbacks) {
+        record.say(line);
     }
     if settings.native_colour {
         // ADR 4618 point 5: a job that took native colour says so, and counts each colour left in
@@ -720,6 +733,20 @@ fn package(
             written.colours.native, written.colours.profiles, written.colours.as_srgb
         ));
     }
+    record.fallbacks.clone_from(&written.fallbacks);
+    if settings.no_fallback && !written.fallbacks.is_empty() {
+        for line in fallback_lines(&written.fallbacks) {
+            record.say(format!("refused: {line}"));
+        }
+        return Err(stop(
+            Status::Refused,
+            format!(
+                "--no-fallback: {} regions would print as the oracle's raster, each named above, \
+                 so nothing was sent",
+                written.fallbacks.len()
+            ),
+        ));
+    }
     let lost = text_lost(&written.package, pages).map_err(|error| {
         stop(
             Status::Refused,
@@ -732,7 +759,62 @@ fn package(
         pages.len(),
         written.fallbacks.len()
     ));
+    record.package_bytes = Some(written.package.len());
+    within_budget(&written, settings.max_spool(), record)?;
     Ok((written.package, lost))
+}
+
+/// Each fallback region as the report's line: its page, whether it is the whole page, its
+/// rectangle in points, its pixels and bytes, and the row of RFC 0017 section 3.5 that forced it.
+fn fallback_lines(fallbacks: &[print_job::xps::Fallback]) -> impl Iterator<Item = String> + '_ {
+    fallbacks.iter().map(|fallback| {
+        format!(
+            "fallback: page {}, {} at {:?}, {} px, {} bytes, {}",
+            fallback.page.saturating_add(1),
+            if fallback.whole_page {
+                "the page"
+            } else {
+                "a region"
+            },
+            fallback.rect,
+            fallback.pixels,
+            fallback.bytes,
+            fallback.construct.row(),
+        )
+    })
+}
+
+/// RFC 0017 section 3.8's budget (ADR 4709): a package past `budget` is not started, and the stop
+/// says its figure, the budget, and the share of it the fallback regions carry — the one part of
+/// the package a lower `--dpi` shrinks.
+fn within_budget(
+    written: &print_job::xps::Written,
+    budget: NonZeroU64,
+    record: &mut Record,
+) -> Result<(), Stop> {
+    let size = u64::try_from(written.package.len()).unwrap_or(u64::MAX);
+    if size <= budget.get() {
+        return Ok(());
+    }
+    let in_fallbacks = written.fallbacks.iter().fold(0_u64, |sum, fallback| {
+        sum.saturating_add(u64::try_from(fallback.bytes).unwrap_or(u64::MAX))
+    });
+    record.say(format!(
+        "refused: the package is {size} bytes, past --max-spool's {} bytes; its fallback regions \
+         carry {in_fallbacks} bytes of it",
+        budget.get()
+    ));
+    Err(stop(
+        Status::SpoolTooLarge,
+        format!(
+            "the spool passes --max-spool, so nothing was sent; a larger --max-spool sends it{}",
+            if in_fallbacks > 0 {
+                ", and a lower --dpi draws its fallback regions smaller"
+            } else {
+                ""
+            }
+        ),
+    ))
 }
 
 /// ADR 4512's one decision for the job: printed, or the question it puts, or the stop. A silent

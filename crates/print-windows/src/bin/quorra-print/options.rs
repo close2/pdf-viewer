@@ -1,8 +1,9 @@
 //! RFC 0017 section 4.2's command line: the options silent mode takes, and a stated status for the rest.
 
+use std::num::NonZeroU64;
 use std::time::Duration;
 
-use print_windows::job::{DPI_RANGE, Level, page_ranges, paper_named};
+use print_windows::job::{DPI_RANGE, Level, page_ranges, paper_named, spool_size};
 use print_windows::wait::DEFAULT_CEILING;
 use print_windows::{Duplex, Paper};
 
@@ -10,7 +11,10 @@ use print_windows::{Duplex, Paper};
 pub(crate) const USAGE: &str = "usage: quorra-print [--printer NAME] [--choose] [--copies N] \
      [--duplex none|long|short] [--pages 1-3,7] [--paper A3|A4|A5|Letter|Legal|Tabloid] \
      [--dpi N] [--jpeg-passthrough] [--native-colour] [--restrictions off|warn|ask|on] [--wait[=SECONDS]] \
-     [--password-stdin] [--dry-run OUT] [--report text] FILE.pdf...";
+     [--max-spool SIZE] [--no-fallback] [--password-stdin] [--dry-run OUT] [--report text|json] \
+     FILE.pdf...\n\
+     SIZE is a number of bytes, or one followed by kB, MB, GB (powers of 1000) or KiB, MiB, GiB \
+     (powers of 1024); the default is 512MB.";
 
 /// What the command line asked for.
 #[derive(Debug, Default)]
@@ -45,6 +49,13 @@ pub(crate) struct Options {
     /// `--wait[=SECONDS]`: follow each job until it leaves the queue, fails, or this ceiling
     /// passes (ADR 4543).
     pub(crate) wait: Option<Duration>,
+    /// `--max-spool SIZE`: the spool budget (RFC 0017 section 3.8, ADR 4709); the job's default
+    /// where absent.
+    pub(crate) max_spool: Option<NonZeroU64>,
+    /// `--no-fallback`: refuse rather than send a region as the oracle's raster (ADR 4710).
+    pub(crate) no_fallback: bool,
+    /// `--report json`: the report as one JSON object a document (ADR 4711); text where false.
+    pub(crate) json: bool,
     /// `--password-stdin`: §7.6's password, read from standard input once for every document
     /// (ADR 4544).
     pub(crate) password_stdin: bool,
@@ -72,18 +83,15 @@ pub(crate) enum Refusal {
 const MAX_WAIT_SECONDS: u64 = 86_400;
 
 /// The options RFC 0017 section 4.2 states that a later phase of RFC 0017 section 6 builds, with that phase.
-const LATER: [(&str, u8); 12] = [
+const LATER: [(&str, u8); 9] = [
     ("--raster", 3),
     ("--route", 3),
     ("--uri", 3),
     ("--pdl", 3),
-    ("--max-spool", 3),
-    ("--no-fallback", 3),
     ("--collate", 3),
     ("--tray", 3),
     ("--scale", 3),
     ("--n-up", 3),
-    ("--report=json", 3),
     ("--paper=auto", 3),
 ];
 
@@ -166,7 +174,14 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Options, Refusal> {
                 });
             }
             "--dry-run" => options.dry_run = Some(value),
-            "--report" if value == "text" => {}
+            "--max-spool" => options.max_spool = Some(spool_size(&value).ok_or_else(bad)?),
+            "--report" => {
+                options.json = match value.as_str() {
+                    "text" => false,
+                    "json" => true,
+                    _ => return Err(bad()),
+                };
+            }
             _ => return Err(Refusal::Usage(format!("{name} is not an option"))),
         }
     }
@@ -195,6 +210,7 @@ fn flag(name: &str, inline: Option<&str>, options: &mut Options) -> Result<bool,
         ("--native-colour", None) => options.native_colour = true,
         ("--choose", None) => options.choose = true,
         ("--password-stdin", None) => options.password_stdin = true,
+        ("--no-fallback", None) => options.no_fallback = true,
         ("--wait", None) => options.wait = Some(DEFAULT_CEILING),
         ("--wait", Some(seconds)) => {
             options.wait = Some(
@@ -211,7 +227,11 @@ fn flag(name: &str, inline: Option<&str>, options: &mut Options) -> Result<bool,
                     })?,
             );
         }
-        ("--jpeg-passthrough" | "--native-colour" | "--choose" | "--password-stdin", Some(_)) => {
+        (
+            "--jpeg-passthrough" | "--native-colour" | "--choose" | "--password-stdin"
+            | "--no-fallback",
+            Some(_),
+        ) => {
             return Err(Refusal::Usage(format!("{name} takes no value")));
         }
         _ => return Ok(false),
@@ -287,6 +307,36 @@ mod tests {
                 phase: 3
             })
         );
+    }
+
+    #[test]
+    fn phase_3s_budget_fallback_and_report_options_are_read() {
+        let Ok(options) = parse(&words(
+            "--max-spool 64MiB --no-fallback --report=json a.pdf",
+        )) else {
+            unreachable!("the line is well formed")
+        };
+        assert_eq!(options.max_spool.map(NonZeroU64::get), Some(64 << 20));
+        assert!(options.no_fallback);
+        assert!(options.json);
+        let Ok(options) = parse(&words("--max-spool=512MB --report text a.pdf")) else {
+            unreachable!("the line is well formed")
+        };
+        assert_eq!(options.max_spool.map(NonZeroU64::get), Some(512_000_000));
+        assert!(!options.no_fallback);
+        assert!(!options.json);
+        for line in [
+            "--max-spool 0 a.pdf",
+            "--max-spool 5TB a.pdf",
+            "--max-spool 99999999999GB a.pdf",
+            "--no-fallback=yes a.pdf",
+            "--report xml a.pdf",
+        ] {
+            assert!(
+                matches!(parse(&words(line)), Err(Refusal::Usage(_))),
+                "{line}"
+            );
+        }
     }
 
     #[test]

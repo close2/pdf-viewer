@@ -2670,6 +2670,7 @@ typedef struct quorra_print_loss_batch quorra_print_loss_batch;
 #define QUORRA_PRINT_UNOPENED      3   /* the document does not open, or needs a password */
 #define QUORRA_PRINT_RESTRICTED    4   /* refused by a restriction (Table 22), or by the level on */
 #define QUORRA_PRINT_REFUSED       5   /* refused for losses, each named */
+#define QUORRA_PRINT_SPOOL_TOO_LARGE 6 /* the package passes the spool budget, its figure said */
 #define QUORRA_PRINT_UNSENT        7   /* no printer, the queue refused it, or the job failed there */
 #define QUORRA_PRINT_CANCELLED     8   /* the print dialog was cancelled */
 #define QUORRA_PRINT_NOT_BUILT     9   /* an option a later phase builds */
@@ -2707,6 +2708,9 @@ int32_t quorra_print_job_set_paper(quorra_print_job *job, const char *paper);
 int32_t quorra_print_job_set_dpi(quorra_print_job *job, float dpi);
 int32_t quorra_print_job_set_restrictions(quorra_print_job *job, uint32_t restriction);
 int32_t quorra_print_job_set_wait(quorra_print_job *job, uint32_t seconds);
+/* The spool budget in bytes (ADR 4709): a package past it stops at QUORRA_PRINT_SPOOL_TOO_LARGE
+ * before anything is sent; 0 is the default, 512 MB. */
+int32_t quorra_print_job_set_max_spool(quorra_print_job *job, uint64_t bytes);
 int32_t quorra_print_job_set_jpeg_passthrough(quorra_print_job *job, bool passthrough);
 /* true: an ICCBased colour goes under the document's own profile (ADR 4619); false is sRGB. */
 int32_t quorra_print_job_set_native_colour(quorra_print_job *job, bool native);
