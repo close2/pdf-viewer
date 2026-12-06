@@ -1053,25 +1053,45 @@ impl ViewState {
     /// Only where the document claims a part: the parts are what ask for every annotation in the
     /// tree (ISO 14289-1 section 7.18.1, ISO 14289-2 section 8.9.2.1), and a tagged document that
     /// claims nothing is left as its producer structured it. An annotation that cannot be filed,
-    /// or that a person left without `/Contents` — part 1 section 7.18.1's description, which is
-    /// theirs to write — is recorded for [`Self::settle_claim`].
+    /// or that a person left without the description the parts ask of it ([`undescribed`]) — which
+    /// is theirs to write — is recorded for [`Self::settle_claim`].
     fn file_additions(&self, document: &Document, update: &mut Update) {
-        if self.added.is_empty() || crate::pdfua::Claim::of(document).is_none() {
+        if self.added.is_empty() {
             return;
         }
+        let Some(claim) = crate::pdfua::Claim::of(document) else {
+            return;
+        };
+        // Part 1's reading alone where part 1 is what is claimed; any other claim is read as part
+        // 2, which asks more, so a claim this program cannot name is never kept by the lighter one.
+        let part_2 = claim.part_number() != Some(1);
         for added in &self.added {
-            let filed = crate::pdfua::file_annotation(
-                document,
-                &mut update.replacements,
-                &mut update.next,
-                added.page,
-                added.id,
-            );
-            if filed.is_err() {
+            let subtype = added
+                .dict
+                .get("Subtype")
+                .and_then(Object::as_name)
+                .map_or_default(|name| String::from_utf8_lossy(name.as_bytes()).into_owned());
+            if !crate::pdfua::kept_out_of_tree(document, &added.dict, &subtype, part_2)
+                && crate::pdfua::file_annotation(
+                    document,
+                    &mut update.replacements,
+                    &mut update.next,
+                    added.page,
+                    added.id,
+                )
+                .is_err()
+            {
                 update.unshown(crate::pdfua::Unshown::AnnotationsOutsideTree);
             }
-            if added.dict.get("Contents").is_none() {
+            if undescribed(document, update, &added.dict, &subtype, part_2) {
                 update.unshown(crate::pdfua::Unshown::AnnotationUndescribed);
+            }
+            if crate::pdfua::refused_type(&subtype, part_2)
+                || (part_2
+                    && subtype == "FileAttachment"
+                    && unrelated(document, update, &added.dict))
+            {
+                update.unshown(crate::pdfua::Unshown::AnnotationTypeRefused);
             }
             // The dictionary as this update writes it, which is where its appearance was put.
             let written = update
@@ -1082,6 +1102,65 @@ impl ViewState {
             }
         }
     }
+}
+
+/// `object` as this update leaves it: an indirect object read from the update where it wrote one.
+fn resolved(document: &Document, update: &Update, object: &Object) -> Object {
+    match object {
+        Object::Reference(id) => update.current_object(document, *id),
+        direct => direct.clone(),
+    }
+}
+
+/// Whether an added annotation states less of a description than the claimed part asks of it.
+///
+/// Part 1 section 7.18.1 asks an alternative description of "\[a]ny annotation that does not have
+/// a Contents key", and the description is the person's to write rather than this program's, so an
+/// absent `/Contents` is undescribed — except where 7.18.1's first sentence exempts the annotation
+/// from the clause, a popup or one whose hidden flag is set, and a printer's mark, which section
+/// 7.18.8 makes an artifact. Section 7.18.5 asks a link for "an alternate description via their
+/// Contents key", which an empty string is not. Part 2 asks more of some types — section
+/// 8.9.2.4.8's ink annotation, "A Contents entry describing the author’s intent shall be
+/// provided" — and where `part_2` its check's own reading is asked, so that a `/Contents ()` the
+/// check refuses is a claim this save does not keep (ADR 4346, ADR 4765). A popup is no markup
+/// annotation and part 2 asks it for no description either.
+fn undescribed(
+    document: &Document,
+    update: &Update,
+    annotation: &Dictionary,
+    subtype: &str,
+    part_2: bool,
+) -> bool {
+    // Table 167's `Hidden` flag, bit 2.
+    const HIDDEN: i64 = 1 << 1;
+    let hidden = annotation
+        .get("F")
+        .and_then(Object::as_integer)
+        .is_some_and(|flags| flags & HIDDEN != 0);
+    if subtype == "Popup" || (!part_2 && (hidden || subtype == "PrinterMark")) {
+        return false;
+    }
+    let Some(contents) = annotation.get("Contents") else {
+        return true;
+    };
+    let contents = resolved(document, update, contents);
+    let stated = contents.as_string().is_some_and(|text| !text.is_empty());
+    if part_2 {
+        crate::pdfua::contents_unmet(subtype, Some(&contents)).is_some()
+    } else {
+        subtype == "Link" && !stated
+    }
+}
+
+/// Whether an added file attachment annotation's file specification dictionary states no
+/// `/AFRelationship`, which ISO 14289-2 section 8.9.2.4.10 requires it to include. A string form
+/// is, by the section's NOTE 2, the relationship `Unspecified`.
+fn unrelated(document: &Document, update: &Update, annotation: &Dictionary) -> bool {
+    annotation.get("FS").is_some_and(|specification| {
+        resolved(document, update, specification)
+            .as_dict()
+            .is_some_and(|specification| specification.get("AFRelationship").is_none())
+    })
 }
 
 /// Whether an added annotation's normal appearance names, in its resources, a font that embeds no

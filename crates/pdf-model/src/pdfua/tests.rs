@@ -1980,3 +1980,643 @@ fn a_header_states_its_scope_where_headers_do_not_determine_the_table() {
     assert!(!scoped("/ID (h1)", "/A << /O /Table /Headers [(h1)] >>"));
     assert!(scoped("/ID (h1)", "/A << /O /Table /Headers [(h2)] >>"));
 }
+
+/// [`part_1_drawing`]'s file under `packet`'s claim instead of part 1's, with `Document` in the
+/// PDF 2.0 namespace part 2 asks of every element (ISO 14289-2 section 8.2.4).
+fn drawing_under(packet: &str) -> Document {
+    let content = "/P <</MCID 0>> BDC EMC";
+    file_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo << \
+         /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> /Lang (en-GB) >>"
+            .to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /StructParents 0 /Contents 8 0 R \
+         >>"
+        .to_owned(),
+        format!(
+            "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{packet}\nendstream",
+            packet.len()
+        ),
+        "<< /Type /StructTreeRoot /K 6 0 R /ParentTree 7 0 R /ParentTreeNextKey 1 >>".to_owned(),
+        "<< /Type /StructElem /S /Document /P 5 0 R /K [9 0 R] >>".to_owned(),
+        "<< /Nums [0 [9 0 R]] >>".to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+        "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 0 >>".to_owned(),
+    ])
+}
+
+/// `document` with the FDF `annotations` (Table 245's `/Annots`, objects numbered from 2)
+/// imported as a person would, saved, and the save's settlement with the saved file.
+fn imported_and_saved(document: &Document, annotations: &[&str]) -> (Settlement, Document) {
+    use std::fmt::Write as _;
+    let mut fdf = String::from("%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [");
+    for index in 0..annotations.len() {
+        let _ = write!(fdf, " {} 0 R", index.saturating_add(2));
+    }
+    fdf.push_str(" ] >> >>\nendobj\n");
+    for (index, annotation) in annotations.iter().enumerate() {
+        let _ = write!(
+            fdf,
+            "{} 0 obj\n{annotation}\nendobj\n",
+            index.saturating_add(2)
+        );
+    }
+    fdf.push_str("trailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    let fdf = Document::open(fdf.into_bytes()).expect("an FDF file opens");
+    let data = crate::forms_data::FormsData::read(&fdf).expect("an FDF catalog");
+    let mut view = crate::view::ViewState::of(document);
+    let imported = view.import(document, &data);
+    assert_eq!(
+        imported.annotations,
+        annotations.len(),
+        "every annotation placed"
+    );
+    let written = view.save(document).expect("it can be written");
+    let saved = Document::open(written.bytes).expect("what was written opens");
+    (written.accessibility, saved)
+}
+
+/// The reasons a settlement removed its claim for, empty where it kept it.
+fn removed_for(settlement: &Settlement) -> Vec<Unshown> {
+    match settlement {
+        Settlement::Removed { because, .. } => because.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// ISO 14289-2 section 8.9.2.4.8: "A Contents entry describing the author’s intent shall be
+/// provided." An ink annotation brought in with `/Contents ()` takes part 2's claim, as the check
+/// refuses it; one that describes itself keeps it, and its popup is left outside the tree, as
+/// section 8.9.2.4.9 says ("Popup annotations shall not be present in the structure tree") —
+/// where filing it would have kept a claim the saved file breaks (ADR 4765).
+#[test]
+fn an_added_ink_annotation_states_what_part_2_asks() {
+    let document = drawing_under(PART_2);
+    let ink = |contents: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /Ink /Page 0 /Rect [10 10 90 90] /InkList [[10 10 50 80]] \
+             /Contents {contents} /Popup 3 0 R >>"
+        )
+    };
+    let popup = "<< /Type /Annot /Subtype /Popup /Page 0 /Rect [100 100 190 190] /Parent 2 0 R >>";
+    let (settled, saved) = imported_and_saved(&document, &[&ink("()"), popup]);
+    assert_eq!(removed_for(&settled), [Unshown::AnnotationUndescribed]);
+    assert!(
+        unmet_in_claim(&saved, &part_2())
+            .iter()
+            .any(|unmet| matches!(
+                unmet,
+                Unmet::AnnotationRule {
+                    section: "8.9.2.4.8",
+                    ..
+                }
+            )),
+        "the check refuses what the save named"
+    );
+    let (settled, saved) =
+        imported_and_saved(&document, &[&ink("(the signature of Ada Lovelace)"), popup]);
+    assert!(matches!(settled, Settlement::Kept(_)), "{settled:?}");
+    let rules: Vec<Unmet> = unmet_in_claim(&saved, &part_2())
+        .into_iter()
+        .filter(|unmet| matches!(unmet, Unmet::AnnotationRule { .. }))
+        .collect();
+    assert_eq!(rules, Vec::new(), "the popup is not in the tree");
+}
+
+/// The claim the check reads under `claim`, which a saved file still states where it was kept.
+fn unmet_in_claim(document: &Document, claim: &Claim) -> Vec<Unmet> {
+    check(document, claim)
+}
+
+/// Part 1 asks nothing of an ink annotation's `/Contents` beyond section 7.18.1's key ("Any
+/// annotation that does not have a Contents key in its dictionary shall have an alternative
+/// description"), so the `/Contents ()` that takes part 2's claim keeps part 1's.
+#[test]
+fn part_1_asks_an_ink_annotation_for_the_key_only() {
+    let ink = "<< /Type /Annot /Subtype /Ink /Page 0 /Rect [10 10 90 90] /InkList [[10 10 50 80]] \
+               /Contents () >>";
+    let (settled, saved) = imported_and_saved(&conforming_part_1(), &[ink]);
+    assert!(matches!(settled, Settlement::Kept(_)), "{settled:?}");
+    assert_eq!(unmet_in(&saved), Vec::new());
+}
+
+/// Part 2 section 8.9.1: "Annotation types deprecated in ISO 32000-2 shall not be present", among
+/// them `Sound`, which Table 246 still lets an FDF file carry. A sound annotation is no refusal of
+/// part 1, which is ISO 32000-1's. (Part 1 section 7.18.2's `TrapNet` is one of the six types Table
+/// 246 keeps out of an FDF file, so no addition of this viewer's reaches it.)
+#[test]
+fn a_type_the_part_refuses_takes_the_claim() {
+    let sound = "<< /Type /Annot /Subtype /Sound /Page 0 /Rect [10 10 30 30] /Contents (a chime) \
+                 >>";
+    let (settled, _) = imported_and_saved(&drawing_under(PART_2), &[sound]);
+    assert_eq!(removed_for(&settled), [Unshown::AnnotationTypeRefused]);
+    let (settled, _) = imported_and_saved(&conforming_part_1(), &[sound]);
+    assert!(matches!(settled, Settlement::Kept(_)), "{settled:?}");
+}
+
+/// Part 2 section 8.9.2.2: an annotation whose `Invisible` flag is set "shall be" an artifact, and
+/// one may "not be present in the structure tree": the save leaves it out and keeps the claim.
+/// Part 1 has no such sentence, so there it is filed.
+#[test]
+fn an_invisible_annotation_is_an_artifact_in_part_2_only() {
+    let square = "<< /Type /Annot /Subtype /Square /Page 0 /F 1 /Rect [10 10 90 90] /Contents \
+                  (a box) >>";
+    let (settled, saved) = imported_and_saved(&drawing_under(PART_2), &[square]);
+    assert!(matches!(settled, Settlement::Kept(_)), "{settled:?}");
+    let filed = |saved: &Document| {
+        let page = saved.get(PAGE);
+        let annots = saved.get_key(page.as_dict().expect("a page"), "Annots");
+        let annot = annots.as_array().and_then(|annots| annots.first()).cloned();
+        let annot = saved.resolve(&annot.expect("the square"));
+        annot
+            .as_dict()
+            .is_some_and(|annot| annot.get("StructParent").is_some())
+    };
+    assert!(!filed(&saved), "outside the tree");
+    assert_eq!(
+        unmet_in_claim(&saved, &part_2())
+            .into_iter()
+            .filter(|unmet| matches!(unmet, Unmet::AnnotationRule { .. }))
+            .collect::<Vec<_>>(),
+        Vec::new()
+    );
+    let (_, saved) = imported_and_saved(&conforming_part_1(), &[square]);
+    assert!(filed(&saved), "part 1 files it");
+}
+
+/// Part 2 section 8.9.2.4.10: a file attachment annotation's file specification dictionary
+/// "shall include an AFRelationship entry".
+#[test]
+fn a_file_attachment_s_specification_states_its_relationship_in_part_2() {
+    let attachment = |relationship: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /FileAttachment /Page 0 /Rect [10 10 30 30] /Contents (the \
+             data) /FS << /Type /Filespec /F (data.csv) /UF (data.csv) {relationship}>> >>"
+        )
+    };
+    let (settled, _) = imported_and_saved(&drawing_under(PART_2), &[&attachment("")]);
+    assert_eq!(removed_for(&settled), [Unshown::AnnotationTypeRefused]);
+    let (settled, _) = imported_and_saved(
+        &drawing_under(PART_2),
+        &[&attachment("/AFRelationship /Data ")],
+    );
+    assert!(matches!(settled, Settlement::Kept(_)), "{settled:?}");
+}
+
+/// A file whose structure tree root holds element 0 of `elements` — each a type, extra entries of
+/// its own (its `/K` too, where they state one) and the indices of its element children, element
+/// `i` numbered `i + 6` — with
+/// `catalog_extra` in the catalog and `more` numbered after the elements.
+fn fixture(elements: &[(&str, &str, &[usize])], catalog_extra: &str, more: &[&str]) -> Document {
+    let mut parents = vec![None; elements.len()];
+    for (index, (_, _, children)) in elements.iter().enumerate() {
+        for child in *children {
+            parents[*child] = Some(index);
+        }
+    }
+    let object = |index: usize| index.saturating_add(6);
+    let mut objects = vec![
+        format!(
+            "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo << \
+             /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> /Lang (en-GB) \
+             {catalog_extra} >>"
+        ),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_owned(),
+        format!(
+            "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{PART_2}\nendstream",
+            PART_2.len()
+        ),
+        "<< /Type /StructTreeRoot /K 6 0 R >>".to_owned(),
+    ];
+    for (index, (kind, extra, children)) in elements.iter().enumerate() {
+        let parent = parents[index].map_or(5, object);
+        let kids: Vec<String> = children
+            .iter()
+            .map(|child| format!("{} 0 R", object(*child)))
+            .collect();
+        // An element whose extra entries state its own `/K` holds those kids instead.
+        let kids = if extra.contains("/K ") {
+            String::new()
+        } else {
+            format!("/K [{}]", kids.join(" "))
+        };
+        objects.push(format!(
+            "<< /Type /StructElem /S /{kind} /P {parent} 0 R {kids} {extra} >>"
+        ));
+    }
+    objects.extend(more.iter().map(|object| (*object).to_owned()));
+    file_of(&objects)
+}
+
+/// The PDF 2.0 namespace, as an element's `/NS`.
+const NS_2: &str = "/NS << /NS (http://iso.org/pdf2/ssn) >>";
+
+/// What [`check`] finds of `elements` under part 2's sentences of section 8.2.5, by section.
+fn type_breaches(elements: &[(&str, &str, &[usize])], more: &[&str]) -> Vec<&'static str> {
+    check(&fixture(elements, "", more), &part_2())
+        .into_iter()
+        .filter_map(|unmet| match unmet {
+            Unmet::TypeRule { section, .. } => Some(section),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Section 8.2.5.12: "Conforming files shall use the explicitly numbered heading structure types
+/// (H1-Hn) and shall not use the H structure type", read after role mapping; and section
+/// 8.2.5.14.1: "The Note standard structure type shall not be present in conforming files".
+#[test]
+fn part_2_uses_neither_h_nor_note() {
+    assert_eq!(
+        type_breaches(&[("Document", NS_2, &[1]), ("H1", "", &[])], &[]),
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        type_breaches(&[("Document", NS_2, &[1]), ("H", "", &[])], &[]),
+        ["8.2.5.12"]
+    );
+    assert_eq!(
+        type_breaches(&[("Document", NS_2, &[1]), ("Note", "", &[])], &[]),
+        ["8.2.5.14.1"]
+    );
+}
+
+/// Section 8.2.5.14.1: a citation names its `FENote` by `/Ref`, and "The corresponding FENote shall
+/// also use the Ref entry to identify all citations that reference it"; Table 3's `NoteType` "shall
+/// be one of" `Footnote`, `Endnote` and `None`.
+#[test]
+fn a_footnote_and_its_citation_name_each_other() {
+    let fenote = |extra: &str| format!("{NS_2} {extra}");
+    assert_eq!(
+        type_breaches(
+            &[
+                ("Document", NS_2, &[1, 2]),
+                ("P", "/Ref [8 0 R]", &[]),
+                (
+                    "FENote",
+                    &fenote("/Ref [7 0 R] /A << /O /FENote /NoteType /Footnote >>"),
+                    &[]
+                ),
+            ],
+            &[]
+        ),
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        type_breaches(
+            &[
+                ("Document", NS_2, &[1, 2]),
+                ("P", "/Ref [8 0 R]", &[]),
+                ("FENote", &fenote(""), &[]),
+            ],
+            &[]
+        ),
+        ["8.2.5.14.1"]
+    );
+    assert_eq!(
+        type_breaches(
+            &[
+                ("Document", NS_2, &[1, 2]),
+                ("P", "", &[]),
+                ("FENote", &fenote("/Ref [7 0 R]"), &[]),
+            ],
+            &[]
+        ),
+        ["8.2.5.14.1"]
+    );
+    assert_eq!(
+        type_breaches(
+            &[
+                ("Document", NS_2, &[1]),
+                (
+                    "FENote",
+                    &fenote("/A << /O /FENote /NoteType /Sidenote >>"),
+                    &[]
+                ),
+            ],
+            &[]
+        ),
+        ["8.2.5.14.2"]
+    );
+}
+
+/// Section 8.2.5.8: "Each TOCI in the table of contents shall identify the target of the reference
+/// using the Ref entry, either directly on the TOCI structure element itself or on a child
+/// structure element contained within".
+#[test]
+fn a_contents_item_names_its_target() {
+    assert_eq!(
+        type_breaches(
+            &[
+                ("Document", NS_2, &[1]),
+                ("TOC", "", &[2]),
+                ("TOCI", "", &[3]),
+                ("Reference", "/Ref [6 0 R]", &[]),
+            ],
+            &[]
+        ),
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        type_breaches(
+            &[
+                ("Document", NS_2, &[1]),
+                ("TOC", "", &[2]),
+                ("TOCI", "", &[3]),
+                ("P", "", &[]),
+            ],
+            &[]
+        ),
+        ["8.2.5.8"]
+    );
+}
+
+/// Sections 8.2.5.23 and 8.2.5.24: a `Ruby` holds a single `RB` and a single `RT`, or the
+/// subsequence `RB`, `RP`, `RT`, `RP`; a `Warichu` the three-element sequence `WP`, `WT`, `WP`.
+#[test]
+fn ruby_and_warichu_hold_their_sequences() {
+    let ruby = |kids: &[&'static str]| {
+        let mut elements: Vec<(&str, &str, Vec<usize>)> = vec![
+            ("Document", NS_2, vec![1]),
+            ("P", "", vec![2]),
+            ("Ruby", "", (3..kids.len().saturating_add(3)).collect()),
+        ];
+        elements.extend(kids.iter().map(|kid| (*kid, "", Vec::new())));
+        let elements: Vec<(&str, &str, &[usize])> = elements
+            .iter()
+            .map(|(kind, extra, children)| (*kind, *extra, children.as_slice()))
+            .collect();
+        type_breaches(&elements, &[])
+    };
+    assert_eq!(ruby(&["RB", "RT"]), Vec::<&str>::new());
+    assert_eq!(ruby(&["RB", "RP", "RT", "RP"]), Vec::<&str>::new());
+    assert_eq!(ruby(&["RB", "RT", "RT"]), ["8.2.5.23"]);
+    assert_eq!(ruby(&["RP", "RB", "RT", "RP"]), ["8.2.5.23"]);
+    let warichu = |kids: &[&'static str]| {
+        let mut elements: Vec<(&str, &str, Vec<usize>)> = vec![
+            ("Document", NS_2, vec![1]),
+            ("P", "", vec![2]),
+            ("Warichu", "", (3..kids.len().saturating_add(3)).collect()),
+        ];
+        elements.extend(kids.iter().map(|kid| (*kid, "", Vec::new())));
+        let elements: Vec<(&str, &str, &[usize])> = elements
+            .iter()
+            .map(|(kind, extra, children)| (*kind, *extra, children.as_slice()))
+            .collect();
+        type_breaches(&elements, &[])
+    };
+    assert_eq!(warichu(&["WP", "WT", "WP"]), Vec::<&str>::new());
+    assert_eq!(warichu(&["WT", "WP"]), ["8.2.5.24"]);
+}
+
+/// Section 8.2.5.25: a list whose items hold `Lbl` states a `ListNumbering` other than `None`
+/// (ISO 32000-2 Table 382's default), and an `LI`'s real content stands in `Lbl` or `LBody`.
+#[test]
+fn a_labelled_list_states_its_numbering() {
+    let list = |attributes: &str, item_extra: &str| {
+        type_breaches(
+            &[
+                ("Document", NS_2, &[1]),
+                ("L", attributes, &[2]),
+                ("LI", item_extra, &[3, 4]),
+                ("Lbl", "", &[]),
+                ("LBody", "", &[]),
+            ],
+            &[],
+        )
+    };
+    assert_eq!(
+        list("/A << /O /List /ListNumbering /Decimal >>", ""),
+        Vec::<&str>::new()
+    );
+    assert_eq!(list("", ""), ["8.2.5.25"]);
+    assert_eq!(
+        list("/A << /O /List /ListNumbering /None >>", ""),
+        ["8.2.5.25"]
+    );
+    // An `LI` whose kid is a marked-content sequence.
+    assert_eq!(
+        list(
+            "/A << /O /List /ListNumbering /Decimal >>",
+            "/K [0] /Pg 3 0 R"
+        ),
+        ["8.2.5.25"]
+    );
+}
+
+/// Section 8.2.5.27: a caption is the first or the last child of the element it captions.
+#[test]
+fn a_caption_stands_first_or_last() {
+    let table = |kids: &[usize]| {
+        type_breaches(
+            &[
+                ("Document", NS_2, &[1]),
+                ("Table", "", kids),
+                ("TR", "", &[]),
+                ("Caption", "", &[]),
+                ("TR", "", &[]),
+            ],
+            &[],
+        )
+    };
+    assert_eq!(table(&[3, 2, 4]), Vec::<&str>::new());
+    assert_eq!(table(&[2, 4, 3]), Vec::<&str>::new());
+    assert_eq!(table(&[2, 3, 4]), ["8.2.5.27"]);
+}
+
+/// Section 8.2.5.29.1: "The math structure type … shall occur only as a child of a Formula
+/// structure element", and a `MathML` associated file "shall include an AFRelationship entry with
+/// the value of Supplement".
+#[test]
+fn math_stands_in_a_formula() {
+    const MATHML: &str = "/NS << /NS (http://www.w3.org/1998/Math/MathML) >>";
+    let math = |parent: &'static str| {
+        type_breaches(
+            &[
+                ("Document", NS_2, &[1]),
+                ("P", "", &[2]),
+                (parent, "/Alt (x)", &[3]),
+                ("math", MATHML, &[]),
+            ],
+            &[],
+        )
+    };
+    assert_eq!(math("Formula"), Vec::<&str>::new());
+    assert_eq!(math("Span"), ["8.2.5.29.1"]);
+    // A type of another namespace that its role map takes to `math` is `math`.
+    let mapped = "/NS << /NS (http://example.com/ns) /RoleMapNS << /Math [/math << /NS \
+                  (http://www.w3.org/1998/Math/MathML) >>] >> >>";
+    assert_eq!(
+        type_breaches(
+            &[
+                ("Document", NS_2, &[1]),
+                ("P", "", &[2]),
+                ("Math", mapped, &[])
+            ],
+            &[],
+        ),
+        ["8.2.5.29.1"]
+    );
+    let associated = |relationship: &str| {
+        type_breaches(
+            &[
+                ("Document", NS_2, &[1]),
+                ("P", "", &[2]),
+                (
+                    "Formula",
+                    &format!(
+                        "/Alt (x) /AF [<< /Type /Filespec /F (x.mml) /UF (x.mml) /EF << /F 9 0 \
+                         R >> {relationship} >>]"
+                    ),
+                    &[],
+                ),
+            ],
+            &[
+                "<< /Type /EmbeddedFile /Subtype /application#2Fmathml+xml /Length 0 >>\nstream\n\nendstream",
+            ],
+        )
+    };
+    assert_eq!(
+        associated("/AFRelationship /Supplement"),
+        Vec::<&str>::new()
+    );
+    assert_eq!(associated("/AFRelationship /Data"), ["8.2.5.29.1"]);
+}
+
+/// Section 8.2.5.20: "Link annotations that target different locations shall be in separate Link
+/// or Reference structure elements".
+#[test]
+fn one_link_element_holds_one_target() {
+    let link = |second: &str| {
+        type_breaches(
+            &[
+                ("Document", NS_2, &[1]),
+                ("P", "", &[2]),
+                (
+                    "Link",
+                    "/K [<< /Type /OBJR /Obj 9 0 R /Pg 3 0 R >> << /Type /OBJR /Obj 10 0 R /Pg 3 \
+                     0 R >>]",
+                    &[],
+                ),
+            ],
+            &[
+                "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << /S /URI /URI \
+                 (https://example.org/) >> >>",
+                second,
+            ],
+        )
+    };
+    assert_eq!(
+        link(
+            "<< /Type /Annot /Subtype /Link /Rect [0 20 10 30] /A << /S /URI /URI \
+             (https://example.org/) >> >>"
+        ),
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        link(
+            "<< /Type /Annot /Subtype /Link /Rect [0 20 10 30] /A << /S /URI /URI \
+             (https://example.com/) >> >>"
+        ),
+        ["8.2.5.20"]
+    );
+}
+
+/// Part 1 section 7.9: "Each note tag shall have a unique entry in the ID key".
+#[test]
+fn part_1_s_notes_state_unique_ids() {
+    let notes = |first: &str, second: &str| {
+        check(
+            &structured_with(
+                &[
+                    ("Document", "", &[1, 2]),
+                    ("Note", first, &[]),
+                    ("Note", second, &[]),
+                ],
+                "",
+            ),
+            &part_1(),
+        )
+        .into_iter()
+        .filter_map(|unmet| match unmet {
+            Unmet::TypeRule { breach, .. } => Some(breach),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(notes("/ID (n1)", "/ID (n2)"), Vec::<&str>::new());
+    assert_eq!(
+        notes("/ID (n1)", "/ID (n1)"),
+        ["states an ID another Note states"]
+    );
+    assert_eq!(notes("/ID (n1)", ""), ["states no ID"]);
+}
+
+/// Part 1 section 7.10 and part 2 section 8.7: with a `/Configs` entry holding a configuration,
+/// every configuration states a non-empty `/Name`; and none states `/AS`.
+#[test]
+fn optional_content_configurations_are_named_and_state_no_as() {
+    let breaches = |properties: &str, claim: &Claim| {
+        check(
+            &tagged(
+                PART_2,
+                &format!("/OCProperties << /OCGs [] {properties} >> "),
+            ),
+            claim,
+        )
+        .into_iter()
+        .filter_map(|unmet| match unmet {
+            Unmet::OptionalContent { breach, .. } => Some(breach),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+    };
+    for claim in [part_1(), part_2()] {
+        assert_eq!(breaches("/D << >>", &claim), Vec::<&str>::new());
+        assert_eq!(
+            breaches("/D << /Name (A) >> /Configs [<< /Name (B) >>]", &claim),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            breaches("/D << >> /Configs [<< /Name (B) >>]", &claim),
+            ["states no non-empty /Name beside a /Configs entry"]
+        );
+        assert_eq!(breaches("/D << /AS [] >>", &claim), ["states /AS"]);
+    }
+}
+
+/// Part 2 section 8.8: "All destinations … whose target lies within the same document shall be
+/// structure destinations", which §12.3.2.3 gives as a destination array whose first entry is a
+/// structure element, and Table 202 carries in a go-to action's `/SD`.
+#[test]
+fn a_destination_in_the_document_is_a_structure_destination() {
+    let places = |catalog_extra: &str| {
+        check(
+            &fixture(&[("Document", NS_2, &[])], catalog_extra, &[]),
+            &part_2(),
+        )
+        .into_iter()
+        .filter_map(|unmet| match unmet {
+            Unmet::Destination { place } => Some(place),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(places("/OpenAction [3 0 R /Fit]"), ["the open action"]);
+    assert_eq!(
+        places("/OpenAction << /S /GoTo /D [3 0 R /Fit] >>"),
+        ["the open action"]
+    );
+    assert_eq!(
+        places("/OpenAction << /S /GoTo /D [3 0 R /Fit] /SD [6 0 R /Fit] >>"),
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        places("/OpenAction << /S /URI /URI (https://example.org/) >>"),
+        Vec::<&str>::new()
+    );
+}

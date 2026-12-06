@@ -200,21 +200,11 @@ fn descriptions(
 ) {
     let subtype = placed.subtype;
     let contents = document.get_key(placed.annot, "Contents");
-    breach(
-        subtype == "Ink" && !stated(&contents),
-        "8.9.2.4.8",
-        "states no /Contents describing it",
-    );
-    breach(
-        subtype == "Screen" && placed.annot.get("Contents").is_none(),
-        "8.9.2.4.12",
-        "states no /Contents",
-    );
-    breach(
-        matches!(subtype, "3D" | "RichMedia") && !stated(&contents),
-        "8.9.2.4.19",
-        "states no /Contents describing it",
-    );
+    if let Some((section, breached)) =
+        contents_unmet(subtype, placed.annot.get("Contents").map(|_| &contents))
+    {
+        breach(true, section, breached);
+    }
     let alt = placed
         .element
         .map(|element| document.get_key(element, "Alt"));
@@ -230,6 +220,61 @@ fn descriptions(
         "8.9.4.2",
         "states a /Contents that its element's /Alt does not repeat",
     );
+}
+
+/// The section of 8.9.2.4.8, 8.9.2.4.12 and 8.9.2.4.19 that an annotation of `subtype` whose
+/// `/Contents` is `contents` (resolved, `None` where the key is absent) breaks, and how.
+///
+/// One reading for the check and for every writer that adds an annotation to a part 2 file
+/// ([`crate::pdfua::Unshown::AnnotationUndescribed`], ADR 4346): where the sentence asks for a
+/// description an empty string is none, and where it asks for the entry the entry is what is asked
+/// (ADR 4733).
+pub(crate) fn contents_unmet(
+    subtype: &str,
+    contents: Option<&Object>,
+) -> Option<(&'static str, &'static str)> {
+    let described = contents.is_some_and(stated);
+    match subtype {
+        "Ink" if !described => Some(("8.9.2.4.8", "states no /Contents describing it")),
+        "Screen" if contents.is_none() => Some(("8.9.2.4.12", "states no /Contents")),
+        "3D" | "RichMedia" if !described => {
+            Some(("8.9.2.4.19", "states no /Contents describing it"))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a writer adding an annotation of `subtype` to a file claiming part 2 (`part_2`), or
+/// part 1, files it outside the structure tree, which is where the part puts it.
+///
+/// - A popup, in either part: part 2 section 8.9.2.4.9, "Popup annotations shall not be present in
+///   the structure tree", and part 1 section 7.18.1 exempts a popup from every rule of 7.18.
+/// - A printer's mark, in either part: part 1 section 7.18.8 makes it an incidental artifact, and
+///   part 2 section 8.9.2.4.14 says it "shall be an artifact".
+/// - In part 2, an annotation whose flags make it an artifact (section 8.9.2.2) and a widget of
+///   zero height and width (section 8.9.2.4.13).
+///
+/// Section 8.9.2.2 lets an artifact "not be present in the structure tree", which is the
+/// construction that adds nothing (ADR 4765).
+pub(crate) fn kept_out_of_tree(
+    document: &Document,
+    annot: &Dictionary,
+    subtype: &str,
+    part_2: bool,
+) -> bool {
+    // not a repair: Table 166 makes `/F` optional with a default value of 0, every flag clear.
+    let flags = document.get_key(annot, "F").as_integer().unwrap_or(0);
+    let hidden_for_good =
+        flags & INVISIBLE != 0 || (flags & NO_VIEW != 0 && flags & TOGGLE_NO_VIEW == 0);
+    matches!(subtype, "Popup" | "PrinterMark")
+        || (part_2 && (hidden_for_good || (subtype == "Widget" && zero_sized(document, annot))))
+}
+
+/// Whether the claimed part refuses an annotation of `subtype` outright, whatever a writer does
+/// with it: part 1 section 7.18.2 does not permit `TrapNet`, and part 2 section 8.9.1 does not
+/// permit the types ISO 32000-2 deprecates.
+pub(crate) fn refused_type(subtype: &str, part_2: bool) -> bool {
+    subtype == "TrapNet" || (part_2 && matches!(subtype, "Sound" | "Movie"))
 }
 
 /// Whether `element`, or an element above it, is an `Artifact` after role mapping.

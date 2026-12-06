@@ -71,10 +71,13 @@ mod fonts;
 mod headers;
 mod language;
 mod namespaces;
+mod navigation;
 mod nesting;
 mod role_map;
 mod tables;
+mod type_rules;
 
+pub(crate) use annotation_semantics::{contents_unmet, kept_out_of_tree, refused_type};
 pub use filing::{Unfiled, file_annotation};
 pub use fonts::FontRule;
 pub use tables::TableBreach;
@@ -158,12 +161,23 @@ pub enum Unshown {
     AnnotationsOutsideTree,
     /// An annotation was added with no `/Contents`, and part 1 section 7.18.1 says "Any annotation
     /// that does not have a Contents key in its dictionary shall have an alternative description";
-    /// the description is the person's to write, not this program's to compose.
+    /// or, in a part 2 file, with less of one than part 2 asks of its type — section 8.9.2.4.8's
+    /// ink annotation, "A Contents entry describing the author’s intent shall be provided", and
+    /// sections 8.9.2.4.12 and 8.9.2.4.19 (ADR 4765). The description is the person's to write,
+    /// not this program's to compose.
     #[error(
-        "an annotation was added with no /Contents and no alternative description (ISO 14289-1 \
-         7.18.1)"
+        "an annotation was added with no /Contents describing it and no alternative description \
+         (ISO 14289-1 7.18.1, ISO 14289-2 8.9.2.4)"
     )]
     AnnotationUndescribed,
+    /// An annotation was added that the claimed part refuses by its type or by what its type must
+    /// state: part 1 section 7.18.2's `TrapNet`, part 2 section 8.9.1's deprecated types, and part
+    /// 2 section 8.9.2.4.10's file specification without `/AFRelationship` (ADR 4765).
+    #[error(
+        "an annotation was added that the part refuses by its type (ISO 14289-1 7.18.2, ISO \
+         14289-2 8.9.1, 8.9.2.4.10)"
+    )]
+    AnnotationTypeRefused,
     /// An annotation was added whose appearance names a font that embeds no program (part 1
     /// section 7.21.4.1, part 2 section 8.4.5.5.1); the font is the appearance's construction,
     /// and embedding one is not something this save does.
@@ -748,6 +762,38 @@ pub enum Unmet {
         /// Which of the section's requirements it breaches.
         breach: &'static str,
     },
+    /// A structure element breaches a sentence of part 2 section 8.2.5 about its type, or of part 1
+    /// section 7.9 about notes (ADR 4766).
+    #[error("a structure element of type {element:?} {breach} (ISO 14289-{part} {section})")]
+    TypeRule {
+        /// The part whose clause it is.
+        part: u32,
+        /// The section whose sentence it breaches.
+        section: &'static str,
+        /// The first breaching element's own `/S`.
+        element: String,
+        /// What the sentence finds.
+        breach: &'static str,
+    },
+    /// An optional content configuration dictionary breaches part 1 section 7.10 or part 2 section
+    /// 8.7 (ADR 4767).
+    #[error(
+        "an optional content configuration dictionary {breach} (ISO 14289-{part} {})",
+        if *part == 1 { "7.10" } else { "8.7" }
+    )]
+    OptionalContent {
+        /// The part whose clause it is.
+        part: u32,
+        /// What the section finds.
+        breach: &'static str,
+    },
+    /// A destination of this document is not a structure destination (part 2 section 8.8; ADR
+    /// 4767).
+    #[error("{place} goes to a destination that is not a structure destination (ISO 14289-2 8.8)")]
+    Destination {
+        /// What states the destination.
+        place: &'static str,
+    },
     /// A page with annotations states no `/Tabs` the part allows (part 1 section 7.18.3, part 2
     /// section 8.9.3.3).
     #[error("page {page}: annotations with no /Tabs the part allows")]
@@ -946,7 +992,10 @@ pub fn check(document: &Document, claim: &Claim) -> Vec<Unmet> {
     } else {
         namespaces::namespaces(document, &mut unmet);
         containment::containment(document, &mut unmet);
+        navigation::destinations(document, &catalog, &mut unmet);
     }
+    type_rules::type_rules(document, part, &mut unmet);
+    navigation::optional_content(document, &catalog, part, &mut unmet);
     tables::tables(document, part, &mut unmet);
     fonts::fonts(document, part, &mut unmet);
     content::content(document, part, &mut unmet);
