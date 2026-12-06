@@ -92,6 +92,106 @@ pub unsafe extern "C" fn quorra_field_name(
     }
 }
 
+/// A field's §12.7.4.2 name as a link: the index, among [`quorra_field_links_len`]'s, of the link
+/// that ends it.
+///
+/// What a caller naming every field of a page reads instead of each name's text (ADR 4741): a
+/// name is its parent's and a partial name, so a caller that rebuilds each from the link before it
+/// holds one link a field, where the text of every field's name is `d²/2` partial names for a
+/// chain `d` deep.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_field_name_link(
+    fields: *const Form,
+    field: usize,
+    link: *mut usize,
+) -> c_int {
+    let Some(fields) = fields.as_ref() else {
+        return Status::NullArgument.code();
+    };
+    match fields.name_link(field) {
+        Ok(found) => {
+            if let Some(link) = link.as_mut() {
+                *link = found;
+            }
+            Status::Ok.code()
+        }
+        Err(status) => status.code(),
+    }
+}
+
+/// How many links the fields' names hold: one for each distinct field or ancestor field named.
+/// Zero for a null pointer.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_field_links_len(fields: *const Form) -> usize {
+    fields.as_ref().map_or(0, Form::links_len)
+}
+
+/// One link of the fields' names: its parent's link — `has_parent` false for a name with no named
+/// parent, and a parent always below `link` — and the index of its partial name for
+/// [`quorra_field_partial`].
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_field_link(
+    fields: *const Form,
+    link: usize,
+    has_parent: *mut bool,
+    parent: *mut usize,
+    partial: *mut usize,
+) -> c_int {
+    let Some(fields) = fields.as_ref() else {
+        return Status::NullArgument.code();
+    };
+    match fields.link(link) {
+        Ok((found_parent, found_partial)) => {
+            if let Some(has_parent) = has_parent.as_mut() {
+                *has_parent = found_parent.is_some();
+            }
+            if let (Some(parent), Some(found)) = (parent.as_mut(), found_parent) {
+                *parent = found;
+            }
+            if let Some(partial) = partial.as_mut() {
+                *partial = found_partial;
+            }
+            Status::Ok.code()
+        }
+        Err(status) => status.code(),
+    }
+}
+
+/// One partial name of the fields' names, Table 226's `/T` whole: a partial name the fields share
+/// is one index, copied once however many links name it.
+///
+/// # Safety
+///
+/// See the module documentation. `out` is writable for `cap` bytes, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_field_partial(
+    fields: *const Form,
+    partial: usize,
+    out: *mut c_char,
+    cap: usize,
+    needed: *mut usize,
+) -> c_int {
+    let Some(fields) = fields.as_ref() else {
+        return Status::NullArgument.code();
+    };
+    match fields.partial(partial) {
+        Ok(text) => copy_out(text, out, cap, needed),
+        Err(status) => status.code(),
+    }
+}
+
 /// Which control the field is — one of `QUORRA_CONTROL_*` — and every flag that decides how to
 /// build it.
 ///

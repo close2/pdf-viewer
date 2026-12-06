@@ -524,6 +524,67 @@ static int say_field_string(const quorra_fields *fields, size_t field, uint32_t 
 }
 
 /*
+ * A field's name rebuilt from its links, as a caller naming every field of a deep form would
+ * (ADR 4741): climb from the field's link to the top, then write each partial name down with a
+ * PERIOD between, as §12.7.4.2 joins them. Held to the qualified name the library spells, and
+ * printed inline. Returns 1 when the two agree; this fixture's names are short and shallow.
+ */
+static int say_rebuilt_name(const quorra_fields *fields, size_t field)
+{
+    size_t link = 0;
+    if (quorra_field_name_link(fields, field, &link) != QUORRA_OK
+        || link >= quorra_field_links_len(fields)) {
+        return 0;
+    }
+    size_t partials[16];
+    size_t depth = 0;
+    for (;;) {
+        bool has_parent = false;
+        size_t parent = 0;
+        size_t partial = 0;
+        if (depth == sizeof partials / sizeof partials[0]
+            || quorra_field_link(fields, link, &has_parent, &parent, &partial) != QUORRA_OK) {
+            return 0;
+        }
+        partials[depth++] = partial;
+        if (!has_parent) {
+            break;
+        }
+        if (parent >= link) {
+            return 0;
+        }
+        link = parent;
+    }
+    char rebuilt[512];
+    size_t at = 0;
+    while (depth > 0) {
+        size_t needed = 0;
+        if (quorra_field_partial(fields, partials[--depth], rebuilt + at, sizeof rebuilt - at,
+                                 &needed) != QUORRA_OK) {
+            return 0;
+        }
+        at += needed - 1;
+        if (depth > 0) {
+            if (at + 1 >= sizeof rebuilt) {
+                return 0;
+            }
+            rebuilt[at++] = '.';
+        }
+    }
+    rebuilt[at] = '\0';
+    char qualified[512];
+    size_t needed = 0;
+    if (quorra_field_name(fields, field, QUORRA_TEXT_QUALIFIED, qualified, sizeof qualified,
+                          &needed) != QUORRA_OK
+        || strcmp(rebuilt, qualified) != 0) {
+        fprintf(stderr, "field %zu: rebuilt from its links as \"%s\"\n", field, rebuilt);
+        return 0;
+    }
+    printf(" linked=%s", rebuilt);
+    return 1;
+}
+
+/*
  * Table 172's /RC on the form's page, read as runs (ADR 1655): the paragraph's shape, then each
  * piece's struct, its characters and its first family. Returns 1 on success.
  */
@@ -1058,6 +1119,13 @@ static int exercise_the_form(quorra_viewer *viewer, const char *path)
         printf("  [%zu] %s flags %u", field, quorra_control_kind_name(kind), flags);
         (void)say_field_string(fields, field, QUORRA_TEXT_QUALIFIED, "name");
         (void)say_field_string(fields, field, QUORRA_TEXT_SHOWN, "shown");
+        if (!say_rebuilt_name(fields, field)) {
+            fprintf(stderr, "field %zu's links do not rebuild its qualified name\n", field);
+            free(ticks);
+            free(ticked_field);
+            quorra_fields_free(fields);
+            return 0;
+        }
         size_t widgets = 0;
         (void)quorra_field_widget_count(fields, field, &widgets);
         size_t options = 0;

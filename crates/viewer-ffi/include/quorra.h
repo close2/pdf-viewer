@@ -1718,6 +1718,16 @@ size_t  quorra_fields_len(const quorra_fields *fields);
 /* QUORRA_TEXT_QUALIFIED addresses the field; QUORRA_TEXT_SHOWN is what §14.9.3 says to display. */
 int32_t quorra_field_name(const quorra_fields *fields, size_t field, uint32_t which, char *out,
                         size_t cap, size_t *needed);
+/* A field's name as a link, for a caller naming every field: each link is a parent link and a
+ * partial name, a parent always below its child, and a partial name the fields share is one index.
+ * Rebuild each name from the one before it rather than asking every field's QUORRA_TEXT_QUALIFIED,
+ * which for a chain d deep is d*d/2 partial names (ADR 4741). `has_parent` is false for a top. */
+int32_t quorra_field_name_link(const quorra_fields *fields, size_t field, size_t *link);
+size_t  quorra_field_links_len(const quorra_fields *fields);
+int32_t quorra_field_link(const quorra_fields *fields, size_t link, bool *has_parent, size_t *parent,
+                        size_t *partial);
+int32_t quorra_field_partial(const quorra_fields *fields, size_t partial, char *out, size_t cap,
+                           size_t *needed);
 /* QUORRA_CONTROL_* and a word of QUORRA_FIELD_* bits. */
 int32_t quorra_field_control(const quorra_fields *fields, size_t field, uint32_t *kind,
                            uint32_t *flags);

@@ -25,6 +25,7 @@ use super::{
 };
 
 mod commands;
+mod deep_names;
 mod events_queries;
 mod frames;
 mod panel_answers;

@@ -53,7 +53,7 @@ use pdf_model::structure::{
     Nonstandard, PrintField, StandardType, TextDecoration, TextPosition,
 };
 use pdf_model::thumbnail::Thumbnail;
-use pdf_model::view::{FieldName, QualifiedName, ShownValue};
+use pdf_model::view::{FieldName, NameLinks, NameLinksReader, ShownValue, UnwrittenLink};
 use pdf_model::viewer_preferences::{
     Direction, Duplex, Opening, PageLayout, PageMode, PrintScaling, ViewerPreferences,
 };
@@ -2649,9 +2649,26 @@ pub(super) fn decode_shown(reader: &mut Reader<'_>) -> Result<Option<ShownValue>
     }))
 }
 
+/// Writes a page's fields, their names first as one table of links (ADR 4741): every distinct
+/// partial name once, then every link as its parent's place and its partial name's, then each
+/// field naming its link. The other side rebuilds each name from names already rebuilt, so a chain
+/// `d` deep crosses as `d` links and not as `d²/2` partial names.
 pub(super) fn encode_fields(writer: &mut Writer, fields: &[FormField]) {
+    let mut links = NameLinks::new();
+    let places: Vec<usize> = fields
+        .iter()
+        .map(|field| links.place(&field.name.qualified))
+        .collect();
+    writer.usize(links.partials().len());
+    for partial in links.partials() {
+        writer.str(partial);
+    }
+    writer.usize(links.len());
+    for (parent, partial) in links.links() {
+        writer.option_usize(parent).usize(partial);
+    }
     writer.usize(fields.len());
-    for field in fields {
+    for (field, place) in fields.iter().zip(places) {
         let FormField {
             name,
             control,
@@ -2662,8 +2679,7 @@ pub(super) fn encode_fields(writer: &mut Writer, fields: &[FormField]) {
             no_export,
             widgets,
         } = field;
-        encode_qualified(writer, &name.qualified);
-        writer.option_str(name.alternative.as_deref());
+        writer.usize(place).option_str(name.alternative.as_deref());
         encode_shown(writer, value.as_ref());
         writer.option_str(displayed.as_deref());
         writer.bool(*read_only).bool(*required).bool(*no_export);
@@ -2686,30 +2702,36 @@ pub(super) fn encode_fields(writer: &mut Writer, fields: &[FormField]) {
     }
 }
 
-/// Writes §12.7.4.2's fully qualified name as its parent's text, if it has a parent, and its own
-/// partial name, so that the other side holds the partial name the field tree read — `/T` whole —
-/// and not a split of the text at its last PERIOD.
-fn encode_qualified(writer: &mut Writer, name: &QualifiedName) {
-    let parent = name.parent().map(ToString::to_string);
-    writer.option_str(parent.as_deref()).str(name.partial());
-}
-
-/// Reads one back: the parent's text split as §12.7.4.2 spells it, and the partial name as written.
-fn decode_qualified(reader: &mut Reader<'_>) -> Result<QualifiedName, ProtocolError> {
-    let parent = reader.option_string("a field's parent's qualified name")?;
-    let partial = reader.string("a field's partial name")?;
-    Ok(match parent {
-        Some(parent) => QualifiedName::parse(&parent).child(partial),
-        None => QualifiedName::root(partial),
-    })
+/// A link naming an entry not written before it, as the wire's own refusal of an index past a
+/// table it has read.
+fn unwritten(error: UnwrittenLink) -> ProtocolError {
+    ProtocolError::OutOfTable {
+        what: error.what,
+        index: error.index,
+        held: error.held,
+    }
 }
 
 /// Reads them back.
 pub(super) fn decode_fields(reader: &mut Reader<'_>) -> Result<Vec<FormField>, ProtocolError> {
+    let partials = reader.list("a field name's partial names", |reader| {
+        Ok(std::sync::Arc::<str>::from(
+            reader.string("a field's partial name")?,
+        ))
+    })?;
+    let mut names = NameLinksReader::new(partials);
+    let links = reader.usize("how many links a page's field names hold")?;
+    for _ in 0..links {
+        let parent = reader.option_usize("a field name's parent link")?;
+        let partial = reader.usize("a field name's partial name")?;
+        names.push(parent, partial).map_err(unwritten)?;
+    }
     reader.list("a form field list", |reader| {
         Ok(FormField {
             name: FieldName {
-                qualified: decode_qualified(reader)?,
+                qualified: names
+                    .name(reader.usize("a field's name link")?)
+                    .map_err(unwritten)?,
                 alternative: reader.option_string("a field's alternative name")?,
             },
             value: decode_shown(reader)?,

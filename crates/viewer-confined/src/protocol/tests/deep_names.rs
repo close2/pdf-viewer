@@ -1,0 +1,118 @@
+//! Review 2496's B01 on the wire: the chain of 4096 fields whose `/T` is each one 64 KiB string,
+//! described for a host and carried across the confined process's pipe (ADRs 4693, 4741).
+//!
+//! Run alone in a child under a processor-time bound (review 2498's harness C8). This crate forbids
+//! unsafe code, so the harness's counting allocator cannot be its global one, and the memory bound
+//! is a short chain first: the defect this guards against asks for about 512 GiB of names on the
+//! whole chain, and the short one's message fails the test on a few megabytes before the long one
+//! is built. The child's high-water mark is read from `/proc` and printed.
+
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a fixture's numbers are small sums"
+)]
+
+#[path = "../../../../../tools/conformance/test-support/hostile_shapes.rs"]
+mod hostile_shapes;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use pdf_model::form::Control;
+use pdf_model::view::{FieldName, QualifiedName};
+use pdf_syntax::ObjectId;
+use viewer_core::{Answer, FormField, FormWidget};
+
+use super::super::{Marks, decode_answer, encode_answer};
+use crate::Reply;
+
+/// The chain's depth, as `pdf-model`'s `tests/hostile_forms.rs` builds it.
+const LEVELS: usize = 4096;
+/// The short chain's depth: 64 levels written as text are 2016 partial names, 132 MB.
+const SHORT: usize = 64;
+/// Each level's partial name's length: one 64 KiB `/T`, the same string at every level.
+const PARTIAL: usize = 64 << 10;
+
+/// One field a level, each the child of the one above and each with one widget: what
+/// `form::fields` answers for the chain's page, names linked as the field tree links them and
+/// every level's partial name the one shared text.
+fn chain(levels: usize) -> Vec<FormField> {
+    let partial: Arc<str> = Arc::from("a".repeat(PARTIAL));
+    let mut name = QualifiedName::root(Arc::clone(&partial));
+    let mut fields = Vec::with_capacity(levels);
+    for level in 0..levels {
+        if level > 0 {
+            name = name.child(Arc::clone(&partial));
+        }
+        let number = u32::try_from(level + 10).expect("a small object number");
+        fields.push(FormField {
+            name: FieldName {
+                qualified: name.clone(),
+                alternative: None,
+            },
+            control: Control::Unstated,
+            value: None,
+            displayed: None,
+            read_only: false,
+            required: false,
+            no_export: false,
+            widgets: vec![FormWidget {
+                annotation: ObjectId::new(number, 0),
+                quad: [0.0; 8],
+                on_state: None,
+                export: None,
+                on: false,
+            }],
+        });
+    }
+    fields
+}
+
+/// The page's fields cross as one link a field and the shared partial name once: the message is
+/// the one string and a few bytes a field, and the names read back join every level's.
+#[test]
+fn a_deep_chains_fields_cross_the_wire_one_link_each() {
+    let bounds = hostile_shapes::Bounds::new(Duration::from_secs(1), usize::MAX);
+    let outcome = hostile_shapes::in_a_child(bounds, || {
+        let short = encode_answer(&Answer::Fields(chain(SHORT)), &Marks::default())
+            .expect("a page's fields cross");
+        println!("{SHORT} levels on the wire: {} bytes", short.len());
+        assert!(
+            short.len() < PARTIAL + SHORT * 128,
+            "the message holds the partial name once and a few bytes a field: {} bytes",
+            short.len()
+        );
+        let bytes = encode_answer(&Answer::Fields(chain(LEVELS)), &Marks::default())
+            .expect("a page's fields cross");
+        println!("B01 on the wire: {} bytes", bytes.len());
+        assert!(
+            bytes.len() < PARTIAL + LEVELS * 128,
+            "the message holds the partial name once and a few bytes a field: {} bytes",
+            bytes.len()
+        );
+        let Ok(Reply::Fields(read)) = decode_answer(&bytes) else {
+            panic!("the fields read back");
+        };
+        assert_eq!(read.len(), LEVELS, "one field a level");
+        assert_eq!(
+            read[0].name.qualified.len(),
+            PARTIAL,
+            "the top field's name"
+        );
+        assert_eq!(
+            read[LEVELS - 1].name.qualified.len(),
+            LEVELS * (PARTIAL + 1) - 1,
+            "the bottom field's name joins every level's"
+        );
+        assert_eq!(
+            read[LEVELS - 1].partial().len(),
+            PARTIAL,
+            "the partial name is `/T` whole"
+        );
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let high_water = status.lines().find(|line| line.starts_with("VmHWM"));
+        println!("B01 on the wire: the child's {high_water:?}");
+    });
+    println!("B01 on the wire: {:?}", outcome.processor);
+    outcome.assert_within_bounds();
+}
