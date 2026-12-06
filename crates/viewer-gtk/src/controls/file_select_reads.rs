@@ -58,6 +58,7 @@ fn a_typed_path_is_read_once_when_the_field_is_committed() {
     let placed = build(
         &field,
         &field.widgets[0],
+        false,
         &Rc::new(Cell::new(false)),
         &change,
     )
@@ -81,7 +82,7 @@ fn a_typed_path_is_read_once_when_the_field_is_committed() {
             FieldChange::Set { field, value } => {
                 sent.push(viewer_core::Command::Edit(paths.typed(
                     Some(&kind),
-                    &field,
+                    &field.to_string(),
                     value,
                 )));
             }
@@ -91,7 +92,7 @@ fn a_typed_path_is_read_once_when_the_field_is_committed() {
                 } else {
                     viewer_core::Committing::Unstated
                 };
-                let commit = paths.commit(Some(&kind), &field, by);
+                let commit = paths.commit(Some(&kind), &field.to_string(), by);
                 assert_eq!(commit.refusal, None);
                 sent.extend(commit.commands);
             }

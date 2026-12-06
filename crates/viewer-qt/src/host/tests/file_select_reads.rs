@@ -85,9 +85,7 @@ fn a_typed_path_is_read_once_when_the_field_is_committed() {
     host.resized(800, 1000, 1.0);
     super::drawn(&mut host);
     let index = host
-        .controls()
-        .iter()
-        .position(|control| control.field == "upload")
+        .control_named("upload")
         .expect("the file-select field has a placed Qt control");
 
     let before = viewer_host::chosen_reads();

@@ -53,7 +53,9 @@ use pdf_model::structure::{
     Nonstandard, PrintField, StandardType, TextDecoration, TextPosition,
 };
 use pdf_model::thumbnail::Thumbnail;
-use pdf_model::view::{FieldName, NameLinks, NameLinksReader, ShownValue, UnwrittenLink};
+use pdf_model::view::{
+    FieldName, NameLinks, NameLinksReader, QualifiedName, ShownValue, UnwrittenLink,
+};
 use pdf_model::viewer_preferences::{
     Direction, Duplex, Opening, PageLayout, PageMode, PrintScaling, ViewerPreferences,
 };
@@ -2654,19 +2656,7 @@ pub(super) fn decode_shown(reader: &mut Reader<'_>) -> Result<Option<ShownValue>
 /// field naming its link. The other side rebuilds each name from names already rebuilt, so a chain
 /// `d` deep crosses as `d` links and not as `d²/2` partial names.
 pub(super) fn encode_fields(writer: &mut Writer, fields: &[FormField]) {
-    let mut links = NameLinks::new();
-    let places: Vec<usize> = fields
-        .iter()
-        .map(|field| links.place(&field.name.qualified))
-        .collect();
-    writer.usize(links.partials().len());
-    for partial in links.partials() {
-        writer.str(partial);
-    }
-    writer.usize(links.len());
-    for (parent, partial) in links.links() {
-        writer.option_usize(parent).usize(partial);
-    }
+    let places = encode_name_links(writer, fields.iter().map(|field| &field.name.qualified));
     writer.usize(fields.len());
     for (field, place) in fields.iter().zip(places) {
         let FormField {
@@ -2702,18 +2692,28 @@ pub(super) fn encode_fields(writer: &mut Writer, fields: &[FormField]) {
     }
 }
 
-/// A link naming an entry not written before it, as the wire's own refusal of an index past a
-/// table it has read.
-fn unwritten(error: UnwrittenLink) -> ProtocolError {
-    ProtocolError::OutOfTable {
-        what: error.what,
-        index: error.index,
-        held: error.held,
+/// Writes `names` as one table of links (ADR 4741): every distinct partial name once, then every
+/// link as its parent's place and its partial name's. Answers each name's place, in order, for the
+/// list that follows the table to name it by.
+pub(super) fn encode_name_links<'a>(
+    writer: &mut Writer,
+    names: impl Iterator<Item = &'a QualifiedName>,
+) -> Vec<usize> {
+    let mut links = NameLinks::new();
+    let places: Vec<usize> = names.map(|name| links.place(name)).collect();
+    writer.usize(links.partials().len());
+    for partial in links.partials() {
+        writer.str(partial);
     }
+    writer.usize(links.len());
+    for (parent, partial) in links.links() {
+        writer.option_usize(parent).usize(partial);
+    }
+    places
 }
 
-/// Reads them back.
-pub(super) fn decode_fields(reader: &mut Reader<'_>) -> Result<Vec<FormField>, ProtocolError> {
+/// Reads [`encode_name_links`]' table back, each link from links already read.
+pub(super) fn decode_name_links(reader: &mut Reader<'_>) -> Result<NameLinksReader, ProtocolError> {
     let partials = reader.list("a field name's partial names", |reader| {
         Ok(std::sync::Arc::<str>::from(
             reader.string("a field's partial name")?,
@@ -2726,6 +2726,22 @@ pub(super) fn decode_fields(reader: &mut Reader<'_>) -> Result<Vec<FormField>, P
         let partial = reader.usize("a field name's partial name")?;
         names.push(parent, partial).map_err(unwritten)?;
     }
+    Ok(names)
+}
+
+/// A link naming an entry not written before it, as the wire's own refusal of an index past a
+/// table it has read.
+pub(super) fn unwritten(error: UnwrittenLink) -> ProtocolError {
+    ProtocolError::OutOfTable {
+        what: error.what,
+        index: error.index,
+        held: error.held,
+    }
+}
+
+/// Reads them back.
+pub(super) fn decode_fields(reader: &mut Reader<'_>) -> Result<Vec<FormField>, ProtocolError> {
+    let names = decode_name_links(reader)?;
     reader.list("a form field list", |reader| {
         Ok(FormField {
             name: FieldName {

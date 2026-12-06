@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <QAbstractItemModel>
+#include <QAccessible>
 #include <QHash>
 #include <QAbstractListModel>
 #include <QComboBox>
@@ -534,13 +535,23 @@ private:
 };
 
 /// The window: a splitter, `viewer_host::Tab`'s panels, a page, a status bar, and the host.
-class MainWindow : public QMainWindow
+///
+/// It observes whether an assistive technology is listening, because a placed control's name is
+/// set as text for one only while one is (ADR 4762).
+class MainWindow : public QMainWindow, public QAccessible::ActivationObserver
 {
     Q_OBJECT
 
 public:
     /// Takes the host. C++ owns it for the whole life of the event loop.
     explicit MainWindow(rust::Box<Host> host);
+    /// Stops observing whether an assistive technology is listening.
+    ~MainWindow() override;
+    MainWindow(const MainWindow&) = delete;
+    MainWindow& operator=(const MainWindow&) = delete;
+    /// An assistive technology started or stopped listening: the controls already placed are
+    /// given their names when one starts.
+    void accessibilityActiveChanged(bool active) override;
     /// The window's own checks, which reach into it (`host.h`).
     friend rust::Vec<rust::String> window_checks(rust::Box<Host> host, rust::Str chosen);
     /// Watches the window's `QWindow` for exposure once it exists, which is after `show`: §12.4.4's
@@ -554,6 +565,8 @@ private:
     void showFrame();
     /// Rebuilds §12.7's controls, which happens only when the set of them changes.
     void rebuildControls();
+    /// Sets each placed control's §14.9.3 name as its accessible name, made by the host now.
+    void nameControls();
     /// ISO 32000-2 §12.7.5.3's file-select chooser for `entry`: whether a chosen path was written.
     bool chooseFileInto(QPointer<QLineEdit> entry);
     /// Commits a line edit's field when Qt says a person finished with it (ADR 1592).

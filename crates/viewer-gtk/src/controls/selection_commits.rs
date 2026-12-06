@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use pdf_model::form::{Choice, ChoiceControl, Control};
-use pdf_model::view::FieldName;
+use pdf_model::view::{FieldName, QualifiedName};
 use pdf_syntax::ObjectId;
 use viewer_core::{FormField, FormWidget};
 
@@ -55,6 +55,7 @@ fn sent_on_selecting(commit_on_selection: bool) -> Vec<FieldChange> {
     let placed = build(
         &field,
         &field.widgets[0],
+        false,
         &Rc::new(Cell::new(false)),
         &change,
     )
@@ -74,11 +75,11 @@ fn sent_on_selecting(commit_on_selection: bool) -> Vec<FieldChange> {
 #[gtk4::test]
 fn a_set_bit_commits_the_selection_and_a_clear_bit_does_not() {
     let set = FieldChange::Set {
-        field: String::from("pick"),
+        field: QualifiedName::from("pick"),
         value: viewer_core::Entered::Chosen(vec![2]),
     };
     let commit = FieldChange::Commit {
-        field: String::from("pick"),
+        field: QualifiedName::from("pick"),
         enter: false,
     };
     assert_eq!(sent_on_selecting(false), std::slice::from_ref(&set));

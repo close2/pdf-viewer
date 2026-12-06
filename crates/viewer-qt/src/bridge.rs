@@ -211,8 +211,6 @@ pub mod ffi {
         /// 4 radio button, 6 combo box, 7 list box. A field whose appearance the page draws —
         /// §12.7.5.2.2's push-button among them (ADR 1357) — is not in this list at all.
         kind: u8,
-        /// §12.7.4.2's fully qualified name, which is what an edit is addressed by.
-        field: String,
         /// The widget annotation's object number, which distinguishes one field's several
         /// widgets from each other.
         annotation: u32,
@@ -244,8 +242,9 @@ pub mod ffi {
         ///
         /// Zero for every other control, which is also the table's own default.
         top: u32,
-        /// What a person is shown on hovering, from Table 226's `/TU`.
-        tooltip: String,
+        /// Whether the control has a name to show on hovering, from Table 226's `/TU` or the
+        /// field's own name: the text is `Host::control_name`'s, asked when it is shown (ADR 4762).
+        named: bool,
         /// Whether this control offers a **file chooser**: Table 231 bit 21.
         ///
         /// `viewer_host::may_choose_file`'s answer rather than the flag itself, so that the
@@ -1106,6 +1105,8 @@ pub mod ffi {
         fn collection_takes_the_window(self: &Host) -> bool;
         /// Every control the page's form wants.
         fn controls(self: &Host) -> Vec<QtControl>;
+        /// §14.9.3's name of control `index` and Table 227 bit 2, made when it is shown.
+        fn control_name(self: &Host, index: usize) -> String;
         /// Table 234's `/Opt` labels for control `index`, in the array's own order.
         fn control_options(self: &Host, index: usize) -> Vec<String>;
         /// Which of them are selected.

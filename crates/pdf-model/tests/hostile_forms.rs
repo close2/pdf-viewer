@@ -199,8 +199,9 @@ const PARTIAL: usize = 64 << 10;
 /// 2496-B01's chain: object 3 a string of [`PARTIAL`] bytes, and from object 4 [`LEVELS`] fields
 /// each `/T 3 0 R`, each followed by its widget, which states no `/T`; each field's `/Kids` its
 /// widget and the next field. With `page`, the last object is a page whose `/Annots` lists every
-/// widget from the top of the chain down.
-fn long_partial_chain(page: bool) -> Vec<u8> {
+/// widget from the top of the chain down; with `printed` as well, each field holds the value `v`
+/// and each widget sets Table 167's Print flag, so a print check reads every one.
+fn long_partial_chain(page: bool, printed: bool) -> Vec<u8> {
     let first = 4;
     let page_number = first + 2 * LEVELS;
     let pages = if page {
@@ -226,10 +227,17 @@ fn long_partial_chain(page: bool) -> Vec<u8> {
         } else {
             format!("[{} 0 R {} 0 R]", field + 2, field + 1)
         };
-        objects.push(format!("<< /FT /Tx /T 3 0 R {parent} /Kids {kids} >>").into_bytes());
+        let (value, flags) = if printed {
+            ("/V (v)", "/F 4")
+        } else {
+            ("", "")
+        };
+        objects.push(format!("<< /FT /Tx /T 3 0 R {value} {parent} /Kids {kids} >>").into_bytes());
         objects.push(
-            format!("<< /Type /Annot /Subtype /Widget /Rect [0 0 1 1] /Parent {field} 0 R >>")
-                .into_bytes(),
+            format!(
+                "<< /Type /Annot /Subtype /Widget /Rect [0 0 1 1] {flags} /Parent {field} 0 R >>"
+            )
+            .into_bytes(),
         );
     }
     if page {
@@ -249,7 +257,7 @@ fn long_partial_chain(page: bool) -> Vec<u8> {
 
 #[test]
 fn a_deep_chain_of_long_partial_names_is_one_link_per_field() {
-    let bytes = long_partial_chain(false);
+    let bytes = long_partial_chain(false, false);
     let bounds = Bounds::new(Duration::from_secs(1), 64 << 20).counted_by(
         crate::counting_allocator::count_from_here,
         crate::counting_allocator::peak,
@@ -277,7 +285,7 @@ fn a_deep_chain_of_long_partial_names_is_one_link_per_field() {
 /// description held 4096² / 2 × 64 KiB of names. The bounds are the table's own.
 #[test]
 fn a_page_of_the_deep_chains_widgets_names_each_field_by_one_link() {
-    let bytes = long_partial_chain(true);
+    let bytes = long_partial_chain(true, false);
     let bounds = Bounds::new(Duration::from_secs(1), 64 << 20).counted_by(
         crate::counting_allocator::count_from_here,
         crate::counting_allocator::peak,
@@ -301,6 +309,54 @@ fn a_page_of_the_deep_chains_widgets_names_each_field_by_one_link() {
     });
     println!(
         "B01 on a page: peak {:?} bytes, {:?}",
+        outcome.peak, outcome.processor
+    );
+    outcome.assert_within_bounds();
+}
+
+/// 2496-B01 printed: every field of the chain holds a value and every widget prints, so the print
+/// verdict (ADR 4340's first check) reads all 4096 and names each one. Each name is the field
+/// tree's link, its text made where a verdict is shown (ADR 4761); made for every field here, the
+/// list held 4096² / 2 × 64 KiB of names. Every field is still named, and its name joins every
+/// level's: RFC 0017 §0's "never omit" is about the check reading every field, and it does.
+#[test]
+fn the_print_verdict_names_each_field_of_the_deep_chain_by_one_link() {
+    let bytes = long_partial_chain(true, true);
+    let bounds = Bounds::new(Duration::from_secs(1), 64 << 20).counted_by(
+        crate::counting_allocator::count_from_here,
+        crate::counting_allocator::peak,
+    );
+    let outcome = hostile_shapes::in_a_child(bounds, move || {
+        let document = pdf_syntax::Document::open(bytes).expect("the table is exact");
+        let page = pdf_model::Pages::new(&document).get(0).expect("page one");
+        let mut view = pdf_model::view::ViewState::of(&document);
+        view.set_purpose(pdf_model::optional_content::Purpose::Print);
+        let interpretation = pdf_model::content::interpret_with(&document, &page, &view);
+        let fields = pdf_model::printed::check(&document, &page, &view, &interpretation);
+        assert_eq!(
+            fields.len(),
+            LEVELS,
+            "every field the page prints is checked"
+        );
+        for (level, field) in fields.iter().enumerate() {
+            assert_eq!(
+                field.field.link().len(),
+                (level + 1) * (PARTIAL + 1) - 1,
+                "field {level} is named, joining every level above it"
+            );
+        }
+        assert!(
+            fields.iter().all(|field| !field.field.is_written_out()),
+            "no name is written out as text until a verdict is shown"
+        );
+        assert_eq!(
+            fields[0].field,
+            "a".repeat(PARTIAL).as_str(),
+            "the top field's name is its own partial name"
+        );
+    });
+    println!(
+        "B01 printed: peak {:?} bytes, {:?}",
         outcome.peak, outcome.processor
     );
     outcome.assert_within_bounds();

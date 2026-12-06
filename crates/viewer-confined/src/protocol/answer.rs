@@ -782,13 +782,15 @@ pub(crate) fn decode_answer_reusing(
 }
 
 /// ADR 4340's verdicts as they cross: the field, its widget, the two strings compared and how
-/// they compared.
-fn encode_fields(writer: &mut Writer, fields: &[pdf_model::printed::FieldOnPaper]) {
+/// they compared. The fields' names cross as one table of links (ADRs 4741, 4761), so a verdict
+/// naming every field of a deep chain carries each name as one link and not as its text.
+pub(super) fn encode_fields(writer: &mut Writer, fields: &[pdf_model::printed::FieldOnPaper]) {
     use pdf_model::printed::Verdict;
+    let places = panels::encode_name_links(writer, fields.iter().map(|field| field.field.link()));
     writer.usize(fields.len());
-    for field in fields {
+    for (field, place) in fields.iter().zip(places) {
         writer
-            .str(&field.field)
+            .usize(place)
             .object(field.widget)
             .str(&field.expected)
             .str(&field.printed)
@@ -814,13 +816,18 @@ fn encode_fields(writer: &mut Writer, fields: &[pdf_model::printed::FieldOnPaper
 }
 
 /// [`encode_fields`]' reading, refusing a verdict it does not know rather than guessing one.
-fn decode_fields(
+pub(super) fn decode_fields(
     reader: &mut Reader<'_>,
 ) -> Result<Vec<pdf_model::printed::FieldOnPaper>, ProtocolError> {
-    use pdf_model::printed::{FieldOnPaper, Verdict};
+    use pdf_model::printed::{FieldOnPaper, NameOnPaper, Verdict};
+    let names = panels::decode_name_links(reader)?;
     reader.list("a print page's fields", |reader| {
         Ok(FieldOnPaper {
-            field: reader.string("a printed field's name")?,
+            field: NameOnPaper::new(
+                names
+                    .name(reader.usize("a printed field's name link")?)
+                    .map_err(panels::unwritten)?,
+            ),
             widget: reader.object("a printed field's widget")?,
             expected: reader.string("a printed field's value")?,
             printed: reader.string("what a printed field printed")?,

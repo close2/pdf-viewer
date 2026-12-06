@@ -65,6 +65,7 @@ fn built(
     let placed = build(
         &field(multiline, password, max_len),
         &widget(),
+        false,
         &Rc::new(Cell::new(false)),
         &change,
     )

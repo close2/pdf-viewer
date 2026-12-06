@@ -28,6 +28,8 @@
 #include <QEnterEvent>
 #include <QElapsedTimer>
 #include <QGuiApplication>
+#include <QHelpEvent>
+#include <QToolTip>
 #include <QAccessible>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -1641,6 +1643,7 @@ MainWindow::MainWindow(rust::Box<Host> host)
     setWindowTitle(text(host_->title()));
     // A dropped file opens beside the document in front, as a chosen one does (ADR 4149).
     setAcceptDrops(true);
+    QAccessible::installActivationObserver(this);
 
     // The ground the pages are laid on. **Not ISO 32000-2 §11.4.7's 𝑊**, which is the page's own
     // colour and is composited by the rasteriser inside §14.11.2.1's crop box; what lies outside
@@ -2769,6 +2772,21 @@ void MainWindow::exposureChanged()
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 {
+    // A placed control's tooltip is its field's §14.9.3 name, made when it is asked for (ADR 4762).
+    // The filter sits on the control and on every widget it is built of, so the control is the
+    // nearest ancestor carrying the index.
+    if (event->type() == QEvent::ToolTip) {
+        for (QObject* at = watched; at != nullptr && at != page_; at = at->parent()) {
+            const QVariant named = at->property("quorraNamed");
+            if (named.isValid()) {
+                const auto* help = static_cast<QHelpEvent*>(event);
+                QToolTip::showText(help->globalPos(),
+                    plainTip(text(host_->control_name(named.toULongLong()))),
+                    qobject_cast<QWidget*>(watched));
+                return true;
+            }
+        }
+    }
     if (event->type() == QEvent::Expose && watched == windowHandle()) {
         QTimer::singleShot(0, this, [this] { exposureChanged(); });
         return QMainWindow::eventFilter(watched, event);
@@ -3880,12 +3898,12 @@ void MainWindow::rebuildControls()
         // Table 227 bit 1: "the field shall not be modified by the user". The platform's own way
         // of saying so, rather than a refusal after the fact.
         widget->setEnabled(!control.read_only);
-        if (!control.tooltip.empty()) {
-            widget->setToolTip(plainTip(text(control.tooltip)));
-            // §14.9.3's name is how the field is identified "in a user-interface", and an
-            // assistive technology is one: Qt gives a tooltip to the description and nothing to
-            // the name, where GTK takes the tooltip for both.
-            widget->setAccessibleName(text(control.tooltip));
+        // The name is made when it is shown (ADR 4762): `eventFilter` asks the host for it as the
+        // pointer rests on the control, and `nameControls` while an assistive technology is
+        // listening. A field's name joins every ancestor's, so text made for every control here
+        // held `d²/2` partial names for a chain `d` deep.
+        if (control.named) {
+            widget->setProperty("quorraNamed", QVariant::fromValue(static_cast<qulonglong>(index)));
         }
         widget->show();
         // The control and every widget it is built of: an editable combo box takes a press in its
@@ -3896,7 +3914,35 @@ void MainWindow::rebuildControls()
         }
         controls_.push_back(widget);
     }
+    if (QAccessible::isActive()) {
+        nameControls();
+    }
     host_->note("controls rebuilt");
+}
+
+void MainWindow::nameControls()
+{
+    // §14.9.3's name is how the field is identified "in a user-interface", and an assistive
+    // technology is one: Qt gives a tooltip to the description and nothing to the name, so the
+    // name is set as the accessible name.
+    for (QWidget* control : controls_) {
+        const QVariant named = control->property("quorraNamed");
+        if (named.isValid()) {
+            control->setAccessibleName(text(host_->control_name(named.toULongLong())));
+        }
+    }
+}
+
+MainWindow::~MainWindow()
+{
+    QAccessible::removeActivationObserver(this);
+}
+
+void MainWindow::accessibilityActiveChanged(bool active)
+{
+    if (active) {
+        QTimer::singleShot(0, this, [this] { nameControls(); });
+    }
 }
 
 // ISO 32000-2 §12.5.6.14's open windows, as widgets over the page.

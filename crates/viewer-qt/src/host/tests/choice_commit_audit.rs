@@ -143,9 +143,7 @@ fn field_value(host: &Host) -> String {
 
 fn select_invalid_choice(host: &mut Host) -> usize {
     let index = host
-        .controls()
-        .iter()
-        .position(|control| control.field == "Choice")
+        .control_named("Choice")
         .expect("the choice field has a placed Qt control");
     assert_eq!(host.control_options(index), ["5", "7", "1"]);
     host.state
@@ -168,9 +166,7 @@ fn prepared(commit_on_selection: bool, text_control: bool) -> (PdfPath, Host) {
 fn text_validator_control() {
     let (_path, mut host) = prepared(false, true);
     let index = host
-        .controls()
-        .iter()
-        .position(|control| control.field == "Choice")
+        .control_named("Choice")
         .expect("the text control is placed");
     host.set_control(index, "1");
     assert_eq!(field_value(&host), "1", "invalid text is staged");

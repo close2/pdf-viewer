@@ -17,18 +17,21 @@
 //! view state's — typed and unsaved, imported, reset or calculated — through §12.7.5.3's
 //! `DoNotScroll` truncation and Table 231 bit 14's echo (ADR 4338 point 1).
 
+use std::fmt;
+use std::sync::OnceLock;
+
 use pdf_syntax::{Document, ObjectId};
 
 use crate::content::{AnnotationMarks, Interpretation};
 use crate::form::{Control, FormField};
 use crate::page::Page;
-use crate::view::ViewState;
+use crate::view::{QualifiedName, ViewState};
 
 /// One widget's value against what its appearance put on the page.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldOnPaper {
-    /// §12.7.4.2's fully qualified name of the field.
-    pub field: String,
+    /// §12.7.4.2's fully qualified name of the field, as the field tree's link (ADR 4761).
+    pub field: NameOnPaper,
     /// The widget annotation whose appearance was read.
     pub widget: ObjectId,
     /// What the field says now, as §12.7.4.3 lays it out: the characters of a text field, the
@@ -49,6 +52,93 @@ pub struct FieldOnPaper {
     /// The box the printed text was read inside, in the display list's space: the widget
     /// appearance's clip (§8.10.2), or `None` where it stated none.
     pub area: Option<[f32; 4]>,
+}
+
+/// A checked field's §12.7.4.2 name: the field tree's own link, and its text made the first time
+/// it is read as text and kept (ADR 4761).
+///
+/// The check names every field it reads, which is what lets a job say which one lost its value
+/// (RFC 0017 §0), and a field's name is its parent's, a PERIOD and its own partial name. Written
+/// out per field, a chain `d` deep made `d²/2` partial names before anything was printed — about
+/// 512 GiB on review 2496's B01 chain. Held as the link, the list costs one reference a field, and
+/// the text is made where a verdict is shown: [`FieldOnPaper::sentence`] writes it into the
+/// sentence a job says.
+///
+/// It reads as a `&str`, so a caller written against a name held as text — a print job's
+/// read-back of the package it sent (ADR 4428) — still reads it, and pays for the names it reads.
+#[derive(Clone)]
+pub struct NameOnPaper {
+    /// The field tree's link.
+    link: QualifiedName,
+    /// The joined text, made on the first read as text.
+    text: OnceLock<String>,
+}
+
+impl NameOnPaper {
+    /// The name of the field whose qualified name is `link`.
+    #[must_use]
+    pub fn new(link: QualifiedName) -> Self {
+        Self {
+            link,
+            text: OnceLock::new(),
+        }
+    }
+
+    /// The field tree's link, which names the field without making its text.
+    #[must_use]
+    pub fn link(&self) -> &QualifiedName {
+        &self.link
+    }
+
+    /// Whether the joined text has been made, by a read of the name as text.
+    #[must_use]
+    pub fn is_written_out(&self) -> bool {
+        self.text.get().is_some()
+    }
+}
+
+impl std::ops::Deref for NameOnPaper {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.text.get_or_init(|| self.link.to_string())
+    }
+}
+
+impl From<QualifiedName> for NameOnPaper {
+    fn from(link: QualifiedName) -> Self {
+        Self::new(link)
+    }
+}
+
+impl PartialEq for NameOnPaper {
+    fn eq(&self, other: &Self) -> bool {
+        self.link == other.link
+    }
+}
+
+impl PartialEq<str> for NameOnPaper {
+    fn eq(&self, other: &str) -> bool {
+        self.link.eq_text(other)
+    }
+}
+
+impl PartialEq<&str> for NameOnPaper {
+    fn eq(&self, other: &&str) -> bool {
+        self.link.eq_text(other)
+    }
+}
+
+impl fmt::Display for NameOnPaper {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.link, formatter)
+    }
+}
+
+impl fmt::Debug for NameOnPaper {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.link, formatter)
+    }
 }
 
 /// How a widget's printed glyphs compare with its field's value.
@@ -154,7 +244,7 @@ pub fn check(
                 .collect();
             let (printed, placed) = read_back(interpretation, &marks);
             found.push(FieldOnPaper {
-                field: field.name.qualified.to_string(),
+                field: NameOnPaper::new(field.name.qualified.clone()),
                 widget: widget.annotation,
                 verdict: verdict(&field, &expected, &printed, &placed),
                 expected: expected.clone(),
@@ -212,7 +302,7 @@ fn states_on_paper(
             Verdict::Printed
         };
         found.push(FieldOnPaper {
-            field: field.name.qualified.to_string(),
+            field: NameOnPaper::new(field.name.qualified.clone()),
             widget: widget.annotation,
             expected: if widget.on {
                 on_state.clone()

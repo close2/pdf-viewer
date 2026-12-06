@@ -14,7 +14,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gtk4::prelude::*;
-use pdf_model::view::QualifiedName;
+use pdf_model::view::{FieldName, QualifiedName};
 use pdf_syntax::ObjectId;
 use viewer_core::{Entered, FormField, FormWidget};
 
@@ -25,16 +25,18 @@ use viewer_host::form::{Clicked, ControlKind, control_kind};
 pub(crate) enum FieldChange {
     /// [`viewer_core::Edit::SetField`], addressed by §12.7.4.2's fully qualified name.
     Set {
-        /// The qualified name.
-        field: String,
+        /// The qualified name, as the field tree's link: its text is made where the edit is
+        /// addressed (ADR 4762).
+        field: QualifiedName,
         /// The new value: characters, §12.7.5.4's chosen options, or nothing to clear it.
         value: Entered,
     },
     /// [`viewer_core::Command::CommitField`]: a person finished with the text in a control —
     /// Enter in a single-line entry, or the control losing the keyboard (ADR 1592).
     Commit {
-        /// The qualified name.
-        field: String,
+        /// The qualified name, as the field tree's link: its text is made where the edit is
+        /// addressed (ADR 4762).
+        field: QualifiedName,
         /// Enter, which also hands the keyboard back to the page, so that the control shows what
         /// the field displays rather than the characters it was typed as (ADR 1604).
         enter: bool,
@@ -43,22 +45,25 @@ pub(crate) enum FieldChange {
     /// what they typed — XFA 3.3 page 402's example of a value "not committed" — and the keyboard
     /// goes back to the page (ADR 2756).
     Cancel {
-        /// The qualified name.
-        field: String,
+        /// The qualified name, as the field tree's link: its text is made where the edit is
+        /// addressed (ADR 4762).
+        field: QualifiedName,
     },
     /// A control took the keyboard, so it is to show the field's characters rather than what
     /// Table 199's `/F` displays: typing starts from the value the format was made of (ADR 1604).
     Holds {
-        /// The qualified name.
-        field: String,
+        /// The qualified name, as the field tree's link: its text is made where the edit is
+        /// addressed (ADR 4762).
+        field: QualifiedName,
     },
     /// A drop-down's list became visible: [`viewer_core::Command::OpenedList`] where the core
     /// granted it, and otherwise taken down again and asked for with
     /// [`viewer_core::Command::OpeningList`], since XFA 3.3 page 392's `preOpen` runs before the
     /// list is displayed (ADR 2791).
     ListShown {
-        /// The qualified name.
-        field: String,
+        /// The qualified name, as the field tree's link: its text is made where the edit is
+        /// addressed (ADR 4762).
+        field: QualifiedName,
     },
     /// An arrow key is making the selection the next [`FieldChange::Set`] carries (`true`), or
     /// made it (`false`): what Adobe's `event.keyDown` reads at the field's Table 199 `/K`, which
@@ -114,10 +119,12 @@ pub(crate) fn signature(fields: &[FormField]) -> Vec<(QualifiedName, ObjectId)> 
 /// The suppression flag is what keeps a value read back after a keystroke from looking like a
 /// second keystroke: `viewer-core` answers with what the field *took* (§12.7.5.3's truncation,
 /// ADR 0197), so a host writes that back into its entry, and an entry whose text changes emits
-/// the same signal a person's typing does.
+/// the same signal a person's typing does. `described` is whether an assistive technology is
+/// listening, which decides whether the control's name is set as its description ([`names_itself`]).
 pub(crate) fn build(
     field: &FormField,
     widget: &FormWidget,
+    described: bool,
     suppress: &Rc<Cell<bool>>,
     change: &Rc<dyn Fn(FieldChange)>,
 ) -> Option<Placed> {
@@ -170,9 +177,7 @@ pub(crate) fn build(
     // Table 227 bit 1: "the field shall not be modified by the user". The platform's own way of
     // saying so, rather than a refusal after the fact.
     control.set_sensitive(!field.read_only);
-    if let Some(shown) = tooltip(field) {
-        control.set_tooltip_text(Some(&shown));
-    }
+    names_itself(&control, field, described);
     Some(Placed {
         key: (field.name.qualified.clone(), widget.annotation),
         widget: control,
@@ -188,15 +193,49 @@ pub(crate) fn build(
 ///
 /// A tooltip is where a control that has no room for a label puts it, and a control placed over
 /// the page has none: the page is already showing whatever caption the document drew.
-fn tooltip(field: &FormField) -> Option<String> {
-    let shown = field.name.shown();
-    if shown.is_empty() {
-        return None;
+///
+/// **The text is made when it is shown** (ADR 4762): GTK asks for a tooltip as the pointer rests on
+/// the control, and the name is written then. A field's name joins every ancestor's partial name,
+/// so text made for every control as it is placed held `d²/2` partial names for a chain `d` deep —
+/// about 512 GiB on review 2496's B01 chain — where the closure holds one link a control.
+///
+/// GTK also hands a tooltip set as text to an assistive technology as the control's description,
+/// which a tooltip asked for on demand is not. So the description is set as text where one is
+/// listening (`described`, the accessibility bridge's own [`viewer_accessibility::Bridge::attended`]),
+/// and the host places its controls again when one arrives.
+fn names_itself(control: &gtk4::Widget, field: &FormField, described: bool) {
+    let FieldName {
+        qualified,
+        alternative,
+    } = &field.name;
+    if alternative
+        .as_deref()
+        .map_or_else(|| qualified.is_empty(), str::is_empty)
+    {
+        return;
     }
-    if field.required {
-        return Some(format!("{shown} (required)"));
+    if described {
+        control.update_property(&[gtk4::accessible::Property::Description(&tooltip(
+            &field.name,
+            field.required,
+        ))]);
     }
-    Some(shown.into_owned())
+    let name = field.name.clone();
+    let required = field.required;
+    control.set_has_tooltip(true);
+    control.connect_query_tooltip(move |_, _, _, _, shown| {
+        shown.set_text(Some(&tooltip(&name, required)));
+        true
+    });
+}
+
+/// The words of a control's tooltip: §14.9.3's name, and Table 227 bit 2 beside it.
+fn tooltip(name: &FieldName, required: bool) -> String {
+    let shown = name.shown();
+    if required {
+        return format!("{shown} (required)");
+    }
+    shown.into_owned()
 }
 
 /// ISO 32000-2 §12.7.5.3, Table 232's `/MaxLen`:
@@ -267,7 +306,7 @@ fn entry(
         .value
         .as_ref()
         .map_or_default(|shown| shown.text.clone());
-    let name = field.name.qualified.to_string();
+    let name = field.name.qualified.clone();
     if multiline {
         // Table 231 bit 13: "the field may contain multiple lines of text". A `GtkEntry` cannot
         // hold one, which is why the clause's flag decides the *control* and not a property of it.
@@ -313,7 +352,7 @@ fn entry(
         if let Some(max) = max_len {
             limits_the_line(&secure, max);
         }
-        let name = field.name.qualified.to_string();
+        let name = field.name.qualified.clone();
         commits_on_enter(&secure, &name, change);
         commits_on_leaving(&secure, &name, change);
         abandons_on_escape(&secure, &name, change);
@@ -360,10 +399,14 @@ fn entry(
 /// Enter in a single-line entry commits its field: Table 231 bit 13 clear restricts the text "to a
 /// single line", so the key is no character there (ADR 1592) — and the keyboard goes back to the
 /// page, which Adobe's event model counts among the ways a field loses the focus (ADR 1604).
-fn commits_on_enter(entry: &impl IsA<gtk4::Widget>, field: &str, change: &Rc<dyn Fn(FieldChange)>) {
+fn commits_on_enter(
+    entry: &impl IsA<gtk4::Widget>,
+    field: &QualifiedName,
+    change: &Rc<dyn Fn(FieldChange)>,
+) {
     // `GtkEntry` and `GtkPasswordEntry` both state an `activate` signal, which is Enter, and
     // neither shares a trait that carries it.
-    let field = field.to_owned();
+    let field = field.clone();
     let change = Rc::clone(change);
     entry.as_ref().connect_local("activate", false, move |_| {
         change(FieldChange::Commit {
@@ -382,11 +425,11 @@ fn commits_on_enter(entry: &impl IsA<gtk4::Widget>, field: &str, change: &Rc<dyn
 /// action dropped. A field already committed by the page's own focus move commits nothing.
 fn commits_on_leaving(
     control: &impl IsA<gtk4::Widget>,
-    field: &str,
+    field: &QualifiedName,
     change: &Rc<dyn Fn(FieldChange)>,
 ) {
     let focus = gtk4::EventControllerFocus::new();
-    let field = field.to_owned();
+    let field = field.clone();
     let change = Rc::clone(change);
     focus.connect_leave(move |_| {
         let field = field.clone();
@@ -409,11 +452,11 @@ fn commits_on_leaving(
 /// From an idle for [`commits_on_leaving`]'s reason.
 fn abandons_on_escape(
     control: &impl IsA<gtk4::Widget>,
-    field: &str,
+    field: &QualifiedName,
     change: &Rc<dyn Fn(FieldChange)>,
 ) {
     let keys = gtk4::EventControllerKey::new();
-    let field = field.to_owned();
+    let field = field.clone();
     let change = Rc::clone(change);
     keys.connect_key_pressed(move |_, key, _, _| {
         if key != gtk4::gdk::Key::Escape {
@@ -434,11 +477,11 @@ fn abandons_on_escape(
 /// the keyboard to choose between the two strings: GTK has moved it once the idle runs.
 fn holds_on_entering(
     control: &impl IsA<gtk4::Widget>,
-    field: &str,
+    field: &QualifiedName,
     change: &Rc<dyn Fn(FieldChange)>,
 ) {
     let focus = gtk4::EventControllerFocus::new();
-    let field = field.to_owned();
+    let field = field.clone();
     let change = Rc::clone(change);
     focus.connect_enter(move |_| {
         let field = field.clone();
@@ -463,7 +506,7 @@ fn holds_on_entering(
 ///
 /// A window that has not been realised yet has no toplevel to be modal against, which GTK
 /// permits: the dialogue is then a window of its own rather than a refusal.
-fn offer_a_chooser(entry: &gtk4::Entry, field: &str, change: &Rc<dyn Fn(FieldChange)>) {
+fn offer_a_chooser(entry: &gtk4::Entry, field: &QualifiedName, change: &Rc<dyn Fn(FieldChange)>) {
     entry.set_icon_from_icon_name(
         gtk4::EntryIconPosition::Secondary,
         Some("document-open-symbolic"),
@@ -473,7 +516,7 @@ fn offer_a_chooser(entry: &gtk4::Entry, field: &str, change: &Rc<dyn Fn(FieldCha
         gtk4::EntryIconPosition::Secondary,
         Some("Choose the file this field submits"),
     );
-    let field = field.to_owned();
+    let field = field.clone();
     let change = Rc::clone(change);
     entry.connect_icon_release(move |entry, position| {
         if position != gtk4::EntryIconPosition::Secondary {
@@ -553,7 +596,7 @@ fn toggle(
         }
         match clicked {
             Clicked::Toggles { name, entered, .. } => change(FieldChange::Set {
-                field: name.qualified.to_string(),
+                field: name.qualified,
                 value: entered,
             }),
             // Undo what GTK already did to the picture. Written as the inverse of what the button
@@ -616,14 +659,14 @@ fn chosen(selection: &gtk4::SelectionModel) -> Vec<usize> {
 /// and "\[i]f clear, the new value is not committed until the user exits the field", which is
 /// the commit [`commits_on_leaving`] sends. Either commit runs the field's `/V` validation, so a
 /// selection is validated whichever way it was made (ADR 2816).
-fn selects(change: &dyn Fn(FieldChange), field: &str, chosen: Vec<usize>, commits: bool) {
+fn selects(change: &dyn Fn(FieldChange), field: &QualifiedName, chosen: Vec<usize>, commits: bool) {
     change(FieldChange::Set {
-        field: field.to_owned(),
+        field: field.clone(),
         value: Entered::Chosen(chosen),
     });
     if commits {
         change(FieldChange::Commit {
-            field: field.to_owned(),
+            field: field.clone(),
             enter: false,
         });
     }
@@ -651,7 +694,7 @@ fn combo(
         Some(index) => drop.set_selected(index),
         None => drop.set_selected(gtk4::INVALID_LIST_POSITION),
     }
-    let name = field.name.qualified.to_string();
+    let name = field.name.qualified.clone();
     let count = options.len();
     if let Some(popover) = descendant_popover(drop.upcast_ref()) {
         reports_shown(&popover, &name, change);
@@ -747,7 +790,7 @@ fn editable_combo(
     suppress: &Rc<Cell<bool>>,
     change: &Rc<dyn Fn(FieldChange)>,
 ) -> gtk4::Widget {
-    let name = field.name.qualified.to_string();
+    let name = field.name.qualified.clone();
     let entry = gtk4::Entry::new();
     entry.set_hexpand(true);
     // Before the signal is connected, so that seeding the control is not a keystroke.
@@ -829,7 +872,7 @@ fn editable_combo(
     // The text box commits as a text field's does — Enter, and the keyboard leaving it — because
     // what is typed there is characters held until the commit, exactly as in an entry, and the
     // field's Table 199 `/K` in its commit form and `/V` wait for that moment (ADRs 1592, 1617).
-    let name = field.name.qualified.to_string();
+    let name = field.name.qualified.clone();
     commits_on_enter(&entry, &name, change);
     commits_on_leaving(&entry, &name, change);
     abandons_on_escape(&entry, &name, change);
@@ -849,14 +892,14 @@ fn editable_combo(
 /// `arrowed` keeps the row sent, for the Enter that closes the list to find it already sent.
 fn arrows_choose_rows(
     list: &gtk4::ListBox,
-    (name, commits): (&str, bool),
+    (name, commits): (&QualifiedName, bool),
     count: usize,
     arrowed: &Rc<Cell<Option<usize>>>,
     suppress: &Rc<Cell<bool>>,
     change: &Rc<dyn Fn(FieldChange)>,
 ) {
     let arrow = marks_arrows(list);
-    let name = name.to_owned();
+    let name = name.clone();
     let suppress = Rc::clone(suppress);
     let change = Rc::clone(change);
     let arrowed = Rc::clone(arrowed);
@@ -955,7 +998,7 @@ fn list(
     });
     let view = gtk4::ListView::new(Some(selection.clone()), Some(factory));
     let arrow = marks_arrows(&view);
-    let name = field.name.qualified.to_string();
+    let name = field.name.qualified.clone();
     commits_on_leaving(&view, &name, change);
     let commits = commits_on_selection(field);
     let suppress = Rc::clone(suppress);
@@ -1026,8 +1069,8 @@ fn marks_arrows(widget: &impl IsA<gtk4::Widget>) -> Rc<Cell<bool>> {
 /// grant, so that the list a person reads is the one the `preOpen` scripts left. The visibility
 /// is also how the toolkit's own Enter or space on a focused drop-down shows it, which this
 /// window cannot tell from the arrow; page 392's Enter exclusion is therefore not kept here.
-fn reports_shown(popover: &gtk4::Popover, field: &str, change: &Rc<dyn Fn(FieldChange)>) {
-    let field = field.to_owned();
+fn reports_shown(popover: &gtk4::Popover, field: &QualifiedName, change: &Rc<dyn Fn(FieldChange)>) {
+    let field = field.clone();
     let change = Rc::clone(change);
     popover.connect_visible_notify(move |popover| {
         if popover.is_visible() {
@@ -1142,6 +1185,8 @@ fn scroll_to_top_index(scroller: &gtk4::ScrolledWindow, top: usize, options: usi
     });
 }
 
+#[cfg(test)]
+mod deep_names;
 #[cfg(test)]
 mod file_select_reads;
 #[cfg(test)]

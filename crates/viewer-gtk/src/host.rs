@@ -401,6 +401,9 @@ pub struct Host {
     previews: Rc<RefCell<panel::Previews<gtk4::gdk::MemoryTexture>>>,
     /// The controls over the page, and which fields they are for.
     placed: Vec<Placed>,
+    /// Whether [`Self::placed`] were built with their names as their descriptions, for an
+    /// assistive technology that was listening (ADR 4762); one arriving later has them placed again.
+    placed_described: bool,
     /// The paths typed into §12.7.5.3's file-select controls since each one's commit, which is
     /// where the file is read (ADR 1216, ADR 3041).
     typed_paths: viewer_host::TypedPaths,
@@ -552,6 +555,7 @@ impl Host {
                 miniatures: Rc::new(RefCell::new(Miniatures::new())),
                 previews: Rc::new(RefCell::new(panel::Previews::new())),
                 placed: Vec::new(),
+                placed_described: false,
                 typed_paths: viewer_host::TypedPaths::default(),
                 list_granted: None,
                 popups: Vec::new(),

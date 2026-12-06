@@ -116,3 +116,56 @@ fn a_deep_chains_fields_cross_the_wire_one_link_each() {
     println!("B01 on the wire: {:?}", outcome.processor);
     outcome.assert_within_bounds();
 }
+
+/// The print verdict's list (ADR 4340's first check) for every field of the chain: each name
+/// crosses as one link (ADR 4761), and each reads back joining every level's, still unwritten as
+/// text. Written as text it was the same `d²/2` partial names a page's fields were.
+#[test]
+fn a_deep_chains_print_verdicts_cross_the_wire_one_link_each() {
+    use pdf_model::printed::{FieldOnPaper, NameOnPaper, Verdict};
+
+    let bounds = hostile_shapes::Bounds::new(Duration::from_secs(1), usize::MAX);
+    let outcome = hostile_shapes::in_a_child(bounds, || {
+        let verdicts: Vec<FieldOnPaper> = chain(LEVELS)
+            .into_iter()
+            .map(|field| FieldOnPaper {
+                field: NameOnPaper::new(field.name.qualified),
+                widget: field.widgets[0].annotation,
+                expected: "v".to_owned(),
+                printed: String::new(),
+                verdict: Verdict::Missing,
+                is_text: true,
+                area: None,
+            })
+            .collect();
+        let mut writer = super::super::wire::Writer::new();
+        super::super::answer::encode_fields(&mut writer, &verdicts);
+        let bytes = writer.finish();
+        println!("B01's print verdicts on the wire: {} bytes", bytes.len());
+        assert!(
+            bytes.len() < PARTIAL + LEVELS * 128,
+            "the message holds the partial name once and a few bytes a field: {} bytes",
+            bytes.len()
+        );
+        let mut reader = super::super::wire::Reader::new(&bytes);
+        let read =
+            super::super::answer::decode_fields(&mut reader).expect("the verdicts read back");
+        assert_eq!(read.len(), LEVELS, "one verdict a field");
+        assert!(read.iter().all(|field| !field.field.is_written_out()));
+        assert_eq!(
+            read[LEVELS - 1].field.link().len(),
+            LEVELS * (PARTIAL + 1) - 1,
+            "the bottom field's name joins every level's"
+        );
+        assert!(
+            read.iter().zip(&verdicts).all(|(read, written)| {
+                read.widget == written.widget
+                    && read.verdict == written.verdict
+                    && read.expected == written.expected
+            }),
+            "every verdict reads back as it was written"
+        );
+    });
+    println!("B01's print verdicts on the wire: {:?}", outcome.processor);
+    outcome.assert_within_bounds();
+}

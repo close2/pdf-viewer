@@ -12,6 +12,11 @@ use super::{Host, quad};
 
 /// One control placed over the page, and which field's widget it is for.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent flags of three tables (227, 229, 233), each read where one control \
+              acts, and none a state of another"
+)]
 pub(super) struct Placement {
     /// The two names §14.9.3 makes a processor distinguish: one to address an edit to, one to say.
     ///
@@ -35,6 +40,8 @@ pub(super) struct Placement {
     /// does not go through the control, which is why the flag has to be carried rather than left
     /// to the widget's own sensitivity (ADR 0630).
     read_only: bool,
+    /// Table 227 bit 2, which the control's name is shown with.
+    required: bool,
 }
 
 impl Placement {
@@ -316,7 +323,6 @@ impl Host {
                 width,
                 height,
                 kind,
-                field: placed.name.qualified.to_string(),
                 annotation: widget.annotation.number,
                 value: field
                     .value
@@ -335,11 +341,43 @@ impl Host {
                 multi,
                 editable,
                 top: top_option(&placed.kind),
-                tooltip: tooltip(field),
+                named: shows_a_name(&placed.name),
                 choose_file: viewer_host::may_choose_file(Some(&placed.kind)).is_ok(),
             });
         }
         controls
+    }
+
+    /// §14.9.3's name of control `index` and Table 227 bit 2 beside it, as the window shows it on
+    /// a control: its tooltip, and the name an assistive technology reads.
+    ///
+    /// **Made when it is shown** (ADR 4762): the window asks as the pointer rests on the control,
+    /// and for each control while an assistive technology is listening. A field's name joins every
+    /// ancestor's partial name, so text made for every control on every update held `d²/2`
+    /// partial names for a chain `d` deep — about 512 GiB on review 2496's B01 chain.
+    pub(crate) fn control_name(&self, index: usize) -> String {
+        let Some(placed) = self.placed.get(index) else {
+            return String::new();
+        };
+        let shown = placed.name.shown();
+        if placed.required {
+            return format!("{shown} (required)");
+        }
+        shown.into_owned()
+    }
+
+    /// The field control `index` is placed for, by §12.7.4.2's qualified name.
+    #[cfg(test)]
+    pub(crate) fn control_field(&self, index: usize) -> Option<&pdf_model::view::QualifiedName> {
+        self.placed.get(index).map(|placed| &placed.name.qualified)
+    }
+
+    /// The control placed for the field whose qualified name is `name`, where one is.
+    #[cfg(test)]
+    pub(crate) fn control_named(&self, name: &str) -> Option<usize> {
+        self.placed
+            .iter()
+            .position(|placed| placed.name.qualified.eq_text(name))
     }
 
     /// Table 234's `/Opt` labels for one control.
@@ -417,6 +455,7 @@ pub(super) fn placement(
                 pdf_model::form::Control::Choice(choice) if choice.commit_on_selection
             ),
             read_only: field.read_only,
+            required: field.required,
         }),
     }
 }
@@ -478,14 +517,11 @@ fn on_by_value(kind: &ControlKind) -> bool {
     }
 }
 
-/// Table 226's `/TU`, as the two hosts show it.
-fn tooltip(field: &FormField) -> String {
-    let shown = field.name.shown();
-    if shown.is_empty() {
-        return String::new();
-    }
-    if field.required {
-        return format!("{shown} (required)");
-    }
-    shown.into_owned()
+/// Whether a control has a name to show: §14.9.3's `/TU`, or the field's own name where it states
+/// none, either one not empty. Answered from the field tree's link, without making the text.
+fn shows_a_name(name: &pdf_model::view::FieldName) -> bool {
+    name.alternative.as_deref().map_or_else(
+        || !name.qualified.is_empty(),
+        |alternative| !alternative.is_empty(),
+    )
 }

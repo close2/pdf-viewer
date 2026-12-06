@@ -49,20 +49,28 @@ impl Host {
     /// them on every scroll.
     pub(super) fn place_fields(&mut self, fields: &[FormField]) {
         let scale = self.scale;
-        if controls::signature(fields)
-            != self
-                .placed
-                .iter()
-                .map(|p| p.key.clone())
-                .collect::<Vec<_>>()
+        let described = self
+            .accessibility
+            .as_ref()
+            .is_some_and(viewer_accessibility::Bridge::attended);
+        if described != self.placed_described
+            || controls::signature(fields)
+                != self
+                    .placed
+                    .iter()
+                    .map(|p| p.key.clone())
+                    .collect::<Vec<_>>()
         {
+            self.placed_described = described;
             for placed in self.placed.drain(..) {
                 self.ui.fixed.remove(&placed.widget);
             }
             let change = self.field_sink();
             for field in fields {
                 for widget in &field.widgets {
-                    if let Some(placed) = controls::build(field, widget, &self.suppress, &change) {
+                    if let Some(placed) =
+                        controls::build(field, widget, described, &self.suppress, &change)
+                    {
                         self.ui.fixed.put(&placed.widget, 0.0, 0.0);
                         self.placed.push(placed);
                     }
@@ -176,11 +184,15 @@ impl Host {
     }
 
     /// What a control does when a person changes it.
+    ///
+    /// A change names its field by the field tree's link, and the name's text is made here, where
+    /// the command the change addresses is sent: one name for each thing a person did (ADR 4762).
     fn field_sink(&self) -> Rc<dyn Fn(FieldChange)> {
         let me = self.me.clone();
         Rc::new(move |change| {
             with(&me, |host| match change {
                 FieldChange::Set { field, value } => {
+                    let field = field.to_string();
                     if let Entered::Chosen(chosen) = &value {
                         host.state.trace.say(
                             Topic::Panel,
@@ -197,6 +209,7 @@ impl Host {
                     host.dispatch(Command::Edit(edit));
                 }
                 FieldChange::Commit { field, enter } => {
+                    let field = field.to_string();
                     let by = if enter {
                         viewer_core::Committing::Enter
                     } else {
@@ -224,8 +237,9 @@ impl Host {
                 // The field shows what it showed before the typing began, and the keyboard goes
                 // back to the page as Enter's does; the control losing it then commits nothing,
                 // since nothing typed is left (ADR 2756).
-                FieldChange::ListShown { field } => host.list_shown(field),
+                FieldChange::ListShown { field } => host.list_shown(field.to_string()),
                 FieldChange::Cancel { field } => {
+                    let field = field.to_string();
                     host.typed_paths.cancel(&field);
                     host.dispatch(Command::CancelField { field });
                     let page = host.ui.page_area.clone();

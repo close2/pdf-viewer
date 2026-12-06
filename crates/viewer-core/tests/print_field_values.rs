@@ -755,7 +755,7 @@ fn pdfium_932s_shape_a_filled_form_prints_every_value() {
     let mut values: Vec<(&str, &str, Verdict)> = page
         .fields
         .iter()
-        .map(|field| (field.field.as_str(), field.printed.as_str(), field.verdict))
+        .map(|field| (&*field.field, field.printed.as_str(), field.verdict))
         .collect();
     values.sort_unstable_by_key(|(name, _, _)| *name);
     assert_eq!(

@@ -3,6 +3,7 @@
 
 mod archive_in_the_worker;
 mod choice_commit_audit;
+mod deep_names;
 mod ef_host_route;
 mod file_select_reads;
 mod launch_refusals;
@@ -570,7 +571,10 @@ fn a_real_form_becomes_the_same_controls_the_other_host_places() {
     );
     // Every one of them names the field an edit is addressed by and the widget that
     // distinguishes it from the field's other widgets.
-    assert!(controls.iter().all(|control| !control.field.is_empty()));
+    assert!((0..controls.len()).all(|index| {
+        host.control_field(index)
+            .is_some_and(|name| !name.is_empty())
+    }));
     // And every kind is one the C++ side has a widget for: 0 to 7, less 5, the push-button
     // number no control is built for.
     assert!(
@@ -664,11 +668,7 @@ fn several_items_of_a_list_box_are_chosen_and_read_back() {
         return;
     };
     let mut host = opened(&path);
-    let Some(index) = host
-        .controls()
-        .iter()
-        .position(|control| control.field == "databases")
-    else {
+    let Some(index) = host.control_named("databases") else {
         panic!("Table 233 bit 22's list box has a control")
     };
     // 7 is the list box, and `multi` is the flag the C++ turns into a selection mode.
