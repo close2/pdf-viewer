@@ -212,7 +212,7 @@ fn examine(path: &Path, tally: &Arc<Tally>) -> usize {
         return 0;
     };
     let table = widgets_by_field_name(&document);
-    let scripted: Vec<&String> = table
+    let scripted: Vec<String> = table
         .iter()
         .filter(|(_, widgets)| {
             widgets.first().is_some_and(|first| {
@@ -230,7 +230,7 @@ fn examine(path: &Path, tally: &Arc<Tally>) -> usize {
                 })
             })
         })
-        .map(|(name, _)| name)
+        .map(|(name, _)| name.to_string())
         .collect();
     if scripted.is_empty() {
         return 0;

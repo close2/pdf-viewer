@@ -390,7 +390,7 @@ fn examine(path: &Path, tally: &Arc<Tally>, print_throws: bool) -> Examined {
         return Examined::default();
     };
     let table = widgets_by_field_name(&document);
-    let scripted: Vec<&String> = table
+    let scripted: Vec<String> = table
         .iter()
         .filter(|(_, widgets)| {
             widgets.first().is_some_and(|first| {
@@ -408,7 +408,7 @@ fn examine(path: &Path, tally: &Arc<Tally>, print_throws: bool) -> Examined {
                 })
             })
         })
-        .map(|(name, _)| name)
+        .map(|(name, _)| name.to_string())
         .collect();
     if scripted.is_empty() {
         return Examined::default();
@@ -847,12 +847,15 @@ fn a_realm_s_heap_is_measured_for_one_document() {
         let mut view = ViewState::of(&document);
         view.run_scripts_with(Some(capturing.clone()));
         view.run_open_scripts(&document, 0);
-        for name in widgets_by_field_name(&document).keys() {
-            if let Some(shown) = view.field_value(&document, name)
+        for name in widgets_by_field_name(&document)
+            .keys()
+            .map(ToString::to_string)
+        {
+            if let Some(shown) = view.field_value(&document, &name)
                 && !shown.obscured
             {
-                view.set_field(&document, name, &Entered::Text(shown.text));
-                view.commit_field(&document, name);
+                view.set_field(&document, &name, &Entered::Text(shown.text));
+                view.commit_field(&document, &name);
             }
         }
         capturing
