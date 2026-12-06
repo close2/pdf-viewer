@@ -215,8 +215,9 @@ impl Host {
                     .filter_map(move |widget| placement(field, widget, &kind))
             })
             .collect();
-        let keys: Vec<(String, pdf_syntax::ObjectId)> = placed.iter().map(Placement::key).collect();
-        let was: Vec<(String, pdf_syntax::ObjectId)> =
+        let keys: Vec<(pdf_model::view::QualifiedName, pdf_syntax::ObjectId)> =
+            placed.iter().map(Placement::key).collect();
+        let was: Vec<(pdf_model::view::QualifiedName, pdf_syntax::ObjectId)> =
             self.placed.iter().map(Placement::key).collect();
         if keys != was {
             self.update.controls = true;

@@ -20,10 +20,9 @@ fn list_field(commit_on_selection: bool) -> FormField {
     };
     FormField {
         name: FieldName {
-            qualified: String::from("pick"),
+            qualified: "pick".into(),
             alternative: None,
         },
-        partial: String::from("pick"),
         control: Control::Choice(ChoiceControl {
             commit_on_selection,
             options: vec![option("5"), option("7"), option("1")],

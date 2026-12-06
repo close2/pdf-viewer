@@ -43,7 +43,7 @@ impl App {
                 println!(
                     "note: {} is a Table 231 bit 14 password field, which this host does not type \
                      into: its value answers as bullets and cannot be read back (ADR 0247)",
-                    crate::said(name.shown())
+                    crate::said(&name.shown())
                 );
                 None
             }
@@ -61,7 +61,7 @@ impl App {
                 println!(
                     "note: {} states Table 233 bit 19 clear, so it shall include only a drop-down \
                      list — pick one of its options rather than typing a value",
-                    crate::said(name.shown())
+                    crate::said(&name.shown())
                 );
                 None
             }
@@ -69,7 +69,7 @@ impl App {
                 name,
                 value: Some(value),
             } => {
-                println!("note: typing into the field {}", crate::said(name.shown()));
+                println!("note: typing into the field {}", crate::said(&name.shown()));
                 // **The caret goes where the click went**, which is `Query::Offset` — the inverse
                 // of `Query::Caret` (ADR 0225). The point names the field and is also the point
                 // measured, because a press is one place; a drag then asks the same question with
@@ -115,7 +115,7 @@ impl App {
             .rev()
             .find(|widget| viewer_host::covers(widget.quad, at))?;
         Some(Pressed {
-            field: qualified,
+            field: qualified.to_string(),
             annotation: widget.annotation,
             kind: control_kind(&field.control),
             read_only: field.read_only,
@@ -270,7 +270,7 @@ impl App {
             } => {
                 println!("note: setting the field {} to {value}", name.shown());
                 self.dispatch(Command::Edit(Edit::SetField {
-                    field: name.qualified,
+                    field: name.qualified.to_string(),
                     value: entered,
                 }));
             }
@@ -324,7 +324,7 @@ impl App {
                 println!(
                     "note: {} states Table 233 bit 19 clear, so it shall include only a drop-down \
                      list — pick one of its options rather than typing a value",
-                    crate::said(name.shown())
+                    crate::said(&name.shown())
                 );
                 None
             }
@@ -332,7 +332,7 @@ impl App {
                 name,
                 value: Some(value),
             } => {
-                println!("note: typing into the field {}", crate::said(name.shown()));
+                println!("note: typing into the field {}", crate::said(&name.shown()));
                 // The end of the value, and here that is not a fallback: a tab press names no
                 // point inside the value, so there is nothing for `Query::Offset` to measure and
                 // the end is the place ADR 0211 chose for a walk that arrives without one.
@@ -364,7 +364,7 @@ impl App {
                 } if shown.obscured => None,
                 Answer::Field { name, value } => Some((
                     value.map_or_else(String::new, |shown| shown.text),
-                    Aim::Field(name.qualified),
+                    Aim::Field(name.qualified.to_string()),
                 )),
                 _ => None,
             },

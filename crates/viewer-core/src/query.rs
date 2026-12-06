@@ -1260,8 +1260,6 @@ pub struct PopupWindow {
 pub struct FormField {
     /// The two names §14.9.3 makes a processor distinguish, as [`Answer::Field`] carries them.
     pub name: pdf_model::view::FieldName,
-    /// Table 226's `/T`, the partial name.
-    pub partial: String,
     /// Which of §12.7.5's four types, with the flags that decide what control a host builds.
     pub control: pdf_model::form::Control,
     /// What the field says now, where §12.7.4.3 lays a text value out for it.
@@ -1291,6 +1289,14 @@ pub struct FormField {
     pub no_export: bool,
     /// The widgets of this field on the page being shown, in `/Annots` order.
     pub widgets: Vec<FormWidget>,
+}
+
+impl FormField {
+    /// Table 226's `/T`, the partial name: `pdf_model::form::FormField::partial`'s.
+    #[must_use]
+    pub fn partial(&self) -> &str {
+        self.name.qualified.partial()
+    }
 }
 
 /// One widget annotation of a [`FormField`], on the screen.

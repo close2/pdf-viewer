@@ -79,7 +79,7 @@ fn selected(view: &ViewState, document: &Document) -> Vec<usize> {
     let page = pdf_model::Pages::new(document).get(0).expect("page one");
     pdf_model::form::fields(document, &page, view)
         .iter()
-        .find(|field| field.partial == "Colour")
+        .find(|field| field.partial() == "Colour")
         .and_then(|field| match &field.control {
             pdf_model::form::Control::Choice(choice) => Some(choice.selected.clone()),
             _ => None,

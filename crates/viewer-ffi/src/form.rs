@@ -348,9 +348,9 @@ impl Entry {
     fn of(field: &FormField) -> Self {
         let control = &field.control;
         Self {
-            qualified: field.name.qualified.clone(),
-            shown: field.name.shown().to_owned(),
-            partial: field.partial.clone(),
+            qualified: field.name.qualified.to_string(),
+            shown: field.name.shown().into_owned(),
+            partial: field.partial().to_owned(),
             kind: ControlKind::of(&control_kind(control)),
             flags: flags_of(field),
             value: field.value.as_ref().map(|shown| shown.text.clone()),

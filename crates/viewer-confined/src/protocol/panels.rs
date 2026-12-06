@@ -53,7 +53,7 @@ use pdf_model::structure::{
     Nonstandard, PrintField, StandardType, TextDecoration, TextPosition,
 };
 use pdf_model::thumbnail::Thumbnail;
-use pdf_model::view::{FieldName, ShownValue};
+use pdf_model::view::{FieldName, QualifiedName, ShownValue};
 use pdf_model::viewer_preferences::{
     Direction, Duplex, Opening, PageLayout, PageMode, PrintScaling, ViewerPreferences,
 };
@@ -2654,7 +2654,6 @@ pub(super) fn encode_fields(writer: &mut Writer, fields: &[FormField]) {
     for field in fields {
         let FormField {
             name,
-            partial,
             control,
             value,
             displayed,
@@ -2663,10 +2662,8 @@ pub(super) fn encode_fields(writer: &mut Writer, fields: &[FormField]) {
             no_export,
             widgets,
         } = field;
-        writer
-            .str(&name.qualified)
-            .option_str(name.alternative.as_deref())
-            .str(partial);
+        encode_qualified(writer, &name.qualified);
+        writer.option_str(name.alternative.as_deref());
         encode_shown(writer, value.as_ref());
         writer.option_str(displayed.as_deref());
         writer.bool(*read_only).bool(*required).bool(*no_export);
@@ -2689,15 +2686,32 @@ pub(super) fn encode_fields(writer: &mut Writer, fields: &[FormField]) {
     }
 }
 
+/// Writes §12.7.4.2's fully qualified name as its parent's text, if it has a parent, and its own
+/// partial name, so that the other side holds the partial name the field tree read — `/T` whole —
+/// and not a split of the text at its last PERIOD.
+fn encode_qualified(writer: &mut Writer, name: &QualifiedName) {
+    let parent = name.parent().map(ToString::to_string);
+    writer.option_str(parent.as_deref()).str(name.partial());
+}
+
+/// Reads one back: the parent's text split as §12.7.4.2 spells it, and the partial name as written.
+fn decode_qualified(reader: &mut Reader<'_>) -> Result<QualifiedName, ProtocolError> {
+    let parent = reader.option_string("a field's parent's qualified name")?;
+    let partial = reader.string("a field's partial name")?;
+    Ok(match parent {
+        Some(parent) => QualifiedName::parse(&parent).child(partial),
+        None => QualifiedName::root(partial),
+    })
+}
+
 /// Reads them back.
 pub(super) fn decode_fields(reader: &mut Reader<'_>) -> Result<Vec<FormField>, ProtocolError> {
     reader.list("a form field list", |reader| {
         Ok(FormField {
             name: FieldName {
-                qualified: reader.string("a field's qualified name")?,
+                qualified: decode_qualified(reader)?,
                 alternative: reader.option_string("a field's alternative name")?,
             },
-            partial: reader.string("a field's partial name")?,
             value: decode_shown(reader)?,
             displayed: reader.option_string("what a field displays")?,
             read_only: reader.bool("a field's ReadOnly flag")?,

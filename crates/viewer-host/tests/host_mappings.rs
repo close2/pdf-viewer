@@ -842,7 +842,7 @@ fn the_value_a_click_decides_on_reaches_the_field_and_comes_back() {
     };
     viewer
         .handle(Command::Edit(viewer_core::Edit::SetField {
-            field: name.qualified,
+            field: name.qualified.to_string(),
             value: entered,
         }))
         .for_each(drop);
@@ -946,7 +946,7 @@ fn a_click_on_the_second_of_two_same_named_radio_buttons_turns_on_that_button() 
     );
     viewer
         .handle(Command::Edit(viewer_core::Edit::SetField {
-            field: name.qualified,
+            field: name.qualified.to_string(),
             value: entered,
         }))
         .for_each(drop);

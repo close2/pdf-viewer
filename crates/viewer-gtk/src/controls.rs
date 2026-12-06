@@ -14,6 +14,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gtk4::prelude::*;
+use pdf_model::view::QualifiedName;
 use pdf_syntax::ObjectId;
 use viewer_core::{Entered, FormField, FormWidget};
 
@@ -71,7 +72,7 @@ pub(crate) enum FieldChange {
 /// A control on the screen, and enough to know whether the next frame may keep it.
 pub(crate) struct Placed {
     /// §12.7.4.2's qualified name and the widget annotation, which together name this control.
-    pub(crate) key: (String, ObjectId),
+    pub(crate) key: (QualifiedName, ObjectId),
     /// The widget, so that the next frame can move it rather than rebuild it.
     pub(crate) widget: gtk4::Widget,
     /// What it is, so that a value read back after a keystroke goes to the right place.
@@ -95,7 +96,7 @@ impl std::fmt::Debug for Placed {
 /// page moves under them every time the window is resized. Only the fields
 /// [`ControlKind::is_placed`] builds a control for are in it, so that a page holding a push-button
 /// or a signature is not a page whose controls differ from the last frame's on every frame.
-pub(crate) fn signature(fields: &[FormField]) -> Vec<(String, ObjectId)> {
+pub(crate) fn signature(fields: &[FormField]) -> Vec<(QualifiedName, ObjectId)> {
     fields
         .iter()
         .filter(|field| control_kind(&field.control).is_placed())
@@ -195,7 +196,7 @@ fn tooltip(field: &FormField) -> Option<String> {
     if field.required {
         return Some(format!("{shown} (required)"));
     }
-    Some(shown.to_owned())
+    Some(shown.into_owned())
 }
 
 /// ISO 32000-2 §12.7.5.3, Table 232's `/MaxLen`:
@@ -266,7 +267,7 @@ fn entry(
         .value
         .as_ref()
         .map_or_default(|shown| shown.text.clone());
-    let name = field.name.qualified.clone();
+    let name = field.name.qualified.to_string();
     if multiline {
         // Table 231 bit 13: "the field may contain multiple lines of text". A `GtkEntry` cannot
         // hold one, which is why the clause's flag decides the *control* and not a property of it.
@@ -312,7 +313,7 @@ fn entry(
         if let Some(max) = max_len {
             limits_the_line(&secure, max);
         }
-        let name = field.name.qualified.clone();
+        let name = field.name.qualified.to_string();
         commits_on_enter(&secure, &name, change);
         commits_on_leaving(&secure, &name, change);
         abandons_on_escape(&secure, &name, change);
@@ -552,7 +553,7 @@ fn toggle(
         }
         match clicked {
             Clicked::Toggles { name, entered, .. } => change(FieldChange::Set {
-                field: name.qualified,
+                field: name.qualified.to_string(),
                 value: entered,
             }),
             // Undo what GTK already did to the picture. Written as the inverse of what the button
@@ -650,7 +651,7 @@ fn combo(
         Some(index) => drop.set_selected(index),
         None => drop.set_selected(gtk4::INVALID_LIST_POSITION),
     }
-    let name = field.name.qualified.clone();
+    let name = field.name.qualified.to_string();
     let count = options.len();
     if let Some(popover) = descendant_popover(drop.upcast_ref()) {
         reports_shown(&popover, &name, change);
@@ -746,7 +747,7 @@ fn editable_combo(
     suppress: &Rc<Cell<bool>>,
     change: &Rc<dyn Fn(FieldChange)>,
 ) -> gtk4::Widget {
-    let name = field.name.qualified.clone();
+    let name = field.name.qualified.to_string();
     let entry = gtk4::Entry::new();
     entry.set_hexpand(true);
     // Before the signal is connected, so that seeding the control is not a keystroke.
@@ -828,10 +829,11 @@ fn editable_combo(
     // The text box commits as a text field's does — Enter, and the keyboard leaving it — because
     // what is typed there is characters held until the commit, exactly as in an entry, and the
     // field's Table 199 `/K` in its commit form and `/V` wait for that moment (ADRs 1592, 1617).
-    commits_on_enter(&entry, &field.name.qualified, change);
-    commits_on_leaving(&entry, &field.name.qualified, change);
-    abandons_on_escape(&entry, &field.name.qualified, change);
-    holds_on_entering(&entry, &field.name.qualified, change);
+    let name = field.name.qualified.to_string();
+    commits_on_enter(&entry, &name, change);
+    commits_on_leaving(&entry, &name, change);
+    abandons_on_escape(&entry, &name, change);
+    holds_on_entering(&entry, &name, change);
     let composed = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
     // GTK's own style class for "these are one control", which is what makes the pair read as a
     // combo box rather than as an entry that happens to have a button beside it.
@@ -953,7 +955,7 @@ fn list(
     });
     let view = gtk4::ListView::new(Some(selection.clone()), Some(factory));
     let arrow = marks_arrows(&view);
-    let name = field.name.qualified.clone();
+    let name = field.name.qualified.to_string();
     commits_on_leaving(&view, &name, change);
     let commits = commits_on_selection(field);
     let suppress = Rc::clone(suppress);

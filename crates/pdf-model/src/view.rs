@@ -1489,7 +1489,11 @@ pub struct FieldGlyph {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldName {
     /// §12.7.4.2's fully qualified name, which identifies the field.
-    pub qualified: String,
+    ///
+    /// Kept as the field tree holds it, a link to the parent's name, so that a page of the fields
+    /// of one deep chain holds one link per field rather than the text of every name (ADR 4693);
+    /// its `Display` is the text, made where a caller shows it or hands it on.
+    pub qualified: QualifiedName,
     /// Table 226's `/TU`, where the field states one.
     pub alternative: Option<String>,
 }

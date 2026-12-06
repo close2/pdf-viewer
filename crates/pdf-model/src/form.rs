@@ -57,14 +57,11 @@ pub struct FormField {
     /// The two names §14.9.3 makes a processor distinguish: §12.7.4.2's fully qualified name,
     /// which [`crate::view::ViewState::set_field`] addresses, and Table 226's `/TU`, which is
     /// what a label shows.
-    pub name: FieldName,
-    /// Table 226's `/T`, the partial name — the last component of the qualified one.
     ///
-    /// Carried rather than left to a host to split off, because the split is only obvious once
-    /// §12.7.4.2 has been read: "\[b]ecause the PERIOD is used as a separator for fully qualified
-    /// names, a partial name shall not contain a PERIOD character", which is what makes the last
-    /// component the whole of `/T` and not part of it.
-    pub partial: String,
+    /// The qualified name is the field tree's own link to its parent's (ADR 4693): a page of the
+    /// fields of one deep chain holds one link per field, and a host makes the text of a name
+    /// where it shows it or hands it on.
+    pub name: FieldName,
     /// What kind of control the field is, and the flags that change the control rather than the
     /// drawing.
     pub control: Control,
@@ -105,6 +102,19 @@ pub struct FormField {
     /// gives its annotations, which is why it is the reading taken (ADR 0245), and ADR 1123 is why
     /// a converter does not treat it as the producer's z-order.
     pub widgets: Vec<Widget>,
+}
+
+impl FormField {
+    /// Table 226's `/T`, the partial name — the last component of the qualified one.
+    ///
+    /// Answered rather than left to a host to split off, because the split is only obvious once
+    /// §12.7.4.2 has been read: "\[b]ecause the PERIOD is used as a separator for fully qualified
+    /// names, a partial name shall not contain a PERIOD character", which is what makes the last
+    /// component the whole of `/T` and not part of it.
+    #[must_use]
+    pub fn partial(&self) -> &str {
+        self.name.qualified.partial()
+    }
 }
 
 /// One widget annotation of a field, placed.
@@ -379,16 +389,20 @@ pub fn fields(document: &Document, page: &Page, view: &ViewState) -> Vec<FormFie
     if on_page.is_empty() {
         return Vec::new();
     }
-    let mut by_widget: BTreeMap<ObjectId, (crate::view::QualifiedName, usize)> = BTreeMap::new();
     // The table with this page's omitted roots recovered and no other page read (ADR 1653).
-    for (name, widgets) in crate::view::widgets_on_page_by_field_name(document, &page.dict) {
+    let table = crate::view::widgets_on_page_by_field_name(document, &page.dict);
+    // Each widget's field by its place in the table, which is sorted once: grouping by the place
+    // rather than by the name compares no names, and two names down one deep chain cost the
+    // steps between them to compare (ADR 4693).
+    let mut by_widget: BTreeMap<ObjectId, (usize, usize)> = BTreeMap::new();
+    for (place, (_, widgets)) in table.iter().enumerate() {
         for (index, widget) in widgets.iter().enumerate() {
-            by_widget.insert(*widget, (name.clone(), index));
+            by_widget.insert(*widget, (place, index));
         }
     }
 
-    let mut order: Vec<crate::view::QualifiedName> = Vec::new();
-    let mut grouped: BTreeMap<crate::view::QualifiedName, Vec<(ObjectId, usize)>> = BTreeMap::new();
+    let mut order: Vec<usize> = Vec::new();
+    let mut grouped: BTreeMap<usize, Vec<(ObjectId, usize)>> = BTreeMap::new();
     for widget in on_page {
         // §8.11.3.3: a widget its `/OC` hides under the view's configuration is not on the page
         // for a person, so no host lays a control over it (ADR 3966).
@@ -398,7 +412,7 @@ pub fn fields(document: &Document, page: &Page, view: &ViewState) -> Vec<FormFie
         }) {
             continue;
         }
-        let Some((name, index)) = by_widget.get(&widget) else {
+        let Some((place, index)) = by_widget.get(&widget) else {
             // A widget annotation the field tree does not reach: §12.7.4.2 makes a dictionary
             // with no `/T` "simply a Widget annotation", and one whose `/Parent` chain names no
             // field — or whose root's `/Kids` do not answer its `/Parent` — is not part of any.
@@ -406,19 +420,19 @@ pub fn fields(document: &Document, page: &Page, view: &ViewState) -> Vec<FormFie
             // here for a host to control.
             continue;
         };
-        let entry = grouped.entry(name.clone()).or_default();
+        let entry = grouped.entry(*place).or_default();
         if entry.is_empty() {
-            order.push(name.clone());
+            order.push(*place);
         }
         entry.push((widget, *index));
     }
 
+    let names: Vec<&crate::view::QualifiedName> = table.keys().collect();
     order
         .into_iter()
-        .filter_map(|name| {
-            let widgets = grouped.get(&name)?;
-            // The text is made here, for a field on this page a host is handed.
-            read(document, view, &name.to_string(), widgets)
+        .filter_map(|place| {
+            let widgets = grouped.get(&place)?;
+            read(document, view, (*names.get(place)?).clone(), widgets)
         })
         .collect()
 }
@@ -489,7 +503,7 @@ fn widgets_on(document: &Document, page: &Page) -> Vec<ObjectId> {
 fn read(
     document: &Document,
     view: &ViewState,
-    qualified: &str,
+    qualified: crate::view::QualifiedName,
     widgets: &[(ObjectId, usize)],
 ) -> Option<FormField> {
     let (first, _) = *widgets.first()?;
@@ -507,29 +521,24 @@ fn read(
         return None;
     }
     let control = control(document, &field, dict);
+    // Table 227's bits 1 and 2 as the document's own script last set them, over the file's (ADR
+    // 2980): a host told the stored flag would offer an edit `set_field` then refuses.
+    let read_only = view
+        .script_read_only_of(&qualified)
+        // not a repair: a script's override of the flag when the document's script has set one,
+        //   else the file's own flag stands (ADR 2980); nothing is replaced.
+        .unwrap_or(field.flags & appearance::FLAG_READ_ONLY != 0);
+    let required = view
+        .script_required_of(&qualified)
+        .unwrap_or(field.flags & appearance::FLAG_REQUIRED != 0);
     Some(FormField {
         name: FieldName {
-            qualified: qualified.to_owned(),
+            qualified,
             alternative: crate::view::alternative_name(document, first),
         },
-        // §12.7.4.2: the fully qualified name is the ancestors' names and this field's, "separated
-        // by a PERIOD (2Eh)", and "a partial name shall not contain a PERIOD character" — so the
-        // last component is `/T` whole.
-        partial: qualified
-            .rsplit_once('.')
-            .map_or(qualified, |(_, last)| last)
-            .to_owned(),
         value: appearance::field_text_value(document, dict, view.annotation(first).value),
-        // Table 227's bits 1 and 2 as the document's own script last set them, over the file's
-        // (ADR 2980): a host told the stored flag would offer an edit `set_field` then refuses.
-        read_only: view
-            .script_read_only(qualified)
-            // not a repair: a script's override of the flag when the document's script has set
-            //   one, else the file's own flag stands (ADR 2980); nothing is replaced.
-            .unwrap_or(field.flags & appearance::FLAG_READ_ONLY != 0),
-        required: view
-            .script_required(qualified)
-            .unwrap_or(field.flags & appearance::FLAG_REQUIRED != 0),
+        read_only,
+        required,
         no_export: field.flags & appearance::FLAG_NO_EXPORT != 0,
         widgets: widgets
             .iter()
@@ -965,9 +974,9 @@ mod tests {
         );
         let mut view = ViewState::of(&document);
         let read = fields(&document, &page, &view);
-        let controls: Vec<&str> = read
+        let controls: Vec<String> = read
             .iter()
-            .map(|field| field.name.qualified.as_str())
+            .map(|field| field.name.qualified.to_string())
             .collect();
         assert_eq!(controls, ["Listed", "Omitted"]);
         assert_eq!(
@@ -1022,7 +1031,7 @@ mod tests {
         assert_eq!(read.len(), 1, "{read:?}");
         let field = &read[0];
         assert_eq!(field.name.qualified, "address");
-        assert_eq!(field.partial, "address");
+        assert_eq!(field.partial(), "address");
         assert_eq!(field.name.shown(), "Where to send it");
         assert!(field.required, "Table 227 bit 2");
         assert!(!field.read_only);
@@ -1168,7 +1177,7 @@ mod tests {
         let read = fields(&document, &page(&document), &view);
         assert_eq!(read.len(), 1, "{read:?}");
         assert_eq!(read[0].name.qualified, "PersonalData.ZipCode");
-        assert_eq!(read[0].partial, "ZipCode");
+        assert_eq!(read[0].partial(), "ZipCode");
     }
 
     /// §12.7.4.1's inheritance, which decides a field's type, its flags and its value.

@@ -42,7 +42,9 @@ pub(crate) fn selection_fields(document: &Document, view: &ViewState) -> BTreeMa
             if let Control::Choice(choice) = &field.control
                 && !takes_text(choice)
             {
-                found.entry(field.name.qualified).or_insert(index);
+                found
+                    .entry(field.name.qualified.to_string())
+                    .or_insert(index);
             }
         }
     }

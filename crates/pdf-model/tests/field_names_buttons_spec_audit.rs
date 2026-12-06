@@ -60,7 +60,7 @@ fn a_complete_form_reports_the_period_joined_name_and_terminal_partial_name() {
     assert_eq!(fields.len(), 1, "one terminal field beneath two containers");
     let field = fields.first().expect("one field");
     assert_eq!(field.name.qualified, "PersonalData.Address.ZipCode");
-    assert_eq!(field.partial, "ZipCode");
+    assert_eq!(field.partial(), "ZipCode");
     assert_eq!(
         field.widgets.len(),
         1,

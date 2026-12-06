@@ -1284,6 +1284,14 @@ fn every_panel_answer_round_trips() {
         panic!("form fields come back as form fields");
     };
     assert_eq!(read, fields);
+    // A name compares as its text; the partial name is the link's own, and crosses as one.
+    let partials = |fields: &[viewer_core::FormField]| {
+        fields
+            .iter()
+            .map(|field| field.partial().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(partials(&read), partials(&fields));
 
     // The nine per-code counts, each a different number: an encoder that wrote them in the
     // wrong order would pass with any two of them equal, and a host reading "3 codes no
@@ -1433,10 +1441,9 @@ fn a_populated_form() -> Vec<viewer_core::FormField> {
     };
     let field = |name: &str, control: Control, widgets: Vec<FormWidget>| FormField {
         name: FieldName {
-            qualified: format!("outer.{name}"),
+            qualified: pdf_model::view::QualifiedName::root("outer").child(name),
             alternative: Some(format!("the {name}")),
         },
-        partial: name.to_owned(),
         control,
         value: Some(pdf_model::view::ShownValue {
             text: format!("{name}'s value"),

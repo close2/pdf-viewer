@@ -39,7 +39,7 @@ pub(super) struct Placement {
 
 impl Placement {
     /// What identifies this control between two frames: the field's name and its widget.
-    pub(super) fn key(&self) -> (String, pdf_syntax::ObjectId) {
+    pub(super) fn key(&self) -> (pdf_model::view::QualifiedName, pdf_syntax::ObjectId) {
         (self.name.qualified.clone(), self.annotation)
     }
 }
@@ -57,7 +57,7 @@ impl Host {
         let Some(placed) = self.placed.get(index) else {
             return;
         };
-        let field = placed.name.qualified.clone();
+        let field = placed.name.qualified.to_string();
         let by = if enter {
             viewer_core::Committing::Enter
         } else {
@@ -81,7 +81,7 @@ impl Host {
         let Some(placed) = self.placed.get(index) else {
             return;
         };
-        let field = placed.name.qualified.clone();
+        let field = placed.name.qualified.to_string();
         self.typed_paths.cancel(&field);
         self.dispatch(Command::CancelField { field });
     }
@@ -91,7 +91,7 @@ impl Host {
         let Some(placed) = self.placed.get(index) else {
             return;
         };
-        let field = placed.name.qualified.clone();
+        let field = placed.name.qualified.to_string();
         self.dispatch(Command::OpeningList { field });
     }
 
@@ -100,7 +100,7 @@ impl Host {
         let Some(placed) = self.placed.get(index) else {
             return;
         };
-        let field = placed.name.qualified.clone();
+        let field = placed.name.qualified.to_string();
         self.dispatch(Command::OpenedList { field });
     }
 
@@ -126,7 +126,7 @@ impl Host {
         let Some(placed) = self.placed.get(index) else {
             return;
         };
-        let field = placed.name.qualified.clone();
+        let field = placed.name.qualified.to_string();
         // §12.7.5.3's file-select control takes a *file* where every other text field takes text,
         // and it takes it at `commit_control` rather than here: a read per keystroke is the one
         // ADR 1216 rules out (ADR 3041).
@@ -147,7 +147,7 @@ impl Host {
         let Some(placed) = self.placed.get(index) else {
             return;
         };
-        let field = placed.name.qualified.clone();
+        let field = placed.name.qualified.to_string();
         let commits = placed.commit_on_selection;
         let chosen: Vec<usize> = chosen
             .iter()
@@ -207,7 +207,7 @@ impl Host {
         match clicked {
             viewer_host::Clicked::Toggles { name, entered, .. } => {
                 self.dispatch(Command::Edit(Edit::SetField {
-                    field: name.qualified,
+                    field: name.qualified.to_string(),
                     value: entered,
                 }));
             }
@@ -316,7 +316,7 @@ impl Host {
                 width,
                 height,
                 kind,
-                field: placed.name.qualified.clone(),
+                field: placed.name.qualified.to_string(),
                 annotation: widget.annotation.number,
                 value: field
                     .value
@@ -487,5 +487,5 @@ fn tooltip(field: &FormField) -> String {
     if field.required {
         return format!("{shown} (required)");
     }
-    shown.to_owned()
+    shown.into_owned()
 }

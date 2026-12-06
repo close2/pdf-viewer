@@ -33,7 +33,7 @@ use crate::{Matches, Reads, Status};
 pub(super) struct Shown {
     /// The controls placed over the page, by the two names that identify one between two frames:
     /// the field's qualified name and its widget, as `viewer-qt`'s `Placement::key` names them.
-    controls: Vec<(String, ObjectId)>,
+    controls: Vec<(pdf_model::view::QualifiedName, ObjectId)>,
     /// §12.5.6.14's open windows as the viewer last answered them.
     popups: Vec<viewer_core::PopupWindow>,
     /// The pictures and the marks over them, as the last repaint told them (ADR 2168).
@@ -153,10 +153,7 @@ impl Window {
         // §12.7.5.3's file-select field: the file its typed path names is read here, once (ADR
         // 3041), and a refusal abandons the typing rather than committing a path with nothing
         // behind it.
-        let commit = self
-            .shown
-            .typed_paths
-            .commit(Some(&kind), &found.name.qualified, by);
+        let commit = self.shown.typed_paths.commit(Some(&kind), field, by);
         if let Some(refusal) = &commit.refusal {
             self.say(refusal);
         }
@@ -174,7 +171,9 @@ impl Window {
     ///
     /// [`Status::NoAnswer`] where no field of that name has a widget on the page shown.
     pub fn cancel_field(&mut self, field: &str) -> Result<(), Status> {
-        let field = self.field(field)?.name.qualified.clone();
+        // The field found has the name asked for, so the text asked for addresses it.
+        self.field(field)?;
+        let field = field.to_owned();
         self.shown.typed_paths.cancel(&field);
         self.dispatch(Command::CancelField { field });
         self.settle();
@@ -189,7 +188,9 @@ impl Window {
     ///
     /// [`Status::NoAnswer`] where no field of that name has a widget on the page shown.
     pub fn opening_list(&mut self, field: &str) -> Result<(), Status> {
-        let field = self.field(field)?.name.qualified.clone();
+        // The field found has the name asked for, so the text asked for addresses it.
+        self.field(field)?;
+        let field = field.to_owned();
         self.dispatch(Command::OpeningList { field });
         self.settle();
         Ok(())
@@ -202,7 +203,9 @@ impl Window {
     ///
     /// [`Status::NoAnswer`] where no field of that name has a widget on the page shown.
     pub fn opened_list(&mut self, field: &str) -> Result<(), Status> {
-        let field = self.field(field)?.name.qualified.clone();
+        // The field found has the name asked for, so the text asked for addresses it.
+        self.field(field)?;
+        let field = field.to_owned();
         self.dispatch(Command::OpenedList { field });
         self.settle();
         Ok(())
@@ -251,7 +254,7 @@ impl Window {
         }
         if let viewer_host::Clicked::Toggles { name, entered, .. } = clicked {
             self.dispatch(Command::Edit(Edit::SetField {
-                field: name.qualified,
+                field: name.qualified.to_string(),
                 value: entered,
             }));
         }
@@ -289,7 +292,9 @@ impl Window {
     /// record that says so — compared rather than inferred from `Event::Damage`, which is "a bound
     /// on what changed" and not a list (ADR 0244 finding 5).
     pub(super) fn owe_what_moved(&mut self) {
-        let controls: Vec<(String, ObjectId)> = self
+        // Compared rather than written out: the names of one page's fields come from one table,
+        // so the comparison is mostly of shared links (ADR 4693).
+        let controls: Vec<(pdf_model::view::QualifiedName, ObjectId)> = self
             .fields_on_the_page()
             .iter()
             .filter(|field| viewer_host::control_kind(&field.control).is_placed())
@@ -366,7 +371,9 @@ impl Window {
 
     /// One edit to a field the page shows, by name.
     fn edit_field(&mut self, field: &str, value: Entered) -> Result<(), Status> {
-        let field = self.field(field)?.name.qualified.clone();
+        // The field found has the name asked for, so the text asked for addresses it.
+        self.field(field)?;
+        let field = field.to_owned();
         self.dispatch(Command::Edit(Edit::SetField { field, value }));
         self.settle();
         Ok(())

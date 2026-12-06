@@ -234,7 +234,7 @@ impl Viewer {
                     // §14.8.4.7.2's widget type, which is what this node is whatever namespace a
                     // tagged page's elements are in: no element stated it (ADR 1369).
                     standard: Ok(pdf_model::structure::StandardType::Form),
-                    name: field.name.shown().to_owned(),
+                    name: field.name.shown().into_owned(),
                     language: languages.get(annotation).cloned(),
                     bounds: self.device_rect(open, on_screen.page, widget.rect),
                     control: Some(this_widgets_control(&field.control, widget)),
@@ -368,7 +368,7 @@ fn referenced_objects(open: &Open, shown: &pdf_model::Page) -> Referenced {
                 widget.annotation,
                 this_widgets_control(&field.control, widget),
             );
-            fields.insert(widget.annotation, field.name.shown().to_owned());
+            fields.insert(widget.annotation, field.name.shown().into_owned());
         }
     }
     Referenced {

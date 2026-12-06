@@ -154,7 +154,7 @@ pub fn check(
                 .collect();
             let (printed, placed) = read_back(interpretation, &marks);
             found.push(FieldOnPaper {
-                field: field.name.qualified.clone(),
+                field: field.name.qualified.to_string(),
                 widget: widget.annotation,
                 verdict: verdict(&field, &expected, &printed, &placed),
                 expected: expected.clone(),
@@ -212,7 +212,7 @@ fn states_on_paper(
             Verdict::Printed
         };
         found.push(FieldOnPaper {
-            field: field.name.qualified.clone(),
+            field: field.name.qualified.to_string(),
             widget: widget.annotation,
             expected: if widget.on {
                 on_state.clone()

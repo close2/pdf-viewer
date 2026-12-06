@@ -197,7 +197,7 @@ fn a_hidden_widget_is_not_a_field_under_the_pointer_spec_audit() {
             "/FT /Tx /Rect [10 10 90 90] /F {flags}"
         )));
         let page = Pages::new(&document).get(0).expect("page one");
-        field_at(&document, &page, 50.0, 50.0).map(|name| name.qualified)
+        field_at(&document, &page, 50.0, 50.0).map(|name| name.qualified.to_string())
     };
     assert_eq!(
         field(0),

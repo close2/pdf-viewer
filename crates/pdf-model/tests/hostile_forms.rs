@@ -192,15 +192,26 @@ fn a_parent_named_by_every_listed_widget_is_read_in_place() {
 /// depth `d` is named by `d` copies of the string: kept as text per widget, the table held about
 /// 4096² / 2 × 64 KiB, half a tebibyte. A name kept as a link to its parent's is one link per field,
 /// and the tree stays unbounded (A1744, ADR 2448): 64 MiB and one second, counted.
-#[test]
-fn a_deep_chain_of_long_partial_names_is_one_link_per_field() {
-    const LEVELS: usize = 4096;
-    const PARTIAL: usize = 64 << 10;
+/// The number of fields in 2496-B01's chain, and the bytes of the one partial name they share.
+const LEVELS: usize = 4096;
+const PARTIAL: usize = 64 << 10;
+
+/// 2496-B01's chain: object 3 a string of [`PARTIAL`] bytes, and from object 4 [`LEVELS`] fields
+/// each `/T 3 0 R`, each followed by its widget, which states no `/T`; each field's `/Kids` its
+/// widget and the next field. With `page`, the last object is a page whose `/Annots` lists every
+/// widget from the top of the chain down.
+fn long_partial_chain(page: bool) -> Vec<u8> {
     let first = 4;
+    let page_number = first + 2 * LEVELS;
+    let pages = if page {
+        format!("<< /Type /Pages /Kids [{page_number} 0 R] /Count 1 >>")
+    } else {
+        "<< /Type /Pages /Kids [] /Count 0 >>".to_owned()
+    };
     let mut objects = vec![
         format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{first} 0 R] >> >>")
             .into_bytes(),
-        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+        pages.into_bytes(),
         format!("({})", "a".repeat(PARTIAL)).into_bytes(),
     ];
     for level in 0..LEVELS {
@@ -221,7 +232,24 @@ fn a_deep_chain_of_long_partial_names_is_one_link_per_field() {
                 .into_bytes(),
         );
     }
-    let bytes = hostile_shapes::file(&objects, 1, "");
+    if page {
+        let widgets: Vec<String> = (0..LEVELS)
+            .map(|level| format!("{} 0 R", first + 2 * level + 1))
+            .collect();
+        objects.push(
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Annots [{}] >>",
+                widgets.join(" ")
+            )
+            .into_bytes(),
+        );
+    }
+    hostile_shapes::file(&objects, 1, "")
+}
+
+#[test]
+fn a_deep_chain_of_long_partial_names_is_one_link_per_field() {
+    let bytes = long_partial_chain(false);
     let bounds = Bounds::new(Duration::from_secs(1), 64 << 20).counted_by(
         crate::counting_allocator::count_from_here,
         crate::counting_allocator::peak,
@@ -238,6 +266,41 @@ fn a_deep_chain_of_long_partial_names_is_one_link_per_field() {
     });
     println!(
         "B01: peak {:?} bytes, {:?}",
+        outcome.peak, outcome.processor
+    );
+    outcome.assert_within_bounds();
+}
+
+/// 2496-B01 on a page: the chain's 4096 widgets listed in one page's `/Annots`, and the page's
+/// fields described for a host (`form::fields`). Each field's name crosses as a link, as the table
+/// holds it, and its text is made where a host shows it; made for every field here, the
+/// description held 4096² / 2 × 64 KiB of names. The bounds are the table's own.
+#[test]
+fn a_page_of_the_deep_chains_widgets_names_each_field_by_one_link() {
+    let bytes = long_partial_chain(true);
+    let bounds = Bounds::new(Duration::from_secs(1), 64 << 20).counted_by(
+        crate::counting_allocator::count_from_here,
+        crate::counting_allocator::peak,
+    );
+    let outcome = hostile_shapes::in_a_child(bounds, move || {
+        let document = pdf_syntax::Document::open(bytes).expect("the table is exact");
+        let page = pdf_model::Pages::new(&document).get(0).expect("page one");
+        let view = pdf_model::view::ViewState::of(&document);
+        let fields = pdf_model::form::fields(&document, &page, &view);
+        assert_eq!(fields.len(), LEVELS, "one field a level, one widget each");
+        assert_eq!(
+            fields[0].name.qualified,
+            "a".repeat(PARTIAL),
+            "the top field's name is its own partial name"
+        );
+        assert_eq!(
+            fields[LEVELS - 1].name.qualified.len(),
+            LEVELS * (PARTIAL + 1) - 1,
+            "the bottom field's name joins every level's"
+        );
+    });
+    println!(
+        "B01 on a page: peak {:?} bytes, {:?}",
         outcome.peak, outcome.processor
     );
     outcome.assert_within_bounds();

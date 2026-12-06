@@ -501,7 +501,9 @@ fn walk_the_carets(census: &mut Census, viewer: &Viewer, name: &str) {
         return;
     };
     for field in fields {
-        let Some(value) = field.value else { continue };
+        let Some(value) = field.value.clone() else {
+            continue;
+        };
         let Some(widget) = field.widgets.first() else {
             continue;
         };
@@ -526,7 +528,7 @@ fn walk_the_carets(census: &mut Census, viewer: &Viewer, name: &str) {
             let Answer::Offset(back) = viewer.query(Query::Offset { at, point }) else {
                 census.not_inverse.push((
                     name.to_owned(),
-                    format!("{}: the caret's own point named no offset", field.partial),
+                    format!("{}: the caret's own point named no offset", field.partial()),
                 ));
                 continue;
             };
@@ -546,7 +548,7 @@ fn walk_the_carets(census: &mut Census, viewer: &Viewer, name: &str) {
                     format!(
                         "{}: the caret at {offset} is at {point:?}, which names {back}, whose \
                          own caret is elsewhere",
-                        field.partial
+                        field.partial()
                     ),
                 )),
             }

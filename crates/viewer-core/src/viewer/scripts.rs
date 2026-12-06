@@ -435,7 +435,7 @@ impl Viewer {
                     withheld.question(|qualified| {
                         pdf_model::view::field_name(&open.document, qualified)
                             .shown()
-                            .to_owned()
+                            .into_owned()
                     })
                 })
             {

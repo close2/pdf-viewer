@@ -16,10 +16,9 @@ use super::{FieldChange, build};
 fn upload_field() -> FormField {
     FormField {
         name: FieldName {
-            qualified: String::from("upload"),
+            qualified: "upload".into(),
             alternative: None,
         },
-        partial: String::from("upload"),
         control: Control::Text(TextControl {
             file_select: true,
             ..TextControl::default()

@@ -15,10 +15,9 @@ use super::{FieldChange, build};
 fn field(multiline: bool, password: bool, max_len: Option<u32>) -> FormField {
     FormField {
         name: FieldName {
-            qualified: String::from("field"),
+            qualified: "field".into(),
             alternative: None,
         },
-        partial: String::from("field"),
         control: Control::Text(TextControl {
             multiline,
             password,
