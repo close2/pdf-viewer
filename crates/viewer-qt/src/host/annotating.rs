@@ -166,10 +166,15 @@ impl Host {
         self.state.preferences.memo_text()
     }
 
-    /// The preferences dialogue's two entries as the reader accepted them (ADR 4191).
-    pub(crate) fn preferences_set(&mut self, author: &str, memo: &str) {
+    /// The language the preferences dialogue starts on, as a tag a save would state (ADR 4991).
+    pub(crate) fn preference_typing(&self) -> String {
+        self.state.preferences.typing_text()
+    }
+
+    /// The preferences dialogue's three entries as the reader accepted them (ADRs 4191, 4991).
+    pub(crate) fn preferences_set(&mut self, author: &str, memo: &str, typing: &str) {
         use viewer_host::native_window::NativeWindow;
-        self.preferences_chosen(author, memo);
+        self.preferences_chosen_with_typing(author, memo, typing);
     }
 
     /// What the save chooser says (ADRs 4219 and 4331).

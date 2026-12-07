@@ -302,10 +302,10 @@ fn a_dropped_file_opens_and_a_dropped_address_is_refused() {
     });
 }
 
-/// **Control, Shift and P put the preferences dialogue up, and Set sets both** (ADR 4191): the
-/// author's and the budget's entries start on what the window holds, and what is typed there
-/// reaches the window's preferences and is said without the name. Before, the window had no
-/// dialogue and the key printed.
+/// **Control, Shift and P put the preferences dialogue up, and Set sets all three** (ADRs 4191,
+/// 4991): the author's, the budget's and the typing language's entries start on what the window
+/// holds, and what is typed there reaches the window's preferences and is said without the name;
+/// the language is the one a save hears. Before, the window had no dialogue and the key printed.
 #[gtk4::test]
 fn the_preferences_dialogue_sets_the_author_and_the_memo_budget() {
     let host = a_window();
@@ -319,14 +319,32 @@ fn the_preferences_dialogue_sets_the_author_and_the_memo_budget() {
         .expect("the author's entry, empty by default");
     let memo = descendant::<gtk4::Entry>(dialog.upcast_ref(), &|entry| entry.text() == "64")
         .expect("the budget's entry, at the default");
+    let typing = descendant::<gtk4::Entry>(dialog.upcast_ref(), &|entry| {
+        *entry != author && *entry != memo
+    })
+    .expect("the typing language's entry");
+    assert_eq!(
+        typing.text().as_str(),
+        host.borrow().state.preferences.typing_text(),
+        "the language's entry starts on what a save would state"
+    );
     author.set_text("Ada Reader");
     memo.set_text("8");
+    typing.set_text("de-AT");
     click(&dialog, "Set");
     let shown = host.borrow();
     assert_eq!(shown.state.preferences.author_text(), "Ada Reader");
     assert_eq!(shown.state.preferences.memo_text(), "8");
+    assert_eq!(shown.state.preferences.typing_text(), "de-AT");
+    assert!(matches!(
+        shown.state.preferences.before(&viewer_core::Command::Save),
+        Some(viewer_core::Command::TypingLanguage(Some(tag))) if tag.as_str() == "de-AT"
+    ));
     let said = shown.ui.status.text();
-    assert!(said.contains("8 MiB") && !said.contains("Ada"), "{said}");
+    assert!(
+        said.contains("8 MiB") && said.contains("de-AT") && !said.contains("Ada"),
+        "{said}"
+    );
 }
 
 /// ADRs 4219 and 4331: a save the update refused puts the chooser up with the refusal and both

@@ -1,5 +1,6 @@
-//! The reader's two preferences a window sets while it is up: the name written on the annotations
-//! this reader adds, and how much each open document may keep of what it decoded.
+//! The reader's preferences a window sets while it is up: the name written on the annotations this
+//! reader adds, how much each open document may keep of what it decoded, and the language they type
+//! in.
 //!
 //! # Why a window and not only a command line
 //!
@@ -21,12 +22,14 @@
 //! scanning on the launch path, and a stored author's name would be a name some later launch writes
 //! into a file without the reader having said it that day (ADR 4191).
 //!
-//! # And one the dialogue does not hold
+//! # And the language the reader types in
 //!
 //! The language this reader types in ([`crate::typing`]) is held here too, from the command line's
-//! word or the platform's reading, and sent before each save ([`Preferences::before`]); the
-//! dialogue has no field for it yet, so a window started without the word states the platform's
-//! (ADR 4957).
+//! word or the platform's reading, and sent before each save ([`Preferences::before`]). The GTK and
+//! Qt dialogues hold a third entry for it, read by [`Preferences::set_with_typing`] with
+//! [`crate::typing::Typing::word`], the command line's own parser, so a tag typed there overrides
+//! `LC_CTYPE` as `--typing-language` does (ADR 4991). A window whose dialogue holds two entries
+//! calls [`Preferences::set`], which leaves the language as it was.
 
 use viewer_core::Command;
 
@@ -81,6 +84,35 @@ impl Preferences {
         (self.memo.unwrap_or(pdf_model::content::MEMO_BUDGET) >> 20).to_string()
     }
 
+    /// The language the dialogue shows: the tag a save would state now, the platform's where the
+    /// reader stated none, and empty where none is stated or read.
+    #[must_use]
+    pub fn typing_text(&self) -> String {
+        self.typing
+            .language()
+            .map_or_default(|tag| tag.as_str().to_owned())
+    }
+
+    /// [`Self::set`], with the language the reader types in from the dialogue's third entry: a BCP
+    /// 47 tag, or the empty text for none, read as [`crate::typing::TYPING_LANGUAGE`]'s word is
+    /// (ADR 4991).
+    ///
+    /// # Errors
+    ///
+    /// The budget is not a whole number of mebibytes, or the language is not a tag's shape: the
+    /// sentence refusing it, and none of the three changes.
+    pub fn set_with_typing(
+        &mut self,
+        author: &str,
+        memo: &str,
+        typing: &str,
+    ) -> Result<(Vec<Command>, String), String> {
+        let typing = crate::typing::Typing::word(typing.trim())?;
+        let (commands, said) = self.set(author, memo)?;
+        self.typing = typing;
+        Ok((commands, format!("{said}; {}", self.typing_sentence())))
+    }
+
     /// The reader typed `author` and `memo` into the dialogue and accepted it: the commands that
     /// carry both to every open document and every later one, and the sentence the window says.
     ///
@@ -130,6 +162,19 @@ impl Preferences {
         ]
     }
 
+    /// What the window says of the language once the dialogue set it.
+    fn typing_sentence(&self) -> String {
+        match &self.typing {
+            crate::typing::Typing::Stated(Some(tag)) => format!(
+                "what you type is stated as {} where a document asks (ISO 32000-2 §14.9.2.2)",
+                tag.as_str()
+            ),
+            crate::typing::Typing::Stated(None) | crate::typing::Typing::Platform => {
+                "what you type states no language".to_owned()
+            }
+        }
+    }
+
     /// What the window says once both are set. The name itself is not repeated, as the trace
     /// does not print it (ADR 4175): the dialogue shows it to the person who typed it.
     fn sentence(&self) -> String {
@@ -168,6 +213,40 @@ mod tests {
         assert!(!said.contains("Ada"), "the name is not said: {said}");
         assert_eq!(preferences.memo_text(), "8");
         assert_eq!(preferences.again().len(), 2, "the join hears it again");
+    }
+
+    /// The dialogue's third entry states the language a save hears, overriding the platform's; the
+    /// empty entry states none; and a tag of the wrong shape is refused with the budget and the name
+    /// beside it untaken (ADR 4991).
+    #[test]
+    fn the_dialogue_states_the_typing_language_a_save_hears() {
+        let mut preferences = Preferences::default();
+        let (_, said) = preferences
+            .set_with_typing("Ada", "8", " de-AT ")
+            .expect("a tag and a budget");
+        assert!(said.contains("de-AT"), "{said}");
+        assert_eq!(preferences.typing_text(), "de-AT");
+        assert!(matches!(
+            preferences.before(&Command::Save),
+            Some(Command::TypingLanguage(Some(tag))) if tag.as_str() == "de-AT"
+        ));
+        preferences.set("Ada", "8").expect("a budget");
+        assert_eq!(preferences.typing_text(), "de-AT", "two entries leave it");
+        let refused = preferences
+            .set_with_typing("Grace", "4", "not a tag")
+            .expect_err("no tag");
+        assert!(refused.contains("--typing-language"), "{refused}");
+        assert_eq!(preferences.author_text(), "Ada");
+        assert_eq!(preferences.memo_text(), "8");
+        assert_eq!(preferences.typing_text(), "de-AT");
+        preferences
+            .set_with_typing("Ada", "8", "")
+            .expect("none is a statement");
+        assert_eq!(preferences.typing_text(), "");
+        assert!(matches!(
+            preferences.before(&Command::Save),
+            Some(Command::TypingLanguage(None))
+        ));
     }
 
     /// An empty name takes the name back, and 0 keeps nothing.

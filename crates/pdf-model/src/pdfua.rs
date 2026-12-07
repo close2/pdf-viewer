@@ -201,6 +201,15 @@ pub enum Unshown {
          7.21.4.1, ISO 14289-2 8.4.5.5.1)"
     )]
     AppearanceFontNotEmbedded,
+    /// A field's value was written with an appearance that shows its text in a font that embeds
+    /// no program (part 1 section 7.21.4.1, part 2 section 8.4.5.5.1): the font is the one the
+    /// producer's `/DA` names from `/DR`, which ISO 32000-2 §12.7.4.3 has the appearance built
+    /// from, and the file holds no program for it (ADR 4989).
+    #[error(
+        "a field's value was written in its default appearance's font, which is not embedded \
+         (ISO 14289-1 7.21.4.1, ISO 14289-2 8.4.5.5.1)"
+    )]
+    FieldFontNotEmbedded,
     /// Pages were carried in whose marked content the structure tree does not hold (part 1 section 7.1,
     /// part 2 section 8.2.2).
     #[error(

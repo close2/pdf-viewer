@@ -130,8 +130,9 @@ fn the_null_font_toggle_draws_the_text_in_the_substitute() {
 }
 
 /// **The preferences entry puts Qt's dialogue up**, and what the dialogue hands back sets the
-/// annotation author and the memo budget, saying so without repeating the name; a budget that is
-/// no number is said and changes neither (ADR 4191). Before, neither was reachable from the window.
+/// annotation author, the memo budget and the language the reader types in, saying so without
+/// repeating the name; a budget that is no number or a language that is no tag is said and changes
+/// none (ADRs 4191, 4991). Before, none was reachable from the window.
 #[test]
 fn the_preferences_entry_asks_for_the_dialogue_and_its_answer_sets_both() {
     let mut host = opened(&super::committed());
@@ -147,14 +148,37 @@ fn the_preferences_entry_asks_for_the_dialogue_and_its_answer_sets_both() {
     );
     assert_eq!(host.preference_author(), "");
     assert_eq!(host.preference_memo(), "64");
-    host.preferences_set("Ada Reader", "8");
+    assert_eq!(
+        host.preference_typing(),
+        host.state.preferences.typing_text(),
+        "the language's entry starts on what a save would state"
+    );
+    host.preferences_set("Ada Reader", "8", "de-AT");
     assert_eq!(host.preference_author(), "Ada Reader");
     assert_eq!(host.preference_memo(), "8");
+    assert_eq!(host.preference_typing(), "de-AT");
+    assert!(matches!(
+        host.state.preferences.before(&viewer_core::Command::Save),
+        Some(viewer_core::Command::TypingLanguage(Some(tag))) if tag.as_str() == "de-AT"
+    ));
     assert!(host.status().contains("8 MiB"), "{}", host.status());
+    assert!(host.status().contains("de-AT"), "{}", host.status());
     assert!(!host.status().contains("Ada"), "{}", host.status());
-    host.preferences_set("Grace", "lots");
+    host.preferences_set("Grace", "lots", "en-GB");
     assert_eq!(host.preference_author(), "Ada Reader");
+    assert_eq!(
+        host.preference_typing(),
+        "de-AT",
+        "a refused dialogue changes none"
+    );
     assert!(host.status().contains("not a budget"), "{}", host.status());
+    host.preferences_set("Grace", "8", "not a tag");
+    assert_eq!(host.preference_author(), "Ada Reader");
+    assert!(
+        host.status().contains("--typing-language"),
+        "{}",
+        host.status()
+    );
 }
 
 /// **A refused save asks Qt for the save chooser** with the refusal and both copies (ADRs 4219

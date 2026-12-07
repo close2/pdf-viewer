@@ -857,8 +857,19 @@ fn with_a_producers_annotation(
     element_extra: &str,
     catalog_extra: &str,
 ) -> Document {
+    with_a_producers_annotation_and(annot, element, element_extra, catalog_extra, &[])
+}
+
+/// [`with_a_producers_annotation`]'s file, with `more` as objects 12 onwards.
+fn with_a_producers_annotation_and(
+    annot: &str,
+    element: &str,
+    element_extra: &str,
+    catalog_extra: &str,
+    more: &[String],
+) -> Document {
     let content = "/P <</MCID 0>> BDC EMC";
-    file_of(&[
+    let mut objects = vec![
         format!(
             "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo << \
              /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> /Lang (en-GB) \
@@ -885,7 +896,9 @@ fn with_a_producers_annotation(
             "<< /Type /StructElem /S /{element} /P 6 0 R /Pg 3 0 R /K << /Type /OBJR /Obj 10 0 R \
              /Pg 3 0 R >> {element_extra}>>"
         ),
-    ])
+    ];
+    objects.extend_from_slice(more);
+    file_of(&objects)
 }
 
 /// The `/Lang` object 11 states in `saved`, and the content of the normal appearance object 10
@@ -966,6 +979,76 @@ fn a_typed_field_value_states_its_language_around_its_appearance() {
         !holds(&appearance, b"/Span"),
         "the inherited language is no change"
     );
+}
+
+/// Objects 12 to 14: a `TrueType` font embedding Liberation Sans, object 12 its dictionary. Its
+/// `/Widths` states the space alone, since the rule read here asks only that a program be embedded.
+fn embedded_liberation_objects() -> Vec<String> {
+    use std::fmt::Write as _;
+    let program = include_bytes!("../../../../data/standard-fonts/LiberationSans-Regular.ttf");
+    let mut hex = String::with_capacity(program.len().saturating_mul(2).saturating_add(1));
+    for byte in program {
+        let _ = write!(hex, "{byte:02X}");
+    }
+    hex.push('>');
+    vec![
+        "<< /Type /Font /Subtype /TrueType /BaseFont /LiberationSans /FirstChar 32 /LastChar 32 \
+         /Widths [278] /FontDescriptor 13 0 R /Encoding /WinAnsiEncoding >>"
+            .to_owned(),
+        "<< /Type /FontDescriptor /FontName /LiberationSans /Flags 32 /ItalicAngle 0 /Ascent 905 \
+         /Descent -212 /CapHeight 729 /StemV 80 /FontBBox [-544 -303 1302 980] /FontFile2 14 0 R \
+         >>"
+        .to_owned(),
+        format!(
+            "<< /Length {} /Length1 {} /Filter /ASCIIHexDecode >>\nstream\n{hex}\nendstream",
+            hex.len(),
+            program.len()
+        ),
+    ]
+}
+
+/// ADR 4989: a value a person types into a field of a document claiming part 1 is drawn, as ISO
+/// 32000-2 §12.7.4.3 builds it, in the font the producer's `/DA` names from `/DR`; where that font
+/// embeds no program, the appearance breaks part 1 section 7.21.4.1, and the save removes the claim
+/// naming it. A `/DR` that keeps an unembedded font beside the embedded one the `/DA` names removes
+/// nothing, since only the font the text is shown in is used for rendering.
+#[test]
+fn a_typed_field_value_in_an_unembedded_da_font_removes_the_claim_naming_it() {
+    let widget = "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /TU (Your name) \
+                  /Rect [20 20 120 40] /F 4 /P 3 0 R /StructParent 1 >>";
+    let saved = |da_font: &str| {
+        let document = with_a_producers_annotation_and(
+            widget,
+            "Form",
+            "",
+            &format!(
+                "/AcroForm << /Fields [10 0 R] /DA (/{da_font} 12 Tf 0 g) /DR << /Font << /Helv << \
+                 /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> /Lib 12 0 R >> >> >> "
+            ),
+            &embedded_liberation_objects(),
+        );
+        let mut view = crate::view::ViewState::of(&document);
+        view.set_typing_language(crate::view::LanguageTag::stated("en-GB").expect("a tag"));
+        assert_eq!(
+            view.set_field(
+                &document,
+                "Name",
+                &crate::view::Entered::Text("Jane".into())
+            ),
+            1
+        );
+        view.save(&document)
+            .expect("it can be written")
+            .accessibility
+    };
+    let font_named = |settlement: &Settlement| {
+        matches!(settlement, Settlement::Removed { because, .. }
+            if because.contains(&Unshown::FieldFontNotEmbedded))
+    };
+    let unembedded = saved("Helv");
+    assert!(font_named(&unembedded), "{unembedded:?}");
+    let embedded = saved("Lib");
+    assert!(!font_named(&embedded), "{embedded:?}");
 }
 
 /// ADR 4958: a producer's text note a person retypes, filed under an element that holds it alone,

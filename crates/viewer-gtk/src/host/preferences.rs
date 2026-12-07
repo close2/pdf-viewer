@@ -1,4 +1,5 @@
-//! The preferences dialogue: the annotation author and the document memo's budget (ADR 4191).
+//! The preferences dialogue: the annotation author, the document memo's budget (ADR 4191) and the
+//! language the reader types in (ADR 4991).
 
 use gtk4::prelude::*;
 
@@ -6,9 +7,9 @@ use super::questions::closes_on_escape;
 use super::{Host, with};
 
 impl Host {
-    /// The dialogue [`viewer_host::native_window::NativeWindow::offer_preferences`] asks for: two
-    /// labelled entries holding what the window holds, and Set, which Enter in either entry
-    /// presses. Escape and the close button leave both as they were.
+    /// The dialogue [`viewer_host::native_window::NativeWindow::offer_preferences`] asks for: three
+    /// labelled entries holding what the window holds, and Set, which Enter in any entry presses.
+    /// Escape and the close button leave all three as they were.
     pub(super) fn put_up_the_preferences(&mut self) {
         let dialog = gtk4::Window::new();
         dialog.set_title(Some("Preferences"));
@@ -31,6 +32,11 @@ impl Host {
             &self.state.preferences.memo_text(),
         );
         memo.set_input_purpose(gtk4::InputPurpose::Digits);
+        let typing = labelled_entry(
+            &column,
+            "The language you type in, as a language tag such as en-GB (empty for none)",
+            &self.state.preferences.typing_text(),
+        );
         let set = gtk4::Button::with_label("Set");
         set.add_css_class("suggested-action");
         column.append(&set);
@@ -41,11 +47,16 @@ impl Host {
             let dialogue = dialog.clone();
             let author = author.clone();
             let memo = memo.clone();
+            let typing = typing.clone();
             move || {
-                let (named, budget) = (author.text().to_string(), memo.text().to_string());
+                let (named, budget, language) = (
+                    author.text().to_string(),
+                    memo.text().to_string(),
+                    typing.text().to_string(),
+                );
                 dialogue.close();
                 with(&me, |host| {
-                    host.preferences_from_the_dialogue(&named, &budget);
+                    host.preferences_from_the_dialogue(&named, &budget, &language);
                 });
             }
         };
@@ -53,17 +64,19 @@ impl Host {
         set.connect_clicked(move |_| pressed());
         let entered = accept.clone();
         author.connect_activate(move |_| entered());
-        memo.connect_activate(move |_| accept());
+        let budgeted = accept.clone();
+        memo.connect_activate(move |_| budgeted());
+        typing.connect_activate(move |_| accept());
         closes_on_escape(&dialog);
         dialog.present();
         author.grab_focus();
     }
 
-    /// The dialogue's two entries as the reader left them, read by the one reading every window
+    /// The dialogue's three entries as the reader left them, read by the one reading every window
     /// shares.
-    pub(super) fn preferences_from_the_dialogue(&mut self, author: &str, memo: &str) {
+    pub(super) fn preferences_from_the_dialogue(&mut self, author: &str, memo: &str, typing: &str) {
         use viewer_host::native_window::NativeWindow;
-        self.preferences_chosen(author, memo);
+        self.preferences_chosen_with_typing(author, memo, typing);
     }
 }
 

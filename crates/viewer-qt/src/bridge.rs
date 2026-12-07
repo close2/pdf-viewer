@@ -616,9 +616,9 @@ pub mod ffi {
         /// `free_text` is what it says now, and the accepted text goes to `set_free_text`
         /// (ADR 4148).
         free_text: bool,
-        /// The preferences dialogue should be put up: `preference_author` and `preference_memo`
-        /// are what its two entries hold, and the accepted entries go to `preferences_set`. A flag
-        /// for `choose_document`'s reason (ADR 4191).
+        /// The preferences dialogue should be put up: `preference_author`, `preference_memo` and
+        /// `preference_typing` are what its three entries hold, and the accepted entries go to
+        /// `preferences_set`. A flag for `choose_document`'s reason (ADRs 4191, 4991).
         preferences: bool,
         /// The save chooser a refused update offers should be put up: `fresh_copy_question` is
         /// what it says, and "Save a copy" goes to `fresh_copy_accepted`. A flag for
@@ -1207,8 +1207,12 @@ pub mod ffi {
         fn preference_author(self: &Host) -> String;
         /// The memo budget the preferences dialogue starts on, in whole mebibytes.
         fn preference_memo(self: &Host) -> String;
-        /// The preferences dialogue was accepted with `author` and `memo` in its two entries.
-        fn preferences_set(self: &mut Host, author: &str, memo: &str);
+        /// The language the reader types in that the preferences dialogue starts on: the tag a
+        /// save would state, empty for none.
+        fn preference_typing(self: &Host) -> String;
+        /// The preferences dialogue was accepted with `author`, `memo` and `typing` in its three
+        /// entries.
+        fn preferences_set(self: &mut Host, author: &str, memo: &str, typing: &str);
         /// What the save chooser `QtUpdate::fresh_copy` asked for says: the refusal, what each
         /// copy is and where it goes.
         fn fresh_copy_question(self: &Host) -> String;

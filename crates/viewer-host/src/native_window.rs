@@ -2847,8 +2847,10 @@ pub trait NativeWindow {
 
     /// Puts the preferences dialogue up in this toolkit's own form: an entry for the annotation
     /// author holding [`crate::Preferences::author_text`] and one for the memo budget holding
-    /// [`crate::Preferences::memo_text`]. The answer is [`Self::preferences_chosen`], or nothing
-    /// where it was closed (ADR 4191).
+    /// [`crate::Preferences::memo_text`], and, where the toolkit's dialogue holds a third, one for
+    /// the language the reader types in holding [`crate::Preferences::typing_text`]. The answer is
+    /// [`Self::preferences_chosen`] or [`Self::preferences_chosen_with_typing`], or nothing where it
+    /// was closed (ADRs 4191, 4991).
     fn offer_preferences(&mut self);
 
     /// Puts ADR 4172's refusal in front of the person in this toolkit's own dialogue, with
@@ -2887,7 +2889,24 @@ pub trait NativeWindow {
     /// both reach every open document and every later one, and the window says so, or says why the
     /// budget was refused and changes neither (ADR 4191).
     fn preferences_chosen(&mut self, author: &str, memo: &str) {
-        match self.state_mut().preferences.set(author, memo) {
+        let chosen = self.state_mut().preferences.set(author, memo);
+        self.preferences_said(chosen);
+    }
+
+    /// The person accepted a preferences dialogue that also holds the language they type in, as
+    /// [`Self::preferences_chosen`] with `typing` read by [`crate::Preferences::set_with_typing`]:
+    /// a refused tag changes none of the three (ADR 4991).
+    fn preferences_chosen_with_typing(&mut self, author: &str, memo: &str, typing: &str) {
+        let chosen = self
+            .state_mut()
+            .preferences
+            .set_with_typing(author, memo, typing);
+        self.preferences_said(chosen);
+    }
+
+    /// Sends what an accepted dialogue set and says so, or says why it was refused.
+    fn preferences_said(&mut self, chosen: Result<(Vec<Command>, String), String>) {
+        match chosen {
             Ok((commands, said)) => {
                 for command in commands {
                     self.dispatch(command);

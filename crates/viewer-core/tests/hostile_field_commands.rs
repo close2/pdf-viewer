@@ -7,6 +7,12 @@
 //! each `/T` one shared 64 KiB string) a field sixty-four levels down is 4 MiB of text. Every
 //! keystroke is one command and one entry of the edit log, so a name carried as text is held once
 //! a keystroke; the commands carry the field tree's link instead (ADR 4933).
+//!
+//! **What is measured is memory, which no load moves.** The bytes the keystrokes leave held are
+//! counted twice, after the first half of them and after the second, and the second half may add
+//! less than one name: a name held a keystroke adds twelve. The processor bound is only a guard
+//! against a body that never ends, since processor time read on a machine eight lanes deep doubled
+//! past a bound the body met alone (ADR 4990).
 #![expect(
     clippy::arithmetic_side_effects,
     reason = "test code: a fixture's object numbers and lengths are small sums"
@@ -31,6 +37,10 @@ const TYPED: usize = 63;
 /// How many characters are typed into it: with its name held as text once a keystroke, a little
 /// more than the bound.
 const KEYSTROKES: usize = 24;
+/// The keystroke after which the bytes held are first counted, half of [`KEYSTROKES`].
+const HALFWAY: usize = KEYSTROKES / 2;
+/// The bytes of the typed field's fully qualified name: its partial names and the PERIODs between.
+const NAME: usize = (TYPED + 1) * (PARTIAL + 1) - 1;
 const DOCUMENT: DocumentId = DocumentId(1);
 
 /// 2496-B01's chain on one page, as `pdf-model`'s `tests/hostile_forms.rs` builds it: object 3 a
@@ -84,11 +94,13 @@ fn long_partial_chain() -> Vec<u8> {
 
 /// The field at [`TYPED`] is typed into a character at a time, committed, abandoned, and its list
 /// asked for and reported shown, each command naming it by the name `Query::Fields` answered: the
-/// edit log keeps a link a keystroke and no name's text. 64 MiB and two seconds, counted.
+/// edit log keeps a link a keystroke and no name's text. The second [`HALFWAY`] keystrokes leave
+/// held less than one [`NAME`] more than the first did, and the whole holds under 64 MiB, counted;
+/// thirty seconds of processor time is the guard against a body that never ends.
 #[test]
 fn typing_into_a_deep_chains_field_holds_its_name_once() {
     let bytes = long_partial_chain();
-    let bounds = Bounds::new(Duration::from_secs(2), 64 << 20).counted_by(
+    let bounds = Bounds::new(Duration::from_secs(30), 64 << 20).counted_by(
         counting_allocator::count_from_here,
         counting_allocator::peak,
     );
@@ -112,14 +124,15 @@ fn typing_into_a_deep_chains_field_holds_its_name_once() {
         );
         let name = fields
             .iter()
-            .find(|field| field.name.qualified.len() == (TYPED + 1) * (PARTIAL + 1) - 1)
+            .find(|field| field.name.qualified.len() == NAME)
             .expect("the field sixty-four levels down")
             .name
             .qualified
             .clone();
         drop(fields);
         let mut typed = String::new();
-        for _ in 0..KEYSTROKES {
+        let mut held_halfway = 0;
+        for keystroke in 1..=KEYSTROKES {
             typed.push('w');
             viewer
                 .handle(Command::Edit(Edit::SetField {
@@ -127,7 +140,17 @@ fn typing_into_a_deep_chains_field_holds_its_name_once() {
                     value: Entered::Text(typed.clone()),
                 }))
                 .for_each(drop);
+            if keystroke == HALFWAY {
+                held_halfway = counting_allocator::live().expect("the child counts");
+            }
         }
+        let held = counting_allocator::live().expect("the child counts");
+        let grown = held.saturating_sub(held_halfway);
+        eprintln!("B01 second half: {grown} bytes more held, after {held_halfway}");
+        assert!(
+            grown < NAME,
+            "the second {HALFWAY} keystrokes left {grown} bytes more held, a name or more"
+        );
         viewer
             .handle(Command::CommitField {
                 field: name.clone(),
@@ -164,8 +187,14 @@ fn typing_into_a_deep_chains_field_holds_its_name_once() {
         );
     });
     println!(
-        "B01 typed into: peak {:?} bytes, {:?}",
-        outcome.peak, outcome.processor
+        "B01 typed into: peak {:?} bytes, {:?}; {}",
+        outcome.peak,
+        outcome.processor,
+        outcome
+            .stderr
+            .lines()
+            .find(|line| line.starts_with("B01 second half"))
+            .unwrap_or("no count")
     );
     outcome.assert_within_bounds();
 }

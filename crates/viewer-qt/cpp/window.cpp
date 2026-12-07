@@ -3237,9 +3237,12 @@ void MainWindow::editPreferences()
     auto* author = new QLineEdit(text(host_->preference_author()), &dialog);
     auto* memo = new QLineEdit(text(host_->preference_memo()), &dialog);
     memo->setInputMethodHints(Qt::ImhDigitsOnly);
+    auto* typing = new QLineEdit(text(host_->preference_typing()), &dialog);
     // The labels' buddies are the entries, so a screen reader names each entry by its label.
     form->addRow(QStringLiteral("Your name on the annotations you add (empty for none):"), author);
     form->addRow(QStringLiteral("Decoded images each document may keep, in MiB (0 for none):"), memo);
+    form->addRow(QStringLiteral("The language you type in, as a language tag such as en-GB (empty for none):"),
+                 typing);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     form->addRow(buttons);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -3250,8 +3253,10 @@ void MainWindow::editPreferences()
     Busy guard(busy_);
     const QByteArray named = author->text().toUtf8();
     const QByteArray budget = memo->text().toUtf8();
+    const QByteArray language = typing->text().toUtf8();
     host_->preferences_set(rust::Str(named.constData(), static_cast<std::size_t>(named.size())),
-                           rust::Str(budget.constData(), static_cast<std::size_t>(budget.size())));
+                           rust::Str(budget.constData(), static_cast<std::size_t>(budget.size())),
+                           rust::Str(language.constData(), static_cast<std::size_t>(language.size())));
     applyUpdates();
 }
 

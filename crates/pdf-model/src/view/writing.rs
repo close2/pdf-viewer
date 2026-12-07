@@ -1297,6 +1297,69 @@ fn appearance_names_an_unembedded_font(
     })
 }
 
+/// Whether a field appearance this save wrote shows text in a font that embeds no program — part 1
+/// section 7.21.4.1's and part 2 section 8.4.5.5.1's "font programs for all fonts used for
+/// rendering", reached by the appearance as by a page (ADR 4989).
+///
+/// **The fonts are the ones the content shows text with**, each `Tf` followed by a string shown
+/// before the next, and not every font the resources name. ISO 32000-2 §12.7.4.3 builds a field's
+/// resources from the whole of `/DR` — "\[t]he resource dictionary ( Resources ) shall be created
+/// using resources from the interactive form dictionary's DR entry" — so they name the fonts of
+/// every other field of the form, and reading them all would remove the claim of a form whose
+/// `/DR` keeps one unembedded font for a field nobody filled.
+///
+/// The objects are read from the update first, where this save wrote them, and from the document
+/// where it did not.
+fn shows_an_unembedded_font(document: &Document, update: &Update, stream: &Object) -> bool {
+    let resolve = |object: Option<&Object>| -> Option<Object> {
+        match object? {
+            Object::Reference(id) => Some(update.current_object(document, *id)),
+            direct => Some(direct.clone()),
+        }
+    };
+    let Object::Stream(stream) = stream else {
+        return false;
+    };
+    let Some(Object::Dictionary(resources)) = resolve(stream.dict.get("Resources")) else {
+        return false;
+    };
+    let Some(Object::Dictionary(fonts)) = resolve(resources.get("Font")) else {
+        return false;
+    };
+    let mut lexer = pdf_syntax::Lexer::new(&stream.data);
+    let mut last_name: Option<Vec<u8>> = None;
+    let mut selected: Option<Vec<u8>> = None;
+    let mut shown: BTreeSet<Vec<u8>> = BTreeSet::new();
+    while let Some(token) = lexer.next_token() {
+        match token {
+            pdf_syntax::Token::Name(name) => last_name = Some(name),
+            // Table 107's four operators that show a string.
+            pdf_syntax::Token::Keyword(word) => {
+                match word {
+                    b"Tf" => selected = last_name.take(),
+                    b"Tj" | b"TJ" | b"'" | b"\"" => {
+                        if let Some(font) = &selected {
+                            shown.insert(font.clone());
+                        }
+                    }
+                    _ => {}
+                }
+                last_name = None;
+            }
+            _ => {}
+        }
+    }
+    shown.iter().any(|name| {
+        matches!(
+            resolve(fonts.get_by_name(&Name::new(name.as_slice()))),
+            Some(Object::Dictionary(font)) if matches!(
+                pdf_font::shown::embedding(document, &font),
+                pdf_font::shown::Embedding::NoDescriptor | pdf_font::shown::Embedding::NoProgram
+            )
+        )
+    })
+}
+
 /// The objects one save writes, and the object numbers it is allowed to invent.
 ///
 /// §7.5.6's update may *add* objects as well as replace them — the clause's own list is "objects
@@ -1326,6 +1389,9 @@ pub(super) struct Update {
     /// What the update did that it cannot show keeps a PDF/UA claim, for [`ViewState`]'s
     /// settlement of it (ADR 4346).
     unshown: Vec<crate::pdfua::Unshown>,
+    /// Whether the document claims a part of ISO 14289, asked at the first appearance this update
+    /// writes for a field and kept for the rest (ADR 4989).
+    claims_accessibility: Option<bool>,
 }
 
 impl Update {
@@ -1340,7 +1406,15 @@ impl Update {
             modified,
             subset_names: crate::variable_text::SubsetNames::default(),
             unshown: Vec::new(),
+            claims_accessibility: None,
         }
+    }
+
+    /// Whether `document` claims a part of ISO 14289, read once per update.
+    fn claims_accessibility(&mut self, document: &Document) -> bool {
+        *self
+            .claims_accessibility
+            .get_or_insert_with(|| crate::pdfua::Claim::of(document).is_some())
     }
 
     /// Records one thing the update cannot show keeps a PDF/UA claim, once.
@@ -1682,6 +1756,10 @@ impl Update {
         // update replacing it would draw this value in all of them (ADR 3953).
         let normal = self.allocate();
         let stream = self.form_stream(built.normal);
+        if self.claims_accessibility(document) && shows_an_unembedded_font(document, self, &stream)
+        {
+            self.unshown(crate::pdfua::Unshown::FieldFontNotEmbedded);
+        }
         self.put(normal, stream);
         let Some(mut widget_dict) = self.current(document, widget) else {
             return;
