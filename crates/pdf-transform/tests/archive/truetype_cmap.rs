@@ -791,3 +791,50 @@ fn a_page_tree_node_whose_every_page_is_photographed_loses_the_resources_none_in
         .expect("a page tree");
     assert!(pages.get("Resources").is_none(), "{pages:?}");
 }
+
+#[test]
+fn a_symbolic_truetype_font_no_operator_shows_loses_its_encoding_without_a_program() {
+    // ISO 19005-2 section 6.2.11.6 does not admit an /Encoding on a symbolic TrueType font, and
+    // the font here embeds no program: the form's /DR names it, as a face for fields nobody has
+    // typed in, and no content stream shows a code in it. ISO 32000-2
+    // §9.6.5.4 decides which glyph a *shown* code selects, so where no code is shown the entry
+    // selects nothing and its removal moves no mark (ADR 4854) — the proof needs no program to
+    // load. Nothing is authorised, and the output states no /Encoding.
+    let source = Conforming {
+        catalog: "/AcroForm << /Fields [] /DR << /Font << /F2 6 0 R >> >> >>".to_owned(),
+        objects: vec![
+            SYMBOLIC_WITH_AN_ENCODING[0].replace("10 0 R", "7 0 R"),
+            SYMBOLIC_WITH_AN_ENCODING[1].to_owned(),
+        ],
+        ..Conforming::part_two()
+    }
+    .build();
+    let (report, output) = convert(&source, Target::Two(Level::B), Authorisations::default());
+    assert_eq!(
+        decision(&report, STATES_AN_ENCODING),
+        Decision::Mechanical(Rewrite::SymbolicTrueTypeEncodingRemoved)
+    );
+    let output = output.unwrap_or_else(|| panic!("{:?}", report.refused));
+    let checked = holds(&output, Target::Two(Level::B));
+    assert_eq!(checked.verdict(), Verdict::Conforms, "{}", checked.render());
+    // For veraPDF, the second reader of every archive fixture's output.
+    if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+        let path = std::path::Path::new(&directory).join("symbolic-font-showing-nothing.pdf");
+        std::fs::write(path, &output).expect("the artifact is written");
+    }
+    let document = Document::open_with_limits(output, Limits::DEFAULT).expect("output");
+    let font = font_of(&document);
+    assert!(font.get("Encoding").is_none(), "{font:?}");
+
+    // At level U, ISO 19005-2 section 6.2.11.7.2 exempts this font from /ToUnicode only because
+    // its /Encoding is WinAnsiEncoding, so removing the entry would make it owe a map it does not
+    // state: the route keeps its refusal there rather than writing a file that fails a rule the
+    // source met.
+    let (report, output) = convert(&source, Target::Two(Level::U), Authorisations::default());
+    assert!(output.is_none());
+    assert!(
+        matches!(decision(&report, STATES_AN_ENCODING), Decision::Refused(_)),
+        "{:?}",
+        decision(&report, STATES_AN_ENCODING)
+    );
+}

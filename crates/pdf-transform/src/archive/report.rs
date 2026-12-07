@@ -949,6 +949,10 @@ pub struct Decided {
     /// supplement this conversion restated was judged under erratum #77's direction
     /// ([`pdf_archive::errata::SUPPLEMENT_DIRECTION`], ADR 3605).
     pub noted: Vec<pdf_archive::Note>,
+    /// What this file makes the decision's loss cost, where the preparation read it off the file:
+    /// the annotations `annotation-printing` writes Print into all marking nothing (ADR 4853).
+    /// Said beside the loss, so whoever authorises it, or a profile's author, knows the cost.
+    pub in_this_file: Option<&'static str>,
 }
 
 /// One requirement the validator did not check, carried into the conversion's report.
@@ -3187,7 +3191,11 @@ pub(super) fn describe_signatures(signed: &SignatureDecision) -> String {
 
 /// One decision, worded for a person.
 pub(super) fn describe_decision(decided: &Decided, repeated: bool) -> String {
-    describe(decided.decision, decided.changed, repeated)
+    let described = describe(decided.decision, decided.changed, repeated);
+    match decided.in_this_file {
+        Some(cost) => format!("{described}\n      in this file: {cost}"),
+        None => described,
+    }
 }
 
 /// One decision, worded for a person, wherever it was taken.
@@ -3359,6 +3367,9 @@ impl Decided {
         ];
         if !self.noted.is_empty() {
             fields.push(("notes".to_owned(), notes_json(&self.noted)));
+        }
+        if let Some(cost) = self.in_this_file {
+            fields.push(("in_this_file".to_owned(), Value::text(cost)));
         }
         match self.decision {
             Decision::Mechanical(rewrite) => {

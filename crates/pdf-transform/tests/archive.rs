@@ -1515,6 +1515,99 @@ fn an_annotation_stating_no_flags_is_made_printable_only_with_authorisation() {
 }
 
 #[test]
+fn an_annotation_stating_no_flags_that_marks_nothing_is_named_as_costing_nothing() {
+    // ISO 19005-2 section 6.3.2 and ISO 19005-4 section 6.3.2 require the /F entry and its Print
+    // bit, and A448 keeps writing it a loss to authorise on a run with no profile. What the file
+    // makes that loss cost is said beside it (ADR 4853): a Link states no appearance dictionary
+    // (6.3.3 exempts the subtype), so what it draws is §12.5.6.5's border — none where Table 166's
+    // /Border or Table 168's /BS /W states a width of 0 ("no border shall be drawn"), and none where
+    // /C is Table 166's empty array ("No colour; transparent"). Each is still asked for, and each
+    // asks naming that nothing is marked; authorised, the output states /F 4.
+    let named = |report: &Report| {
+        conversion(report)
+            .decided
+            .iter()
+            .find(|decided| decided.requirement == "annotations/flags-entry-present")
+            .and_then(|decided| decided.in_this_file)
+    };
+    for entries in ["/Border [0 0 0]", "/BS << /W 0 >> /Border [0 0 3]", "/C []"] {
+        let source = Conforming {
+            page: "/Annots [6 0 R]".to_owned(),
+            objects: vec![format!(
+                "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] {entries} >>"
+            )],
+            ..Conforming::default()
+        }
+        .build();
+        let (report, output) = to_part_four(&source);
+        assert!(
+            output.is_none(),
+            "{entries}: A448 keeps the loss to authorise"
+        );
+        assert_eq!(
+            decision(&report, "annotations/flags-entry-present"),
+            Decision::Unauthorised {
+                losses: Losses::one(Loss::AnnotationPrinting),
+                rewrite: Rewrite::AnnotationFlags,
+            },
+            "{entries}"
+        );
+        assert!(
+            named(&report).is_some_and(|cost| cost.contains("marks nothing")),
+            "{entries}: {:?}",
+            report.refused
+        );
+        assert!(
+            report
+                .refused
+                .iter()
+                .any(|declined| declined.detail.contains("in this file: every annotation")),
+            "{entries}: the refusal a person reads carries it"
+        );
+
+        let mut authorised = Authorisations::default();
+        authorised.authorise(Loss::AnnotationPrinting);
+        let target = Target::Four(Flavour::Plain);
+        let (_, output) = convert(&source, target, authorised);
+        let output = output.unwrap_or_else(|| panic!("{entries}: authorised"));
+        assert_eq!(
+            holds(&output, target).verdict(),
+            Verdict::Conforms,
+            "{entries}"
+        );
+        // For veraPDF, the second reader of every archive fixture's output.
+        if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+            let name = format!("link-marking-nothing-{}.pdf", entries.len());
+            std::fs::write(std::path::Path::new(&directory).join(name), &output)
+                .expect("the artifact is written");
+        }
+        assert!(
+            String::from_utf8_lossy(&output).contains("/F 4"),
+            "{entries}"
+        );
+    }
+
+    // A width of 0 beside a /BS that states a width is not this case: Table 166 has the /BS
+    // decide, and its width of 1 strokes a border in /C's colour, so nothing is said.
+    let source = Conforming {
+        page: "/Annots [6 0 R]".to_owned(),
+        objects: vec![
+            "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /Border [0 0 0] /BS << /W 1 >> \
+             /C [1 0 0] >>"
+                .to_owned(),
+        ],
+        ..Conforming::default()
+    }
+    .build();
+    let (report, output) = to_part_four(&source);
+    assert!(
+        output.is_none(),
+        "a border that prints is a loss to authorise"
+    );
+    assert_eq!(named(&report), None);
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "one Authorisations literal names every loss, a line each"

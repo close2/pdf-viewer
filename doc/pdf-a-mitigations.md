@@ -2139,7 +2139,9 @@ ISO 19005-2 6.2.11.6, ISO 19005-4 6.2.10.6 · all six · **built in session 962*
   and per code used**, that the program's own tables already agree. **That proof is now made, by
   loading the font twice** — once as the file states it and once as it would be written, comparing
   the glyph every shown code reaches (ADR 0965). A font whose program the file does not carry, or
-  whose shown strings outran the survey's budget, is refused instead. The *per code used* half of
+  whose shown strings outran the survey's budget, is refused instead — unless no content stream
+  shows a code in it (a form's `/DR` face nobody typed in), where there is nothing to compare and
+  the entry goes without a program (ADR 4854). The *per code used* half of
   this entry turned out to be load-bearing rather than a convenience: over all 256 codes,
   `StandardEncoding` and `WinAnsiEncoding` reach different glyphs at 80 of them in a full Latin
   face, so a proof over the whole domain would never once have fired.
@@ -2437,7 +2439,11 @@ ISO 19005-2 6.3.2, ISO 19005-4 6.3.2 · all six · **the `discard` built** (ADR 
   **Without a profile that annotation is not given Print**, by the owner's word (`doc/questions/
   A448`, which adopts the question's own recommendation to keep it as it is): a run that states no policy does not decide what a
   document says about paper, so the site asks for the authorisation, the three keeping profiles
-  answer it with `preserve`, and `refuse-any-loss` stops.
+  answer it with `preserve`, and `refuse-any-loss` stops. **Where every such annotation makes no
+  mark the report says so beside the loss**: a `Link` stating no appearance dictionary whose
+  border Table 166 or Table 168 makes a width of 0, or whose `/C` is the empty array, prints
+  nothing with Print set or clear. The loss is still asked for; whether that case should decide
+  itself is Q2079 (ADR 4853).
 - **By target** — none.
 - **From a configuration** — this is the profile question `doc/rfc/0007` section 5a.1 is built
   around, and the printing yardstick answers it per class without looking at any document: an

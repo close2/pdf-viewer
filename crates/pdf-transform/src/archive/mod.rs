@@ -274,8 +274,8 @@ pub use external::{ExternalData, ExternalStream, external_stream_data};
 pub use attach::{AttachedFile, KeptAttachment, PRESERVED_AS_AN_ATTACHMENT};
 use decision::decide;
 use prepare::{
-    DEFAULT_CMYK_ACTION, DEFAULT_CMYK_PARAMETERS, HEADER_ACTION, Prepared, Provenance,
-    SUBSTITUTED_FONTS_ACTION,
+    DEFAULT_CMYK_ACTION, DEFAULT_CMYK_PARAMETERS, FlaglessAnnotations, HEADER_ACTION, Prepared,
+    Provenance, SUBSTITUTED_FONTS_ACTION,
 };
 pub use preserve::{
     PLACEMENT_OF_MARKS, PLACEMENT_ON_PAGE, PRESERVED_AS_A_PAGE, PRESERVED_MARKS_AS_A_PAGE,
@@ -1007,6 +1007,7 @@ fn decide_every_failure(
             decision,
             changed: 0,
             noted: judgement.noted.clone(),
+            in_this_file: printing_costs_nothing(&decision, &prepared),
         });
     }
     met_by_the_replacement(&mut conversion.decided, &prepared);
@@ -1639,6 +1640,29 @@ fn carrying_nothing(id: &str, prepared: &Prepared, composed: &preserve::Composed
 /// The decision of a media-type `supply` site an unlisted attachment left unanswered (ADR 3357).
 const UNLISTED_STOPPED: Decision =
     Decision::Refused(Because::NotBuiltYet(remedies::UNLISTED_STOPS));
+
+/// The sentence a decision costing `annotation-printing` carries where every annotation the rewrite
+/// gives Print marks nothing on any page (ADR 4853).
+///
+/// The loss stays one to authorise — `doc/questions/A448` keeps the decision with the person or the
+/// profile — and this is what the file makes it cost, said beside it; `doc/questions/Q2079` asks
+/// whether the case should decide itself.
+fn printing_costs_nothing(decision: &Decision, prepared: &Prepared) -> Option<&'static str> {
+    let costs_printing = match decision {
+        Decision::Authorised { losses, .. } | Decision::Unauthorised { losses, .. } => {
+            losses.contains(Loss::AnnotationPrinting)
+        }
+        _ => false,
+    };
+    (costs_printing && prepared.flagless_annotations == FlaglessAnnotations::MarkNothing)
+        .then_some(MARKS_NOTHING)
+}
+
+/// What [`printing_costs_nothing`] says.
+const MARKS_NOTHING: &str = "every annotation stating no F entry marks nothing on any page — a Link \
+     with no appearance dictionary whose border ISO 32000-2 Table 166 or Table 168 makes a width \
+     of 0, or whose C entry is the empty array — so with Print set it prints nothing, and nothing \
+     a reader shows or prints changes (ADR 4853)";
 
 /// Whether `id` is an annotation row whose removed annotations all drew nothing (ADR 3359).
 fn drew_nothing_row(id: &str, prepared: &Prepared) -> bool {

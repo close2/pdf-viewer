@@ -2022,13 +2022,21 @@ pub(super) fn symbolic_truetype_encodings(
         let resolved = document.get(id);
         let dict =
             dictionary_of(&resolved).ok_or(Because::NotBuiltYet(TRUETYPE_ENCODING_NOT_PROVEN))?;
+        let (shown, complete) = shown_by(survey, id);
+        // ISO 32000-2 §9.6.5.4 is about the glyph a shown code selects, so a font no operator
+        // shows a code in selects none under either dictionary: there is nothing to compare, and
+        // a program to load the comparison with is not needed (ADR 4854).
+        if shown.is_empty() && complete && !forfeits_the_to_unicode_exemption(document, input, dict)
+        {
+            at.insert(id);
+            continue;
+        }
         let before = loaded_as_stated(document, dict)
             .ok_or(Because::NotBuiltYet(TRUETYPE_ENCODING_NOT_PROVEN))?;
         let mut candidate = dict.clone();
         candidate.remove("Encoding");
         let after = LoadedFont::load(document, &candidate, "")
             .map_err(|_| Because::NotBuiltYet(TRUETYPE_ENCODING_NOT_PROVEN))?;
-        let (shown, complete) = shown_by(survey, id);
         if selects_the_same_glyphs(&shown, complete, &before, &after) != Some(true) {
             return Err(Because::NotBuiltYet(TRUETYPE_ENCODING_NOT_PROVEN));
         }
@@ -2038,6 +2046,26 @@ pub(super) fn symbolic_truetype_encodings(
         at,
         ..Sites::default()
     })
+}
+
+/// Whether removing a symbolic font's `/Encoding` may leave it owing a `/ToUnicode` it does not
+/// state.
+///
+/// ISO 19005-2 section 6.2.11.7.2 binds the `/ToUnicode` rule at levels A and U only, and exempts
+/// a font that uses `MacRomanEncoding`, `MacExpertEncoding` or `WinAnsiEncoding` — an exemption the
+/// font's `/Encoding` is what grants. Where the rule binds and the font states no `/ToUnicode`, the
+/// removal may end the exemption and the output fail a rule the source met, so the font is not
+/// answered without a program there and keeps the route's refusal (ADR 4854).
+fn forfeits_the_to_unicode_exemption(
+    document: &Document,
+    input: &pdf_archive::Report,
+    font: &Dictionary,
+) -> bool {
+    input
+        .judgements
+        .iter()
+        .any(|judgement| judgement.id == "fonts/to-unicode-present")
+        && document.get_key(font, "ToUnicode").is_null()
 }
 
 /// The two names ISO 19005 admits as a non-symbolic TrueType font's encoding, in the order they

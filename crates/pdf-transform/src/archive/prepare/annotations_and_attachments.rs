@@ -1072,6 +1072,91 @@ const XFA_NOT_READABLE: &str = "this configuration keeps the XFA resource as an 
      not decode — so what could be attached is part of a resource rather than the resource, and \
      the removal beside it does not happen either";
 
+/// What the annotations [`Rewrite::AnnotationFlags`](super::super::rewrite::Rewrite) gives a flags
+/// entry draw, which decides whether the `Print` bit it writes prints anything (ADR 4853).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::archive) enum FlaglessAnnotations {
+    /// There is at least one, and none of them makes a mark on any page.
+    MarkNothing,
+    /// One of them may draw, there are none, or the rewrite was not asked for.
+    MayMark,
+}
+
+/// What every annotation [`Rewrite::AnnotationFlags`](super::super::rewrite::Rewrite) gives a flags
+/// entry draws: [`FlaglessAnnotations::MarkNothing`] where none of them makes a mark on any page, so
+/// that the `Print` bit it writes prints nothing (ADR 4853).
+///
+/// The population is that rewrite's: every annotation a page's `/Annots` names that is not
+/// §12.5.6.14's `Popup` and states no integer `/F`. ISO 32000-2 §12.5.3's Table 167 makes `Print`
+/// a statement about paper and nothing else, so where none of them draws anything the bit changes
+/// nothing a reader shows or prints.
+pub(super) fn flagless_annotations(document: &Document) -> FlaglessAnnotations {
+    let tree = pdf_model::Pages::new(document);
+    let mut reached = false;
+    for page in tree.every().into_iter().flatten() {
+        let annotations = pdf_model::page_annots(document, &page.dict);
+        for entry in annotations.as_array().unwrap_or_default() {
+            let resolved = document.resolve(entry);
+            let Some(annotation) = resolved.as_dict() else {
+                continue;
+            };
+            let popup = document
+                .get_key(annotation, "Subtype")
+                .as_name()
+                .is_some_and(|name| name.as_bytes() == b"Popup");
+            if popup || document.get_key(annotation, "F").as_integer().is_some() {
+                continue;
+            }
+            if !link_marks_nothing(document, annotation) {
+                return FlaglessAnnotations::MayMark;
+            }
+            reached = true;
+        }
+    }
+    if reached {
+        FlaglessAnnotations::MarkNothing
+    } else {
+        FlaglessAnnotations::MayMark
+    }
+}
+
+/// Whether an annotation is a `Link` that ISO 32000-2 says draws nothing.
+///
+/// A `Link` is the subtype ISO 19005-2 section 6.3.3 and ISO 19005-4 section 6.3.3 exempt from the
+/// appearance dictionary, and one stating none is drawn as §12.5.6.5's border alone. Table 166 and
+/// Table 168 each state the two ways that border is no mark: a width of 0 — "no border shall be
+/// drawn" in Table 168's words, and Table 166's `/Border` array says the same of its third number,
+/// with a `/BS` deciding over a `/Border` where both are stated — and a `/C` of no elements, which
+/// Table 166 defines as "No colour; transparent". An absent `/C` is neither: the table states no
+/// default for it, so this reads such a link as one that may draw.
+fn link_marks_nothing(document: &Document, annotation: &Dictionary) -> bool {
+    let is_link = document
+        .get_key(annotation, "Subtype")
+        .as_name()
+        .is_some_and(|name| name.as_bytes() == b"Link");
+    if !is_link || !document.get_key(annotation, "AP").is_null() {
+        return false;
+    }
+    let transparent = document
+        .get_key(annotation, "C")
+        .as_array()
+        .is_some_and(<[Object]>::is_empty);
+    // Table 168's default width is 1, and Table 166's `/Border` default is `[0 0 1]`.
+    let width = if let Some(style) = document.get_key(annotation, "BS").as_dict() {
+        document.get_key(style, "W").as_number()
+    } else {
+        document
+            .get_key(annotation, "Border")
+            .as_array()
+            .and_then(|border| {
+                border
+                    .get(2)
+                    .and_then(|width| document.resolve(width).as_number())
+            })
+    };
+    transparent || width == Some(0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Spare, streams_numbered};

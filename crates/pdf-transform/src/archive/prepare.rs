@@ -49,10 +49,11 @@ mod metadata;
 
 pub use annotations_and_attachments::WrittenAppearance;
 pub(super) use annotations_and_attachments::{
-    Appearances, ExtraAppearanceStates, FieldAppearances, HiddenAnnotations, nothing_drawn,
+    Appearances, ExtraAppearanceStates, FieldAppearances, FlaglessAnnotations, HiddenAnnotations,
+    nothing_drawn,
 };
 use annotations_and_attachments::{
-    appends_derived_pages, attachment_outcomes, prepare_appearances,
+    appends_derived_pages, attachment_outcomes, flagless_annotations, prepare_appearances,
     prepare_extra_appearance_states, prepare_field_appearances, prepare_forbidden_annotations,
     prepare_hidden_annotations, the_attached_files,
 };
@@ -492,6 +493,9 @@ pub(super) struct Prepared {
     pub(super) forbidden_annotations: Result<ForbiddenAnnotations, Because>,
     /// Every annotation whose stated `/F` section 6.3.2 forbids, or why none can be removed.
     pub(super) hidden_annotations: Result<HiddenAnnotations, Because>,
+    /// What the annotations [`Rewrite::AnnotationFlags`] gives a flags entry draw, so that the
+    /// report can say the Print bit it writes prints nothing where none of them marks (ADR 4853).
+    pub(super) flagless_annotations: FlaglessAnnotations,
     /// The reference `XObject`s whose `Ref` entry a `preserve` removes, or why none can be.
     ///
     /// `Err(NOT_ASKED_FOR)` unless the requirement failed **and** a configuration answered it with
@@ -1166,6 +1170,11 @@ impl Prepared {
                 || (plan.annotation_flags.is_some() && wanted(Rewrite::AnnotationFlags)),
             || prepare_hidden_annotations(document, plan.target, plan.annotation_flags),
         );
+        let flagless_annotations = if wanted(Rewrite::AnnotationFlags) {
+            flagless_annotations(document)
+        } else {
+            FlaglessAnnotations::MayMark
+        };
         // `doc/adr/1286`: the table refuses the site, so only an operator's `preserve` asks for
         // this, and the streams take object numbers from the same spare range as every addition.
         let shipped_cmaps = asked(
@@ -2086,6 +2095,7 @@ impl Prepared {
             actions,
             forbidden_annotations,
             hidden_annotations,
+            flagless_annotations,
             reference_xobjects,
             transcodes,
             shipped_cmaps,

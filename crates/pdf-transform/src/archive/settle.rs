@@ -179,6 +179,7 @@ mod tests {
             decision: super::super::Decision::Refused(super::super::Because::NotBuiltYet("")),
             changed,
             noted: Vec::new(),
+            in_this_file: None,
         }
     }
 

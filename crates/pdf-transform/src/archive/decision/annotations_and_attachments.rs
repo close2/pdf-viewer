@@ -158,7 +158,9 @@ pub(super) const REMEDIES: &[Remedy] = &[
     // state flags, and `doc/pdf-a-conversion-limits.md` section 3.7's other future for those is
     // removing the annotation, which this converter does not offer. A loss to authorise rather
     // than a statement, by the owner's word: a run with no profile states no policy, so it does
-    // not decide what a document says about paper (`doc/questions/A448`, `doc/adr/1942`).
+    // not decide what a document says about paper (`doc/questions/A448`, `doc/adr/1942`). Where
+    // every annotation the rewrite reaches makes no mark, the report says so beside the loss, and
+    // whether that case should decide itself waits on `doc/questions/Q2079` (`doc/adr/4853`).
     Remedy {
         requirement: "annotations/flags-entry-present",
         answer: Answer::Loses(Loss::AnnotationPrinting, Rewrite::AnnotationFlags),
