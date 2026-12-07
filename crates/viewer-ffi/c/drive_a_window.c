@@ -1545,8 +1545,88 @@ static int the_declined(const char *path)
     return 1;
 }
 
+/* ADR 4337 point 5 through the ABI (ADR 4797): a print begun, its one page held at `level`
+ * before it is drawn, and the verdict and each part of the decision printed. */
+static int held_at(const char *path, uint32_t level, const char *name)
+{
+    uint8_t bytes[4096];
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) {
+        return 0;
+    }
+    size_t len = fread(bytes, 1, sizeof bytes, file);
+    fclose(file);
+    quorra_viewer *viewer = quorra_viewer_new(800, 600, 1.0f);
+    quorra_events *events = NULL;
+    const float media[4] = {0.0f, 0.0f, 612.0f, 792.0f};
+    if (len == 0 || len == sizeof bytes
+        || !check("quorra_open", quorra_open(viewer, 1, bytes, len, NULL, NULL, &events))) {
+        quorra_events_free(events);
+        quorra_viewer_free(viewer);
+        return 0;
+    }
+    quorra_events_free(events);
+    events = NULL;
+    uint32_t verdict = 99;
+    const size_t pages[1] = {0};
+    /* Before the operation there is no job to hold. */
+    int32_t early = quorra_print_hold(viewer, pages, 1, level, &verdict);
+    if (!check("quorra_print", quorra_print(viewer, media, 300.0f / 72.0f, &events))) {
+        quorra_viewer_free(viewer);
+        return 0;
+    }
+    quorra_events_free(events);
+    events = NULL;
+    int32_t wrong = quorra_print_hold(viewer, pages, 1, 7u, &verdict);
+    int held = check("quorra_print_hold", quorra_print_hold(viewer, pages, 1, level, &verdict));
+    printf("held %s: verdict %u; before the job: %s; level 7: %s\n", name, verdict,
+           quorra_status_message(early), quorra_status_message(wrong));
+    static const struct {
+        uint32_t part;
+        const char *name;
+    } parts[] = {
+        {QUORRA_PRINT_HELD_TITLE, "title"},       {QUORRA_PRINT_HELD_SAID, "said"},
+        {QUORRA_PRINT_HELD_REASONS, "reasons"},   {QUORRA_PRINT_HELD_CHOICE, "choice"},
+        {QUORRA_PRINT_HELD_DECLINED, "declined"},
+    };
+    for (size_t at = 0; at < sizeof parts / sizeof parts[0]; ++at) {
+        char words[2048];
+        size_t needed = 0;
+        int32_t status = quorra_print_held(viewer, parts[at].part, words, sizeof words, &needed);
+        printf("held %s %s: %s\n", name, parts[at].name,
+               status == QUORRA_OK ? words : quorra_status_message(status));
+    }
+    int finished = check("quorra_print_finish", quorra_print_finish(viewer, &events));
+    quorra_events_free(events);
+    quorra_viewer_free(viewer);
+    return held && finished && early == QUORRA_NO_ANSWER && wrong == QUORRA_WRONG_KIND;
+}
+
+/* Every level, run alone as `--losses <file.pdf>`. */
+static int the_losses(const char *path)
+{
+    static const struct {
+        uint32_t level;
+        const char *name;
+    } levels[] = {
+        {QUORRA_LEVEL_REFUSE, "refuse"},
+        {QUORRA_LEVEL_ASK, "ask"},
+        {QUORRA_LEVEL_WARN, "warn"},
+        {QUORRA_LEVEL_PROCEED, "print"},
+    };
+    for (size_t at = 0; at < sizeof levels / sizeof levels[0]; ++at) {
+        if (!held_at(path, levels[at].level, levels[at].name)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 3 && strcmp(argv[1], "--losses") == 0) {
+        return the_losses(argv[2]) ? 0 : 1;
+    }
     if (argc == 3 && strcmp(argv[1], "--declined") == 0) {
         return the_declined(argv[2]) ? 0 : 1;
     }

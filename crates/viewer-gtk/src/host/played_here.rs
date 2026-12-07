@@ -74,6 +74,7 @@ fn a_window_over(document: &Path, bytes: &[u8], sounds: Sounds) -> Rc<RefCell<Ho
             media_files: viewer_host::MediaFiles::Open,
             import_data: viewer_host::ImportedData::Ask,
             full_screen: viewer_host::FullScreen::Ask,
+            print_losses: viewer_host::printing::PrintLosses::Ask,
         },
         ReaderWords::default(),
     )

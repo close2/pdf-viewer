@@ -152,7 +152,7 @@ fn every_entry_point_is_declared_once_in_the_header_and_nowhere_else() {
     let exported = exported_names();
     assert_eq!(
         exported.len(),
-        445,
+        447,
         "the count `unsafe_position.rs` also states"
     );
     let missing: Vec<&String> = exported.difference(&declared).collect();
@@ -1314,5 +1314,22 @@ fn the_print_job(expected: &mut BTreeMap<String, i64>) {
         ),
     ] {
         expected.insert(name.to_owned(), kind as i64);
+    }
+    // ADR 4797's hold of a dialogue's job on its losses.
+    for (name, verdict) in [
+        ("PRINT", viewer_ffi::PrintHoldKind::Print),
+        ("ASK", viewer_ffi::PrintHoldKind::Ask),
+        ("REFUSE", viewer_ffi::PrintHoldKind::Refuse),
+    ] {
+        expected.insert(format!("QUORRA_PRINT_HOLD_{name}"), verdict as i64);
+    }
+    for (name, part) in [
+        ("SAID", viewer_ffi::PrintHeldKind::Said),
+        ("REASONS", viewer_ffi::PrintHeldKind::Reasons),
+        ("CHOICE", viewer_ffi::PrintHeldKind::Choice),
+        ("DECLINED", viewer_ffi::PrintHeldKind::Declined),
+        ("TITLE", viewer_ffi::PrintHeldKind::Title),
+    ] {
+        expected.insert(format!("QUORRA_PRINT_HELD_{name}"), part as i64);
     }
 }

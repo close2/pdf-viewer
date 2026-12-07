@@ -16,6 +16,7 @@ use super::{
     submissions,
 };
 use super::{FULL_SCREEN, FullScreen, IMPORT_DATA, ImportedData, full_screen, imported_data};
+use crate::printing::{PRINT_LOSSES, PrintLosses, print_losses};
 
 /// One of the reader's decisions about what a document asks this machine to do, as a host names
 /// it without a command line.
@@ -49,6 +50,8 @@ pub enum Policy {
     ImportData,
     /// Table 29's `/PageMode /FullScreen` obeyed ([`FULL_SCREEN`], ADR 3991).
     FullScreen,
+    /// A print job one of whose pages would leave out a mark ([`PRINT_LOSSES`], ADR 4797).
+    PrintLosses,
 }
 
 /// A level on the scale every four-level policy shares, least permissive first: the act refused,
@@ -147,6 +150,11 @@ impl Settings {
             self.full_screen = full_screen(level)?;
             return Ok(Some(FULL_SCREEN));
         }
+        if let Some(level) = word.strip_prefix(PRINT_LOSSES) {
+            // ADR 4337 point 5's losses, at four levels of their own (ADR 4797).
+            self.print_losses = print_losses(level)?;
+            return Ok(Some(PRINT_LOSSES));
+        }
         if let Some(setting) = word.strip_prefix(SEPARATIONS) {
             // §10.8.3's simulation, which is a preference and has two words (ADR 1228).
             self.separations = separations(setting)?;
@@ -174,6 +182,7 @@ impl Settings {
             Policy::MediaFiles => self.media_files = MediaFiles::ALL[place],
             Policy::ImportData => self.import_data = ImportedData::ALL[place],
             Policy::FullScreen => self.full_screen = FullScreen::ALL[place],
+            Policy::PrintLosses => self.print_losses = PrintLosses::ALL[place],
             Policy::Separations => {
                 self.separations = match level {
                     Level::Refuse => false,
@@ -214,6 +223,7 @@ mod tests {
             ("--restrictions=copy:ask", RESTRICTIONS),
             ("--launched-documents=ask", LAUNCHED_DOCUMENTS),
             ("--media-files=refuse", MEDIA_FILES),
+            ("--print-losses=warn", super::PRINT_LOSSES),
         ];
         for (word, named) in words {
             assert_eq!(settings.take(word), Ok(Some(named)), "{word}");
@@ -225,6 +235,7 @@ mod tests {
         assert!(settings.separations);
         assert_eq!(settings.launched_documents, LaunchedDocuments::Ask);
         assert_eq!(settings.media_files, MediaFiles::Refuse);
+        assert_eq!(settings.print_losses, super::PrintLosses::Warn);
         assert_eq!(
             settings.restrictions,
             RestrictionPolicy::default().with(
@@ -275,6 +286,7 @@ mod tests {
                 Policy::MediaFiles,
                 Policy::ImportData,
                 Policy::FullScreen,
+                Policy::PrintLosses,
             ] {
                 set.set(policy, level)
                     .expect("a four-level policy takes every level");
@@ -302,6 +314,11 @@ mod tests {
                     "{}{}",
                     super::FULL_SCREEN,
                     super::FullScreen::ALL[place].as_str()
+                ),
+                format!(
+                    "{}{}",
+                    super::PRINT_LOSSES,
+                    super::PrintLosses::ALL[place].as_str()
                 ),
             ] {
                 taken.take(&word).expect("the word names a level");

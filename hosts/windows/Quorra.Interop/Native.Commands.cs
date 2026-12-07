@@ -348,6 +348,24 @@ internal static unsafe partial class Native
 
     [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    internal static partial int quorra_print_hold(
+        nint viewer,
+        nuint* pages,
+        nuint count,
+        uint level,
+        uint* verdict);
+
+    [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    internal static partial int quorra_print_held(
+        nint viewer,
+        uint part,
+        byte* @out,
+        nuint cap,
+        nuint* needed);
+
+    [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     internal static partial int quorra_printed_reports(nint viewer, nuint* count);
 
     [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]

@@ -56,6 +56,7 @@ fn shift_a_converts_in_the_worker_and_shift_escape_ends_it() {
             media_files: viewer_host::MediaFiles::Refuse,
             import_data: viewer_host::ImportedData::Ask,
             full_screen: viewer_host::FullScreen::Ask,
+            print_losses: viewer_host::printing::PrintLosses::Ask,
         },
         ReaderWords {
             archive: Some(asked.clone()),

@@ -7,6 +7,8 @@ use pdf_render::Rasterizer as _;
 use render_cpu::CpuRasterizer;
 use viewer_core::{Answer, Command, Query};
 
+use crate::kinds::{PrintHeldKind, PrintHoldKind};
+
 impl Session {
     /// How large one page of the print operation is, in default user space units, before it is
     /// drawn — `viewer_core::Query::PrintSize`.
@@ -92,6 +94,57 @@ impl Session {
         self.printed
             .as_ref()
             .map_or(&[] as &[String], |printed| &printed.reports)
+    }
+
+    /// ADR 4337 point 5 over the job's `pages` (zero-based), before the first is drawn: the losses
+    /// counted and `level` — a `QUORRA_LEVEL_*`, the caller's reader's — applied by the one
+    /// decision every print route asks (`viewer_host::printing::hold`, ADR 4797). Answers a
+    /// `QUORRA_PRINT_HOLD_*`; the words are [`Self::print_held`]'s.
+    ///
+    /// # Errors
+    ///
+    /// [`Status::WrongKind`] for a level that is none, and [`Status::NoAnswer`] where no print
+    /// operation is running or a page is not one of its document's; nothing is held then.
+    pub fn print_hold(&mut self, pages: &[usize], level: u32) -> Result<u32, Status> {
+        let level = usize::try_from(level)
+            .ok()
+            .and_then(|place| viewer_host::printing::PrintLosses::ALL.get(place).copied())
+            .ok_or(Status::WrongKind)?;
+        self.print_held = None;
+        if pages.iter().any(|&page| {
+            !matches!(
+                self.viewer.query(Query::PrintSize(page)),
+                Answer::PrintSize(_)
+            )
+        }) {
+            return Err(Status::NoAnswer);
+        }
+        let held = viewer_host::printing::hold(&self.viewer, pages.iter().copied(), level);
+        let verdict = match held {
+            viewer_host::printing::Held::Print { .. } => PrintHoldKind::Print,
+            viewer_host::printing::Held::Ask { .. } => PrintHoldKind::Ask,
+            viewer_host::printing::Held::Refuse(_) => PrintHoldKind::Refuse,
+        };
+        self.print_held = Some(held);
+        Ok(verdict as u32)
+    }
+
+    /// One part of the decision [`Self::print_hold`] took, a `QUORRA_PRINT_HELD_*`, or `None`
+    /// where that decision has no such part — no warning on a job that prints unsaid, no question
+    /// on one that is not asked — or none was taken.
+    #[must_use]
+    pub fn print_held(&self, part: u32) -> Option<&str> {
+        use viewer_host::printing::Held;
+        let held = self.print_held.as_ref()?;
+        match (PrintHeldKind::from_code(part)?, held) {
+            (PrintHeldKind::Title, _) => Some(viewer_host::printing::PRINT_LOSSES_TITLE),
+            (PrintHeldKind::Said, Held::Print { said }) => said.as_deref(),
+            (PrintHeldKind::Said, Held::Refuse(said)) => Some(said),
+            (PrintHeldKind::Reasons, Held::Ask { question, .. }) => Some(&question.reasons),
+            (PrintHeldKind::Choice, Held::Ask { question, .. }) => Some(&question.choice),
+            (PrintHeldKind::Declined, Held::Ask { declined, .. }) => Some(declined),
+            _ => None,
+        }
     }
 
     /// §7.6.4.2's bit 3 asked as an operation, and the print intent if it is granted.

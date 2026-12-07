@@ -517,6 +517,14 @@ internal static partial class Native
     internal const uint QUORRA_LEVEL_ASK = 1;
     internal const uint QUORRA_LEVEL_WARN = 2;
     internal const uint QUORRA_LEVEL_PROCEED = 3;
+    internal const uint QUORRA_PRINT_HOLD_PRINT = 0;
+    internal const uint QUORRA_PRINT_HOLD_ASK = 1;
+    internal const uint QUORRA_PRINT_HOLD_REFUSE = 2;
+    internal const uint QUORRA_PRINT_HELD_SAID = 0;
+    internal const uint QUORRA_PRINT_HELD_REASONS = 1;
+    internal const uint QUORRA_PRINT_HELD_CHOICE = 2;
+    internal const uint QUORRA_PRINT_HELD_DECLINED = 3;
+    internal const uint QUORRA_PRINT_HELD_TITLE = 4;
     internal const uint QUORRA_READER_TRUST_ANCHORS = 0;
     internal const uint QUORRA_READER_REFERENCE_FILES = 1;
     internal const uint QUORRA_READER_NAME = 2;

@@ -69,6 +69,7 @@ fn a_window_of(
             media_files: viewer_host::MediaFiles::Open,
             import_data: viewer_host::ImportedData::Ask,
             full_screen: viewer_host::FullScreen::Ask,
+            print_losses: viewer_host::printing::PrintLosses::Ask,
         },
         ReaderWords::default(),
         Trace::off(Instant::now()),

@@ -4,7 +4,7 @@
 use viewer_core::{Answer, Command, Printing, Query};
 use viewer_host::native_window::NativeWindow;
 
-use crate::bridge::ffi::{QtPagePaper, QtPrintCell, QtPrintJob};
+use crate::bridge::ffi::{QtPagePaper, QtPrintCell, QtPrintHold, QtPrintJob};
 
 use super::Host;
 
@@ -30,6 +30,12 @@ pub(super) struct PrintJob {
     unprinted: Vec<String>,
     /// The page, zero-based, the reader stopped the job at, where they did (ADR 4127).
     stopped: Option<usize>,
+    /// What the job says where its losses are not printed: the sentence a declined question
+    /// would end it on, until it is answered, and then the job's last word where it was declined
+    /// or refused (ADR 4797).
+    held_back: Option<String>,
+    /// Whether the job's losses stopped it before any page was drawn.
+    refused: bool,
 }
 
 /// The page of the job drawing on a thread of its own, until [`Host::print_page_wait`] finds its
@@ -88,6 +94,8 @@ impl Host {
             drawn_any: false,
             unprinted: Vec::new(),
             stopped: None,
+            held_back: None,
+            refused: false,
         });
         self.update.print_dialogue = true;
         self.say(&format!(
@@ -242,6 +250,60 @@ impl Host {
             .collect()
     }
 
+    /// ADR 4337 point 5 for this window's job, asked by the C++ side once the dialogue is accepted
+    /// and before it begins a page: the losses on `pages` counted and the reader's
+    /// `--print-losses=` applied by the one decision every print route asks
+    /// ([`viewer_host::printing::hold`], ADR 4797).
+    ///
+    /// A warning is said here; a refusal is the job's last word, said by [`Self::print_finish`]
+    /// once the C++ side ends the job; a question is handed to the C++ side, whose answer comes
+    /// back as [`Self::print_answered`].
+    pub(crate) fn print_hold(&mut self, pages: Vec<usize>) -> QtPrintHold {
+        let decision =
+            viewer_host::printing::hold(&self.state.viewer, pages, self.state.print_losses);
+        let mut hold = QtPrintHold {
+            verdict: 0,
+            title: viewer_host::printing::PRINT_LOSSES_TITLE.to_owned(),
+            reasons: String::new(),
+            choice: String::new(),
+        };
+        match decision {
+            viewer_host::printing::Held::Print { said } => {
+                if let Some(said) = said {
+                    self.say(&said);
+                }
+            }
+            viewer_host::printing::Held::Ask { question, declined } => {
+                hold.verdict = 1;
+                hold.reasons = question.reasons;
+                hold.choice = question.choice;
+                if let Some(job) = self.print.as_mut() {
+                    job.held_back = Some(declined);
+                }
+            }
+            viewer_host::printing::Held::Refuse(said) => {
+                hold.verdict = 2;
+                if let Some(job) = self.print.as_mut() {
+                    job.held_back = Some(said);
+                    job.refused = true;
+                }
+            }
+        }
+        hold
+    }
+
+    /// The answer to [`Self::print_hold`]'s question: a `yes` draws the job as it is, and a `no`
+    /// ends it on the marks it would have left out.
+    pub(crate) fn print_answered(&mut self, proceed: bool) {
+        if let Some(job) = self.print.as_mut() {
+            if proceed {
+                job.held_back = None;
+            } else {
+                job.refused = true;
+            }
+        }
+    }
+
     /// Starts drawing one page of the job on the processor — the backend this project's oracle
     /// is — on a thread of its own, so that the window's loop keeps turning while it draws.
     ///
@@ -353,6 +415,9 @@ impl Host {
         // A page still drawing is stopped by letting go of it (`viewer_host::printing::SheetDrawing`).
         self.sheet = None;
         let last = self.print.take().and_then(|job| {
+            if job.refused {
+                return job.held_back;
+            }
             if let Some(page) = job.stopped {
                 let stopped = format!("printing was stopped at page {}", page.saturating_add(1));
                 return Some(if job.unprinted.is_empty() {

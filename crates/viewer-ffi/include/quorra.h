@@ -1158,6 +1158,30 @@ int32_t quorra_print_page(quorra_viewer *viewer, size_t page, uint32_t *width, u
 /* Copies that page into a buffer the caller owns. Size it from quorra_print_page's `bytes`. */
 int32_t quorra_print_page_copy(const quorra_viewer *viewer, size_t page, uint8_t *into, size_t cap,
                        size_t *written);
+/* ADR 4337 point 5, after the caller's dialogue and before the job's first page is drawn: the
+ * marks the job's `count` zero-based `pages` would leave out (an annotation Table 167 prints that
+ * was not drawn, a field whose value is not on the page), counted, and the reader's `level` — a
+ * QUORRA_LEVEL_*: REFUSE, ASK, WARN or PROCEED — applied by the decision every print route takes
+ * (ADR 4797). `*verdict` is a QUORRA_PRINT_HOLD_*: PRINT draws and spools the job, saying
+ * QUORRA_PRINT_HELD_SAID first where it has one; ASK puts HELD_TITLE, HELD_REASONS and HELD_CHOICE
+ * to the person with "Go ahead" and "Do not", draws the job on the first, and on the second (or a
+ * window closed unanswered) spools nothing and says HELD_DECLINED; REFUSE spools nothing and says
+ * HELD_SAID. Each mark is named with its page and object number. QUORRA_WRONG_KIND for a level
+ * that is none; QUORRA_NO_ANSWER where no print operation is running or a page is not its
+ * document's. */
+#define QUORRA_PRINT_HOLD_PRINT  0u
+#define QUORRA_PRINT_HOLD_ASK    1u
+#define QUORRA_PRINT_HOLD_REFUSE 2u
+#define QUORRA_PRINT_HELD_SAID     0u
+#define QUORRA_PRINT_HELD_REASONS  1u
+#define QUORRA_PRINT_HELD_CHOICE   2u
+#define QUORRA_PRINT_HELD_DECLINED 3u
+#define QUORRA_PRINT_HELD_TITLE    4u
+int32_t quorra_print_hold(quorra_viewer *viewer, const size_t *pages, size_t count, uint32_t level,
+                       uint32_t *verdict);
+/* One part of that decision, a QUORRA_PRINT_HELD_*; QUORRA_NO_ANSWER where it has no such part. */
+int32_t quorra_print_held(const quorra_viewer *viewer, uint32_t part, char *out, size_t cap,
+                       size_t *needed);
 /* How many things could not be drawn on the page quorra_print_page drew, and each sentence. */
 int32_t quorra_printed_reports(const quorra_viewer *viewer, size_t *count);
 int32_t quorra_printed_report(const quorra_viewer *viewer, size_t index, char *out, size_t cap,
@@ -2299,7 +2323,8 @@ int32_t quorra_settings_set(quorra_settings *settings, uint32_t policy, uint32_t
 /* A QUORRA_RESTRICTED_* operation at a QUORRA_RESTRICT_* level, as quorra_restrict_operation. */
 int32_t quorra_settings_restrict(quorra_settings *settings, uint32_t operation, uint32_t level);
 /* One command-line word: `*taken` is true where it was --restrictions=, --ignore-restrictions,
- * --links=, --remote-documents=, --embedded-documents=, --submissions=, --separations= or
+ * --links=, --remote-documents=, --embedded-documents=, --submissions=, --separations=,
+ * --print-losses= or
  * --accept-unknown-revocation, --accept-phased-out-suites or --real-time-revocation and is now in
  * force, false where it is none of them.
  * QUORRA_WRONG_KIND where it names no level its word takes, or wants the word after it, with the

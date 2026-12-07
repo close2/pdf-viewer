@@ -64,6 +64,9 @@ pub struct Session {
     /// pixels, and a page rasterised twice at the printer's resolution is the whole page's cost
     /// paid twice. One at a time, because a print job draws a page, spools it and moves on.
     printed: Option<PrintedPage>,
+    /// The decision [`Session::print_hold`] took over the print job's losses, read a part at a
+    /// time by `quorra_print_held` (ADR 4797).
+    print_held: Option<viewer_host::printing::Held>,
     /// The last conversion to ISO 19005 a grant released — see [`Session::archive`].
     ///
     /// Held for [`Self::printed`]'s reason: C's two-call idiom asks for the size and then for the
@@ -119,6 +122,7 @@ impl Session {
             trust: viewer_core::TrustPolicy::default(),
             departures: viewer_core::RestrictionOverride::NONE,
             printed: None,
+            print_held: None,
             archived: None,
             kept: viewer_host::password::Kept::new(),
             said: None,

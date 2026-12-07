@@ -157,9 +157,9 @@ pub use kinds::{
     EventKind, FocusKind, FolderTextKind, InitialKind, LayoutKind, LevelKind, MarkupKind,
     MeasurePart, MethodKind, NavigatorKind, NoteKind, OrderKind, OversizeKind, PageModeKind,
     PageTargetKind, PixelFormat, PointerKind, PolicyKind, PositionKind, PreferenceKey, PresentKind,
-    PrintScalingKind, PurposeKind, ReaderKind, RestrictKind, RestrictedKind, RowKind, ScopeKind,
-    ScriptAnswerKind, ScriptQuestionKind, ScriptTextKind, ScriptsKind, SelectKind, ShortfallKind,
-    TextKind, ZoomKind,
+    PrintHeldKind, PrintHoldKind, PrintScalingKind, PurposeKind, ReaderKind, RestrictKind,
+    RestrictedKind, RowKind, ScopeKind, ScriptAnswerKind, ScriptQuestionKind, ScriptTextKind,
+    ScriptsKind, SelectKind, ShortfallKind, TextKind, ZoomKind,
 };
 pub use panels::{Outline, OutlineStyle, Panel};
 pub use printing::{PrintFindingKind, PrintLosses};

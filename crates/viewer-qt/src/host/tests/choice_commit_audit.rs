@@ -115,6 +115,7 @@ fn open_host(bytes: &[u8]) -> (PdfPath, Host) {
             media_files: viewer_host::MediaFiles::Refuse,
             import_data: viewer_host::ImportedData::Ask,
             full_screen: viewer_host::FullScreen::Ask,
+            print_losses: viewer_host::printing::PrintLosses::Ask,
         },
         ReaderWords::default(),
         Trace::off(Instant::now()),

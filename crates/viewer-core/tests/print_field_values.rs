@@ -899,3 +899,186 @@ fn a_silent_job_prints_a_page_with_no_loss() {
         }
     );
 }
+
+/// Every glyph the page paints, in drawing order: the text paper carries.
+fn printed_text(page: &PrintPage) -> String {
+    page.glyphs
+        .iter()
+        .map(|glyph| glyph.text.as_str())
+        .collect()
+}
+
+/// A viewer with `bytes` open and its first page drawn, before any print.
+fn opened(bytes: Vec<u8>) -> Viewer {
+    let mut viewer = Viewer::new(400, 400, 1.0);
+    let events: Vec<Event> = viewer
+        .handle(Command::Open {
+            id: DOCUMENT,
+            bytes: bytes.into(),
+            password: None,
+            fragment: None,
+        })
+        .collect();
+    settle(&mut viewer, events);
+    viewer
+}
+
+/// [`opened`]'s viewer with a print job started on it, and page one of the job.
+fn printed_from(mut viewer: Viewer) -> Box<PrintPage> {
+    let events: Vec<Event> = viewer
+        .handle(Command::Print(Printing::Start(Sheet {
+            media: Some([0.0, 0.0, 595.0, 842.0]),
+            scale: 300.0 / 72.0,
+            page_scale: 1.0,
+        })))
+        .collect();
+    settle(&mut viewer, events);
+    page_one(&viewer)
+}
+
+/// ISO 32000-2 §12.5.6.6: a free text annotation "displays text directly on the page", and one the
+/// reader adds is the reader's mark, written with an appearance (§12.5.5) that paper draws as the
+/// screen does: its text is among the printed page's glyphs and nothing is named lost.
+#[test]
+fn a_free_text_the_reader_adds_prints_its_text() {
+    let mut viewer = opened(form("", "", "", &[]));
+    let Answer::Geometry(geometry) = viewer.query(Query::PageGeometry(0)) else {
+        panic!("the page on the screen has a geometry");
+    };
+    let corner = |across: f32, down: f32| {
+        (
+            geometry.origin.0 + geometry.page.width * across * geometry.scale,
+            geometry.origin.1 + geometry.page.height * down * geometry.scale,
+        )
+    };
+    let (from, to) = (corner(0.2, 0.45), corner(0.8, 0.55));
+    let events: Vec<Event> = viewer
+        .handle(Command::Edit(Edit::FreeText {
+            from,
+            to,
+            colour: [1.0, 0.0, 0.0],
+        }))
+        .collect();
+    settle(&mut viewer, events);
+    let middle = (f32::midpoint(from.0, to.0), f32::midpoint(from.1, to.1));
+    let Answer::FreeText { annotation, .. } = viewer.query(Query::FreeTextAt { at: middle }) else {
+        panic!("the drag made an annotation under the point");
+    };
+    let events: Vec<Event> = viewer
+        .handle(Command::Edit(Edit::SetFreeText {
+            annotation,
+            text: "Reviewed".to_owned(),
+        }))
+        .collect();
+    settle(&mut viewer, events);
+    let page = printed_from(viewer);
+    assert!(
+        printed_text(&page).contains("Reviewed"),
+        "{:?}",
+        printed_text(&page)
+    );
+    assert_eq!(page.losses(), Vec::<String>::new());
+}
+
+/// ISO 32000-2 §7.5.6: a value the reader typed is written by the save as an incremental update,
+/// with the appearance §12.7.4.3 constructs; the saved file, opened afresh, prints that value from
+/// its own bytes.
+#[test]
+fn a_field_filled_and_saved_prints_its_value_from_the_saved_file() {
+    let mut viewer = opened(form("", "6 0 R", "6 0 R", &[text_field("name", "")]));
+    let events: Vec<Event> = viewer
+        .handle(Command::Edit(Edit::SetField {
+            field: "name".to_owned(),
+            value: Entered::Text("Ada Lovelace".to_owned()),
+        }))
+        .collect();
+    settle(&mut viewer, events);
+    let saved = viewer
+        .handle(Command::Save)
+        .find_map(|event| match event {
+            Event::Saved { bytes, .. } => Some(bytes),
+            _ => None,
+        })
+        .expect("the filled form is saved");
+    prints_value(&printed(saved, Vec::new()), "Ada Lovelace");
+}
+
+/// ISO 32000-2 Table 227, bit 1 `ReadOnly`: "the user may not change the value of the field" — a
+/// statement about editing, not about display, so the field's value prints; and the owner's
+/// `on` default for changing it (A1156) touches only the edit.
+#[test]
+fn a_read_only_field_prints_its_value() {
+    let page = printed(
+        form(
+            "",
+            "6 0 R",
+            "6 0 R",
+            &[text_field("name", "/Ff 1 /V (Fixed)")],
+        ),
+        Vec::new(),
+    );
+    prints_value(&page, "Fixed");
+}
+
+/// ISO 32000-2 Table 167, bit 8 `Locked`: "If set, do not allow the annotation to be deleted or
+/// its properties (including position and size) to be modified by the user" — nothing about
+/// rendering, so a locked widget with the Print flag prints its value as any other.
+#[test]
+fn a_locked_widget_prints_its_value() {
+    let page = printed(
+        form(
+            "",
+            "6 0 R",
+            "6 0 R",
+            &[format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /F {} /Rect [20 240 200 270] \
+                 /P 3 0 R /DA (/Helv 12 Tf 0 g) /V (Kept) >>",
+                PRINT | 128
+            )],
+        ),
+        Vec::new(),
+    );
+    prints_value(&page, "Kept");
+}
+
+/// ISO 32000-2 §12.7.5.5: a signature field's widget is drawn by its appearance (§12.5.5), signed
+/// or not — the appearance's text is on paper — and an unsigned field with no appearance owes
+/// nothing: Table 167's Print flag "shall be ignored" where "the annotation does not contain any
+/// appearance streams", and a signature has no variable text for §12.7.4.3 to construct.
+#[test]
+fn a_signature_widget_prints_its_appearance_and_an_empty_one_owes_nothing() {
+    let drawn = printed(
+        form(
+            "/SigFlags 1",
+            "6 0 R",
+            "6 0 R",
+            &[
+                format!(
+                    "<< /Type /Annot /Subtype /Widget /FT /Sig /T (signature) /F {PRINT} \
+                     /Rect [20 240 200 270] /P 3 0 R /AP << /N 7 0 R >> >>"
+                ),
+                appearance("BT /Helv 12 Tf 2 10 Td (Signature) Tj ET"),
+            ],
+        ),
+        Vec::new(),
+    );
+    assert!(
+        printed_text(&drawn).contains("Signature"),
+        "{:?}",
+        printed_text(&drawn)
+    );
+    assert_eq!(drawn.losses(), Vec::<String>::new());
+    let empty = printed(
+        form(
+            "/SigFlags 1",
+            "6 0 R",
+            "6 0 R",
+            &[format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Sig /T (signature) /F {PRINT} \
+                 /Rect [20 240 200 270] /P 3 0 R >>"
+            )],
+        ),
+        Vec::new(),
+    );
+    assert_eq!(empty.losses(), Vec::<String>::new());
+}

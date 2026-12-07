@@ -11,6 +11,7 @@ mod menus_and_keys;
 mod played_here;
 mod print_defaults_spec_audit;
 mod print_holds_the_tabs;
+mod print_losses;
 mod reaches_every_edit;
 mod shown_here;
 mod trusted_lists_shift_t;
@@ -461,6 +462,7 @@ fn opened_under(path: &Path, level: viewer_core::RestrictionLevel) -> Host {
             media_files: viewer_host::MediaFiles::Refuse,
             import_data: viewer_host::ImportedData::Ask,
             full_screen: viewer_host::FullScreen::Ask,
+            print_losses: viewer_host::printing::PrintLosses::Ask,
         },
         viewer_host::ReaderWords::default(),
         Trace::off(std::time::Instant::now()),

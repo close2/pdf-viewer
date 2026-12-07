@@ -2780,3 +2780,46 @@ mod tests {
         assert!(PageTargetKind::Next.target(-99).is_some());
     }
 }
+
+/// What `quorra_print_hold` decided a job does with its losses: `QUORRA_PRINT_HOLD_*` (ADR 4797).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum PrintHoldKind {
+    /// Draw and spool the job.
+    Print = 0,
+    /// Put the question, and draw the job on its first answer.
+    Ask = 1,
+    /// Spool nothing.
+    Refuse = 2,
+}
+
+/// One part of that decision, for `quorra_print_held`: `QUORRA_PRINT_HELD_*` (ADR 4797).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum PrintHeldKind {
+    /// The warning a job prints with, or the refusal.
+    Said = 0,
+    /// The question's marks, each with its page and object.
+    Reasons = 1,
+    /// The question's level and what its two answers do.
+    Choice = 2,
+    /// What a window says where the person declined.
+    Declined = 3,
+    /// The question's window title.
+    Title = 4,
+}
+
+impl PrintHeldKind {
+    /// The part a number names, or `None` for a number that names none.
+    #[must_use]
+    pub const fn from_code(code: u32) -> Option<Self> {
+        Some(match code {
+            0 => Self::Said,
+            1 => Self::Reasons,
+            2 => Self::Choice,
+            3 => Self::Declined,
+            4 => Self::Title,
+            _ => return None,
+        })
+    }
+}

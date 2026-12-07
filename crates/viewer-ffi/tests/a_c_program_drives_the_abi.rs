@@ -601,6 +601,80 @@ fn a_c_program_drives_a_window_one_call_per_thing_that_happened() {
         &enforced_fixture(),
     );
     the_enforced_scaling_is_held_where_the_level_obeys(&program, &enforced);
+    let stamped = written_to(private, "quorra_print_losses_fixture.pdf", &stamp_fixture());
+    the_losses_hold_the_job_at_the_readers_level(&program, &stamped, true);
+    let plain = written_to(private, "quorra_print_plain_fixture.pdf", &placed_fixture());
+    the_losses_hold_the_job_at_the_readers_level(&program, &plain, false);
+}
+
+/// `QUORRA_NO_ANSWER`'s message, as `quorra_status_message` gives it.
+const NO_ANSWER: &str = "there is nothing to answer with";
+/// `QUORRA_WRONG_KIND`'s.
+const WRONG_KIND: &str = "the message at that index is not of the kind this accessor reads";
+
+/// ISO 32000-2 §12.5.5: a `Stamp` with no `/AP`, which no construction here draws (ADR 4337 point
+/// 4), as object 4 with Table 167's Print flag (`/F 4`) set.
+fn stamp_fixture() -> Vec<u8> {
+    written(
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+         2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+         3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Annots [4 0 R] >>\nendobj\n\
+         4 0 obj\n<< /Type /Annot /Subtype /Stamp /F 4 /Rect [20 20 120 60] /Name /Draft >>\nendobj\n",
+    )
+}
+
+/// ADR 4337 point 5 through the ABI (ADR 4797): `quorra_print_hold` refuses the stamped job at
+/// `refuse`, asks at `ask` — every loss named with its page and object, and a declined sentence —
+/// prints and says at `warn`, and prints unsaid at `print`; a page with nothing to lose prints at
+/// every level with nothing to say, which is the control (trap 13). Before a print operation
+/// there is no job to hold, and a level that is none is refused.
+fn the_losses_hold_the_job_at_the_readers_level(program: &Path, document: &Path, lossy: bool) {
+    let ran = Command::new(program)
+        .arg("--losses")
+        .arg(document)
+        .output()
+        .expect("the program runs");
+    let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+    println!("{said}");
+    assert!(
+        ran.status.success(),
+        "the C program failed on the held job:\n{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    let line = |level: &str, part: &str| -> String {
+        let start = format!("held {level} {part}: ");
+        said.lines()
+            .find_map(|line| line.strip_prefix(&start))
+            .expect("the program says each part of the decision at each level")
+            .to_owned()
+    };
+    for (level, verdict) in [("refuse", 2), ("ask", 1), ("warn", 0), ("print", 0)] {
+        let verdict = if lossy { verdict } else { 0 };
+        let expected = format!(
+            "held {level}: verdict {verdict}; before the job: {NO_ANSWER}; level 7: {WRONG_KIND}"
+        );
+        assert!(said.contains(&expected), "missing {expected:?} in:\n{said}");
+        assert_eq!(line(level, "title"), "Marks this print would leave out");
+    }
+    let named = |words: String| {
+        assert!(
+            words.contains("page 1") && words.contains("object 4"),
+            "{words}"
+        );
+    };
+    if lossy {
+        named(line("refuse", "said"));
+        named(line("ask", "reasons"));
+        assert!(line("ask", "choice").contains("--print-losses=ask"));
+        named(line("ask", "declined"));
+        named(line("warn", "said"));
+        assert_eq!(line("print", "said"), NO_ANSWER);
+    } else {
+        for level in ["refuse", "ask", "warn", "print"] {
+            assert_eq!(line(level, "said"), NO_ANSWER, "{level}");
+            assert_eq!(line(level, "reasons"), NO_ANSWER, "{level}");
+        }
+    }
 }
 
 /// §12.2's `/Enforce` reaches a C caller's own dialogue, through a window's `PRINT` record and a

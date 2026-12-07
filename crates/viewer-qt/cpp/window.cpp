@@ -2558,6 +2558,50 @@ void MainWindow::runThePrintDialogue()
     const int last = chosen.isEmpty() ? pages : qBound(1, chosen.lastPage(), pages);
     const auto chosenPage = [&chosen](int page) { return chosen.isEmpty() || chosen.contains(page); };
 
+    // ADR 4337 point 5, once the pages are known and before the first is drawn: the marks the job
+    // would leave out are counted and the reader's level applied on the Rust side, by the one
+    // decision every print route asks (viewer_host::printing::hold, ADR 4797). A question is put
+    // here; a job declined or refused spools nothing, and print_finish's last word names its marks.
+    rust::Vec<std::size_t> counted;
+    for (int page = first; page <= last; ++page) {
+        if (chosenPage(page)) {
+            counted.push_back(static_cast<std::size_t>(page - 1));
+        }
+    }
+    const QtPrintHold hold = host_->print_hold(std::move(counted));
+    if (hold.verdict == 1) {
+        QDialog question(this);
+        question.setWindowTitle(text(hold.title));
+        question.setModal(true);
+        auto* column = new QVBoxLayout(&question);
+        for (const rust::String* words : {&hold.reasons, &hold.choice}) {
+            auto* said = plainLabel(text(*words), &question);
+            said->setWordWrap(true);
+            column->addWidget(said);
+        }
+        auto* buttons = new QDialogButtonBox(&question);
+        buttons->addButton(text(host_->go_ahead()), QDialogButtonBox::AcceptRole);
+        // The default is the one that prints nothing: a page missing a mark is what the question
+        // is about, and Return pressed without reading should not send it.
+        QPushButton* decline =
+            buttons->addButton(text(host_->do_not()), QDialogButtonBox::RejectRole);
+        decline->setDefault(true);
+        connect(buttons, &QDialogButtonBox::accepted, &question, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &question, &QDialog::reject);
+        column->addWidget(buttons);
+        const bool proceed = question.exec() == QDialog::Accepted;
+        host_->print_answered(proceed);
+        if (!proceed) {
+            host_->print_finish();
+            applyUpdates();
+            return;
+        }
+    } else if (hold.verdict != 0) {
+        host_->print_finish();
+        applyUpdates();
+        return;
+    }
+
     // ISO 32000-2 §12.2's /PickTrayByPDFSize, checked: the printer's page layout becomes this
     // page's own paper before the page is drawn — a size Qt names where it is one within its fuzzy
     // match, so that the print system finds the tray holding it — and the sheet is stated to the

@@ -22,8 +22,12 @@
 //!
 //! ADR 1180.
 
+mod losses;
 mod sheet_drawing;
 
+pub use losses::{
+    Held, PRINT_LOSSES, PRINT_LOSSES_TITLE, PrintLosses, counted, hold, print_losses,
+};
 pub use sheet_drawing::{Drawn, POLL, PrintedSheet, PrintingPage, SheetDrawing};
 
 use pdf_model::page::Boundary;

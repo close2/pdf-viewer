@@ -365,6 +365,69 @@ pub unsafe extern "C" fn quorra_print_page_copy(
     }
 }
 
+/// ADR 4337 point 5 for the job `quorra_print` began, after the caller's dialogue and before its
+/// first page is drawn: the marks `pages` would leave out — an annotation Table 167 prints that
+/// was not drawn, a field whose value is not on the page — counted, and the caller's reader's
+/// `level` (`QUORRA_LEVEL_REFUSE`, `ASK`, `WARN` or `PROCEED`) applied by the decision every print
+/// route here asks (ADR 4797).
+///
+/// `*verdict` is `QUORRA_PRINT_HOLD_PRINT`, `_ASK` or `_REFUSE`; `quorra_print_held` gives the
+/// words. A job asked about or refused is spooled by nobody until the person says to.
+///
+/// # Safety
+///
+/// See the module documentation. `pages` is readable for `count` values, or null where `count`
+/// is zero.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_hold(
+    viewer: *mut Session,
+    pages: *const usize,
+    count: usize,
+    level: u32,
+    verdict: *mut u32,
+) -> c_int {
+    let (Some(viewer), Some(verdict)) = (viewer.as_mut(), verdict.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    let pages = if count == 0 {
+        &[]
+    } else if pages.is_null() {
+        return Status::NullArgument.code();
+    } else {
+        core::slice::from_raw_parts(pages, count)
+    };
+    match viewer.print_hold(pages, level) {
+        Ok(held) => {
+            *verdict = held;
+            Status::Ok.code()
+        }
+        Err(status) => status.code(),
+    }
+}
+
+/// One part of the decision `quorra_print_hold` took, a `QUORRA_PRINT_HELD_*`, as UTF-8 with a
+/// trailing NUL. `QUORRA_NO_ANSWER` where that decision has no such part, or none was taken.
+///
+/// # Safety
+///
+/// See the module documentation. `out` is writable for `cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_held(
+    viewer: *const Session,
+    part: u32,
+    out: *mut c_char,
+    cap: usize,
+    needed: *mut usize,
+) -> c_int {
+    let Some(viewer) = viewer.as_ref() else {
+        return Status::NullArgument.code();
+    };
+    let Some(words) = viewer.print_held(part) else {
+        return Status::NoAnswer.code();
+    };
+    copy_out(words, out, cap, needed)
+}
+
 /// How many things could not be drawn on the page `quorra_print_page` drew.
 ///
 /// Trap 5's channel for a printed page: a page that goes to the printer with something missing

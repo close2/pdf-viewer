@@ -10,6 +10,9 @@ repository.workspace = true
 [dependencies]
 # The boundary these mappings consume. Nothing else in this manifest is a host's.
 viewer-core.workspace = true
+# ADR 4337 point 5's one decision over a print job's losses, `job::decide`, which every dialogue
+# route asks through `printing::hold` exactly as the windowless printer asks it (ADR 4797).
+print-job.workspace = true
 # §12.7.5's `Control`, §7.9.4's date behind an attachment's `/ModDate`, and §12.3.3's outline.
 pdf-model.workspace = true
 # §9.7.4.2's covering search, asked for a character the interface's compiled-in face lacks

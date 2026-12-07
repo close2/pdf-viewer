@@ -132,6 +132,7 @@ fn a_bound_policy_s_reference_goes_with_shift_t_to_the_refresh() {
             media_files: viewer_host::MediaFiles::Refuse,
             import_data: viewer_host::ImportedData::Ask,
             full_screen: viewer_host::FullScreen::Ask,
+            print_losses: viewer_host::printing::PrintLosses::Ask,
         },
         ReaderWords {
             trusted_lists: Some(directory.clone()),

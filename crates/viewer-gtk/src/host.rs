@@ -62,6 +62,8 @@ mod chrome_tests;
 mod commands;
 mod drawing;
 mod observation;
+#[cfg(test)]
+mod print_losses_tests;
 /// The check a test makes before it spawns another package's worker program (trap 10, ADR 4750).
 #[cfg(test)]
 #[path = "../../../tools/conformance/test-support/worker_programs.rs"]

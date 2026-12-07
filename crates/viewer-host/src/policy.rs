@@ -1841,6 +1841,9 @@ pub struct Settings {
     /// What this window does when Table 29's `/PageMode` asks for `FullScreen` ([`FULL_SCREEN`],
     /// ADR 3991).
     pub full_screen: FullScreen,
+    /// What a print job does with a mark one of its pages would leave out
+    /// ([`crate::printing::PRINT_LOSSES`], ADR 4797).
+    pub print_losses: crate::printing::PrintLosses,
 }
 
 /// The word a person types to say which PDFs beside their own this reader will parse.

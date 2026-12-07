@@ -711,6 +711,22 @@ pub mod ffi {
         landscape: bool,
     }
 
+    /// ADR 4337 point 5's decision over a job's losses, asked after the dialogue and before the
+    /// first page is drawn (`viewer_host::printing::hold`, ADR 4797).
+    #[derive(Debug, Clone)]
+    struct QtPrintHold {
+        /// 0: draw the job. 1: put the question below, and draw on its first button. 2: draw
+        /// nothing; the window has said why, and the job's last word says it again.
+        verdict: u8,
+        /// The question's window title.
+        title: String,
+        /// What the job would leave out, each mark with its page and object number.
+        reasons: String,
+        /// What the reader set, and what the two answers do — `go_ahead` and `do_not`, the
+        /// buttons every question here has.
+        choice: String,
+    }
+
     /// Where one page of a sheet is painted, in §8.3.2.3's points from the paper's lower-left
     /// corner.
     ///
@@ -1005,6 +1021,12 @@ pub mod ffi {
             scaling: u8,
             per_sheet: u8,
         ) -> Vec<QtPrintCell>;
+        /// ADR 4337 point 5 over the chosen `pages` (zero-based): the losses counted and the
+        /// reader's `--print-losses=` applied, before a page is drawn (ADR 4797).
+        fn print_hold(self: &mut Host, pages: Vec<usize>) -> QtPrintHold;
+        /// The person's answer to [`QtPrintHold`]'s question: `false` makes the job's last word
+        /// the marks it would have left out.
+        fn print_answered(self: &mut Host, proceed: bool);
         /// Starts drawing one page of the job on the processor, on a thread of its own so that
         /// the window's loop keeps turning while it draws (review 2392-Q04, ADR 4127).
         fn print_page_start(self: &mut Host, page: usize);

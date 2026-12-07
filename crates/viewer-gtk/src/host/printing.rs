@@ -83,6 +83,7 @@ impl Host {
         }
         let window = self.ui.window.clone();
         let me = self.me();
+        let page_count = usize::try_from(pages).unwrap_or_default();
         glib::idle_add_local_once(move || {
             let operation = gtk4::PrintOperation::new();
             operation.set_n_pages(pages);
@@ -109,6 +110,10 @@ impl Host {
                 });
             });
             let begin = me.clone();
+            // The sentence a job held before its first page ends on, in place of "printing
+            // cancelled": the reason is the thing the person is owed (ADR 4797).
+            let held_back: Rc<std::cell::RefCell<Option<String>>> = Rc::default();
+            let holding = Rc::clone(&held_back);
             operation.connect_begin_print(move |operation, context| {
                 // Table 22 bit 12's other half, and the one a resolution cannot answer: a job
                 // written to a file is a document a faithful copy could be generated from
@@ -126,9 +131,32 @@ impl Host {
                 // watermark against. It reaches the core before a page is drawn, and it asks
                 // nothing: bit 3 was answered before this dialogue existed.
                 let sheet = sheet_of_context(context, fidelity);
+                let mut held = None;
                 with(&begin, |host| {
                     host.dispatch(Command::Print(Printing::Paper(sheet)));
+                    held = Some(host.hold_the_job(pages_to_print(operation, page_count)));
                 });
+                // ADR 4337 point 5, after the dialogue and before the first page is drawn: GTK
+                // spools nothing until `draw-page` has run, so a job cancelled here leaves nothing
+                // in a queue (ADR 4797).
+                let refused = match held {
+                    Some(viewer_host::printing::Held::Print { said }) => {
+                        if let Some(said) = said {
+                            with(&begin, |host| host.say(&said));
+                        }
+                        None
+                    }
+                    Some(viewer_host::printing::Held::Refuse(said)) => Some(said),
+                    Some(viewer_host::printing::Held::Ask { question, declined }) => {
+                        (!answered_now(&begin, &question)).then_some(declined)
+                    }
+                    // The host was busy: nothing was counted, so nothing is printed.
+                    None => Some(PRINT_NOT_COUNTED.to_owned()),
+                };
+                if let Some(refused) = refused {
+                    holding.replace(Some(refused));
+                    operation.cancel();
+                }
             });
             let draw = me.clone();
             operation.connect_draw_page(move |operation, context, page| {
@@ -144,7 +172,10 @@ impl Host {
             with(&finish, |host| {
                 host.end_the_print_job();
                 match outcome {
-                    Ok(gtk4::PrintOperationResult::Cancel) => host.say("printing cancelled"),
+                    Ok(gtk4::PrintOperationResult::Cancel) => match held_back.take() {
+                        Some(refused) => host.say(&refused),
+                        None => host.say("printing cancelled"),
+                    },
                     Ok(_) => host.say("the print job was sent"),
                     Err(error) => host.say(&format!("the print job failed: {error}")),
                 }
@@ -194,6 +225,13 @@ impl Host {
                 page_scale: 1.0,
             })));
         }
+    }
+
+    /// ADR 4337 point 5 for this window's job: the losses on `pages` counted and the reader's
+    /// `--print-losses=` applied, by the one decision every print route asks
+    /// ([`viewer_host::printing::hold`], ADR 4797).
+    pub(super) fn hold_the_job(&self, pages: Vec<usize>) -> viewer_host::printing::Held {
+        viewer_host::printing::hold(&self.state.viewer, pages, self.state.print_losses)
     }
 
     /// Starts drawing one page of the job, on a thread of its own, for the print context.
@@ -342,6 +380,64 @@ impl Host {
         drawing.stop();
         true
     }
+}
+
+/// What a job says where its losses could not be counted because the host was busy.
+const PRINT_NOT_COUNTED: &str = "nothing was printed: the window was busy, so the marks this job \
+                                 would leave out could not be counted before it was sent";
+
+/// The pages, zero-based, the dialogue's settings name: its ranges where it chose ranges, and
+/// otherwise every page — a superset where it chose the current page or a selection, so that
+/// a loss is never missed by the count (ADR 4797).
+pub(super) fn pages_to_print(operation: &gtk4::PrintOperation, pages: usize) -> Vec<usize> {
+    let Some(settings) = operation.print_settings() else {
+        return (0..pages).collect();
+    };
+    if settings.print_pages() != gtk4::PrintPages::Ranges {
+        return (0..pages).collect();
+    }
+    let mut chosen: Vec<usize> = settings
+        .page_ranges()
+        .iter()
+        .flat_map(|range| {
+            let first = usize::try_from(range.start()).unwrap_or_default();
+            let last = usize::try_from(range.end()).unwrap_or_default();
+            first..=last.min(pages.saturating_sub(1))
+        })
+        .collect();
+    chosen.sort_unstable();
+    chosen.dedup();
+    chosen
+}
+
+/// [`viewer_host::printing::Held::Ask`]'s question, put now and answered before this returns:
+/// GTK draws the first page as soon as `begin-print` returns, so the job waits in a loop of its
+/// own while the person reads it — the turn `gtk_print_operation_run` itself takes for its
+/// dialogue. A window that could not be put, because the host was busy, answers no.
+fn answered_now(
+    me: &std::rc::Weak<std::cell::RefCell<Host>>,
+    question: &viewer_host::Question,
+) -> bool {
+    let answer = Rc::new(std::cell::Cell::new(None));
+    let turning = glib::MainLoop::new(None, false);
+    let mut put = false;
+    with(me, |host| {
+        let said = Rc::clone(&answer);
+        let over = turning.clone();
+        host.put_a_question(
+            viewer_host::printing::PRINT_LOSSES_TITLE,
+            question,
+            Rc::new(move |_, proceed| {
+                said.set(Some(proceed));
+                over.quit();
+            }),
+        );
+        put = true;
+    });
+    if put && answer.get().is_none() {
+        turning.run();
+    }
+    answer.get().unwrap_or(false)
 }
 
 /// §12.2's Table 147, as the settings a `GtkPrintOperation` opens its dialogue on.

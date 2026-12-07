@@ -47,6 +47,7 @@ fn a_named_directorys_refusal_is_said_in_the_window() {
             media_files: viewer_host::MediaFiles::Refuse,
             import_data: viewer_host::ImportedData::Ask,
             full_screen: viewer_host::FullScreen::Ask,
+            print_losses: viewer_host::printing::PrintLosses::Ask,
         },
         ReaderWords {
             trust_anchors: Some(directory.clone()),
