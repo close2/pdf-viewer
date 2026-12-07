@@ -1036,6 +1036,10 @@ pub struct PrintPage {
     /// codestream (ADR 4493): what a spool asked to pass a JPEG through reads, after it has
     /// decoded the codestream once more and found the same samples.
     pub images: std::sync::Arc<[pdf_render::ImageMark]>,
+    /// Which paths, not glyphs, the interpretation filled with a tiling pattern, and what each
+    /// tiling expanded (ADR 5031): what lets a spool that states brushes, such as `print_job`'s
+    /// XPS, write the region as the path filled with a tiled brush rather than as its tiles.
+    pub tiled_fills: std::sync::Arc<[pdf_render::TiledFill]>,
     /// How many glyphs the interpretation painted that [`Self::glyphs`] does not name, by why
     /// (ADR 4495): a spool that states text says how much of the page's text it could not.
     pub unmarked_glyphs: pdf_render::UnmarkedGlyphs,

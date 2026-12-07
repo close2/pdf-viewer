@@ -321,6 +321,7 @@ fn print_page(open: &Open, index: usize, sheet: crate::Sheet) -> Option<crate::P
         .collect();
     let glyphs = Arc::from(read.interpretation.glyph_marks);
     let images = Arc::from(read.interpretation.image_marks);
+    let tiled_fills = Arc::from(read.interpretation.tiled_fills);
     let unmarked_glyphs = read.interpretation.unmarked_glyphs;
     let colours = Arc::from(read.interpretation.colour_marks);
     let colours_in_srgb = read.interpretation.colours_in_srgb;
@@ -346,6 +347,7 @@ fn print_page(open: &Open, index: usize, sheet: crate::Sheet) -> Option<crate::P
         list,
         glyphs,
         images,
+        tiled_fills,
         unmarked_glyphs,
         colours,
         colours_in_srgb,

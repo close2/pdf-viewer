@@ -52,7 +52,7 @@ use pdf_render::{Command, FillRule, GlyphMark, Paint, Transform};
 use super::font::{self, FontGlyph};
 use super::markup::matrix;
 use super::names;
-use super::tiles::TiledGlyph;
+use super::tiles::TiledRegion;
 
 /// How far, in device pixels at the job's resolution, the origin a reader computes for a glyph of
 /// a run may lie from the list's: a ten-thousandth of a pixel moves an edge pixel's coverage by
@@ -105,8 +105,9 @@ pub(crate) struct PageGlyphs {
     /// Marks named, and those the font refused.
     pub(crate) named: usize,
     pub(crate) refused: Vec<GlyphAsPath>,
-    /// The glyphs filled with a tiling pattern, in the order they were filled (ADR 4981).
-    pub(crate) tiled: Vec<TiledGlyph>,
+    /// The glyphs (ADR 4981) and the other paths (ADR 5031) filled with a tiling pattern, in the
+    /// order of the first command of their tiles.
+    pub(crate) tiled: Vec<TiledRegion>,
 }
 
 fn key(outline: &Arc<pdf_render::Path>, transform: Transform) -> (usize, [u32; 6]) {
@@ -145,10 +146,29 @@ impl PageGlyphs {
 
     /// The glyph a tiled glyph's mark stands for, taken from the table: no command fills its
     /// outline, so it is found by the mark's own outline and transform (ADR 4981).
-    pub(crate) fn tiled_glyph_of(&mut self, tiled: &TiledGlyph) -> Option<GlyphUse> {
+    pub(crate) fn tiled_glyph_of(&mut self, tiled: &TiledRegion) -> Option<GlyphUse> {
+        if !tiled.glyph {
+            return None;
+        }
         self.uses
             .get_mut(&key(&tiled.outline, tiled.transform))?
             .pop_front()
+    }
+}
+
+impl PageGlyphs {
+    /// Adds the page's tiled path fills (ADR 5031) to [`Self::tiled`], which stays in the order of
+    /// the first command of each region's tiles.
+    pub(crate) fn add_tiled_fills(&mut self, fills: &[pdf_render::TiledFill]) {
+        self.tiled.extend(fills.iter().map(|fill| TiledRegion {
+            outline: Arc::clone(&fill.outline),
+            transform: fill.transform,
+            fill_rule: fill.fill_rule,
+            glyph: false,
+            tiling: Arc::clone(&fill.tiling),
+        }));
+        self.tiled
+            .sort_by_key(|region| region.tiling.commands.start);
     }
 }
 
@@ -178,9 +198,11 @@ pub(crate) fn collect(pages: &[&[GlyphMark]]) -> (JobFonts, Vec<PageGlyphs>) {
         };
         for mark in *marks {
             if let Some(tiling) = &mark.tiling {
-                table.tiled.push(TiledGlyph {
+                table.tiled.push(TiledRegion {
                     outline: Arc::clone(&mark.outline),
                     transform: mark.transform,
+                    fill_rule: FillRule::NonZero,
+                    glyph: true,
                     tiling: Arc::clone(tiling),
                 });
             }
@@ -290,6 +312,9 @@ pub(crate) enum RunFill {
     /// [`TRACE_OPACITY`], and each glyph is painted by the `<Path>` its shaded fill is written as,
     /// beside the run (ADRs 4877, 4898).
     Trace,
+    /// No `Fill` attribute: the run's `<Glyphs.Fill>` property element holds a tiled glyph's
+    /// `VisualBrush`, which the writer states after the run's attributes (ADR 5030's probe).
+    Brush,
 }
 
 /// The opacity of a run that carries text its glyphs' paths paint (ADR 4898): 1/512.
@@ -516,6 +541,7 @@ impl Run {
             RunFill::Trace => {
                 let _ = write!(out, " Fill=\"#FF000000\" Opacity=\"{TRACE_OPACITY}\"");
             }
+            RunFill::Brush => {}
         }
         if self.has_text {
             out.push_str(" UnicodeString=\"");

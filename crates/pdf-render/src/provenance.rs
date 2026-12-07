@@ -2,7 +2,8 @@
 //! print job reads to state text as text (ADR 4422 point 2). Beside it, which images were decoded
 //! from a JPEG codestream and what that codestream is ([`ImageMark`], ADR 4493), and how many
 //! glyphs painted without entering the table ([`UnmarkedGlyphs`], ADR 4495). Which glyphs were
-//! filled with a tiling pattern, and what the tiling expanded ([`TilingMark`], ADR 4981). And which solid
+//! filled with a tiling pattern, and what the tiling expanded ([`TilingMark`], ADR 4981), and which
+//! other paths' fills were ([`TiledFill`], ADR 5031). And which solid
 //! colours were an `ICCBased` space's own values, under its own profile ([`ColourMark`], ADRs 4618
 //! and 4619), with how many such colours were not, by why ([`ColoursInSrgb`]).
 //!
@@ -20,7 +21,7 @@
 
 use std::sync::Arc;
 
-use crate::{ClipId, Color, Command, Path, Transform};
+use crate::{ClipId, Color, Command, FillRule, Path, Transform};
 
 /// One glyph a print interpretation filled.
 #[derive(Debug, Clone, PartialEq)]
@@ -81,6 +82,26 @@ pub struct TilingMark {
     /// Table 74's `/BBox` in pattern space, `None` where the pattern stated none (and its cell was
     /// then not clipped).
     pub bbox: Option<[f32; 4]>,
+}
+
+/// One path, not a glyph, whose fill (ISO 32000-2 §8.5.3.3) a print interpretation painted with a
+/// tiling pattern (§8.7.3), and what the tiling expanded (ADR 5031): the record [`TilingMark`] is
+/// to a glyph's mark, for a print job to state the region as the path filled with a tiled brush.
+///
+/// Named by identity as [`GlyphMark`] is: the outline is the very `Arc` the interpretation shared
+/// between the fill and any stroke of the same operator, and no command fills it — the region is
+/// the clip [`TilingMark::region_clip`] names, which is the outline under [`Self::transform`] and
+/// [`Self::fill_rule`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct TiledFill {
+    /// The path the fill painted.
+    pub outline: Arc<Path>,
+    /// The path's transform, user space to the list's space.
+    pub transform: Transform,
+    /// §8.5.3.3's rule the fill was painted under.
+    pub fill_rule: FillRule,
+    /// What the tiling expanded.
+    pub tiling: Arc<TilingMark>,
 }
 
 /// One image a print interpretation drew from a `DCTDecode` codestream (ISO 32000-2 §7.4.8): the

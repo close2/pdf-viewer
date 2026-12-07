@@ -97,6 +97,7 @@ fn round_trip(list: &DisplayList, marks: &[GlyphMark]) -> (Written, ReadPage) {
             list,
             target,
             glyphs: marks,
+            tiled_fills: &[],
             images: &[],
             colours: &[],
         }],

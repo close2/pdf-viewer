@@ -90,6 +90,7 @@ fn written(pages: &[&DisplayList]) -> Written {
             list,
             target: target(list),
             glyphs: &[],
+            tiled_fills: &[],
             images: &[],
             colours: &[],
         })
@@ -495,6 +496,7 @@ fn glyphs_filled_with_a_shading_pattern_are_runs_that_keep_their_text() {
             list: &list,
             target: target(&list),
             glyphs: &glyphs,
+            tiled_fills: &[],
             images: &[],
             colours: &[],
         };
@@ -620,6 +622,7 @@ fn written_with_glyphs(list: &DisplayList, glyphs: &[pdf_render::GlyphMark]) -> 
         list,
         target: target(list),
         glyphs,
+        tiled_fills: &[],
         images: &[],
         colours: &[],
     };

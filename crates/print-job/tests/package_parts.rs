@@ -59,6 +59,7 @@ fn write(lists: &[&DisplayList]) -> Written {
             target: TargetSpec::for_page(list, 150.0 / 72.0, 1 << 26)
                 .expect("a small page has a target"),
             glyphs: &[],
+            tiled_fills: &[],
             images: &[],
             colours: &[],
         })
@@ -291,6 +292,7 @@ fn to_write<'a>(lists: &[&'a DisplayList]) -> Vec<PageToWrite<'a>> {
             target: TargetSpec::for_page(list, 150.0 / 72.0, 1 << 26)
                 .expect("a small page has a target"),
             glyphs: &[],
+            tiled_fills: &[],
             images: &[],
             colours: &[],
         })

@@ -428,7 +428,7 @@ impl Interpreter<'_> {
             code: at.code.value(),
             advance: show.font.advance(at.code),
             text,
-            tiling: self.glyph_tiling.take().map(std::sync::Arc::new),
+            tiling: self.recorded_tiling.take().map(std::sync::Arc::new),
         });
     }
 

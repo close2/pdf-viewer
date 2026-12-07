@@ -1,6 +1,6 @@
-//! A glyph filled with a tiling pattern (ISO 32000-2 §8.7.3) as the `<Path>` of its outline filled
-//! by a tiled `VisualBrush` of the pattern's cell (ECMA-388 sections 13.3 and 13.4), beside a run
-//! that carries its text (ADRs 4837, 4981 and 4982).
+//! A glyph or another path filled with a tiling pattern (ISO 32000-2 §8.7.3) as the `<Path>` of its
+//! outline filled by a tiled `VisualBrush` of the pattern's cell (ECMA-388 sections 13.3 and 13.4),
+//! a glyph's beside a run that carries its text (ADRs 4837, 4981, 4982 and 5031).
 //!
 //! The interpretation states what it expanded in [`TilingMark`]: the cell as it was drawn once,
 //! before `fold_repeated_marks`, and the lattice it was copied over. This module turns that into the
@@ -20,7 +20,7 @@
 
 use std::sync::Arc;
 
-use pdf_render::{Path, TilingMark, Transform};
+use pdf_render::{FillRule, Path, TilingMark, Transform};
 
 /// The smallest distance, in device pixels, between the two pairs of opposite sides of a tile that
 /// is written as a brush: 2 (ADR 4982).
@@ -39,18 +39,24 @@ pub(crate) const SMALLEST_TILE: f32 = 2.0;
 /// this many keep their tiles, a bound on the markup rather than a clause's.
 const MOST_COPIES: usize = 64;
 
-/// A glyph the side table names as filled with a tiling pattern.
+/// A glyph or a path the side tables name as filled with a tiling pattern: the region the tiling
+/// was cut to, and what it expanded.
 #[derive(Debug, Clone)]
-pub(crate) struct TiledGlyph {
-    /// The glyph's outline, which no command fills.
+pub(crate) struct TiledRegion {
+    /// The glyph's or the path's outline, which no command fills.
     pub(crate) outline: Arc<Path>,
-    /// Glyph space to the list's space.
+    /// The outline's space (glyph space, or the path's user space) to the list's space.
     pub(crate) transform: Transform,
+    /// §8.5.3.3's rule the region is the outline's interior under: a glyph's is non-zero.
+    pub(crate) fill_rule: FillRule,
+    /// Whether the outline is a glyph's, whose text a run carries beside the brush (ADR 4981);
+    /// else a path's, which is the brush's element alone (ADR 5031).
+    pub(crate) glyph: bool,
     /// What the tiling expanded.
     pub(crate) tiling: Arc<TilingMark>,
 }
 
-/// The brush a tiled glyph is written with.
+/// The brush a tiled region is written with.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Brush {
     /// `Viewbox` and `Viewport`: `x, y, width, height` in pattern space.
@@ -62,7 +68,7 @@ pub(crate) struct Brush {
     pub(crate) copies: Vec<Transform>,
 }
 
-/// Why a tiled glyph keeps its tiles.
+/// Why a tiled region keeps its tiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kept {
     /// Point 5: the tile is narrower than [`SMALLEST_TILE`] device pixels.
@@ -72,9 +78,9 @@ pub(crate) enum Kept {
     NotABrush,
 }
 
-/// The brush for `glyph` printed through `to_device` (the list's space to the job's pixels).
-pub(crate) fn brush(glyph: &TiledGlyph, to_device: Transform) -> Result<Brush, Kept> {
-    let tiling = &glyph.tiling;
+/// The brush for `region` printed through `to_device` (the list's space to the job's pixels).
+pub(crate) fn brush(region: &TiledRegion, to_device: Transform) -> Result<Brush, Kept> {
+    let tiling = &region.tiling;
     let (width, height) = (tiling.step.0.abs(), tiling.step.1.abs());
     if !(width.is_normal() && height.is_normal()) {
         return Err(Kept::NotABrush);
@@ -100,7 +106,7 @@ pub(crate) fn brush(glyph: &TiledGlyph, to_device: Transform) -> Result<Brush, K
         return Err(Kept::UnderTheBound);
     }
 
-    let into_element = invert_wide(glyph.transform).ok_or(Kept::NotABrush)?;
+    let into_element = invert_wide(region.transform).ok_or(Kept::NotABrush)?;
     let into_pattern = invert_wide(then_wide(
         Transform::translate(tiling.site.0, tiling.site.1),
         tiling.matrix,

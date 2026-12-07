@@ -1089,6 +1089,7 @@ fn package(
                 list: &page.list,
                 target: page.target?,
                 glyphs: &page.glyphs,
+                tiled_fills: &page.tiled_fills,
                 images: &page.images,
                 colours: &page.colours,
             })
@@ -1108,6 +1109,7 @@ fn package(
             jpeg_passthrough: settings.jpeg_passthrough,
             native_colour: settings.native_colour,
             context_colour_in_runs: settings.context_colour_in_runs,
+            tiled_brush_in_runs: settings.tiled_brush_in_runs,
             raster: settings.raster,
             band_pixels: NonZeroU64::new(viewer_core::MAX_PIXELS),
         },

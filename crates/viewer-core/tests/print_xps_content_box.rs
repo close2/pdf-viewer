@@ -87,6 +87,7 @@ fn printed_page(viewer_preferences: &str) -> String {
             list: &page.list,
             target: page.target.expect("a small page has a target"),
             glyphs: &page.glyphs,
+            tiled_fills: &page.tiled_fills,
             images: &page.images,
             colours: &page.colours,
         }],

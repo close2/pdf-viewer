@@ -39,6 +39,7 @@ fn arguments() -> (String, f32, print_job::xps::Options, Option<Level>) {
         jpeg_passthrough: flags.iter().any(|flag| flag == "--jpeg-passthrough"),
         native_colour: flags.iter().any(|flag| flag == "--native-colour"),
         context_colour_in_runs: false,
+        tiled_brush_in_runs: false,
         raster: false,
         band_pixels: None,
     };
@@ -101,6 +102,7 @@ fn main() {
             list: &page.list,
             target: page.target.expect("the page fits the job's resolution"),
             glyphs: &page.glyphs,
+            tiled_fills: &page.tiled_fills,
             images: &page.images,
             colours: &page.colours,
         })

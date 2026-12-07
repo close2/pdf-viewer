@@ -122,6 +122,13 @@ impl Interpreter<'_> {
             if let (Some(rule), Some(PatternPaint::Tiling(tiling))) =
                 (fill, state.fill_pattern.clone())
             {
+                // ADR 5031: a print job states the tiling as a brush filling the path, from what
+                // this tiling records; a page drawn for the screen, and a path inside a cell whose
+                // commands the enclosing tiling copies, record nothing.
+                self.recorded_tiling = None;
+                self.tiling_to_record = self.view.purpose()
+                    == crate::optional_content::Purpose::Print
+                    && self.tiling_cells_running == 0;
                 cells_composite |= self.tile(
                     &shared,
                     state.transform,
@@ -129,6 +136,14 @@ impl Interpreter<'_> {
                     &tiling,
                     painting,
                 );
+                if let Some(recorded) = self.recorded_tiling.take() {
+                    self.tiled_fills.push(pdf_render::TiledFill {
+                        outline: Arc::clone(&shared),
+                        transform: state.transform,
+                        fill_rule: rule,
+                        tiling: Arc::new(recorded),
+                    });
+                }
             } else if let Some(rule) = fill {
                 self.note_colourants_without_a_plane(&state.fill_space);
                 let transfer = self.mark_transfer(state, Painted::of(state, false));

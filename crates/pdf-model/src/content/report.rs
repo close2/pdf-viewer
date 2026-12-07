@@ -1078,6 +1078,11 @@ pub struct Interpretation {
     /// (ADR 4493; `pdf_render::provenance`): what a print job asked to pass a JPEG through reads.
     /// Recorded under `Purpose::Print` alone, like [`Self::glyph_marks`].
     pub image_marks: Vec<pdf_render::ImageMark>,
+    /// Every path, not a glyph, whose fill this interpretation painted with a tiling pattern
+    /// outside any tiling's cell, with what the tiling expanded (ADR 5031;
+    /// `pdf_render::TiledFill`): what a print job reads to state the region as the path filled with
+    /// a tiled brush. Recorded under `Purpose::Print` alone, like [`Self::glyph_marks`].
+    pub tiled_fills: Vec<pdf_render::TiledFill>,
     /// How many glyphs this interpretation painted without a mark in [`Self::glyph_marks`], by
     /// why (ADR 4495): Type 3 glyphs, stroked glyphs and clip-only glyphs. Counted under
     /// `Purpose::Print` alone, and zero on a page interpreted for the screen.

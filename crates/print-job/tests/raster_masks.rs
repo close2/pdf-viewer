@@ -160,6 +160,7 @@ fn round_trip(list: &DisplayList, target: TargetSpec) -> (Written, ReadBack) {
             list,
             target,
             glyphs: &[],
+            tiled_fills: &[],
             images: &[],
             colours: &[],
         }],

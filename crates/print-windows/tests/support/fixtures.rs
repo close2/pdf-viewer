@@ -256,6 +256,60 @@ pub(crate) fn pattern_text() -> Vec<u8> {
     ])
 }
 
+/// The line [`tiling_text`] sets.
+pub(crate) const TILING_LINE: &str = "Under a tiled brush";
+
+/// [`TILING_LINE`] at 36 points in Helvetica filled with a coloured tiling pattern (§8.7.3.1,
+/// Table 74's `PaintType` 1 and `TilingType` 1): a six-point cell whose `/BBox` is its step, dark red
+/// throughout with a blue square in it, so that every point of each glyph's interior is inked
+/// (§9.3.6's mode 0 fills the glyph with the current colour, here the pattern). The print job writes
+/// each glyph as its outline under the cell's tiled `VisualBrush` beside a run of its text (ADR
+/// 4981), which is what CI's `tiling-text` row prints.
+#[must_use]
+pub(crate) fn tiling_text() -> Vec<u8> {
+    document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+         /Resources << /Font << /F1 4 0 R >> /Pattern << /P 6 0 R >> >> /Contents 5 0 R >>"
+            .to_owned(),
+        HELVETICA.to_owned(),
+        stream(
+            "",
+            &format!("/Pattern cs /P scn BT /F1 36 Tf 72 680 Td ({TILING_LINE}) Tj ET"),
+        ),
+        stream(
+            "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 6 6] \
+             /XStep 6 /YStep 6 /Resources << >>",
+            "0.6 0.1 0.1 rg 0 0 6 6 re f 0.1 0.2 0.7 rg 2 2 2 2 re f",
+        ),
+    ])
+}
+
+/// A ring filled with `f*` (§8.5.3.3.3's even-odd rule, so its inner square is a hole) in
+/// [`tiling_text`]'s coloured tiling pattern, turned by its `/Matrix`: the print job writes the ring
+/// as its path filled with the cell's tiled `VisualBrush` (ADR 5031), which is what CI's
+/// `tiling-fill` row prints.
+#[must_use]
+pub(crate) fn tiling_fill() -> Vec<u8> {
+    document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+         /Resources << /Pattern << /P 5 0 R >> >> /Contents 4 0 R >>"
+            .to_owned(),
+        stream(
+            "",
+            "/Pattern cs /P scn 72 400 400 300 re 222 500 100 100 re f*",
+        ),
+        stream(
+            "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 12 12] \
+             /XStep 12 /YStep 12 /Matrix [1 0.25 -0.25 1 0 0] /Resources << >>",
+            "0.6 0.1 0.1 rg 0 0 12 12 re f 0.1 0.2 0.7 rg 3 3 6 6 re f",
+        ),
+    ])
+}
+
 /// A page whose one annotation cannot be drawn: a `Stamp` with Table 167's Print flag and no
 /// appearance stream, which §12.5.6.12 leaves this reader no artwork to construct (ADR 4337) — a
 /// named loss.

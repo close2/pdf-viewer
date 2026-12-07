@@ -187,6 +187,7 @@ fn read_back(page: &PrintPage) {
             list: &page.list,
             target,
             glyphs: &page.glyphs,
+            tiled_fills: &page.tiled_fills,
             images: &[],
             colours: &[],
         }],

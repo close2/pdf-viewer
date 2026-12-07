@@ -248,6 +248,7 @@ struct Settings {
     jpeg_passthrough: bool,
     native_colour: bool,
     context_colour_in_runs: bool,
+    tiled_brush_in_runs: bool,
     level: Option<Level>,
     wait: Option<Duration>,
     output: Output,
@@ -431,6 +432,16 @@ impl PrintJob {
     /// run so that the printed PDF says where its colour is lost (ADR 4745).
     pub fn set_context_colour_in_runs(&mut self, keep: bool) {
         self.settings.context_colour_in_runs = keep;
+    }
+
+    /// Whether a glyph filled with a tiling pattern is a run of its own whose `Fill` is the tiling's
+    /// brush, with no path and no trace run beside it
+    /// ([`print_job::xps::Options::tiled_brush_in_runs`]). No option of `quorra-print` and no
+    /// setter of the C ABI reaches it: it is the `tiled_run_probe` example's, which prints such a
+    /// run so that the printed PDF says whether the consumer painted the brush and kept the text
+    /// (ADR 5030).
+    pub fn set_tiled_brush_in_runs(&mut self, probe: bool) {
+        self.settings.tiled_brush_in_runs = probe;
     }
 
     /// The reader's level for Table 22's bits 3 and 12 and for ADR 4337's losses; `None` where

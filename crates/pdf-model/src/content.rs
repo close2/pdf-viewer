@@ -1735,9 +1735,11 @@ impl<'a> Interpreter<'a> {
             word_gaps: text::WordGaps::default(),
             text_layer: Vec::new(),
             glyph_marks: Vec::new(),
-            tiling_for_a_glyph: false,
-            glyph_tiling: None,
+            tiling_to_record: false,
+            recorded_tiling: None,
+            tiling_cells_running: 0,
             image_marks: Vec::new(),
+            tiled_fills: Vec::new(),
             unmarked_glyphs: pdf_render::UnmarkedGlyphs::default(),
             colour_marks: Vec::new(),
             colours_in_srgb: pdf_render::ColoursInSrgb::default(),
@@ -1890,9 +1892,10 @@ impl<'a> Interpreter<'a> {
             one_colour: _,
             // Empty at every seam a checkpoint is taken at, because nothing nested is running.
             chain: _,
-            // One glyph's, set before its fill and taken by its mark, so no seam falls inside it.
-            tiling_for_a_glyph: _,
-            glyph_tiling: _,
+            // One fill's, set before it tiles and taken by its mark, so no seam falls inside it.
+            tiling_to_record: _,
+            recorded_tiling: _,
+            tiling_cells_running: _,
             descriptions_running: _,
             // Accumulated: the tail of every one of these is what the annotation pass appends.
             list,
@@ -1927,6 +1930,7 @@ impl<'a> Interpreter<'a> {
             text_layer,
             glyph_marks,
             image_marks,
+            tiled_fills,
             unmarked_glyphs,
             colour_marks,
             colours_in_srgb,
@@ -1994,6 +1998,7 @@ impl<'a> Interpreter<'a> {
             text_layer: text_layer.clone(),
             glyph_marks: glyph_marks.clone(),
             image_marks: image_marks.clone(),
+            tiled_fills: tiled_fills.clone(),
             unmarked_glyphs: *unmarked_glyphs,
             colour_marks: colour_marks.clone(),
             colours_in_srgb: *colours_in_srgb,
@@ -2061,6 +2066,7 @@ impl<'a> Interpreter<'a> {
             text_layer,
             glyph_marks,
             image_marks,
+            tiled_fills,
             unmarked_glyphs,
             colour_marks,
             colours_in_srgb,
@@ -2114,6 +2120,7 @@ impl<'a> Interpreter<'a> {
         self.text_layer = text_layer;
         self.glyph_marks = glyph_marks;
         self.image_marks = image_marks;
+        self.tiled_fills = tiled_fills;
         self.unmarked_glyphs = unmarked_glyphs;
         self.colour_marks = colour_marks;
         self.colours_in_srgb = colours_in_srgb;
@@ -2232,6 +2239,8 @@ struct Checkpoint {
     glyph_marks: Vec<pdf_render::GlyphMark>,
     /// See [`Interpretation::image_marks`].
     image_marks: Vec<pdf_render::ImageMark>,
+    /// See [`Interpretation::tiled_fills`].
+    tiled_fills: Vec<pdf_render::TiledFill>,
     /// See [`Interpretation::unmarked_glyphs`].
     unmarked_glyphs: pdf_render::UnmarkedGlyphs,
     /// See [`Interpretation::colour_marks`].
@@ -2855,6 +2864,7 @@ fn finished(document: &Document, mut interpreter: Interpreter<'_>) -> Interpreta
         text_layer: interpreter.text_layer,
         glyph_marks: interpreter.glyph_marks,
         image_marks: interpreter.image_marks,
+        tiled_fills: interpreter.tiled_fills,
         unmarked_glyphs: interpreter.unmarked_glyphs,
         colour_marks: interpreter.colour_marks,
         colours_in_srgb: interpreter.colours_in_srgb,
@@ -3446,13 +3456,21 @@ struct Interpreter<'a> {
     text_layer: Vec<Placed>,
     /// See [`Interpretation::glyph_marks`]: pushed under `Purpose::Print` alone.
     glyph_marks: Vec<pdf_render::GlyphMark>,
-    /// Set under `Purpose::Print` alone by a glyph's fill just before it tiles, and taken by the
-    /// first [`Interpreter::tile`] that runs, so that a tiling inside that cell records nothing.
-    tiling_for_a_glyph: bool,
-    /// What that tiling expanded, for the glyph's mark to carry (ADR 4981).
-    glyph_tiling: Option<pdf_render::TilingMark>,
+    /// Set under `Purpose::Print` alone by a glyph's fill (ADR 4981) or another path's fill (ADR
+    /// 5031) just before it tiles, and taken by the first [`Interpreter::tile`] that runs, so that
+    /// a tiling inside that cell records nothing.
+    tiling_to_record: bool,
+    /// What that tiling expanded, for the glyph's mark or the path's [`pdf_render::TiledFill`] to
+    /// carry.
+    recorded_tiling: Option<pdf_render::TilingMark>,
+    /// How many tiling cells are being interpreted: a path filled inside one records nothing,
+    /// since the commands it would name are the cell's, which the tiling copies and folds after
+    /// the record is taken (ADR 5031).
+    tiling_cells_running: usize,
     /// See [`Interpretation::image_marks`]: pushed under `Purpose::Print` alone.
     image_marks: Vec<pdf_render::ImageMark>,
+    /// See [`Interpretation::tiled_fills`]: pushed under `Purpose::Print` alone.
+    tiled_fills: Vec<pdf_render::TiledFill>,
     /// See [`Interpretation::unmarked_glyphs`]: counted under `Purpose::Print` alone.
     unmarked_glyphs: pdf_render::UnmarkedGlyphs,
     /// See [`Interpretation::colour_marks`]: pushed under `Purpose::Print` alone.

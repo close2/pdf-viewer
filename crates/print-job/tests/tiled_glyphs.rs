@@ -161,16 +161,26 @@ fn target(list: &DisplayList, dpi: f32) -> TargetSpec {
 }
 
 fn written(list: &DisplayList, glyphs: &[GlyphMark], dpi: f32) -> Written {
+    written_with(list, glyphs, dpi, xps::Options::default())
+}
+
+fn written_with(
+    list: &DisplayList,
+    glyphs: &[GlyphMark],
+    dpi: f32,
+    options: xps::Options,
+) -> Written {
     xps::write(
         &[PageToWrite {
             list,
             target: target(list, dpi),
             glyphs,
+            tiled_fills: &[],
             images: &[],
             colours: &[],
         }],
         &Ticket::default(),
-        &xps::Options::default(),
+        &options,
     )
     .expect("the job writes")
 }
@@ -337,4 +347,50 @@ fn a_tile_under_the_bound_keeps_its_tiles_and_says_so() {
     let read = xps::read(&written.package, &Limits::default()).expect("the package reads");
     let compared = check::read_back(&list, &read[0], target(&list, 72.0)).expect("both draw");
     assert!(compared.within_bound(), "{compared:?}");
+}
+
+/// ADR 5030's probe: under [`xps::Options::tiled_brush_in_runs`] each tiled glyph is a run of its
+/// own whose `Glyphs.Fill` is the tiling's brush (ECMA-388 sections 12.1 and 13.4), with no `<Path>`
+/// filled by the brush and no trace run; the runs read back as the line's text, and the reader,
+/// filling each glyph's outline with the brush, draws the page within `check::PLACED_BOUND`.
+#[test]
+fn the_probe_writes_each_tiled_glyph_as_a_run_filled_with_its_brush() {
+    let pattern = Pattern {
+        matrix: Transform::new(0.8, 0.3, -0.3, 0.8, 3.0, 5.0),
+        step: (6.0, 6.0),
+        bbox: [0.0, 0.0, 6.0, 6.0],
+        marks: vec![(dot(1.5, 1.5, 1.0), RED), (dot(4.0, 4.2, 1.2), BLUE)],
+    };
+    let text = "Tiled";
+    let (list, glyphs) = tiled_line(&pattern, text, (20.0, 30.0, 40.0));
+    let options = xps::Options {
+        tiled_brush_in_runs: true,
+        ..xps::Options::default()
+    };
+    let written = written_with(&list, &glyphs, 150.0, options);
+    assert!(written.fallbacks.is_empty(), "{:?}", written.fallbacks);
+    assert_eq!(written.glyphs.in_runs, text.len(), "{:?}", written.glyphs);
+    let markup = page_markup(&written.package);
+    assert_eq!(
+        markup.matches("<Glyphs.Fill><VisualBrush").count(),
+        text.len(),
+        "one run a glyph, filled with its brush"
+    );
+    assert!(
+        !markup.contains("<Path.Fill><VisualBrush"),
+        "no path paints it"
+    );
+    assert!(!markup.contains("Opacity=\"0.001953125\""), "no trace run");
+    let pages =
+        xps::read_pages(&written.package, &Limits::default()).expect("the package reads back");
+    let read_text: String = pages[0]
+        .glyphs
+        .iter()
+        .map(|glyph| glyph.text.as_str())
+        .collect();
+    assert_eq!(read_text, text, "the runs carry the line's text");
+    let read = xps::read(&written.package, &Limits::default()).expect("the package reads");
+    let compared = check::read_back(&list, &read[0], target(&list, 150.0)).expect("both draw");
+    assert!(compared.within_placed_bound(), "{compared:?}");
+    assert!(compared.keeps_every_placed_mark(), "{compared:?}");
 }

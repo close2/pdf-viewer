@@ -217,6 +217,7 @@ fn agree(replaced: &Interpretation, whole: &Interpretation, index: usize, at: Op
         text_layer,
         glyph_marks,
         image_marks,
+        tiled_fills,
         unmarked_glyphs,
         colour_marks,
         colours_in_srgb,
@@ -290,6 +291,10 @@ fn agree(replaced: &Interpretation, whole: &Interpretation, index: usize, at: Op
     assert_eq!(
         image_marks, &whole.image_marks,
         "the codestreams a print job may pass through, {where_}"
+    );
+    assert_eq!(
+        tiled_fills, &whole.tiled_fills,
+        "the tiled fills a print job writes as brushes, {where_}"
     );
     assert_eq!(
         unmarked_glyphs, &whole.unmarked_glyphs,

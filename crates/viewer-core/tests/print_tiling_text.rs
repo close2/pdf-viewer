@@ -31,7 +31,16 @@ const LINE: &str = "Tiled";
 /// `pattern` and `cell`, selected by `select` (`/Pattern cs /P scn`, or with a colour for an
 /// uncoloured pattern).
 fn document(pattern: &str, cell: &str, select: &str) -> Vec<u8> {
-    let content = format!("{select} BT /F1 48 Tf 40 120 Td ({LINE}) Tj ET").into_bytes();
+    document_of(
+        &format!("{select} BT /F1 48 Tf 40 120 Td ({LINE}) Tj ET"),
+        pattern,
+        cell,
+    )
+}
+
+/// One page whose content is `content`, with the pattern `/P` of `pattern`'s entries and `cell`.
+fn document_of(content: &str, pattern: &str, cell: &str) -> Vec<u8> {
+    let content = content.as_bytes().to_vec();
     let stream = |dictionary: &str, data: &[u8]| {
         let mut out = format!("<< {dictionary} /Length {} >>\nstream\n", data.len()).into_bytes();
         out.extend_from_slice(data);
@@ -133,6 +142,7 @@ fn keeps_its_text(bytes: Vec<u8>) {
             list: &page.list,
             target,
             glyphs: &page.glyphs,
+            tiled_fills: &page.tiled_fills,
             images: &page.images,
             colours: &[],
         }],
@@ -191,4 +201,52 @@ fn text_in_a_tiling_with_gaps_prints_as_text_under_its_brush() {
         "0.2 0.3 0.8 rg 1 1 2 2 re f",
         "/Pattern cs /P scn",
     ));
+}
+
+/// A ring filled with `f*` in a coloured tiling (ADR 5031): the page interpreted for paper records
+/// the path's tiling, the job writes it as the path filled with the tiling's brush — a package other
+/// than the one its tiles make — and both read back within the bounds of what each placed.
+#[test]
+fn a_path_filled_with_a_tiling_prints_as_the_path_under_its_brush() {
+    let page = printed(document_of(
+        "/Pattern cs /P scn 40 40 200 100 re 100 70 60 40 re f*",
+        "/PaintType 1 /TilingType 1 /BBox [0 0 6 6] /XStep 6 /YStep 6 \
+         /Matrix [1 0.25 -0.25 1 3 2] /Resources << >>",
+        "0.8 0.1 0.1 rg 1 1 2 2 re f 0.1 0.2 0.7 rg 3.5 3.2 1.6 1.8 re f",
+    ));
+    assert_eq!(page.tiled_fills.len(), 1, "the path records its tiling");
+    let target = page.target.expect("the page fits the job's resolution");
+    let write = |tiled_fills: &[pdf_render::TiledFill]| {
+        print_job::xps::write(
+            &[PageToWrite {
+                list: &page.list,
+                target,
+                glyphs: &page.glyphs,
+                tiled_fills,
+                images: &page.images,
+                colours: &[],
+            }],
+            &print_job::ticket::Ticket::default(),
+            &Options::default(),
+        )
+        .expect("the page writes")
+    };
+    let brushed = write(&page.tiled_fills);
+    let tiles = write(&[]);
+    assert!(brushed.fallbacks.is_empty(), "{:?}", brushed.fallbacks);
+    assert_ne!(
+        brushed.package, tiles.package,
+        "the record is what is written"
+    );
+    assert!(
+        brushed.package.len() < tiles.package.len(),
+        "one cell a brush, where the tiles are every copy"
+    );
+    let read =
+        print_job::xps::read(&brushed.package, &Limits::default()).expect("the package reads");
+    let compared =
+        print_job::check::read_back(&page.list, &read[0], target).expect("both pages draw");
+    assert!(compared.within_placed_bound(), "{compared:?}");
+    assert!(compared.keeps_every_placed_mark(), "{compared:?}");
+    assert!(compared.inked > 0, "the ring drew");
 }

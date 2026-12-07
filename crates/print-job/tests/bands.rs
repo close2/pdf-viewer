@@ -140,6 +140,7 @@ fn written(list: &DisplayList, raster: bool, band_pixels: Option<NonZeroU64>) ->
             list,
             target: target(list),
             glyphs: &[],
+            tiled_fills: &[],
             images: &[],
             colours: &[],
         }],

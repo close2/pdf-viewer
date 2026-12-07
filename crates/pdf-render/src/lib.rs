@@ -98,7 +98,9 @@ pub use paint::{
 };
 pub use press_conversion::{InkCube, PressConversion, split as split_onto_press};
 pub use program::{ProgramOperator, ProgramRange, ProgramStep, ShadingProgram};
-pub use provenance::{ColourMark, ColoursInSrgb, GlyphMark, ImageMark, TilingMark, UnmarkedGlyphs};
+pub use provenance::{
+    ColourMark, ColoursInSrgb, GlyphMark, ImageMark, TiledFill, TilingMark, UnmarkedGlyphs,
+};
 pub use reach::MarkBounds;
 pub use repeat::{Cell, Mark, Repeats, Tiles, repeated_subpaths, without_subpaths};
 pub use selection::{Indexed, Selection, Window};

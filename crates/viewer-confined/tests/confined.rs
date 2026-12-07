@@ -3757,6 +3757,7 @@ fn a_confined_print_writes_its_glyphs_as_runs_as_a_print_here_does() {
                 list,
                 target,
                 glyphs,
+                tiled_fills: &[],
                 images,
                 colours: &[],
             }],

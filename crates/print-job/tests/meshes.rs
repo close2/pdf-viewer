@@ -115,6 +115,7 @@ fn written(list: &DisplayList) -> Written {
             list,
             target: target(list),
             glyphs: &[],
+            tiled_fills: &[],
             images: &[],
             colours: &[],
         }],

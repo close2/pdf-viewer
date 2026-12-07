@@ -69,7 +69,7 @@ use super::names;
 use super::native::{self, ColourAsSrgb, ColoursSent, PageColours, ProfileParts};
 use super::passthrough::{ImageAsPng, ImagesPassed, Passed, Verdicts};
 use super::runs::{self, GlyphAsPath, GlyphsAsPaths, PageGlyphs, Run, RunFill};
-use super::tiles::{self, Kept, TiledGlyph};
+use super::tiles::{self, Kept, TiledRegion};
 use super::zip::{self, Entry, ZipError};
 use crate::ticket::Ticket;
 
@@ -87,6 +87,11 @@ pub struct PageToWrite<'a> {
     /// its outline under the tiling's brush beside a run of its text (ADR 4981). Empty for a list
     /// whose glyphs are to stay paths.
     pub glyphs: &'a [pdf_render::GlyphMark],
+    /// Which of the list's paths, not glyphs, were filled with a tiling pattern, and what each
+    /// tiling expanded (ADR 5031): each is written as the path filled with the tiling's brush where
+    /// what it records is what the list holds, as a tiled glyph's outline is. Empty for a list
+    /// whose tilings are to stay tiles.
+    pub tiled_fills: &'a [pdf_render::TiledFill],
     /// Which of the list's images were decoded from a `DCTDecode` codestream, and that codestream
     /// (ADR 4493): read only where [`Options::jpeg_passthrough`] asks. Empty for a list whose
     /// images are all to be PNG.
@@ -120,6 +125,13 @@ pub struct Options {
     /// to read back where its colour is lost (`print-windows`' `glyph_run_probe` example, ADR
     /// 4745), and for a consumer a printed PDF shows prints one.
     pub context_colour_in_runs: bool,
+    /// Write a glyph filled with a tiling pattern as a `<Glyphs>` run of its own whose `Fill` is
+    /// the tiling's `VisualBrush` (ECMA-388 sections 12.1 and 13.4), with no `<Path>` of its
+    /// outline and no trace run beside it (ADR 5030). Off by default, and no command line sets it:
+    /// it exists for the probe that prints such a run to read back whether a consumer paints a
+    /// run's brush (`print-windows`' `tiled_run_probe` example), so that whether ADR 4898's trace
+    /// can be dropped for tiled glyphs is decided on what a printed PDF shows.
+    pub tiled_brush_in_runs: bool,
     /// Write every page as one raster of the oracle's drawing of it, [`Construct::Asked`]: RFC
     /// 0017 section 4.2's `--raster`, which only a person's request turns on (ADR 4975). Off by
     /// default: the owner's `A1762` prefers XPS's own constructs, a raster being "only a fallback,
@@ -491,7 +503,10 @@ pub fn write_sheets(
     let mut document = format!("<FixedDocument xmlns=\"{}\">", names::NAMESPACE);
     let mut images = ImageParts::default();
     let marks: Vec<&[pdf_render::GlyphMark]> = pages.iter().map(|page| page.glyphs).collect();
-    let (fonts, tables) = runs::collect(&marks);
+    let (fonts, mut tables) = runs::collect(&marks);
+    for (table, page) in tables.iter_mut().zip(pages) {
+        table.add_tiled_fills(page.tiled_fills);
+    }
     let mut tables: Vec<Option<PageGlyphs>> = tables.into_iter().map(Some).collect();
     let mut glyphs = GlyphsAsPaths::default();
     let mut fonts_used = BTreeSet::new();
@@ -1034,9 +1049,9 @@ enum Item {
         construct: Construct,
         pixels: [u32; 4],
     },
-    /// The tiles of the side table's tiled glyph `glyph` as the glyph's outline filled with the
-    /// pattern's brush beside a run of its text (ADR 4981).
-    Tiled { glyph: usize },
+    /// The tiles of the side table's tiled region `place` as its outline filled with the
+    /// pattern's brush, a glyph's beside a run of its text (ADRs 4981 and 5031).
+    Tiled { place: usize },
 }
 
 /// A geometry the page states once in its resource dictionary.
@@ -1102,6 +1117,8 @@ struct PageWriter<'a> {
     composed: usize,
     /// [`Options::context_colour_in_runs`].
     context_colour_in_runs: bool,
+    /// [`Options::tiled_brush_in_runs`].
+    tiled_brush_in_runs: bool,
     /// The page's transfer, where it is one affine map every colour written is taken through
     /// (`classify::affine_transfer`, ADR 4965).
     transfer: Option<classify::AffineTransfer>,
@@ -1121,6 +1138,7 @@ impl<'a> PageWriter<'a> {
     ) -> Result<WrittenPage, WriteError> {
         let Options {
             context_colour_in_runs,
+            tiled_brush_in_runs,
             raster,
             band_pixels,
             ..
@@ -1164,6 +1182,7 @@ impl<'a> PageWriter<'a> {
             as_srgb: Vec::new(),
             composed: 0,
             context_colour_in_runs,
+            tiled_brush_in_runs,
             transfer: classify::affine_transfer(page.list, &page.target),
             band_pixels,
         };
@@ -1324,8 +1343,8 @@ impl<'a> PageWriter<'a> {
             if through.is_some_and(|last| index <= last) {
                 continue;
             }
-            if let Some(&(last, glyph)) = tiled.get(&index) {
-                plan.push(Item::Tiled { glyph });
+            if let Some(&(last, place)) = tiled.get(&index) {
+                plan.push(Item::Tiled { place });
                 through = Some(last);
                 continue;
             }
@@ -1405,8 +1424,8 @@ impl<'a> PageWriter<'a> {
             {
                 self.count_geometry(command);
             }
-            if let Item::Tiled { glyph, .. } = item
-                && let Some(tiled) = self.table.tiled.get(*glyph).cloned()
+            if let Item::Tiled { place } = item
+                && let Some(tiled) = self.table.tiled.get(*place).cloned()
                 && let Ok(brush) = tiles::brush(&tiled, self.target.transform)
             {
                 for _ in &brush.copies {
@@ -1435,7 +1454,7 @@ impl<'a> PageWriter<'a> {
                     self.close_clips(&mut stack, 0);
                     self.region(*last, *construct, *pixels, false)?;
                 }
-                Item::Tiled { glyph, .. } => self.tiled_glyph(*glyph, &mut stack)?,
+                Item::Tiled { place } => self.tiled_region(*place, &mut stack)?,
             }
         }
         self.close_clips(&mut stack, 0);
@@ -1733,11 +1752,12 @@ impl<'a> PageWriter<'a> {
         Ok(())
     }
 
-    /// The side table's tiled glyphs this page writes as brushes, by the first command of their
-    /// tiles: the last of those commands and the glyph's place in the table; and why each glyph
-    /// under section 18.7.1's bound keeps its tiles (ADRs 4981, 4982).
+    /// The side tables' tiled regions this page writes as brushes, by the first command of their
+    /// tiles: the last of those commands and the region's place in the table; and why each glyph
+    /// under section 18.7.1's bound keeps its tiles (ADRs 4981, 4982, 5031). A path under the bound
+    /// keeps its tiles unsaid, since no text rides on it and the tiles are the oracle's drawing.
     ///
-    /// A glyph is taken only where what the interpretation recorded is what the list holds: its
+    /// A region is taken only where what the interpretation recorded is what the list holds: its
     /// commands, the tiles and nothing else, all inside the clip it names, none masked, and its cell's
     /// commands as many canvases deep as section 18.2 allows inside a brush, none of them a region.
     /// Anything else keeps the tiles, which are still the oracle's drawing.
@@ -1786,17 +1806,19 @@ impl<'a> PageWriter<'a> {
                         );
                     }
                 }
-                Err(Kept::UnderTheBound) => kept.push(GlyphAsPath::TileUnderTheBound),
-                Err(Kept::NotABrush) => {}
+                Err(Kept::UnderTheBound) if tiled.glyph => {
+                    kept.push(GlyphAsPath::TileUnderTheBound);
+                }
+                Err(Kept::UnderTheBound | Kept::NotABrush) => {}
             }
         }
         (taken, kept)
     }
 
-    /// A tiled glyph: its outline filled with the brush of its tiling (ECMA-388 sections 13.3 and
-    /// 13.4) and its text in a run, as a shaded glyph's is (ADRs 4877, 4898, 4981). The run joins
-    /// the line's other glyphs where [`Self::command`] would join them.
-    fn tiled_glyph(&mut self, place: usize, stack: &mut Vec<Link>) -> Result<(), WriteError> {
+    /// A tiled region: its outline filled with the brush of its tiling (ECMA-388 sections 13.3 and
+    /// 13.4), and a glyph's text in a run, as a shaded glyph's is (ADRs 4877, 4898, 4981, 5031). The
+    /// run joins the line's other glyphs where [`Self::command`] would join them.
+    fn tiled_region(&mut self, place: usize, stack: &mut Vec<Link>) -> Result<(), WriteError> {
         let index = self.index;
         let inconsistent = || WriteError::Inconsistent(index);
         let tiled = self
@@ -1823,7 +1845,26 @@ impl<'a> PageWriter<'a> {
             mask: None,
             blend: pdf_render::BlendMode::Normal,
         };
+        if !tiled.glyph {
+            self.flush_run();
+            self.open_chain(stack, &chain)?;
+            return self.tiled_element(&tiled, &brush);
+        }
         let glyph = self.table.tiled_glyph_of(&tiled);
+        if self.tiled_brush_in_runs
+            && let Some(glyph) = glyph.clone()
+            && let Some(run) = Run::start(glyph, &fill, RunFill::Brush, 1.0)
+            && let Some(space) = run.space()
+            && let Some(into_run) = tiles::invert_wide(space)
+        {
+            self.flush_run();
+            self.open_chain(stack, &chain)?;
+            let in_run = tiles::Brush {
+                transform: tiles::then_wide(tiled.tiling.matrix, into_run),
+                ..brush
+            };
+            return self.tiled_run(&tiled, &run, &in_run);
+        }
         let scale = f64::from(self.target.transform.max_stretch());
         if let Some(glyph) = glyph.as_ref()
             && stack.as_slice() == chain.as_slice()
@@ -1835,16 +1876,7 @@ impl<'a> PageWriter<'a> {
             return self.tiled_element(&tiled, &brush);
         }
         self.flush_run();
-        let shared = stack
-            .iter()
-            .zip(&chain)
-            .take_while(|(open, wanted)| open == wanted)
-            .count();
-        self.close_clips(stack, shared);
-        for link in chain.iter().skip(shared) {
-            self.open_clip(link.written)?;
-            stack.push(*link);
-        }
+        self.open_chain(stack, &chain)?;
         if let Some(glyph) = glyph
             && runs::run_space(tiled.transform).is_some()
         {
@@ -1853,29 +1885,82 @@ impl<'a> PageWriter<'a> {
         self.tiled_element(&tiled, &brush)
     }
 
-    /// The `<Path>` of a tiled glyph's outline filled with its `VisualBrush`: `Viewbox` =
-    /// `Viewport` = the cell, `TileMode="Tile"`, and a `Visual` holding each copy of the cell's
-    /// commands that reaches the tile, each under its own `/BBox` clip (`tiles`, ADR 4837's points
-    /// 1 to 4).
+    /// Closes the clips of `stack` past what it shares with `chain` and opens the rest of `chain`.
+    fn open_chain(&mut self, stack: &mut Vec<Link>, chain: &[Link]) -> Result<(), WriteError> {
+        let shared = stack
+            .iter()
+            .zip(chain)
+            .take_while(|(open, wanted)| open == wanted)
+            .count();
+        self.close_clips(stack, shared);
+        for link in chain.iter().skip(shared) {
+            self.open_clip(link.written)?;
+            stack.push(*link);
+        }
+        Ok(())
+    }
+
+    /// The `<Path>` of a tiled region's outline filled with its `VisualBrush` (ADR 4837's points 1
+    /// to 4), under the region's own fill rule.
     fn tiled_element(
         &mut self,
-        tiled: &TiledGlyph,
+        tiled: &TiledRegion,
         brush: &tiles::Brush,
     ) -> Result<(), WriteError> {
-        let data = self.data(&tiled.outline, FillRule::NonZero, Some(FillRule::NonZero));
-        let [x, y, width, height] = brush.viewbox;
-        let viewbox = format!("{x},{y},{width},{height}");
+        let data = self.data(&tiled.outline, tiled.fill_rule, Some(tiled.fill_rule));
         let _ = write!(self.out, "<Path Data=\"{data}\"");
         self.opacity_and_transform(1.0, tiled.transform);
+        self.out.push_str("><Path.Fill>");
+        // The path.
+        self.elements = self.elements.saturating_add(1);
+        let written = self.visual_brush(tiled, brush);
+        self.out.push_str("</Path.Fill></Path>");
+        written
+    }
+
+    /// ADR 5030's probe: a tiled glyph as a `<Glyphs>` run of its own, `run`, whose `Fill` is the
+    /// tiling's `VisualBrush` stated in the run's space, with no `<Path>` and no trace beside it.
+    fn tiled_run(
+        &mut self,
+        tiled: &TiledRegion,
+        run: &Run,
+        brush: &tiles::Brush,
+    ) -> Result<(), WriteError> {
+        // The run's font is an index `runs::collect` gave out of this same list.
+        let Some((part, _)) = self.font_parts.get(run.font()) else {
+            return Err(WriteError::Inconsistent(self.index));
+        };
+        let reference = names::reference(&self.part_name(), part);
+        let open = run.markup(&reference);
+        let open = open.strip_suffix("/>").unwrap_or(&open);
+        let _ = write!(self.out, "{open}><Glyphs.Fill>");
+        self.elements = self.elements.saturating_add(1);
+        self.in_runs = self.in_runs.saturating_add(run.len());
+        self.fonts.insert(run.font());
+        let written = self.visual_brush(tiled, brush);
+        self.out.push_str("</Glyphs.Fill></Glyphs>");
+        written
+    }
+
+    /// A tiled region's `VisualBrush`: `Viewbox` = `Viewport` = the cell, `TileMode="Tile"`, and a
+    /// `Visual` holding each copy of the cell's commands that reaches the tile, each under its own
+    /// `/BBox` clip (`tiles`, ADR 4837's points 1 to 4).
+    fn visual_brush(
+        &mut self,
+        tiled: &TiledRegion,
+        brush: &tiles::Brush,
+    ) -> Result<(), WriteError> {
+        let [x, y, width, height] = brush.viewbox;
+        let viewbox = format!("{x},{y},{width},{height}");
         let _ = write!(
             self.out,
-            "><Path.Fill><VisualBrush Viewbox=\"{viewbox}\" ViewboxUnits=\"Absolute\" \
+            "<VisualBrush Viewbox=\"{viewbox}\" ViewboxUnits=\"Absolute\" \
              Viewport=\"{viewbox}\" ViewportUnits=\"Absolute\" TileMode=\"Tile\" \
              Transform=\"{}\"><VisualBrush.Visual><Canvas>",
             matrix(brush.transform)
         );
-        // The path, its brush, the visual and its canvas.
-        self.elements = self.elements.saturating_add(4);
+        // The brush, the visual and its canvas.
+        self.elements = self.elements.saturating_add(3);
         // The run being gathered belongs outside the brush, and the brush's commands are composed
         // by the tile before they reach the page (section 18.7.4).
         let run = self.run.take();
@@ -1895,7 +1980,7 @@ impl<'a> PageWriter<'a> {
         self.floor = floor;
         self.run = run;
         self.out
-            .push_str("</Canvas></VisualBrush.Visual></VisualBrush></Path.Fill></Path>");
+            .push_str("</Canvas></VisualBrush.Visual></VisualBrush>");
         written
     }
 

@@ -7,7 +7,8 @@
 //! (ADR 4710), is written beside them, and so are ADR 4725's two other text routes under native
 //! colour, a Type 3 line in an `ICCBased` colour and a line filled with a shading pattern, and the
 //! page of review 2572's findings 1 to 3, the marks clause 18 draws otherwise (ADR 4810), and the
-//! page of the thinnest line, mixed mitres and a non-isolated group (ADRs 4893 to 4895).
+//! page of the thinnest line, mixed mitres and a non-isolated group (ADRs 4893 to 4895), and a line
+//! filled with a tiling pattern and a ring filled with one (ADRs 4981 and 5031).
 //!
 //! ```text
 //! cargo run -p print-windows --example print_fixtures -- <directory>
@@ -87,6 +88,10 @@ fn main() {
     .expect("the Type 3 line in an ICCBased colour is written");
     std::fs::write(directory.join("pattern-text.pdf"), fixtures::pattern_text())
         .expect("the pattern-filled line is written");
+    std::fs::write(directory.join("tiling-text.pdf"), fixtures::tiling_text())
+        .expect("the tiling-filled line is written");
+    std::fs::write(directory.join("tiling-fill.pdf"), fixtures::tiling_fill())
+        .expect("the tiling-filled ring is written");
     std::fs::write(
         directory.join("rendering-rules.pdf"),
         fixtures::rendering_rules(),
@@ -106,7 +111,7 @@ fn main() {
          DeviceCMYK under a stated profile; triangle-mesh.pdf, patch-mesh.pdf and \
          gouraud-triangle.pdf hold mesh shadings; unprintable-stamp.pdf holds a loss; multiplied.pdf holds a region \
          --no-fallback refuses; type3-iccbased.pdf and pattern-text.pdf set text in an ICCBased \
-         colour by a Type 3 font and by a pattern; rendering-rules.pdf holds the three marks \
+         colour by a Type 3 font and by a pattern; tiling-text.pdf sets {:?} in a tiling pattern and tiling-fill.pdf fills a ring with one; rendering-rules.pdf holds the three marks \
          ECMA-388 clause 18 draws otherwise than ISO 32000-2 paints them; soft-masks.pdf holds a \
          luminosity mask and a mask with /TR; stated-constructions.pdf holds a line of width 0, \
          mixed mitres and a non-isolated group, each printed as markup",
@@ -114,6 +119,7 @@ fn main() {
         fixtures::LINE,
         fixtures::TYPE3_LINE,
         fixtures::ICC_LINE,
-        fixtures::CMYK_LINE
+        fixtures::CMYK_LINE,
+        fixtures::TILING_LINE
     );
 }

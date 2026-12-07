@@ -161,6 +161,7 @@ fn differences(replaced: &Interpretation, whole: &Interpretation) -> Vec<&'stati
         text_layer,
         glyph_marks,
         image_marks,
+        tiled_fills,
         unmarked_glyphs,
         colour_marks,
         colours_in_srgb,
@@ -226,6 +227,7 @@ fn differences(replaced: &Interpretation, whole: &Interpretation) -> Vec<&'stati
         "the glyphs a print job writes as text",
     );
     differs(image_marks == &whole.image_marks, "the print codestreams");
+    differs(tiled_fills == &whole.tiled_fills, "the print tiled fills");
     differs(unmarked_glyphs == &whole.unmarked_glyphs, "unmarked glyphs");
     differs(
         colour_marks == &whole.colour_marks,

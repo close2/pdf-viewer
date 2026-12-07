@@ -855,7 +855,7 @@ impl<'a> PageReader<'a> {
         }
         let render = parse_matrix(element.required("RenderTransform")?)?.then(self.space);
         let opacity = element.attribute("Opacity").map_or(Ok(1.0), number)?;
-        let paint = self.run_paint(element, opacity)?;
+        let fill = self.run_fill(element, opacity)?;
         let unicode: Vec<u16> = element
             .attribute("UnicodeString")
             .map_or("", |text| text.strip_prefix("{}").unwrap_or(text))
@@ -891,18 +891,9 @@ impl<'a> PageReader<'a> {
             let transform = glyph_transform(render, em, along);
             let centre = centre_of(outline, transform);
             self.glyphs.push(ReadGlyph { text, centre });
-            if let Some(paint) = paint.as_ref()
-                && !outline.commands().is_empty()
-            {
-                out.push(Command::Fill {
-                    path: Arc::clone(outline),
-                    transform,
-                    fill_rule: FillRule::NonZero,
-                    paint: paint.clone(),
-                    clip,
-                    mask: None,
-                    blend: BlendMode::Normal,
-                });
+            if !outline.commands().is_empty() {
+                let outline = Arc::clone(outline);
+                self.paint_glyph(&fill, (outline, transform), clip, out)?;
             }
             if !advance.is_empty() {
                 let step: f64 = advance.parse().map_err(|_| bad())?;
@@ -923,6 +914,58 @@ impl<'a> PageReader<'a> {
         Ok(())
     }
 
+    /// What fills a run's glyphs: [`Self::run_paint`]'s colour or nothing, or, for ADR 5030's probe,
+    /// a tiled `VisualBrush` in `Glyphs.Fill` with the run's own `RenderTransform`, which states no
+    /// `Fill` and no opacity beside it.
+    fn run_fill<'e>(&self, element: &'e Element, opacity: f32) -> Result<RunFill<'e>, ReadError> {
+        let Some(brush) = tiled_run_brush(element) else {
+            return Ok(match self.run_paint(element, opacity)? {
+                Some(paint) => RunFill::Paint(paint),
+                None => RunFill::Nothing,
+            });
+        };
+        if element.attribute("Fill").is_some() || opacity < 1.0 {
+            return Err(ReadError::Unexpected(
+                "a run filled with a tiled brush and stating a colour or an opacity".to_owned(),
+            ));
+        }
+        let render = parse_matrix(element.required("RenderTransform")?)?;
+        Ok(RunFill::Tiled(brush, render))
+    }
+
+    /// One glyph's outline under `transform` painted as `fill` says: a fill of its colour, or the
+    /// region the tiled brush fills (ADR 5030).
+    fn paint_glyph(
+        &mut self,
+        fill: &RunFill<'_>,
+        (outline, transform): (Arc<Path>, Transform),
+        clip: Option<ClipId>,
+        out: &mut Vec<Command>,
+    ) -> Result<(), ReadError> {
+        match fill {
+            RunFill::Nothing => {}
+            RunFill::Paint(paint) => out.push(Command::Fill {
+                path: outline,
+                transform,
+                fill_rule: FillRule::NonZero,
+                paint: paint.clone(),
+                clip,
+                mask: None,
+                blend: BlendMode::Normal,
+            }),
+            RunFill::Tiled(brush, render) => {
+                self.fill_tiled(
+                    brush,
+                    *render,
+                    (&outline, transform, FillRule::NonZero),
+                    clip,
+                    out,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// A run's paint as its markup states it: a colour in the `Fill` attribute, or none where the
     /// run states its text alone and its glyphs are painted by the paths written beside it, since
     /// section 12.1 gives a run with no `Fill` "no visible effect" (ADR 4877). The writer's trace
@@ -930,7 +973,8 @@ impl<'a> PageReader<'a> {
     fn run_paint(&self, element: &Element, opacity: f32) -> Result<Option<Paint>, ReadError> {
         if element.child("Glyphs.Fill").is_some() {
             return Err(ReadError::Unexpected(
-                "a run filled with a brush, which the writer paints as paths".to_owned(),
+                "a run filled with a brush other than a tiled one, which the writer paints as paths"
+                    .to_owned(),
             ));
         }
         element
@@ -1199,13 +1243,29 @@ impl<'a> PageReader<'a> {
         out: &mut Vec<Command>,
     ) -> Result<(), ReadError> {
         element.only(&["Data", "RenderTransform"])?;
-        let unexpected = |what: &str| ReadError::Unexpected(format!("a tiled brush's {what}"));
-        let to_list = element
+        let render = element
             .attribute("RenderTransform")
-            .map_or(Ok(Transform::IDENTITY), parse_matrix)?
-            .then(self.space);
+            .map_or(Ok(Transform::IDENTITY), parse_matrix)?;
+        let to_list = render.then(self.space);
         let (rule, path) = self.data(element.required("Data")?)?;
-        let brush = tiled_brush(element).ok_or_else(|| unexpected("brush"))?;
+        let brush = tiled_brush(element)
+            .ok_or_else(|| ReadError::Unexpected("a tiled brush's brush".to_owned()))?;
+        let region = (path.as_ref(), to_list, rule.unwrap_or(FillRule::EvenOdd));
+        self.fill_tiled(brush, render, region, clip, out)
+    }
+
+    /// The region `path` encloses under `to_list` and `rule`, filled with the tiled `brush` of an
+    /// element whose `RenderTransform` is `render`: a `<Path>`'s region is its geometry, and a
+    /// `<Glyphs>` run's each of its glyphs' outlines (ADR 5030).
+    fn fill_tiled(
+        &mut self,
+        brush: &Element,
+        render: Transform,
+        (path, to_list, rule): (&Path, Transform, FillRule),
+        clip: Option<ClipId>,
+        out: &mut Vec<Command>,
+    ) -> Result<(), ReadError> {
+        let unexpected = |what: &str| ReadError::Unexpected(format!("a tiled brush's {what}"));
         brush.only(&[
             "Viewbox",
             "ViewboxUnits",
@@ -1236,12 +1296,7 @@ impl<'a> PageReader<'a> {
             brush
                 .attribute("Transform")
                 .map_or(Ok(Transform::IDENTITY), parse_matrix)?,
-            super::tiles::then_wide(
-                element
-                    .attribute("RenderTransform")
-                    .map_or(Ok(Transform::IDENTITY), parse_matrix)?,
-                self.space,
-            ),
+            super::tiles::then_wide(render, self.space),
         );
         let into_brush =
             super::tiles::invert_wide(brush_to_list).ok_or_else(|| unexpected("transform"))?;
@@ -1255,9 +1310,9 @@ impl<'a> PageReader<'a> {
         let region = self
             .list
             .add_clip(Clip {
-                path: (*path).clone(),
+                path: path.clone(),
                 transform: to_list,
-                fill_rule: rule.unwrap_or(FillRule::EvenOdd),
+                fill_rule: rule,
                 parent: clip,
             })
             .map_err(|_| ReadError::Table)?;
@@ -1786,6 +1841,25 @@ const MOST_TILES_ACROSS: f32 = 4_096.0;
 fn tiled_brush(element: &Element) -> Option<&Element> {
     element
         .child("Path.Fill")?
+        .child("VisualBrush")
+        .filter(|brush| brush.attribute("TileMode") == Some("Tile"))
+}
+
+/// What fills a `<Glyphs>` run's glyphs.
+enum RunFill<'e> {
+    /// No `Fill`: the run states its text alone (ADR 4877).
+    Nothing,
+    /// A colour.
+    Paint(Paint),
+    /// ADR 5030's probe: a tiled `VisualBrush`, and the run's `RenderTransform` its space is under.
+    Tiled(&'e Element, Transform),
+}
+
+/// A `<Glyphs>` run's tiled `VisualBrush` (ADR 5030's probe): its `Glyphs.Fill`'s, where its
+/// `TileMode` is `Tile`.
+fn tiled_run_brush(element: &Element) -> Option<&Element> {
+    element
+        .child("Glyphs.Fill")?
         .child("VisualBrush")
         .filter(|brush| brush.attribute("TileMode") == Some("Tile"))
 }

@@ -210,7 +210,7 @@ impl Interpreter<'_> {
         // The pattern is anchored to the page, so the question "which cells does this path
         // touch" has to be asked in the pattern's own coordinates.
         // ADR 4981: taken first, so that no tiling inside this one's cell records itself.
-        let for_a_glyph = std::mem::take(&mut self.tiling_for_a_glyph);
+        let to_record = std::mem::take(&mut self.tiling_to_record);
         let Some(to_pattern) = tiling.to_page.invert() else {
             self.note(Unsupported::Shading {
                 name: "a tiling pattern's matrix is degenerate".to_owned(),
@@ -314,6 +314,7 @@ impl Interpreter<'_> {
         // the marks inside such a cell are not opaque and §11.7.5.2's sixth condition cannot be
         // met through them.
         let (inside, transfer) = self.cell_paint_parameters(state, region, shape.is_none(), alpha);
+        self.tiling_cells_running = self.tiling_cells_running.saturating_add(1);
         let (box_clip, transfer, reading) = self.run_cell_scoped(
             tiling,
             state,
@@ -322,12 +323,13 @@ impl Interpreter<'_> {
             inside,
             transfer,
         );
+        self.tiling_cells_running = self.tiling_cells_running.saturating_sub(1);
         let drawn = self.settle_cell(
             tiling,
             mark,
             (offset, to_pattern),
             (box_clip, clip),
-            for_a_glyph,
+            to_record,
         );
 
         // Taken after the box and the fold are settled, so that what every site copies is the
@@ -369,7 +371,7 @@ impl Interpreter<'_> {
         self.compose_tiling(mark, (alpha, shape), state, reading);
         self.record_tiling(mark, transfer);
         if let (Some(cell), Some(region_clip)) = (drawn, clip) {
-            self.note_glyph_tiling(mark, (cell, region_clip), tiling, offset);
+            self.note_recorded_tiling(mark, (cell, region_clip), tiling, offset);
         }
         cell_composites
     }
@@ -377,7 +379,7 @@ impl Interpreter<'_> {
     /// Table 74's box, and the marks it halves: both are settled on the cell itself, so every site
     /// is a copy of the settled figure rather than a repetition of the question.
     ///
-    /// ADR 4981: where `for_a_glyph`, the cell as it was drawn, once its box is settled — a box that
+    /// ADR 4981: where `to_record`, the cell as it was drawn, once its box is settled — a box that
     /// cuts nothing taken off, as every copy will have it — and before the fold rewrites it for the
     /// copies.
     fn settle_cell(
@@ -386,31 +388,30 @@ impl Interpreter<'_> {
         mark: usize,
         placement: (Transform, Transform),
         clips: (Option<pdf_render::ClipId>, Option<pdf_render::ClipId>),
-        for_a_glyph: bool,
+        to_record: bool,
     ) -> Option<Arc<[Command]>> {
         let corners = tiling.bbox?;
         let plan = self.settle_cell_box(mark, corners, placement, tiling.step, clips);
         // not a repair: a slice of this reader's own command list, not a value the file states.
-        let drawn =
-            for_a_glyph.then(|| self.list.commands().get(mark..).unwrap_or_default().into());
+        let drawn = to_record.then(|| self.list.commands().get(mark..).unwrap_or_default().into());
         if !plan.is_empty() {
             self.fold_repeated_marks(mark, &plan, clips);
         }
         drawn
     }
 
-    /// ADR 4981: what [`Interpreter::tile`] expanded for a glyph's fill, for the glyph's mark to
-    /// carry — the tiles from `mark` on, the clip `region_clip` they are cut to, the settled `cell`
+    /// ADRs 4981 and 5031: what [`Interpreter::tile`] expanded for a glyph's or a path's fill, for
+    /// its mark to carry — the tiles from `mark` on, the clip `region_clip` they are cut to, the settled `cell`
     /// drawn at `offset`, and the lattice.
     #[cold]
-    fn note_glyph_tiling(
+    fn note_recorded_tiling(
         &mut self,
         mark: usize,
         (cell, region_clip): (Arc<[Command]>, pdf_render::ClipId),
         tiling: &Tiling,
         offset: Transform,
     ) {
-        self.glyph_tiling = Some(pdf_render::TilingMark {
+        self.recorded_tiling = Some(pdf_render::TilingMark {
             commands: mark..self.list.command_count(),
             region_clip,
             cell,
