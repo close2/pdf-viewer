@@ -103,6 +103,7 @@ fn write(list: &DisplayList, colours: &[ColourMark], native_colour: bool) -> Wri
             jpeg_passthrough: false,
             native_colour,
             context_colour_in_runs: false,
+            raster: false,
         },
     )
     .expect("the page writes")
@@ -444,6 +445,7 @@ fn write_text(
             jpeg_passthrough: false,
             native_colour: true,
             context_colour_in_runs,
+            raster: false,
         },
     )
     .expect("the page writes")

@@ -838,9 +838,9 @@ jobs:
           if ($trayStatus -ne 2) { throw "--tray with a name the queue does not offer exited $trayStatus, not 2" }
           if ($said -notmatch 'offers no tray named "No such tray"') { throw "the refusal did not name the trays offered: $said" }
           # A later phase's option says so rather than doing something else (ADR 4527). `--choose`
-          # is built now and would open the system's dialog on this runner, so `--raster` stands in.
-          & "$bin/quorra-print.exe" --raster (Join-Path $work 'filled-form.pdf')
-          if ($LASTEXITCODE -ne 9) { throw "--raster exited $LASTEXITCODE, not 9" }
+          # is built now and would open the system's dialog on this runner, so `--route=gdi` stands in.
+          & "$bin/quorra-print.exe" --route=gdi (Join-Path $work 'filled-form.pdf')
+          if ($LASTEXITCODE -ne 9) { throw "--route=gdi exited $LASTEXITCODE, not 9" }
           # The runner ends a PowerShell step with the last native command's status, and the last one
           # here is meant to fail; every expectation above has been met, so the step has passed.
           exit 0
@@ -926,7 +926,8 @@ jobs:
           if ($code -ne 0) { throw "the C program exited $code" }
           foreach ($expected in @('silent: exit 5, stage 5, package 5', 'answered: exit 1',
                                   'delivered: exit 1, stage 4', 'clean: exit 0, stage 4',
-                                  'queued: exit 0', 'asks for 2', 'broken: exit 3, stage 5', 'null: 1')) {
+                                  'queued: exit 0', 'asks for 2', 'broken: exit 3, stage 5', 'null: 1', 'trays: status 0, exit 0',
+                                  'drawer: exit 2')) {
             if (-not $said.Contains($expected)) { throw "the C program did not say '$expected'" }
           }
           $waited = 0

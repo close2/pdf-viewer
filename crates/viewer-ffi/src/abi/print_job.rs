@@ -265,10 +265,16 @@ pub unsafe extern "C" fn quorra_print_job_set_collate(
     Status::Ok.code()
 }
 
-/// The input bin by the word `quorra-print --tray` takes (`auto`, `manual`, `cassette`, `tractor`
-/// or `sheet-feeder`, ADR 4870); null gives it back to the queue. `auto` chooses each sheet's bin
-/// by its page's size, so it sets each page's paper from the page as well. `QUORRA_OUT_OF_RANGE`
-/// for another word.
+/// The input bin by the word `quorra-print --tray` takes (ADRs 4870, 4949 and 4973): `auto`,
+/// `manual`, `cassette`, `tractor` or `sheet-feeder`, the Print Schema's five, or any other word as
+/// a tray of the queue's own, by its label or its option's name as `quorra_print_job_trays` lists
+/// them. Null gives the bin back to the queue. `auto` chooses each sheet's bin by its page's size,
+/// so it sets each page's paper from the page as well.
+///
+/// A queue's own tray is looked up when the job is prepared, in the queue it goes to: a name the
+/// queue does not offer stops the job with exit status 2, naming every bin it does, and a queue
+/// whose capabilities cannot be read stops it with 7. `QUORRA_OUT_OF_RANGE` for a blank word, and
+/// the setting is unchanged.
 ///
 /// # Safety
 ///
@@ -287,14 +293,70 @@ pub unsafe extern "C" fn quorra_print_job_set_tray(
             job.set_tray(None);
             Status::Ok.code()
         }
-        Ok(Some(word)) => match print_windows::job::tray_named(&word) {
-            Some(tray) => {
-                job.set_tray(Some(print_windows::job::TrayAsked::Keyword(tray)));
+        Ok(Some(word)) => match print_windows::job::tray_asked(&word) {
+            Some(asked) => {
+                job.set_tray(Some(asked));
                 Status::Ok.code()
             }
             None => Status::OutOfRange.code(),
         },
     }
+}
+
+/// The trays the job's queue offers — the queue `quorra_print_job_set_printer` names, else the
+/// default — as UTF-8 with a trailing NUL, one a line: the tray's label (empty where the queue
+/// states none), a tab, its option's name as the queue writes it, a tab, and the Print Schema
+/// feature that offers it (ADR 4973). Either of the first two is a name
+/// `quorra_print_job_set_tray` takes. The job is not changed.
+///
+/// `exit_status` is 0 with the list, or RFC 0017 section 4.2's 7 where the queue is not found or
+/// its capabilities cannot be read — every system but Windows among them — and the text is then
+/// the sentence saying why. It is written with the text, so a call answered
+/// `QUORRA_BUFFER_TOO_SMALL` leaves it as it was.
+///
+/// # Safety
+///
+/// See the module documentation. `out` is writable for `cap` bytes, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_trays(
+    job: *const PrintJob,
+    out: *mut c_char,
+    cap: usize,
+    needed: *mut usize,
+    exit_status: *mut i32,
+) -> c_int {
+    let (Some(job), Some(exit_status)) = (job.as_ref(), exit_status.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    let (status, text) = match job.trays() {
+        Ok(bins) => (0, tray_lines(&bins)),
+        Err(stopped) => (stopped.status.code(), stopped.why),
+    };
+    let copied = copy_out(&text, out, cap, needed);
+    if copied == Status::Ok.code() {
+        *exit_status = status;
+    }
+    copied
+}
+
+/// `quorra_print_job_trays`' lines: label, option, feature, tab-separated. A tab or a line break
+/// inside a label is written as a space, so that each line keeps its three fields; an option's
+/// name is a qualified name, which holds neither.
+fn tray_lines(bins: &[print_windows::job::InputBin]) -> String {
+    bins.iter()
+        .map(|bin| {
+            format!(
+                "{}\t{}\t{}",
+                bin.display_name
+                    .as_deref()
+                    .unwrap_or_default()
+                    .replace(['\t', '\n', '\r'], " "),
+                bin.written,
+                bin.feature.keyword()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The resolution fallback regions are drawn at, in dots per inch; 0 gives it back to the

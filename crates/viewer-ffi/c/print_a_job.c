@@ -134,7 +134,7 @@ int main(int argc, char **argv) {
         quorra_print_job_set_scale(clean, "larger"),
         quorra_print_job_set_n_up(clean, 3u),
         quorra_print_job_set_collate(clean, "sometimes"),
-        quorra_print_job_set_tray(clean, "drawer"),
+        quorra_print_job_set_tray(clean, " "),
     };
     printf("refused settings: %d %d %d %d %d %d %d\n", refusals[0], refusals[1], refusals[2],
            refusals[3], refusals[4], refusals[5], refusals[6]);
@@ -165,6 +165,25 @@ int main(int argc, char **argv) {
     printf("own paper: exit %d\n%s\n", exit_status, report ? report : "");
     free(report);
     quorra_print_job_free(own);
+
+    /* A queue's own tray (ADRs 4949, 4973): the trays the queue offers are listed, and a name it
+     * does not offer is taken by the setter and answered when the job is prepared — status 2,
+     * naming what the queue offers, or 7 where its capabilities cannot be read. The queue is the
+     * one named, else the default. */
+    quorra_print_job *drawer = opened(page, page_len, "page.pdf");
+    if (argc == 5) {
+        quorra_print_job_set_printer(drawer, argv[4]);
+    }
+    char trays[4096];
+    int32_t listed = quorra_print_job_trays(drawer, trays, sizeof trays, &needed, &exit_status);
+    printf("trays: status %d, exit %d\n%s\n", listed, exit_status, listed == QUORRA_OK ? trays : "");
+    printf("drawer set: %d\n", quorra_print_job_set_tray(drawer, "drawer"));
+    quorra_print_job_set_restrictions(drawer, QUORRA_RESTRICT_WARN);
+    quorra_print_job_run(drawer, &exit_status);
+    report = report_of(drawer);
+    printf("drawer: exit %d\n%s\n", exit_status, report ? report : "");
+    free(report);
+    quorra_print_job_free(drawer);
 
     /* A budget of one byte: the package passes it, so nothing is handed over (ADR 4709). */
     quorra_print_job *budgeted = opened(page, page_len, "page.pdf");

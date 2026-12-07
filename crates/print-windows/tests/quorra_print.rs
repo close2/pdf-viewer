@@ -225,10 +225,23 @@ fn each_status_is_rfc_0017s() {
     assert_eq!(run(&[]).0, 2, "no document");
     assert_eq!(run(&["--copies", "0", &form]).0, 2, "a malformed option");
     assert_eq!(run(&["--help"]).0, 0);
-    let (status, _, errors) = run(&["--raster", &form]);
+    let (status, _, errors) = run(&["--route=gdi", &form]);
     assert_eq!(status, 9, "{errors}");
     assert!(errors.contains("not built yet"), "{errors}");
     let out = directory.join("x.xps").to_string_lossy().into_owned();
+    // `--raster` (ADR 4975): the dry run writes every page as the oracle's raster and says so;
+    // with `--no-fallback`, which refuses every such region, it is a usage error.
+    let (status, report, _) = run(&["--raster", "--dry-run", &out, &form]);
+    assert_eq!(status, 0, "{report}");
+    assert!(
+        report.contains("whole page as a raster, as the reader asked (--raster)"),
+        "{report}"
+    );
+    assert_eq!(
+        run(&["--raster", "--no-fallback", "--dry-run", &out, &form]).0,
+        2,
+        "--raster and --no-fallback"
+    );
     assert_eq!(
         run(&["--choose", "--dry-run", &out, &form]).0,
         2,

@@ -39,6 +39,7 @@ fn arguments() -> (String, f32, print_job::xps::Options, Option<Level>) {
         jpeg_passthrough: flags.iter().any(|flag| flag == "--jpeg-passthrough"),
         native_colour: flags.iter().any(|flag| flag == "--native-colour"),
         context_colour_in_runs: false,
+        raster: false,
     };
     let mut level = None;
     for flag in &flags {

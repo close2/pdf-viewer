@@ -3,8 +3,14 @@
 //! answer means is [`crate::dialog`]'s.
 
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
-use windows::Win32::Graphics::Gdi::DEVMODEW;
-use windows::Win32::Graphics::Printing::{ClosePrinter, OpenPrinterW, PRINTER_HANDLE};
+use windows::Win32::Graphics::Gdi::{DEVMODEA, DEVMODEW};
+use windows::Win32::Graphics::Printing::PrintTicket::{
+    PTCloseProvider, PTConvertPrintTicketToDevMode, PTOpenProvider, PTReleaseMemory, kPTJobScope,
+    kUserDefaultDevmode,
+};
+use windows::Win32::Graphics::Printing::{
+    ClosePrinter, DocumentPropertiesW, OpenPrinterW, PRINTER_HANDLE,
+};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -22,8 +28,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, w};
 
 use super::{
-    devmode_bytes, failed, mirror, printer_names, queue_devmode, refused, resolutions,
-    validate_devmode, write_mirror,
+    aligned, devmode_bytes, failed, last_error, mirror, printer_names, queue_devmode, refused,
+    resolutions, stream_of, validate_devmode, write_mirror,
 };
 use crate::Error;
 use crate::dialog::{Answer, Choice, MAX_RANGES, Request, devnames, devnames_entry};
@@ -108,13 +114,18 @@ unsafe fn seeded_dialog(request: &Request) -> Result<Answer, Error> {
     owned_dialog(request, devmode_block, names_block)
 }
 
-/// The printer's `DEVMODE` with the seed written over it, validated by the driver.
+/// The printer's `DEVMODE` with the seed written over it, validated by the driver. Where the
+/// request names a tray, the `DEVMODE` is the driver's own conversion of a ticket stating it
+/// (ADR 4974), so the bin's number is the driver's and never this tree's.
 unsafe fn seeded_devmode(
     handle: PRINTER_HANDLE,
     name: &HSTRING,
     request: &Request,
 ) -> Result<Vec<u64>, Error> {
-    let mut buffer = queue_devmode(handle, name)?;
+    let mut buffer = match &request.tray_ticket {
+        Some(markup) => ticket_devmode(handle, name, markup)?,
+        None => queue_devmode(handle, name)?,
+    };
     let devmode = &mut *buffer.as_mut_ptr().cast::<DEVMODEW>();
     let mut fields = mirror(devmode);
     fields.seed(&request.seed);
@@ -123,13 +134,66 @@ unsafe fn seeded_devmode(
     Ok(buffer)
 }
 
+/// `PTConvertPrintTicketToDevMode` of `markup` at job scope over the user's default `DEVMODE` —
+/// the one the dialog opens on where no tray is asked — in a buffer aligned for a `DEVMODEW` and at
+/// least as large as the driver's own, which [`validate_devmode`] then writes into whole.
+unsafe fn ticket_devmode(
+    handle: PRINTER_HANDLE,
+    name: &HSTRING,
+    markup: &str,
+) -> Result<Vec<u64>, Error> {
+    let size = DocumentPropertiesW(None, handle, name, None, None, 0);
+    let Ok(size) = u32::try_from(size) else {
+        return Err(last_error("DocumentPropertiesW"));
+    };
+    let ticket = stream_of(markup.as_bytes())?;
+    let provider = PTOpenProvider(name, 1).map_err(failed("PTOpenProvider"))?;
+    let mut length = 0_u32;
+    let mut converted: *mut DEVMODEA = std::ptr::null_mut();
+    // `prntvpt.dll` writes the wide `DEVMODE`; the metadata's narrow pointer type is its spelling
+    // of the C header's `PDEVMODE`, as in the conversion the other way.
+    let made = PTConvertPrintTicketToDevMode(
+        provider,
+        &ticket,
+        kUserDefaultDevmode,
+        kPTJobScope,
+        &raw mut length,
+        &raw mut converted,
+        None,
+    )
+    .map_err(failed("PTConvertPrintTicketToDevMode"));
+    let closed = PTCloseProvider(provider).map_err(failed("PTCloseProvider"));
+    let bytes = usize::try_from(length).unwrap_or(0);
+    let copied = made.and_then(|()| {
+        if converted.is_null() || bytes < size_of::<DEVMODEW>() {
+            return Err(refused(
+                "PTConvertPrintTicketToDevMode",
+                "the driver answered with no DEVMODE, or one shorter than a DEVMODEW",
+            ));
+        }
+        let floor = u32::try_from(size_of::<DEVMODEW>()).unwrap_or(u32::MAX);
+        let mut buffer = aligned(size.max(length).max(floor));
+        std::ptr::copy_nonoverlapping(
+            converted.cast::<u8>().cast_const(),
+            buffer.as_mut_ptr().cast::<u8>(),
+            bytes,
+        );
+        Ok(buffer)
+    });
+    if !converted.is_null() {
+        let _ = PTReleaseMemory(converted.cast_const().cast());
+    }
+    closed?;
+    copied
+}
+
 /// A movable global block holding `bytes`, which `PRINTDLGEXW`'s `hDevMode` and `hDevNames` must
 /// be.
 unsafe fn global_copy(bytes: &[u8]) -> Result<HGLOBAL, Error> {
     let block = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).map_err(failed("GlobalAlloc"))?;
     let at = GlobalLock(block);
     if at.is_null() {
-        let error = super::last_error("GlobalLock");
+        let error = last_error("GlobalLock");
         let _ = GlobalFree(Some(block));
         return Err(error);
     }
@@ -261,7 +325,7 @@ unsafe fn read_answer(dialog: &PRINTDLGEXW, ranges: &[PRINTPAGERANGE]) -> Result
         ));
     }
     // An aligned copy to read the record from, and to ask the driver's resolutions under.
-    let mut aligned = super::aligned(u32::try_from(chosen.len()).unwrap_or(u32::MAX));
+    let mut aligned = aligned(u32::try_from(chosen.len()).unwrap_or(u32::MAX));
     std::ptr::copy_nonoverlapping(
         chosen.as_ptr(),
         aligned.as_mut_ptr().cast::<u8>(),

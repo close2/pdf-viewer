@@ -2747,7 +2747,9 @@ void    quorra_print_job_free(quorra_print_job *job);
  * paper is A3, A4, A5, Letter, Legal or Tabloid, or auto for each page on paper of its own size;
  * dpi is 36 to 2400; sides is QUORRA_DUPLEX_*. Where each page lands (ADRs 4869, 4870, 4903): scale
  * is actual, shrink or fit; n_up is 1, 2 or 4; collate is collated or uncollated; tray is auto,
- * manual, cassette, tractor or sheet-feeder — quorra-print's own words for each.
+ * manual, cassette, tractor or sheet-feeder — quorra-print's own words for each — or any other word
+ * as a tray of the queue's own, by its label or its option's name (ADRs 4949, 4973), looked up when
+ * the job is prepared: a name the queue does not offer stops the job at QUORRA_PRINT_USAGE.
  * QUORRA_OUT_OF_RANGE for a value the job does not take, and the setting is unchanged. */
 int32_t quorra_print_job_set_printer(quorra_print_job *job, const char *printer);
 int32_t quorra_print_job_set_copies(quorra_print_job *job, uint32_t copies);
@@ -2771,6 +2773,12 @@ int32_t quorra_print_job_set_native_colour(quorra_print_job *job, bool native);
 int32_t quorra_print_job_set_package_only(quorra_print_job *job, bool package_only);
 /* true: the caller has a person to ask, so preparing may stop at QUORRA_PRINT_STAGE_ASKING. */
 int32_t quorra_print_job_set_interactive(quorra_print_job *job, bool interactive);
+/* The trays the job's queue offers (the printer set, else the default), one a line: label, '\t',
+ * option, '\t', Print Schema feature; either of the first two is a name set_tray takes. exit_status
+ * is 0, or QUORRA_PRINT_UNSENT where the queue or its capabilities cannot be read, and the text is
+ * then why (ADR 4973). The job is not changed. */
+int32_t quorra_print_job_trays(const quorra_print_job *job, char *out, size_t cap, size_t *needed,
+                               int32_t *exit_status);
 /* The steps, in order: the system's print dialog (optional, Windows), prepare, answer where a
  * question waits, deliver. quorra_print_job_run takes every step not yet taken, putting a waiting
  * question as the system's own TaskDialog where the host's manifest names Common-Controls 6, and

@@ -335,6 +335,7 @@ mod tests {
         let request = dialog::Request {
             printer: "x".to_owned(),
             seed: devmode::Seed::default(),
+            tray_ticket: None,
             pages: 1,
             ranges: Vec::new(),
         };

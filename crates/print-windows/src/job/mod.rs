@@ -39,6 +39,7 @@ pub use print_job::job::{Level, Loss};
 pub use report::REPORT_SCHEMA;
 use viewer_core::Secret;
 
+pub use print_job::capabilities::InputBin;
 pub use print_job::sheet::{PagesPerSheet, Scaling};
 pub use print_job::ticket::Tray;
 
@@ -253,6 +254,7 @@ struct Settings {
     interactive: bool,
     max_spool: Option<NonZeroU64>,
     no_fallback: bool,
+    raster: bool,
     scaling: Option<Scaling>,
     per_sheet: PagesPerSheet,
     collate: Option<bool>,
@@ -384,6 +386,19 @@ impl PrintJob {
         self.settings.tray = tray;
     }
 
+    /// The input bins [`Self::set_tray`] can name in the queue this job goes to — the one
+    /// [`Self::set_printer`] names, else the default, which is where a package the caller takes is
+    /// meant for — each once, in the order the queue's `PrintCapabilities` states them (ADR 4973).
+    /// The job is not changed: this is a question about its queue, asked at any stage.
+    ///
+    /// # Errors
+    ///
+    /// A [`Stop`] with [`Status::Unsent`] where the queue is not found or its capabilities cannot
+    /// be read, every system but Windows among them.
+    pub fn trays(&self) -> Result<Vec<InputBin>, Stop> {
+        steps::trays(&self.settings)
+    }
+
     /// The resolution fallback regions are drawn at; the printer's, held to 150–600, where `None`
     /// (ADR 4545).
     ///
@@ -443,6 +458,15 @@ impl PrintJob {
     /// asks.
     pub fn set_no_fallback(&mut self, refuse: bool) {
         self.settings.no_fallback = refuse;
+    }
+
+    /// Whether every page goes as one raster of the oracle's drawing of it, at the resolution
+    /// fallback regions are drawn at (RFC 0017 sections 3.8 and 4.2's `--raster`, ADR 4975); off
+    /// unless a person asks. It and [`Self::set_no_fallback`] contradict each other, and a job
+    /// asked for both stops when it is prepared, with [`Status::Usage`] and
+    /// [`RASTER_REFUSES_NOTHING`].
+    pub fn set_raster(&mut self, raster: bool) {
+        self.settings.raster = raster;
     }
 
     /// Where the package goes.
@@ -749,6 +773,10 @@ pub fn scaling_named(word: &str) -> Option<Scaling> {
         _ => return None,
     })
 }
+
+/// Why a job asked for `--raster` and `--no-fallback` together is not a job (ADR 4975).
+pub const RASTER_REFUSES_NOTHING: &str = "--raster sends every page as the oracle's raster, which \
+     --no-fallback refuses, so the two together print nothing";
 
 /// An input bin by the word RFC 0017 section 4.2's `--tray` takes: `auto`, `manual`, `cassette`,
 /// `tractor` or `sheet-feeder`. The executable and `quorra_print_job_set_tray` both read it (ADR

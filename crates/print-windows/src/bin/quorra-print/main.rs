@@ -12,7 +12,8 @@
 //! the largest of theirs. `--choose` opens the system's print dialog first (ADR 4541), `--wait`
 //! follows each job in the queue (ADR 4543), and `--password-stdin` reads §7.6's password from
 //! standard input (ADR 4544). `--max-spool` holds the package to a budget (ADR 4709),
-//! `--no-fallback` refuses a region XPS cannot hold (ADR 4710), and `--report json` writes each
+//! `--no-fallback` refuses a region XPS cannot hold (ADR 4710), `--raster` sends every page as the
+//! oracle's raster (ADR 4975), and `--report json` writes each
 //! document's report as one JSON object (ADR 4711). The options RFC 0017 section 6 places in a later phase answer status
 //! 9 and name the phase, rather than printing as though they had been honoured.
 //!
@@ -146,6 +147,7 @@ fn job(
     job.set_wait(options.wait);
     job.set_max_spool(options.max_spool);
     job.set_no_fallback(options.no_fallback);
+    job.set_raster(options.raster);
     if options.dry_run.is_some() {
         job.set_output(Output::Package);
     }

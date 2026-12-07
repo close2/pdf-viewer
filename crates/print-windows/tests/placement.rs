@@ -357,3 +357,46 @@ fn a_fallback_region_of_a_shrunk_page_is_drawn_at_the_resolution_it_lands_at() {
         whole[0]
     );
 }
+
+/// `--raster` (ADR 4975): every page goes as the oracle's raster of it, placed where its cell is —
+/// two pages to a sheet are two image brushes on one sheet and no glyph run — each named in the
+/// report as asked for, and check 3's text half says it read nothing; asked with `--no-fallback`,
+/// which refuses every such region, the job is a usage error before anything is drawn.
+#[test]
+fn raster_sends_every_page_as_the_oracles_raster_in_its_cell() {
+    let (items, report) = package(fixtures::two_sizes(""), |job| {
+        job.set_paper(Some(Paper::A4));
+        job.set_pages_per_sheet(PagesPerSheet::Two);
+        job.set_raster(true);
+        assert_eq!(job.set_dpi(Some(150.0)), Ok(()));
+    });
+    let sheet = item(&items, "Documents/1/Pages/1.fpage");
+    assert_eq!(sheet.matches("<ImageBrush").count(), 2, "{sheet}");
+    assert!(!sheet.contains("<Glyphs"), "{sheet}");
+    assert_eq!(roots(sheet).len(), 2, "{sheet}");
+    let asked = report
+        .iter()
+        .filter(|line| {
+            line.starts_with("fallback: page ")
+                && line.ends_with("the whole page as a raster, as the reader asked (--raster)")
+        })
+        .count();
+    assert_eq!(asked, 2, "{report:?}");
+    for said in [
+        "raster: every page as the oracle's raster",
+        "check 3's text half: not read",
+    ] {
+        assert!(
+            report.iter().any(|line| line.starts_with(said)),
+            "{said:?} in {report:?}"
+        );
+    }
+
+    let mut both = PrintJob::open("fixture.pdf", fixtures::two_sizes(""), None);
+    both.set_output(Output::Package);
+    both.set_raster(true);
+    both.set_no_fallback(true);
+    let stopped = both.prepare().expect_err("the two contradict each other");
+    assert_eq!(stopped.status, print_windows::job::Status::Usage);
+    assert_eq!(stopped.why, print_windows::job::RASTER_REFUSES_NOTHING);
+}

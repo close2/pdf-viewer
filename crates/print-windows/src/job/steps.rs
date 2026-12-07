@@ -160,29 +160,37 @@ pub(super) fn choose(
     document: &Opened,
     record: &mut Record,
 ) -> Result<Plan, Stop> {
-    if let Some(TrayAsked::Queue(name)) = &settings.tray {
-        return Err(stop(
-            Status::Usage,
-            format!(
-                "--tray {name:?} names a printer's own tray, which a silent job states in its \
-                 ticket; under --choose the dialog's DEVMODE is the ticket, and the dialog's own \
-                 paper source chooses the tray"
-            ),
-        ));
-    }
     let Some(destination) = destination(settings, record)? else {
         return Err(stop(
             Status::Usage,
             "a job whose package the caller takes has no printer to choose",
         ));
     };
+    let tray = dialog_tray(settings, record, || crate::input_bins(&destination.printer))?;
     ask_the_dialog(
         settings,
         &document.preferences,
         document.page_count,
         &destination,
+        tray.as_ref(),
         record,
     )
+}
+
+/// The tray the dialog opens on (ADR 4974): the one `--tray` names, looked up in the queue the
+/// dialog opens on as a silent job's is ([`offered_tray`]), so a name it does not offer stops the
+/// job before the dialog opens rather than being dropped by a driver that did not know it.
+///
+/// The dialog's `DEVMODE` is the job's ticket (ADR 4541), so the tray goes into the `DEVMODE` the
+/// dialog opens on, where the reader sees it under the dialog's own paper source and may change
+/// it, and the bin the reader leaves there is the one printed.
+fn dialog_tray(
+    settings: &Settings,
+    record: &mut Record,
+    bins: impl FnOnce() -> Result<Vec<InputBin>, crate::Error>,
+) -> Result<Option<Tray>, Stop> {
+    let asked = chosen_from(asked_keyword(settings), None);
+    Ok(offered_tray(settings, true, asked, record, bins)?.value)
 }
 
 /// Everything before the package leaves this tree: the queue and what it states where the dialog
@@ -205,6 +213,9 @@ pub(super) fn prepare(
             "each page's paper from the page and one named paper contradict each other",
         ));
     }
+    if settings.raster && settings.no_fallback {
+        return Err(stop(Status::Usage, super::RASTER_REFUSES_NOTHING));
+    }
     let plan = match plan {
         Some(plan) => plan,
         None => silent(settings, &preferences, record)?,
@@ -216,7 +227,7 @@ pub(super) fn prepare(
             format!("no page of the document's {page_count} is in the range asked for"),
         ));
     }
-    say_plan(&plan, selected.len(), page_count, record);
+    say_plan(&plan, (selected.len(), page_count), settings.raster, record);
     let mode = if plan.devmode.is_some() || settings.interactive {
         Mode::Dialog
     } else {
@@ -398,7 +409,12 @@ fn pixels_per_unit(dpi: f32) -> f32 {
 }
 
 /// The plan's report lines: the pages, each setting and where it came from, and the resolution.
-fn say_plan(plan: &Plan, selected: usize, page_count: usize, record: &mut Record) {
+fn say_plan(
+    plan: &Plan,
+    (selected, page_count): (usize, usize),
+    raster: bool,
+    record: &mut Record,
+) {
     record.printer.clone_from(&plan.printer);
     record.dpi = Some(plan.dpi);
     record.pages = Some((selected, page_count));
@@ -433,6 +449,12 @@ fn say_plan(plan: &Plan, selected: usize, page_count: usize, record: &mut Record
         record.say(line);
     }
     record.say(format!("resolution: {} dpi ({})", plan.dpi.0, plan.dpi.1));
+    if raster {
+        record.say(
+            "raster: every page as the oracle's raster at that resolution, as the reader asked \
+             (option)",
+        );
+    }
 }
 
 /// Table 22's bits 3 and 12 at the reader's level (RFC 0017 section 4.2's `--restrictions`), set
@@ -491,6 +513,35 @@ fn named_printer(settings: &Settings) -> Result<String, crate::Error> {
         };
         crate::choose_printer(settings.printer.as_deref(), &known, default)
     })
+}
+
+/// The bins the job's queue offers, each option once (ADR 4973): `quorra_print_job_trays`' list.
+pub(super) fn trays(settings: &Settings) -> Result<Vec<InputBin>, Stop> {
+    let bins = named_printer(settings)
+        .and_then(|printer| crate::input_bins(&printer))
+        .map_err(|error| {
+            stop(
+                Status::Unsent,
+                format!(
+                    "the queue's trays, named in its PrintCapabilities, were not read: {error}"
+                ),
+            )
+        })?;
+    Ok(each_once(bins))
+}
+
+/// Each option once, in the order stated, at the first feature that offers it.
+fn each_once(bins: Vec<InputBin>) -> Vec<InputBin> {
+    let mut once: Vec<InputBin> = Vec::new();
+    for bin in bins {
+        if !once
+            .iter()
+            .any(|seen| seen.namespace == bin.namespace && seen.name == bin.name)
+        {
+            once.push(bin);
+        }
+    }
+    once
 }
 
 /// Whether the reader asked for `--tray auto`.
@@ -865,6 +916,7 @@ fn ask_the_dialog(
     preferences: &pdf_model::viewer_preferences::ViewerPreferences,
     page_count: usize,
     destination: &Destination,
+    tray: Option<&Tray>,
     record: &mut Record,
 ) -> Result<Plan, Stop> {
     let document = table_147(preferences);
@@ -894,6 +946,14 @@ fn ask_the_dialog(
             ));
         }
     }
+    if let Some(tray) = tray {
+        record.say(format!(
+            "the dialog is offered the tray {} ({}), in the DEVMODE its driver converts from a \
+             ticket stating it",
+            tray_words(tray),
+            Source::Option.word()
+        ));
+    }
     let pages = u32::try_from(page_count).unwrap_or(u32::MAX);
     let request = crate::dialog::Request {
         printer: destination.printer.clone(),
@@ -903,6 +963,7 @@ fn ask_the_dialog(
             duplex: duplex.value,
             paper: paper.value,
         },
+        tray_ticket: tray.map(crate::dialog::tray_ticket),
         pages,
         ranges: offered_ranges(ranges.value.as_deref(), pages),
     };
@@ -943,7 +1004,12 @@ fn ask_the_dialog(
             (settings.paper_by_page || asks_auto(settings)).then_some(true),
             None,
         ),
-        tray: chosen_from(asked_keyword(settings), None),
+        // The dialog's `DEVMODE` states the bin the reader left in it, `--tray`'s included, so the
+        // package's own ticket states none that could contradict it (ADR 4974).
+        tray: Chosen {
+            value: None,
+            from: Source::Dialog,
+        },
         queue_paper: stated.paper,
         dpi: resolution(
             settings.dpi,
@@ -1003,6 +1069,7 @@ fn package(
             jpeg_passthrough: settings.jpeg_passthrough,
             native_colour: settings.native_colour,
             context_colour_in_runs: settings.context_colour_in_runs,
+            raster: settings.raster,
         },
     )
     .map_err(|error| {
@@ -1050,12 +1117,22 @@ fn package(
             ),
         ));
     }
-    let lost = text_lost(&written.package, pages).map_err(|error| {
-        stop(
-            Status::Refused,
-            format!("the package written does not read back: {error}"),
-        )
-    })?;
+    let lost = if settings.raster {
+        // Check 3's text half reads the package's glyph runs, and a page sent as the oracle's
+        // raster has none: its text is the oracle's own drawing of it (ADR 4975).
+        record.say(
+            "check 3's text half: not read, as every page is the oracle's raster and holds no \
+             glyph run",
+        );
+        Vec::new()
+    } else {
+        text_lost(&written.package, pages).map_err(|error| {
+            stop(
+                Status::Refused,
+                format!("the package written does not read back: {error}"),
+            )
+        })?
+    };
     record.say(format!(
         "package: {} bytes, {} pages on {} sheets, {} fallback regions",
         written.package.len(),
@@ -1568,6 +1645,102 @@ mod tests {
             || Err(crate::Error::NotWindows),
         )
         .expect_err("no queue was read");
+        assert_eq!(stopped.status, Status::Unsent);
+        assert!(stopped.why.contains("PrintCapabilities"), "{}", stopped.why);
+    }
+
+    /// ADR 4974: under `--choose` the tray named is the one the dialog opens on, looked up in the
+    /// dialog's queue as a silent job's is — a queue's own by its label, one of the five as the
+    /// queue offers it, `auto` read from nowhere — and handed to the driver as a ticket stating
+    /// only that bin; a name the queue does not offer stops the job before the dialog opens.
+    #[test]
+    fn under_choose_the_tray_named_is_the_one_the_dialog_opens_on() {
+        let mut record = Record::new();
+        let own = dialog_tray(
+            &asked(TrayAsked::Queue("Tray 2".to_owned())),
+            &mut record,
+            queue,
+        )
+        .unwrap_or_else(|stop| panic!("{}", stop.why));
+        let Some(own) = own else {
+            panic!("no tray for the dialog")
+        };
+        let ticket = crate::dialog::tray_ticket(&own);
+        assert!(
+            ticket.contains(
+                "<psf:Feature name=\"psk:JobInputBin\"><psf:Option name=\"qbin:Tray2\"/>"
+            ),
+            "{ticket}"
+        );
+        for absent in [
+            "JobCopiesAllDocuments",
+            "PageMediaSize",
+            "JobDuplex",
+            "Collate",
+        ] {
+            assert!(!ticket.contains(absent), "{absent} in {ticket}");
+        }
+        let manual = dialog_tray(
+            &asked(TrayAsked::Keyword(Tray::Manual)),
+            &mut Record::new(),
+            queue,
+        )
+        .unwrap_or_else(|stop| panic!("{}", stop.why));
+        assert!(matches!(&manual, Some(Tray::Offered(bin)) if bin.is_keyword("Manual")));
+        let unread = || -> Result<Vec<InputBin>, crate::Error> { panic!("nothing is read") };
+        let auto = dialog_tray(
+            &asked(TrayAsked::Keyword(Tray::Auto)),
+            &mut Record::new(),
+            unread,
+        )
+        .unwrap_or_else(|stop| panic!("{}", stop.why));
+        assert_eq!(auto, Some(Tray::Auto));
+        assert_eq!(
+            dialog_tray(&Settings::default(), &mut Record::new(), unread)
+                .unwrap_or_else(|stop| panic!("{}", stop.why)),
+            None
+        );
+        let refused = dialog_tray(
+            &asked(TrayAsked::Queue("Tray 9".to_owned())),
+            &mut Record::new(),
+            queue,
+        )
+        .expect_err("not offered");
+        assert_eq!(refused.status, Status::Usage);
+        let unreadable = dialog_tray(
+            &asked(TrayAsked::Queue("Tray 2".to_owned())),
+            &mut Record::new(),
+            || Err(crate::Error::NotWindows),
+        )
+        .expect_err("no queue was read");
+        assert_eq!(unreadable.status, Status::Unsent);
+    }
+
+    /// ADR 4973: the trays a C caller is offered are the queue's own as it states them, an option
+    /// two features offer listed once; off Windows no queue is read, which is status 7.
+    #[test]
+    fn the_trays_offered_are_each_option_once_and_unread_off_windows() {
+        let twice = TRAYS.replace(
+            "</psf:Feature></psf:PrintCapabilities>",
+            "</psf:Feature><psf:Feature name=\"psk:PageInputBin\">\
+             <psf:Option name=\"ns0000:Tray2\"/><psf:Option name=\"ns0000:Tray3\"/>\
+             </psf:Feature></psf:PrintCapabilities>",
+        );
+        let bins = capabilities::input_bins(&twice).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(bins.len(), 4);
+        let once: Vec<(String, &str)> = each_once(bins)
+            .iter()
+            .map(|bin| (bin.written.clone(), bin.feature.keyword()))
+            .collect();
+        assert_eq!(
+            once,
+            [
+                ("psk:Manual".to_owned(), "psk:JobInputBin"),
+                ("ns0000:Tray2".to_owned(), "psk:JobInputBin"),
+                ("ns0000:Tray3".to_owned(), "psk:PageInputBin"),
+            ]
+        );
+        let stopped = trays(&Settings::default()).expect_err("no queue off Windows");
         assert_eq!(stopped.status, Status::Unsent);
         assert!(stopped.why.contains("PrintCapabilities"), "{}", stopped.why);
     }

@@ -1067,6 +1067,31 @@ fn a_c_program_hands_a_fetched_policy_copy_to_the_documents_validation() {
     }
 }
 
+/// A queue's own tray from C (ADR 4973): the list, and a name the queue does not offer answered
+/// when the job is prepared. Off Windows no queue's capabilities can be read, so both are status
+/// 7, each saying why; on Windows the program's queue answers 2, naming its bins.
+fn a_queues_own_tray_is_answered(said: &str) {
+    let expected = if cfg!(windows) {
+        [
+            "trays: status 0, exit 0",
+            "drawer: exit 2",
+            "offers no tray named \"drawer\"",
+        ]
+    } else {
+        [
+            "trays: status 0, exit 7",
+            "drawer: exit 7",
+            "--tray \"drawer\" is a printer's own tray",
+        ]
+    };
+    for expected in expected {
+        assert!(
+            said.contains(expected),
+            "the C program did not say {expected:?}"
+        );
+    }
+}
+
 /// RFC 0017 section 4.1's `quorra_print_*` from C (ADR 4586), as far as this system reaches: the
 /// settings, a silent job's refusal with its loss read from the owned batch, an interactive job's
 /// one question answered and its package handed over, a run in one call, a queue that is not
@@ -1148,6 +1173,8 @@ fn a_c_program_prepares_a_print_job_reads_its_losses_and_takes_its_package() {
         "tray: Cassette (option)",
         "own paper: exit 0",
         "paper by each page's size: true (option)",
+        // A queue's own tray is taken by the setter (ADR 4973).
+        "drawer set: 0",
         "copies: 2 (option)",
         "duplex: FlipLongEdge (option)",
         "resolution: 150 dpi (option)",
@@ -1163,6 +1190,7 @@ fn a_c_program_prepares_a_print_job_reads_its_losses_and_takes_its_package() {
             "the C program did not say {expected:?}"
         );
     }
+    a_queues_own_tray_is_answered(&said);
     let package = std::fs::read(&out).expect("the C program wrote the package");
     let pages = print_job::xps::read_pages(&package, &print_job::xps::Limits::default())
         .expect("the package the C program took reads back");

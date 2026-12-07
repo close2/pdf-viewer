@@ -6,6 +6,8 @@
 //! Everything that is not a Windows call is here, in plain Rust: the `DEVNAMES` block's layout,
 //! the ranges in both directions, and which source each reported setting came from.
 
+use print_job::ticket::{Ticket, Tray};
+
 use crate::devmode::{Devmode, Seed};
 
 /// What the dialog is opened with.
@@ -15,6 +17,10 @@ pub struct Request {
     pub printer: String,
     /// The settings it offers, written over that printer's own `DEVMODE`.
     pub seed: Seed,
+    /// The tray it offers, as a print ticket stating only that bin ([`tray_ticket`]), which the
+    /// printer's driver converts into the `DEVMODE` the seed is written over (ADR 4974); `None`
+    /// opens on the printer's own.
+    pub tray_ticket: Option<String>,
     /// The document's page count: the dialog's `nMaxPage`.
     pub pages: u32,
     /// The ranges it offers, one-based and inclusive, already inside `1..=pages`; empty offers
@@ -45,6 +51,19 @@ pub struct Choice {
     pub ranges: Option<Vec<(u32, u32)>>,
     /// `DeviceCapabilities`' `DC_ENUMRESOLUTIONS` for the printer chosen.
     pub resolutions: Vec<(i32, i32)>,
+}
+
+/// A print ticket stating `tray` and nothing else, for the driver to convert into the `DEVMODE`
+/// the dialog opens on (ADR 4974): `DEVMODE`'s `dmDefaultSource` takes a `DMBIN_` number, or a
+/// driver's own from 256 up, and no document states which of those a Print Schema bin is, so the
+/// driver that states both is asked rather than a table written here.
+#[must_use]
+pub fn tray_ticket(tray: &Tray) -> String {
+    Ticket {
+        tray: Some(tray.clone()),
+        ..Ticket::default()
+    }
+    .markup()
 }
 
 /// How many ranges the dialog's buffer holds (`nMaxPageRanges`); a reader typing more is told so by

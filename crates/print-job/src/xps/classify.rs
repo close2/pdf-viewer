@@ -30,6 +30,9 @@ pub const DEEPEST_CANVAS: usize = 16;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Construct {
+    /// No construct at all: the reader asked for every page as the oracle's raster (RFC 0017
+    /// section 4.2's `--raster`, ADR 4975).
+    Asked,
     /// A shading no gradient brush states (§8.7.4.5): a function-based one (ADR 4701), a radial
     /// one whose circles form a cone or keep one radius, a mesh whose colours no linear brushes
     /// follow within a quarter of a level under the mesh's bound (ADR 4702), one with
@@ -85,6 +88,7 @@ impl Construct {
     #[must_use]
     pub fn row(self) -> &'static str {
         match self {
+            Self::Asked => "the whole page as a raster, as the reader asked (--raster)",
             Self::Shading => "shading (ISO 32000-2 §8.7.4.5)",
             Self::GradientStops => "gradient past ECMA-388 section 18.2's 100 stops (§8.7.4.5)",
             Self::BlendMode => "blend mode other than Normal (§11.3.5)",

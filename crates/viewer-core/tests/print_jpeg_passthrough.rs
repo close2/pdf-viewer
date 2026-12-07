@@ -158,6 +158,7 @@ fn passed(page: &PrintPage) -> (usize, Vec<(usize, ImageAsPng, usize)>) {
             jpeg_passthrough: true,
             native_colour: false,
             context_colour_in_runs: false,
+            raster: false,
         },
     )
     .expect("the page writes");

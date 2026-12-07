@@ -95,6 +95,10 @@ pub struct PageToWrite<'a> {
 
 /// What a job asks of the writer beyond its pages and its ticket.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is one option's yes or no, set by a person and off by default"
+)]
 pub struct Options {
     /// Write an image decoded from a `DCTDecode` codestream as that codestream, where it qualifies
     /// and `pdf-sandbox` has decoded it once to exactly the oracle's samples
@@ -112,6 +116,11 @@ pub struct Options {
     /// to read back where its colour is lost (`print-windows`' `glyph_run_probe` example, ADR
     /// 4745), and for a consumer a printed PDF shows prints one.
     pub context_colour_in_runs: bool,
+    /// Write every page as one raster of the oracle's drawing of it, [`Construct::Asked`]: RFC
+    /// 0017 section 4.2's `--raster`, which only a person's request turns on (ADR 4975). Off by
+    /// default: the owner's `A1762` prefers XPS's own constructs, a raster being "only a fallback,
+    /// or if the user explicitly asked for rasterizing".
+    pub raster: bool,
 }
 
 /// What [`PageWriter::paint_text`] decided of a colour, for the report: the profile part it went
@@ -494,7 +503,7 @@ pub fn write_sheets(
                 table,
                 &fonts.parts,
                 options.native_colour.then_some(&mut profiles),
-                options.context_colour_in_runs,
+                (options.context_colour_in_runs, options.raster),
             )?;
             next_key = next_key.saturating_add(written.resources.1);
             tally_page(
@@ -1079,7 +1088,7 @@ impl<'a> PageWriter<'a> {
         table: PageGlyphs,
         font_parts: &'a [(String, Vec<u8>)],
         profile_parts: Option<&'a mut ProfileParts>,
-        context_colour_in_runs: bool,
+        (context_colour_in_runs, raster): (bool, bool),
     ) -> Result<WrittenPage, WriteError> {
         let first_image = image_parts.parts.len();
         let first_profile = profile_parts.as_ref().map_or(0, |parts| parts.len());
@@ -1121,6 +1130,7 @@ impl<'a> PageWriter<'a> {
             transfer: classify::affine_transfer(page.list, &page.target),
         };
         let plan = match classify::page_state(page.list, &page.target) {
+            _ if raster => Err(Construct::Asked),
             Some(construct) => Err(construct),
             None => writer.plan(&BTreeSet::new()),
         };
