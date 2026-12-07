@@ -226,6 +226,7 @@ fn jpeg_seed() -> Vec<u8> {
             native_colour: false,
             context_colour_in_runs: false,
             raster: false,
+            band_pixels: None,
         },
     )
     .expect("the page writes");

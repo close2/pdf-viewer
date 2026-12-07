@@ -185,6 +185,39 @@ int main(int argc, char **argv) {
     free(report);
     quorra_print_job_free(drawer);
 
+    /* Every page as the oracle's raster (quorra-print --raster, ADRs 4975, 4997): status 0, and
+     * the report names the page's raster as the reader's request. */
+    quorra_print_job *raster = opened(page, page_len, "page.pdf");
+    quorra_print_job_set_restrictions(raster, QUORRA_RESTRICT_WARN);
+    quorra_print_job_set_raster(raster, true);
+    quorra_print_job_run(raster, &exit_status);
+    report = report_of(raster);
+    printf("raster: exit %d\n%s\n", exit_status, report ? report : "");
+    free(report);
+    quorra_print_job_free(raster);
+
+    /* No fallback on a page XPS holds whole (quorra-print --no-fallback): status 0. With the
+     * raster as well, the two contradict each other and preparing stops at status 2. */
+    quorra_print_job *strict = opened(page, page_len, "page.pdf");
+    quorra_print_job_set_restrictions(strict, QUORRA_RESTRICT_WARN);
+    quorra_print_job_set_no_fallback(strict, true);
+    quorra_print_job_run(strict, &exit_status);
+    printf("no fallback: exit %d\n", exit_status);
+    quorra_print_job_free(strict);
+    quorra_print_job *both = opened(page, page_len, "page.pdf");
+    quorra_print_job_set_restrictions(both, QUORRA_RESTRICT_WARN);
+    quorra_print_job_set_no_fallback(both, true);
+    quorra_print_job_set_raster(both, true);
+    quorra_print_job_prepare(both, &exit_status);
+    quorra_print_job_progress(both, &stage);
+    report = report_of(both);
+    printf("raster and no fallback: exit %d, stage %u\n%s\n", exit_status, stage,
+           report ? report : "");
+    free(report);
+    quorra_print_job_free(both);
+    printf("raster null: %d %d\n", quorra_print_job_set_raster(NULL, true),
+           quorra_print_job_set_no_fallback(NULL, true));
+
     /* A budget of one byte: the package passes it, so nothing is handed over (ADR 4709). */
     quorra_print_job *budgeted = opened(page, page_len, "page.pdf");
     quorra_print_job_set_restrictions(budgeted, QUORRA_RESTRICT_WARN);

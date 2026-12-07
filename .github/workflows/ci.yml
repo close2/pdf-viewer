@@ -927,7 +927,8 @@ jobs:
           foreach ($expected in @('silent: exit 5, stage 5, package 5', 'answered: exit 1',
                                   'delivered: exit 1, stage 4', 'clean: exit 0, stage 4',
                                   'queued: exit 0', 'asks for 2', 'broken: exit 3, stage 5', 'null: 1', 'trays: status 0, exit 0',
-                                  'drawer: exit 2')) {
+                                  'drawer: exit 2', 'raster: exit 0', 'no fallback: exit 0',
+                                  'raster and no fallback: exit 2, stage 5', 'raster null: 1 1')) {
             if (-not $said.Contains($expected)) { throw "the C program did not say '$expected'" }
           }
           $waited = 0

@@ -40,6 +40,7 @@ fn arguments() -> (String, f32, print_job::xps::Options, Option<Level>) {
         native_colour: flags.iter().any(|flag| flag == "--native-colour"),
         context_colour_in_runs: false,
         raster: false,
+        band_pixels: None,
     };
     let mut level = None;
     for flag in &flags {

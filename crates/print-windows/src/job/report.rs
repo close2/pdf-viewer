@@ -66,6 +66,7 @@ impl PrintJob {
                 "row": fallback.construct.row(),
                 "pixels": fallback.pixels,
                 "bytes": fallback.bytes,
+                "bands": fallback.bands,
             })).collect::<Vec<_>>(),
             "lines": record.lines,
         })

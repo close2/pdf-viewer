@@ -12,6 +12,7 @@ use std::num::NonZeroU64;
 
 use pdf_model::restriction::Operation;
 use pdf_render::Rasterizer as _;
+use pdf_render::{BackendError, TargetSpec};
 use print_job::capabilities::{self, InputBin};
 use print_job::job::{Decision, Level, Loss, Mode};
 use print_job::ticket::Tray;
@@ -382,7 +383,10 @@ fn drawn(
             current = sheet;
         }
         match viewer.query(Query::PrintPage(index)) {
-            Answer::PrintPage(page) => pages.push(page),
+            Answer::PrintPage(mut page) => {
+                in_bands(&mut page, sheet.scale);
+                pages.push(page);
+            }
             _ => {
                 return Err(stop(
                     Status::Refused,
@@ -392,6 +396,41 @@ fn drawn(
         }
     }
     Ok(pages)
+}
+
+/// A page whose whole raster is past [`viewer_core::MAX_PIXELS`] at this resolution, given the
+/// target the core refused it, so that it prints (RFC 0017 section 3.8's bands, ADR 4999).
+///
+/// The core refuses the target because a host that draws the page draws it whole, and the budget
+/// bounds that allocation. This job does not: the page is written as XPS markup, and only its
+/// fallback regions are the oracle's pixels, each drawn in bands within the same budget
+/// ([`print_job::xps::Options::band_pixels`]). So the budget still bounds every raster this job
+/// draws, and the core's sentence that the page will not print is replaced by one that says how it
+/// does. Any other refusal — a page that rounds to no pixels, or one past `MAX_EXTENT` a side, a
+/// precision limit — stands.
+fn in_bands(page: &mut PrintPage, scale: f32) {
+    if page.target.is_some() {
+        return;
+    }
+    let Err(refusal @ BackendError::TargetTooLarge { .. }) =
+        TargetSpec::for_page(&page.list, scale, viewer_core::MAX_PIXELS)
+    else {
+        return;
+    };
+    let Ok(target) = TargetSpec::for_page(&page.list, scale, u64::MAX) else {
+        return;
+    };
+    let number = page.page.saturating_add(1);
+    let refused = PrintPage::will_not_print(number, &refusal);
+    page.reports.retain(|report| *report != refused);
+    page.reports.push(format!(
+        "page {number} is {} by {} pixels at this resolution, past the {} one raster may hold, so \
+         what of it is drawn as the oracle's raster is drawn in bands",
+        target.width,
+        target.height,
+        viewer_core::MAX_PIXELS
+    ));
+    page.target = Some(target);
 }
 
 /// The sheet a job starts on: no media known yet, at the job's resolution.
@@ -1070,6 +1109,7 @@ fn package(
             native_colour: settings.native_colour,
             context_colour_in_runs: settings.context_colour_in_runs,
             raster: settings.raster,
+            band_pixels: NonZeroU64::new(viewer_core::MAX_PIXELS),
         },
     )
     .map_err(|error| {
@@ -1150,7 +1190,7 @@ fn package(
 fn fallback_lines(fallbacks: &[print_job::xps::Fallback]) -> impl Iterator<Item = String> + '_ {
     fallbacks.iter().map(|fallback| {
         format!(
-            "fallback: page {}, {} at {:?}, {} px, {} bytes, {}",
+            "fallback: page {}, {} at {:?}, {} px{}, {} bytes, {}",
             fallback.page.saturating_add(1),
             if fallback.whole_page {
                 "the page"
@@ -1159,6 +1199,11 @@ fn fallback_lines(fallbacks: &[print_job::xps::Fallback]) -> impl Iterator<Item 
             },
             fallback.rect,
             fallback.pixels,
+            if fallback.bands > 1 {
+                format!(" in {} bands", fallback.bands)
+            } else {
+                String::new()
+            },
             fallback.bytes,
             fallback.construct.row(),
         )

@@ -1084,6 +1084,15 @@ pub struct PrintPage {
 }
 
 impl PrintPage {
+    /// The sentence [`Self::reports`] carries for a page whose [`Self::target`] is `None`: page
+    /// `page_number` (one-based) and the backend's own refusal, which names the budget and what was
+    /// asked of it. Public so that a host that draws such a page some other way — `print-windows`
+    /// writes it with its fallback regions in bands (ADR 4999) — takes back exactly this sentence.
+    #[must_use]
+    pub fn will_not_print(page_number: usize, refusal: &pdf_render::BackendError) -> String {
+        format!("page {page_number} will not print: {refusal}")
+    }
+
     /// What ADR 4337 point 5 counts as lost on this page, worded with the page and the object: each
     /// annotation it should print and did not draw ([`Self::annotations_lost`]), and each field
     /// whose value ADR 4340's first check did not find ([`pdf_model::printed::FieldOnPaper::is_loss`]).

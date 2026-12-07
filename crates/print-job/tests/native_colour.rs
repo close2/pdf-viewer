@@ -104,6 +104,7 @@ fn write(list: &DisplayList, colours: &[ColourMark], native_colour: bool) -> Wri
             native_colour,
             context_colour_in_runs: false,
             raster: false,
+            band_pixels: None,
         },
     )
     .expect("the page writes")
@@ -446,6 +447,7 @@ fn write_text(
             native_colour: true,
             context_colour_in_runs,
             raster: false,
+            band_pixels: None,
         },
     )
     .expect("the page writes")

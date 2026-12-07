@@ -54,6 +54,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::hash::{Hash as _, Hasher as _};
+use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use pdf_render::{
@@ -121,6 +122,16 @@ pub struct Options {
     /// default: the owner's `A1762` prefers XPS's own constructs, a raster being "only a fallback,
     /// or if the user explicitly asked for rasterizing".
     pub raster: bool,
+    /// The most pixels one raster of a fallback region may hold, past which the region is drawn
+    /// as horizontal bands of its full width, each as many whole rows as the budget holds (RFC
+    /// 0017 section 3.8's bands, ADR 4999). `None` draws each region as one raster.
+    ///
+    /// A caller passes the budget that refuses a page's whole raster — `print-windows` passes
+    /// `viewer_core::MAX_PIXELS`, the bound every frame is drawn under — so that a page past it
+    /// still prints, the oracle drawing it a band at a time. Each band is a window of the page's
+    /// own device grid (`render_cpu::CpuRasterizer::rasterize_window`), placed on whole pixels
+    /// where the band above it ends, so the joins are the page's own pixels and no seam.
+    pub band_pixels: Option<NonZeroU64>,
 }
 
 /// What [`PageWriter::paint_text`] decided of a colour, for the report: the profile part it went
@@ -140,8 +151,11 @@ pub struct Fallback {
     pub whole_page: bool,
     /// Its size at the job's resolution, in pixels.
     pub pixels: u64,
-    /// The bytes its PNG part costs.
+    /// The bytes its PNG parts cost.
     pub bytes: usize,
+    /// How many rasters it was drawn as: one, or the bands a region past
+    /// [`Options::band_pixels`] is cut into (ADR 4999).
+    pub bands: u32,
 }
 
 /// A written package and what of it is the oracle's raster.
@@ -503,7 +517,7 @@ pub fn write_sheets(
                 table,
                 &fonts.parts,
                 options.native_colour.then_some(&mut profiles),
-                (options.context_colour_in_runs, options.raster),
+                *options,
             )?;
             next_key = next_key.saturating_add(written.resources.1);
             tally_page(
@@ -1078,6 +1092,8 @@ struct PageWriter<'a> {
     /// The page's transfer, where it is one affine map every colour written is taken through
     /// (`classify::affine_transfer`, ADR 4965).
     transfer: Option<classify::AffineTransfer>,
+    /// [`Options::band_pixels`].
+    band_pixels: Option<NonZeroU64>,
 }
 
 impl<'a> PageWriter<'a> {
@@ -1088,8 +1104,14 @@ impl<'a> PageWriter<'a> {
         table: PageGlyphs,
         font_parts: &'a [(String, Vec<u8>)],
         profile_parts: Option<&'a mut ProfileParts>,
-        (context_colour_in_runs, raster): (bool, bool),
+        options: Options,
     ) -> Result<WrittenPage, WriteError> {
+        let Options {
+            context_colour_in_runs,
+            raster,
+            band_pixels,
+            ..
+        } = options;
         let first_image = image_parts.parts.len();
         let first_profile = profile_parts.as_ref().map_or(0, |parts| parts.len());
         let colours = if profile_parts.is_some() {
@@ -1128,6 +1150,7 @@ impl<'a> PageWriter<'a> {
             composed: 0,
             context_colour_in_runs,
             transfer: classify::affine_transfer(page.list, &page.target),
+            band_pixels,
         };
         let plan = match classify::page_state(page.list, &page.target) {
             _ if raster => Err(Construct::Asked),
@@ -2255,34 +2278,50 @@ impl<'a> PageWriter<'a> {
         }
         let mut prefix = self.list.clone();
         prefix.split_off_commands(last.saturating_add(1));
-        let target = TargetSpec {
-            width,
-            height,
-            transform: self
-                .target
-                .transform
-                .then(Transform::translate(-float(x0), -float(y0))),
-        };
-        let raster = render_cpu::CpuRasterizer::new()
-            .rasterize(&prefix, target)
-            .map_err(|error| WriteError::Raster {
-                page: self.index,
-                reason: error.to_string(),
-            })?;
-        let png = encode_raster(&raster)?;
-        let bytes = png.len();
         let to_list = self
             .target
             .transform
             .invert()
             .ok_or(WriteError::Inconsistent(self.index))?;
-        // The unit square onto the device rectangle, its first row at the top (§8.9.4), then back
-        // into the list's space.
-        let placement =
-            Transform::new(float(width), 0.0, 0.0, -float(height), float(x0), float(y1))
-                .then(to_list);
-        let name = self.image_parts.name_for(png, ImagePart::Png);
-        self.image_path(name, (f64::from(width), f64::from(height)), placement, 1.0);
+        let rows = band_rows(width, height, self.band_pixels);
+        let mut bytes = 0usize;
+        let mut bands = 0u32;
+        if rows >= height {
+            let target = TargetSpec {
+                width,
+                height,
+                transform: self
+                    .target
+                    .transform
+                    .then(Transform::translate(-float(x0), -float(y0))),
+            };
+            let raster = render_cpu::CpuRasterizer::new()
+                .rasterize(&prefix, target)
+                .map_err(|error| self.raster_error(&error))?;
+            bytes = self.place_raster(&raster, [x0, y0, x1, y1], to_list)?;
+            bands = 1;
+        } else {
+            // RFC 0017 section 3.8's bands (ADR 4999): each a window of the page's own grid, so
+            // that a row is the same pixels whichever band holds it, and the next band starts on
+            // the row this one ends on.
+            let mut top = y0;
+            while top < y1 {
+                let bottom = top.saturating_add(rows).min(y1);
+                let window = render_cpu::Shown {
+                    left: x0,
+                    top,
+                    width,
+                    height: bottom.saturating_sub(top),
+                };
+                let raster = render_cpu::CpuRasterizer::new()
+                    .rasterize_window(&prefix, self.target, window)
+                    .map_err(|error| self.raster_error(&error))?;
+                let band = self.place_raster(&raster, [x0, top, x1, bottom], to_list)?;
+                bytes = bytes.saturating_add(band);
+                bands = bands.saturating_add(1);
+                top = bottom;
+            }
+        }
         let rect = Rect::from_corners(
             to_list.apply(Point::new(float(x0), float(y0))),
             to_list.apply(Point::new(float(x1), float(y1))),
@@ -2294,9 +2333,56 @@ impl<'a> PageWriter<'a> {
             whole_page,
             pixels: u64::from(width).saturating_mul(u64::from(height)),
             bytes,
+            bands,
         });
         Ok(())
     }
+
+    /// `raster`, the oracle's pixels over the device rectangle `pixels`, as a PNG image placed
+    /// there: the unit square onto the rectangle, its first row at the top (§8.9.4), then back into
+    /// the list's space. Answers the PNG's bytes.
+    fn place_raster(
+        &mut self,
+        raster: &Raster,
+        [x0, y0, x1, y1]: [u32; 4],
+        to_list: Transform,
+    ) -> Result<usize, WriteError> {
+        let width = x1.saturating_sub(x0);
+        let height = y1.saturating_sub(y0);
+        let png = encode_raster(raster)?;
+        let bytes = png.len();
+        let placement =
+            Transform::new(float(width), 0.0, 0.0, -float(height), float(x0), float(y1))
+                .then(to_list);
+        let name = self.image_parts.name_for(png, ImagePart::Png);
+        self.image_path(name, (f64::from(width), f64::from(height)), placement, 1.0);
+        Ok(bytes)
+    }
+
+    /// The oracle's refusal to draw a region of this page.
+    fn raster_error(&self, error: &render_cpu::CpuRasterError) -> WriteError {
+        WriteError::Raster {
+            page: self.index,
+            reason: error.to_string(),
+        }
+    }
+}
+
+/// How many rows each band of a region `width` × `height` pixels holds under `budget`: the whole
+/// region where it is within the budget or none is given, else as many whole rows of its width as
+/// the budget holds, and at least one (ADR 4999). A row is at most `MAX_EXTENT`, 2^24 pixels, so a
+/// budget the size of a frame's holds many.
+fn band_rows(width: u32, height: u32, budget: Option<NonZeroU64>) -> u32 {
+    let Some(budget) = budget else {
+        return height;
+    };
+    let rows = budget
+        .get()
+        .checked_div(u64::from(width))
+        .unwrap_or(u64::MAX);
+    u32::try_from(rows)
+        .unwrap_or(u32::MAX)
+        .clamp(1, height.max(1))
 }
 
 /// A command's device extent; a group's is its elements' union.

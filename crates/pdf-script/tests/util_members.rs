@@ -14,7 +14,7 @@
 
 use pdf_model::aform::Trigger;
 use pdf_model::view::ScriptSite;
-use pdf_script::{Budget, Ending, Event, Outcome, Realm, RefusalKind, Request};
+use pdf_script::{Budget, Ending, Event, Exceeded, Outcome, Realm, RefusalKind, Request};
 
 /// A calculate script on `Total`, with no field told, at seven hours east of UT.
 fn request(script: &str) -> Request {
@@ -201,10 +201,25 @@ fn a_character_set_this_program_does_not_carry_is_refused_by_name() {
 
 #[test]
 fn a_stream_that_never_ends_meets_the_string_budget_or_the_call_bound() {
-    let ran = run(r#"var chunk = "00".repeat(1 << 20);
-                     util.stringFromStream({read: function () { return chunk; }});"#);
-    assert!(matches!(ran.ending, Ending::Exceeded(_)), "{ran:?}");
-    let ran = run(r#"util.stringFromStream({read: function () { return "00"; }});"#);
+    // Both bounds are counts, so the wall clock is held out of their way: 4 096 calls took longer
+    // than `FIELD_EVENT`'s 100 ms with eight tests to one processor (ADR 4998).
+    let off_the_clock = |script: &str| {
+        let mut realm = Realm::new(Budget {
+            wall: std::time::Duration::from_mins(1),
+            ..Budget::FIELD_EVENT
+        })
+        .expect("a realm");
+        realm.run(&request(script))
+    };
+    let ran = off_the_clock(
+        r#"var chunk = "00".repeat(1 << 20);
+           util.stringFromStream({read: function () { return chunk; }});"#,
+    );
+    assert!(
+        matches!(ran.ending, Ending::Exceeded(exceeded) if !matches!(exceeded, Exceeded::Wall(_))),
+        "{ran:?}"
+    );
+    let ran = off_the_clock(r#"util.stringFromStream({read: function () { return "00"; }});"#);
     assert!(
         matches!(&ran.ending, Ending::Threw(why) if why.contains("4 096 times")),
         "{ran:?}"

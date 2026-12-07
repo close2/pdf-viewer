@@ -125,6 +125,20 @@ fn view_with(document: &Document, worker: &Arc<ScriptWorker>) -> ViewState {
     view
 }
 
+/// [`view_with`], its sequences held to [`OUT_OF_THE_WAY`] rather than the second a window's are
+/// (ADR 3469's `hold_sequences_to`), for a test of a bound that is not the clock.
+///
+/// A run of ten thousand questions crosses the pipe twenty thousand times, and at a load of a
+/// hundred, or eight such runs on one processor, that took longer than the sequence's second: the
+/// clock stopped the activation before the bound under test was reached, and the report named the
+/// clock instead (ADR 4998). The bound under test is a count, so the test that reads it must not be
+/// raced by a clock.
+fn view_off_the_clock(document: &Document, worker: &Arc<ScriptWorker>) -> ViewState {
+    let mut view = view_with(document, worker);
+    view.hold_sequences_to(OUT_OF_THE_WAY);
+    view
+}
+
 fn shown(view: &ViewState, document: &Document, short: &str) -> Option<String> {
     view.field_value(document, name(short)).map(|v| v.text)
 }
@@ -343,7 +357,7 @@ fn a_script_that_puts_too_many_questions_is_ended_with_a_sentence() {
     let template = field("Total", &calculate(script, ""));
     let document = document(&template, &[("Total", "")]);
     let worker = Arc::new(ScriptWorker::with_program(WORKER).with_deadline(OUT_OF_THE_WAY));
-    let mut view = view_with(&document, &worker);
+    let mut view = view_off_the_clock(&document, &worker);
     view.activate_form_on_merge(&document);
     let said = view.script_reports().join("\n");
     assert!(said.contains("more than 10000 questions"), "{said}");

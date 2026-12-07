@@ -654,11 +654,23 @@ const DEEP_JSON: &str = "PDF_SCRIPT_DEEP_JSON_CHILD";
 fn a_deep_json_text_is_a_typed_stop() {
     let name = "a_deep_json_text_is_a_typed_stop";
     if std::env::var_os(DEEP_JSON).is_some() {
+        // The bound is the nesting, a count, so the wall clock is held out of its way: building
+        // the text took longer than `FIELD_EVENT`'s 100 ms with eight tests to one processor
+        // (ADR 4998).
+        let off_the_clock = Budget {
+            wall: std::time::Duration::from_mins(1),
+            ..Budget::FIELD_EVENT
+        };
         let script = "var s = ''; for (var i = 0; i < 2000; i++) s += '['; \
                       event.value = JSON.parse(s);";
         let ran = std::thread::Builder::new()
             .stack_size(8 << 20)
-            .spawn(move || outcome(&request(Trigger::Format, script, "1", "", false)))
+            .spawn(move || {
+                run(
+                    &request(Trigger::Format, script, "1", "", false),
+                    &off_the_clock,
+                )
+            })
             .expect("a thread of 8 MiB")
             .join()
             .expect("the run's thread survives");
@@ -671,14 +683,17 @@ fn a_deep_json_text_is_a_typed_stop() {
         assert_eq!(ran.value, None);
         // A text inside the budget still parses, and brackets inside a string are one value,
         // not a nesting.
-        let ran = outcome(&request(
-            Trigger::Format,
-            "event.value = JSON.parse('[[1]]')[0][0] + \
-             JSON.parse('[\"' + '['.repeat(300) + '\\\\\"\"]')[0].length;",
-            "1",
-            "",
-            false,
-        ));
+        let ran = run(
+            &request(
+                Trigger::Format,
+                "event.value = JSON.parse('[[1]]')[0][0] + \
+                 JSON.parse('[\"' + '['.repeat(300) + '\\\\\"\"]')[0].length;",
+                "1",
+                "",
+                false,
+            ),
+            &off_the_clock,
+        );
         assert_eq!(ran.ending, Ending::Finished, "{:?}", ran.sentences());
         assert_eq!(ran.value.as_deref(), Some("302"));
         return;

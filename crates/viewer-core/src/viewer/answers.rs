@@ -337,7 +337,7 @@ fn print_page(open: &Open, index: usize, sheet: crate::Sheet) -> Option<crate::P
         // loud rather than handed back as an empty sheet. The sentence is the backend's own,
         // which already names the budget and what was asked of it.
         Err(refusal) => {
-            reports.push(format!("page {page_number} will not print: {refusal}"));
+            reports.push(crate::PrintPage::will_not_print(page_number, &refusal));
             None
         }
     };

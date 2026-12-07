@@ -468,6 +468,42 @@ pub unsafe extern "C" fn quorra_print_job_set_native_colour(
     Status::Ok.code()
 }
 
+/// Nonzero: a region XPS cannot hold stops the job at `QUORRA_PRINT_REFUSED`, each region named,
+/// rather than going as the oracle's raster of it — `quorra-print --no-fallback` (RFC 0017 section
+/// 3.8, ADR 4710). Zero, the default, sends the raster and names it.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_set_no_fallback(
+    job: *mut PrintJob,
+    refuse: bool,
+) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    job.set_no_fallback(refuse);
+    Status::Ok.code()
+}
+
+/// Nonzero: every page goes as one raster of the oracle's drawing of it — `quorra-print --raster`
+/// (RFC 0017 section 4.2, ADR 4975). It and `quorra_print_job_set_no_fallback` contradict each
+/// other, and a job set to both stops at `QUORRA_PRINT_USAGE` when it is prepared, as the
+/// executable refuses the two options together (ADR 4997).
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_set_raster(job: *mut PrintJob, raster: bool) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    job.set_raster(raster);
+    Status::Ok.code()
+}
+
 /// Nonzero: the caller takes the package (`quorra_print_job_package`) and nothing is spooled —
 /// `quorra-print --dry-run`, on every system. Zero, the default, sends it to the queue.
 ///

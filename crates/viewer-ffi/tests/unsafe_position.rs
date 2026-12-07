@@ -161,11 +161,11 @@ fn every_unsafe_token_in_this_crate_is_in_one_file_and_is_one_of_three_forms() {
     // where a print job's pages land: its scale, pages a sheet, collation and tray. ADR 4933 adds
     // a fourth helper and no entry point: a qualified name written from its link. ADR 4957 adds
     // one for the language the reader types in, and ADR 4973 one for the trays a print job's
-    // queue offers.
-    assert_eq!(no_mangle, 453, "one `#[unsafe(no_mangle)]` per entry point");
+    // queue offers, and ADR 4997 two for its `--raster` and `--no-fallback`.
+    assert_eq!(no_mangle, 455, "one `#[unsafe(no_mangle)]` per entry point");
     assert_eq!(
-        signatures, 435,
-        "431 `unsafe` entry points and four helpers"
+        signatures, 437,
+        "433 `unsafe` entry points and four helpers"
     );
 }
 

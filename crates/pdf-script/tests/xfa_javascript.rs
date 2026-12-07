@@ -320,7 +320,14 @@ fn a_script_that_spends_no_limit_but_time_is_stopped_by_the_clock() {
 /// questions a script puts are one a name a run.
 #[test]
 fn the_containers_and_the_questions_of_a_run_are_bounded() {
-    let (mut realm, host) = (realm(), Receipt::new());
+    // Both bounds here are counts, so the wall clock is held out of their way: a thousand questions
+    // took longer than `FIELD_EVENT`'s 100 ms with eight tests to one processor (ADR 4998).
+    let host = Receipt::new();
+    let mut realm = FormRealm::new(Budget {
+        wall: Duration::from_mins(1),
+        ..Budget::FIELD_EVENT
+    })
+    .expect("a realm is built");
     run(
         &mut realm,
         &host,

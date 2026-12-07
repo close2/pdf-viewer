@@ -400,3 +400,43 @@ fn raster_sends_every_page_as_the_oracles_raster_in_its_cell() {
     assert_eq!(stopped.status, print_windows::job::Status::Usage);
     assert_eq!(stopped.why, print_windows::job::RASTER_REFUSES_NOTHING);
 }
+
+/// A page whose whole raster at the job's resolution is past `viewer_core::MAX_PIXELS`, 2^28, is
+/// written as any page is, its fallback regions drawn in bands within that budget (RFC 0017 section
+/// 3.8, ADR 4999), and the report says so in place of the core's "will not print". `two_sizes`'
+/// Letter page made 999 points square — the same thirteen bytes, so the cross-reference table still
+/// holds — at 1200 dpi is ceil(999 × 1200 / 72) = 16 650 pixels a side, 277 222 500 pixels; the
+/// turned Letter page beside it is 13 200 by 10 200, within the budget, and says nothing.
+#[test]
+fn a_page_past_the_whole_page_raster_budget_prints() {
+    let letter = b"/MediaBox [0 0 612 792]";
+    let poster = b"/MediaBox [0 0 999 999]";
+    let mut bytes = fixtures::two_sizes("");
+    let at = bytes
+        .windows(letter.len())
+        .position(|window| window == letter)
+        .expect("the first page is Letter");
+    bytes[at..at + poster.len()].copy_from_slice(poster);
+    let (items, report) = package(bytes, |job| {
+        assert_eq!(job.set_dpi(Some(1200.0)), Ok(()));
+    });
+    let sheet = item(&items, "Documents/1/Pages/1.fpage");
+    assert!(sheet.contains("<Path"), "{sheet}");
+    assert!(
+        !sheet.contains("<ImageBrush"),
+        "a vector page draws no raster: {sheet}"
+    );
+    assert!(
+        report.iter().any(|line| line.starts_with(
+            "page 1: page 1 is 16650 by 16650 pixels at this resolution, past the 268435456 one \
+             raster may hold"
+        )),
+        "{report:?}"
+    );
+    assert!(
+        !report
+            .iter()
+            .any(|line| line.contains("will not print") || line.starts_with("page 2: page 2 is")),
+        "{report:?}"
+    );
+}

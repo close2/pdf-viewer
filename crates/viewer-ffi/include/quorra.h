@@ -2769,6 +2769,12 @@ int32_t quorra_print_job_set_max_spool(quorra_print_job *job, uint64_t bytes);
 int32_t quorra_print_job_set_jpeg_passthrough(quorra_print_job *job, bool passthrough);
 /* true: an ICCBased colour goes under the document's own profile (ADR 4619); false is sRGB. */
 int32_t quorra_print_job_set_native_colour(quorra_print_job *job, bool native);
+/* true: a region XPS cannot hold stops the job at QUORRA_PRINT_REFUSED, each named, rather than
+ * going as a raster (quorra-print --no-fallback, ADR 4710). */
+int32_t quorra_print_job_set_no_fallback(quorra_print_job *job, bool refuse);
+/* true: every page goes as one raster of the oracle's drawing (quorra-print --raster, ADR 4975);
+ * with set_no_fallback too, preparing stops at QUORRA_PRINT_USAGE (ADR 4997). */
+int32_t quorra_print_job_set_raster(quorra_print_job *job, bool raster);
 /* true: the caller takes the package, and nothing is spooled (quorra-print --dry-run). */
 int32_t quorra_print_job_set_package_only(quorra_print_job *job, bool package_only);
 /* true: the caller has a person to ask, so preparing may stop at QUORRA_PRINT_STAGE_ASKING. */

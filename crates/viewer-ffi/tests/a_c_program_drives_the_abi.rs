@@ -1178,6 +1178,14 @@ fn a_c_program_prepares_a_print_job_reads_its_losses_and_takes_its_package() {
         "copies: 2 (option)",
         "duplex: FlipLongEdge (option)",
         "resolution: 150 dpi (option)",
+        // Every page as a raster, and the two setters together refused (ADRs 4975, 4997).
+        "raster: exit 0",
+        "the whole page as a raster, as the reader asked (--raster)",
+        "no fallback: exit 0",
+        "raster and no fallback: exit 2, stage 5",
+        "--raster sends every page as the oracle's raster",
+        // QUORRA_NULL_ARGUMENT for each.
+        "raster null: 1 1",
         // QUORRA_PRINT_SPOOL_TOO_LARGE at QUORRA_PRINT_STAGE_STOPPED (ADR 4709).
         "budgeted: exit 6, stage 5, too large 1",
         "queued: exit 7",
