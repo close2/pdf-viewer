@@ -285,6 +285,208 @@ fn mixed_mitres_under_an_alpha_composite_once() {
     }
 }
 
+/// `mixed_mitres`'s stroke along `commands`, under `dash_array` from phase 0.
+fn mixed_mitres_along(commands: &[PathCommand], dash_array: Vec<f32>) -> DisplayList {
+    let mut list = page();
+    let mut command = stroke(
+        path(commands),
+        Transform::IDENTITY,
+        8.0,
+        solid(0.0, 0.0, 0.0, 1.0),
+    );
+    if let Command::Stroke { stroke, .. } = &mut command {
+        stroke.dash_array = dash_array;
+    }
+    list.push(command);
+    list
+}
+
+/// The outline is one filled figure and no pen.
+fn one_filled_outline(markup: &str) {
+    assert!(values(markup, "StrokeThickness").is_empty(), "{markup}");
+    let data = values(markup, "Data");
+    assert_eq!(data.len(), 1, "{markup}");
+    assert!(data[0].starts_with("F1 "), "{markup}");
+}
+
+/// ADR 4966: `mixed_mitres`'s path under the pattern `[45 10] 0 d`. §8.4.3.6 measures it along
+/// the path, so the dashes are on over 0–45, 55–100 and 110–155 units: the join at (80, 20), 60
+/// units along, lies inside the second dash and keeps its mitre; the join at (80, 80), 120 units
+/// along, lies inside the third and is bevelled by the limit; and the gap from 45 to 55 is the
+/// first segment from x = 65 to 75. So (83, 17) is ink, (70, 20) and the refused mitre's bisector
+/// paper, and (60, 20), inside the first dash, ink.
+#[test]
+fn dashed_mixed_mitres_are_the_dashes_outline_filled() {
+    let list = mixed_mitres_along(
+        &[
+            PathCommand::MoveTo(at(20.0, 20.0)),
+            PathCommand::LineTo(at(80.0, 20.0)),
+            PathCommand::LineTo(at(80.0, 80.0)),
+            PathCommand::LineTo(at(90.0, 20.0)),
+        ],
+        vec![45.0, 10.0],
+    );
+    let (_, markup, drawn) = written_and_drawn(&list);
+    one_filled_outline(&markup);
+    assert!(ink(&drawn, cell(&list, at(83.0, 17.0))) > 0.95);
+    assert!(ink(&drawn, cell(&list, at(60.0, 20.0))) > 0.95);
+    assert!(ink(&drawn, cell(&list, at(70.0, 20.0))) < 0.05);
+    assert!(ink(&drawn, cell(&list, at(79.2, 90.0))) < 0.05);
+}
+
+/// ADR 4966: a curve between the two joins. From (80, 20) the Bézier through the controls (80,
+/// 40) and (85, 60) to (80, 80) leaves vertically, so the right angle at (80, 20) keeps its mitre
+/// as before; it arrives along (−5, 20), and the line on to (90, 20) leaves along (10, −60), so the
+/// join at (80, 80) turns through all but φ = 4.6° — the angle between (5, −20) and (10, −60) —
+/// a ratio of 1/sin(φ/2) ≈ 24.9, past the limit of 10, and bevelled. Its outward bisector is the
+/// unit (−0.2035, 0.9783), so ten units along it, near (78, 89.8), is paper, where section
+/// 18.6.7.3's mitre clipped at 40 units would ink.
+#[test]
+fn curved_mixed_mitres_are_the_strokes_outline_filled() {
+    let list = mixed_mitres_along(
+        &[
+            PathCommand::MoveTo(at(20.0, 20.0)),
+            PathCommand::LineTo(at(80.0, 20.0)),
+            PathCommand::CurveTo(at(80.0, 40.0), at(85.0, 60.0), at(80.0, 80.0)),
+            PathCommand::LineTo(at(90.0, 20.0)),
+        ],
+        Vec::new(),
+    );
+    let (_, markup, drawn) = written_and_drawn(&list);
+    one_filled_outline(&markup);
+    assert!(values(&markup, "Data")[0].contains(" C"), "{markup}");
+    assert!(ink(&drawn, cell(&list, at(83.0, 17.0))) > 0.95);
+    assert!(ink(&drawn, cell(&list, at(78.0, 89.8))) < 0.05);
+    assert!(ink(&drawn, cell(&list, at(78.6, 87.0))) < 0.05);
+}
+
+/// ADR 4966: a curve that turns within the half-width — here a loop of about 2 units under a
+/// width of 8 — is not offset by the oracle but filled as `folding_stroke_outline`'s pieces, and
+/// is written as them: one filled figure, no region, and check 3 within the level. The loop
+/// arrives back at (80, 80) along (3, −3) and the line leaves for (70, 91) along (−10, 11), a join
+/// of φ ≈ 2.7° and a ratio past 40, bevelled, while (80, 20) keeps its mitre. The loop's stroke,
+/// §8.4.3.2's points within 4 of the path, is ink just above the loop.
+#[test]
+fn a_folding_curve_with_mixed_mitres_is_the_pieces_filled() {
+    let list = mixed_mitres_along(
+        &[
+            PathCommand::MoveTo(at(20.0, 20.0)),
+            PathCommand::LineTo(at(80.0, 20.0)),
+            PathCommand::LineTo(at(80.0, 80.0)),
+            PathCommand::CurveTo(at(83.0, 83.0), at(77.0, 83.0), at(80.0, 80.0)),
+            PathCommand::LineTo(at(70.0, 91.0)),
+        ],
+        Vec::new(),
+    );
+    let (_, markup, drawn) = written_and_drawn(&list);
+    one_filled_outline(&markup);
+    assert!(ink(&drawn, cell(&list, at(83.0, 17.0))) > 0.95);
+    assert!(ink(&drawn, cell(&list, at(80.0, 81.5))) > 0.95);
+}
+
+/// `list`'s commands every one painted under the transfer `table`, the channel `pdf-model` builds
+/// for a page whose first operator sets it (ISO 32000-2 §10.5, §11.7.5.2).
+fn under_one_transfer(mut list: DisplayList, table: [u8; 256]) -> DisplayList {
+    let map = Arc::new(pdf_render::TransferMap::uniform(table));
+    let mut channel = pdf_render::TransferBuilder::default();
+    for command in list.commands() {
+        channel.push(Some(Arc::clone(&map)), command);
+    }
+    list.set_transfers(channel.finish().expect("a map that is not the identity"));
+    list
+}
+
+/// A page of 144 by 72 units, which the job's 150 pixels to the inch make 300 by 150 whole pixels.
+fn whole_pixel_page() -> DisplayList {
+    let mut list = DisplayList::new(Size::new(144.0, 72.0));
+    list.set_content_clip(Rect::from_corners(at(0.0, 0.0), at(144.0, 72.0)));
+    list
+}
+
+/// ADR 4965: a page whose every mark is painted under the negative transfer `{1 exch sub}` and
+/// whose first mark is an opaque white fill of the whole page, the shape of GHOSTSCRIPT-696008-0's
+/// page, the one page of the corpus census whose transfer this states. The page fills whole job
+/// pixels, so no pixel holds paper beside the fill. §11.7.5.2 maps each finished pixel by
+/// T(x) = 1 − x; every pixel is a convex combination of marks and no paper, and T is affine, so
+/// T of the combination is the combination of T of each colour: the page is written as markup
+/// with each colour taken through T. The white fill is black, the red rectangle cyan, the black
+/// stroke white, and check 3 reads the page back within the level.
+#[test]
+fn an_affine_transfer_over_every_mark_is_each_colour_mapped() {
+    let mut list = whole_pixel_page();
+    list.push(fill(0.0, 0.0, 144.0, 72.0, solid(1.0, 1.0, 1.0, 1.0)));
+    list.push(fill(30.0, 20.0, 70.0, 50.0, solid(1.0, 0.0, 0.0, 1.0)));
+    list.push(stroke(
+        path(&[
+            PathCommand::MoveTo(at(90.0, 20.0)),
+            PathCommand::LineTo(at(130.0, 50.0)),
+        ]),
+        Transform::IDENTITY,
+        3.0,
+        solid(0.0, 0.0, 0.0, 1.0),
+    ));
+    let table: [u8; 256] = std::array::from_fn(|i| 255 - i as u8);
+    let list = under_one_transfer(list, table);
+    let (_, markup, drawn) = written_and_drawn(&list);
+    assert_eq!(
+        values(&markup, "Fill")
+            .into_iter()
+            .chain(values(&markup, "Stroke"))
+            .collect::<Vec<_>>(),
+        ["#FF000000", "#FF00FFFF", "#FFFFFFFF"],
+        "{markup}"
+    );
+    assert_eq!(rgb(&drawn, cell(&list, at(10.0, 10.0))), [0, 0, 0]);
+    assert_eq!(rgb(&drawn, cell(&list, at(143.8, 71.8))), [0, 0, 0]);
+    assert_eq!(rgb(&drawn, cell(&list, at(50.0, 35.0))), [0, 255, 255]);
+}
+
+/// ADR 4965: the same marks on a page of 200 by 100 units, whose last job column and row the
+/// page covers only in part. There the oracle maps `a·white + (1 − a)·paper`, white, to black,
+/// and a rewritten white fill would draw `a·black + (1 − a)·paper`: the page stays the raster.
+#[test]
+fn an_affine_transfer_on_a_page_ending_inside_a_pixel_stays_the_page() {
+    let mut list = page();
+    list.push(fill(0.0, 0.0, 200.0, 100.0, solid(1.0, 1.0, 1.0, 1.0)));
+    let table: [u8; 256] = std::array::from_fn(|i| 255 - i as u8);
+    let list = under_one_transfer(list, table);
+    assert_eq!(whole_page_regions(&list), 1);
+}
+
+/// How many whole-page regions writing `list` takes.
+fn whole_page_regions(list: &DisplayList) -> usize {
+    let written = xps::write(
+        &[PageToWrite {
+            list,
+            target: target(list),
+            glyphs: &[],
+            images: &[],
+            colours: &[],
+        }],
+        &Ticket::default(),
+        &xps::Options::default(),
+    )
+    .expect("the page writes");
+    written
+        .fallbacks
+        .iter()
+        .filter(|region| region.whole_page)
+        .count()
+}
+
+/// ADR 4965: the same marks with no fill under the paper. Where a red rectangle's anti-aliased edge
+/// meets the paper the oracle maps `a·red + (1 − a)·white` and a package of mapped colours would
+/// draw `a·T(red) + (1 − a)·white`, apart by `(1 − a)` of the whole range, so the page stays the
+/// oracle's raster.
+#[test]
+fn an_affine_transfer_over_paper_stays_the_page() {
+    let mut list = page();
+    list.push(fill(30.0, 20.0, 90.0, 70.0, solid(1.0, 0.0, 0.0, 1.0)));
+    let table: [u8; 256] = std::array::from_fn(|i| 255 - i as u8);
+    let list = under_one_transfer(list, table);
+    assert_eq!(whole_page_regions(&list), 1);
+}
+
 /// ADR 4895: a non-isolated group whose elements are all `Normal` is the same canvas as an
 /// isolated one. Over a green backdrop, a group of alpha one half holds an opaque red rectangle
 /// and an opaque blue one above it; §11.4.4's compositing under B(cb, cs) = cs is source-over

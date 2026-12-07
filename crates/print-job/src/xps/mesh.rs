@@ -46,12 +46,24 @@
 //! shading fills keeps its anti-aliased edge, since the triangles are the fill of a `VisualBrush`
 //! on the shading's own path, as they are the paint of the oracle's.
 //!
+//! # Shared sides
+//!
+//! Two triangles of a mesh that share a side are cut along it at different points: a banded
+//! triangle at each of its band edges, its neighbour at its own or not at all. Section 18.1.7's
+//! promise covers only shapes "that share the same device coordinates for the end-points" [S11.5],
+//! so a side stated as one segment by one triangle and as a chain of points a unit in the last
+//! place off it by the other leaves the pixel centres between the two no shape's. So every cut is
+//! planned before anything is written, recorded against its side with the side's corners in one
+//! fixed order, and every polygon that runs along a side states every point any triangle cut it
+//! at: the two triangles then meet at the same points, to the bit (ADR 4967).
+//!
 //! # Patches
 //!
 //! A type 6 or 7 patch is a mapping, not a polygon, and the oracle tessellates it where it knows
 //! the device's pixels (`PatchMesh::tessellate`, ADR 1217). The writer knows the job's pixels and
 //! asks the same question, so the triangles written are the ones the oracle drew (ADR 4703).
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use pdf_render::{Color, Corners, Point, Ramp, Shading, ShadingKind, Transform, Triangle};
@@ -108,8 +120,9 @@ pub(crate) fn brush(
     };
     let mut canvas = MeshCanvas::new(onto_list, undo);
     canvas.ramp = ramp.as_ref().zip(ramp_stops.as_deref());
-    for triangle in triangles {
-        canvas.triangle(triangle)?;
+    let plans = canvas.plan(triangles)?;
+    for (triangle, bands) in triangles.iter().zip(&plans) {
+        canvas.triangle(triangle, bands.as_ref())?;
     }
     canvas.finish(alpha)
 }
@@ -160,6 +173,9 @@ struct MeshCanvas<'a> {
     elements: usize,
     /// The path-space box of every point written, as `[x0, y0, x1, y1]`.
     bounds: Option<[f32; 4]>,
+    /// Every point at which a band's edge crosses a side of the mesh's triangles, by the side, in
+    /// order along it from its first corner (ADR 4967).
+    cuts: HashMap<SideKey, Vec<(f32, Point)>>,
 }
 
 impl MeshCanvas<'_> {
@@ -172,7 +188,93 @@ impl MeshCanvas<'_> {
             out: String::new(),
             elements: 0,
             bounds: None,
+            cuts: HashMap::new(),
         }
+    }
+
+    /// The triangle's corners in the list's space and twice its signed area there, or `None` for
+    /// collinear corners, which cover no pixel centre and for which the oracle paints nothing.
+    fn placed(&self, triangle: &Triangle) -> Result<Option<([Point; 3], f32)>, Construct> {
+        let list = triangle.points.map(|point| self.onto_list.apply(point));
+        let [a, b, c] = list;
+        let area = (b.x - a.x).mul_add(c.y - a.y, -((c.x - a.x) * (b.y - a.y)));
+        if !area.is_finite() {
+            return Err(Construct::Shading);
+        }
+        Ok((area != 0.0).then_some((list, area)))
+    }
+
+    /// The bands of every triangle that is cut into them, and each point where a band's edge
+    /// crosses a triangle's side recorded against that side, before anything is written: a
+    /// neighbour sharing the side then writes the same points along it (ADR 4967). A mesh whose
+    /// bands alone pass [`MOST_MESH_ELEMENTS`] is the region here, as it would be when written.
+    fn plan(&mut self, triangles: &[Triangle]) -> Result<Vec<Option<Bands>>, Construct> {
+        let mut plans = Vec::with_capacity(triangles.len());
+        let mut elements = 0_usize;
+        for triangle in triangles {
+            let bands = match (triangle.corners, self.placed(triangle)?) {
+                (Corners::Colours(colours), Some((list, area))) if on_a_line(colours).is_none() => {
+                    let bands = Bands::across(list, colours, area)?;
+                    elements = bands
+                        .count()
+                        .saturating_mul(BAND_ELEMENTS)
+                        .saturating_add(elements);
+                    if elements > MOST_MESH_ELEMENTS {
+                        return Err(Construct::Shading);
+                    }
+                    for side in Side::of(list) {
+                        let (s0, s1) = (dot(side.start, bands.across), dot(side.end, bands.across));
+                        let cuts = self.cuts.entry(side.key()).or_default();
+                        for edge in &bands.edges {
+                            if (s0 < *edge && *edge < s1) || (s1 < *edge && *edge < s0) {
+                                cuts.push(side.crossing(bands.across, *edge));
+                            }
+                        }
+                    }
+                    Some(bands)
+                }
+                _ => None,
+            };
+            plans.push(bands);
+        }
+        for cuts in self.cuts.values_mut() {
+            cuts.sort_by(|x, y| x.0.total_cmp(&y.0));
+            cuts.dedup_by(|x, y| same(x.1, y.1));
+        }
+        Ok(plans)
+    }
+
+    /// `vertices`, a convex polygon of the triangle whose sides are `sides`, with every point a
+    /// neighbour cut a side at inserted where the polygon runs along that side, in order: two
+    /// triangles sharing a side then state it by the same points, as section 18.1.7 asks of
+    /// abutting shapes (ADR 4967).
+    fn filled_in(&self, sides: &[Side; 3], vertices: &[Vertex]) -> Vec<Point> {
+        let mut out = Vec::with_capacity(vertices.len());
+        let next = vertices.iter().cycle().skip(1);
+        for (vertex, following) in vertices.iter().zip(next) {
+            out.push(vertex.point);
+            let Some((side, from, to)) = vertex.side_shared_with(following) else {
+                continue;
+            };
+            let Some(cuts) = sides.get(side).and_then(|side| self.cuts.get(&side.key())) else {
+                continue;
+            };
+            let (low, high) = (from.min(to), from.max(to));
+            let first = cuts.partition_point(|(at, _)| *at <= low);
+            let last = cuts.partition_point(|(at, _)| *at < high);
+            let between = cuts
+                .get(first..last)
+                .unwrap_or_default()
+                .iter()
+                .map(|(_, point)| *point)
+                .filter(|point| !same(*point, vertex.point) && !same(*point, following.point));
+            if from <= to {
+                out.extend(between);
+            } else {
+                out.extend(between.rev());
+            }
+        }
+        out
     }
 
     /// The `VisualBrush` whose aliased canvas holds every piece written, under the shading's one
@@ -201,18 +303,13 @@ impl MeshCanvas<'_> {
         })
     }
 
-    /// Writes `triangle`.
-    fn triangle(&mut self, triangle: &Triangle) -> Result<(), Construct> {
-        let list = triangle.points.map(|point| self.onto_list.apply(point));
-        let [a, b, c] = list;
-        let area = (b.x - a.x).mul_add(c.y - a.y, -((c.x - a.x) * (b.y - a.y)));
-        if !area.is_finite() {
-            return Err(Construct::Shading);
-        }
-        // Collinear corners cover no pixel centre, and the oracle paints nothing for them.
-        if area == 0.0 {
+    /// Writes `triangle`, cut into `bands` where it has been planned so (ADR 4846).
+    fn triangle(&mut self, triangle: &Triangle, bands: Option<&Bands>) -> Result<(), Construct> {
+        let Some((list, area)) = self.placed(triangle)? else {
             return Ok(());
-        }
+        };
+        let sides = Side::of(list);
+        let whole = self.filled_in(&sides, &Vertex::corners(&sides));
         match triangle.corners {
             Corners::Parameters(values) => {
                 let (ramp, stops) = self.ramp.ok_or(Construct::Shading)?;
@@ -220,13 +317,14 @@ impl MeshCanvas<'_> {
                     .iter()
                     .all(|value| value.to_bits() == values[0].to_bits())
                 {
-                    return self.solid(&list, ramp.colour_at(values[0]));
+                    return self.solid(&whole, ramp.colour_at(values[0]));
                 }
-                self.gradient(list, values, area, stops)
+                self.gradient((list, &whole), values, area, stops)
             }
-            Corners::Colours(colours) => match on_a_line(colours) {
-                Some(Line::Point(colour)) => self.solid(&list, colour),
-                Some(Line::Between { from, to, at }) => {
+            Corners::Colours(colours) => match (bands, on_a_line(colours)) {
+                (Some(bands), _) => self.bands(&sides, bands),
+                (None, Some(Line::Point(colour))) => self.solid(&whole, colour),
+                (None, Some(Line::Between { from, to, at })) => {
                     let stops = [
                         Written {
                             offset: 0.0,
@@ -239,72 +337,37 @@ impl MeshCanvas<'_> {
                             opaque: true,
                         },
                     ];
-                    self.gradient(list, at, area, &stops)
+                    self.gradient((list, &whole), at, area, &stops)
                 }
-                None => self.bands(list, colours, area),
+                (None, None) => Err(Construct::Shading),
             },
         }
     }
 
-    /// A colour triangle whose colours lie on no line, as bands across the direction its colour
-    /// varies least in, each a two-stop brush along its own middle (the module's comment): every
-    /// point is then within [`STOP_TOLERANCE`] of §8.7.4.5.5's colour.
-    fn bands(&mut self, list: [Point; 3], colours: [Color; 3], area: f32) -> Result<(), Construct> {
-        let gouraud = Gouraud::new(list, colours, area).ok_or(Construct::Shading)?;
-        let (across, slope) = least_varying(&gouraud.gradients).ok_or(Construct::Shading)?;
-        let along = Point::new(-across.y, across.x);
-        let reach = |point: Point| dot(point, across);
-        let (low, high) = list
-            .iter()
-            .map(|point| reach(*point))
-            .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), s| {
-                (low.min(s), high.max(s))
-            });
-        // Half the band's width times the slope across it is the most its middle differs from any
-        // point of it, and the clamping of the ends at most as much again: so a width of
-        // `STOP_TOLERANCE / slope` spends the tolerance exactly.
-        let count = ((high - low) * slope / STOP_TOLERANCE).ceil().max(1.0);
-        if !count.is_finite() {
-            return Err(Construct::Shading);
-        }
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss,
-            reason = "a positive whole number, held under the element bound before the cast"
-        )]
-        let count = count.min(MOST_MESH_ELEMENTS as f32) as usize;
-        if count
+    /// A colour triangle whose colours lie on no line, as its planned bands across the direction
+    /// its colour varies least in, each a two-stop brush along its own middle (the module's
+    /// comment): every point is then within [`STOP_TOLERANCE`] of §8.7.4.5.5's colour.
+    fn bands(&mut self, sides: &[Side; 3], bands: &Bands) -> Result<(), Construct> {
+        if bands
+            .count()
             .saturating_mul(BAND_ELEMENTS)
             .saturating_add(self.elements)
             > MOST_MESH_ELEMENTS
         {
             return Err(Construct::Shading);
         }
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "a count under the element bound"
-        )]
-        let width = (high - low) / count as f32;
-        // The bands' edges, the last on the triangle's far reach exactly.
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "an index under the element bound"
-        )]
-        let edges: Vec<f32> = (0..count)
-            .map(|band| (band as f32).mul_add(width, low))
-            .chain([high])
-            .collect();
-        for edge in edges.windows(2) {
+        let across = bands.across;
+        let along = Point::new(-across.y, across.x);
+        for edge in bands.edges.windows(2) {
             let (from, to) = (edge[0], edge[1]);
-            let polygon = within_band(&list, across, from, to);
-            if polygon.len() < 3 {
+            let vertices = within_band(sides, across, from, to);
+            if vertices.len() < 3 {
                 continue;
             }
             let middle = f32::midpoint(from, to);
-            let (least, most) = polygon
+            let (least, most) = vertices
                 .iter()
-                .map(|point| dot(*point, along))
+                .map(|vertex| dot(vertex.point, along))
                 .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), t| {
                     (low.min(t), high.max(t))
                 });
@@ -315,13 +378,14 @@ impl MeshCanvas<'_> {
                 )
             };
             let (start, end) = (at(least), at(most));
+            let polygon = self.filled_in(sides, &vertices);
             if start == end {
-                self.solid(&polygon, gouraud.clamped(start))?;
+                self.solid(&polygon, bands.gouraud.clamped(start))?;
             } else {
                 self.band(
                     &polygon,
-                    (start, gouraud.clamped(start)),
-                    (end, gouraud.clamped(end)),
+                    (start, bands.gouraud.clamped(start)),
+                    (end, bands.gouraud.clamped(end)),
                 )?;
             }
         }
@@ -382,7 +446,7 @@ impl MeshCanvas<'_> {
     /// function is 0 to where it is 1.
     fn gradient(
         &mut self,
-        list: [Point; 3],
+        (list, outline): ([Point; 3], &[Point]),
         values: [f32; 3],
         area: f32,
         stops: &[Written],
@@ -407,7 +471,7 @@ impl MeshCanvas<'_> {
         if from == to || ![from.x, from.y, to.x, to.y].into_iter().all(representable) {
             return Err(Construct::Shading);
         }
-        let data = self.data(&list)?;
+        let data = self.data(outline)?;
         let _ = write!(
             self.out,
             "<Path Data=\"{data}\"><Path.Fill><LinearGradientBrush MappingMode=\"Absolute\" \
@@ -430,8 +494,13 @@ impl MeshCanvas<'_> {
         Ok(())
     }
 
-    /// A convex polygon's geometry in the path's own space, its points added to the box.
+    /// A convex polygon's geometry in the path's own space, its points added to the box. A
+    /// polygon past section 18.2's Table 18–1 "Total number of points in a geometry" — a side
+    /// shared with a neighbour cut into that many bands — makes the mesh its region.
     fn data(&mut self, list: &[Point]) -> Result<String, Construct> {
+        if list.len() > markup::MOST_POINTS {
+            return Err(Construct::Shading);
+        }
         let mut data = String::new();
         for (index, point) in list.iter().enumerate() {
             let point = self.undo.apply(*point);
@@ -537,39 +606,210 @@ fn least_varying(gradients: &[Point; 3]) -> Option<(Point, f32)> {
         .min_by(|x, y| x.1.total_cmp(&y.1))
 }
 
-/// The part of the convex polygon `points` whose reach along the unit `across` lies within
-/// `from..=to`, which is convex: each corner inside, and each crossing of an edge value in the order
-/// the polygon's own edge meets it.
+/// A colour triangle's bands: the direction its colour varies least in, the bands' edges along
+/// it, and the clause's colour across it (ADR 4846).
+struct Bands {
+    gouraud: Gouraud,
+    /// The unit direction the bands are cut across.
+    across: Point,
+    /// The bands' edges, as reaches along `across`: the first and last the triangle's own.
+    edges: Vec<f32>,
+}
+
+impl Bands {
+    /// The bands of the triangle `list`, whose corners are `colours` and twice whose signed area
+    /// is `area`, each `STOP_TOLERANCE / rate` wide or less.
+    fn across(list: [Point; 3], colours: [Color; 3], area: f32) -> Result<Self, Construct> {
+        let gouraud = Gouraud::new(list, colours, area).ok_or(Construct::Shading)?;
+        let (across, slope) = least_varying(&gouraud.gradients).ok_or(Construct::Shading)?;
+        let (low, high) = list
+            .iter()
+            .map(|point| dot(*point, across))
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), s| {
+                (low.min(s), high.max(s))
+            });
+        // Half the band's width times the slope across it is the most its middle differs from any
+        // point of it, and the clamping of the ends at most as much again: so a width of
+        // `STOP_TOLERANCE / slope` spends the tolerance exactly.
+        let count = ((high - low) * slope / STOP_TOLERANCE).ceil().max(1.0);
+        if !count.is_finite() {
+            return Err(Construct::Shading);
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "a positive whole number, held under the element bound before the cast"
+        )]
+        let count = count.min(MOST_MESH_ELEMENTS as f32) as usize;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a count under the element bound"
+        )]
+        let width = (high - low) / count as f32;
+        // The bands' edges, the last on the triangle's far reach exactly.
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "an index under the element bound"
+        )]
+        let edges = (0..count)
+            .map(|band| (band as f32).mul_add(width, low))
+            .chain([high])
+            .collect();
+        Ok(Self {
+            gouraud,
+            across,
+            edges,
+        })
+    }
+
+    fn count(&self) -> usize {
+        self.edges.len().saturating_sub(1)
+    }
+}
+
+/// A side of a triangle in the list's space, by the corners it runs between in the triangle's
+/// order, `start` to `end`, and by the same two in a fixed order, `low` to `high`, which is how
+/// both triangles sharing the side name it and measure along it (ADR 4967).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Side {
+    start: Point,
+    end: Point,
+    low: Point,
+    high: Point,
+}
+
+/// A side by its two corners' bits in their fixed order.
+type SideKey = [u32; 4];
+
+impl Side {
+    fn new(start: Point, end: Point) -> Self {
+        let ordered = start
+            .x
+            .total_cmp(&end.x)
+            .then(start.y.total_cmp(&end.y))
+            .is_le();
+        let (low, high) = if ordered { (start, end) } else { (end, start) };
+        Self {
+            start,
+            end,
+            low,
+            high,
+        }
+    }
+
+    /// The triangle's three sides, side `j` running from corner `j` to the next.
+    fn of([a, b, c]: [Point; 3]) -> [Self; 3] {
+        [Self::new(a, b), Self::new(b, c), Self::new(c, a)]
+    }
+
+    fn key(&self) -> SideKey {
+        [
+            self.low.x.to_bits(),
+            self.low.y.to_bits(),
+            self.high.x.to_bits(),
+            self.high.y.to_bits(),
+        ]
+    }
+
+    /// Where the side's reach along `across` is `edge`, as its fraction of the way from `low` to
+    /// `high` and the point there, computed from the side's own corners in their fixed order: so
+    /// every band and every neighbour that names the point has it to the bit.
+    fn crossing(&self, across: Point, edge: f32) -> (f32, Point) {
+        let (s0, s1) = (dot(self.low, across), dot(self.high, across));
+        let fraction = (edge - s0) / (s1 - s0);
+        let point = Point::new(
+            fraction.mul_add(self.high.x - self.low.x, self.low.x),
+            fraction.mul_add(self.high.y - self.low.y, self.low.y),
+        );
+        (fraction, point)
+    }
+
+    /// The fraction of the way from `low` to `high` at which `corner`, one of the two, lies.
+    fn at_corner(&self, corner: Point) -> f32 {
+        if same(corner, self.low) { 0.0 } else { 1.0 }
+    }
+}
+
+/// A corner of a polygon cut from a triangle, with the sides of the triangle it lies on and its
+/// fraction along each: a crossing lies on one, a corner of the triangle on two.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Vertex {
+    point: Point,
+    on: [Option<(usize, f32)>; 2],
+}
+
+impl Vertex {
+    /// The triangle's own corners, corner `j` the start of side `j` and the end of the one before.
+    fn corners(sides: &[Side; 3]) -> [Self; 3] {
+        let [first, second, third] = *sides;
+        let corner = |side: usize, of: Side, before: usize, of_before: Side| Self {
+            point: of.start,
+            on: [
+                Some((side, of.at_corner(of.start))),
+                Some((before, of_before.at_corner(of.start))),
+            ],
+        };
+        [
+            corner(0, first, 2, third),
+            corner(1, second, 0, first),
+            corner(2, third, 1, second),
+        ]
+    }
+
+    /// The side `self` and `other` both lie on, and the fraction along it of each.
+    fn side_shared_with(&self, other: &Self) -> Option<(usize, f32, f32)> {
+        self.on.iter().flatten().find_map(|(side, from)| {
+            other
+                .on
+                .iter()
+                .flatten()
+                .find(|(other_side, _)| other_side == side)
+                .map(|(_, to)| (*side, *from, *to))
+        })
+    }
+}
+
+/// Two points that are the same to the bit.
+fn same(p: Point, q: Point) -> bool {
+    p.x.to_bits() == q.x.to_bits() && p.y.to_bits() == q.y.to_bits()
+}
+
+/// The part of the triangle whose sides are `sides` whose reach along the unit `across` lies
+/// within `from..=to`, which is convex: each corner inside, and each crossing of an edge value in
+/// the order the triangle's own side meets it, with the side each lies on.
 ///
-/// Every crossing is computed on one of the polygon's own edges from that edge's two corners, never
-/// on an edge an earlier clip made, so two bands that share an edge value share each point on it to
-/// the bit. Section 18.1.7 asks a consumer to draw abutting shapes "that share the same device
-/// coordinates for the end-points" without gaps [S11.5], and on the aliased canvas a pixel whose
-/// centre fell between two points a unit in the last place apart was no band's (ADR 4878).
-fn within_band(points: &[Point], across: Point, from: f32, to: f32) -> Vec<Point> {
-    let mut out = Vec::with_capacity(points.len().saturating_mul(2));
-    let Some(mut previous) = points.last().copied() else {
-        return out;
-    };
-    for current in points {
-        let (s0, s1) = (dot(previous, across), dot(*current, across));
+/// Every crossing is computed on one of the triangle's own sides from that side's two corners in
+/// their fixed order ([`Side::crossing`]), never on an edge an earlier clip made, so two bands that
+/// share an edge value share each point on it to the bit, and so does the neighbour across the side
+/// that inserts it (ADR 4967). Section 18.1.7 asks a consumer to draw abutting shapes "that share
+/// the same device coordinates for the end-points" without gaps [S11.5], and on the aliased canvas
+/// a pixel whose centre fell between two points a unit in the last place apart was no band's (ADR
+/// 4878).
+fn within_band(sides: &[Side; 3], across: Point, from: f32, to: f32) -> Vec<Vertex> {
+    let mut out = Vec::with_capacity(6);
+    let [first, second, third] = *sides;
+    let [a, b, c] = Vertex::corners(sides);
+    // From the side that ends at the first corner, so that the polygon starts where the triangle's
+    // own list does.
+    for (index, side, end) in [(2, third, a), (0, first, b), (1, second, c)] {
+        let (s0, s1) = (dot(side.start, across), dot(side.end, across));
         let mut crossings = [from, to];
         if s1 < s0 {
             crossings.reverse();
         }
         for edge in crossings {
             if (s0 < edge && edge < s1) || (s1 < edge && edge < s0) {
-                let fraction = (edge - s0) / (s1 - s0);
-                out.push(Point::new(
-                    fraction.mul_add(current.x - previous.x, previous.x),
-                    fraction.mul_add(current.y - previous.y, previous.y),
-                ));
+                let (fraction, point) = side.crossing(across, edge);
+                out.push(Vertex {
+                    point,
+                    on: [Some((index, fraction)), None],
+                });
             }
         }
         if (from..=to).contains(&s1) {
-            out.push(*current);
+            out.push(end);
         }
-        previous = *current;
     }
     out
 }
@@ -688,9 +928,10 @@ mod tests {
             Point::new(4.0, 0.0),
             Point::new(0.0, 4.0),
         ];
-        let band = within_band(&triangle, Point::new(0.0, 1.0), 1.0, 2.0);
+        let band = within_band(&Side::of(triangle), Point::new(0.0, 1.0), 1.0, 2.0);
+        let points: Vec<Point> = band.iter().map(|vertex| vertex.point).collect();
         assert_eq!(
-            band,
+            points,
             [
                 Point::new(0.0, 2.0),
                 Point::new(0.0, 1.0),

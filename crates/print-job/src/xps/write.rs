@@ -1066,6 +1066,9 @@ struct PageWriter<'a> {
     composed: usize,
     /// [`Options::context_colour_in_runs`].
     context_colour_in_runs: bool,
+    /// The page's transfer, where it is one affine map every colour written is taken through
+    /// (`classify::affine_transfer`, ADR 4965).
+    transfer: Option<classify::AffineTransfer>,
 }
 
 impl<'a> PageWriter<'a> {
@@ -1115,8 +1118,9 @@ impl<'a> PageWriter<'a> {
             as_srgb: Vec::new(),
             composed: 0,
             context_colour_in_runs,
+            transfer: classify::affine_transfer(page.list, &page.target),
         };
-        let plan = match classify::page_state(page.list) {
+        let plan = match classify::page_state(page.list, &page.target) {
             Some(construct) => Err(construct),
             None => writer.plan(&BTreeSet::new()),
         };
@@ -1996,10 +2000,18 @@ impl<'a> PageWriter<'a> {
             | Command::Stroke {
                 paint: Paint::Solid(color),
                 ..
-            } => colour(*color).0,
+            } => {
+                colour(
+                    self.transfer
+                        .map_or(*color, |transfer| transfer.apply(*color)),
+                )
+                .0
+            }
             _ => String::new(),
         };
-        if self.profile_parts.is_none() {
+        // A colour taken through the page's transfer is the sRGB one the map gives; the profile
+        // the mark was stated in would carry the colour the map was not applied to.
+        if self.profile_parts.is_none() || self.transfer.is_some() {
             return (srgb, None);
         }
         let Some(found) = self.colours.of(command) else {

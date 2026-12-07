@@ -65,6 +65,7 @@ pub use glimpse::{Finished, Glance, Glimpse, Underway};
 pub use image::centres::{DeviceSamples, unsmoothed_on_device};
 pub use strips::MAX_STRIPS;
 use strips::{PIXEL_PASS_ROWS, drawn_row_by_row, plan_strips};
+pub use stroke::folding_stroke_outline;
 pub use surface::Shown;
 use surface::Surface;
 

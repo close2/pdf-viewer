@@ -40,9 +40,15 @@
 /// half-width, and that radius is at least `|B′|² / |B″|`. So a curve is left alone when the
 /// smallest `|B′|` its hodograph's control polygon allows, squared, is at least the half-width
 /// times the largest `|B″|` — a sufficient test that every stroke whose width is small beside its
-/// curves passes. The chords lie within [`FOLD_FLATNESS`] of a device pixel of their curve, and so
-/// do the arcs of every round join and cap. ADR 1348.
-pub(crate) fn folding_stroke_outline(
+/// curves passes. The chords lie within `FOLD_FLATNESS`, a twentieth of a device pixel, of their
+/// curve, and so do the arcs of every round join and cap. ADR 1348.
+///
+/// `scale` is the stroker's resolution scale for the placement
+/// (`tiny_skia::PathStroker::compute_resolution_scale`). The function is public so that a writer
+/// that states this backend's stroke as a filled outline states these pieces and no others
+/// (`print-job`'s XPS route, ADR 4966).
+#[must_use]
+pub fn folding_stroke_outline(
     path: &tiny_skia::Path,
     style: &tiny_skia::Stroke,
     scale: f32,

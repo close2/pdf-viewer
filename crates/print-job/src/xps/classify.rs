@@ -14,7 +14,7 @@
 use std::borrow::Cow;
 
 use pdf_render::{
-    BlendMode, ClipId, Command, DisplayList, Image, ImageSource, LineJoin, Paint, Rect,
+    BlendMode, ClipId, Color, Command, DisplayList, Image, ImageSource, LineJoin, Paint, Rect,
     ShadingKind, SoftMask, SoftMaskKind, Stroke, TargetSpec,
 };
 
@@ -106,10 +106,144 @@ impl Construct {
     }
 }
 
+/// §10.5's transfer as one affine map per screen component, `T(x) = scale · x + offset`, which the
+/// writer applies to each colour it writes rather than to the finished page (ADRs 4897, 4965).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct AffineTransfer {
+    scale: [f32; 3],
+    offset: [f32; 3],
+}
+
+impl AffineTransfer {
+    /// `colour` through the map, its alpha left alone (§10.5 maps colour components only).
+    pub(crate) fn apply(&self, colour: Color) -> Color {
+        let [r, g, b] = [colour.r, colour.g, colour.b];
+        let mapped =
+            |k: usize, value: f32| self.scale[k].mul_add(value, self.offset[k]).clamp(0.0, 1.0);
+        Color {
+            r: mapped(0, r),
+            g: mapped(1, g),
+            b: mapped(2, b),
+            a: colour.a,
+        }
+    }
+}
+
+/// The page's transfer as an [`AffineTransfer`] where rewriting each colour is the oracle's page
+/// (ADR 4965), or `None`.
+///
+/// The oracle composites first and maps each finished pixel by the function of its topmost fully
+/// opaque object, and by the page's default, the identity, where there is none (§11.7.5.2). A
+/// pixel is a convex combination `Σ wᵢ·cᵢ + w₀·paper` of its marks and the paper, so an affine
+/// `T` gives `Σ wᵢ·T(cᵢ) + w₀·T(paper)`; the rewritten package gives `Σ wᵢ·T(cᵢ) + w₀·paper`.
+/// They agree where:
+///
+/// - every mark on the page is painted under the one map, so no pixel takes another function
+///   and none takes the default under a mark: every command is in the channel's runs, each run
+///   under the same map, opaque for every component;
+/// - every mark is a solid colour of alpha 1 under `Normal` with no mask, so the topmost object at
+///   each pixel is fully opaque and every colour on the page is one the writer rewrites;
+/// - and `w₀·T(paper) = w₀·paper`: the map leaves white white, or the paper's weight is nought at
+///   every pixel of `target`'s raster — the page fills whole pixels and the first mark is an opaque
+///   fill of a rectangle holding all of them.
+///
+/// The map is read back from the oracle's own tables, one byte per input: affine where every entry
+/// lies within half a level of the line through its two ends.
+pub(crate) fn affine_transfer(list: &DisplayList, target: &TargetSpec) -> Option<AffineTransfer> {
+    let channel = list.transfers()?;
+    let runs = channel.runs();
+    let map = runs.first()?.map()?;
+    let every_mark_under_it = runs
+        .iter()
+        .all(|run| run.map() == Some(map) && run.opaque_for().is_none())
+        && runs.iter().map(|run| run.shapes().len()).sum::<usize>() == list.commands().len();
+    let solid = |command: &Command| match command {
+        Command::Fill {
+            paint: Paint::Solid(colour),
+            mask: None,
+            blend: BlendMode::Normal,
+            ..
+        }
+        | Command::Stroke {
+            paint: Paint::Solid(colour),
+            mask: None,
+            blend: BlendMode::Normal,
+            ..
+        } => colour.a >= 1.0,
+        _ => false,
+    };
+    if !every_mark_under_it || !list.commands().iter().all(solid) {
+        return None;
+    }
+    let tables: [[u8; 256]; 3] = {
+        let mut tables = [[0_u8; 256]; 3];
+        for (input, value) in (0..=u8::MAX).enumerate() {
+            let mut pixel = [value, value, value, u8::MAX];
+            map.apply_to(&mut pixel);
+            for (table, mapped) in tables.iter_mut().zip(pixel) {
+                if let Some(entry) = table.get_mut(input) {
+                    *entry = mapped;
+                }
+            }
+        }
+        tables
+    };
+    let mut scale = [0.0_f32; 3];
+    let mut offset = [0.0_f32; 3];
+    for ((table, scale), offset) in tables.iter().zip(&mut scale).zip(&mut offset) {
+        let (at_nought, at_one) = (f32::from(table[0]), f32::from(table[255]));
+        let on_the_line = table.iter().zip(0_u8..=u8::MAX).all(|(entry, input)| {
+            let line = (at_one - at_nought).mul_add(f32::from(input) / 255.0, at_nought);
+            (f32::from(*entry) - line).abs() <= 0.5
+        });
+        if !on_the_line {
+            return None;
+        }
+        *scale = (at_one - at_nought) / 255.0;
+        *offset = at_nought / 255.0;
+    }
+    let keeps_white = tables.iter().all(|table| table[255] == u8::MAX);
+    // Every pixel of the job's raster, the last column and row included: a page that ends part of
+    // the way across a pixel leaves paper in it, which the map takes and a rewritten colour cannot.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a raster's extent, which a target holds under 2^24"
+    )]
+    let (width, height) = (target.width as f32, target.height as f32);
+    let covers_the_raster = |rect: Rect| {
+        rect.min.x <= 0.0 && rect.min.y <= 0.0 && rect.max.x >= width && rect.max.y >= height
+    };
+    let page = list.page_bounds();
+    let mut page_outline = pdf_render::Path::new();
+    page_outline.push(pdf_render::PathCommand::MoveTo(page.min));
+    page_outline.push(pdf_render::PathCommand::LineTo(pdf_render::Point::new(
+        page.max.x, page.min.y,
+    )));
+    page_outline.push(pdf_render::PathCommand::LineTo(page.max));
+    page_outline.push(pdf_render::PathCommand::LineTo(pdf_render::Point::new(
+        page.min.x, page.max.y,
+    )));
+    page_outline.push(pdf_render::PathCommand::Close);
+    let whole_pixels = pdf_render::device_rectangle(&page_outline, target.transform)
+        .is_some_and(covers_the_raster);
+    let paper_covered = whole_pixels
+        && list
+            .commands()
+            .first()
+            .is_some_and(|command| match command {
+                Command::Fill {
+                    path, transform, ..
+                } => pdf_render::device_rectangle(path, transform.then(target.transform))
+                    .is_some_and(covers_the_raster),
+                _ => false,
+            });
+    (keeps_white || paper_covered).then_some(AffineTransfer { scale, offset })
+}
+
 /// Why a whole page is a fallback before any of its commands is asked: a state of the list
 /// that the oracle applies to everything it composites.
-pub(crate) fn page_state(list: &DisplayList) -> Option<Construct> {
-    if list.transfers().is_some() {
+pub(crate) fn page_state(list: &DisplayList, target: &TargetSpec) -> Option<Construct> {
+    if list.transfers().is_some() && affine_transfer(list, target).is_none() {
         return Some(Construct::TransferFunction);
     }
     if list.blending().is_some() || list.grey_curve().is_some() || list.colour_cube().is_some() {

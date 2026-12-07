@@ -42,65 +42,123 @@ pub(crate) fn filled(path: &Path, to_device: Transform) -> Option<CollapsedFill>
 }
 
 /// A stroke whose mitres §8.4.3.5 keeps at some joins and bevels at others, as one outline to
-/// fill under the non-zero rule (ADR 4894); `None` where this does not state it.
+/// fill under the non-zero rule (ADRs 4894 and 4966); `None` where this does not state it.
 ///
 /// ECMA-388 section 18.6.7.3 clips a mitre past `StrokeMiterLimit` rather than bevelling it, so no
-/// pen draws the two kinds of join on one path. A mitre join is a bevel join and one triangle,
-/// `(A, tip, B)`, whose base is the bevel's outer edge (`pdf_render::mitre_wedges`, asked here for
-/// every kept mitre by naming 1 as the sharpest ratio the caller draws itself). Drawn as two
-/// elements the stroke and the triangles would each anti-alias that base and every pixel where
-/// their edges meet, and the coverages would composite rather than add; so the stroker's bevelled
-/// outline and the triangles are one path, filled once, which is the construction the oracle
-/// draws a mitre its library will not with (`render-cpu`'s `draw_long_mitres`), and the outline
-/// is the one the oracle's own stroker makes, at the resolution it offsets at.
+/// pen draws the two kinds of join on one path. The outline written is the one the oracle fills,
+/// built by the same calls at the same resolution scale, so the geometry is the oracle's and only
+/// its scan conversion is the consumer's:
 ///
-/// Declined, and left to the oracle's region: a curve, whose outline the oracle may cut into
-/// pieces where it bends more tightly than the half-width; a dash, which decides which joins are
-/// drawn; a subpath or segment of no length, which the oracle draws as §8.5.3.2's marks apart from
-/// the outline; and a width at or under the one the oracle substitutes §10.7.4's marks for.
+/// - **Undashed, no curve bending more tightly than the half-width.** A mitre join is a bevel join
+///   and one triangle, `(A, tip, B)`, whose base is the bevel's outer edge
+///   (`pdf_render::mitre_wedges`, asked here for every kept mitre by naming 1 as the sharpest ratio
+///   the caller draws itself). Drawn as two elements the stroke and the triangles would each
+///   anti-alias that base and every pixel where their edges meet, and the coverages would composite
+///   rather than add; so the stroker's bevelled outline and the triangles are one path, filled
+///   once, the construction the oracle draws a mitre its library will not with (`render-cpu`'s
+///   `draw_long_mitres`). A curve's join takes its tangent there, as the stroker's does.
+/// - **A curve that may bend more tightly than the half-width.** The oracle does not offset it:
+///   it fills `render_cpu::folding_stroke_outline`'s pieces, whose joins are §8.4.3.5's mitre or
+///   bevel by the limit, and so does this.
+/// - **A dash.** §8.4.3.6's pattern decides which joins exist, so it is cut first: the oracle's
+///   dasher (`tiny_skia::Path::dash`) at the stroke's resolution scale, after
+///   `pdf_render::opened_where_a_dash_ends_at_the_close`, and the dashes are stroked as the oracle
+///   strokes them (`draw_stroked_outline`): the folding pieces where a curve may fold, and
+///   otherwise the stroker's own outline with §8.4.3.5's limit, which bevels a join past it.
+///
+/// Declined, and left to the oracle's region: a subpath or segment of no length, which the oracle
+/// draws as §8.5.3.2's marks apart from the outline; a width at or under the one the oracle
+/// substitutes §10.7.4's marks for; a pattern with a dash of no length, whose marks are §8.5.3.2's
+/// too; and a pattern past `pdf_render::dashing`'s bound, which the oracle cuts over the page's
+/// grid or draws solid at its coverage.
 pub(crate) fn mitred_outline(
     path: &Path,
     stroke: &pdf_render::Stroke,
     to_device: Transform,
 ) -> Option<Path> {
-    let lines_only = path
-        .commands()
-        .iter()
-        .all(|command| !matches!(command, PathCommand::CurveTo(..)));
-    if !lines_only
-        || !stroke.dash_array.is_empty()
-        || stroked(path, stroke.cap, stroke.width).is_some()
+    if stroked(path, stroke.cap, stroke.width).is_some()
         || pdf_render::unmeasurable_width(to_device).is_none_or(|floor| stroke.width <= floor)
     {
         return None;
-    }
-    let wedges = pdf_render::mitre_wedges(path, stroke, stroke.width / 2.0, 1.0)?;
-    let mut builder = tiny_skia::PathBuilder::new();
-    for command in path.commands() {
-        match *command {
-            PathCommand::MoveTo(Point { x, y }) => builder.move_to(x, y),
-            PathCommand::LineTo(Point { x, y }) => builder.line_to(x, y),
-            PathCommand::CurveTo(..) => return None,
-            PathCommand::Close => builder.close(),
-        }
     }
     let line_cap = match stroke.cap {
         LineCap::Butt => tiny_skia::LineCap::Butt,
         LineCap::Round => tiny_skia::LineCap::Round,
         LineCap::Square => tiny_skia::LineCap::Square,
     };
-    let bevelled = tiny_skia::Stroke {
+    let mitred = tiny_skia::Stroke {
         width: stroke.width,
         miter_limit: stroke.miter_limit,
         line_cap,
-        line_join: tiny_skia::LineJoin::Bevel,
+        line_join: tiny_skia::LineJoin::Miter,
         dash: None,
     };
     let Transform { a, b, c, d, e, f } = to_device;
     let scale = tiny_skia::PathStroker::compute_resolution_scale(&tiny_skia::Transform::from_row(
         a, b, c, d, e, f,
     ));
-    let outline = builder.finish()?.stroke(&bevelled, scale)?;
+    if !stroke.dash_array.is_empty() {
+        return dashed_outline(path, stroke, &mitred, scale).map(|outline| from_skia(&outline));
+    }
+    let source = to_skia(path)?;
+    if let Some(pieces) = render_cpu::folding_stroke_outline(&source, &mitred, scale) {
+        return Some(from_skia(&pieces));
+    }
+    let wedges = pdf_render::mitre_wedges(path, stroke, stroke.width / 2.0, 1.0)?;
+    let bevelled = tiny_skia::Stroke {
+        line_join: tiny_skia::LineJoin::Bevel,
+        ..mitred
+    };
+    let mut out = from_skia(&source.stroke(&bevelled, scale)?);
+    for command in wedges.commands() {
+        out.push(*command);
+    }
+    Some(out)
+}
+
+/// A dashed stroke's outline as the oracle builds it: the pattern cut by its dasher at `scale`,
+/// then stroked under `mitred`, or the folding pieces where a dash's curve may fold (ADR 4966).
+fn dashed_outline(
+    path: &Path,
+    stroke: &pdf_render::Stroke,
+    mitred: &tiny_skia::Stroke,
+    scale: f32,
+) -> Option<tiny_skia::Path> {
+    if stroke.dash_array.contains(&0.0)
+        || pdf_render::dashing(path, stroke, stroke.width, None) != pdf_render::Dashing::AsStated
+    {
+        return None;
+    }
+    let opened = pdf_render::opened_where_a_dash_ends_at_the_close(
+        path,
+        &stroke.dash_array,
+        stroke.dash_phase,
+    );
+    let source = to_skia(opened.as_ref().unwrap_or(path))?;
+    let pattern = tiny_skia::StrokeDash::new(stroke.dash_array.clone(), stroke.dash_phase)?;
+    let dashed = source.dash(&pattern, scale)?;
+    render_cpu::folding_stroke_outline(&dashed, mitred, scale)
+        .or_else(|| dashed.stroke(mitred, scale))
+}
+
+/// `path` as the oracle's library holds it.
+fn to_skia(path: &Path) -> Option<tiny_skia::Path> {
+    let mut builder = tiny_skia::PathBuilder::new();
+    for command in path.commands() {
+        match *command {
+            PathCommand::MoveTo(Point { x, y }) => builder.move_to(x, y),
+            PathCommand::LineTo(Point { x, y }) => builder.line_to(x, y),
+            PathCommand::CurveTo(c1, c2, Point { x, y }) => {
+                builder.cubic_to(c1.x, c1.y, c2.x, c2.y, x, y);
+            }
+            PathCommand::Close => builder.close(),
+        }
+    }
+    builder.finish()
+}
+
+/// An outline of the oracle's library as a path of the list.
+fn from_skia(outline: &tiny_skia::Path) -> Path {
     let mut out = Path::new();
     let mut current = Point::new(0.0, 0.0);
     let point = |p: tiny_skia::Point| Point::new(p.x, p.y);
@@ -134,10 +192,7 @@ pub(crate) fn mitred_outline(
             tiny_skia::PathSegment::Close => out.push(PathCommand::Close),
         }
     }
-    for command in wedges.commands() {
-        out.push(*command);
-    }
-    Some(out)
+    out
 }
 
 /// What a stroke is written as where its path is not written as it stands.
@@ -230,6 +285,81 @@ mod tests {
 
     fn at(x: f32, y: f32) -> Point {
         Point::new(x, y)
+    }
+
+    /// ADR 4966's three routes, told apart by the outline's own shape: the gentle curve of
+    /// `stated_constructions.rs` is offset by the stroker, so its outline carries curves and the
+    /// bevelled join's wedges; the loop of about 2 units under a width of 8 folds, and is the
+    /// oracle's pieces, which are polygons, flattened; a dashed path is the dashes' outline,
+    /// one closed figure per dash at least.
+    #[test]
+    fn each_mixed_mitre_takes_the_oracles_route() {
+        use PathCommand::{Close, CurveTo, LineTo, MoveTo};
+        let stroke = pdf_render::Stroke {
+            width: 8.0,
+            adjust: false,
+            cap: LineCap::Butt,
+            join: pdf_render::LineJoin::Miter,
+            miter_limit: 10.0,
+            dash_array: vec![],
+            dash_phase: 0.0,
+        };
+        let device = Transform {
+            a: 150.0 / 72.0,
+            b: 0.0,
+            c: 0.0,
+            d: 150.0 / 72.0,
+            e: 0.0,
+            f: 0.0,
+        };
+        let curves = |outline: &Path| {
+            outline
+                .commands()
+                .iter()
+                .filter(|command| matches!(command, CurveTo(..)))
+                .count()
+        };
+        let closes = |outline: &Path| {
+            outline
+                .commands()
+                .iter()
+                .filter(|command| matches!(command, Close))
+                .count()
+        };
+        let gentle = path(&[
+            MoveTo(at(20.0, 20.0)),
+            LineTo(at(80.0, 20.0)),
+            CurveTo(at(80.0, 40.0), at(85.0, 60.0), at(80.0, 80.0)),
+            LineTo(at(90.0, 20.0)),
+        ]);
+        let outline = mitred_outline(&gentle, &stroke, device).expect("stated");
+        assert!(curves(&outline) > 0, "{outline:?}");
+        let folding = path(&[
+            MoveTo(at(20.0, 20.0)),
+            LineTo(at(80.0, 20.0)),
+            LineTo(at(80.0, 80.0)),
+            CurveTo(at(83.0, 83.0), at(77.0, 83.0), at(80.0, 80.0)),
+            LineTo(at(70.0, 91.0)),
+        ]);
+        let outline = mitred_outline(&folding, &stroke, device).expect("stated");
+        assert_eq!(curves(&outline), 0, "{outline:?}");
+        let lines = path(&[
+            MoveTo(at(20.0, 20.0)),
+            LineTo(at(80.0, 20.0)),
+            LineTo(at(80.0, 80.0)),
+            LineTo(at(90.0, 20.0)),
+        ]);
+        let dashed = pdf_render::Stroke {
+            dash_array: vec![45.0, 10.0],
+            ..stroke.clone()
+        };
+        let outline = mitred_outline(&lines, &dashed, device).expect("stated");
+        assert!(closes(&outline) >= 4, "{outline:?}");
+        let zero = pdf_render::Stroke {
+            dash_array: vec![0.0, 10.0],
+            ..stroke
+        };
+        assert_eq!(mitred_outline(&lines, &zero, device), None);
     }
 
     /// The rectangle closed by a line back to its start, with a repeated corner: the line and the

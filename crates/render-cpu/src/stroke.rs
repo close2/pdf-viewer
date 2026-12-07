@@ -14,7 +14,8 @@ use crate::compose::carries_coverage_as_alpha;
 use crate::shading::Extent;
 use crate::surface::{Placed, ToDevice};
 use crate::{CpuRasterError, CpuRasterizer, convert, scan, thin_segment};
-use folding::{curves_may_fold, folding_stroke_outline};
+use folding::curves_may_fold;
+pub use folding::folding_stroke_outline;
 use sub_pixel_rule::draw_sub_pixel_rule;
 
 impl CpuRasterizer {
