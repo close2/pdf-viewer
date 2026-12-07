@@ -56,6 +56,11 @@ fn main() {
     std::fs::write(directory.join("patch-mesh.pdf"), fixtures::patch_mesh())
         .expect("the patch mesh is written");
     std::fs::write(
+        directory.join("gouraud-triangle.pdf"),
+        fixtures::gouraud_triangle(),
+    )
+    .expect("the three-coloured triangle is written");
+    std::fs::write(
         directory.join("unprintable-stamp.pdf"),
         fixtures::unprintable_stamp(),
     )
@@ -81,8 +86,8 @@ fn main() {
         "filled-form.pdf holds the field values {:?}; vector-page.pdf sets {:?}; \
          type3-text.pdf shows {:?} in a Type 3 font; iccbased-colour.pdf sets {:?} in an \
          ICCBased colour; devicecmyk-intent.pdf and defaultcmyk-colour.pdf set {:?} in \
-         DeviceCMYK under a stated profile; triangle-mesh.pdf and patch-mesh.pdf hold mesh \
-         shadings; unprintable-stamp.pdf holds a loss; multiplied.pdf holds a region \
+         DeviceCMYK under a stated profile; triangle-mesh.pdf, patch-mesh.pdf and \
+         gouraud-triangle.pdf hold mesh shadings; unprintable-stamp.pdf holds a loss; multiplied.pdf holds a region \
          --no-fallback refuses; type3-iccbased.pdf and pattern-text.pdf set text in an ICCBased \
          colour by a Type 3 font and by a pattern; rendering-rules.pdf holds the three marks \
          ECMA-388 clause 18 draws otherwise than ISO 32000-2 paints them",

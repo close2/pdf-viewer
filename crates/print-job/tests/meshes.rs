@@ -210,10 +210,10 @@ fn a_grey_colour_mesh_with_alpha_is_two_stop_brushes_on_an_aliased_canvas() {
     exact(&list);
 }
 
-/// Colours not on one line are cut by their edges' midpoints until each piece's are, within a
-/// quarter level: a small triangle whose colours differ a little needs a few cuts.
+/// Colours a little off one line are bands across the direction they change least in, within a
+/// quarter level (ADR 4846): a small triangle whose colours differ a little needs a few.
 #[test]
-fn a_colour_triangle_off_a_line_is_cut_until_its_pieces_are_on_one() {
+fn a_colour_triangle_off_a_line_is_bands_within_the_quarter_level() {
     let triangles = [Triangle {
         points: [
             Point::new(40.0, 20.0),
@@ -234,29 +234,101 @@ fn a_colour_triangle_off_a_line_is_cut_until_its_pieces_are_on_one() {
     exact(&list);
 }
 
+/// The read-back drawn by the oracle's own rasteriser, and the colour of the pixel whose centre is
+/// nearest `point` of the list's space, with that centre.
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::cast_precision_loss,
+    reason = "pixel indices of a fixture's raster, a few hundred across"
+)]
+fn pixel_at(list: &DisplayList, point: Point) -> ([f32; 3], Point) {
+    use pdf_render::Rasterizer as _;
+    let written = written(list);
+    let read = xps::read(&written.package, &Limits::default()).expect("the package reads back");
+    let spec = target(list);
+    let raster = render_cpu::CpuRasterizer::new()
+        .rasterize(&read[0], spec)
+        .expect("the read-back draws");
+    let device = spec.transform.apply(point);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a point of the fixture's page, inside the raster"
+    )]
+    let (column, row) = (device.x.floor() as u32, device.y.floor() as u32);
+    let at = usize::try_from((row * raster.width + column) * 4).expect("inside the raster");
+    let colour = [0, 1, 2].map(|k| f32::from(raster.data[at + k]));
+    let centre = spec
+        .transform
+        .invert()
+        .expect("the job's transform inverts")
+        .apply(Point::new(column as f32 + 0.5, row as f32 + 0.5));
+    (colour, centre)
+}
+
+/// §8.7.4.5.5's colour at `point` of the triangle `points` whose corners are `colours`: the
+/// barycentric weights of the point, each corner's colour weighted by its own.
+fn gouraud(points: [Point; 3], colours: [[f32; 3]; 3], point: Point) -> [f32; 3] {
+    let [a, b, c] = points;
+    let area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+    let weight =
+        |p: Point, q: Point| ((q.x - p.x) * (point.y - p.y) - (point.x - p.x) * (q.y - p.y)) / area;
+    let weights = [weight(b, c), weight(c, a), weight(a, b)];
+    std::array::from_fn(|k| {
+        (0..3)
+            .map(|corner| weights[corner] * colours[corner][k])
+            .sum()
+    })
+}
+
 /// Red, green and blue at the corners of a page-sized triangle are as far from a line as colours
-/// go: no number of cuts the job's bound allows brings them within a quarter level, and the mesh
-/// is the oracle's region (ADR 4702 point 4).
+/// go: the triangle is bands across the direction its colour varies least in, and the read-back's
+/// pixel at each named point is §8.7.4.5.5's interpolation there within the bound (ADR 4846).
+///
+/// The bound: a band is within ADR 4509's quarter level of the clause's colour, section
+/// 15.2's stop at most half a level more, and the raster's rounding half a level: 1.25 levels.
 #[test]
-fn a_page_of_primaries_is_a_named_region() {
+fn a_page_of_primaries_is_bands_at_the_clauses_colours() {
+    let points = [
+        Point::new(10.0, 10.0),
+        Point::new(190.0, 10.0),
+        Point::new(100.0, 90.0),
+    ];
+    let colours = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     let triangles = [Triangle {
-        points: [
-            Point::new(10.0, 10.0),
-            Point::new(190.0, 10.0),
-            Point::new(100.0, 90.0),
-        ],
-        corners: Corners::Colours([
-            Color::rgb(1.0, 0.0, 0.0),
-            Color::rgb(0.0, 1.0, 0.0),
-            Color::rgb(0.0, 0.0, 1.0),
-        ]),
+        points,
+        corners: Corners::Colours(colours.map(|[r, g, b]| Color::rgb(r, g, b))),
     }];
     let mut list = page();
     list.push(fill(
         mesh(&triangles, None, Transform::IDENTITY),
         Transform::IDENTITY,
     ));
-    assert_eq!(regions(&list), [Construct::Shading]);
+    exact(&list);
+    // The centroid, a point near each corner and one near the middle of each edge.
+    for weights in [
+        [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0],
+        [0.9, 0.05, 0.05],
+        [0.05, 0.9, 0.05],
+        [0.05, 0.05, 0.9],
+        [0.48, 0.48, 0.04],
+        [0.04, 0.48, 0.48],
+        [0.48, 0.04, 0.48],
+    ] {
+        let named = Point::new(
+            weights[0] * points[0].x + weights[1] * points[1].x + weights[2] * points[2].x,
+            weights[0] * points[0].y + weights[1] * points[1].y + weights[2] * points[2].y,
+        );
+        let (drawn, centre) = pixel_at(&list, named);
+        let want = gouraud(points, colours, centre);
+        for k in 0..3 {
+            assert!(
+                (drawn[k] - want[k] * 255.0).abs() <= 1.25,
+                "at {named:?}: drew {drawn:?}, §8.7.4.5.5 gives {:?}",
+                want.map(|channel| channel * 255.0)
+            );
+        }
+    }
 }
 
 /// A mesh whose alpha varies cannot cross as one `Opacity`, as a ramp's cannot.

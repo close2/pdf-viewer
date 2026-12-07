@@ -415,7 +415,7 @@ fn native_colour_sends_device_cmyk_under_the_stated_profile() {
     }
 }
 
-/// ADRs 4702 and 4703 from the command line: the two mesh fixtures CI prints on Windows dry-run to
+/// ADRs 4702, 4703 and 4846 from the command line: the three mesh fixtures CI prints on Windows dry-run to
 /// packages whose report names no region, and the meshes read back as meshes.
 #[test]
 fn a_mesh_shading_dry_runs_to_brushes_with_no_region() {
@@ -423,6 +423,7 @@ fn a_mesh_shading_dry_runs_to_brushes_with_no_region() {
     for (name, bytes) in [
         ("triangle-mesh", fixtures::triangle_mesh()),
         ("patch-mesh", fixtures::patch_mesh()),
+        ("gouraud-triangle", fixtures::gouraud_triangle()),
     ] {
         let page = file(&directory, &format!("{name}.pdf"), &bytes);
         let out = directory

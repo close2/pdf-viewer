@@ -423,6 +423,37 @@ pub(crate) fn triangle_mesh() -> Vec<u8> {
     ])
 }
 
+/// A type 4 triangle (§8.7.4.5.5) whose three corners are red, green and blue — colours on no line
+/// — across most of the page, written as bands across the direction its colour changes least in,
+/// each a two-stop linear brush (ADR 4846).
+#[must_use]
+pub(crate) fn gouraud_triangle() -> Vec<u8> {
+    let mut free_form = Vec::new();
+    for (x, y, colour) in [
+        (72.0, 100.0, [1.0, 0.0, 0.0]),
+        (540.0, 100.0, [0.0, 1.0, 0.0]),
+        (306.0, 700.0, [0.0, 0.0, 1.0]),
+    ] {
+        free_form.push(0);
+        coordinate(&mut free_form, (x, y));
+        for channel in colour {
+            component(&mut free_form, channel);
+        }
+    }
+    document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+         /Resources << /Shading << /Primaries 5 0 R >> >> /Contents 4 0 R >>"
+            .to_owned(),
+        stream("", "/Primaries sh"),
+        mesh_stream(
+            &format!("/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerFlag 8 {MESH_GEOMETRY}"),
+            &free_form,
+        ),
+    ])
+}
+
 /// A type 6 Coons patch (§8.7.4.5.7) with a `/Function`: flat, its edges straight at thirds, and
 /// its four corners' parameters different, so it is tessellated where the job's pixels say, as
 /// the oracle tessellates it, and each triangle written as a linear brush (ADR 4703).

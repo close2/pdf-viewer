@@ -1059,8 +1059,9 @@ impl<'a> PageReader<'a> {
     /// honours section 10.2's `RenderOptions.EdgeMode` draws (`super::mesh`'s construction read
     /// backwards, ADR 4704), or `None` for another brush.
     ///
-    /// Each triangle keeps its points in the path's space, and its corners are what its brush
-    /// gives them: a solid colour's three times; a two-stop gradient whose corners all lie within
+    /// Each convex polygon — a triangle, or a band of one (ADR 4846) — is read as the fan of
+    /// triangles from its first corner, its points in the path's space, and its corners are what
+    /// its brush gives them: a solid colour's three times; a two-stop gradient whose corners all lie within
     /// it, the colour at each, which is exact, the brush being affine across the triangle; any
     /// other gradient, the offset of each corner measured in the list's space (section 18.3.2 step
     /// 8), under the one ramp every such triangle of the mesh must share.
@@ -1107,55 +1108,34 @@ impl<'a> PageReader<'a> {
             }
             let (_, path) = self.data(element.required("Data")?)?;
             let points = match path.commands() {
-                [
-                    PathCommand::MoveTo(a),
-                    PathCommand::LineTo(b),
-                    PathCommand::LineTo(c),
-                    PathCommand::Close,
-                ] => [*a, *b, *c],
-                _ => return Err(unexpected("triangle")),
+                [PathCommand::MoveTo(first), lines @ .., PathCommand::Close]
+                    if lines.len() >= 2 =>
+                {
+                    let mut points = vec![*first];
+                    for command in lines {
+                        let PathCommand::LineTo(point) = command else {
+                            return Err(unexpected("polygon"));
+                        };
+                        points.push(*point);
+                    }
+                    points
+                }
+                _ => return Err(unexpected("polygon")),
             };
             let corners = if let Some(colour) = element.attribute("Fill") {
                 element.only(&["Data", "Fill"])?;
-                Corners::Colours([self.colour(colour, alpha)?; 3])
+                vec![self.colour(colour, alpha)?; points.len()]
+                    .into_iter()
+                    .map(Corner::Colour)
+                    .collect::<Vec<_>>()
             } else {
                 element.only(&["Data"])?;
                 let brush_fill = element
                     .child("Path.Fill")
                     .ok_or_else(|| unexpected("triangle with no brush"))?;
-                let Some(Shading { kind, .. }) = gradient(brush_fill, transform, alpha)? else {
-                    return Err(unexpected("triangle's brush"));
-                };
-                let ShadingKind::Axial {
-                    start, end, ramp, ..
-                } = kind.as_ref()
-                else {
-                    return Err(unexpected("triangle's brush"));
-                };
-                let span = Point::new(end.x - start.x, end.y - start.y);
-                let length = span.x.mul_add(span.x, span.y * span.y);
-                let offsets = points.map(|point| {
-                    let at = transform.apply(point);
-                    (at.x - start.x).mul_add(span.x, (at.y - start.y) * span.y) / length
-                });
-                // A corner within a millionth of the brush's ends is on it: the writer placed it
-                // there, and the arithmetic above is single precision.
-                let within = offsets
-                    .iter()
-                    .all(|offset| (-1.0e-6..=1.0 + 1.0e-6).contains(offset));
-                let ends = matches!(ramp.stops.as_ref(), [first, last] if first.at <= 0.0 && last.at >= 1.0);
-                if within && ends {
-                    Corners::Colours(offsets.map(|offset| ramp.colour_at(offset)))
-                } else {
-                    match &shared {
-                        Some(held) if held != ramp => return Err(unexpected("ramps")),
-                        Some(_) => {}
-                        None => shared = Some(ramp.clone()),
-                    }
-                    Corners::Parameters(offsets)
-                }
+                brush_corners(brush_fill, &points, transform, alpha, &mut shared)?
             };
-            triangles.push(Triangle { points, corners });
+            fan(&points, &corners, &mut triangles)?;
         }
         Ok(Some(Shading {
             kind: Arc::new(ShadingKind::Mesh {
@@ -1185,6 +1165,107 @@ impl<'a> PageReader<'a> {
         }
         let (rule, path) = parse_path_data(text)?;
         Ok((rule, Arc::new(path)))
+    }
+}
+
+/// What a brush gives one corner of a polygon on a mesh's aliased canvas.
+#[derive(Clone, Copy)]
+enum Corner {
+    Colour(Color),
+    Parameter(f32),
+}
+
+/// A convex polygon as the fan of triangles from its first corner, `corners` what its brush gives
+/// each of `points` (ADR 4848): its brush being affine across it, each triangle's corners carry it.
+fn fan(
+    points: &[Point],
+    corners: &[Corner],
+    triangles: &mut Vec<Triangle>,
+) -> Result<(), ReadError> {
+    let (Some((first, points)), Some((first_corner, corners))) =
+        (points.split_first(), corners.split_first())
+    else {
+        return Err(ReadError::Unexpected("a mesh's empty polygon".to_owned()));
+    };
+    for (pair, pair_corners) in points.windows(2).zip(corners.windows(2)) {
+        let triangle_corners = match [*first_corner, pair_corners[0], pair_corners[1]] {
+            [Corner::Colour(a), Corner::Colour(b), Corner::Colour(c)] => {
+                Corners::Colours([a, b, c])
+            }
+            [
+                Corner::Parameter(a),
+                Corner::Parameter(b),
+                Corner::Parameter(c),
+            ] => Corners::Parameters([a, b, c]),
+            _ => {
+                return Err(ReadError::Unexpected(
+                    "a mesh's polygon's corners".to_owned(),
+                ));
+            }
+        };
+        triangles.push(Triangle {
+            points: [*first, pair[0], pair[1]],
+            corners: triangle_corners,
+        });
+    }
+    Ok(())
+}
+
+/// What a polygon's gradient brush gives each of its `points`: the colour at each where the brush
+/// is two stops spanning every corner, which is exact, the brush being affine across it; otherwise
+/// the offset of each, measured in the list's space (section 18.3.2 step 8), under the one ramp
+/// `shared` every such polygon of the mesh must share.
+fn brush_corners(
+    brush_fill: &Element,
+    points: &[Point],
+    transform: Transform,
+    alpha: f32,
+    shared: &mut Option<Ramp>,
+) -> Result<Vec<Corner>, ReadError> {
+    let Some(Shading { kind, .. }) = gradient(brush_fill, transform, alpha)? else {
+        return Err(ReadError::Unexpected(
+            "a mesh's triangle's brush".to_owned(),
+        ));
+    };
+    let ShadingKind::Axial {
+        start, end, ramp, ..
+    } = kind.as_ref()
+    else {
+        return Err(ReadError::Unexpected(
+            "a mesh's triangle's brush".to_owned(),
+        ));
+    };
+    let span = Point::new(end.x - start.x, end.y - start.y);
+    let length = span.x.mul_add(span.x, span.y * span.y);
+    let offsets: Vec<f32> = points
+        .iter()
+        .map(|point| {
+            let at = transform.apply(*point);
+            (at.x - start.x).mul_add(span.x, (at.y - start.y) * span.y) / length
+        })
+        .collect();
+    // A corner within a ten-thousandth of the brush's ends is on it: the writer placed
+    // it there, a band's corners on the brush's very ends, and the arithmetic above is
+    // single precision over a band whose length may be thousands of units. The colour
+    // a ten-thousandth moves is under a two-hundredth of a level.
+    let within = offsets
+        .iter()
+        .all(|offset| (-1.0e-4..=1.0 + 1.0e-4).contains(offset));
+    let ends = matches!(ramp.stops.as_ref(), [first, last] if first.at <= 0.0 && last.at >= 1.0);
+    if within && ends {
+        Ok(offsets
+            .iter()
+            .map(|offset| Corner::Colour(ramp.colour_at(offset.clamp(0.0, 1.0))))
+            .collect())
+    } else {
+        match shared {
+            Some(held) if held != ramp => {
+                return Err(ReadError::Unexpected("a mesh's ramps".to_owned()));
+            }
+            Some(_) => {}
+            None => *shared = Some(ramp.clone()),
+        }
+        Ok(offsets.into_iter().map(Corner::Parameter).collect())
     }
 }
 

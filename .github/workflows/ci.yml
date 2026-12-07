@@ -724,7 +724,7 @@ jobs:
           $driver = Get-PrinterDriver | Where-Object { $_.Name -like 'Microsoft Print To PDF' }
           if (-not $driver) { throw 'the runner has no Microsoft Print To PDF driver' }
           # Every document is printed and checked, and the step fails at the end naming each that
-          # failed, so one run answers for all eleven (ADR 4725). The Type 3 line in an ICCBased colour
+          # failed, so one run answers for all twelve (ADR 4725). The Type 3 line in an ICCBased colour
           # sends glyph `b`'s fills under the profile and its `a`s' run in sRGB, and its marked
           # fills must print within the colour bound; the pattern-filled line is one run filled with
           # a gradient brush stated from the list's space (ADRs 4746, 4840), and its printed text must
@@ -732,7 +732,7 @@ jobs:
           # inks, the green-to-blue line drawn where it stands rather than kept as text alone.
           $lines = @{ 'pattern-text' = 'Under its own profile' }
           $failed = @()
-          foreach ($name in @('filled-form', 'vector-page', 'type3-text', 'triangle-mesh', 'patch-mesh', 'iccbased-colour', 'devicecmyk-intent', 'defaultcmyk-colour', 'type3-iccbased', 'pattern-text', 'rendering-rules')) {
+          foreach ($name in @('filled-form', 'vector-page', 'type3-text', 'triangle-mesh', 'patch-mesh', 'gouraud-triangle', 'iccbased-colour', 'devicecmyk-intent', 'defaultcmyk-colour', 'type3-iccbased', 'pattern-text', 'rendering-rules')) {
             $out = Join-Path $work "$name.printed.pdf"
             $printer = "Quorra print check $name"
             Add-PrinterPort -Name $out
@@ -741,7 +741,8 @@ jobs:
             # under their output intent's or DefaultCMYK's (ADR 4621), and `printed_check` reads
             # each of their fills' colour back against the original's. The DeviceCMYK page under its
             # output intent also names the intent's profile in its page's PrintTicket (ADR 4705).
-            # The two mesh pages are linear brushes on an aliased canvas (ADRs 4702 and 4703), and
+            # The three mesh pages are linear brushes on an aliased canvas (ADRs 4702, 4703 and 4846),
+            # the three-coloured triangle as bands of them, and
             # `printed_check` fails a page the driver turned into an image.
             # Assigned, not taken from an `if`: an `if` gives back a one-item array as its bare string,
             # and splatting a string passes it one character at a time.

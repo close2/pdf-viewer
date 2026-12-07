@@ -223,14 +223,15 @@ fn a_job_asked_for_native_colour_sends_device_cmyk_under_the_stated_profile() {
     }
 }
 
-/// ADRs 4702 and 4703: a page of a type 4 and a type 5 mesh, and a page of a type 6 patch, each
-/// prepared with no region — every mesh written as linear brushes on an aliased canvas — and read
+/// ADRs 4702, 4703 and 4846: a page of a type 4 and a type 5 mesh, a page of a type 6 patch, and a
+/// page of one triangle of three primaries, each prepared with no region — every mesh written as linear brushes on an aliased canvas — and read
 /// back as a mesh.
 #[test]
 fn a_mesh_shading_prints_as_brushes_and_no_region() {
     for (name, bytes, meshes) in [
         ("triangle-mesh", fixtures::triangle_mesh(), 2),
         ("patch-mesh", fixtures::patch_mesh(), 1),
+        ("gouraud-triangle", fixtures::gouraud_triangle(), 1),
     ] {
         let mut job = job(bytes, None);
         assert_eq!(

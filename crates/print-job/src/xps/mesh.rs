@@ -1,6 +1,6 @@
-//! §8.7.4.5.5 to §8.7.4.5.8's mesh shadings as triangles each filled by ECMA-388's
+//! §8.7.4.5.5 to §8.7.4.5.8's mesh shadings as triangles and bands each filled by ECMA-388's
 //! `LinearGradientBrush` (section 13.5) or a solid colour, inside a `VisualBrush` whose canvas is
-//! drawn without anti-aliasing (ADRs 4702 to 4704).
+//! drawn without anti-aliasing (ADRs 4702 to 4704 and 4846).
 //!
 //! # Why a triangle is a linear gradient
 //!
@@ -15,10 +15,22 @@
 //! Where the mesh states colours instead, each channel is its own affine function, and a linear
 //! brush states the three only where they vary along one direction: where the triangle's colours
 //! lie on one line in colour space. A triangle whose colours lie on a line within
-//! [`STOP_TOLERANCE`] is written as a two-stop brush along it; one that does not is cut into four
-//! by its edges' midpoints — whose colours are the same affine function's, so the cut changes
-//! nothing the clause states — until each piece does. The residual off a line halves with each
-//! cut, so the cutting ends; the job's [`MOST_MESH_ELEMENTS`] says where it must have ended.
+//! [`STOP_TOLERANCE`] is written as a two-stop brush along it.
+//!
+//! # Bands, for three colours off a line
+//!
+//! Section 17's composition is source-over alone, so no stack of brushes sums two directions of
+//! change without averaging them: a triangle whose corners are red, green and blue has no exact
+//! statement (ADR 4846). It is cut instead into bands across the direction `u` in which its
+//! channels change least — the direction minimising the largest `|g · u|` over the channels'
+//! gradients `g` — each band a two-stop brush along its own middle line, coloured by the clause's
+//! function there. A point of a band is then off the clause's colour by at most half the band's
+//! width times that rate, and holding the brush's ends to `0.0..=1.0` moves them toward colours
+//! the triangle holds by at most as much again; bands `STOP_TOLERANCE / rate` wide spend the
+//! tolerance exactly. Their number is the change across the triangle in quarter levels, whatever
+//! its size — at most about a thousand for a triangle of primaries — where cutting by midpoints
+//! grew as the square of the fineness. The job's [`MOST_MESH_ELEMENTS`] still says where a mesh
+//! must have ended.
 //!
 //! # Why the canvas is aliased
 //!
@@ -53,16 +65,15 @@ use super::markup::{self, representable};
 /// oracle's region (ADR 4702 point 4).
 pub(crate) const MOST_MESH_ELEMENTS: usize = 100_000;
 
-/// How many times a triangle may be cut into four: past it the colours are not near enough a line
-/// for any piece the job's pixels resolve, and the bound above has long been spent.
-const DEEPEST_CUT: u32 = 12;
-
 /// The elements a path filled by a solid colour adds.
 const SOLID_ELEMENTS: usize = 1;
 
 /// The elements a path filled by a linear gradient adds before its stops: the path, its fill
 /// property, the brush and its stops property.
 const GRADIENT_ELEMENTS: usize = 4;
+
+/// The elements a band adds: [`GRADIENT_ELEMENTS`] and its two stops.
+const BAND_ELEMENTS: usize = GRADIENT_ELEMENTS + 2;
 
 /// The brush that fills a path, drawn under `command`, with the mesh `shading`; `device` maps the
 /// list's space onto the job's pixels, where a patch's fineness is decided.
@@ -94,37 +105,12 @@ pub(crate) fn brush(
         Some(ramp) => Some(gradient::stops(ramp, (0.0, 1.0), (true, true), false)?.0),
         None => None,
     };
-    let mut canvas = MeshCanvas {
-        onto_list,
-        undo,
-        ramp: ramp.as_ref().zip(ramp_stops.as_deref()),
-        out: String::new(),
-        elements: 0,
-        bounds: None,
-    };
+    let mut canvas = MeshCanvas::new(onto_list, undo);
+    canvas.ramp = ramp.as_ref().zip(ramp_stops.as_deref());
     for triangle in triangles {
-        canvas.triangle(triangle, 0)?;
+        canvas.triangle(triangle)?;
     }
-    let Some([x0, y0, x1, y1]) = canvas.bounds.filter(|[x0, y0, x1, y1]| x1 > x0 && y1 > y0) else {
-        return Err(Construct::Shading);
-    };
-    let (width, height) = (x1 - x0, y1 - y0);
-    if ![width, height].into_iter().all(representable) {
-        return Err(Construct::Shading);
-    }
-    let box_ = format!("{x0},{y0},{width},{height}");
-    let markup = format!(
-        "<VisualBrush Viewbox=\"{box_}\" ViewboxUnits=\"Absolute\" Viewport=\"{box_}\" \
-         ViewportUnits=\"Absolute\" TileMode=\"None\"><VisualBrush.Visual>\
-         <Canvas RenderOptions.EdgeMode=\"Aliased\">{}</Canvas></VisualBrush.Visual></VisualBrush>",
-        canvas.out
-    );
-    Ok(Brush {
-        markup,
-        alpha,
-        // The fill property, the brush, its visual property and the canvas.
-        elements: canvas.elements.saturating_add(4),
-    })
+    canvas.finish(alpha)
 }
 
 /// The mesh's one alpha, which crosses as the path's `Opacity`: every corner colour's and every
@@ -161,7 +147,7 @@ fn one_alpha(triangles: &[Triangle], ramp: Option<&Ramp>) -> Result<f32, Constru
         .ok_or(Construct::Shading)
 }
 
-/// The triangles written so far, and what they need to be written.
+/// The pieces written so far — triangles and their bands — and what they need to be written.
 struct MeshCanvas<'a> {
     /// The mesh's coordinates onto the list's space.
     onto_list: Transform,
@@ -176,8 +162,46 @@ struct MeshCanvas<'a> {
 }
 
 impl MeshCanvas<'_> {
-    /// Writes `triangle`, cut `depth` times already.
-    fn triangle(&mut self, triangle: &Triangle, depth: u32) -> Result<(), Construct> {
+    /// An empty canvas whose pieces are stated in the list's space and written in the path's.
+    fn new(onto_list: Transform, undo: Transform) -> Self {
+        Self {
+            onto_list,
+            undo,
+            ramp: None,
+            out: String::new(),
+            elements: 0,
+            bounds: None,
+        }
+    }
+
+    /// The `VisualBrush` whose aliased canvas holds every piece written, under the shading's one
+    /// `alpha`.
+    fn finish(self, alpha: f32) -> Result<Brush, Construct> {
+        let Some([x0, y0, x1, y1]) = self.bounds.filter(|[x0, y0, x1, y1]| x1 > x0 && y1 > y0)
+        else {
+            return Err(Construct::Shading);
+        };
+        let (width, height) = (x1 - x0, y1 - y0);
+        if ![width, height].into_iter().all(representable) {
+            return Err(Construct::Shading);
+        }
+        let box_ = format!("{x0},{y0},{width},{height}");
+        let markup = format!(
+            "<VisualBrush Viewbox=\"{box_}\" ViewboxUnits=\"Absolute\" Viewport=\"{box_}\" \
+             ViewportUnits=\"Absolute\" TileMode=\"None\"><VisualBrush.Visual>\
+             <Canvas RenderOptions.EdgeMode=\"Aliased\">{}</Canvas></VisualBrush.Visual></VisualBrush>",
+            self.out
+        );
+        Ok(Brush {
+            markup,
+            alpha,
+            // The fill property, the brush, its visual property and the canvas.
+            elements: self.elements.saturating_add(4),
+        })
+    }
+
+    /// Writes `triangle`.
+    fn triangle(&mut self, triangle: &Triangle) -> Result<(), Construct> {
         let list = triangle.points.map(|point| self.onto_list.apply(point));
         let [a, b, c] = list;
         let area = (b.x - a.x).mul_add(c.y - a.y, -((c.x - a.x) * (b.y - a.y)));
@@ -195,12 +219,12 @@ impl MeshCanvas<'_> {
                     .iter()
                     .all(|value| value.to_bits() == values[0].to_bits())
                 {
-                    return self.solid(list, ramp.colour_at(values[0]));
+                    return self.solid(&list, ramp.colour_at(values[0]));
                 }
                 self.gradient(list, values, area, stops)
             }
             Corners::Colours(colours) => match on_a_line(colours) {
-                Some(Line::Point(colour)) => self.solid(list, colour),
+                Some(Line::Point(colour)) => self.solid(&list, colour),
                 Some(Line::Between { from, to, at }) => {
                     let stops = [
                         Written {
@@ -216,18 +240,133 @@ impl MeshCanvas<'_> {
                     ];
                     self.gradient(list, at, area, &stops)
                 }
-                None if depth < DEEPEST_CUT => {
-                    for piece in quarters(triangle.points, colours) {
-                        self.triangle(&piece, depth.saturating_add(1))?;
-                    }
-                    Ok(())
-                }
-                None => Err(Construct::Shading),
+                None => self.bands(list, colours, area),
             },
         }
     }
 
-    fn solid(&mut self, list: [Point; 3], colour: Color) -> Result<(), Construct> {
+    /// A colour triangle whose colours lie on no line, as bands across the direction its colour
+    /// varies least in, each a two-stop brush along its own middle (the module's comment): every
+    /// point is then within [`STOP_TOLERANCE`] of §8.7.4.5.5's colour.
+    fn bands(&mut self, list: [Point; 3], colours: [Color; 3], area: f32) -> Result<(), Construct> {
+        let gouraud = Gouraud::new(list, colours, area).ok_or(Construct::Shading)?;
+        let (across, slope) = least_varying(&gouraud.gradients).ok_or(Construct::Shading)?;
+        let along = Point::new(-across.y, across.x);
+        let reach = |point: Point| dot(point, across);
+        let (low, high) = list
+            .iter()
+            .map(|point| reach(*point))
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), s| {
+                (low.min(s), high.max(s))
+            });
+        // Half the band's width times the slope across it is the most its middle differs from any
+        // point of it, and the clamping of the ends at most as much again: so a width of
+        // `STOP_TOLERANCE / slope` spends the tolerance exactly.
+        let count = ((high - low) * slope / STOP_TOLERANCE).ceil().max(1.0);
+        if !count.is_finite() {
+            return Err(Construct::Shading);
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "a positive whole number, held under the element bound before the cast"
+        )]
+        let count = count.min(MOST_MESH_ELEMENTS as f32) as usize;
+        if count
+            .saturating_mul(BAND_ELEMENTS)
+            .saturating_add(self.elements)
+            > MOST_MESH_ELEMENTS
+        {
+            return Err(Construct::Shading);
+        }
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a count under the element bound"
+        )]
+        let width = (high - low) / count as f32;
+        // The bands' edges, the last on the triangle's far reach exactly.
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "an index under the element bound"
+        )]
+        let edges: Vec<f32> = (0..count)
+            .map(|band| (band as f32).mul_add(width, low))
+            .chain([high])
+            .collect();
+        for edge in edges.windows(2) {
+            let (from, to) = (edge[0], edge[1]);
+            let polygon = within_band(&list, across, from, to);
+            if polygon.len() < 3 {
+                continue;
+            }
+            let middle = f32::midpoint(from, to);
+            let (least, most) = polygon
+                .iter()
+                .map(|point| dot(*point, along))
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), t| {
+                    (low.min(t), high.max(t))
+                });
+            let at = |t: f32| {
+                Point::new(
+                    middle.mul_add(across.x, t * along.x),
+                    middle.mul_add(across.y, t * along.y),
+                )
+            };
+            let (start, end) = (at(least), at(most));
+            if start == end {
+                self.solid(&polygon, gouraud.clamped(start))?;
+            } else {
+                self.band(
+                    &polygon,
+                    (start, gouraud.clamped(start)),
+                    (end, gouraud.clamped(end)),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A convex polygon of the list's space filled by a two-stop brush from `start` to `end`, each
+    /// a point of the list's space and its colour; section 18.3.2 step 8 measures the brush in the
+    /// list's space, where `end - start` is perpendicular to its lines of one colour.
+    fn band(
+        &mut self,
+        polygon: &[Point],
+        (start, from): (Point, Color),
+        (end, to): (Point, Color),
+    ) -> Result<(), Construct> {
+        self.spend(BAND_ELEMENTS)?;
+        let (start, end) = (self.undo.apply(start), self.undo.apply(end));
+        if start == end
+            || ![start.x, start.y, end.x, end.y]
+                .into_iter()
+                .all(representable)
+        {
+            return Err(Construct::Shading);
+        }
+        let data = self.data(polygon)?;
+        let _ = write!(
+            self.out,
+            "<Path Data=\"{data}\"><Path.Fill><LinearGradientBrush MappingMode=\"Absolute\" \
+             StartPoint=\"{},{}\" EndPoint=\"{},{}\" SpreadMethod=\"Pad\" \
+             ColorInterpolationMode=\"SRgbLinearInterpolation\"><LinearGradientBrush.GradientStops>",
+            start.x, start.y, end.x, end.y
+        );
+        let stop = |offset: f32, colour: Color| Written {
+            offset,
+            colour,
+            opaque: true,
+        };
+        gradient::write_stops(&mut self.out, &[stop(0.0, from), stop(1.0, to)]);
+        self.out.push_str(
+            "</LinearGradientBrush.GradientStops></LinearGradientBrush></Path.Fill></Path>",
+        );
+        Ok(())
+    }
+
+    /// A convex polygon of the list's space in one colour.
+    fn solid(&mut self, list: &[Point], colour: Color) -> Result<(), Construct> {
         self.spend(SOLID_ELEMENTS)?;
         let data = self.data(list)?;
         // Opaque: the mesh's one alpha is the path's `Opacity`.
@@ -267,7 +406,7 @@ impl MeshCanvas<'_> {
         if from == to || ![from.x, from.y, to.x, to.y].into_iter().all(representable) {
             return Err(Construct::Shading);
         }
-        let data = self.data(list)?;
+        let data = self.data(&list)?;
         let _ = write!(
             self.out,
             "<Path Data=\"{data}\"><Path.Fill><LinearGradientBrush MappingMode=\"Absolute\" \
@@ -290,10 +429,11 @@ impl MeshCanvas<'_> {
         Ok(())
     }
 
-    /// The triangle's geometry in the path's own space, its points added to the box.
-    fn data(&mut self, list: [Point; 3]) -> Result<String, Construct> {
-        let [a, b, c] = list.map(|point| self.undo.apply(point));
-        for point in [a, b, c] {
+    /// A convex polygon's geometry in the path's own space, its points added to the box.
+    fn data(&mut self, list: &[Point]) -> Result<String, Construct> {
+        let mut data = String::new();
+        for (index, point) in list.iter().enumerate() {
+            let point = self.undo.apply(*point);
             if !(representable(point.x) && representable(point.y)) {
                 return Err(Construct::Shading);
             }
@@ -304,12 +444,124 @@ impl MeshCanvas<'_> {
             *y0 = y0.min(point.y);
             *x1 = x1.max(point.x);
             *y1 = y1.max(point.y);
+            let _ = write!(
+                data,
+                "{}{},{} ",
+                if index == 0 { "M" } else { "L" },
+                point.x,
+                point.y
+            );
         }
-        Ok(format!(
-            "M{},{} L{},{} L{},{} Z",
-            a.x, a.y, b.x, b.y, c.x, c.y
-        ))
+        data.push('Z');
+        Ok(data)
     }
+}
+
+/// §8.7.4.5.5's colour across one triangle: each channel an affine function of the list's space.
+struct Gouraud {
+    /// The first corner and its colour, where the functions are anchored.
+    corner: Point,
+    colour: [f32; 3],
+    /// Each channel's gradient in the list's space.
+    gradients: [Point; 3],
+}
+
+impl Gouraud {
+    /// The functions taking `colours` at `list`'s corners, `area` twice the triangle's signed area.
+    fn new(list: [Point; 3], colours: [Color; 3], area: f32) -> Option<Self> {
+        let [a, b, c] = list;
+        let channels = colours.map(|colour| [colour.r, colour.g, colour.b]);
+        let gradients = std::array::from_fn(|k| {
+            let (d1, d2) = (
+                channels[1][k] - channels[0][k],
+                channels[2][k] - channels[0][k],
+            );
+            Point::new(
+                d1.mul_add(c.y - a.y, -(d2 * (b.y - a.y))) / area,
+                d2.mul_add(b.x - a.x, -(d1 * (c.x - a.x))) / area,
+            )
+        });
+        let finite = |point: &Point| point.x.is_finite() && point.y.is_finite();
+        gradients.iter().all(finite).then_some(Self {
+            corner: a,
+            colour: channels[0],
+            gradients,
+        })
+    }
+
+    /// The colour at `point`, each channel held to `0.0..=1.0`: the clause's colour inside the
+    /// triangle lies there already, so the hold moves a value toward it and never away.
+    fn clamped(&self, point: Point) -> Color {
+        let offset = Point::new(point.x - self.corner.x, point.y - self.corner.y);
+        let [r, g, b] = std::array::from_fn(|k| {
+            (self.colour[k] + dot(offset, self.gradients[k])).clamp(0.0, 1.0)
+        });
+        Color::rgb(r, g, b)
+    }
+}
+
+fn dot(p: Point, q: Point) -> f32 {
+    p.x.mul_add(q.x, p.y * q.y)
+}
+
+/// The unit direction across which the three channels vary least — the one minimising the
+/// largest of `|g · u|` over the channels' gradients `g` — and that largest rate.
+///
+/// The largest of three such functions of the direction is least where one of them is zero or
+/// where two are equal in size, so the candidates are the directions perpendicular to each
+/// gradient and to each pair's sum and difference; the least of those is the least overall.
+fn least_varying(gradients: &[Point; 3]) -> Option<(Point, f32)> {
+    let mut normals = Vec::with_capacity(9);
+    for (i, gi) in gradients.iter().enumerate() {
+        normals.push(*gi);
+        for gj in gradients.iter().skip(i.saturating_add(1)) {
+            normals.push(Point::new(gi.x - gj.x, gi.y - gj.y));
+            normals.push(Point::new(gi.x + gj.x, gi.y + gj.y));
+        }
+    }
+    normals
+        .into_iter()
+        .filter_map(|normal| {
+            let length = normal.x.hypot(normal.y);
+            (length.is_finite() && length > 0.0)
+                .then(|| Point::new(-normal.y / length, normal.x / length))
+        })
+        .map(|across| {
+            let rate = gradients
+                .iter()
+                .map(|gradient| dot(*gradient, across).abs())
+                .fold(0.0_f32, f32::max);
+            (across, rate)
+        })
+        .min_by(|x, y| x.1.total_cmp(&y.1))
+}
+
+/// The part of the convex polygon `points` whose reach along the unit `across` lies within
+/// `from..=to`: Sutherland and Hodgman's clip against the band's two edges, which keeps it convex.
+fn within_band(points: &[Point], across: Point, from: f32, to: f32) -> Vec<Point> {
+    let clip = |points: &[Point], inside: &dyn Fn(f32) -> bool, edge: f32| {
+        let mut out = Vec::with_capacity(points.len().saturating_add(1));
+        let Some(mut previous) = points.last().copied() else {
+            return out;
+        };
+        for current in points {
+            let (s0, s1) = (dot(previous, across), dot(*current, across));
+            if inside(s1) != inside(s0) {
+                let fraction = (edge - s0) / (s1 - s0);
+                out.push(Point::new(
+                    fraction.mul_add(current.x - previous.x, previous.x),
+                    fraction.mul_add(current.y - previous.y, previous.y),
+                ));
+            }
+            if inside(s1) {
+                out.push(*current);
+            }
+            previous = *current;
+        }
+        out
+    };
+    let above = clip(points, &|s| s >= from, from);
+    clip(&above, &|s| s <= to, to)
 }
 
 /// Where three corner colours lie, as far as a linear brush is concerned.
@@ -370,38 +622,6 @@ fn on_a_line(colours: [Color; 3]) -> Option<Line> {
     })
 }
 
-/// The four triangles a triangle's edges' midpoints cut it into, each corner's colour the
-/// triangle's own affine function there.
-fn quarters(points: [Point; 3], colours: [Color; 3]) -> [Triangle; 4] {
-    let mid = |i: usize, j: usize| {
-        (
-            Point::new(
-                f32::midpoint(points[i].x, points[j].x),
-                f32::midpoint(points[i].y, points[j].y),
-            ),
-            Color {
-                r: f32::midpoint(colours[i].r, colours[j].r),
-                g: f32::midpoint(colours[i].g, colours[j].g),
-                b: f32::midpoint(colours[i].b, colours[j].b),
-                a: colours[i].a,
-            },
-        )
-    };
-    let (ab, ab_colour) = mid(0, 1);
-    let (bc, bc_colour) = mid(1, 2);
-    let (ca, ca_colour) = mid(2, 0);
-    let piece = |points: [Point; 3], colours: [Color; 3]| Triangle {
-        points,
-        corners: Corners::Colours(colours),
-    };
-    [
-        piece([points[0], ab, ca], [colours[0], ab_colour, ca_colour]),
-        piece([ab, points[1], bc], [ab_colour, colours[1], bc_colour]),
-        piece([ca, bc, points[2]], [ca_colour, bc_colour, colours[2]]),
-        piece([ab, bc, ca], [ab_colour, bc_colour, ca_colour]),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -429,19 +649,44 @@ mod tests {
         );
     }
 
-    /// A quarter's corners are the parent's affine colour at them, so a cut states nothing new.
+    /// Red changing along x and green along y with blue still: the least change is along the
+    /// diagonal where the two rates are equal and opposite, at their size over the square root of
+    /// two, which no axis reaches.
     #[test]
-    fn a_cut_keeps_the_affine_colour() {
-        let points = [
+    fn the_least_varying_direction_balances_two_channels() {
+        let gradients = [
+            Point::new(1.0, 0.0),
+            Point::new(0.0, 1.0),
+            Point::new(0.0, 0.0),
+        ];
+        let (across, rate) = least_varying(&gradients).expect("two gradients have a direction");
+        assert!(
+            (rate - std::f32::consts::FRAC_1_SQRT_2).abs() < 1.0e-6,
+            "{rate}"
+        );
+        assert!(
+            (across.x.abs() - across.y.abs()).abs() < 1.0e-6,
+            "{across:?}"
+        );
+    }
+
+    /// A band of a triangle is the part between two lines across it, convex.
+    #[test]
+    fn a_band_clips_a_triangle_between_its_two_lines() {
+        let triangle = [
             Point::new(0.0, 0.0),
             Point::new(4.0, 0.0),
             Point::new(0.0, 4.0),
         ];
-        let colours = [grey(0.0), grey(1.0), grey(0.5)];
-        let [first, ..] = quarters(points, colours);
-        let Corners::Colours([_, ab, ca]) = first.corners else {
-            panic!("a colour triangle cuts into colour triangles");
-        };
-        assert_eq!((ab.r, ca.r), (0.5, 0.25));
+        let band = within_band(&triangle, Point::new(0.0, 1.0), 1.0, 2.0);
+        assert_eq!(
+            band,
+            [
+                Point::new(0.0, 2.0),
+                Point::new(0.0, 1.0),
+                Point::new(3.0, 1.0),
+                Point::new(2.0, 2.0),
+            ]
+        );
     }
 }
