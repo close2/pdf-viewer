@@ -166,14 +166,16 @@ fn jpeg_colour_key(rgba: &[u8], ranges: &[(u32, u32)]) -> Vec<bool> {
         .collect()
 }
 
-/// Decodes a `DCTDecode` codestream through [`pdf_sandbox::jpeg::decode_in_place`]: in this
-/// process, under the sandbox's processor-time budget, in bands where the frame admits them.
+/// Decodes a `DCTDecode` codestream in the confined worker ([`pdf_sandbox::decode`]), in bands
+/// where the frame admits them, straight into a region the worker keeps (ADRs 4303, 4304, 4321,
+/// 4503, 4561, 4673 to 4675).
 ///
-/// **In place rather than in the confined worker the owner chose** (`doc/questions/A1129`, option
-/// 2), because the worker's route measured outside the page turn's bands, and a regression fails
-/// the gate (ADRs 4283, 4323, 4504, 4562, 4563). The worker answers the same request
-/// ([`pdf_sandbox::Request::Jpeg`]), in bands on threads and straight into a region it keeps
-/// (ADRs 4303, 4304, 4321, 4503, 4561).
+/// **In the worker, as the owner chose** (`doc/questions/A1129`, option 2; principle 3: `zune-jpeg`
+/// carries `unsafe`, and a document's bytes reach it only in the confined process). The route
+/// switched once both rows of the page turn that `doc/questions/A1727` names measured inside their
+/// bands through a pool of workers, so that a page's frames decode beside each other there as they
+/// did in place (ADR 4910). The process-wide [`pdf_sandbox::Isolation`] decides as it does for every
+/// other codec.
 ///
 /// `stated` is Table 13's `/ColorTransform` as the filter's parameter dictionary writes it, and
 /// the decoder ranks it against the codestream's own Adobe marker ([`pdf_sandbox::jpeg`] quotes
@@ -209,8 +211,21 @@ pub(super) fn jpeg_of(
             return Err(ImageError::TooLarge { samples });
         }
     }
-    match pdf_sandbox::jpeg::decode_in_place(data, stated, output, in_flight == InFlight::Alone) {
-        Ok(jpeg) => Ok(jpeg),
+    let request = pdf_sandbox::Request::Jpeg {
+        data,
+        colour_transform: stated,
+        output,
+        alone: in_flight == InFlight::Alone,
+    };
+    match pdf_sandbox::decode(&request) {
+        Ok(pdf_sandbox::Decoded::Jpeg(jpeg)) => Ok(jpeg),
+        Ok(
+            pdf_sandbox::Decoded::Bilevel(_)
+            | pdf_sandbox::Decoded::Raster(_)
+            | pdf_sandbox::Decoded::Dct(_),
+        ) => Err(ImageError::Malformed {
+            detail: "a DCTDecode request was answered with another kind of image".to_owned(),
+        }),
         // The decoder's refusal of the codestream is the image's defect; every other refusal is
         // the sandbox's to word.
         Err(SandboxError::Undecodable { detail }) => Err(ImageError::Malformed { detail }),

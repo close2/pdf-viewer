@@ -1309,9 +1309,10 @@ pub(crate) fn worker_samples(data: &[u8]) -> Option<u64> {
 }
 
 /// Decodes `data` in this process under [`crate::REQUEST_TIMEOUT`] of a kept thread's processor
-/// time ([`crate::run_here_within`]), in bands where its markers admit them: the route `pdf-model`
-/// takes for every `DCTDecode` image until the worker's route measures inside the turn's bands
-/// (`doc/questions/A1727`; ADRs 4283, 4323, 4504).
+/// time ([`crate::run_here_within`]), in bands where its markers admit them. `pdf-model` took this route
+/// until the worker's measured inside the page turn's bands through a pool of workers
+/// (`doc/questions/A1727`; ADRs 4283, 4323, 4504, 4910); it stays for a caller that measures a
+/// reason to decode in place, and for the tests that compare the two routes.
 ///
 /// The same decode the worker runs, with no copy of the codestream: the thread shares `data`. A
 /// caller that is one of `rayon`'s threads runs the pool's other work while it waits, because the

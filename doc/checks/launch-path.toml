@@ -550,7 +550,11 @@ open_kinstructions = 9499 .. 9692
 # thousand in four children of HEAD on 2026-11-17, this file's rule.
 # Moved for ADRs 4413 and 4414 (C1, shared values): 38453.3 thousand in four children of `98c538fe7`
 # with round 2518 on 2026-12-04, this file's rule.
-frame_kinstructions = 38068 .. 38838
+# Moved for ADR 4910 (`DCTDecode` decoded in the confined worker, which callgrind does not follow):
+# 32941.2 to 32941.3 thousand in four children with round 2588 on 2026-12-07, this file's rule, at
+# 207 commands either way. The route switched by hand in one binary read 38482.9 in place and 32942.5
+# through the worker, and `zune_jpeg`'s functions are 5572.8 thousand of the 5540.4 (ADR 4911).
+frame_kinstructions = 32611 .. 33271
 script_first_run_kinstructions = none
 why = "a middling text-heavy document, so that the two ends of the set are not the only shape measured"
 
@@ -657,7 +661,11 @@ open_kinstructions = 1491 .. 1522
 # instructions for the same page, at 1522 commands either way (ADR 2915, ADR 2950).
 # Moved for ADRs 4413 and 4414 (C1, shared values): 62756.3 to 62756.6 thousand in four children of
 # `98c538fe7` with round 2518 on 2026-12-04, this file's rule.
-frame_kinstructions = 62128 .. 63385
+# Moved for ADR 4910 (every `DCTDecode` frame decoded in the confined worker too): 45283.7 to 45284.0
+# thousand in four children with round 2588 on 2026-12-07, this file's rule, at 1522 commands either
+# way. The route switched by hand in one binary read 62809.0 in place and 45285.9 through the worker,
+# and `zune_jpeg`'s functions are 17542.5 thousand of the 17523.1 (ADR 4911).
+frame_kinstructions = 44830 .. 45737
 script_first_run_kinstructions = none
 why = "the launch path's expensive case, and the one the other three rows cannot see: this page names a font it does not embed, so drawing it walks the machine's font directories (ADR 0870) — 23 files opened under share/fonts and 47 more directory listings than a document whose fonts are its own, and the row whose page one costs the most to interpret, 20 ms of the device's 23. `CLAUDE.md` principle 2's first bullet says `[n]o system font enumeration` flat, and this row is where that sentence meets the clock"
 

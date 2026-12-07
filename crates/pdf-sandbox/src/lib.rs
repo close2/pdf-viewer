@@ -70,10 +70,12 @@
 //! rather than left to be found: `mozjpeg-rs` forbids `unsafe` in its own source and its SIMD
 //! dependencies carry it (ADR 2138), and `zune-jpeg`, which decodes `DCTDecode`, carries `unsafe`
 //! of its own — so a process that turns the worker off runs that code over a document's bytes in
-//! itself. `pdf-model` runs `zune-jpeg` in place whatever the flag says, through
-//! [`jpeg::decode_in_place`]: the worker decodes in bands on threads straight into a region it keeps
-//! across requests (ADRs 4303, 4304, 4321, 4503, 4561), and that route still measures outside the
-//! page turn's bands with a pool of workers too (ADRs 4323, 4504, 4562, 4563).
+//! itself. `pdf-model` sends its `DCTDecode` frames here like any other codec's: the worker decodes in
+//! bands on threads straight into a region it keeps across requests (ADRs 4303, 4304, 4321, 4503,
+//! 4561, 4673 to 4675), and the shared sandbox runs a small pool of workers, started as a page's
+//! frames ask for them, so that those frames decode beside each other as they would in place (ADRs
+//! 4909, 4910). [`jpeg::decode_in_place`] is the same decode in this process, for a caller that has
+//! measured a reason to take it.
 //!
 //! # The one encoder
 //!
@@ -146,7 +148,7 @@ use std::process::ChildStdin;
 use std::process::ChildStdout;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use lockdown::Confinement;
@@ -521,16 +523,45 @@ struct Connection {
     watch: Option<watch::Watch>,
 }
 
+/// The most decoder workers the shared sandbox runs at once, and never more than the threads of
+/// the pool its callers decode on.
+///
+/// **Derived from what a page decodes at once** (ADR 4909). `pdf-model` decodes a page's images
+/// ahead of their `Do` on the interpreter's pool, as many at once as `AHEAD_BUDGET`'s 128 MiB of
+/// rasters admits, and an image's §11.6.5.2 soft mask is decoded beside it. The witness the pool
+/// exists for, `22060_A1_01_Plans.pdf`, has four 2480 × 2630 photographs of 26.1 MB, each with a
+/// `DCTDecode` mask: four admitted at once, eight frames. Eight workers let those decode side by
+/// side as they do in place, where fewer queued them (ADR 4563 measured four).
+///
+/// **And bounded by memory.** A worker idles at about 3 MB resident and keeps one region of up to
+/// `region::KEPT` (ADR 4503), sized to the largest frame it has answered. On the witness the eight
+/// held 214 MiB resident between them at their peak, what its eight frames cost decoded side by
+/// side in place; at worst eight regions are a gigabyte. A worker past the eighth would start only
+/// for a ninth frame decoding at once, which no page's ahead budget asks for at that size, and each
+/// is a process with its own gigabyte of address space.
+const POOL: usize = 8;
+
+/// The workers of one [`Sandbox`].
+#[derive(Debug, Default)]
+struct Workers {
+    /// Started, and serving no request.
+    idle: Vec<Connection>,
+    /// Started and not yet ended: the idle ones and the ones serving a request.
+    live: usize,
+}
+
 /// A handle to the sandboxed decoder.
 #[derive(Debug)]
 pub struct Sandbox {
-    /// `None` until the first request, and again after a worker dies.
-    ///
-    /// One worker serves every caller, so requests serialise. That is the right first
-    /// answer: a request is a pipe write and a decode, images are a small minority of what a
-    /// page costs, and a pool would have to be sized by measurement nobody has taken. When
-    /// a profile says otherwise, this is the field that grows.
-    connection: Mutex<Option<Connection>>,
+    /// The workers started and not serving a request, and how many are alive: none until the
+    /// first request, and one fewer after a worker dies.
+    workers: Mutex<Workers>,
+    /// Signalled when a worker is handed back or dies, for a request waiting on a full pool.
+    returned: Condvar,
+    /// The most workers this sandbox runs at once (ADR 4909): [`POOL`] for the shared sandbox,
+    /// whose callers decode a page's images beside each other, and one for a sandbox a caller
+    /// made for a budget of its own.
+    size: usize,
     /// The samples a full-resolution decode may produce, for a worker started for them
     /// ([`Sandbox::whole`]); `None` for the ordinary worker.
     whole: Option<u64>,
@@ -548,7 +579,9 @@ impl Sandbox {
     pub fn shared() -> &'static Self {
         static SHARED: OnceLock<Sandbox> = OnceLock::new();
         SHARED.get_or_init(|| Self {
-            connection: Mutex::new(None),
+            workers: Mutex::default(),
+            returned: Condvar::new(),
+            size: POOL,
             whole: None,
             timeout: None,
         })
@@ -563,7 +596,9 @@ impl Sandbox {
     #[must_use]
     pub fn with_timeout(timeout: Duration) -> Self {
         Self {
-            connection: Mutex::new(None),
+            workers: Mutex::default(),
+            returned: Condvar::new(),
+            size: 1,
             whole: None,
             timeout: Some(timeout),
         }
@@ -595,7 +630,9 @@ impl Sandbox {
         };
         Arc::clone(sandboxes.entry(samples).or_insert_with(|| {
             Arc::new(Self {
-                connection: Mutex::new(None),
+                workers: Mutex::default(),
+                returned: Condvar::new(),
+                size: 1,
                 whole: Some(samples),
                 timeout: None,
             })
@@ -636,54 +673,75 @@ impl Sandbox {
     /// See [`SandboxError`]. A failure here is always reportable as "this image could not be
     /// drawn"; none of them is a reason to stop rendering the page.
     pub fn decode(&self, request: &Request<'_>) -> Result<Decoded, SandboxError> {
-        let mut guard = match self.connection.lock() {
-            Ok(guard) => guard,
-            // A panic while another thread held the lock cannot have corrupted anything the
-            // parent owns — the worker's state lives in another process, and a poisoned
-            // connection is replaced below anyway.
-            Err(poisoned) => poisoned.into_inner(),
-        };
-
-        if guard.is_none() {
-            *guard = Some(Connection::start(self.whole)?);
-        }
-        let Some(connection) = guard.as_mut() else {
-            unreachable!("the connection was just established")
-        };
-
+        let mut connection = self.take()?;
         let outcome = counted(connection.exchange(request, self.bounds()));
-        if outcome.is_err() {
-            // Any failure leaves the pipe at an unknown offset, so the worker is not reusable
-            // even when it is still alive. Killing it is how the next request gets a clean
-            // one; a worker already dead ignores this.
-            // The watch ends before the reap, as in `Drop`; its reason is already in `outcome`.
-            connection.watch = None;
-            let _ = connection.child.kill();
-            let _ = connection.child.wait();
-            *guard = None;
-        }
+        // A worker that failed a request is ended rather than handed back: the stream is at an
+        // unknown offset even where the worker is alive, and whatever it holds, its region
+        // included, dies with it (ADR 4503). Dropping it ends the watch, kills and reaps it.
+        self.give_back(outcome.is_ok().then_some(connection));
         outcome
     }
 
-    /// Returns what confinement the running worker reported, starting one if needed.
+    /// The confinement a worker reports, starting one if none is alive.
     ///
     /// # Errors
     ///
-    /// See [`SandboxError`].
+    /// [`SandboxError`] where no worker can be started.
     pub fn confinement(&self) -> Result<Confinement, SandboxError> {
-        let mut guard = match self.connection.lock() {
+        let connection = self.take()?;
+        let confinement = connection.confinement;
+        self.give_back(Some(connection));
+        Ok(confinement)
+    }
+
+    /// An idle worker; else one started, where fewer than the pool's size are alive; else the
+    /// first handed back. Started on a request that finds every live worker busy and never before,
+    /// so a document whose images decode one at a time starts one worker (`CLAUDE.md`, "Nothing
+    /// eager"; ADR 4909).
+    fn take(&self) -> Result<Connection, SandboxError> {
+        let size = self.size.min(rayon::current_num_threads()).max(1);
+        let mut workers = self.workers();
+        loop {
+            if let Some(connection) = workers.idle.pop() {
+                return Ok(connection);
+            }
+            if workers.live < size {
+                workers.live = workers.live.saturating_add(1);
+                drop(workers);
+                // Started outside the lock, so that a request finding an idle worker does not
+                // wait for another's start.
+                let started = Connection::start(self.whole);
+                if started.is_err() {
+                    self.give_back(None);
+                }
+                return started;
+            }
+            workers = match self.returned.wait(workers) {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+        }
+    }
+
+    /// Hands a worker back to the pool, or counts one ended where `connection` is `None`.
+    fn give_back(&self, connection: Option<Connection>) {
+        let mut workers = self.workers();
+        match connection {
+            Some(connection) => workers.idle.push(connection),
+            None => workers.live = workers.live.saturating_sub(1),
+        }
+        drop(workers);
+        self.returned.notify_one();
+    }
+
+    /// The pool's lock, whatever a panicking holder left: a worker's state lives in another
+    /// process, and every change under the lock is one push, pop or count, so nothing it guards
+    /// is half-made.
+    fn workers(&self) -> MutexGuard<'_, Workers> {
+        match self.workers.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
-        };
-        if guard.is_none() {
-            *guard = Some(Connection::start(self.whole)?);
         }
-        guard
-            .as_ref()
-            .map(|connection| connection.confinement)
-            .ok_or_else(|| SandboxError::Malformed {
-                detail: "no connection".to_owned(),
-            })
     }
 }
 
@@ -1138,8 +1196,8 @@ impl Connection {
     /// for: [`Connection::start`] moves the pipe onto a reader thread that pushes chunks down a
     /// channel, and this waits on the channel with what is left of the budget.
     ///
-    /// What that costs is one thread per worker, which is one thread per *process* — the
-    /// sandbox holds a single connection — and it ends when the worker's output closes. What it
+    /// What that costs is one thread per worker, which is at most the pool's size for a
+    /// process ([`POOL`]) — and it ends when the worker's output closes. What it
     /// buys is the property the unix path gets from the kernel: a worker that stops answering
     /// is a refusal rather than a hung viewer, which on a platform with no address-space ceiling
     /// is the *only* bound left on a hostile file's decode.
@@ -1413,5 +1471,40 @@ mod jpeg_answer_tests {
                 "{decoded:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    /// A pool starts a second worker only for a request that finds the first busy, and keeps both
+    /// once they are handed back; a worker ended is counted out (ADR 4909).
+    #[test]
+    fn a_pool_starts_a_worker_only_when_every_live_one_is_busy() {
+        let sandbox = super::Sandbox {
+            workers: std::sync::Mutex::default(),
+            returned: std::sync::Condvar::new(),
+            size: 2,
+            whole: None,
+            timeout: None,
+        };
+        for _ in 0..3 {
+            sandbox.confinement().expect("a worker");
+        }
+        assert_eq!(
+            sandbox.workers().live,
+            1,
+            "one request at a time needs one worker"
+        );
+        let first = sandbox.take().expect("the idle worker");
+        let second = sandbox
+            .take()
+            .expect("a second worker, the first being busy");
+        assert_ne!(first.child.id(), second.child.id());
+        assert_eq!(sandbox.workers().live, 2);
+        sandbox.give_back(Some(first));
+        drop(second);
+        sandbox.give_back(None);
+        let workers = sandbox.workers();
+        assert_eq!((workers.live, workers.idle.len()), (1, 1));
     }
 }
