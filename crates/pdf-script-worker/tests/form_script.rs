@@ -126,7 +126,7 @@ fn view_with(document: &Document, worker: &Arc<ScriptWorker>) -> ViewState {
 }
 
 fn shown(view: &ViewState, document: &Document, short: &str) -> Option<String> {
-    view.field_value(document, &name(short)).map(|v| v.text)
+    view.field_value(document, name(short)).map(|v| v.text)
 }
 
 /// The merge's calculations run in the worker, which is confined, and what they computed is in the
@@ -150,8 +150,8 @@ fn a_merge_runs_the_calculations_in_the_confined_worker() {
     assert!(confinement.is_enforced(), "{confinement:?}");
 
     // A person's entry into an input runs the calculation that reads it, in the same worker.
-    assert!(view.set_field(&document, &name("Units"), &Entered::Text("5".to_owned())) > 0);
-    view.commit_field(&document, &name("Units"));
+    assert!(view.set_field(&document, name("Units"), &Entered::Text("5".to_owned())) > 0);
+    view.commit_field(&document, name("Units"));
     assert_eq!(shown(&view, &document, "Total").as_deref(), Some("20"));
     assert_eq!(worker.spawns(), 1);
 }
@@ -179,8 +179,8 @@ fn a_javascript_calculation_runs_in_the_confined_worker() {
     let confinement = worker.confinement().expect("a worker is running");
     assert!(confinement.is_enforced(), "{confinement:?}");
 
-    assert!(view.set_field(&document, &name("Units"), &Entered::Text("5".to_owned())) > 0);
-    view.commit_field(&document, &name("Units"));
+    assert!(view.set_field(&document, name("Units"), &Entered::Text("5".to_owned())) > 0);
+    view.commit_field(&document, name("Units"));
     assert_eq!(shown(&view, &document, "Total").as_deref(), Some("20"));
     assert_eq!(worker.spawns(), 1, "one worker serves both languages' runs");
 }
@@ -235,8 +235,8 @@ fn a_javascript_calculation_that_never_ends_is_stopped_and_the_entry_is_kept() {
         let mut view = view_with(&document, &worker);
         let started = std::time::Instant::now();
         view.activate_form_on_merge(&document);
-        assert!(view.set_field(&document, &name("Units"), &Entered::Text("5".to_owned())) > 0);
-        view.commit_field(&document, &name("Units"));
+        assert!(view.set_field(&document, name("Units"), &Entered::Text("5".to_owned())) > 0);
+        view.commit_field(&document, name("Units"));
         let took = started.elapsed();
         assert!(took < Duration::from_secs(5), "{script}: {took:?}");
         assert_eq!(
@@ -314,8 +314,8 @@ fn an_entry_into_a_calculated_field_is_flagged_for_the_host_by_its_override() {
             "a merge enters nothing"
         );
 
-        assert!(view.set_field(&document, &name("Total"), &Entered::Text("99".to_owned())) > 0);
-        view.commit_field(&document, &name("Total"));
+        assert!(view.set_field(&document, name("Total"), &Entered::Text("99".to_owned())) > 0);
+        view.commit_field(&document, name("Total"));
         assert_eq!(
             view.take_form_overrides(),
             flagged
@@ -485,8 +485,8 @@ fn an_entry_made_before_a_late_merge_is_treated_as_an_entry() {
         .concat();
         let document = document(&template, &[("Units", "3"), ("Total", "")]);
         let mut view = ViewState::of(&document);
-        assert!(view.set_field(&document, &name("Total"), &Entered::Text("99".to_owned())) > 0);
-        view.commit_field(&document, &name("Total"));
+        assert!(view.set_field(&document, name("Total"), &Entered::Text("99".to_owned())) > 0);
+        view.commit_field(&document, name("Total"));
         assert_eq!(shown(&view, &document, "Total").as_deref(), Some("99"));
 
         let worker = Arc::new(ScriptWorker::with_program(WORKER).with_deadline(OUT_OF_THE_WAY));
@@ -526,8 +526,8 @@ fn a_late_merge_and_its_entries_share_one_sequence_budget() {
     let document = document(&template, &values);
     let mut view = ViewState::of(&document);
     for short in &names {
-        assert!(view.set_field(&document, &name(short), &Entered::Text("9".to_owned())) > 0);
-        view.commit_field(&document, &name(short));
+        assert!(view.set_field(&document, name(short), &Entered::Text("9".to_owned())) > 0);
+        view.commit_field(&document, name(short));
     }
     let worker = Arc::new(ScriptWorker::with_program(WORKER).with_deadline(OUT_OF_THE_WAY));
     let slow: Arc<dyn ScriptRunner> = Arc::new(Slow {
@@ -600,8 +600,8 @@ fn an_exit_event_that_never_ends_is_stopped_and_the_entry_is_kept() {
         let mut view = view_with(&document, &worker);
         view.activate_form_on_merge(&document);
         let started = std::time::Instant::now();
-        assert!(view.set_field(&document, &name("Units"), &Entered::Text("5".to_owned())) > 0);
-        view.commit_field(&document, &name("Units"));
+        assert!(view.set_field(&document, name("Units"), &Entered::Text("5".to_owned())) > 0);
+        view.commit_field(&document, name("Units"));
         let changed = view.activate_form_on_exit(
             &document,
             (&name("Units"), None),
@@ -767,8 +767,8 @@ fn a_click_event_that_never_ends_is_stopped_and_the_entry_is_kept() {
         let mut view = view_with(&document, &worker);
         view.activate_form_on_merge(&document);
         let started = std::time::Instant::now();
-        assert!(view.set_field(&document, &name("Units"), &Entered::Text("5".to_owned())) > 0);
-        view.commit_field(&document, &name("Units"));
+        assert!(view.set_field(&document, name("Units"), &Entered::Text("5".to_owned())) > 0);
+        view.commit_field(&document, name("Units"));
         let changed = view.activate_form_on_click(&document, &name("Button"), None);
         let took = started.elapsed();
         assert!(took < Duration::from_secs(5), "{script}: {took:?}");
@@ -975,8 +975,8 @@ fn a_change_event_rewrites_the_entry_through_event_change_in_the_worker() {
     let worker = Arc::new(ScriptWorker::with_program(WORKER).with_deadline(OUT_OF_THE_WAY));
     let mut view = view_with(&document, &worker);
     view.activate_form_on_merge(&document);
-    assert!(view.set_field(&document, &name("Name"), &Entered::Text("smith".to_owned())) > 0);
-    view.commit_field(&document, &name("Name"));
+    assert!(view.set_field(&document, name("Name"), &Entered::Text("smith".to_owned())) > 0);
+    view.commit_field(&document, name("Name"));
     assert_eq!(
         shown(&view, &document, "Name").as_deref(),
         Some("SMITH"),
@@ -1091,12 +1091,12 @@ fn a_javascript_validation_script_runs_in_the_worker_and_its_failure_is_held_for
         (name("Amount").as_str(), Level::Error, Some("At most 100."))
     );
 
-    view.set_field(&document, &name("Amount"), &Entered::Text("50".to_owned()));
-    view.commit_field(&document, &name("Amount"));
+    view.set_field(&document, name("Amount"), &Entered::Text("50".to_owned()));
+    view.commit_field(&document, name("Amount"));
     let validations = view.take_form_validations();
     assert!(validations.is_empty(), "{validations:?}");
-    view.set_field(&document, &name("Amount"), &Entered::Text("500".to_owned()));
-    view.commit_field(&document, &name("Amount"));
+    view.set_field(&document, name("Amount"), &Entered::Text("500".to_owned()));
+    view.commit_field(&document, name("Amount"));
     assert_eq!(view.take_form_validations().len(), 1);
 }
 
