@@ -14,7 +14,7 @@ use gtk4::prelude::*;
 /// one after another on GTK's thread, so the second anonymous application of a run was refused
 /// that path and its test failed before it opened a window. `NON_UNIQUE` still asks the bus for no
 /// name, so no test's application can find another's and hand its work over.
-pub(super) fn registered() -> gtk4::Application {
+pub(crate) fn registered() -> gtk4::Application {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let id = format!(
         "org.pdfviewer.gtk.test.window{}",

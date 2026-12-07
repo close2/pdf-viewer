@@ -102,7 +102,19 @@ mod trusted_lists_shift_t;
 mod window;
 
 use notes::{NoteEditor, PlacedPopup};
+/// The registered application the confined window's tests open it on, as this window's do.
+#[cfg(test)]
+pub(crate) use test_application::registered as test_application_registered;
+/// The check the confined window's tests make before they spawn `pdf-view-worker` (trap 10, ADR
+/// 4750), here because the shared check is compiled once per crate, as this module.
+#[cfg(test)]
+pub(crate) fn require_the_view_worker() {
+    worker_programs::require(&worker_programs::VIEW);
+}
 use window::build_window;
+/// The scale a page is drawn at and the extent it is shown at, which the confined window reads as
+/// this one does (ADR 2250).
+pub(crate) use window::{logical, surface_scale};
 
 /// Queues `call` on GTK's main context from another thread — a decoding, playing or drawing
 /// thread's wake — so that it runs on the thread that turns the context, where the windows its

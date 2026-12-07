@@ -1,0 +1,970 @@
+//! The GTK window on `viewer-confined`'s boundary: every page comes out of `pdf-view-worker`.
+//!
+//! `quorra-gtk --confined document.pdf` opens this window instead of [`crate::Host`]. **This
+//! process never reads a byte of the document**: the file crosses to the worker as a descriptor
+//! beside `Command::Open` (ADR 0812), the worker parses and interprets it under seccomp-BPF,
+//! Landlock and an address-space ceiling, and what comes back is a page's pixels or its marks,
+//! chosen per page by size (ADR 0607, ADR 0633). Marks are drawn here by `render-cpu` on
+//! [`viewer_host::drawing`]'s interruptible thread — the worker draws nothing it sends (ADR 0640)
+//! — and pixels are put up as they arrived. `CLAUDE.md` principle 3 is what it answers to, and
+//! `doc/todo/15` is the move it is one window of (ADR 5005).
+//!
+//! # What it does, and what it does not yet
+//!
+//! It is `quorra-confined`'s charter in GTK (ADR 0713): open, turn, scroll, zoom, report and
+//! abort. **Escape is the abort** (ADR 0729): it kills the worker with a kill the document cannot
+//! decline and raises the drawing thread's interrupt, and neither waits — the worker's exchange is
+//! on a thread of its own ([`courier`]), so GTK's thread is never inside a read the key would have
+//! to interrupt. **A worker that dies unasked is one page's breach** (ADR 0734): the window starts
+//! another, opens the file again and goes back to the reader's view, exactly (ADR 0737), with
+//! [`viewer_confined::Resuming`] deciding how many restarts in a row are worth it — the same
+//! decision `quorra-confined` takes, because it is the same type.
+//!
+//! What the in-process window does beyond drawing — selection, find, form fields, annotations,
+//! the panels, accessibility, printing and links — is **not** served here yet, and each is said by
+//! name on standard error when the worker's viewer asks for it rather than dropped; `doc/todo/15`
+//! lists each with what crosses the wire already and what still needs a message (ADR 5006). That
+//! is why the switch is off by default: a default window that could no longer select text would be
+//! a regression wearing a security fix.
+//!
+//! # What the boundary costs the launch
+//!
+//! The worker's start is a process spawn and a confinement handshake, on the courier's thread
+//! rather than GTK's, so it overlaps the window's own bring-up as `quorra-confined`'s does (ADR
+//! 1539); `--trace=launch` says how long it took. This window draws on the processor: the device's
+//! read-back lane takes the in-process viewer's own requests, whose token a confined host cannot
+//! hold, so page one going to the graphics device by default is the in-process window's and
+//! carrying it here is the first item `doc/todo/15` leaves (ADR 5007).
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
+
+use gtk4::glib;
+use gtk4::prelude::*;
+use pdf_render::{DisplayList, Raster, TargetSpec};
+use viewer_confined::{Canceller, ConfinedError, Framed, Payload, Reopen, Resume, Resuming};
+use viewer_core::{Command, DocumentId, Event, PageTarget, Rendered, Zoom};
+use viewer_host::drawing::{DrawRequest, Drawing, Finished};
+use viewer_host::trace::{Topic, Trace};
+
+mod courier;
+#[cfg(test)]
+mod tests;
+
+use courier::{Exchanged, Told};
+
+/// The one document this window holds.
+const DOCUMENT: DocumentId = DocumentId(0);
+
+/// How far one arrow key or wheel notch moves the page, in device pixels: three text lines'
+/// worth, `quorra-confined`'s documented choice, since no clause states a distance.
+const NOTCH: f32 = 48.0;
+
+/// How often the window looks at the courier and the drawing thread while either has work out.
+///
+/// The courier's answer also wakes the window directly ([`woken`]), so this is the guarantee
+/// rather than the latency; the drawing thread has no wake of its own, and this is its poll.
+const POLL: Duration = Duration::from_millis(8);
+
+thread_local! {
+    /// The windows a courier's wake looks at, on GTK's own thread: the wake is called on the
+    /// courier's thread, where no `Rc` may go, so what crosses is a call to [`woken`].
+    static WINDOWS: RefCell<Vec<Weak<RefCell<ConfinedWindow>>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// What a courier's wake runs on GTK's thread: every confined window looks at what it was told.
+fn woken() {
+    let windows: Vec<_> = WINDOWS.with(|windows| {
+        let mut windows = windows.borrow_mut();
+        windows.retain(|window| window.strong_count() > 0);
+        windows.iter().filter_map(Weak::upgrade).collect()
+    });
+    for window in windows {
+        // A window already borrowed is inside a turn of its own, which looks on its way out.
+        if let Ok(mut window) = window.try_borrow_mut() {
+            window.look();
+        }
+    }
+}
+
+/// The wake a courier calls from its thread (ADR 4096: queued, never `invoke`d).
+fn wake() {
+    glib::idle_add_full(glib::Priority::DEFAULT, || {
+        woken();
+        glib::ControlFlow::Break
+    });
+}
+
+/// One page's marks on their way to the drawing thread: `quorra-confined`'s `Draw`, for the
+/// reason it gives — the `RenderToken` an in-process request carries is minted on the far side of
+/// the pipe, and nothing is owed to that viewer for these pixels, since the worker recorded the
+/// page as [`Rendered::Listed`] when it shipped the marks (ADR 0640).
+#[derive(Debug, Clone)]
+struct Draw {
+    /// Which page, zero-based.
+    page: usize,
+    /// The marks, exactly as they crossed.
+    list: Arc<DisplayList>,
+    /// What the worker would have drawn into.
+    target: TargetSpec,
+}
+
+impl DrawRequest for Draw {
+    fn page(&self) -> usize {
+        self.page
+    }
+
+    fn list(&self) -> &Arc<DisplayList> {
+        &self.list
+    }
+
+    fn target(&self) -> TargetSpec {
+        self.target
+    }
+}
+
+/// What one page on the screen has come to on this side of the pipe.
+#[derive(Debug)]
+enum Content {
+    /// Pixels to put up, at this offset from the page's origin in device pixels — `(0, 0)` for a
+    /// whole page, the window's corner for a page the worker drew only as the window shows it.
+    Pixels(Raster, (f32, f32)),
+    /// The marks are on the drawing thread, or queued behind another page's. The pair is the
+    /// drawing's identity: a finished draw of another list or target is not this page's.
+    Drawing(Arc<DisplayList>, TargetSpec),
+    /// The reader stopped this page's drawing; it draws again when the view changes, which sends
+    /// a new frame.
+    Stopped,
+    /// The page's marks could not be drawn, which is said once: the same marks are not drawn
+    /// again for the next frame, since they would fail the same way.
+    Refused,
+}
+
+/// One page of the frame the worker last sent.
+#[derive(Debug)]
+struct Slot {
+    /// Which page, zero-based.
+    page: usize,
+    /// Where its top-left corner is in the viewport, in device pixels.
+    origin: (f32, f32),
+    /// What is to be shown of it.
+    content: Content,
+    /// The marks it was last drawn from, so an unchanged page across the pipe is not drawn again
+    /// (ADR 0725's `Arc` identity).
+    drawn_from: Option<(Arc<DisplayList>, TargetSpec)>,
+}
+
+/// The worker as this window holds it: the courier's two ends and the kill.
+#[derive(Debug)]
+struct Worker {
+    /// Where a batch goes.
+    asks: Sender<Vec<Command>>,
+    /// What comes back.
+    told: Receiver<Told>,
+    /// The kill the document cannot decline, from GTK's thread without waiting.
+    canceller: Canceller,
+    /// A batch is out and not yet answered.
+    busy: bool,
+}
+
+/// What the window is told at its start, besides the file.
+#[derive(Debug, Clone)]
+pub struct Confining {
+    /// The reader's words — §12.8.1's anchors, §8.10.4's targets, §8.11.4.4's reader — which reach
+    /// the worker as commands before the document (ADR 1580).
+    pub reader: viewer_host::ReaderWords,
+    /// The reader's levels over what a document restricts, for `Command::Restrict`.
+    pub restrictions: viewer_core::RestrictionPolicy,
+}
+
+/// The GTK window whose pages come from the confined worker.
+#[derive(Debug)]
+pub struct ConfinedWindow {
+    /// The document, on this side's filesystem; opened again for a restart.
+    path: PathBuf,
+    /// The file's name, for the title.
+    name: String,
+    /// What the window was told at its start.
+    confining: Confining,
+    /// What `--trace` asked to hear.
+    trace: Trace,
+    /// The toplevel.
+    window: gtk4::ApplicationWindow,
+    /// The pages, placed at their origins.
+    fixed: gtk4::Fixed,
+    /// One picture per page shown, reused across frames.
+    pictures: Vec<gtk4::Picture>,
+    /// The frame, page by page.
+    slots: Vec<Slot>,
+    /// The interruptible drawing thread for pages that crossed as marks (ADR 0650).
+    drawing: Drawing<Draw>,
+    /// The worker, while there is one.
+    worker: Option<Worker>,
+    /// What the reader did while a batch was out, sent as the next batch.
+    held: Vec<Command>,
+    /// How many restarts in a row a breach is worth, and the view each goes back to.
+    resuming: Resuming,
+    /// Why the window takes no more commands, once it does not.
+    stopped: Option<String>,
+    /// The viewport in device pixels and the scale, once GTK has sized it.
+    viewport: Option<(u32, u32, f32)>,
+    /// The page the worker's viewer is on, with §12.4.2's label and the count.
+    at: Option<(usize, Option<String>, usize)>,
+    /// What the worker's viewer asked for that this window does not yet serve, each said once.
+    unserved: BTreeSet<&'static str>,
+    /// The poll, while the courier or the drawing thread has work out.
+    poll: Option<glib::SourceId>,
+    /// The sentence the title carries about a long draw or a stopped one.
+    drawing_said: Option<String>,
+    /// How many pages have crossed as pixels and as marks, in that order: what the window tests
+    /// read to know both of ADR 0607's arms were taken.
+    crossed: [usize; 2],
+    /// How many workers this window has started.
+    workers: usize,
+    /// This window, weakly, for the callbacks it installs.
+    me: Weak<RefCell<Self>>,
+}
+
+impl ConfinedWindow {
+    /// Opens `path` in a confined worker and a window on it.
+    ///
+    /// The worker is started on the courier's thread at once, before GTK has sized the window:
+    /// it is told there is no viewport yet, so page one is interpreted without being drawn at a
+    /// size nobody asked for, and the first `Resize` then reaches the page's marks.
+    #[must_use]
+    pub fn open(
+        app: &gtk4::Application,
+        path: &Path,
+        confining: Confining,
+        trace: Trace,
+    ) -> Rc<RefCell<Self>> {
+        let area = gtk4::DrawingArea::new();
+        area.set_hexpand(true);
+        area.set_vexpand(true);
+        area.set_focusable(true);
+        let fixed = gtk4::Fixed::new();
+        fixed.set_can_target(false);
+        let overlay = gtk4::Overlay::new();
+        overlay.set_child(Some(&area));
+        overlay.add_overlay(&fixed);
+        let window = gtk4::ApplicationWindow::new(app);
+        window.set_default_size(800, 1000);
+        window.set_child(Some(&overlay));
+        let name = path.file_name().map_or_else(
+            || path.to_string_lossy().into_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let this = Rc::new_cyclic(|me| {
+            RefCell::new(Self {
+                path: path.to_owned(),
+                name,
+                confining,
+                trace,
+                window: window.clone(),
+                fixed,
+                pictures: Vec::new(),
+                slots: Vec::new(),
+                drawing: Drawing::new(),
+                worker: None,
+                held: Vec::new(),
+                resuming: Resuming::new(),
+                stopped: None,
+                viewport: None,
+                at: None,
+                unserved: BTreeSet::new(),
+                poll: None,
+                drawing_said: None,
+                crossed: [0, 0],
+                workers: 0,
+                me: me.clone(),
+            })
+        });
+        WINDOWS.with(|windows| windows.borrow_mut().push(Rc::downgrade(&this)));
+        this.borrow_mut().start_worker(None);
+        Self::connect(&this, &area, &window);
+        this.borrow().retitle();
+        window.present();
+        area.grab_focus();
+        this
+    }
+
+    /// The window's signals, each holding the window weakly.
+    fn connect(
+        this: &Rc<RefCell<Self>>,
+        area: &gtk4::DrawingArea,
+        window: &gtk4::ApplicationWindow,
+    ) {
+        let me = Rc::downgrade(this);
+        area.connect_resize(move |area, width, height| {
+            if let Some(this) = me.upgrade() {
+                let scale = crate::host::surface_scale(area);
+                this.borrow_mut().resized(width, height, scale);
+            }
+        });
+        let keys = gtk4::EventControllerKey::new();
+        let me = Rc::downgrade(this);
+        keys.connect_key_pressed(move |_, key, _, _| {
+            let Some(this) = me.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let taken = this.borrow_mut().pressed(key);
+            if taken {
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        window.add_controller(keys);
+        let wheel = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::BOTH_AXES);
+        let me = Rc::downgrade(this);
+        wheel.connect_scroll(move |_, dx, dy| {
+            if let Some(this) = me.upgrade() {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "a wheel's delta is a handful of notches"
+                )]
+                this.borrow_mut().dispatch(Command::Scroll {
+                    dx: dx as f32 * NOTCH,
+                    dy: dy as f32 * NOTCH,
+                });
+            }
+            glib::Propagation::Stop
+        });
+        area.add_controller(wheel);
+        let me = Rc::downgrade(this);
+        window.connect_close_request(move |_| {
+            if let Some(this) = me.upgrade() {
+                // The courier's end let go: the worker is killed and reaped as the thread ends.
+                this.borrow_mut().worker = None;
+            }
+            glib::Propagation::Proceed
+        });
+    }
+
+    /// The commands that open the document in a new worker: the reader's words and levels first,
+    /// because a policy applied halfway through is not a policy, then the open itself.
+    fn opening(&self) -> Result<Vec<Command>, String> {
+        let bytes = pdf_syntax::FileBytes::on_disk(&self.path)
+            .map_err(|problem| format!("cannot open {}: {problem}", self.path.display()))?;
+        let supply = self.confining.reader.commands();
+        for refusal in &supply.refused {
+            eprintln!("note: {refusal}");
+        }
+        let (width, height, scale) = self.viewport.unwrap_or((0, 0, 1.0));
+        let mut opening = vec![Command::Resize {
+            width,
+            height,
+            scale,
+        }];
+        opening.extend(supply.commands);
+        opening.push(Command::Restrict(viewer_core::RestrictionScope::Window(
+            self.confining.restrictions,
+        )));
+        opening.push(Command::Open {
+            id: DOCUMENT,
+            bytes,
+            password: None,
+            fragment: None,
+        });
+        Ok(opening)
+    }
+
+    /// Starts a worker on a courier of its own, opening the document in it, and going back to
+    /// `reopen`'s view where this is a restart.
+    fn start_worker(&mut self, reopen: Option<Reopen>) {
+        let mut opening = match self.opening() {
+            Ok(opening) => opening,
+            Err(problem) => {
+                self.stop(problem);
+                return;
+            }
+        };
+        if let Some(reopen) = reopen {
+            // The view the reader was at, as the dead worker's viewer answered it — never the
+            // command that killed it, which was in the batch that did not come back.
+            opening.push(Command::View(reopen.view));
+        }
+        let canceller = Canceller::new();
+        let (asks, asked) = mpsc::channel();
+        let (tell, told) = mpsc::channel();
+        if let Err(problem) = courier::start(canceller.clone(), opening, asked, tell, wake) {
+            self.stop(format!(
+                "cannot start the confined viewer's thread: {problem}"
+            ));
+            return;
+        }
+        self.workers = self.workers.saturating_add(1);
+        self.worker = Some(Worker {
+            asks,
+            told,
+            canceller,
+            busy: true,
+        });
+        self.keep_polling();
+    }
+
+    /// The viewport GTK gave the page area, in logical pixels at `scale`.
+    fn resized(&mut self, width: i32, height: i32, scale: f64) {
+        let device = |logical: i32| {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a widget's extent times its scale is a positive screen size"
+            )]
+            let pixels = (f64::from(logical.max(1)) * scale).round() as u32;
+            pixels
+        };
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a display's scale is a small ratio"
+        )]
+        let viewport = (device(width), device(height), scale as f32);
+        if self.viewport == Some(viewport) {
+            return;
+        }
+        self.viewport = Some(viewport);
+        self.dispatch(Command::Resize {
+            width: viewport.0,
+            height: viewport.1,
+            scale: viewport.2,
+        });
+    }
+
+    /// One command for the worker: sent at once where nothing is out, held behind the batch that
+    /// is otherwise — the newest viewport only, since an older one is a size nobody will see.
+    pub(crate) fn dispatch(&mut self, command: Command) {
+        if let Some(stopped) = &self.stopped {
+            eprintln!("note: not sent, because {stopped}");
+            return;
+        }
+        if matches!(command, Command::Resize { .. }) {
+            self.held
+                .retain(|held| !matches!(held, Command::Resize { .. }));
+        }
+        self.held.push(command);
+        self.send_held();
+    }
+
+    /// Sends what is held, if the worker is free to take it.
+    fn send_held(&mut self) {
+        let Some(worker) = self.worker.as_mut() else {
+            return;
+        };
+        if worker.busy || self.held.is_empty() {
+            return;
+        }
+        let batch = std::mem::take(&mut self.held);
+        if worker.asks.send(batch).is_err() {
+            // The courier has ended; what it said on the way out is in `told`, and `look` takes it.
+            return;
+        }
+        worker.busy = true;
+        self.keep_polling();
+    }
+
+    /// What a key means here; `true` where it was taken.
+    fn pressed(&mut self, key: gtk4::gdk::Key) -> bool {
+        use gtk4::gdk::Key;
+        let command = match key {
+            Key::Right | Key::Page_Down | Key::space => Command::GoTo(PageTarget::Next),
+            Key::Left | Key::Page_Up => Command::GoTo(PageTarget::Previous),
+            Key::Home => Command::GoTo(PageTarget::First),
+            Key::End => Command::GoTo(PageTarget::Last),
+            Key::Down => Command::Scroll { dx: 0.0, dy: NOTCH },
+            Key::Up => Command::Scroll {
+                dx: 0.0,
+                dy: -NOTCH,
+            },
+            Key::plus | Key::equal | Key::KP_Add => Command::Zoom {
+                zoom: Zoom::In,
+                at: None,
+            },
+            Key::minus | Key::KP_Subtract => Command::Zoom {
+                zoom: Zoom::Out,
+                at: None,
+            },
+            Key::Escape => {
+                self.abort();
+                return true;
+            }
+            Key::q => {
+                self.window.close();
+                return true;
+            }
+            _ => return false,
+        };
+        self.dispatch(command);
+        true
+    }
+
+    /// **The reader's abort** (ADR 0729): the worker is killed and the drawing thread's interrupt
+    /// raised, and neither is waited for. A worker the reader ended is never started again.
+    pub(crate) fn abort(&mut self) {
+        let page = self.drawing.abandon();
+        if let Some(worker) = self.worker.as_ref() {
+            worker.canceller.cancel();
+        }
+        self.drawing_said = page.map(|page| viewer_host::status::stopped_drawing(Some(page)));
+        self.stop(format!(
+            "aborted: the confined viewer for {} was ended by the reader",
+            self.path.display()
+        ));
+    }
+
+    /// The window takes no more commands, and says why — escaped and bounded, because the sentence
+    /// can carry the worker's words (ADR 4040).
+    fn stop(&mut self, said: String) {
+        let said = of_the_worker(said);
+        eprintln!("{said}");
+        self.stopped = Some(said);
+        self.worker = None;
+        self.held.clear();
+        self.retitle();
+    }
+
+    /// The worker is gone: a breach is answered by another worker at the reader's view, while
+    /// [`Resuming`] says it is worth one; anything else ends the window's reading.
+    fn died(&mut self, problem: &ConfinedError) {
+        self.worker = None;
+        if self.stopped.is_some() {
+            // The reader's own abort, arriving as the cancelled exchange it caused.
+            return;
+        }
+        match self.resuming.after(problem) {
+            Resume::Stop => self.stop(problem.to_string()),
+            Resume::Reopen(reopen) => {
+                eprintln!(
+                    "{problem}; starting another and returning to page {} at the magnification \
+                     and position the reader was at — attempt {} of {}.",
+                    reopen.view.page.saturating_add(1),
+                    reopen.attempt,
+                    reopen.of
+                );
+                self.trace.say(
+                    Topic::Launch,
+                    format_args!(
+                        "worker restarted, attempt {} of {}",
+                        reopen.attempt, reopen.of
+                    ),
+                );
+                self.start_worker(Some(reopen));
+            }
+        }
+    }
+
+    /// Looks at what the courier told and what the drawing thread finished, and puts the result
+    /// on the screen.
+    fn look(&mut self) {
+        loop {
+            let Some(told) = self
+                .worker
+                .as_ref()
+                .and_then(|worker| worker.told.try_recv().ok())
+            else {
+                break;
+            };
+            match told {
+                Told::Started(took) => self.trace.say(
+                    Topic::Launch,
+                    format_args!(
+                        "worker started and confined in {:.1} ms",
+                        took.as_secs_f64() * 1e3
+                    ),
+                ),
+                Told::Exchanged(exchanged) => {
+                    if let Some(worker) = self.worker.as_mut() {
+                        worker.busy = false;
+                    }
+                    self.exchanged(exchanged);
+                    self.send_held();
+                }
+                Told::Failed(problem) => {
+                    self.died(&problem);
+                    break;
+                }
+            }
+        }
+        self.take_the_drawn();
+        self.keep_polling();
+    }
+
+    /// One batch's answer: the events said or served, and the frame taken.
+    fn exchanged(&mut self, exchanged: Exchanged) {
+        let Exchanged {
+            events,
+            frames,
+            view,
+        } = exchanged;
+        for event in events {
+            self.event(event);
+        }
+        if self.stopped.is_some() {
+            return;
+        }
+        if !frames.is_empty() {
+            // A frame crossed, so this is where a restart goes back to, and the restart budget
+            // starts again: what it bounds is a recovery that is not working (ADR 0734).
+            if let Some(view) = view {
+                self.resuming.showing(view);
+            }
+            self.take(frames);
+        }
+    }
+
+    /// What the worker's viewer said.
+    fn event(&mut self, event: Event) {
+        match event {
+            Event::PageChanged {
+                index, label, of, ..
+            } => {
+                self.at = Some((index, label, of));
+                self.retitle();
+            }
+            Event::OpenFailed { reason, .. } => {
+                self.stop(format!("cannot open {}: {reason}", self.path.display()));
+            }
+            Event::PasswordRequired { .. } => self.stop(format!(
+                "{} is encrypted, and the confined GTK window does not yet put §7.6.4.1's prompt \
+                 (doc/todo/15); open it without --confined",
+                self.path.display()
+            )),
+            Event::Refused { notes, .. } => {
+                eprintln!(
+                    "note: {}",
+                    of_the_worker(viewer_host::policy::refused(&notes))
+                );
+            }
+            Event::Warned { notes, .. } => {
+                eprintln!(
+                    "note: {}",
+                    of_the_worker(viewer_host::policy::warned(&notes))
+                );
+            }
+            // The report is in this window's charter, printed as every window prints it.
+            Event::Reported { page, notes, .. } => {
+                for note in notes {
+                    let line = match page {
+                        Some(page) => format!("page {}: {note}", page.saturating_add(1)),
+                        None => format!("document: {note}"),
+                    };
+                    eprintln!("{}", of_the_worker(line));
+                }
+            }
+            // What the window needs nothing from: the count arrives with `PageChanged`, and a
+            // damaged region is in the next frame the batch already asked for.
+            Event::Opened { .. } | Event::Damage(_) | Event::Dirty { .. } => {}
+            other => {
+                let what = unserved(&other);
+                if self.unserved.insert(what) {
+                    eprintln!(
+                        "note: the document asked for {what}, which the confined GTK window does \
+                         not yet serve (doc/todo/15); open it without --confined for it"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The worker's frame, page by page: pixels kept as they came, marks given to the drawing
+    /// thread unless the same marks are already drawn or being drawn.
+    fn take(&mut self, frames: Vec<Framed>) {
+        let mut before: Vec<Option<Slot>> = std::mem::take(&mut self.slots)
+            .into_iter()
+            .map(Some)
+            .collect();
+        for framed in frames {
+            let Framed {
+                page,
+                payload,
+                origin,
+                bytes: _,
+                declined,
+            } = framed;
+            if declined {
+                eprintln!(
+                    "note: page {} drew without a mark it could not draw",
+                    page.saturating_add(1)
+                );
+            }
+            let old = before
+                .iter_mut()
+                .find(|slot| slot.as_ref().is_some_and(|slot| slot.page == page))
+                .and_then(Option::take);
+            let arm = usize::from(matches!(payload, Payload::List { .. }));
+            self.crossed[arm] = self.crossed[arm].saturating_add(1);
+            let slot = match payload {
+                Payload::Raster(raster) => Slot {
+                    page,
+                    origin,
+                    content: Content::Pixels(raster, (0.0, 0.0)),
+                    drawn_from: None,
+                },
+                Payload::Window { corner, raster, .. } => {
+                    #[expect(
+                        clippy::cast_precision_loss,
+                        reason = "a window's corner is a screen coordinate"
+                    )]
+                    let at = (corner.0 as f32, corner.1 as f32);
+                    Slot {
+                        page,
+                        origin,
+                        content: Content::Pixels(raster, at),
+                        drawn_from: None,
+                    }
+                }
+                Payload::List { list, target } => match old {
+                    // A draw that was stopped is not kept: the page is on the screen again, so
+                    // its picture is worth drawing now (ADR 0657).
+                    Some(old)
+                        if !matches!(old.content, Content::Stopped)
+                            && old
+                                .drawn_from
+                                .as_ref()
+                                .is_some_and(|(drawn, drawn_target)| {
+                                    Arc::ptr_eq(drawn, &list) && *drawn_target == target
+                                }) =>
+                    {
+                        Slot { origin, ..old }
+                    }
+                    _ => {
+                        self.drawing.ask(Draw {
+                            page,
+                            list: Arc::clone(&list),
+                            target,
+                        });
+                        Slot {
+                            page,
+                            origin,
+                            content: Content::Drawing(Arc::clone(&list), target),
+                            drawn_from: Some((list, target)),
+                        }
+                    }
+                },
+            };
+            self.slots.push(slot);
+        }
+        // A page being drawn that is no longer on the screen is a picture nobody will look at
+        // (ADR 0657), and the drawing thread is taken back from it.
+        if let Some(inside) = self.drawing.inside() {
+            let shown = self.slots.iter().any(|slot| slot.page == inside);
+            self.drawing.superseded(shown);
+        }
+        self.present();
+    }
+
+    /// What the drawing thread finished, put in its page's slot where it is still that page's.
+    fn take_the_drawn(&mut self) {
+        let finished: Vec<Finished<Draw>> = self.drawing.collect();
+        let mut changed = false;
+        for done in finished {
+            let Some(slot) = self.slots.iter_mut().find(|slot| {
+                matches!(&slot.content, Content::Drawing(list, target)
+                    if Arc::ptr_eq(list, &done.request.list) && *target == done.request.target)
+            }) else {
+                continue;
+            };
+            for declined in &done.declined {
+                eprintln!(
+                    "note: {}",
+                    of_the_worker(format!(
+                        "page {}: {declined:?}",
+                        done.request.page.saturating_add(1)
+                    ))
+                );
+            }
+            slot.content = match done.outcome {
+                Some(Rendered::Raster(raster)) => Content::Pixels(raster, (0.0, 0.0)),
+                Some(Rendered::Failed(why)) => {
+                    eprintln!(
+                        "note: {}",
+                        of_the_worker(format!(
+                            "page {} could not be drawn: {why}",
+                            done.request.page.saturating_add(1)
+                        ))
+                    );
+                    Content::Refused
+                }
+                // An abandoned draw is owed to nobody (trap 20): the page shows nothing until the
+                // view changes and the worker sends it again.
+                _ => Content::Stopped,
+            };
+            changed = true;
+        }
+        let said = self
+            .drawing
+            .overlong()
+            .map(|page| viewer_host::status::still_drawing(Some(page)));
+        if said.is_some() && said != self.drawing_said {
+            self.drawing_said = said;
+            self.retitle();
+        } else if said.is_none()
+            && self.stopped.is_none()
+            && self.drawing_said.is_some()
+            && self.drawing.inside().is_none()
+        {
+            self.drawing_said = None;
+            self.retitle();
+        }
+        if changed {
+            self.present();
+        }
+    }
+
+    /// Puts every page with pixels on the screen at its origin.
+    fn present(&mut self) {
+        let scale = f64::from(self.viewport.map_or(1.0, |(_, _, scale)| scale));
+        let mut used = 0;
+        for slot in &self.slots {
+            let Content::Pixels(raster, offset) = &slot.content else {
+                continue;
+            };
+            let texture = match crate::page::texture(raster) {
+                Ok(texture) => texture,
+                Err(problem) => {
+                    eprintln!(
+                        "note: page {} cannot be shown: {problem}",
+                        slot.page.saturating_add(1)
+                    );
+                    continue;
+                }
+            };
+            if used == self.pictures.len() {
+                let picture = gtk4::Picture::new();
+                picture.set_can_shrink(true);
+                picture.set_content_fit(gtk4::ContentFit::Fill);
+                self.fixed.put(&picture, 0.0, 0.0);
+                self.pictures.push(picture);
+            }
+            let picture = &self.pictures[used];
+            used = used.saturating_add(1);
+            picture.set_paintable(Some(&texture));
+            picture.set_size_request(
+                crate::host::logical(f64::from(raster.width), scale),
+                crate::host::logical(f64::from(raster.height), scale),
+            );
+            let x = f64::from(slot.origin.0 + offset.0) / scale;
+            let y = f64::from(slot.origin.1 + offset.1) / scale;
+            self.fixed.move_(picture, x, y);
+            picture.set_visible(true);
+        }
+        for picture in &self.pictures[used..] {
+            picture.set_visible(false);
+            picture.set_paintable(None::<&gtk4::gdk::Paintable>);
+        }
+    }
+
+    /// The title: the file, the page, and what the window is saying about a draw or the worker.
+    fn retitle(&self) {
+        let mut title = format!("{} — confined", self.name);
+        if let Some((index, label, of)) = &self.at {
+            let page = index.saturating_add(1);
+            // Writing to a `String` cannot fail.
+            let _ = match label {
+                Some(label) => write!(title, " — page {label} ({page} of {of})"),
+                None => write!(title, " — page {page} of {of}"),
+            };
+        }
+        if let Some(said) = self.drawing_said.as_ref().or(self.stopped.as_ref()) {
+            title.push_str(" — ");
+            title.push_str(said);
+        }
+        self.window.set_title(Some(&title));
+    }
+
+    /// Keeps the poll alive while the courier or the drawing thread has work out, and lets it go
+    /// once neither has.
+    fn keep_polling(&mut self) {
+        let wanted = self.worker.as_ref().is_some_and(|worker| worker.busy)
+            || self.drawing.interval().is_some()
+            || self.drawing.inside().is_some();
+        match (wanted, self.poll.is_some()) {
+            (true, false) => {
+                let me = self.me.clone();
+                self.poll = Some(glib::timeout_add_local(POLL, move || {
+                    let Some(this) = me.upgrade() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    let Ok(mut this) = this.try_borrow_mut() else {
+                        return glib::ControlFlow::Continue;
+                    };
+                    this.poll = None;
+                    this.look();
+                    // `look` installed a new poll where one is still wanted.
+                    glib::ControlFlow::Break
+                }));
+            }
+            (false, true) => {
+                if let Some(poll) = self.poll.take() {
+                    poll.remove();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The window, for a caller that holds it.
+    #[must_use]
+    pub fn window(&self) -> &gtk4::ApplicationWindow {
+        &self.window
+    }
+}
+
+/// A sentence that can carry the worker's words, escaped and bounded before it reaches the terminal
+/// or the title (review 2385's W02, ADR 4040), as `quorra-confined` says them.
+fn of_the_worker(said: String) -> String {
+    use viewer_host::untrusted::{SENTENCE_BYTES, escaped};
+    if said.len() > SENTENCE_BYTES || said.chars().any(escaped) {
+        viewer_host::untrusted::said(&said, SENTENCE_BYTES)
+    } else {
+        said
+    }
+}
+
+/// The name of something the worker's viewer asked for that this window does not yet serve, as
+/// `doc/todo/15`'s list names it.
+fn unserved(event: &Event) -> &'static str {
+    match event {
+        Event::RecipientRequired { .. } => "§7.6.5's recipient key",
+        Event::Closed(_) => "a document closed",
+        Event::NeedsRender(_) => "a page drawn by this side",
+        Event::OpenUri { .. } => "a link to another program (§12.6.4.8)",
+        Event::Submit { .. } => "a form sent to a server (§12.7.6.2)",
+        Event::NeedsFile { .. } => "a file the document names",
+        Event::SignaturePoliciesPublished { .. } => "a signature policy fetched",
+        Event::Transition { .. } => "a presentation's transition (§12.4.4.2)",
+        Event::Saved { .. } | Event::FreshCopyOffered { .. } | Event::FreshCopy { .. } => {
+            "saving the document"
+        }
+        Event::Extracted { .. } => "an attachment extracted",
+        Event::Media { .. } | Event::OperateMedia { .. } | Event::Poster { .. } => {
+            "a media clip (clause 13)"
+        }
+        Event::Asking { .. } => "a question about a restriction",
+        Event::AskingToRunScripts { .. }
+        | Event::ScriptAsking { .. }
+        | Event::ScriptQuestionWithdrawn { .. }
+        | Event::Console { .. } => "a script's question",
+        Event::Beep { .. } => "a script's beep",
+        Event::Copied { .. } => "copying text",
+        Event::ListOpens { .. } => "a list field's choices",
+        Event::Printing { .. } => "printing",
+        Event::Archiving { .. } => "an archival conversion",
+        Event::AttachmentsChanged { .. } => "the attachments panel",
+        Event::Searched { .. } => "find",
+        Event::Opened { .. }
+        | Event::OpenFailed { .. }
+        | Event::PasswordRequired { .. }
+        | Event::PageChanged { .. }
+        | Event::Damage(_)
+        | Event::Dirty { .. }
+        | Event::Refused { .. }
+        | Event::Warned { .. }
+        | Event::Reported { .. } => "nothing — served",
+    }
+}

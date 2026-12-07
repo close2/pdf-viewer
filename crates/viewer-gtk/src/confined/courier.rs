@@ -1,0 +1,122 @@
+//! The thread that holds the confined worker, so that GTK's thread never waits on a pipe.
+//!
+//! `viewer_confined::Confined` is a blocking exchange: a command goes down the pipe and the
+//! answer is read back, and a page that takes the worker long to interpret holds the reading
+//! thread for as long as it does. On GTK's thread that would be a window that cannot take the
+//! very key that ends the wait, so the exchange is here and GTK's thread holds only the
+//! [`Canceller`] — which kills the worker from outside without asking it anything (ADR 0241), and
+//! makes the read this thread is blocked in return at once.
+//!
+//! **One batch in, one answer out**: the window hands over the commands a person's act produced,
+//! and gets back what they did — the events, the frame and the view — as one value. The frame and
+//! the view are asked after every batch rather than when the window wants them because a batch is
+//! only ever sent when the window will want both, and two questions on this thread cost the window
+//! nothing while two round trips from GTK's thread would each be a wait.
+
+use std::sync::mpsc::{Receiver, Sender};
+
+use viewer_confined::{Canceller, Confined, ConfinedError, Framed, Reply};
+use viewer_core::{Command, Event, Query, Viewing};
+
+/// What one batch of commands came to in the worker.
+#[derive(Debug)]
+pub(crate) struct Exchanged {
+    /// The events the batch produced, in order.
+    pub events: Vec<Event>,
+    /// The pages the worker's viewer has on the screen after the batch, each with its payload.
+    pub frames: Vec<Framed>,
+    /// Where the reader is after the batch, as the worker's viewer answers it (ADR 0737), or
+    /// `None` before a document is focused.
+    pub view: Option<Viewing>,
+}
+
+/// What the courier tells the window.
+#[derive(Debug)]
+pub(crate) enum Told {
+    /// The worker is running and confined, and this is how long that took — the cost the launch
+    /// path pays for the boundary, said rather than hidden (`doc/todo/15`).
+    Started(std::time::Duration),
+    /// One batch, answered.
+    Exchanged(Exchanged),
+    /// The worker is gone or unusable, and this is why. The courier ends after saying it, and
+    /// the worker it held is dropped, which kills and reaps it.
+    Failed(ConfinedError),
+}
+
+/// Starts the courier: a worker under `canceller`, the `opening` batch sent first, and every batch
+/// that arrives on `asks` after it, each answered on `told`.
+///
+/// The worker is started on the courier's own thread rather than the caller's, so the process
+/// spawn and the confinement's handshake are off GTK's thread as well.
+pub(crate) fn start(
+    canceller: Canceller,
+    opening: Vec<Command>,
+    asks: Receiver<Vec<Command>>,
+    told: Sender<Told>,
+    wake: fn(),
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("confined courier".to_owned())
+        .spawn(move || {
+            let tell = |what: Told| {
+                // A window that has gone has no use for the answer, and the courier ends at the
+                // next batch it cannot receive either.
+                let sent = told.send(what).is_ok();
+                wake();
+                sent
+            };
+            let starting = std::time::Instant::now();
+            let mut confined = match Confined::start_with(&canceller) {
+                Ok(confined) => confined,
+                Err(problem) => {
+                    tell(Told::Failed(problem));
+                    return;
+                }
+            };
+            if !tell(Told::Started(starting.elapsed())) {
+                return;
+            }
+            let mut batch = opening;
+            loop {
+                let answer = match exchange(&mut confined, &batch) {
+                    Ok(exchanged) => Told::Exchanged(exchanged),
+                    Err(problem) => {
+                        // Dropped before the window hears of it, so a window that starts another
+                        // worker at once never has two alive (ADR 0734's restart).
+                        drop(confined);
+                        tell(Told::Failed(problem));
+                        return;
+                    }
+                };
+                if !tell(answer) {
+                    return;
+                }
+                batch = match asks.recv() {
+                    Ok(batch) => batch,
+                    // The window let go of its end: the worker is dropped with the thread.
+                    Err(_) => return,
+                };
+            }
+        })
+}
+
+/// Sends one batch and asks for the frame and the view it left.
+fn exchange(confined: &mut Confined, batch: &[Command]) -> Result<Exchanged, ConfinedError> {
+    let events = confined.handle_all(batch)?;
+    // `Reply::None` is the worker's answer with no document focused — before the open, or after a
+    // failed one — and it is no frame rather than an error. Any other reply is refused inside
+    // `Confined::query` as `ConfinedError::WrongAnswer`, so nothing else reaches these arms.
+    let frames = match confined.query(Query::Frame)? {
+        Reply::Frame(frames) => frames,
+        _ => Vec::new(),
+    };
+    let view = match confined.query(Query::View)? {
+        Reply::View(view) => Some(view),
+        _ => None,
+    };
+    Ok(Exchanged {
+        events,
+        frames,
+        view,
+    })
+}

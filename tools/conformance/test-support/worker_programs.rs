@@ -52,6 +52,13 @@ pub(super) const TRANSFORM: Worker = Worker {
     package: "pdf-transform",
 };
 
+/// `pdf-view-worker`, which holds a confined window's document, interpreter and rasteriser (ADR
+/// 0713, ADR 5005).
+pub(super) const VIEW: Worker = Worker {
+    program: "pdf-view-worker",
+    variable: "PDF_VIEW_WORKER",
+    package: "viewer-confined",
+};
 /// Where `worker` is, or a panic naming it and the command that builds it.
 ///
 /// # Panics

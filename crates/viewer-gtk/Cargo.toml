@@ -33,6 +33,9 @@ viewer-host.workspace = true
 # AccessKit's own AT-SPI adapter and names no GTK type, which is the whole of ADR 0623's argument
 # for a native host driving it directly rather than publishing through `GtkAccessible`.
 viewer-accessibility.workspace = true
+# The confined boundary `--confined` takes its pages from: `pdf-view-worker` holds the document, and
+# this side holds a pipe, a kill and the pixels or marks that cross (ADR 5005).
+viewer-confined.workspace = true
 # The toolkit, and the whole point of the crate. See ADR 0244 for the decision, the
 # licence position and what confines it to this crate.
 gtk4.workspace = true

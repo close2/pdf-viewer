@@ -1013,7 +1013,9 @@ pass.
   `Command::View` restore the view the worker produced when one dies (ADR 0737), and the graphics
   device draws its pages on a render thread of the window's own, the CPU thread kept for the
   frames the device refuses and each said in the title (ADRs 0725, 1466), `--cpu` the window with
-  no device. The three established windows stay in process; for `viewer-ui` the move is a change
+  no device. `quorra-gtk --confined` is the same boundary in GTK, for pages alone and off by
+  default until the rest of what that window does crosses too (ADRs 5005, 5006). The three
+  established windows stay in process; for `viewer-ui` the move is a change
   of tier whose number is measured (ADR 0597). ADRs 0218, 0223, 0235, 0241, 0889; `doc/todo/34`,
   `doc/todo/15`, `doc/todo/59`, `doc/todo/61`.
 - **`viewer-gtk`'s `quorra-gtk`**, a real GTK4 application on the same boundary: the panels in

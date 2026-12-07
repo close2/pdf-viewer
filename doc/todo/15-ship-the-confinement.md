@@ -6,7 +6,8 @@ both payload arms — a frame carries a page's pixels or its marks, and the work
 it sends — and presents them through the device. Escape there ends the worker and takes the
 drawing thread back by `pdf_render::Interrupt`, without blocking (the key is the abort in all four
 windows, ADR 0729); and a breach is answered by refusing the page and restoring the reader's view in a
-new worker. `quorra`, `viewer-gtk` and `viewer-qt` still interpret in process, so
+new worker. `viewer-gtk` has the same boundary behind `--confined`, off by default (ADR 5005),
+for pages alone; `quorra`, `viewer-gtk`'s default window and `viewer-qt` still interpret in process, so
 the counting bounds this road would relax still stand, and the confined window's bring-up and
 present cadence on the real adapter wait for the owner's session. ADR 0633 is the tier change, 0650
 and 0657 the stoppable draw, 0713 and 0725 the window, 0734 and 0737 the refusal.
@@ -106,6 +107,31 @@ cannot measure is owed rather than guessed: the window's bring-up and present ca
 on the **real adapter** need the owner's session — Xvfb's llvmpipe numbers are in ADR 0725 as
 illustration only — and the device lane's coverage choice stays quorra's default until such a
 measurement asks for more.
+
+## The GTK window on this boundary, behind `--confined`
+
+`quorra-gtk --confined` is `viewer_gtk::ConfinedWindow` (ADR 5005): this process reads no byte of the
+document, pages come from `pdf-view-worker` on both payload arms, the exchange runs on a courier
+thread so GTK's never waits on the pipe, Escape kills the worker and takes the drawing thread back,
+and a worker killed mid-page is replaced at the reader's view by `Resuming`. Its tests drive it
+through GTK under `Xvfb`, the breach with `SIGKILL`. **It is off by default** because what the window
+does beyond drawing is not on it yet; each stays in process, by name, in this order (ADR 5006 has the
+messages each already has on the wire):
+
+1. **The graphics device** for the marks arm (ADR 5007): `PageLane` and `ReadBack` generic over
+   `DrawRequest`, so page one of the confined window goes to the device as the default window's does.
+2. **A viewer behind a pipe in `viewer-host`**: `NativeWindow` reads `WindowState::viewer` directly
+   and is shared by the GTK, Qt and C windows, so every row below moves once, there, not per host.
+3. §7.6.4.1's prompt (the window stops by name on an encrypted document today), Annex O's fragment
+   and a second document (each said on standard error).
+4. Selection and copy, find, form fields, annotations and popups.
+5. The panels, accessibility (`Reply::Accessibility` into `viewer_accessibility::Bridge`), printing
+   and links.
+6. Media, scripts, the archival conversion and saving, which `quorra-confined` serves and this
+   window names.
+
+Then `--confined` becomes the default, `viewer-qt` follows on the same `viewer-host` work, and only
+when all three are confined does `doc/todo/10` §6 let the counting bounds relax.
 
 ## What a round taking this still owes
 

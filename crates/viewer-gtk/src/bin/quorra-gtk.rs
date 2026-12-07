@@ -47,6 +47,10 @@ struct Arguments {
     /// `--cpu`: every page on the processor and no graphics device brought up, the word `quorra`
     /// takes for the same thing; the device draws otherwise (ADRs 2049, 2070).
     processor: bool,
+    /// `--confined`: the document opened in `pdf-view-worker` and every page taken from it, in a
+    /// window that serves what that boundary carries so far and names the rest (ADR 5005). Off by
+    /// default until the window on it does everything this one does (`doc/todo/15`).
+    confined: bool,
 }
 
 /// Reads the command line, or says what is wrong with it.
@@ -57,6 +61,7 @@ fn arguments(words: impl Iterator<Item = String>) -> Result<Arguments, String> {
     let mut said = viewer_host::policy::Words::default();
     let mut proxy_pages = viewer_host::stand_in::RETAINED_PAGES;
     let mut processor = false;
+    let mut confined = false;
     let mut words = words.into_iter();
     while let Some(word) = words.next() {
         if said
@@ -72,6 +77,8 @@ fn arguments(words: impl Iterator<Item = String>) -> Result<Arguments, String> {
             proxy_pages = viewer_host::stand_in::retained_pages(words.next().as_deref())?;
         } else if word == "--cpu" {
             processor = true;
+        } else if word == "--confined" {
+            confined = true;
         } else if word == "--trace" {
             topics = parse_topics("")?;
         } else if let Some(list) = word.strip_prefix("--trace=") {
@@ -97,7 +104,7 @@ fn arguments(words: impl Iterator<Item = String>) -> Result<Arguments, String> {
              [--submissions=refuse|ask|warn|send] \
              [--launched-documents=refuse|ask|warn|open] \
              [--media-files=refuse|ask|warn|open] [--separations=on|off] {} \
-             [--proxy-pages N] [--cpu] <file.pdf>...",
+             [--proxy-pages N] [--cpu] [--confined] <file.pdf>...",
             viewer_host::ReaderWords::USAGE
         )
     })?;
@@ -111,6 +118,7 @@ fn arguments(words: impl Iterator<Item = String>) -> Result<Arguments, String> {
         reader,
         proxy_pages,
         processor,
+        confined,
     })
 }
 
@@ -129,6 +137,9 @@ fn main() -> glib::ExitCode {
         Trace::of(arguments.topics, began)
     };
     trace.say(Topic::Launch, format_args!("arguments read"));
+    if arguments.confined {
+        return confined(&arguments, trace);
+    }
     let settings = arguments.settings;
     // **The document opens, and page one is interpreted, before GTK is asked for anything**
     // (ADR 1539): the display, the theme and the window take longer than the open does, and
@@ -176,6 +187,42 @@ fn main() -> glib::ExitCode {
     app.run_with_args::<&str>(&[])
 }
 
+/// The window on the confined boundary: nothing of the document is read on this side, so there is
+/// no opening to start before GTK, and the worker's start overlaps GTK's own on the courier's
+/// thread instead (ADR 5005).
+fn confined(arguments: &Arguments, trace: Trace) -> glib::ExitCode {
+    if !arguments.also.is_empty() {
+        eprintln!(
+            "note: the confined window holds one document; {} more named on the command line \
+             are not opened (doc/todo/15)",
+            arguments.also.len()
+        );
+    }
+    if arguments.document.fragment.is_some() {
+        eprintln!(
+            "note: the confined window does not yet follow Annex O's fragment; the document opens \
+             at its own first view (doc/todo/15)"
+        );
+    }
+    let path = arguments.document.path.clone();
+    let confining = viewer_gtk::Confining {
+        reader: arguments.reader.clone(),
+        restrictions: arguments.settings.restrictions,
+    };
+    let app = gtk4::Application::new(Some("org.pdfviewer.gtk"), gio::ApplicationFlags::NON_UNIQUE);
+    let held = std::cell::RefCell::new(Vec::new());
+    app.connect_activate(move |app| {
+        trace.say(Topic::Launch, format_args!("GTK ready"));
+        held.borrow_mut().push(viewer_gtk::ConfinedWindow::open(
+            app,
+            &path,
+            confining.clone(),
+            trace,
+        ));
+    });
+    app.run_with_args::<&str>(&[])
+}
+
 #[cfg(test)]
 mod tests {
     use super::arguments;
@@ -220,6 +267,22 @@ mod tests {
                 ("b.pdf".to_owned(), Some("page=2".to_owned())),
                 ("c.pdf".to_owned(), None)
             ]
+        );
+    }
+
+    /// `--confined` is a word of its own, off unless it is said: the window on the confined
+    /// boundary does not yet do everything the in-process one does (ADRs 5005, 5006).
+    #[test]
+    fn the_confined_window_is_opened_only_where_it_is_asked_for() {
+        assert!(
+            !arguments(["x.pdf".to_owned()].into_iter())
+                .expect("one document")
+                .confined
+        );
+        assert!(
+            arguments(["--confined".to_owned(), "x.pdf".to_owned()].into_iter())
+                .expect("the switch and one document")
+                .confined
         );
     }
 

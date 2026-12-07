@@ -260,7 +260,7 @@ pub(super) fn named(path: &Path) -> String {
     reason = "a widget extent inside a window is far inside i32's range, and this is the size \
               request GTK itself takes as an i32"
 )]
-pub(super) fn logical(device: f64, scale: f64) -> i32 {
+pub(crate) fn logical(device: f64, scale: f64) -> i32 {
     (device / scale).round().max(1.0) as i32
 }
 
@@ -272,7 +272,7 @@ pub(super) fn logical(device: f64, scale: f64) -> i32 {
 /// at 1.6, which is a blur by construction. The property is read by its name rather than through
 /// the `v4_12` binding, so the feature floor stays `v4_10` (`Cargo.toml`): a GTK older than 4.12
 /// has no such property, and its whole factor is then the scale its surface is drawn at.
-pub(super) fn surface_scale(widget: &impl IsA<gtk4::Widget>) -> f64 {
+pub(crate) fn surface_scale(widget: &impl IsA<gtk4::Widget>) -> f64 {
     let whole = f64::from(widget.scale_factor().max(1));
     let Some(surface) = widget.native().and_then(|native| native.surface()) else {
         return whole;

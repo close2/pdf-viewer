@@ -53,10 +53,12 @@
 #![forbid(unsafe_code)]
 
 mod access;
+mod confined;
 mod controls;
 mod host;
 mod page;
 mod pages;
 mod tree;
 
+pub use confined::{ConfinedWindow, Confining};
 pub use host::{Host, HostError, Opening, device_lane};
