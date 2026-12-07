@@ -110,18 +110,9 @@ impl ViewState {
             .any(|widgets| widgets.iter().any(|(widget, _)| *widget == annotation))
     }
 
-    /// Whether a script has set this field read-only (`Some(true)`), writable (`Some(false)`), or
-    /// neither.
-    pub(crate) fn script_read_only(&self, name: &str) -> Option<bool> {
-        self.scripting
-            .overrides
-            .get(name)
-            .and_then(Overrides::read_only)
-    }
-
     /// Whether a script has set the field this widget belongs to read-only, writable, or neither.
     ///
-    /// The widget's half of [`Self::script_read_only`], for the hit tests: Table 227's bit 1 is the
+    /// The widget's half of [`Self::script_read_only_of`], for the hit tests: Table 227's bit 1 is the
     /// field's, and a script's `readonly` stands over the file's (ADR 1603), so a widget of a field
     /// a script locked does not interact either (ADR 3413). The field tree is walked only where a
     /// script has set some property, which no document does until one runs.
@@ -137,9 +128,9 @@ impl ViewState {
             .and_then(|(name, _)| self.script_read_only_of(&name))
     }
 
-    /// [`Self::script_read_only`] for a name the field tree holds, compared with each field a
-    /// script has set a property of rather than written out as text: a page asks this of every
-    /// field on it (ADR 4693).
+    /// Whether a script has set the field `name` names read-only (`Some(true)`), writable
+    /// (`Some(false)`), or neither, compared with each field a script has set a property of rather
+    /// than written out as text: a page asks this of every field on it (ADRs 4693, 4933).
     pub(crate) fn script_read_only_of(&self, name: &crate::view::QualifiedName) -> Option<bool> {
         self.overrides_of(name).and_then(Overrides::read_only)
     }

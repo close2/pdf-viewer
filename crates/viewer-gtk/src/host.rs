@@ -439,7 +439,7 @@ pub struct Host {
     typed_paths: viewer_host::TypedPaths,
     /// The field whose drop-down list the core granted and this window is displaying: its
     /// popover's showing is then the display rather than a person asking for one (ADR 2791).
-    list_granted: Option<String>,
+    list_granted: Option<pdf_model::view::QualifiedName>,
     /// §12.5.6.14's open popup windows, as the widgets placed for them.
     popups: Vec<PlacedPopup>,
     /// The answer those widgets were built from, so that a repaint that changes nothing rebuilds
@@ -744,16 +744,16 @@ impl NativeWindow for Host {
     /// comes back through `with` (ADR 1180).
     /// The grant: the field's popover is shown from an idle, because showing it reports the
     /// showing, which reaches this window again, and this runs inside its pump (ADR 2791).
-    fn open_list(&mut self, field: &str) {
+    fn open_list(&mut self, field: &pdf_model::view::QualifiedName) {
         let Some(popover) = self.list_popover(field) else {
             // The control went with a frame since the press: the display failed, which page
             // 392 fires `postOpen` for too.
             self.dispatch(Command::OpenedList {
-                field: field.to_owned(),
+                field: field.clone(),
             });
             return;
         };
-        self.list_granted = Some(field.to_owned());
+        self.list_granted = Some(field.clone());
         glib::idle_add_local_once(move || gtk4::prelude::PopoverExt::popup(&popover));
     }
 

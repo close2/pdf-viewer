@@ -869,7 +869,7 @@ pub enum Command {
     /// [`crate::Event::Reported`]. A field nobody is typing into does nothing.
     CommitField {
         /// §12.7.4.2's fully qualified name.
-        field: String,
+        field: pdf_model::view::QualifiedName,
         /// Whether the host knows Enter committed the value, which a hybrid form's choice list
         /// reads in the `exit` events its selection commit fires as `$event.commitKey` 2 (XFA 3.3
         /// pages 392 and 402; ADR 2755).
@@ -886,7 +886,7 @@ pub enum Command {
     /// nobody is typing into is put back to nothing, and the focus still leaves (ADR 2756).
     CancelField {
         /// §12.7.4.2's fully qualified name.
-        field: String,
+        field: pdf_model::view::QualifiedName,
     },
     /// A person asked for a choice field's drop-down list to be displayed: a click on the symbol
     /// that drops it down, or the key sequence that does while the field has the focus — and not
@@ -901,7 +901,7 @@ pub enum Command {
     /// cleanup owes, and [`crate::Command::OpenedList`] is not sent.
     OpeningList {
         /// §12.7.4.2's fully qualified name.
-        field: String,
+        field: pdf_model::view::QualifiedName,
     },
     /// The list [`crate::Event::ListOpens`] granted has been displayed, or its display failed:
     /// XFA 3.3 page 392's `postOpen`, which "fires after the combo box is displayed" and "when
@@ -909,7 +909,7 @@ pub enum Command {
     /// 2791).
     OpenedList {
         /// §12.7.4.2's fully qualified name.
-        field: String,
+        field: pdf_model::view::QualifiedName,
     },
     /// The host has put the focused document's first frame on its screen, so the document's open
     /// sequence runs now: RFC 0008 section 6.5 step 1, Table 32's `/JavaScript` name tree, the
@@ -1193,7 +1193,7 @@ pub enum Edit {
     /// fails to compile until it says what it does. ADR 0248.
     SetField {
         /// §12.7.4.2's fully qualified name.
-        field: String,
+        field: pdf_model::view::QualifiedName,
         /// The new value: characters, §12.7.5.4's chosen options, or nothing.
         value: pdf_model::view::Entered,
     },
@@ -1315,7 +1315,7 @@ pub enum Edit {
     /// value at all, so the edit is reported rather than applied as ordinary text.
     ChooseFile {
         /// §12.7.4.2's fully qualified name of the field.
-        field: String,
+        field: pdf_model::view::QualifiedName,
         /// The pathname the field's text becomes, spelled as the person's own platform spells it.
         pathname: String,
         /// The file, whole. A [`pdf_model::attachment::filing::Payload`] for [`Self::Attach`]'s

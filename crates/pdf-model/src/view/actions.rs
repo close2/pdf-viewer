@@ -186,9 +186,8 @@ impl ViewState {
         }
         for (name, held) in table {
             if held.iter().any(|widget| widgets.contains(widget)) {
-                let name = name.to_string();
-                self.uncommitted.remove(&name);
-                self.chosen.remove(&name);
+                self.uncommitted.remove(name);
+                self.chosen.remove(name);
             }
         }
     }

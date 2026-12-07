@@ -25,7 +25,7 @@ fn every_carried_event_round_trips() {
         Event::Closed(document),
         Event::ListOpens {
             document,
-            field: "Lines.Choice".to_owned(),
+            field: "Lines.Choice".into(),
         },
         Event::PageChanged {
             document,

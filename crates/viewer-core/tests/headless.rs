@@ -2418,7 +2418,7 @@ fn a_field_is_typed_into_undone_and_redone() {
     let field = "Text1";
     let events: Vec<_> = viewer
         .handle(Command::Edit(Edit::SetField {
-            field: field.to_owned(),
+            field: field.into(),
             value: Entered::Text("Ada Lovelace".to_owned()),
         }))
         .collect();
@@ -2491,7 +2491,7 @@ fn a_save_takes_the_unsaved_mark_off_and_an_edit_puts_it_back() {
         .for_each(drop);
     viewer
         .handle(Command::Edit(Edit::SetField {
-            field: "Text1".to_owned(),
+            field: "Text1".into(),
             value: Entered::Text("Ada Lovelace".to_owned()),
         }))
         .for_each(drop);
@@ -2594,7 +2594,7 @@ fn a_caret_says_where_the_next_character_goes() {
     // Typed into, the caret after the value has moved along the line and not off it.
     viewer
         .handle(Command::Edit(Edit::SetField {
-            field: "Text1".to_owned(),
+            field: "Text1".into(),
             value: Entered::Text("Ada".to_owned()),
         }))
         .for_each(drop);
@@ -2669,7 +2669,7 @@ fn a_point_inside_a_value_names_the_byte_it_is_nearest() {
     );
     viewer
         .handle(Command::Edit(Edit::SetField {
-            field: "Text1".to_owned(),
+            field: "Text1".into(),
             value: Entered::Text("Ada Lovelace".to_owned()),
         }))
         .for_each(drop);
@@ -3519,7 +3519,7 @@ fn a_password_fields_value_says_that_it_is_not_the_fields_characters() {
     // case that matters, because it is the one a host would write back.
     viewer
         .handle(Command::Edit(Edit::SetField {
-            field: secret.name.qualified.to_string(),
+            field: secret.name.qualified.clone(),
             value: Entered::Text("hunter2".to_owned()),
         }))
         .for_each(drop);
@@ -3592,7 +3592,7 @@ fn a_host_can_check_a_box_with_the_name_the_page_gave_it() {
 
     let events: Vec<_> = viewer
         .handle(Command::Edit(Edit::SetField {
-            field: field.name.qualified.to_string(),
+            field: field.name.qualified.clone(),
             value: Entered::Text(state),
         }))
         .collect();
@@ -3621,7 +3621,7 @@ fn a_host_can_check_a_box_with_the_name_the_page_gave_it() {
     // asserted, on fixtures built to make the mark visible whatever is installed.
     let cleared: Vec<_> = viewer
         .handle(Command::Edit(Edit::SetField {
-            field: "typeScript".to_owned(),
+            field: "typeScript".into(),
             // §12.7.5.2.3 names the off state and §12.7.5.2.4 gives it as the default.
             value: Entered::Text("Off".to_owned()),
         }))
@@ -3688,7 +3688,7 @@ fn a_host_can_select_several_items_of_a_list_box_and_save_them() {
 
     let _events: Vec<_> = viewer
         .handle(Command::Edit(Edit::SetField {
-            field: field.name.qualified.to_string(),
+            field: field.name.qualified.clone(),
             value: Entered::Chosen(vec![2, 0]),
         }))
         .collect();
@@ -3830,7 +3830,7 @@ fn a_saved_document_carries_the_edit_and_the_file_under_it() {
         .for_each(drop);
     viewer
         .handle(Command::Edit(Edit::SetField {
-            field: "Text1".to_owned(),
+            field: "Text1".into(),
             value: Entered::Text("Ada Lovelace".to_owned()),
         }))
         .for_each(drop);
@@ -8194,7 +8194,7 @@ fn a_restricted_operation_is_refused_with_a_reason() {
     let mut viewer = opened_with(certified_form(1), RestrictionLevel::On);
     let events: Vec<_> = viewer
         .handle(Command::Edit(Edit::SetField {
-            field: "name".to_owned(),
+            field: "name".into(),
             value: Entered::Text("typed".to_owned()),
         }))
         .collect();
@@ -8238,7 +8238,7 @@ fn a_restricted_operation_is_refused_with_a_reason() {
     let mut permitted = opened_with(certified_form(2), RestrictionLevel::On);
     let events: Vec<_> = permitted
         .handle(Command::Edit(Edit::SetField {
-            field: "name".to_owned(),
+            field: "name".into(),
             value: Entered::Text("typed".to_owned()),
         }))
         .collect();
@@ -8262,7 +8262,7 @@ fn the_reader_can_turn_a_documents_restrictions_off() {
     let mut viewer = opened_with(certified_form(1), RestrictionLevel::Off);
     let events: Vec<_> = viewer
         .handle(Command::Edit(Edit::SetField {
-            field: "name".to_owned(),
+            field: "name".into(),
             value: Entered::Text("typed".to_owned()),
         }))
         .collect();

@@ -663,19 +663,24 @@ pub(crate) fn encode_command(command: &Command) -> Result<Vec<u8>, Uncarried> {
         // How the host saw the commit crosses with it, since the worker's view state fires the
         // `exit` a choice list's commit reads it in (XFA 3.3 page 402; ADR 2755).
         Command::CommitField { field, by } => {
-            writer.u8(k::COMMIT_FIELD).str(field).u8(match by {
+            writer.u8(k::COMMIT_FIELD);
+            panels::encode_qualified(&mut writer, field);
+            writer.u8(match by {
                 Committing::Unstated => 0,
                 Committing::Enter => 1,
             });
         }
         Command::CancelField { field } => {
-            writer.u8(k::CANCEL_FIELD).str(field);
+            writer.u8(k::CANCEL_FIELD);
+            panels::encode_qualified(&mut writer, field);
         }
         Command::OpeningList { field } => {
-            writer.u8(k::OPENING_LIST).str(field);
+            writer.u8(k::OPENING_LIST);
+            panels::encode_qualified(&mut writer, field);
         }
         Command::OpenedList { field } => {
-            writer.u8(k::OPENED_LIST).str(field);
+            writer.u8(k::OPENED_LIST);
+            panels::encode_qualified(&mut writer, field);
         }
         Command::Presented => {
             writer.u8(k::PRESENTED);
@@ -1371,7 +1376,7 @@ pub(crate) fn decode_command_holding(
             })?,
         },
         k::COMMIT_FIELD => Command::CommitField {
-            field: reader.string("a field's qualified name")?,
+            field: panels::decode_qualified(&mut reader)?,
             by: match reader.u8("how a field was committed")? {
                 0 => Committing::Unstated,
                 1 => Committing::Enter,
@@ -1384,13 +1389,13 @@ pub(crate) fn decode_command_holding(
             },
         },
         k::CANCEL_FIELD => Command::CancelField {
-            field: reader.string("a field's qualified name")?,
+            field: panels::decode_qualified(&mut reader)?,
         },
         k::OPENING_LIST => Command::OpeningList {
-            field: reader.string("a field's qualified name")?,
+            field: panels::decode_qualified(&mut reader)?,
         },
         k::OPENED_LIST => Command::OpenedList {
-            field: reader.string("a field's qualified name")?,
+            field: panels::decode_qualified(&mut reader)?,
         },
         k::PRESENTED => Command::Presented,
         k::SCRIPTS_OFF => Command::Scripts(viewer_core::Scripting::Off),

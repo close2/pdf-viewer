@@ -52,7 +52,8 @@ pub use annotations::{
     press_changes_appearance,
 };
 pub use field_name::{
-    FieldTable, FieldTableIter, NameLinks, NameLinksReader, QualifiedName, UnwrittenLink,
+    FieldAddress, FieldTable, FieldTableIter, NameLinks, NameLinksReader, QualifiedName,
+    UnwrittenLink,
 };
 pub(crate) use field_tree::{Omitted, field_table, field_table_on_page, widgets_under};
 pub use field_tree::{field_of_widget, widgets_by_field_name, widgets_on_page_by_field_name};
@@ -172,7 +173,7 @@ pub struct ViewState {
     /// Keyed by §12.7.4.2's fully qualified name, because that is what the value is keyed by and
     /// what a submission names a field with. A field whose value is set any other way loses its
     /// entry here, so a pathname and the contents behind it cannot disagree.
-    chosen: BTreeMap<String, ChosenFile>,
+    chosen: BTreeMap<QualifiedName, ChosenFile>,
     /// Which annotation the pointer is over or pressing, if any (§12.5.5).
     ///
     /// One annotation rather than a set, because a pointer is in one place. `None` means nothing
@@ -392,7 +393,7 @@ pub struct ViewState {
     /// host that sends a whole value per keystroke has changed the value character by character
     /// and committed it once, and the commit is what [`ViewState::commit_field`] marks. What is
     /// kept is what a refused commit puts back (ADR 1579).
-    uncommitted: BTreeMap<String, Vec<(ObjectId, scripts::Before)>>,
+    uncommitted: BTreeMap<QualifiedName, Vec<(ObjectId, scripts::Before)>>,
     /// What Tier 0's dispatch did not run, each sentence once, in the order it was met.
     ///
     /// RFC 0008 section 6.8's rule for a failing script — reported once per document per site,

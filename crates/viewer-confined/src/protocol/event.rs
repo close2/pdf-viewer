@@ -285,7 +285,8 @@ pub(super) fn encode_event(event: &Event) -> Result<Vec<u8>, Uncarried> {
                 .str(page_order);
         }
         Event::ListOpens { document, field } => {
-            writer.u8(k::LIST_OPENS).document(*document).str(field);
+            writer.u8(k::LIST_OPENS).document(*document);
+            super::panels::encode_qualified(&mut writer, field);
         }
         Event::Printing {
             document,
@@ -669,7 +670,7 @@ pub(super) fn decode_event(bytes: &[u8]) -> Result<Event, ProtocolError> {
         },
         k::LIST_OPENS => Event::ListOpens {
             document: reader.document(what)?,
-            field: reader.string("a field's qualified name")?,
+            field: super::panels::decode_qualified(&mut reader)?,
         },
         k::PRINTING => Event::Printing {
             document: reader.document(what)?,

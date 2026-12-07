@@ -613,8 +613,8 @@ pub enum Reply {
     },
     /// What the field at a point is called, and what it says now.
     Field {
-        /// §12.7.4.2's fully qualified name.
-        qualified: String,
+        /// §12.7.4.2's fully qualified name, read from the wire's links (ADR 4933).
+        qualified: pdf_model::view::QualifiedName,
         /// Table 226's `/TU`, where the field states one.
         alternative: Option<String>,
         /// The value as §12.7.4.3 would lay it out, or `None` where it is not text.

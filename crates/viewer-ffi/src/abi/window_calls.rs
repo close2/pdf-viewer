@@ -4,7 +4,8 @@
 
 use super::layouts::PdfvFrame;
 use super::shared::{
-    copy_floats, copy_out, hand_over, owned_text, script_answer, write_script_question,
+    copy_floats, copy_name_out, copy_out, hand_over, owned_text, script_answer,
+    write_script_question,
 };
 use crate::answers::{Matches, Miniature, Popups};
 use crate::form::Form;
@@ -1449,6 +1450,9 @@ pub unsafe extern "C" fn quorra_owed_text(
     let Some(owed) = owed.as_ref() else {
         return Status::NullArgument.code();
     };
+    if let Ok(name) = owed.field_name(index) {
+        return copy_name_out(name, out, cap, needed);
+    }
     match owed.text(index) {
         Ok(text) => copy_out(text, out, cap, needed),
         Err(status) => status.code(),

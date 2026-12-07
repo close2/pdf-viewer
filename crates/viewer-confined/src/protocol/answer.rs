@@ -155,10 +155,9 @@ pub(crate) fn encode_answer(answer: &Answer<'_>, marks: &Marks) -> Result<Vec<u8
             }
         }
         Answer::Field { name, value } => {
-            writer
-                .u8(k::FIELD)
-                .str(&name.qualified.to_string())
-                .option_str(name.alternative.as_deref());
+            writer.u8(k::FIELD);
+            panels::encode_qualified(&mut writer, &name.qualified);
+            writer.option_str(name.alternative.as_deref());
             panels::encode_shown(&mut writer, value.as_ref());
         }
         Answer::Caret { from, to } => {
@@ -552,7 +551,7 @@ pub(crate) fn decode_answer_reusing(
             quads: read_quads(&mut reader, "a selection's shapes")?,
         },
         k::FIELD => Reply::Field {
-            qualified: reader.string("a field's qualified name")?,
+            qualified: panels::decode_qualified(&mut reader)?,
             alternative: reader.option_string("a field's alternative name")?,
             value: panels::decode_shown(&mut reader)?,
         },

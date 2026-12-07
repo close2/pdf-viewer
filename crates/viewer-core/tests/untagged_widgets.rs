@@ -457,7 +457,7 @@ fn a_text_fields_value_crosses_with_its_node() {
         .for_each(drop);
     viewer
         .handle(Command::Edit(viewer_core::Edit::SetField {
-            field: "name".to_owned(),
+            field: "name".into(),
             value: viewer_core::Entered::Text("Grace".to_owned()),
         }))
         .for_each(drop);

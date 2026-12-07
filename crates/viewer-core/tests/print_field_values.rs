@@ -336,7 +336,7 @@ fn a_value_typed_and_not_saved_is_the_one_printed() {
             ],
         ),
         vec![Edit::SetField {
-            field: "name".to_owned(),
+            field: "name".into(),
             value: Entered::Text("After".to_owned()),
         }],
     );
@@ -994,7 +994,7 @@ fn a_field_filled_and_saved_prints_its_value_from_the_saved_file() {
     let mut viewer = opened(form("", "6 0 R", "6 0 R", &[text_field("name", "")]));
     let events: Vec<Event> = viewer
         .handle(Command::Edit(Edit::SetField {
-            field: "name".to_owned(),
+            field: "name".into(),
             value: Entered::Text("Ada Lovelace".to_owned()),
         }))
         .collect();

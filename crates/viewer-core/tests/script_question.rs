@@ -187,12 +187,12 @@ fn a_question_a_script_waits_on_is_put_once_after_its_command() {
     askers.desk.waiting.lock().expect("one test thread").take();
     let mut events: Vec<Event> = viewer
         .handle(Command::Edit(Edit::SetField {
-            field: "Price1".to_owned(),
+            field: "Price1".into(),
             value: Entered::Text("12.5".to_owned()),
         }))
         .collect();
     events.extend(viewer.handle(Command::CommitField {
-        field: "Price1".to_owned(),
+        field: "Price1".into(),
         by: Committing::Unstated,
     }));
     assert_eq!(

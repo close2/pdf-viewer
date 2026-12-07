@@ -64,7 +64,7 @@ impl Host {
         let Some(placed) = self.placed.get(index) else {
             return;
         };
-        let field = placed.name.qualified.to_string();
+        let field = placed.name.qualified.clone();
         let by = if enter {
             viewer_core::Committing::Enter
         } else {
@@ -88,7 +88,7 @@ impl Host {
         let Some(placed) = self.placed.get(index) else {
             return;
         };
-        let field = placed.name.qualified.to_string();
+        let field = placed.name.qualified.clone();
         self.typed_paths.cancel(&field);
         self.dispatch(Command::CancelField { field });
     }
@@ -98,7 +98,7 @@ impl Host {
         let Some(placed) = self.placed.get(index) else {
             return;
         };
-        let field = placed.name.qualified.to_string();
+        let field = placed.name.qualified.clone();
         self.dispatch(Command::OpeningList { field });
     }
 
@@ -107,23 +107,23 @@ impl Host {
         let Some(placed) = self.placed.get(index) else {
             return;
         };
-        let field = placed.name.qualified.to_string();
+        let field = placed.name.qualified.clone();
         self.dispatch(Command::OpenedList { field });
     }
 
     /// The grant: the combo box placed for `field` is named to the window, which displays its
     /// list; a control gone since the press is a display that failed, which page 392 fires
     /// `postOpen` for too (ADR 2791).
-    pub(crate) fn list_opens(&mut self, field: &str) {
+    pub(crate) fn list_opens(&mut self, field: &pdf_model::view::QualifiedName) {
         let at = self
             .placed
             .iter()
-            .position(|placed| placed.name.qualified == field)
+            .position(|placed| placed.name.qualified == *field)
             .and_then(|at| i32::try_from(at).ok());
         match at {
             Some(at) => self.update.list_opens = at,
             None => self.dispatch(Command::OpenedList {
-                field: field.to_owned(),
+                field: field.clone(),
             }),
         }
     }
@@ -133,7 +133,7 @@ impl Host {
         let Some(placed) = self.placed.get(index) else {
             return;
         };
-        let field = placed.name.qualified.to_string();
+        let field = placed.name.qualified.clone();
         // §12.7.5.3's file-select control takes a *file* where every other text field takes text,
         // and it takes it at `commit_control` rather than here: a read per keystroke is the one
         // ADR 1216 rules out (ADR 3041).
@@ -154,7 +154,7 @@ impl Host {
         let Some(placed) = self.placed.get(index) else {
             return;
         };
-        let field = placed.name.qualified.to_string();
+        let field = placed.name.qualified.clone();
         let commits = placed.commit_on_selection;
         let chosen: Vec<usize> = chosen
             .iter()
@@ -214,7 +214,7 @@ impl Host {
         match clicked {
             viewer_host::Clicked::Toggles { name, entered, .. } => {
                 self.dispatch(Command::Edit(Edit::SetField {
-                    field: name.qualified.to_string(),
+                    field: name.qualified,
                     value: entered,
                 }));
             }

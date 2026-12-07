@@ -114,6 +114,51 @@ pub(super) unsafe fn copy_floats(
     Status::Ok.code()
 }
 
+/// Writes §12.7.4.2's fully qualified name and its terminating NUL into a caller's buffer, as
+/// [`copy_out`] writes a string, each partial name copied from the field tree's link straight into
+/// the buffer.
+///
+/// `needed` is the name's length, which the link holds, so a caller asking how much room a name
+/// takes is answered without the name being made; on review 2496's B01 chain one name is 256 MiB,
+/// and the text is written only into room the caller gave for it (ADR 4933).
+///
+/// # Safety
+///
+/// `out` is null or writable for `cap` bytes; `needed` is null or writable.
+pub(super) unsafe fn copy_name_out(
+    name: &pdf_model::view::QualifiedName,
+    out: *mut c_char,
+    cap: usize,
+    needed: *mut usize,
+) -> c_int {
+    let wanted = name.len().saturating_add(1);
+    if let Some(needed) = needed.as_mut() {
+        *needed = wanted;
+    }
+    if out.is_null() || cap < wanted {
+        return Status::BufferTooSmall.code();
+    }
+    let room = core::slice::from_raw_parts_mut(out.cast::<u8>(), wanted);
+    let mut at = 0_usize;
+    for (index, partial) in name.partials().into_iter().enumerate() {
+        let separator: &[u8] = if index == 0 { b"" } else { b"." };
+        for piece in [separator, partial.as_bytes()] {
+            let end = at.saturating_add(piece.len());
+            let Some(place) = room.get_mut(at..end) else {
+                // Unreachable: the partial names and their separators are `name.len()` bytes,
+                // one fewer than `wanted`. A refusal rather than an index, as in `copy_out`.
+                return Status::BufferTooSmall.code();
+            };
+            place.copy_from_slice(piece);
+            at = end;
+        }
+    }
+    if let Some(last) = room.last_mut() {
+        *last = 0;
+    }
+    Status::Ok.code()
+}
+
 /// Writes a string and its terminating NUL into a caller's buffer.
 ///
 /// The second half of C's two-call idiom, in one place so that every string-valued entry point

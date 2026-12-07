@@ -120,7 +120,7 @@ impl Host {
     /// A multiline field, a password field — whose value answers as bullets, so a keystroke read
     /// back would append to the bullets (ADR 0247) — a file-select control and a read-only field
     /// are not typed into here, and a note says which.
-    fn focused_text_field(&mut self) -> Option<String> {
+    fn focused_text_field(&mut self) -> Option<pdf_model::view::QualifiedName> {
         let confined = self.confined.as_mut()?;
         let object = match confined.query(Query::Focus) {
             Ok(Reply::Focus { object, .. }) => object,
@@ -158,14 +158,14 @@ impl Host {
             );
             return None;
         }
-        Some(field.name.qualified.to_string())
+        Some(field.name.qualified)
     }
 
     /// What a field says now, read from the worker.
-    fn value_of(&mut self, name: &str) -> Option<String> {
+    fn value_of(&mut self, name: &pdf_model::view::QualifiedName) -> Option<String> {
         self.fields()?
             .into_iter()
-            .find(|field| field.name.qualified == name)?
+            .find(|field| field.name.qualified == *name)?
             .value
             .map(|shown| shown.text)
     }

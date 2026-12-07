@@ -602,7 +602,7 @@ fn a_calculated_value_reaches_the_value_and_the_datasets_packet_through_the_save
     let document = document(&template, &values);
     let resource = Resource::read(&document).unwrap().unwrap();
     let mut view = ViewState::of(&document);
-    assert!(view.set_field(&document, &name("Units"), &Entered::Text("3".to_owned())) > 0);
+    assert!(view.set_field(&document, name("Units"), &Entered::Text("3".to_owned())) > 0);
     let now = fields(&[("Units", "3"), ("Total", "2")]);
     let typed = [name("Units")];
     let activation = resource.activate(
@@ -633,7 +633,7 @@ fn a_calculated_value_reaches_the_value_and_the_datasets_packet_through_the_save
     assert!(written.xfa_unkept.is_empty(), "{:?}", written.xfa_unkept);
     let saved = Document::open(written.bytes).expect("the save opens");
     let after = Resource::read(&saved).unwrap().unwrap();
-    let shown = ViewState::of(&saved).field_value(&saved, &name("Total"));
+    let shown = ViewState::of(&saved).field_value(&saved, name("Total"));
     assert_eq!(shown.map(|v| v.text).as_deref(), Some("6"), "the /V");
     assert_eq!(
         after

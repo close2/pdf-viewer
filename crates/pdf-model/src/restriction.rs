@@ -637,7 +637,7 @@ pub enum Restriction {
 pub fn read_only(
     document: &Document,
     view: &crate::view::ViewState,
-    field: Option<&str>,
+    field: Option<&crate::view::QualifiedName>,
     annotation: Option<pdf_syntax::ObjectId>,
 ) -> Vec<Restriction> {
     let mut out = Vec::new();
@@ -724,6 +724,23 @@ pub fn asserted(
     field: Option<&str>,
     annotation: Option<pdf_syntax::ObjectId>,
 ) -> Vec<Restriction> {
+    asserted_of(
+        document,
+        operation,
+        field.map(crate::view::QualifiedName::parse).as_ref(),
+        annotation,
+    )
+}
+
+/// [`asserted`] of a field named as a field tree holds its name, which a host hands back from an
+/// answer: the name's text is made only where a signature's lock lists fields to compare it with
+/// (ADR 4933).
+fn asserted_of(
+    document: &Document,
+    operation: Operation,
+    field: Option<&crate::view::QualifiedName>,
+    annotation: Option<pdf_syntax::ObjectId>,
+) -> Vec<Restriction> {
     let mut out = Vec::new();
     // **The two certification sources are asked only where one of them can bind**, which is
     // `CLAUDE.md` principle 2 applied where it bites: `field_lock_permissions` walks §12.7.4's
@@ -756,15 +773,21 @@ pub fn asserted(
     if operation == Operation::FillInForm
         && let Some(field) = field
     {
-        if pdf_signature::signature::field_locks(document)
-            .iter()
-            .any(|lock| lock.covers(field))
-        {
+        let locks = pdf_signature::signature::field_locks(document);
+        let covered = pdf_signature::signature::field_mdp(document);
+        // Table 233's `/Fields` lists names as text, so the name is written out to be compared
+        // with them, and only where a lock lists any.
+        let text = if locks.is_empty() && covered.is_empty() {
+            String::new()
+        } else {
+            field.to_string()
+        };
+        if locks.iter().any(|lock| lock.covers(&text)) {
             out.push(Restriction::FieldLocked);
         }
-        if pdf_signature::signature::field_mdp(document)
+        if covered
             .iter()
-            .any(|covered| covered.selection.covers(field))
+            .any(|covered| covered.selection.covers(&text))
         {
             out.push(Restriction::FieldCovered);
         }
@@ -782,7 +805,7 @@ pub fn asserted(
         && (annotation.is_some_and(|id| locks_contents(document, id))
             || field.is_some_and(|field| {
                 crate::view::widgets_by_field_name(document)
-                    .get(field)
+                    .widgets_of(field)
                     .is_some_and(|widgets| {
                         widgets
                             .iter()
@@ -1045,10 +1068,10 @@ pub fn decide(
     level: Level,
     document: &Document,
     operation: Operation,
-    field: Option<&str>,
+    field: Option<&crate::view::QualifiedName>,
     annotation: Option<pdf_syntax::ObjectId>,
 ) -> Verdict {
-    level.verdict(asserted(document, operation, field, annotation))
+    level.verdict(asserted_of(document, operation, field, annotation))
 }
 
 #[cfg(test)]

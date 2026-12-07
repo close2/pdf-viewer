@@ -588,7 +588,7 @@ impl NativeWindow for Host {
         self.bar_said
     }
 
-    fn open_list(&mut self, field: &str) {
+    fn open_list(&mut self, field: &pdf_model::view::QualifiedName) {
         self.list_opens(field);
     }
 

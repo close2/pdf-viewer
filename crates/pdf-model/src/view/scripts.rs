@@ -323,7 +323,7 @@ pub(super) struct Scripting {
     saved: Option<Box<Saved>>,
     /// The field a commit is being made in and how, while its formats run: the one format that
     /// carries `event.commitKey`.
-    committing: Option<(String, CommitKey)>,
+    committing: Option<(crate::view::QualifiedName, CommitKey)>,
     /// Every run the runner answered as held — waiting on a person, or queued behind one that is —
     /// in the order handed over, until its outcome arrives ([`ViewState::apply_resumed`]).
     pending: Vec<Pending>,
@@ -370,7 +370,7 @@ pub(super) struct Scripting {
     /// cut it, and whether an arrow key made it, for the field's `change` event's
     /// `$event.fullText` and `$event.keyDown` at the commit (XFA 3.3 page 402; ADR 2732); at most
     /// [`form::MAX_ENTERED_FIELDS`] fields.
-    form_typing: BTreeMap<String, crate::xfa::Typing>,
+    form_typing: BTreeMap<crate::view::QualifiedName, crate::xfa::Typing>,
     /// The requests scripts made of the host's console, in order, until a host takes them; at
     /// most [`MAX_CONSOLE_REQUESTS`] (ADR 1762).
     console: Vec<ConsoleRequest>,

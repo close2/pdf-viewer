@@ -190,27 +190,27 @@ fn every_carried_command_round_trips() {
         Command::Present(PresentationMode::On),
         Command::Present(PresentationMode::Off),
         Command::Edit(Edit::SetField {
-            field: "A.NOM".to_owned(),
+            field: "A.NOM".into(),
             value: Entered::Text("typed".to_owned()),
         }),
         Command::Edit(Edit::SetField {
-            field: "A.NOM".to_owned(),
+            field: "A.NOM".into(),
             value: Entered::Cleared,
         }),
         // §12.7.5.4's list box: Table 233 bit 22 permits several items at once, and all three
         // of `Entered`'s shapes cross so that a confined host has no less than an unconfined
         // one (ADR 0248).
         Command::Edit(Edit::SetField {
-            field: "A.NOM".to_owned(),
+            field: "A.NOM".into(),
             value: Entered::Chosen(Vec::new()),
         }),
         Command::Edit(Edit::SetField {
-            field: "A.NOM".to_owned(),
+            field: "A.NOM".into(),
             value: Entered::Chosen(vec![0, 2, 5]),
         }),
         // §12.7.5.2.4's button, named by its widget (ADR 3311).
         Command::Edit(Edit::SetField {
-            field: "A.R".to_owned(),
+            field: "A.R".into(),
             value: Entered::Selected(ObjectId::new(12, 0)),
         }),
         Command::Edit(Edit::Markup {
@@ -295,21 +295,21 @@ fn every_carried_command_round_trips() {
         Command::Focused(FocusMove::Previous),
         Command::Focused(FocusMove::None),
         Command::CommitField {
-            field: "Lines.Price".to_owned(),
+            field: "Lines.Price".into(),
             by: viewer_core::Committing::Unstated,
         },
         Command::CommitField {
-            field: "Lines.Price".to_owned(),
+            field: "Lines.Price".into(),
             by: viewer_core::Committing::Enter,
         },
         Command::OpeningList {
-            field: "Lines.Choice".to_owned(),
+            field: "Lines.Choice".into(),
         },
         Command::OpenedList {
-            field: "Lines.Choice".to_owned(),
+            field: "Lines.Choice".into(),
         },
         Command::CancelField {
-            field: "Lines.Price".to_owned(),
+            field: "Lines.Price".into(),
         },
         Command::Presented,
         // RFC 0008 section 6.3's level at the one value that crosses, and the ask's answer

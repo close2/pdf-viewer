@@ -138,7 +138,7 @@ fn stepped(current: &str, ends: (usize, usize), shift: bool, forward: bool) -> (
 /// person change it at all.
 struct Pressed {
     /// §12.7.4.2's fully qualified name.
-    field: String,
+    field: pdf_model::view::QualifiedName,
     /// The widget annotation under the point.
     annotation: ObjectId,
     /// What the flags make it.
@@ -158,7 +158,7 @@ struct Pressed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Choosing {
     /// §12.7.4.2's fully qualified name, which is what an edit is addressed by.
-    pub(crate) field: String,
+    pub(crate) field: pdf_model::view::QualifiedName,
     /// Which of the field's widgets was pressed, since §12.7.4.1's `/Kids` lets a terminal field
     /// refer to "one or more separate widget annotations".
     pub(crate) annotation: ObjectId,
@@ -199,7 +199,7 @@ pub(crate) struct Typing {
 /// `Typing` its `Copy`.
 enum Aim {
     /// §12.7.4.2's fully qualified name.
-    Field(String),
+    Field(pdf_model::view::QualifiedName),
     /// The annotation's object.
     FreeText(ObjectId),
 }

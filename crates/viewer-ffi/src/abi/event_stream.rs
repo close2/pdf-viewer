@@ -2,7 +2,7 @@
 //!
 //! The pointer contract and the one `unsafe` position are stated in [`super`] (ADR 2272).
 
-use super::shared::{copy_out, write_script_question};
+use super::shared::{copy_name_out, copy_out, write_script_question};
 use crate::events::Events;
 use crate::kinds::ScriptTextKind;
 use crate::status::Status;
@@ -78,6 +78,11 @@ pub unsafe extern "C" fn quorra_events_describe(
     let Some(events) = events.as_ref() else {
         return Status::NullArgument.code();
     };
+    // A granted list's sentence is its field's name, written from the field tree's link into
+    // the caller's room rather than made whole first (ADR 4933).
+    if let Some(name) = events.field_name(index) {
+        return copy_name_out(name, out, cap, needed);
+    }
     match events.describe(index) {
         Ok(said) => copy_out(&said, out, cap, needed),
         Err(status) => status.code(),

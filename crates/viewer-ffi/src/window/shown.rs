@@ -97,11 +97,12 @@ impl Window {
     ///
     /// [`Status::NoAnswer`] where no field of that name has a widget on the page shown.
     pub fn set_field_text(&mut self, field: &str, text: String) -> Result<(), Status> {
-        let kind = viewer_host::control_kind(&self.field(field)?.control);
-        let edit = self
-            .shown
-            .typed_paths
-            .typed(Some(&kind), field, Entered::Text(text));
+        let found = self.field(field)?;
+        let kind = viewer_host::control_kind(&found.control);
+        let edit =
+            self.shown
+                .typed_paths
+                .typed(Some(&kind), &found.name.qualified, Entered::Text(text));
         self.dispatch(Command::Edit(edit));
         self.settle();
         Ok(())
@@ -153,7 +154,10 @@ impl Window {
         // §12.7.5.3's file-select field: the file its typed path names is read here, once (ADR
         // 3041), and a refusal abandons the typing rather than committing a path with nothing
         // behind it.
-        let commit = self.shown.typed_paths.commit(Some(&kind), field, by);
+        let commit = self
+            .shown
+            .typed_paths
+            .commit(Some(&kind), &found.name.qualified, by);
         if let Some(refusal) = &commit.refusal {
             self.say(refusal);
         }
@@ -171,9 +175,8 @@ impl Window {
     ///
     /// [`Status::NoAnswer`] where no field of that name has a widget on the page shown.
     pub fn cancel_field(&mut self, field: &str) -> Result<(), Status> {
-        // The field found has the name asked for, so the text asked for addresses it.
-        self.field(field)?;
-        let field = field.to_owned();
+        // The field found is named by the field tree's link, which the command carries (ADR 4933).
+        let field = self.field(field)?.name.qualified;
         self.shown.typed_paths.cancel(&field);
         self.dispatch(Command::CancelField { field });
         self.settle();
@@ -188,9 +191,8 @@ impl Window {
     ///
     /// [`Status::NoAnswer`] where no field of that name has a widget on the page shown.
     pub fn opening_list(&mut self, field: &str) -> Result<(), Status> {
-        // The field found has the name asked for, so the text asked for addresses it.
-        self.field(field)?;
-        let field = field.to_owned();
+        // The field found is named by the field tree's link, which the command carries (ADR 4933).
+        let field = self.field(field)?.name.qualified;
         self.dispatch(Command::OpeningList { field });
         self.settle();
         Ok(())
@@ -203,9 +205,8 @@ impl Window {
     ///
     /// [`Status::NoAnswer`] where no field of that name has a widget on the page shown.
     pub fn opened_list(&mut self, field: &str) -> Result<(), Status> {
-        // The field found has the name asked for, so the text asked for addresses it.
-        self.field(field)?;
-        let field = field.to_owned();
+        // The field found is named by the field tree's link, which the command carries (ADR 4933).
+        let field = self.field(field)?.name.qualified;
         self.dispatch(Command::OpenedList { field });
         self.settle();
         Ok(())
@@ -254,7 +255,7 @@ impl Window {
         }
         if let viewer_host::Clicked::Toggles { name, entered, .. } = clicked {
             self.dispatch(Command::Edit(Edit::SetField {
-                field: name.qualified.to_string(),
+                field: name.qualified,
                 value: entered,
             }));
         }
@@ -371,9 +372,8 @@ impl Window {
 
     /// One edit to a field the page shows, by name.
     fn edit_field(&mut self, field: &str, value: Entered) -> Result<(), Status> {
-        // The field found has the name asked for, so the text asked for addresses it.
-        self.field(field)?;
-        let field = field.to_owned();
+        // The field found is named by the field tree's link, which the command carries (ADR 4933).
+        let field = self.field(field)?.name.qualified;
         self.dispatch(Command::Edit(Edit::SetField { field, value }));
         self.settle();
         Ok(())

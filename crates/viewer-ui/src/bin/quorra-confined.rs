@@ -314,7 +314,7 @@ struct Host {
     /// unasked (review 2385's W01, ADR 4039).
     saves_owed: usize,
     /// §12.7.4.2's qualified name of the text field the keyboard is in, or nothing (ADR 1592).
-    typing: Option<String>,
+    typing: Option<pdf_model::view::QualifiedName>,
     /// The modifiers held: Shift turns §12.5.1's Tab round, and Control makes S the save.
     modifiers: winit::keyboard::ModifiersState,
     /// §12.9's measuring mode and its points, shared with the other windows' rule for when a

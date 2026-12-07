@@ -61,7 +61,7 @@ impl App {
     /// fires `postOpen` for too (ADR 2791).
     pub(crate) fn list_opens(
         &mut self,
-        field: String,
+        field: pdf_model::view::QualifiedName,
         queue: &mut std::collections::VecDeque<Command>,
     ) {
         if let Some(opening) = self.list_asked.take_if(|opening| opening.field == field) {

@@ -710,7 +710,7 @@ impl Viewer {
         &self,
         id: DocumentId,
         operation: pdf_model::restriction::Operation,
-        field: Option<&str>,
+        field: Option<&pdf_model::view::QualifiedName>,
         annotation: Option<ObjectId>,
     ) -> Standing {
         let Some(open) = self.focused() else {
@@ -742,7 +742,7 @@ impl Viewer {
     pub(super) fn read_only_standing(
         &self,
         id: DocumentId,
-        field: Option<&str>,
+        field: Option<&pdf_model::view::QualifiedName>,
         annotation: Option<ObjectId>,
     ) -> Option<(pdf_model::restriction::Operation, Standing)> {
         use pdf_model::restriction::Operation;
@@ -793,7 +793,7 @@ impl Viewer {
         level: pdf_model::restriction::Level,
         document: &pdf_syntax::Document,
         operation: pdf_model::restriction::Operation,
-        field: Option<&str>,
+        field: Option<&pdf_model::view::QualifiedName>,
         annotation: Option<ObjectId>,
     ) -> Standing {
         Self::worded(
@@ -938,7 +938,11 @@ impl Viewer {
     /// example, the escape key was pressed)": the escape key is a way of losing the focus with the
     /// value not committed, so the focus leaves and the field's `exit` events read 0. The typing
     /// is put back first, so the commit a `/Bl` makes finds nothing to commit (ADR 2756).
-    pub(super) fn cancel_field(&mut self, field: &str, events: &mut Vec<Event>) {
+    pub(super) fn cancel_field(
+        &mut self,
+        field: &pdf_model::view::QualifiedName,
+        events: &mut Vec<Event>,
+    ) {
         let (Some(id), Some(open)) = (self.focused, self.focused_mut()) else {
             return;
         };
@@ -975,7 +979,11 @@ impl Viewer {
     /// print (ADR 2777): `off` displays the list and says nothing, `warn` displays it and says
     /// why, `on` does not and says why, and `ask` holds it for [`Command::Answer`]. An opening not
     /// granted fires the `postOpen` page 400's cleanup owes (ADR 2791).
-    pub(super) fn opening_list(&mut self, field: String, events: &mut Vec<Event>) {
+    pub(super) fn opening_list(
+        &mut self,
+        field: pdf_model::view::QualifiedName,
+        events: &mut Vec<Event>,
+    ) {
         use crate::notes::{Standing as Worded, restricted};
         use pdf_model::restriction::{Operation, Restriction, Verdict};
 
@@ -1239,7 +1247,7 @@ fn changes_nothing(open: &Open, edit: &crate::command::Edit) -> Option<String> {
 /// about the document, so the question `operation_of` answers — which permission covers this
 /// verb — is not enough on its own to ask it. `None` for every edit whose subject is an
 /// annotation, which §12.7.4.2 gives no name to.
-fn field_of(edit: &crate::command::Edit) -> Option<&str> {
+fn field_of(edit: &crate::command::Edit) -> Option<&pdf_model::view::QualifiedName> {
     match edit {
         crate::command::Edit::SetField { field, .. }
         | crate::command::Edit::ChooseFile { field, .. } => Some(field),
@@ -1283,7 +1291,7 @@ fn annotation_of(edit: &crate::command::Edit) -> Option<ObjectId> {
 pub(super) fn commit_typed(
     id: DocumentId,
     open: &mut Open,
-    field: &str,
+    field: &pdf_model::view::QualifiedName,
     events: &mut Vec<Event>,
 ) -> bool {
     let before = open.dirty();
@@ -1324,7 +1332,7 @@ pub(super) fn commit_typed(
 pub(super) fn form_selection(
     id: DocumentId,
     open: &mut Open,
-    field: &str,
+    field: &pdf_model::view::QualifiedName,
     by: crate::command::Committing,
     events: &mut Vec<Event>,
 ) {
@@ -1357,7 +1365,7 @@ pub(super) fn form_selection(
 /// list [`Event::ListOpens`] granted is displayed or fails to be ([`crate::Command::OpenedList`]),
 /// and as page 400's cleanup of a `preOpen` whose opening was not granted (ADR 2791). Answers
 /// whether a value changed, which is ink to draw again.
-pub(super) fn opened_list(open: &mut Open, field: &str) -> bool {
+pub(super) fn opened_list(open: &mut Open, field: &pdf_model::view::QualifiedName) -> bool {
     let changed = open.view.activate_form_after_opening(&open.document, field);
     if changed {
         open.stale();
@@ -1368,8 +1376,12 @@ pub(super) fn opened_list(open: &mut Open, field: &str) -> bool {
 /// Whether `widget` is a widget of the field whose fully qualified name is `field`.
 ///
 /// §12.7.4.1 lets one field own several widgets, and the commit is the field's.
-fn is_widget_of(document: &pdf_syntax::Document, widget: ObjectId, field: &str) -> bool {
-    pdf_model::view::field_of_widget(document, widget).is_some_and(|(name, _)| name.eq_text(field))
+fn is_widget_of(
+    document: &pdf_syntax::Document,
+    widget: ObjectId,
+    field: &pdf_model::view::QualifiedName,
+) -> bool {
+    pdf_model::view::field_of_widget(document, widget).is_some_and(|(name, _)| name == *field)
 }
 
 /// Says a refused keystroke in place of logging it, and answers whether it did.
@@ -1409,7 +1421,7 @@ fn refused_keystroke(open: &Open, done: &crate::open::Done) -> Option<String> {
         return None;
     };
     let widget = *pdf_model::view::widgets_by_field_name(&open.document)
-        .get(field)?
+        .widgets_of(field)?
         .first()?;
     let object = open.document.get(widget);
     let dictionary = object.as_dict()?;

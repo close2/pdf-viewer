@@ -50,7 +50,7 @@ fn checked(viewer: &Viewer, name: &str) -> bool {
 fn turn_on(viewer: &mut Viewer, name: &str) -> Vec<Event> {
     viewer
         .handle(Command::Edit(Edit::SetField {
-            field: name.to_owned(),
+            field: name.into(),
             value: Entered::Text("On".to_owned()),
         }))
         .collect()

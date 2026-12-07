@@ -11,8 +11,8 @@ use pdf_syntax::{Dictionary, Document, Name, Object, ObjectId};
 use super::field_tree::{Omitted, field_table, widgets_by_field_name};
 use super::pages::NamedPageAppearances;
 use super::{
-    ChosenFile, Entered, Entry, FieldGlyph, FieldName, FieldValue, Imported, Property, ShownValue,
-    ViewState, scripts,
+    ChosenFile, Entered, Entry, FieldAddress, FieldGlyph, FieldName, FieldValue, Imported,
+    Property, QualifiedName, ShownValue, ViewState, scripts,
 };
 use crate::inheritance::Inherited;
 
@@ -254,12 +254,13 @@ impl ViewState {
     /// a script's `readonly` over the file's flag, and an import's Table 249 flags over the
     /// file's (ADRs 1603, 3965). `false` for a name the document has no field for.
     #[must_use]
-    pub fn field_read_only(&self, document: &Document, name: &str) -> bool {
+    pub fn field_read_only(&self, document: &Document, name: impl FieldAddress) -> bool {
+        let name = name.addressed();
         let table = widgets_by_field_name(document);
-        let Some(widgets) = table.get(name) else {
+        let Some(widgets) = table.widgets_of(&name) else {
             return false;
         };
-        let scripted = self.script_read_only(name);
+        let scripted = self.script_read_only_of(&name);
         widgets.iter().any(|widget| {
             // not a repair: a script's override of the read-only flag when one has set it, else
             //   the file's own flag stands; nothing is replaced.
@@ -360,9 +361,16 @@ impl ViewState {
     /// overflowed one widget's rectangle while fitting another's would be a field that is full
     /// and not full at once, and the reading that keeps every widget showing the whole value is
     /// the one that keeps the clause's sentence true of the field.
-    pub fn set_field(&mut self, document: &Document, name: &str, value: &Entered) -> usize {
+    pub fn set_field(
+        &mut self,
+        document: &Document,
+        name: impl FieldAddress,
+        value: &Entered,
+    ) -> usize {
+        let name = name.addressed();
+        let name = &name;
         let table = widgets_by_field_name(document);
-        let Some(widgets) = table.get(name) else {
+        let Some(widgets) = table.widgets_of(name) else {
             return 0;
         };
         // Table 227 bit 1: an interactive processor shall not allow a *user* to change the
@@ -373,7 +381,7 @@ impl ViewState {
         // file's either way (ADR 1603). The flag is a restriction on the reader, so it binds only
         // where the reader's level for it is `on`: the host asks the level before the fill and
         // says through `reach_read_only` whether it was lifted (ADR 4007).
-        let read_only = self.script_read_only(name);
+        let read_only = self.script_read_only_of(name);
         let taking: Vec<ObjectId> = widgets
             .iter()
             .copied()
@@ -507,7 +515,7 @@ impl ViewState {
     fn hold_entered(
         &mut self,
         document: &Document,
-        name: &str,
+        name: &QualifiedName,
         taking: &[ObjectId],
         value: &Entered,
         taken: Option<&str>,
@@ -554,15 +562,21 @@ impl ViewState {
     /// Returns how many widgets took the value, and **zero where the field is not a file-select
     /// control**: the flag is what makes a pathname a value at all, so a field without it takes
     /// nothing here rather than taking the pathname as ordinary text.
-    pub fn choose_file(&mut self, document: &Document, name: &str, chosen: ChosenFile) -> usize {
-        if !is_file_select(document, name) {
+    pub fn choose_file(
+        &mut self,
+        document: &Document,
+        name: impl FieldAddress,
+        chosen: ChosenFile,
+    ) -> usize {
+        let name = name.addressed();
+        if !is_file_select(document, &name) {
             return 0;
         }
-        let applied = self.set_field(document, name, &Entered::Text(chosen.pathname.clone()));
+        let applied = self.set_field(document, &name, &Entered::Text(chosen.pathname.clone()));
         if applied == 0 {
             return 0;
         }
-        self.chosen.insert(name.to_owned(), chosen);
+        self.chosen.insert(name, chosen);
         applied
     }
 
@@ -571,7 +585,10 @@ impl ViewState {
     /// Asked by `crate::submission::compose`, which is the one clause the contents are for.
     #[must_use]
     pub fn chosen_file(&self, name: &str) -> Option<&ChosenFile> {
-        self.chosen.get(name)
+        // not a repair: a name no field was given a file under is the lookup's answer.
+        self.chosen
+            .iter()
+            .find_map(|(key, chosen)| key.eq_text(name).then_some(chosen))
     }
 
     /// What one field's value is *now*, as §12.7.4.3 would lay it out.
@@ -603,9 +620,9 @@ impl ViewState {
     /// bullets back as the next value. [`ShownValue::obscured`] is `true` for exactly that string,
     /// so the exception is something a caller reads rather than something it has to know. ADR 0247.
     #[must_use]
-    pub fn field_value(&self, document: &Document, name: &str) -> Option<ShownValue> {
+    pub fn field_value(&self, document: &Document, name: impl FieldAddress) -> Option<ShownValue> {
         let table = widgets_by_field_name(document);
-        let widget = table.get(name)?.first().copied()?;
+        let widget = table.widgets_of(&name.addressed())?.first().copied()?;
         let object = document.get(widget);
         let dict = object.as_dict()?;
         // The same `Field::read` the appearance takes, so that a host is told what will be drawn
@@ -755,7 +772,7 @@ impl ViewState {
         for widget in widgets {
             self.edited.remove(widget);
         }
-        self.uncommitted.remove(name);
+        self.uncommitted.retain(|key, _| !key.eq_text(name));
         self.recalculate(document, &table);
         widgets.len()
     }
@@ -1103,9 +1120,12 @@ pub(super) fn accepted(document: &Document, widgets: &[ObjectId], value: &str) -
 /// caller owes a person a sentence rather than a silent nothing (trap 5) — `viewer_core` asks
 /// this before it logs the edit.
 #[must_use]
-pub fn is_file_select(document: &Document, name: &str) -> bool {
+pub fn is_file_select(document: &Document, name: impl FieldAddress) -> bool {
     let table = widgets_by_field_name(document);
-    let Some(widget) = table.get(name).and_then(|widgets| widgets.first()) else {
+    let Some(widget) = table
+        .widgets_of(&name.addressed())
+        .and_then(|widgets| widgets.first())
+    else {
         return false;
     };
     document.get(*widget).as_dict().is_some_and(|dict| {
@@ -1264,7 +1284,7 @@ pub fn field_name(document: &Document, qualified: &str) -> FieldName {
     let table = widgets_by_field_name(document);
     let Some((name, widgets)) = table.get_key_value(qualified) else {
         return FieldName {
-            qualified: super::QualifiedName::parse(qualified),
+            qualified: QualifiedName::parse(qualified),
             alternative: None,
         };
     };
@@ -1413,7 +1433,7 @@ pub fn field_at_in_view(
 
 /// The field the last of `widgets` belongs to that §12.7.4.2's tree names.
 fn named(document: &Document, page: &crate::Page, widgets: &[ObjectId]) -> Option<FieldName> {
-    let mut names: BTreeMap<ObjectId, super::QualifiedName> = BTreeMap::new();
+    let mut names: BTreeMap<ObjectId, QualifiedName> = BTreeMap::new();
     // The pointer is over this page, so this page's omitted roots are the ones it can reach.
     for (name, widgets) in field_table(document, Omitted::OnPage(&page.dict)) {
         for widget in widgets {

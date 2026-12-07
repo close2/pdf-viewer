@@ -691,7 +691,7 @@ pub(crate) enum Done {
     /// §12.7.4's value, by the field's fully qualified name.
     SetField {
         /// §12.7.4.2's name.
-        field: String,
+        field: pdf_model::view::QualifiedName,
         /// The value: characters, §12.7.5.4's chosen options, or nothing.
         value: pdf_model::view::Entered,
         /// Whether the reader's level let this fill past Table 227's `ReadOnly`, as it stood when
@@ -708,7 +708,7 @@ pub(crate) enum Done {
     /// accepted value accepted again, a refused one put back again.
     CommitField {
         /// §12.7.4.2's name.
-        field: String,
+        field: pdf_model::view::QualifiedName,
     },
     /// What was typed into a field since its last commit, abandoned: a person pressed Escape,
     /// XFA 3.3 page 402's example of a value "not committed" (ADR 2756).
@@ -717,7 +717,7 @@ pub(crate) enum Done {
     /// [`Done::SetField`] entries, and a replay without this one would put it back.
     AbandonField {
         /// §12.7.4.2's name.
-        field: String,
+        field: pdf_model::view::QualifiedName,
     },
     /// §12.7.5.3's file-select control, filled with the file a person chose.
     ///
@@ -725,7 +725,7 @@ pub(crate) enum Done {
     /// and a redo hold this one file and a replay hands it to `ViewState::choose_file` again.
     ChooseFile {
         /// §12.7.4.2's name.
-        field: String,
+        field: pdf_model::view::QualifiedName,
         /// Table 231 bit 21's "pathname of a file", which is what the field's text becomes.
         pathname: String,
         /// The contents §12.7.6.2 submits.
@@ -806,7 +806,10 @@ pub(crate) enum Done {
 impl Done {
     /// A fill of a field, not yet past any read-only flag: [`crate::Viewer`] marks it so once the
     /// reader's level has let it through (ADR 4007).
-    pub(crate) const fn filled(field: String, value: pdf_model::view::Entered) -> Self {
+    pub(crate) const fn filled(
+        field: pdf_model::view::QualifiedName,
+        value: pdf_model::view::Entered,
+    ) -> Self {
         Self::SetField {
             field,
             value,
@@ -956,7 +959,7 @@ pub(crate) enum Held {
     /// owes.
     OpeningCancelled {
         /// §12.7.4.2's fully qualified name of the field whose list was asked for.
-        field: String,
+        field: pdf_model::view::QualifiedName,
     },
     /// A person's save of an embedded file, asked as §7.6.4.2's extract — `crate::Command::Extract`.
     ///

@@ -214,6 +214,20 @@ impl Form {
         })
     }
 
+    /// The field's two §14.9.3 names, the qualified one as the field tree links it: what
+    /// `quorra_field_name` writes a qualified name from, into the caller's room and without
+    /// making its text (ADR 4933).
+    ///
+    /// # Errors
+    ///
+    /// [`Status::OutOfRange`] where there is no such field.
+    pub fn field_name(&self, field: usize) -> Result<&FieldName, Status> {
+        self.fields
+            .get(field)
+            .map(|entry| &entry.name)
+            .ok_or(Status::OutOfRange)
+    }
+
     /// The index of the field's name's own link among [`Self::links_len`]'s.
     ///
     /// # Errors

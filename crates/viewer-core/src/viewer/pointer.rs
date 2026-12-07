@@ -432,7 +432,7 @@ impl Viewer {
                 && let Some((field, _)) =
                     pdf_model::view::field_of_widget(&open.document, annotation)
             {
-                commit_typed(id, open, &field.to_string(), events);
+                commit_typed(id, open, &field, events);
             }
             // A hybrid form's events are raised at every level: where no script runs, what of
             // them is not a script is still carried out (ADR 2767).
@@ -573,7 +573,9 @@ fn form_focus(
     (left, reached): (Option<ObjectId>, Option<ObjectId>),
     blurred_by: Option<pdf_model::xfa::Exited>,
 ) {
-    if left.is_none() && reached.is_none() {
+    // The events address a field by its name as text, which a document with no form is not
+    // made to write out on every focus change (ADR 4933).
+    if (left.is_none() && reached.is_none()) || !open.view.holds_form(&open.document) {
         return;
     }
     // Each widget's field, with the on value that names an exclusion group's field (ADR 2698):
@@ -632,13 +634,14 @@ enum FormPointer {
 /// annotation that is no field's widget run nothing; a view state with no runner runs no script and
 /// holds the `submit` an event states in a script's place (ADR 2767).
 fn form_pointer(open: &mut Open, widget: ObjectId, event: FormPointer) {
-    if !is_widget(&open.document, widget) {
+    if !is_widget(&open.document, widget) || !open.view.holds_form(&open.document) {
         return;
     }
     let Some((field, widgets)) = pdf_model::view::field_of_widget(&open.document, widget) else {
         return;
     };
-    // The view state takes the field by its name as text.
+    // An XFA form's events take the field by its name as text, made for a document that states
+    // one (ADR 4933).
     let field = field.to_string();
     // A radio button's widget names its exclusion group's field by its on value (ADR 2698).
     let on = pdf_model::form::button_on_value(&open.document, &widgets, widget);

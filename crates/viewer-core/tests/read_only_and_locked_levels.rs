@@ -168,7 +168,7 @@ fn field_value(viewer: &Viewer) -> String {
 fn fill(viewer: &mut Viewer, text: &str) -> Vec<Event> {
     viewer
         .handle(Command::Edit(Edit::SetField {
-            field: "Total".to_owned(),
+            field: "Total".into(),
             value: pdf_model::view::Entered::Text(text.to_owned()),
         }))
         .collect()

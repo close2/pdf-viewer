@@ -110,7 +110,7 @@ fn opened(handed: &Handed) -> Viewer {
 fn set(viewer: &mut Viewer, field: &str, value: Entered) {
     viewer
         .handle(Command::Edit(Edit::SetField {
-            field: field.to_owned(),
+            field: field.into(),
             value,
         }))
         .for_each(drop);

@@ -234,8 +234,9 @@ pub(crate) enum Owed {
         /// What the window says about it.
         words: String,
     },
-    /// A drop-down list granted, by its field's fully qualified name.
-    ListOpens(String),
+    /// A drop-down list granted, by its field's fully qualified name as the field tree links it,
+    /// written out only into a caller's room by `quorra_owed_text` (ADR 4933).
+    ListOpens(pdf_model::view::QualifiedName),
     /// A file for the platform's opener, by its path.
     OpenFile(String),
     /// A URL for the platform's opener.
@@ -284,7 +285,6 @@ impl Owed {
             | Self::Title(text)
             | Self::Question(text)
             | Self::Clipboard(text)
-            | Self::ListOpens(text)
             | Self::OpenFile(text)
             | Self::OpenUri(text)
             | Self::Preferences(text)
@@ -294,6 +294,7 @@ impl Owed {
             | Self::Print { words: text, .. }
             | Self::Archive { words: text, .. } => Some(text),
             Self::ScriptWithdrawn { .. }
+            | Self::ListOpens(_)
             | Self::Repaint(_)
             | Self::Beep
             | Self::Panels
@@ -401,6 +402,24 @@ impl Owing {
     pub fn text(&self, index: usize) -> Result<&str, crate::Status> {
         let record = self.records.get(index).ok_or(crate::Status::OutOfRange)?;
         record.text().ok_or(crate::Status::WrongKind)
+    }
+
+    /// The field a `LIST_OPENS` record names, as the field tree links its name: what
+    /// `quorra_owed_text` writes for that kind, and the reason [`Self::text`] has no text for it
+    /// (ADR 4933).
+    ///
+    /// # Errors
+    ///
+    /// [`Status::OutOfRange`](crate::Status::OutOfRange) past the end, and
+    /// [`Status::WrongKind`](crate::Status::WrongKind) for any other kind.
+    pub fn field_name(
+        &self,
+        index: usize,
+    ) -> Result<&pdf_model::view::QualifiedName, crate::Status> {
+        match self.records.get(index).ok_or(crate::Status::OutOfRange)? {
+            Owed::ListOpens(name) => Ok(name),
+            _ => Err(crate::Status::WrongKind),
+        }
     }
 
     /// The document the record at `index` is about: §7.6.4.1's prompt's, or a script's.

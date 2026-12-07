@@ -290,7 +290,11 @@ impl ViewState {
     /// `change` event reads them as `$event.fullText` and `$event.keyDown` and its `full` event
     /// fires where the field is full (XFA 3.3 pages 391, 402 and 406; ADRs 2732, 2783). `None`
     /// forgets the field: a choice or a clear is whole when it is made and no typing is under way.
-    pub(in crate::view) fn hold_typing(&mut self, name: &str, typed: Option<(&str, bool)>) {
+    pub(in crate::view) fn hold_typing(
+        &mut self,
+        name: &crate::view::QualifiedName,
+        typed: Option<(&str, bool)>,
+    ) {
         let Some((whole, full)) = typed else {
             self.scripting.form_typing.remove(name);
             return;
@@ -303,7 +307,7 @@ impl ViewState {
         if let Some(held) = self.scripting.form_typing.get_mut(name) {
             *held = typing;
         } else if self.scripting.form_typing.len() < MAX_ENTERED_FIELDS {
-            self.scripting.form_typing.insert(name.to_owned(), typing);
+            self.scripting.form_typing.insert(name.clone(), typing);
         }
     }
 
@@ -362,9 +366,15 @@ impl ViewState {
     pub fn activate_form_on_selection(
         &mut self,
         document: &Document,
-        field: &str,
+        field: impl crate::view::FieldAddress,
         committed: Option<crate::view::CommitKey>,
     ) -> bool {
+        if !matches!(self.held_form(document), Held::Resource(_)) {
+            return false;
+        }
+        // XFA's SOM addresses the field by its text, made here for a document that holds a form.
+        let field = field.addressed().to_string();
+        let field = field.as_str();
         if !self.form_choice_list(document, field) {
             return false;
         }
@@ -383,14 +393,27 @@ impl ViewState {
     /// (pages 392–393). A host calls it before the commit of the next selection; a field whose
     /// own `exit` has not fired since the focus reached it runs nothing, since its `enter` is
     /// unpaired. Answers whether a value changed (ADR 2707).
-    pub fn activate_form_before_selection(&mut self, document: &Document, field: &str) -> bool {
-        if self.scripting.form_selected.as_deref() != Some(field) {
+    pub fn activate_form_before_selection(
+        &mut self,
+        document: &Document,
+        field: impl crate::view::FieldAddress,
+    ) -> bool {
+        let field = field.addressed();
+        if !self
+            .scripting
+            .form_selected
+            .as_deref()
+            .is_some_and(|selected| field.eq_text(selected))
+        {
             return false;
         }
-        self.scripting.form_selected = None;
+        // The selection held is the field's name as text, which XFA's SOM addresses it by.
+        let Some(selected) = self.scripting.form_selected.take() else {
+            return false;
+        };
         self.activate_form(
             document,
-            Raised::Action(Stimulus::Reentered { field }),
+            Raised::Action(Stimulus::Reentered { field: &selected }),
             Instant::now(),
         )
     }
@@ -408,7 +431,17 @@ impl ViewState {
     /// reader's own filling-in, so the caller asks its level with
     /// `crate::restriction::Restriction::OpeningCancelled` against
     /// `crate::restriction::Operation::FillInForm` (ADR 2791).
-    pub fn activate_form_before_opening(&mut self, document: &Document, field: &str) -> FormAction {
+    pub fn activate_form_before_opening(
+        &mut self,
+        document: &Document,
+        field: impl crate::view::FieldAddress,
+    ) -> FormAction {
+        if !matches!(self.held_form(document), Held::Resource(_)) {
+            return FormAction::default();
+        }
+        // XFA's SOM addresses the field by its text, made here for a document that holds a form.
+        let field = field.addressed().to_string();
+        let field = field.as_str();
         if !self.form_drop_down(document, field) {
             return FormAction::default();
         }
@@ -424,7 +457,17 @@ impl ViewState {
     /// that any cleanup code is executed". A host calls it once the list is shown or could not be,
     /// and after an opening the reader's level declined, page 400's cleanup of the `preOpen` that
     /// fired. Answers whether a value changed (ADR 2791).
-    pub fn activate_form_after_opening(&mut self, document: &Document, field: &str) -> bool {
+    pub fn activate_form_after_opening(
+        &mut self,
+        document: &Document,
+        field: impl crate::view::FieldAddress,
+    ) -> bool {
+        if !matches!(self.held_form(document), Held::Resource(_)) {
+            return false;
+        }
+        // XFA's SOM addresses the field by its text, made here for a document that holds a form.
+        let field = field.addressed().to_string();
+        let field = field.as_str();
         if !self.form_drop_down(document, field) {
             return false;
         }
@@ -759,6 +802,14 @@ impl ViewState {
         matches!(self.held_form(document), Held::Resource(resource) if resource.drops_down(field))
     }
 
+    /// Whether the document states an XFA form this view reads, run or refused: what a commit, a
+    /// focus change or a pointer event asks before activating the form, whose events address a
+    /// field by its name as text, so that a field of a document with none is not written out for
+    /// it (ADR 4933).
+    pub fn holds_form(&mut self, document: &Document) -> bool {
+        !matches!(self.held_form(document), Held::Nothing)
+    }
+
     fn held_form(&mut self, document: &Document) -> &Held {
         self.scripting.form.0.get_or_insert_with(|| {
             let Some(stated) = crate::xfa::stated(document).filter(|stated| stated.resource) else {
@@ -829,7 +880,11 @@ impl ViewState {
             Raised::Entry { name, before } => (
                 vec![name.to_owned()],
                 vec![before.map(str::to_owned)],
-                vec![self.scripting.form_typing.remove(name)],
+                vec![
+                    self.scripting
+                        .form_typing
+                        .remove(&crate::view::QualifiedName::parse(name)),
+                ],
             ),
             _ => (Vec::new(), Vec::new(), Vec::new()),
         };

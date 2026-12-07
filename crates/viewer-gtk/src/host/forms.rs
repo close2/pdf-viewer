@@ -7,6 +7,7 @@ use gtk4::prelude::*;
 use viewer_core::{Answer, Command, Entered, FormField, Query};
 
 use crate::controls::{FieldChange, Placed};
+use pdf_model::view::QualifiedName;
 use viewer_host::ControlFit;
 use viewer_host::trace::Topic;
 
@@ -19,7 +20,7 @@ impl Host {
     /// A drop-down's popover became visible (ADR 2791): the display the core granted, which runs
     /// XFA 3.3 page 392's `postOpen`, or a person asking for the list, which is taken down again
     /// and asked for, so that the list is displayed after its `preOpen` and not before.
-    pub(super) fn list_shown(&mut self, field: String) {
+    pub(super) fn list_shown(&mut self, field: QualifiedName) {
         if self
             .list_granted
             .take_if(|granted| *granted == field)
@@ -35,10 +36,10 @@ impl Host {
     }
 
     /// The popover of the drop-down control placed for `field`, where one is.
-    pub(super) fn list_popover(&self, field: &str) -> Option<gtk4::Popover> {
+    pub(super) fn list_popover(&self, field: &QualifiedName) -> Option<gtk4::Popover> {
         self.placed
             .iter()
-            .find(|placed| placed.key.0 == field)
+            .find(|placed| placed.key.0 == *field)
             .and_then(|placed| controls::descendant_popover(&placed.widget))
     }
 
@@ -176,23 +177,23 @@ impl Host {
     }
 
     /// The control placed for `field`, where one is.
-    fn control_of(&self, field: &str) -> Option<viewer_host::ControlKind> {
+    fn control_of(&self, field: &QualifiedName) -> Option<viewer_host::ControlKind> {
         self.placed
             .iter()
-            .find(|placed| placed.key.0 == field)
+            .find(|placed| placed.key.0 == *field)
             .map(|placed| placed.kind.clone())
     }
 
     /// What a control does when a person changes it.
     ///
-    /// A change names its field by the field tree's link, and the name's text is made here, where
-    /// the command the change addresses is sent: one name for each thing a person did (ADR 4762).
+    /// A change names its field by the field tree's link, and the command it sends carries that
+    /// link on to the core, so that no name's text is made for anything a person did (ADRs 4762,
+    /// 4933).
     fn field_sink(&self) -> Rc<dyn Fn(FieldChange)> {
         let me = self.me.clone();
         Rc::new(move |change| {
             with(&me, |host| match change {
                 FieldChange::Set { field, value } => {
-                    let field = field.to_string();
                     if let Entered::Chosen(chosen) = &value {
                         host.state.trace.say(
                             Topic::Panel,
@@ -209,7 +210,6 @@ impl Host {
                     host.dispatch(Command::Edit(edit));
                 }
                 FieldChange::Commit { field, enter } => {
-                    let field = field.to_string();
                     let by = if enter {
                         viewer_core::Committing::Enter
                     } else {
@@ -237,9 +237,8 @@ impl Host {
                 // The field shows what it showed before the typing began, and the keyboard goes
                 // back to the page as Enter's does; the control losing it then commits nothing,
                 // since nothing typed is left (ADR 2756).
-                FieldChange::ListShown { field } => host.list_shown(field.to_string()),
+                FieldChange::ListShown { field } => host.list_shown(field),
                 FieldChange::Cancel { field } => {
-                    let field = field.to_string();
                     host.typed_paths.cancel(&field);
                     host.dispatch(Command::CancelField { field });
                     let page = host.ui.page_area.clone();

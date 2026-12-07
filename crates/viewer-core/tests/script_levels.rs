@@ -148,12 +148,12 @@ fn opened(scripting: Scripting) -> Viewer {
 fn entered(viewer: &mut Viewer, field: &str, text: &str) -> Vec<Event> {
     let mut events: Vec<Event> = viewer
         .handle(Command::Edit(Edit::SetField {
-            field: field.to_owned(),
+            field: field.into(),
             value: Entered::Text(text.to_owned()),
         }))
         .collect();
     events.extend(viewer.handle(Command::CommitField {
-        field: field.to_owned(),
+        field: field.into(),
         by: Committing::Unstated,
     }));
     events

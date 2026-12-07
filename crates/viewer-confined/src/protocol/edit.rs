@@ -14,7 +14,8 @@ pub(super) fn encode_edit(writer: &mut Writer, edit: &Edit) {
         // §12.7.5.4's three shapes: a value is cleared, a string, or several chosen indices,
         // because Table 233 bit 22's list box chooses several. ADR 0248.
         Edit::SetField { field, value } => {
-            writer.u8(0).str(field);
+            writer.u8(0);
+            super::panels::encode_qualified(writer, field);
             match value {
                 Entered::Cleared => {
                     writer.u8(0);
@@ -98,9 +99,9 @@ pub(super) fn encode_edit(writer: &mut Writer, edit: &Edit) {
             bytes,
             mime,
         } => {
+            writer.u8(6);
+            super::panels::encode_qualified(writer, field);
             writer
-                .u8(6)
-                .str(field)
                 .str(pathname)
                 .bytes(bytes.bytes())
                 .option_str(mime.as_deref());
@@ -116,7 +117,7 @@ pub(super) fn decode_edit(reader: &mut Reader<'_>) -> Result<Edit, ProtocolError
     let what = "an edit";
     Ok(match reader.u8(what)? {
         0 => Edit::SetField {
-            field: reader.string("a field name")?,
+            field: super::panels::decode_qualified(reader)?,
             value: {
                 let what = "a field value";
                 match reader.u8(what)? {
@@ -189,7 +190,7 @@ pub(super) fn decode_edit(reader: &mut Reader<'_>) -> Result<Edit, ProtocolError
             name: reader.string("an attachment's name")?,
         },
         6 => Edit::ChooseFile {
-            field: reader.string("a field name")?,
+            field: super::panels::decode_qualified(reader)?,
             pathname: reader.string("a chosen file's pathname")?,
             bytes: reader.owned_bytes("a chosen file")?.into(),
             mime: reader.option_string("a chosen file's media type")?,

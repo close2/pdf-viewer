@@ -2712,6 +2712,24 @@ pub(super) fn encode_name_links<'a>(
     places
 }
 
+/// Writes one field's name as [`encode_name_links`] writes a page's, followed by its place: what a
+/// command, an event or an answer naming a single field carries, so that the name of a field deep
+/// in a chain whose partial names share one string crosses as that string once and a link a level
+/// rather than as its text (ADR 4933).
+pub(super) fn encode_qualified(writer: &mut Writer, name: &QualifiedName) {
+    let places = encode_name_links(writer, std::iter::once(name));
+    // not a repair: one name placed answers one place, so the default is never taken.
+    writer.usize(places.first().copied().unwrap_or_default());
+}
+
+/// Reads [`encode_qualified`]'s name back, refusing a place outside its own table.
+pub(super) fn decode_qualified(reader: &mut Reader<'_>) -> Result<QualifiedName, ProtocolError> {
+    let names = decode_name_links(reader)?;
+    names
+        .name(reader.usize("a field's name link")?)
+        .map_err(unwritten)
+}
+
 /// Reads [`encode_name_links`]' table back, each link from links already read.
 pub(super) fn decode_name_links(reader: &mut Reader<'_>) -> Result<NameLinksReader, ProtocolError> {
     let partials = reader.list("a field name's partial names", |reader| {

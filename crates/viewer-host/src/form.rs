@@ -26,7 +26,7 @@
 //! element rather than a control (ADR 0425).
 
 use pdf_model::form::{ChoiceControl, Control, TextControl};
-use pdf_model::view::FieldName;
+use pdf_model::view::{FieldAddress, FieldName, QualifiedName};
 use viewer_core::{Answer, Query, Viewer};
 
 /// Which platform control a field is.
@@ -252,7 +252,7 @@ fn entry_of(text: TextControl) -> ControlKind {
 /// instead of committing it.
 pub fn commit_of(
     control: Option<&ControlKind>,
-    field: &str,
+    field: impl FieldAddress,
     pathname: &str,
 ) -> Result<Option<viewer_core::Edit>, String> {
     // Table 231 bit 21 is asked through `may_choose_file` rather than matched here, so that the
@@ -263,7 +263,7 @@ pub fn commit_of(
     }
     let bytes = crate::policy::read_chosen(pathname)?;
     Ok(Some(viewer_core::Edit::ChooseFile {
-        field: field.to_owned(),
+        field: field.addressed(),
         pathname: pathname.to_owned(),
         bytes: bytes.into(),
         // Table 44's `/Subtype` is what an embedded file states and a path on a filesystem
@@ -282,7 +282,7 @@ pub fn commit_of(
 /// moment ADR 1216 names, and the three windows cannot come to keep it three ways (ADR 3041).
 #[derive(Debug, Default)]
 pub struct TypedPaths {
-    typed: std::collections::BTreeMap<String, String>,
+    typed: std::collections::BTreeMap<QualifiedName, String>,
 }
 
 /// What a window sends when a person finishes with a control: [`TypedPaths::commit`]'s answer.
@@ -306,23 +306,21 @@ impl TypedPaths {
     pub fn typed(
         &mut self,
         control: Option<&ControlKind>,
-        field: &str,
+        field: impl FieldAddress,
         value: viewer_core::Entered,
     ) -> viewer_core::Edit {
+        let field = field.addressed();
         if crate::policy::may_choose_file(control).is_ok() {
             match &value {
                 viewer_core::Entered::Text(path) => {
-                    self.typed.insert(field.to_owned(), path.clone());
+                    self.typed.insert(field.clone(), path.clone());
                 }
                 _ => {
-                    self.typed.remove(field);
+                    self.typed.remove(&field);
                 }
             }
         }
-        viewer_core::Edit::SetField {
-            field: field.to_owned(),
-            value,
-        }
+        viewer_core::Edit::SetField { field, value }
     }
 
     /// A person finished with the control: the file its typed path names, read once, then the
@@ -333,20 +331,21 @@ impl TypedPaths {
     pub fn commit(
         &mut self,
         control: Option<&ControlKind>,
-        field: &str,
+        field: impl FieldAddress,
         by: viewer_core::Committing,
     ) -> Commit {
+        let field = field.addressed();
         let commit = viewer_core::Command::CommitField {
-            field: field.to_owned(),
+            field: field.clone(),
             by,
         };
-        let Some(path) = self.typed.remove(field) else {
+        let Some(path) = self.typed.remove(&field) else {
             return Commit {
                 commands: vec![commit],
                 refusal: None,
             };
         };
-        match commit_of(control, field, &path) {
+        match commit_of(control, &field, &path) {
             Ok(chosen) => Commit {
                 commands: chosen
                     .map(viewer_core::Command::Edit)
@@ -356,17 +355,15 @@ impl TypedPaths {
                 refusal: None,
             },
             Err(refusal) => Commit {
-                commands: vec![viewer_core::Command::CancelField {
-                    field: field.to_owned(),
-                }],
+                commands: vec![viewer_core::Command::CancelField { field }],
                 refusal: Some(refusal),
             },
         }
     }
 
     /// Escape: what was typed is abandoned, and with it the path it spelled (ADR 2756).
-    pub fn cancel(&mut self, field: &str) {
-        self.typed.remove(field);
+    pub fn cancel(&mut self, field: impl FieldAddress) {
+        self.typed.remove(&field.addressed());
     }
 }
 

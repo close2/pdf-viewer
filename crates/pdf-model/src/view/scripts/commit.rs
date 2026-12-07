@@ -1,5 +1,7 @@
 //! Field commits, validation refusal and restoration of the value held before typing.
 
+use crate::view::{FieldAddress, QualifiedName};
+
 use super::{
     Before, CommitKey, Committed, Document, Keyed, Keystroke, ObjectId, ScriptEvent, ScriptSite,
     Site, Trigger, ViewState, site,
@@ -24,7 +26,7 @@ impl ViewState {
     /// A script that is not one call of the library, with no runner supplied, is not run and is
     /// reported in [`Self::script_reports`]; the value stands, because a validation nobody ran
     /// refused nothing.
-    pub fn commit_field(&mut self, document: &Document, name: &str) -> Committed {
+    pub fn commit_field(&mut self, document: &Document, name: impl FieldAddress) -> Committed {
         self.commit_field_by(document, name, CommitKey::Enter)
     }
 
@@ -36,8 +38,8 @@ impl ViewState {
     /// the example of a value "not committed" (ADR 2756). Nothing is committed, so neither the
     /// keystroke's commit form nor the field's validation runs; the one-call calculations a
     /// keystroke ran are run again over the value put back, as a refused commit's are.
-    pub fn abandon_typing(&mut self, document: &Document, name: &str) -> bool {
-        let Some(before) = self.uncommitted.remove(name) else {
+    pub fn abandon_typing(&mut self, document: &Document, name: impl FieldAddress) -> bool {
+        let Some(before) = self.uncommitted.remove(&name.addressed()) else {
             return false;
         };
         let table = crate::view::widgets_by_field_name(document);
@@ -61,12 +63,18 @@ impl ViewState {
     pub fn commit_field_by(
         &mut self,
         document: &Document,
-        name: &str,
+        name: impl FieldAddress,
         key: CommitKey,
     ) -> Committed {
-        let Some(before) = self.uncommitted.remove(name) else {
+        let qualified = name.addressed();
+        let Some(before) = self.uncommitted.remove(&qualified) else {
             return Committed::Nothing;
         };
+        // A script and a report address the field by its text (Adobe's `event.target.name`, XFA's
+        // SOM), so the text is made the first time one of them runs, and a commit of a field no
+        // script reads makes none: on review 2496's B01 chain one name is 256 MiB (ADR 4933).
+        let made = std::cell::OnceCell::new();
+        let name_text = || made.get_or_init(|| qualified.to_string()).as_str();
         let widgets: Vec<ObjectId> = before.iter().map(|(widget, _)| *widget).collect();
         let previous = before.first().and_then(|(_, was)| was.shown.clone());
         let Some(first) = widgets.first().copied() else {
@@ -83,6 +91,7 @@ impl ViewState {
 
         match site::of_widget(document, &widget, Trigger::Keystroke) {
             Site::Library(call) => {
+                let name = name_text();
                 let at = text.len();
                 let event = Keystroke {
                     value: &text,
@@ -120,6 +129,7 @@ impl ViewState {
                 }
             }
             Site::NotRun(sentence) => {
+                let name = name_text();
                 let at = text.len();
                 let event = ScriptEvent {
                     value: &text,
@@ -152,22 +162,26 @@ impl ViewState {
         }
 
         match site::of_widget(document, &widget, Trigger::Validate) {
-            Site::Library(call) => match call.validate(&text) {
-                Ok(Some(message)) => {
-                    return self.refuse_commit(
-                        document,
-                        &table,
-                        before,
-                        format!("{name}: {message}"),
-                    );
+            Site::Library(call) => {
+                let name = name_text();
+                match call.validate(&text) {
+                    Ok(Some(message)) => {
+                        return self.refuse_commit(
+                            document,
+                            &table,
+                            before,
+                            format!("{name}: {message}"),
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(refusal) => self.report(format!(
+                        "{name}: the field's validate script {} did not run: {refusal}",
+                        call.function.name()
+                    )),
                 }
-                Ok(None) => {}
-                Err(refusal) => self.report(format!(
-                    "{name}: the field's validate script {} did not run: {refusal}",
-                    call.function.name()
-                )),
-            },
+            }
             Site::NotRun(sentence) => {
+                let name = name_text();
                 // Adobe's "event properties" says both that a validate event does not listen to
                 // `rc` and that setting it false invalidates the value; the second is the sentence
                 // with an effect, and RFC 0008 section 6.5 takes it (ADR 1603). A value the script
@@ -203,9 +217,11 @@ impl ViewState {
         }
 
         // XFA 3.3 page 379: a person's entry activates the calculations that depend on it.
-        let _ = self.activate_form_on_entry(document, name, previous.as_deref());
-        self.recalculate_scripts(document, &table, name);
-        self.scripting.committing = Some((name.to_owned(), key));
+        if self.holds_form(document) {
+            let _ = self.activate_form_on_entry(document, name_text(), previous.as_deref());
+        }
+        self.recalculate_scripts(document, &table, &qualified);
+        self.scripting.committing = Some((qualified.clone(), key));
         self.refresh_formatted(document, &table);
         self.scripting.committing = None;
         Committed::Accepted
@@ -229,7 +245,7 @@ impl ViewState {
     pub(in crate::view) fn begin_typing(
         &mut self,
         document: &Document,
-        name: &str,
+        name: &QualifiedName,
         widgets: &[ObjectId],
     ) {
         if self.uncommitted.contains_key(name) {
@@ -249,7 +265,7 @@ impl ViewState {
                 )
             })
             .collect();
-        self.uncommitted.insert(name.to_owned(), before);
+        self.uncommitted.insert(name.clone(), before);
     }
 
     /// Puts back what each widget showed before typing began.

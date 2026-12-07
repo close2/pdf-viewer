@@ -290,7 +290,10 @@ impl Open {
     /// that did nothing would be an undo step over nothing. The view is committed in place rather
     /// than through [`Self::commit`]'s replay, because the entry's outcome is the one a replay
     /// would reach and the log up to the cursor is already applied.
-    pub(crate) fn commit_field(&mut self, field: &str) -> Option<pdf_model::view::Committed> {
+    pub(crate) fn commit_field(
+        &mut self,
+        field: &pdf_model::view::QualifiedName,
+    ) -> Option<pdf_model::view::Committed> {
         let committed = self.view.commit_field(&self.document, field);
         if committed == pdf_model::view::Committed::Nothing {
             return None;
@@ -307,7 +310,7 @@ impl Open {
 
     /// Abandons what was typed into one field since its last commit, and logs it where there was
     /// anything to abandon, answering whether there was (ADR 2756).
-    pub(crate) fn abandon_field(&mut self, field: &str) -> bool {
+    pub(crate) fn abandon_field(&mut self, field: &pdf_model::view::QualifiedName) -> bool {
         if !self.view.abandon_typing(&self.document, field) {
             return false;
         }

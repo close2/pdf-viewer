@@ -51,9 +51,9 @@ impl ViewState {
         &mut self,
         document: &Document,
         table: &crate::view::FieldTable,
-        source: &str,
+        source: impl crate::view::FieldAddress,
     ) {
-        self.walk_calculations(document, table, Some(source));
+        self.walk_calculations(document, table, Some(&source.addressed()));
     }
 
     /// The walk itself: `source` is `None` after a keystroke and the changed field after a commit.
@@ -61,7 +61,7 @@ impl ViewState {
         &mut self,
         document: &Document,
         table: &crate::view::FieldTable,
-        source: Option<&str>,
+        source: Option<&crate::view::QualifiedName>,
     ) {
         // Adobe's "Doc properties" page: while `calculate` is false, no calculation is performed
         // for the document — `calculateNow` among them (ADR 1724).
@@ -103,6 +103,9 @@ impl ViewState {
                         if widgets.iter().any(|widget| self.is_editing(*widget)) {
                             continue;
                         }
+                        // `event.source` is the changed field's name as text, made for a field
+                        // whose calculation runs (ADR 4933).
+                        let source = source.to_string();
                         // not a repair: a field stating no value reads to a script as the empty
                         //   text, the value it holds before anything is entered (Table 226's
                         //   `/V` is optional).
@@ -118,7 +121,7 @@ impl ViewState {
                                 ScriptEvent {
                                     script,
                                     value: &value,
-                                    source,
+                                    source: &source,
                                     ..ScriptEvent::at(ScriptSite::Field(Trigger::Calculate), &name)
                                 },
                             )

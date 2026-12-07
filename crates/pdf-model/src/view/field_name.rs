@@ -318,6 +318,36 @@ impl From<String> for QualifiedName {
     }
 }
 
+/// What a call that addresses one field is given to name it: §12.7.4.2's fully qualified name as
+/// text, split at each PERIOD as [`QualifiedName::parse`] splits it, or a name a field tree holds,
+/// its links shared.
+///
+/// Both, because a host holding the name an answer gave it hands that name back and is not made
+/// to write it out — on review 2496's B01 chain one name is 256 MiB of text — while a script, a
+/// test or a person types a name as text (ADR 4933).
+pub trait FieldAddress {
+    /// The name this addresses.
+    fn addressed(self) -> QualifiedName;
+}
+
+impl<T: AsRef<str>> FieldAddress for T {
+    fn addressed(self) -> QualifiedName {
+        QualifiedName::parse(self.as_ref())
+    }
+}
+
+impl FieldAddress for QualifiedName {
+    fn addressed(self) -> QualifiedName {
+        self
+    }
+}
+
+impl FieldAddress for &QualifiedName {
+    fn addressed(self) -> QualifiedName {
+        self.clone()
+    }
+}
+
 impl fmt::Display for QualifiedName {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (index, partial) in self.partials().into_iter().enumerate() {

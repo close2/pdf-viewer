@@ -4,6 +4,7 @@ use super::Session;
 use crate::events::Events;
 use crate::shapes::Quads;
 use crate::status::Status;
+use pdf_model::view::FieldAddress;
 use viewer_core::{Answer, Command, Edit, Query};
 
 impl Session {
@@ -48,16 +49,15 @@ impl Session {
             .ok_or(Status::NoAnswer)
     }
 
-    /// What the field at a point is called: §12.7.4.2's qualified name and §14.9.3's shown one.
+    /// What the field at a point is called: §12.7.4.2's qualified name and §14.9.3's shown one,
+    /// the first as the field tree's link, written out only into a caller's room (ADR 4933).
     ///
     /// # Errors
     ///
     /// [`Status::NoAnswer`] where no field is there.
-    pub fn field_at(&self, at: (f32, f32)) -> Result<(String, String), Status> {
+    pub fn field_at(&self, at: (f32, f32)) -> Result<pdf_model::view::FieldName, Status> {
         match self.viewer.query(Query::FieldAt(at)) {
-            Answer::Field { name, .. } => {
-                Ok((name.qualified.to_string(), name.shown().into_owned()))
-            }
+            Answer::Field { name, .. } => Ok(name),
             _ => Err(Status::NoAnswer),
         }
     }
@@ -117,8 +117,15 @@ impl Session {
 
     /// §12.7.4: put a value into a field, by the name §12.7.4.2 gives it.
     #[must_use]
-    pub fn set_field(&mut self, field: String, value: pdf_model::view::Entered) -> Events {
-        self.handle(Command::Edit(Edit::SetField { field, value }))
+    pub fn set_field(
+        &mut self,
+        field: impl FieldAddress,
+        value: pdf_model::view::Entered,
+    ) -> Events {
+        self.handle(Command::Edit(Edit::SetField {
+            field: field.addressed(),
+            value,
+        }))
     }
 
     /// §12.5.6.10: mark up what is selected, in one of the clause's four ways.
@@ -242,18 +249,18 @@ impl Session {
     /// §12.7.4.3: the caller's own control lost the keyboard, or Enter in a single-line field
     /// where the caller does not say which.
     #[must_use]
-    pub fn commit_field(&mut self, field: String) -> Events {
+    pub fn commit_field(&mut self, field: impl FieldAddress) -> Events {
         self.handle(Command::CommitField {
-            field,
+            field: field.addressed(),
             by: viewer_core::Committing::Unstated,
         })
     }
 
     /// §12.7.4.3's commit, made by Enter, which XFA 3.3 page 402 numbers (ADR 2755).
     #[must_use]
-    pub fn commit_field_on_enter(&mut self, field: String) -> Events {
+    pub fn commit_field_on_enter(&mut self, field: impl FieldAddress) -> Events {
         self.handle(Command::CommitField {
-            field,
+            field: field.addressed(),
             by: viewer_core::Committing::Enter,
         })
     }
@@ -261,21 +268,27 @@ impl Session {
     /// Escape in the caller's own control: what was typed into the field is abandoned, XFA 3.3
     /// page 402's example of a value "not committed" (ADR 2756).
     #[must_use]
-    pub fn cancel_field(&mut self, field: String) -> Events {
-        self.handle(Command::CancelField { field })
+    pub fn cancel_field(&mut self, field: impl FieldAddress) -> Events {
+        self.handle(Command::CancelField {
+            field: field.addressed(),
+        })
     }
 
     /// A person asked for a choice field's drop-down list: a hybrid form's `preOpen`, and the
     /// grant, `QUORRA_EVENT_LIST_OPENS` (XFA 3.3 page 392; ADR 2791).
     #[must_use]
-    pub fn opening_list(&mut self, field: String) -> Events {
-        self.handle(Command::OpeningList { field })
+    pub fn opening_list(&mut self, field: impl FieldAddress) -> Events {
+        self.handle(Command::OpeningList {
+            field: field.addressed(),
+        })
     }
 
     /// The list granted is shown, or could not be: a hybrid form's `postOpen` (XFA 3.3 page 392;
     /// ADR 2791).
     #[must_use]
-    pub fn opened_list(&mut self, field: String) -> Events {
-        self.handle(Command::OpenedList { field })
+    pub fn opened_list(&mut self, field: impl FieldAddress) -> Events {
+        self.handle(Command::OpenedList {
+            field: field.addressed(),
+        })
     }
 }

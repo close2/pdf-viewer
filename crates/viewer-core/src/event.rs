@@ -488,7 +488,7 @@ pub enum Event {
         /// Which document.
         document: DocumentId,
         /// §12.7.4.2's fully qualified name of the choice field whose list to display.
-        field: String,
+        field: pdf_model::view::QualifiedName,
     },
     /// [`crate::Command::Print`] went ahead: the document is interpreted for paper until
     /// [`crate::Printing::Finish`].

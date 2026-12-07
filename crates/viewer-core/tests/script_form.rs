@@ -270,12 +270,12 @@ fn enter(viewer: &mut Viewer, short: &str, text: &str) -> Vec<Event> {
     let field = format!("form1[0].{short}[0]");
     let mut events: Vec<Event> = viewer
         .handle(Command::Edit(Edit::SetField {
-            field: field.clone(),
+            field: field.clone().into(),
             value: Entered::Text(text.to_owned()),
         }))
         .collect();
     events.extend(viewer.handle(Command::CommitField {
-        field,
+        field: field.into(),
         by: Committing::Unstated,
     }));
     events
@@ -593,7 +593,7 @@ fn a_fields_events_read_the_keys_a_host_said_it_held() {
             .for_each(drop);
         viewer
             .handle(Command::Edit(Edit::SetField {
-                field: field.clone(),
+                field: field.clone().into(),
                 value: Entered::Text("7".to_owned()),
             }))
             .for_each(drop);
@@ -602,7 +602,7 @@ fn a_fields_events_read_the_keys_a_host_said_it_held() {
             .for_each(drop);
         viewer
             .handle(Command::CommitField {
-                field: field.clone(),
+                field: field.clone().into(),
                 by: Committing::Unstated,
             })
             .for_each(drop);
@@ -1618,13 +1618,13 @@ fn enter_in_a_focused_choice_list_is_commit_key_2_to_its_exit() {
     let commit = |viewer: &mut Viewer, text: &str, by| {
         viewer
             .handle(Command::Edit(Edit::SetField {
-                field: units.clone(),
+                field: units.clone().into(),
                 value: Entered::Text(text.to_owned()),
             }))
             .for_each(drop);
         viewer
             .handle(Command::CommitField {
-                field: units.clone(),
+                field: units.clone().into(),
                 by,
             })
             .for_each(drop);
@@ -1665,7 +1665,7 @@ fn escape_in_a_focused_field_abandons_the_typing_and_its_exit_reads_commit_key_0
     let typed = |viewer: &mut Viewer| {
         viewer
             .handle(Command::Edit(Edit::SetField {
-                field: units.clone(),
+                field: units.clone().into(),
                 value: Entered::Text("7".to_owned()),
             }))
             .for_each(drop);
@@ -1674,7 +1674,7 @@ fn escape_in_a_focused_field_abandons_the_typing_and_its_exit_reads_commit_key_0
     typed(&mut viewer);
     viewer
         .handle(Command::CancelField {
-            field: units.clone(),
+            field: units.clone().into(),
         })
         .for_each(drop);
     assert_eq!(value(&viewer, "Units"), "", "the typing is abandoned");
@@ -1685,7 +1685,7 @@ fn escape_in_a_focused_field_abandons_the_typing_and_its_exit_reads_commit_key_0
     typed(&mut viewer);
     viewer
         .handle(Command::CancelField {
-            field: units.clone(),
+            field: units.clone().into(),
         })
         .for_each(drop);
     assert_eq!(value(&viewer, "Units"), "", "the typing is abandoned");
@@ -1763,7 +1763,7 @@ fn list_asked_under(level: RestrictionLevel, pre_open: &str) -> (Viewer, Vec<Eve
     viewer.handle(Command::Presented).for_each(drop);
     let events = viewer
         .handle(Command::OpeningList {
-            field: "form1[0].Units[0]".to_owned(),
+            field: "form1[0].Units[0]".into(),
         })
         .collect();
     (viewer, events)
@@ -1788,7 +1788,7 @@ fn a_drop_down_lists_opening_runs_pre_open_before_the_grant_and_post_open_after_
         viewer.handle(Command::Presented).for_each(drop);
         let asked: Vec<Event> = viewer
             .handle(Command::OpeningList {
-                field: "form1[0].Units[0]".to_owned(),
+                field: "form1[0].Units[0]".into(),
             })
             .collect();
         assert!(list_opens(&asked), "the list is granted");
@@ -1799,7 +1799,7 @@ fn a_drop_down_lists_opening_runs_pre_open_before_the_grant_and_post_open_after_
         );
         viewer
             .handle(Command::OpenedList {
-                field: "form1[0].Units[0]".to_owned(),
+                field: "form1[0].Units[0]".into(),
             })
             .for_each(drop);
         assert_eq!(

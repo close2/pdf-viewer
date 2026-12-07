@@ -82,7 +82,7 @@ fn a_typed_path_is_read_once_when_the_field_is_committed() {
             FieldChange::Set { field, value } => {
                 sent.push(viewer_core::Command::Edit(paths.typed(
                     Some(&kind),
-                    &field.to_string(),
+                    &field,
                     value,
                 )));
             }
@@ -92,7 +92,7 @@ fn a_typed_path_is_read_once_when_the_field_is_committed() {
                 } else {
                     viewer_core::Committing::Unstated
                 };
-                let commit = paths.commit(Some(&kind), &field.to_string(), by);
+                let commit = paths.commit(Some(&kind), &field, by);
                 assert_eq!(commit.refusal, None);
                 sent.extend(commit.commands);
             }

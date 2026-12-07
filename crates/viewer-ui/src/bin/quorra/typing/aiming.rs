@@ -115,7 +115,7 @@ impl App {
             .rev()
             .find(|widget| viewer_host::covers(widget.quad, at))?;
         Some(Pressed {
-            field: qualified.to_string(),
+            field: qualified,
             annotation: widget.annotation,
             kind: control_kind(&field.control),
             read_only: field.read_only,
@@ -270,7 +270,7 @@ impl App {
             } => {
                 println!("note: setting the field {} to {value}", name.shown());
                 self.dispatch(Command::Edit(Edit::SetField {
-                    field: name.qualified.to_string(),
+                    field: name.qualified,
                     value: entered,
                 }));
             }
@@ -364,7 +364,7 @@ impl App {
                 } if shown.obscured => None,
                 Answer::Field { name, value } => Some((
                     value.map_or_else(String::new, |shown| shown.text),
-                    Aim::Field(name.qualified.to_string()),
+                    Aim::Field(name.qualified.clone()),
                 )),
                 _ => None,
             },

@@ -16,6 +16,9 @@ use std::time::Instant;
 
 use super::{Host, opened};
 
+#[path = "../../../../../tools/conformance/test-support/hostile_shapes.rs"]
+mod hostile_shapes;
+
 /// B01's depth.
 const LEVELS: usize = 4096;
 /// The short chain's depth, opened first: 64 levels written as text are 2016 partial names,
@@ -164,4 +167,47 @@ fn a_deep_chains_controls_are_spoken_within_a_bound() {
             high_water()
         );
     }
+}
+
+/// The process's high-water mark in KiB, from `/proc`.
+fn high_water_kib() -> usize {
+    high_water()
+        .split_whitespace()
+        .nth(1)
+        .and_then(|kib| kib.parse().ok())
+        .unwrap_or_default()
+}
+
+/// A person types into the bottom control of B01's chain, commits it, abandons it and drops its
+/// list down, and every command the window sends names the field by the field tree's link (ADR
+/// 4933): the window's high-water mark rises by less than 64 MiB, where one name written out is
+/// 256 MiB. Run alone in a child, whose high-water mark is this test's (review 2498's harness C8).
+#[test]
+fn a_deep_chains_bottom_control_sends_its_link() {
+    let bounds = hostile_shapes::Bounds::new(std::time::Duration::from_secs(4), usize::MAX);
+    let outcome = hostile_shapes::in_a_child(bounds, || {
+        let mut host = described(LEVELS);
+        let before = high_water_kib();
+        let bottom = LEVELS - 1;
+        let mut typed = String::new();
+        for _ in 0..8 {
+            typed.push('w');
+            host.set_control(bottom, &typed);
+        }
+        host.commit_control(bottom, true);
+        host.cancel_control(bottom);
+        host.opening_list(bottom);
+        host.opened_list(bottom);
+        let risen = high_water_kib().saturating_sub(before);
+        println!("B01 in Qt, the bottom control's commands raised the high-water mark {risen} KiB");
+        assert!(
+            risen < 64 << 10,
+            "the commands for the bottom control raised the high-water mark {risen} KiB"
+        );
+    });
+    println!(
+        "B01 in Qt, the bottom control's commands: {:?}",
+        outcome.processor
+    );
+    outcome.assert_within_bounds();
 }

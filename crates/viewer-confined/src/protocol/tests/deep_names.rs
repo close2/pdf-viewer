@@ -168,3 +168,112 @@ fn a_deep_chains_print_verdicts_cross_the_wire_one_link_each() {
     println!("B01's print verdicts on the wire: {:?}", outcome.processor);
     outcome.assert_within_bounds();
 }
+
+/// The name of the field `levels` deep in the chain, each level's partial name the one shared
+/// text, as the field tree links it.
+fn deep_name(levels: usize) -> QualifiedName {
+    let partial: Arc<str> = Arc::from("a".repeat(PARTIAL));
+    let mut name = QualifiedName::root(Arc::clone(&partial));
+    for _ in 1..levels {
+        name = name.child(Arc::clone(&partial));
+    }
+    name
+}
+
+/// What a message naming the one field `name` may weigh: the shared partial name once, a few
+/// bytes a level, and the message's own few.
+fn within_a_link_a_level(bytes: &[u8], levels: usize, what: &str) {
+    assert!(
+        bytes.len() < PARTIAL + levels * 32 + 256,
+        "{what} holds the partial name once and a few bytes a level: {} bytes",
+        bytes.len()
+    );
+}
+
+/// One field's name — the answer to a click, each command a host sends about the field, and the
+/// grant of its list — crosses as the shared partial name once and a link a level (ADR 4933). As
+/// text, the bottom field's name was a 256 MiB string in each message; the short chain's 4 MiB
+/// fails the bound first, before the long one is built.
+#[test]
+fn a_deep_fields_name_crosses_the_wire_as_one_link_a_level() {
+    use pdf_model::view::Entered;
+    use viewer_core::{Command, Committing, DocumentId, Edit, Event};
+
+    use super::super::command::{decode_command, encode_command};
+    use super::super::event::{decode_event, encode_event};
+
+    let bounds = hostile_shapes::Bounds::new(Duration::from_secs(2), usize::MAX);
+    let outcome = hostile_shapes::in_a_child(bounds, || {
+        for levels in [SHORT, LEVELS] {
+            let name = deep_name(levels);
+            let same = |read: &QualifiedName| {
+                read.len() == name.len()
+                    && read.partial() == name.partial()
+                    && (levels > SHORT || *read == name)
+            };
+            let answer = encode_answer(
+                &Answer::Field {
+                    name: FieldName {
+                        qualified: name.clone(),
+                        alternative: None,
+                    },
+                    value: None,
+                },
+                &Marks::default(),
+            )
+            .expect("a field's answer crosses");
+            within_a_link_a_level(&answer, levels, "the answer to a click");
+            let Ok(Reply::Field { qualified, .. }) = decode_answer(&answer) else {
+                panic!("the answer reads back");
+            };
+            assert!(same(&qualified), "the answer's name reads back");
+
+            let commands = [
+                Command::Edit(Edit::SetField {
+                    field: name.clone(),
+                    value: Entered::Text("typed".to_owned()),
+                }),
+                Command::CommitField {
+                    field: name.clone(),
+                    by: Committing::Enter,
+                },
+                Command::CancelField {
+                    field: name.clone(),
+                },
+                Command::OpeningList {
+                    field: name.clone(),
+                },
+                Command::OpenedList {
+                    field: name.clone(),
+                },
+            ];
+            for command in &commands {
+                let bytes = encode_command(command).expect("a field's command crosses");
+                within_a_link_a_level(&bytes, levels, "a field's command");
+                let field = match decode_command(&bytes).expect("the command reads back") {
+                    Command::Edit(Edit::SetField { field, .. })
+                    | Command::CommitField { field, .. }
+                    | Command::CancelField { field }
+                    | Command::OpeningList { field }
+                    | Command::OpenedList { field } => field,
+                    other => panic!("read back as another command: {other:?}"),
+                };
+                assert!(same(&field), "the command's name reads back");
+            }
+
+            let event = encode_event(&Event::ListOpens {
+                document: DocumentId(1),
+                field: name.clone(),
+            })
+            .expect("a list's grant crosses");
+            within_a_link_a_level(&event, levels, "a list's grant");
+            let Ok(Event::ListOpens { field, .. }) = decode_event(&event) else {
+                panic!("the grant reads back");
+            };
+            assert!(same(&field), "the grant's name reads back");
+            println!("{levels} levels: a field's answer {} bytes", answer.len());
+        }
+    });
+    println!("B01 one name on the wire: {:?}", outcome.processor);
+    outcome.assert_within_bounds();
+}

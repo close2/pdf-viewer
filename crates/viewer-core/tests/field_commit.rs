@@ -95,7 +95,7 @@ fn opened() -> Viewer {
 fn typed(viewer: &mut Viewer, field: &str, text: &str) -> Vec<Event> {
     viewer
         .handle(Command::Edit(Edit::SetField {
-            field: field.to_owned(),
+            field: field.into(),
             value: Entered::Text(text.to_owned()),
         }))
         .collect()
@@ -188,7 +188,7 @@ fn a_commit_survives_the_next_edit_and_an_undo_takes_it_back() {
     typed(&mut viewer, "Price1", "-");
     viewer
         .handle(Command::CommitField {
-            field: "Price1".to_owned(),
+            field: "Price1".into(),
             by: Committing::Unstated,
         })
         .for_each(drop);
@@ -208,7 +208,7 @@ fn a_commit_survives_the_next_edit_and_an_undo_takes_it_back() {
     assert_eq!(
         viewer
             .handle(Command::CommitField {
-                field: "Price3".to_owned(),
+                field: "Price3".into(),
                 by: Committing::Unstated,
             })
             .count(),
@@ -227,7 +227,7 @@ fn an_abandoned_typing_puts_the_field_back_and_survives_the_next_edit() {
     typed(&mut viewer, "Price1", "5");
     viewer
         .handle(Command::CommitField {
-            field: "Price1".to_owned(),
+            field: "Price1".into(),
             by: Committing::Enter,
         })
         .for_each(drop);
@@ -236,7 +236,7 @@ fn an_abandoned_typing_puts_the_field_back_and_survives_the_next_edit() {
     assert_ne!(value(&viewer, "Price1"), committed, "the typing shows");
     let events: Vec<Event> = viewer
         .handle(Command::CancelField {
-            field: "Price1".to_owned(),
+            field: "Price1".into(),
         })
         .collect();
     assert!(sentences(&events).is_empty(), "{events:?}");
@@ -255,7 +255,7 @@ fn an_abandoned_typing_puts_the_field_back_and_survives_the_next_edit() {
     assert_eq!(
         viewer
             .handle(Command::CancelField {
-                field: "Price3".to_owned(),
+                field: "Price3".into(),
             })
             .count(),
         0,
@@ -270,7 +270,7 @@ fn a_refused_commit_is_said_and_the_field_goes_back() {
     typed(&mut viewer, "Price2", "-");
     let events: Vec<Event> = viewer
         .handle(Command::CommitField {
-            field: "Price2".to_owned(),
+            field: "Price2".into(),
             by: Committing::Unstated,
         })
         .collect();
@@ -344,7 +344,7 @@ fn a_committed_value_is_answered_as_the_field_displays_it() {
     );
     viewer
         .handle(Command::CommitField {
-            field: "Price1".to_owned(),
+            field: "Price1".into(),
             by: Committing::Unstated,
         })
         .for_each(drop);
@@ -384,7 +384,7 @@ fn an_accessible_value_is_the_displayed_one() {
     );
     viewer
         .handle(Command::CommitField {
-            field: "Price1".to_owned(),
+            field: "Price1".into(),
             by: Committing::Unstated,
         })
         .for_each(drop);

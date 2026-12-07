@@ -85,6 +85,17 @@ impl Events {
             .ok_or(Status::OutOfRange)
     }
 
+    /// The field a [`viewer_core::Event::ListOpens`] at `index` names, as the field tree links its
+    /// name; `None` for every other event and past the end. `quorra_events_describe` writes it
+    /// from here, so that a deep field's name is never made whole (ADR 4933).
+    #[must_use]
+    pub fn field_name(&self, index: usize) -> Option<&pdf_model::view::QualifiedName> {
+        match self.events.get(index)? {
+            Event::ListOpens { field, .. } => Some(field),
+            _ => None,
+        }
+    }
+
     /// One sentence about the event at `index`, whatever kind it is.
     ///
     /// **The half of this ABI that answers "a variant added later".** A C caller switching on a
@@ -228,7 +239,7 @@ impl Events {
             ),
             // The field's name and nothing else, so that a caller displays that field's list
             // (ADR 2791).
-            Event::ListOpens { field, .. } => field.clone(),
+            Event::ListOpens { field, .. } => field.to_string(),
             Event::Printing { pages, .. } => {
                 format!("printing, over {pages} page(s), until quorra_print_finish")
             }

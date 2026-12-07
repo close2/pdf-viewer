@@ -25,8 +25,8 @@ use viewer_host::form::{Clicked, ControlKind, control_kind};
 pub(crate) enum FieldChange {
     /// [`viewer_core::Edit::SetField`], addressed by §12.7.4.2's fully qualified name.
     Set {
-        /// The qualified name, as the field tree's link: its text is made where the edit is
-        /// addressed (ADR 4762).
+        /// The qualified name, as the field tree's link, which the command the change sends
+        /// carries on (ADRs 4762, 4933).
         field: QualifiedName,
         /// The new value: characters, §12.7.5.4's chosen options, or nothing to clear it.
         value: Entered,
@@ -34,8 +34,8 @@ pub(crate) enum FieldChange {
     /// [`viewer_core::Command::CommitField`]: a person finished with the text in a control —
     /// Enter in a single-line entry, or the control losing the keyboard (ADR 1592).
     Commit {
-        /// The qualified name, as the field tree's link: its text is made where the edit is
-        /// addressed (ADR 4762).
+        /// The qualified name, as the field tree's link, which the command the change sends
+        /// carries on (ADRs 4762, 4933).
         field: QualifiedName,
         /// Enter, which also hands the keyboard back to the page, so that the control shows what
         /// the field displays rather than the characters it was typed as (ADR 1604).
@@ -45,15 +45,15 @@ pub(crate) enum FieldChange {
     /// what they typed — XFA 3.3 page 402's example of a value "not committed" — and the keyboard
     /// goes back to the page (ADR 2756).
     Cancel {
-        /// The qualified name, as the field tree's link: its text is made where the edit is
-        /// addressed (ADR 4762).
+        /// The qualified name, as the field tree's link, which the command the change sends
+        /// carries on (ADRs 4762, 4933).
         field: QualifiedName,
     },
     /// A control took the keyboard, so it is to show the field's characters rather than what
     /// Table 199's `/F` displays: typing starts from the value the format was made of (ADR 1604).
     Holds {
-        /// The qualified name, as the field tree's link: its text is made where the edit is
-        /// addressed (ADR 4762).
+        /// The qualified name, as the field tree's link, which the command the change sends
+        /// carries on (ADRs 4762, 4933).
         field: QualifiedName,
     },
     /// A drop-down's list became visible: [`viewer_core::Command::OpenedList`] where the core
@@ -61,8 +61,8 @@ pub(crate) enum FieldChange {
     /// [`viewer_core::Command::OpeningList`], since XFA 3.3 page 392's `preOpen` runs before the
     /// list is displayed (ADR 2791).
     ListShown {
-        /// The qualified name, as the field tree's link: its text is made where the edit is
-        /// addressed (ADR 4762).
+        /// The qualified name, as the field tree's link, which the command the change sends
+        /// carries on (ADRs 4762, 4933).
         field: QualifiedName,
     },
     /// An arrow key is making the selection the next [`FieldChange::Set`] carries (`true`), or

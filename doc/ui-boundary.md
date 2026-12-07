@@ -109,6 +109,10 @@ What follows is why each later addition passed the test.
   `obscured` beside the characters, which `Answer::Fields` shares (ADR 0247).
 - `Edit::SetField`'s value is `pdf_model::view::Entered`, because Table 233 bit 22 lets a list box
   hold several items (ADR 0248).
+- `Edit::SetField`, `Edit::ChooseFile`, `Command::{CommitField, CancelField, OpeningList,
+  OpenedList}` and `Event::ListOpens` name their field by `pdf_model::view::QualifiedName`, the
+  link `Answer::Field` and `Answer::Fields` hand a host, because §12.7.4.2's name joins every
+  ancestor's partial name and a deep field's is hundreds of mebibytes as text (ADR 4933).
 - `Event::Extracted` carries the rest of the URI's fragment, for §O.2.1's "[a]ny remaining
   parameters after this parameter apply to the selected embedded file" (ADR 0431).
 - `Answer::Selected`'s `text` is a `Cow`: borrowed inside a page, assembled across a page boundary,

@@ -1459,8 +1459,8 @@ impl NativeWindow for Window {
     }
 
     /// Owed, for the caller's control is the one that drops down (ADR 2791).
-    fn open_list(&mut self, field: &str) {
-        self.owing.owe(Owed::ListOpens(field.to_owned()));
+    fn open_list(&mut self, field: &pdf_model::view::QualifiedName) {
+        self.owing.owe(Owed::ListOpens(field.clone()));
     }
 
     /// Nothing to push: the bar is the caller's, read from the status line it is owed.

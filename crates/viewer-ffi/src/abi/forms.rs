@@ -2,7 +2,7 @@
 //!
 //! The pointer contract and the one `unsafe` position are stated in [`super`] (ADR 2272).
 
-use super::shared::copy_out;
+use super::shared::{copy_name_out, copy_out};
 use crate::form::Form;
 use crate::kinds::TextKind;
 use crate::session::Session;
@@ -86,6 +86,14 @@ pub unsafe extern "C" fn quorra_field_name(
     let Some(which) = TextKind::from_code(which) else {
         return Status::WrongKind.code();
     };
+    // A qualified name is written from the field tree's link into the caller's room, so that a
+    // caller asking a deep field's size, or reading it, is never handed a copy made whole first
+    // (ADR 4933).
+    if let (TextKind::Qualified | TextKind::Shown, Ok(name)) = (which, fields.field_name(field))
+        && (which == TextKind::Qualified || name.alternative.is_none())
+    {
+        return copy_name_out(&name.qualified, out, cap, needed);
+    }
     match fields.name(field, which) {
         Ok(name) => copy_out(name, out, cap, needed),
         Err(status) => status.code(),
@@ -517,14 +525,16 @@ pub unsafe extern "C" fn quorra_field_at(
     let Some(which) = TextKind::from_code(which) else {
         return Status::WrongKind.code();
     };
-    let (qualified, shown) = match viewer.field_at((x, y)) {
-        Ok(names) => names,
+    let name = match viewer.field_at((x, y)) {
+        Ok(name) => name,
         Err(status) => return status.code(),
     };
-    match which {
-        TextKind::Qualified => copy_out(&qualified, out, cap, needed),
-        TextKind::Shown => copy_out(&shown, out, cap, needed),
-        TextKind::Partial | TextKind::Label | TextKind::Export => Status::WrongKind.code(),
+    match (which, name.alternative.as_deref()) {
+        (TextKind::Shown, Some(alternative)) => copy_out(alternative, out, cap, needed),
+        (TextKind::Qualified | TextKind::Shown, _) => {
+            copy_name_out(&name.qualified, out, cap, needed)
+        }
+        (TextKind::Partial | TextKind::Label | TextKind::Export, _) => Status::WrongKind.code(),
     }
 }
 
