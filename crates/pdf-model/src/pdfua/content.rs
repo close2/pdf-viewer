@@ -1,7 +1,8 @@
 //! The requirements a page's content decides, read from [`crate::content::survey()`]: that every mark
 //! is tagged or an artifact and never both (part 1 section 7.1, part 2 sections 8.2.2 and 8.3.1),
 //! and the font rules whose population is what the content showed (part 1 sections 7.21.4.1,
-//! 7.21.5 and 7.21.8, part 2 sections 8.4.5.5.1, 8.4.5.6 and 8.4.5.9). ADR 4687.
+//! 7.21.5 and 7.21.8, part 2 sections 8.4.5.5.1, 8.4.5.6 and 8.4.5.9). ADR 4687. The form
+//! `XObject`s the survey saw painted are handed to `xobjects` (ADR 4863).
 //!
 //! # Tagged, an artifact, or neither
 //!
@@ -39,7 +40,7 @@ use pdf_font::shown::{
 use pdf_syntax::{Document, Object, ObjectId};
 
 use super::{FontRule, Unmet};
-use crate::content::survey::{Mark, ShownFont, Standing};
+use crate::content::survey::{Mark, Painted, ShownFont, Standing};
 use crate::structure::{Child, StandardType, Tree};
 
 /// What a report calls a mark.
@@ -57,6 +58,7 @@ const fn mark_name(mark: Mark) -> &'static str {
 /// font.
 pub(super) fn content(document: &Document, part: u32, unmet: &mut Vec<Unmet>) {
     let mut fonts: BTreeMap<(Option<ObjectId>, String), ShownFont> = BTreeMap::new();
+    let mut forms: BTreeMap<ObjectId, Painted> = BTreeMap::new();
     let mut truncated = false;
     for (index, page) in crate::Pages::new(document).every().into_iter().enumerate() {
         let Some(page) = page else {
@@ -82,6 +84,11 @@ pub(super) fn content(document: &Document, part: u32, unmet: &mut Vec<Unmet>) {
             }
         }
         truncated |= survey.truncated();
+        for (form, painted) in survey.forms() {
+            let merged: &mut Painted = forms.entry(form).or_default();
+            merged.times = merged.times.saturating_add(painted.times);
+            merged.within_content_item |= painted.within_content_item;
+        }
         for shown in survey.fonts() {
             let key = (
                 shown.font.id,
@@ -100,6 +107,7 @@ pub(super) fn content(document: &Document, part: u32, unmet: &mut Vec<Unmet>) {
             }
         }
     }
+    super::xobjects::forms(document, part, &forms, unmet);
     if truncated {
         return;
     }
@@ -215,8 +223,9 @@ fn vertical_disagreement(font: &pdf_font::LoadedFont, code: pdf_font::Code) -> b
 }
 
 /// Part 1 section 7.3's and part 2 section 8.2.5.28.2's `Figure`, which shall have an `/Alt` or an
-/// `/ActualText`, and part 1 section 7.7's `Formula`, which "shall have an Alt attribute" — each
-/// read after the role map, as Annex L reads a type. ADR 4688.
+/// `/ActualText` — under part 1 an `/Alt` that is not empty —, and part 1 section 7.7's `Formula`,
+/// which "shall have an Alt attribute" — each read after the role map, as Annex L reads a type.
+/// ADRs 4688 and 4865.
 pub(super) fn descriptions(document: &Document, part: u32, unmet: &mut Vec<Unmet>) {
     let Some(tree) = Tree::of(document) else {
         return;
@@ -226,10 +235,17 @@ pub(super) fn descriptions(document: &Document, part: u32, unmet: &mut Vec<Unmet
             continue;
         };
         // The clauses ask that the property be present; an empty `/ActualText` is §14.9.4's
-        // replacement by nothing, which is replacement text all the same.
+        // replacement by nothing, which is replacement text all the same. Part 1 section 7.3 asks
+        // more of an `/Alt` than its presence — an alternative representation "that represents
+        // the contents marked with the Figure tag" — and an empty one represents nothing (ADR
+        // 4865); part 2 section 8.2.5.28.2 asks for the property.
         let states = |key: &str| matches!(document.get_key(&element, key), Object::String(_));
+        let figure_alt = || match document.get_key(&element, "Alt") {
+            Object::String(alt) => part == 2 || !pdf_syntax::text_string(&alt).is_empty(),
+            _ => false,
+        };
         let breach = match tree.standard_role(document, &element) {
-            Some(StandardType::Figure) if !states("Alt") && !states("ActualText") => {
+            Some(StandardType::Figure) if !figure_alt() && !states("ActualText") => {
                 Unmet::Undescribed {
                     part,
                     element: "Figure",

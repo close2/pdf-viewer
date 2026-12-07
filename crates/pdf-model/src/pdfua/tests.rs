@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use pdf_syntax::{Document, Object, ObjectId};
 
 use super::{
-    Claim, FontRule, HeaderBreach, How, Settlement, TableBreach, Unmet, Unshown, check,
+    Claim, FontRule, FormBreach, HeaderBreach, How, Settlement, TableBreach, Unmet, Unshown, check,
     settle_packet, settle_update,
 };
 use crate::xmp::{DC, PDFUAID, Xmp};
@@ -24,9 +24,14 @@ const PART_1: &str = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d
 <rdf:Description rdf:about=\"\" xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\">\
 <pdfuaid:part>1</pdfuaid:part></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>";
 
-/// Part 2's Table 1, written as attributes, and under a prefix other than the required one:
-/// a prefix is not a name, so this is still the identification.
+/// Part 2's Table 1, written as attributes under the prefix clause 5 requires.
 const PART_2: &str = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
+<rdf:Description rdf:about=\"\" xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\" pdfuaid:part=\"2\" pdfuaid:rev=\"2024\"/>\
+</rdf:RDF></x:xmpmeta>";
+
+/// Part 2's Table 1 under a prefix other than the required one: a prefix is not a name, so this
+/// is still the identification, and clause 5's required prefix is a requirement of its own.
+const PART_2_SPELLED_UA: &str = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
 <rdf:Description rdf:about=\"\" xmlns:ua=\"http://www.aiim.org/pdfua/ns/id/\" ua:part=\"2\" ua:rev=\"2024\"/>\
 </rdf:RDF></x:xmpmeta>";
 
@@ -78,11 +83,57 @@ fn part_1_s_identification_is_read() {
 /// prefix.
 #[test]
 fn part_2_s_identification_is_read_with_its_revision() {
-    let claim =
-        Claim::in_packet(&Xmp::parse(PART_2.as_bytes()).expect("a packet")).expect("a claim");
+    let claim = Claim::in_packet(&Xmp::parse(PART_2_SPELLED_UA.as_bytes()).expect("a packet"))
+        .expect("a claim");
     assert_eq!(claim.part_number(), Some(2));
     assert_eq!(claim.revision.as_deref(), Some("2024"));
     assert_eq!(claim.name(), "PDF/UA-2 (2024)");
+}
+
+/// Both parts' clause 5: "The required schema namespace prefix is pdfuaid." A claim spelled with
+/// another prefix is still read as the claim, and the spelling is unmet; and part 2's
+/// `pdfuaid:rev` "shall be the four digits of the year of publication or revision", which for
+/// ISO 14289-2:2024 is 2024 alone (ADR 4861).
+#[test]
+fn the_identification_is_spelled_pdfuaid_and_part_2_s_revision_is_2024() {
+    let extra = "/Lang (en-GB) /ViewerPreferences << /DisplayDocTitle true >> ";
+    let part_1_amended = PART_1.replace(
+        "<pdfuaid:part>1</pdfuaid:part>",
+        "<pdfuaid:part>1</pdfuaid:part><pdfuaia:amd xmlns:pdfuaia=\"http://www.aiim.org/pdfua/ns/id/\">\
+         2015</pdfuaia:amd>",
+    );
+    let document = tagged(&part_1_amended, extra);
+    let claim = Claim::of(&document).expect("a claim");
+    assert_eq!(claim.amendment.as_deref(), Some("2015"));
+    assert_eq!(
+        check(&document, &claim),
+        vec![Unmet::IdentificationPrefix {
+            property: "amd".to_owned(),
+            prefix: "pdfuaia".to_owned(),
+        }]
+    );
+    let spelled = tagged(PART_2_SPELLED_UA, extra);
+    let found = check(&spelled, &Claim::of(&spelled).expect("a claim"));
+    for property in ["part", "rev"] {
+        assert!(
+            found.contains(&Unmet::IdentificationPrefix {
+                property: property.to_owned(),
+                prefix: "ua".to_owned(),
+            }),
+            "{found:?}"
+        );
+    }
+    let required = tagged(PART_2, extra);
+    let found = check(&required, &Claim::of(&required).expect("a claim"));
+    assert!(
+        !found
+            .iter()
+            .any(|unmet| matches!(unmet, Unmet::IdentificationPrefix { .. } | Unmet::Revision)),
+        "{found:?}"
+    );
+    let earlier = tagged(&PART_2.replace("2024", "2018"), extra);
+    let found = check(&earlier, &Claim::of(&earlier).expect("a claim"));
+    assert!(found.contains(&Unmet::Revision), "{found:?}");
 }
 
 /// A writer with nothing it cannot show keeps the claim and the packet's bytes.
@@ -247,10 +298,22 @@ fn conforming_part_1() -> Document {
 /// [`conforming_part_1`]'s file with `content` as the page's content, `resources` inside its
 /// resource dictionary, and `extra` numbered from object 10.
 fn part_1_drawing(content: &str, resources: &str, extra: &[&str]) -> Document {
+    part_1_drawing_with("", content, resources, extra)
+}
+
+/// [`part_1_drawing`] with `catalog_extra` in the catalog.
+fn part_1_drawing_with(
+    catalog_extra: &str,
+    content: &str,
+    resources: &str,
+    extra: &[&str],
+) -> Document {
     let mut objects = vec![
-        "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo << \
-         /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> /Lang (en-GB) >>"
-            .to_owned(),
+        format!(
+            "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo << \
+             /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> /Lang (en-GB) \
+             {catalog_extra}>>"
+        ),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
         format!(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /StructParents 0 /Contents 8 0 \
@@ -2762,4 +2825,305 @@ fn a_destination_in_the_document_is_a_structure_destination() {
         places("/OpenAction << /S /URI /URI (https://example.org/) >>"),
         Vec::<&str>::new()
     );
+}
+
+/// ADR 4865: part 1 section 7.3 — "Figure tags shall include an alternative representation or
+/// replacement text that represents the contents marked with the Figure tag" — is not met by an
+/// empty `/Alt`, which represents nothing; an empty `/ActualText` stays §14.9.4's replacement by
+/// nothing (ADR 4688). Part 2 section 8.2.5.28.2 asks for "an alternate description (Alt
+/// property)", which an empty one is.
+#[test]
+fn a_part_1_figure_s_empty_alt_represents_nothing() {
+    let figure =
+        |entries: &str| {
+            let content = "/P <</MCID 0>> BDC EMC";
+            file_of(&[
+            "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo << \
+             /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> /Lang (en-GB) >>"
+                .to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /StructParents 0 /Contents 8 0 \
+             R >>"
+                .to_owned(),
+            format!(
+                "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{PART_1}\nendstream",
+                PART_1.len()
+            ),
+            "<< /Type /StructTreeRoot /K 6 0 R /ParentTree 7 0 R /ParentTreeNextKey 1 >>"
+                .to_owned(),
+            "<< /Type /StructElem /S /Document /P 5 0 R /K [9 0 R] >>".to_owned(),
+            "<< /Nums [0 [9 0 R]] >>".to_owned(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+            format!("<< /Type /StructElem /S /Figure /P 6 0 R /Pg 3 0 R /K 0 {entries} >>"),
+        ])
+        };
+    let undescribed = Unmet::Undescribed {
+        part: 1,
+        element: "Figure",
+    };
+    assert_eq!(unmet_in(&figure("/Alt ()")), vec![undescribed.clone()]);
+    assert_eq!(unmet_in(&figure("/Alt <FEFF>")), vec![undescribed.clone()]);
+    assert_eq!(unmet_in(&figure("/Alt (A chart)")), Vec::new());
+    assert_eq!(unmet_in(&figure("/Alt () /ActualText ()")), Vec::new());
+    let under_part_2 = check(&figure("/Alt ()"), &part_2());
+    assert!(
+        !under_part_2
+            .iter()
+            .any(|unmet| matches!(unmet, Unmet::Undescribed { .. })),
+        "{under_part_2:?}"
+    );
+}
+
+/// A part 1 page painting `painted` from its content, the form object 10 holding one
+/// marked-content sequence of its own, `P` element 11's, through parent tree key 1 where it
+/// states `/StructParents 1` (§14.7.5.2's second way, ISO 32000-2 Example 5).
+fn painting_a_form(content: &str, form_entries: &str) -> Document {
+    let form_content = "/P <</MCID 0>> BDC 0 0 10 10 re f EMC";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo << \
+         /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> /Lang (en-GB) >>"
+            .to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /StructParents 0 /Contents 8 0 R \
+         /Resources << /XObject << /Fm0 10 0 R >> >> >>"
+            .to_owned(),
+        format!(
+            "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{PART_1}\nendstream",
+            PART_1.len()
+        ),
+        "<< /Type /StructTreeRoot /K 6 0 R /ParentTree 7 0 R /ParentTreeNextKey 2 >>".to_owned(),
+        "<< /Type /StructElem /S /Document /P 5 0 R /K [9 0 R 11 0 R] >>".to_owned(),
+        "<< /Nums [0 [9 0 R] 1 [11 0 R]] >>".to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+        "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 0 >>".to_owned(),
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] {form_entries} /Length {} \
+             >>\nstream\n{form_content}\nendstream",
+            form_content.len()
+        ),
+        "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K << /Type /MCR /Stm 10 0 R /MCID 0 >> >>"
+            .to_owned(),
+    ];
+    file_of(&objects)
+}
+
+/// ADR 4863: part 1 section 7.20 — "Reference XObjects … shall not be used", and a form's content
+/// incorporated as ISO 32000-2 §14.7.5.2 says: a form holding content items of its own is painted
+/// by one `Do`, and that `Do` is part of no content item.
+#[test]
+fn a_form_holding_content_items_is_painted_once_and_outside_one() {
+    let once = painting_a_form("/P <</MCID 0>> BDC EMC /Fm0 Do", "/StructParents 1");
+    assert_eq!(unmet_in(&once), Vec::new());
+    let twice = painting_a_form(
+        "/P <</MCID 0>> BDC EMC /Fm0 Do q 1 0 0 1 20 20 cm /Fm0 Do Q",
+        "/StructParents 1",
+    );
+    assert_eq!(
+        unmet_in(&twice),
+        vec![Unmet::FormIncorporation {
+            part: 1,
+            form: "10 0 R".to_owned(),
+            breach: FormBreach::PaintedMoreThanOnce(2),
+        }]
+    );
+    let inside = painting_a_form("/P <</MCID 0>> BDC /Fm0 Do EMC", "/StructParents 1");
+    assert!(
+        unmet_in(&inside).contains(&Unmet::FormIncorporation {
+            part: 1,
+            form: "10 0 R".to_owned(),
+            breach: FormBreach::DoInContentItem,
+        }),
+        "{:?}",
+        unmet_in(&inside)
+    );
+    let reference = painting_a_form(
+        "/P <</MCID 0>> BDC EMC /Fm0 Do",
+        "/StructParents 1 /Ref << /F (other.pdf) /Page 0 >>",
+    );
+    assert_eq!(
+        unmet_in(&reference),
+        vec![Unmet::ReferenceXObject {
+            form: "10 0 R".to_owned()
+        }]
+    );
+}
+
+/// A part 1 file whose interactive form dictionary's XFA resource is the array of §K.2 holding a
+/// `config` packet `config`.
+fn with_xfa(config: &str) -> Document {
+    let template = "<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"/>";
+    part_1_drawing_with(
+        "/AcroForm << /Fields [] /XFA [(config) 10 0 R (template) 11 0 R] >> ",
+        "/P <</MCID 0>> BDC EMC",
+        "",
+        &[
+            &format!(
+                "<< /Length {} >>\nstream\n{config}\nendstream",
+                config.len()
+            ),
+            &format!(
+                "<< /Length {} >>\nstream\n{template}\nendstream",
+                template.len()
+            ),
+        ],
+    )
+}
+
+/// ADR 4862: part 1 section 7.15 — "Dynamic XFA forms shall not be used", a form being dynamic
+/// where its `dynamicRender` element, under `config`, `acrobat` and `acrobat7`, is "required" —
+/// and part 2 section 8.10.1: "XFA forms (see ISO 32000-2:2020, Annex K) shall not be present."
+#[test]
+fn part_1_refuses_dynamic_xfa_and_part_2_any_xfa() {
+    let config = |value: &str| {
+        format!(
+            "<config xmlns=\"http://www.xfa.org/schema/xci/3.0/\"><acrobat><acrobat7>\
+             <dynamicRender>{value}</dynamicRender></acrobat7></acrobat></config>"
+        )
+    };
+    let dynamic = with_xfa(&config("required"));
+    assert_eq!(unmet_in(&dynamic), vec![Unmet::DynamicXfa]);
+    let static_form = with_xfa(&config("forbidden"));
+    assert_eq!(unmet_in(&static_form), Vec::new());
+    assert!(check(&static_form, &part_2()).contains(&Unmet::XfaPresent));
+    assert!(!check(&conforming_part_1(), &part_2()).contains(&Unmet::XfaPresent));
+}
+
+/// ADR 4862: part 2 section 8.10.1 — "A Form structure element shall enclose at most one widget
+/// annotation."
+#[test]
+fn a_part_2_form_element_encloses_one_widget() {
+    let form = |references: &str| {
+        let widget = |at: u32, key: u32| {
+            format!(
+                "<< /Type /Annot /Subtype /Widget /Rect [10 {at} 50 {}] /P 3 0 R /StructParent \
+                 {key} /FT /Tx /T (f{at}) /TU (A field) >>",
+                at.saturating_add(20),
+            )
+        };
+        file_of(&[
+            "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo << \
+             /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> /Lang (en-GB) \
+             /AcroForm << /Fields [8 0 R 9 0 R] >> >>"
+                .to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [8 0 R 9 0 R] /Tabs /S \
+             >>"
+            .to_owned(),
+            format!(
+                "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{PART_2}\nendstream",
+                PART_2.len()
+            ),
+            "<< /Type /StructTreeRoot /K 6 0 R >>".to_owned(),
+            "<< /Type /StructElem /S /Document /P 5 0 R /K [7 0 R] >>".to_owned(),
+            format!("<< /Type /StructElem /S /Form /P 6 0 R /Pg 3 0 R /K [{references}] >>"),
+            widget(30, 1),
+            widget(60, 2),
+        ])
+    };
+    let two = form("<< /Type /OBJR /Obj 8 0 R >> << /Type /OBJR /Obj 9 0 R >>");
+    assert!(check(&two, &part_2()).contains(&Unmet::FormWidgets(2)));
+    let one = form("<< /Type /OBJR /Obj 8 0 R >>");
+    assert!(
+        !check(&one, &part_2())
+            .iter()
+            .any(|unmet| matches!(unmet, Unmet::FormWidgets(_)))
+    );
+}
+
+/// RC4 (ARC4), the cipher §7.6.3's revision 2 handler uses, written out so that a test can state
+/// its own encryption dictionary.
+fn rc4(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut state: Vec<u8> = (0..=255).collect();
+    let mut j: u8 = 0;
+    for (i, byte) in (0..256).zip(key.iter().cycle()) {
+        j = j.wrapping_add(state[i]).wrapping_add(*byte);
+        state.swap(i, usize::from(j));
+    }
+    let (mut i, mut j) = (0u8, 0u8);
+    data.iter()
+        .map(|byte| {
+            i = i.wrapping_add(1);
+            j = j.wrapping_add(state[usize::from(i)]);
+            state.swap(usize::from(i), usize::from(j));
+            let at = state[usize::from(i)].wrapping_add(state[usize::from(j)]);
+            byte ^ state[usize::from(at)]
+        })
+        .collect()
+}
+
+/// A file with no metadata, strings or streams, encrypted by §7.6.4's standard handler at
+/// revision 2 under empty passwords, its `/P` being `permissions`: Algorithm 3's `/O`, Algorithm
+/// 2's key and Algorithm 4's `/U`.
+fn encrypted(permissions: i32) -> Document {
+    use md5::Digest as _;
+    use std::fmt::Write as _;
+    const PADDING: [u8; 32] = [
+        0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01,
+        0x08, 0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80, 0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53,
+        0x69, 0x7A,
+    ];
+    let identifier = [0u8; 16];
+    let owner_key = md5::Md5::digest(PADDING);
+    let owner = rc4(&owner_key[..5], &PADDING);
+    let mut hasher = md5::Md5::new();
+    hasher.update(PADDING);
+    hasher.update(&owner);
+    hasher.update(permissions.to_le_bytes());
+    hasher.update(identifier);
+    let key = hasher.finalize();
+    let user = rc4(&key[..5], &PADDING);
+    let hex = |bytes: &[u8]| {
+        bytes.iter().fold(String::new(), |mut out, byte| {
+            let _ = write!(out, "{byte:02X}");
+            out
+        })
+    };
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 4 0 R /MarkInfo << /Marked true >> \
+         /ViewerPreferences << /DisplayDocTitle true >> >>"
+            .to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_owned(),
+        "<< /Type /StructTreeRoot >>".to_owned(),
+        format!(
+            "<< /Filter /Standard /V 1 /R 2 /O <{}> /U <{}> /P {permissions} >>",
+            hex(&owner),
+            hex(&user)
+        ),
+    ];
+    let mut out = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        let _ = write!(out, "{} 0 obj\n{body}\nendobj\n", index.saturating_add(1));
+    }
+    let xref_at = out.len();
+    let _ = write!(out, "xref\n0 6\n0000000000 65535 f \n");
+    for offset in &offsets {
+        let _ = writeln!(out, "{offset:010} 00000 n ");
+    }
+    let _ = write!(
+        out,
+        "trailer\n<< /Size 6 /Root 1 0 R /Encrypt 5 0 R /ID [<{0}> <{0}>] >>\nstartxref\n\
+         {xref_at}\n%%EOF\n",
+        hex(&identifier)
+    );
+    Document::open(out.into_bytes()).expect("opens under the empty user password")
+}
+
+/// ADR 4864: part 1 section 7.16 — "An encrypted conforming file shall contain a P key in its
+/// encryption dictionary (ISO 32000-1:2008, 7.6.3.2, Table 21). The 10th bit position of the P key
+/// shall be true." -0xF40 (-3904) is a `/P` with bit 10 clear; setting it adds 0x200.
+#[test]
+fn an_encrypted_part_1_file_permits_extraction_for_accessibility() {
+    let claim = part_1();
+    let withheld = encrypted(-0xF40);
+    assert!(withheld.permissions().is_some(), "the file is encrypted");
+    assert!(check(&withheld, &claim).contains(&Unmet::AccessibilityPermission));
+    let granted = encrypted(-0xF40 | 0x200);
+    assert!(!check(&granted, &claim).contains(&Unmet::AccessibilityPermission));
+    assert!(!check(&granted, &part_2()).contains(&Unmet::AccessibilityPermission));
 }

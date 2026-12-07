@@ -128,6 +128,17 @@ impl ShownFont {
     }
 }
 
+/// What the survey saw of one form `XObject` a `Do` painted on the page, from its own content or
+/// from a form that content drew (§14.7.5.2's two ways a form's content joins the structure).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Painted {
+    /// How many `Do`s painted it.
+    pub times: usize,
+    /// Whether one of those `Do`s was inside a sequence the parent tree claims: the first of
+    /// §14.7.5.2's ways, the whole form part of that element's content.
+    pub within_content_item: bool,
+}
+
 /// The survey of one interpretation; see the module documentation.
 #[derive(Debug, Clone, Default)]
 pub struct Survey {
@@ -137,6 +148,8 @@ pub struct Survey {
     fonts: BTreeMap<(Option<ObjectId>, String), ShownFont>,
     /// For each `Do` being run, what the sections open around it stated, outermost first.
     enclosing: Vec<Open>,
+    /// The form `XObject`s painted on the page or in a form it drew, by object.
+    forms: BTreeMap<ObjectId, Painted>,
     /// How many bytes [`Self::fonts`] holds in strings.
     shown_bytes: usize,
     /// Whether [`MAX_SHOWN_BYTES`] stopped the survey keeping strings.
@@ -154,6 +167,12 @@ impl Survey {
     /// The fonts strings were shown with, each with its strings.
     pub fn fonts(&self) -> impl Iterator<Item = &ShownFont> {
         self.fonts.values()
+    }
+
+    /// The form `XObject`s a `Do` painted from the page's content or from a form it drew, each
+    /// with how it was painted.
+    pub fn forms(&self) -> impl Iterator<Item = (ObjectId, Painted)> + '_ {
+        self.forms.iter().map(|(&form, &painted)| (form, painted))
     }
 
     /// Whether [`MAX_SHOWN_BYTES`] stopped the survey keeping shown strings, so that
@@ -188,6 +207,25 @@ impl Survey {
     /// A `Do` is about to run whatever it names, with `open` what its own stream's sections state.
     pub(super) fn enter_do(&mut self, open: Open) {
         self.enclosing.push(open);
+    }
+
+    /// The `Do` [`Self::enter_do`] began is entering `form`, under `frames`, the streams already
+    /// running. Recorded on the routes a mark is judged on, and only for a form the file names
+    /// by reference, which §7.3.8.1 makes every stream.
+    pub(super) fn form_entered(&mut self, frames: &[Frame], form: Option<ObjectId>) {
+        let Some(form) = form else {
+            return;
+        };
+        if !frames
+            .iter()
+            .all(|frame| matches!(frame.route, Route::Page | Route::Form))
+        {
+            return;
+        }
+        let within = self.enclosing.iter().any(|outer| outer.tagged);
+        let painted = self.forms.entry(form).or_default();
+        painted.times = painted.times.saturating_add(1);
+        painted.within_content_item |= within;
     }
 
     /// The companion of [`Self::enter_do`].

@@ -53,6 +53,8 @@ pub struct Config {
     validates_on_submit: bool,
     /// Page 386's option.
     messaging: Messaging,
+    /// The text of `config`'s `acrobat`, `acrobat7`, `dynamicRender` element, where it is stated.
+    dynamic_render: Option<String>,
 }
 
 impl Default for Config {
@@ -65,6 +67,7 @@ impl Default for Config {
             validates_on_save: false,
             validates_on_submit: true,
             messaging: Messaging::default(),
+            dynamic_render: None,
         }
     }
 }
@@ -112,6 +115,12 @@ impl Config {
         // Page 1340 makes validating before a submit alone the default, and an element supplied
         // and left empty prevents even that.
         config.validates_on_submit = validate.is_none_or(|_| lists("preSubmit"));
+        config.dynamic_render = tree
+            .child(root, "acrobat")
+            .and_then(|acrobat| tree.child(acrobat, "acrobat7"))
+            .and_then(|acrobat7| tree.child(acrobat7, "dynamicRender"))
+            .and_then(|at| tree.get(at))
+            .map(|element| element.text.trim().to_owned());
         config
     }
 
@@ -228,6 +237,15 @@ impl Config {
     pub fn messaging(&self) -> Messaging {
         self.messaging
     }
+
+    /// Whether the form is dynamic by the test ISO 14289-1 section 7.15 gives a reader: "locate
+    /// the dynamicRender element and compare its value to “required”; if they are equal, then the
+    /// form shall be considered dynamic", the element being, by that section's note, the child of
+    /// `acrobat7` under `acrobat` under `config`.
+    #[must_use]
+    pub fn dynamic_render_required(&self) -> bool {
+        self.dynamic_render.as_deref() == Some("required")
+    }
 }
 
 #[cfg(test)]
@@ -266,6 +284,27 @@ mod tests {
         assert_eq!(read.bind_picture("price"), Ok(None));
         assert!(read.validates_on_save());
         assert_eq!(read.messaging(), Messaging::Together);
+    }
+
+    #[test]
+    fn a_form_is_dynamic_where_acrobat7_s_dynamic_render_is_required() {
+        // ISO 14289-1 section 7.15's test and its note's path: config, acrobat, acrobat7,
+        // dynamicRender.
+        let dynamic = config(
+            "<config><acrobat><acrobat7><dynamicRender>required</dynamicRender></acrobat7>\
+             </acrobat></config>",
+        );
+        assert!(dynamic.dynamic_render_required());
+        for other in [
+            "<config><acrobat><acrobat7><dynamicRender>forbidden</dynamicRender></acrobat7>\
+             </acrobat></config>",
+            "<config><present><acrobat7><dynamicRender>required</dynamicRender></acrobat7>\
+             </present></config>",
+            "<config><acrobat/></config>",
+        ] {
+            assert!(!config(other).dynamic_render_required(), "{other}");
+        }
+        assert!(!Config::default().dynamic_render_required());
     }
 
     #[test]

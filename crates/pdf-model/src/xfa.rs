@@ -338,6 +338,57 @@ pub fn merged_with_template(
     })
 }
 
+/// The XFA resource's `config` packet alone, read without the template or the data: what ISO
+/// 14289-1 section 7.15 asks of a form claiming PDF/UA-1 is one element of it.
+///
+/// `None` where the interactive form dictionary states no XFA resource in either of §K.2's
+/// forms. A resource with no `config` packet states page 1340's and page 509's defaults; one whose
+/// `config` does not read is recorded at its stream, as [`Resource::read`] records it, and read
+/// as those defaults too, which is the answer a reader that cannot locate the element has.
+#[must_use]
+pub fn config(document: &Document) -> Option<Config> {
+    // not a repair: an unreadable catalog declines (None), as `Resource::read` does.
+    let catalog = document.catalog().ok()?;
+    let form = document.get_key(&catalog, "AcroForm");
+    let form = form.as_dict()?;
+    let stated = match form.get("XFA")?.clone() {
+        Object::Reference(id) => match document.get(id) {
+            Object::Stream(_) => Some((id, "XDP")),
+            Object::Array(packets) => config_packet(&packets).map(|id| (id, "config")),
+            _ => return None,
+        },
+        Object::Array(packets) => config_packet(&packets).map(|id| (id, "config")),
+        _ => return None,
+    };
+    let Some((id, name)) = stated else {
+        return Some(Config::default());
+    };
+    if let Ok(tree) = packet_tree(document, id, name) {
+        return Some(Config::read(&tree));
+    }
+    document.record_repair(
+        &crate::repair::XFA_CONFIG_UNREADABLE,
+        pdf_syntax::Site::Object(id),
+    );
+    Some(Config::default())
+}
+
+/// The stream §K.2's array names `config`, where it names one.
+fn config_packet(packets: &[Object]) -> Option<ObjectId> {
+    packets
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .find_map(|pair| match pair {
+            [Object::String(name), Object::Reference(id)]
+                if pdf_syntax::text_string(name) == "config" =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+}
+
 /// A merge's template and Form DOM, with the locales where they were asked for.
 type MergedForm = (Template, FormDom, Option<LocaleSet>);
 

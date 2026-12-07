@@ -169,6 +169,11 @@ impl Ledger {
 
     /// A content stream has started running.
     pub fn enter(&mut self, route: Route, stream: Option<ObjectId>) {
+        if route == Route::Form
+            && let Some(survey) = self.survey.as_mut()
+        {
+            survey.form_entered(&self.frames, stream);
+        }
         self.frames.push(Frame { route, stream });
         self.ordinals.push(0);
     }

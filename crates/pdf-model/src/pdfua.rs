@@ -68,6 +68,7 @@ mod containment;
 mod content;
 mod filing;
 mod fonts;
+mod forms;
 mod headers;
 mod language;
 mod namespaces;
@@ -76,6 +77,7 @@ mod nesting;
 mod role_map;
 mod tables;
 mod type_rules;
+mod xobjects;
 
 pub(crate) use annotation_semantics::{
     contents_unmet, is_markup, kept_out_of_tree, refused_type, rich_text_differs,
@@ -84,6 +86,7 @@ pub use filing::{Unfiled, file_annotation};
 pub use fonts::FontRule;
 pub use headers::HeaderBreach;
 pub use tables::TableBreach;
+pub use xobjects::FormBreach;
 
 /// The four properties of ISO 14289-1's Table 1 and ISO 14289-2's Table 1 together.
 const PROPERTIES: [&str; 4] = ["part", "rev", "amd", "corr"];
@@ -577,6 +580,48 @@ pub fn numbered_sequence_met(levels: &[u32]) -> bool {
     true
 }
 
+/// The one revision of ISO 14289-2 there is: the 2024 edition.
+///
+/// Part 2 clause 5: "The value of pdfuaid:rev shall be the four digits of the year of publication
+/// or revision." A file conforming to this edition states its year. A later revision is a
+/// document this reading has not read, and a file claiming one is refused for the reason
+/// [`Unmet::UnknownPart`] refuses a part this reading does not know; a year in which no edition
+/// was published names nothing (ADR 4861).
+const PART_2_REVISION: &str = "2024";
+
+/// The prefix both parts' clause 5 requires: "The required schema namespace prefix is pdfuaid."
+const PDFUAID_PREFIX: &str = "pdfuaid";
+
+/// Each identification property the packet spells with a prefix other than the one both parts'
+/// clause 5 requires (ADR 4861).
+///
+/// XMP binds a property by its namespace, and [`Claim`] reads the claim that way; but clause 5
+/// identifies one prefix as required, which ISO 16684-1's prefix-is-not-a-name rule leaves a
+/// standard free to do, so the spelling is a requirement of its own, read beside the claim.
+fn identification_prefixes(document: &Document, unmet: &mut Vec<Unmet>) {
+    // not a repair: a packet that does not parse states no identification and is the claim's
+    // absence, which [`Claim::of`] has already answered.
+    let Some(properties) =
+        catalog_packet(document).and_then(|packet| Xmp::parse_detail(&packet).ok())
+    else {
+        return;
+    };
+    for property in properties {
+        if property.name.namespace == PDFUAID
+            && PROPERTIES.contains(&property.name.local.as_str())
+            && property.prefix != PDFUAID_PREFIX
+        {
+            let breach = Unmet::IdentificationPrefix {
+                property: property.name.local,
+                prefix: property.prefix,
+            };
+            if !unmet.contains(&breach) {
+                unmet.push(breach);
+            }
+        }
+    }
+}
+
 /// The four identification properties, by namespace and local name.
 fn identification() -> Vec<xmp::Name> {
     PROPERTIES
@@ -628,9 +673,63 @@ pub enum Unmet {
     /// `pdfuaid:part` is not 1 or 2 (part 1 and part 2 clause 5).
     #[error("pdfuaid:part is {0:?}, which names no part this reading knows")]
     UnknownPart(String),
-    /// Part 2's `pdfuaid:rev` is absent or not four digits (ISO 14289-2 clause 5).
-    #[error("pdfuaid:rev is not the four digits of a year (ISO 14289-2 clause 5)")]
+    /// Part 2's `pdfuaid:rev` is absent or not the year of the edition it claims, 2024 (ISO
+    /// 14289-2 clause 5; ADR 4861).
+    #[error(
+        "pdfuaid:rev is not 2024, the year of ISO 14289-2's publication (ISO 14289-2 clause 5)"
+    )]
     Revision,
+    /// An identification property is spelled with a prefix other than `pdfuaid`, which both
+    /// parts' clause 5 requires (ADR 4861).
+    #[error(
+        "pdfuaid:{property} is spelled with the prefix {prefix:?}, and clause 5 requires pdfuaid"
+    )]
+    IdentificationPrefix {
+        /// The property's local name: `part`, `rev`, `amd` or `corr`.
+        property: String,
+        /// The prefix the packet spelled it with, empty where it used none.
+        prefix: String,
+    },
+    /// An encrypted part 1 file's encryption dictionary states no `/P`, or one whose tenth bit is
+    /// clear (ISO 14289-1 section 7.16; ADR 4864).
+    #[error(
+        "the encryption dictionary's /P does not set bit 10, which ISO 14289-1 7.16 requires so \
+         that assistive technology may extract the content"
+    )]
+    AccessibilityPermission,
+    /// Part 1's XFA form is dynamic: its `config` packet's `dynamicRender` is `required` (ISO
+    /// 14289-1 section 7.15; ADR 4862).
+    #[error("the XFA form is dynamic: its dynamicRender is \"required\" (ISO 14289-1 7.15)")]
+    DynamicXfa,
+    /// Part 2's interactive form dictionary holds an XFA resource (ISO 14289-2 section 8.10.1;
+    /// ADR 4862).
+    #[error("the interactive form dictionary holds an XFA resource (ISO 14289-2 8.10.1)")]
+    XfaPresent,
+    /// A part 2 `Form` element encloses this many widget annotations, more than one (ISO 14289-2
+    /// section 8.10.1; ADR 4862).
+    #[error("a Form element encloses {0} widget annotations, more than one (ISO 14289-2 8.10.1)")]
+    FormWidgets(usize),
+    /// A part 1 file paints a reference `XObject`, a form stating `/Ref` (ISO 14289-1 section
+    /// 7.20; ADR 4863).
+    #[error("the form XObject {form} is a reference XObject (ISO 14289-1 7.20)")]
+    ReferenceXObject {
+        /// The form, as `n g R`.
+        form: String,
+    },
+    /// A form holding content items of its own is incorporated into the structure in a way
+    /// ISO 32000-2 §14.7.5.2 forbids (part 1 section 7.20, part 2 section 6.2; ADR 4863).
+    #[error(
+        "the form XObject {form} {breach} (ISO 32000-2 14.7.5.2, by ISO 14289-{part} {})",
+        if *part == 1 { "7.20" } else { "6.2" }
+    )]
+    FormIncorporation {
+        /// The part claimed.
+        part: u32,
+        /// The form, as `n g R`.
+        form: String,
+        /// How it breaks the subclause.
+        breach: FormBreach,
+    },
     /// The catalog has no `/StructTreeRoot` (ISO 32000-2 §14.7.2).
     #[error("the catalog states no /StructTreeRoot")]
     NoStructureTree,
@@ -953,14 +1052,10 @@ pub fn check(document: &Document, claim: &Claim) -> Vec<Unmet> {
         unmet.push(Unmet::UnknownPart(claim.part.clone()));
         return unmet;
     };
-    if part == 2
-        && !claim
-            .revision
-            .as_deref()
-            .is_some_and(|rev| rev.len() == 4 && rev.bytes().all(|byte| byte.is_ascii_digit()))
-    {
+    if part == 2 && claim.revision.as_deref() != Some(PART_2_REVISION) {
         unmet.push(Unmet::Revision);
     }
+    identification_prefixes(document, &mut unmet);
     let Ok(catalog) = document.catalog() else {
         unmet.push(Unmet::NoStructureTree);
         return unmet;
@@ -1013,6 +1108,12 @@ pub fn check(document: &Document, claim: &Claim) -> Vec<Unmet> {
         navigation::destinations(document, &catalog, &mut unmet);
         headers::part_2(document, &mut unmet);
     }
+    if part == 1 {
+        security(document, &mut unmet);
+    } else {
+        forms::widgets_per_form(document, &mut unmet);
+    }
+    forms::xfa(document, part, &mut unmet);
     type_rules::type_rules(document, part, &mut unmet);
     navigation::optional_content(document, &catalog, part, &mut unmet);
     tables::tables(document, part, &mut unmet);
@@ -1023,6 +1124,22 @@ pub fn check(document: &Document, claim: &Claim) -> Vec<Unmet> {
     annotations(document, part, &mut unmet);
     file_specifications(document, &catalog, part, &mut unmet);
     unmet
+}
+
+/// ISO 14289-1 section 7.16: "An encrypted conforming file shall contain a P key in its
+/// encryption dictionary (ISO 32000-1:2008, 7.6.3.2, Table 21). The 10th bit position of the P key
+/// shall be true." Bit positions count from 1 at the low-order bit, as ISO 32000-1's Table 22
+/// numbers them, so the tenth is the value 512 (ADR 4864).
+fn security(document: &Document, unmet: &mut Vec<Unmet>) {
+    let encryption = document.get_key(document.trailer(), "Encrypt");
+    let Some(encryption) = encryption.as_dict() else {
+        return;
+    };
+    let extraction_for_access =
+        matches!(document.get_key(encryption, "P"), Object::Integer(p) if p & (1 << 9) != 0);
+    if !extraction_for_access {
+        unmet.push(Unmet::AccessibilityPermission);
+    }
 }
 
 /// ISO 14289-2 section 8.2.5.2: "The structure tree root (defined in ISO 32000-2:2020, 14.7.2) shall
