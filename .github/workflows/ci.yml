@@ -707,7 +707,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build quorra-print and the check
-        run: cargo build --release -p print-windows --bin quorra-print --example print_fixtures --example printed_check --example glyph_run_probe --example printed_colour
+        run: cargo build --release -p print-windows --bin quorra-print --example print_fixtures --example printed_check --example glyph_run_probe --example printed_colour --example printed_rules
 
       # The library a C program links: `viewer_ffi.dll` and its import library.
       - name: Build the C ABI's library
@@ -724,13 +724,13 @@ jobs:
           $driver = Get-PrinterDriver | Where-Object { $_.Name -like 'Microsoft Print To PDF' }
           if (-not $driver) { throw 'the runner has no Microsoft Print To PDF driver' }
           # Every document is printed and checked, and the step fails at the end naming each that
-          # failed, so one run answers for all ten (ADR 4725). The Type 3 line in an ICCBased colour
+          # failed, so one run answers for all eleven (ADR 4725). The Type 3 line in an ICCBased colour
           # sends glyph `b`'s fills under the profile and its `a`s' run in sRGB, and its marked
           # fills must print within the colour bound; the pattern-filled line is runs filled with a
           # gradient brush (ADR 4746), and its printed text must hold the line (ADR 4747).
           $lines = @{ 'pattern-text' = 'Under its own profile' }
           $failed = @()
-          foreach ($name in @('filled-form', 'vector-page', 'type3-text', 'triangle-mesh', 'patch-mesh', 'iccbased-colour', 'devicecmyk-intent', 'defaultcmyk-colour', 'type3-iccbased', 'pattern-text')) {
+          foreach ($name in @('filled-form', 'vector-page', 'type3-text', 'triangle-mesh', 'patch-mesh', 'iccbased-colour', 'devicecmyk-intent', 'defaultcmyk-colour', 'type3-iccbased', 'pattern-text', 'rendering-rules')) {
             $out = Join-Path $work "$name.printed.pdf"
             $printer = "Quorra print check $name"
             Add-PrinterPort -Name $out
@@ -760,6 +760,15 @@ jobs:
             if ($lines.ContainsKey($name)) { $line = @('1', $lines[$name]) }
             & "$bin/examples/printed_check.exe" (Join-Path $work "$name.pdf") $out @line
             if ($LASTEXITCODE -ne 0) { $failed += $name; Write-Output "check 3's Windows half failed for $name" }
+            # Review 2572's findings 1 to 3 (ADR 4810): a rule of no height, `m h S` under each cap
+            # and a mitred `m l l l l h`, each a mark ECMA-388 clause 18 draws otherwise than
+            # ISO 32000-2 paints it. The whole page's similarity cannot see a dot or a mitre's tip,
+            # so `printed_rules` reads each mark at 600 dpi: the rule's pixels inked, the butt and
+            # square caps' points paper, the round cap's a dot, both corners mitred.
+            if ($name -eq 'rendering-rules') {
+              & "$bin/examples/printed_rules.exe" (Join-Path $work "$name.pdf") $out
+              if ($LASTEXITCODE -ne 0) { $failed += "$name (its marks)"; Write-Output "the marks the standard paints did not print for $name" }
+            }
           }
           if ($failed.Count -gt 0) { throw "check 3's Windows half failed for $($failed -join ', ')" }
           & "$bin/quorra-print.exe" --printer 'Quorra print check vector-page' (Join-Path $work 'unprintable-stamp.pdf')

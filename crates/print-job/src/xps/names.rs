@@ -25,6 +25,12 @@ pub(crate) const SEQUENCE: &str = "/FixedDocumentSequence.fdseq";
 pub(crate) const SEQUENCE_RELATIONSHIPS: &str = "/_rels/FixedDocumentSequence.fdseq.rels";
 pub(crate) const TICKET: &str = "/Metadata/Job_PT.xml";
 pub(crate) const DOCUMENT: &str = "/Documents/1/FixedDocument.fdoc";
+pub(crate) const DOCUMENT_RELATIONSHIPS: &str = "Documents/1/_rels/FixedDocument.fdoc.rels";
+/// The one empty `PrintTicket` the fixed document and every page that states no setting share
+/// (section 17.1 \[S10.4], section 17.1.1 \[S10.6]; ADR 4806): four segments under
+/// `/Documents/1/Metadata/`, section 9.1.11's \[S2.32] name for a ticket associated with a
+/// particular fixed document or page.
+pub(crate) const EMPTY_TICKET: &str = "/Documents/1/Metadata/Empty_PT.xml";
 
 /// Section 10.3's page unit is 1/96 inch, and a point is 1/72 inch.
 pub(crate) const UNITS_PER_POINT: f64 = 96.0 / 72.0;
@@ -48,7 +54,7 @@ pub(crate) fn page_relationships(number: usize) -> String {
 
 /// The ZIP item name of the job's image `index`.
 pub(crate) fn image(index: usize) -> String {
-    format!("Resources/Images/{index}.png")
+    format!("{RESOURCES}Images/{index}.png")
 }
 
 /// The ending of every JPEG part's name: the extension section 9.1.5.1 recommends [S2.6], spelt
@@ -57,7 +63,7 @@ pub(crate) const JPEG_ENDING: &str = ".jpg";
 
 /// The ZIP item name of the job's image `index` where it is a passed-through JPEG.
 pub(crate) fn jpeg_image(index: usize) -> String {
-    format!("Resources/Images/{index}{JPEG_ENDING}")
+    format!("{RESOURCES}Images/{index}{JPEG_ENDING}")
 }
 
 /// Table D–4's content type of an obfuscated font part (section 9.1.7.3 step 3).
@@ -67,9 +73,15 @@ pub(crate) const OBFUSCATED_FONT: &str = "application/vnd.ms-package.obfuscated-
 /// types part gives every font part [`OBFUSCATED_FONT`].
 pub(crate) const FONT_EXTENSION: &str = "odttf";
 
+/// Where the job's resources are named, without the leading `/`: section 9.1.11's "A resource
+/// that is specific to a particular document SHOULD have a part name that begins with the three
+/// segments `/Documents/n/Resources/`" \[S2.27], and a job is one fixed document, so each of its
+/// fonts and images is that document's (ADR 4811).
+const RESOURCES: &str = "Documents/1/Resources/";
+
 /// The part name of a font whose last segment is `segment` (`font::part_segment`).
 pub(crate) fn font(segment: &str) -> String {
-    format!("/Resources/Fonts/{segment}")
+    format!("/{RESOURCES}Fonts/{segment}")
 }
 
 /// The reference markup in the part `from` writes for the part `to`, both part names: a
@@ -113,12 +125,16 @@ mod tests {
         );
         assert_eq!(reference(DOCUMENT, &page(3)), "Pages/3.fpage");
         assert_eq!(
-            reference(&page(3), "/Resources/Fonts/a.odttf"),
-            "../../../Resources/Fonts/a.odttf"
+            reference(&page(3), &font("a.odttf")),
+            "../Resources/Fonts/a.odttf"
         );
         assert_eq!(
             reference(&page(1), &format!("/{}", image(0))),
-            "../../../Resources/Images/0.png"
+            "../Resources/Images/0.png"
+        );
+        assert_eq!(
+            reference(&page(1), "/Resources/Fonts/a.odttf"),
+            "../../../Resources/Fonts/a.odttf"
         );
         assert_eq!(
             reference("/Documents/1/a.x", "/Documents/2/b.y"),

@@ -495,3 +495,26 @@ pub(crate) fn multiplied_page() -> Vec<u8> {
         ),
     ])
 }
+
+/// ECMA-388 clause 18's three rules that part from ISO 32000-2's painting, each as the mark a
+/// document makes of it, in black on white (review 2572 findings 1 to 3; ADRs 4781 to 4783 and
+/// 4810): a rule of no height (`re` with a height of 0, §8.5.2.1's Table 59, filled), `m h S`
+/// 12 points wide under each of §8.4.3.3's caps, and a rectangle `m l l l l h` stroked 24 points
+/// wide under mitre joins and a limit of 10 (§8.4.3.4, §8.4.3.5). `rule_marks` says what each must
+/// show.
+#[must_use]
+pub(crate) fn rendering_rules() -> Vec<u8> {
+    document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> \
+         /Contents 4 0 R >>"
+            .to_owned(),
+        stream(
+            "",
+            "0 g 72 700 468 0 re f \
+             0 G 12 w 0 J 150 600 m h S 1 J 300 600 m h S 2 J 450 600 m h S \
+             0 J 0 j 10 M 24 w 150 300 m 450 300 l 450 500 l 150 500 l 150 300 l h S",
+        ),
+    ])
+}

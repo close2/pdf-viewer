@@ -256,12 +256,13 @@ pub fn write(
                 relationships.push((names::REQUIRED_RESOURCE, name.to_owned()));
             }
         }
-        if let Some(name) = written.device_profile.and_then(|at| profiles.name(at)) {
-            let (relationship, ticket) = page_ticket(number, name);
+        let profile = written.device_profile.and_then(|at| profiles.name(at));
+        let (relationship, ticket) = page_ticket(number, profile);
+        if let Some(ticket) = ticket {
             page_tickets.push(relationship.1.clone());
-            relationships.push(relationship);
             parts.push(ticket);
         }
+        relationships.push(relationship);
         parts.push((
             Entry {
                 name: names::page(number).trim_start_matches('/').to_owned(),
@@ -269,15 +270,14 @@ pub fn write(
             },
             false,
         ));
-        if !relationships.is_empty() {
-            parts.push((
-                Entry {
-                    name: names::page_relationships(number),
-                    data: relationships_part(&relationships).into_bytes(),
-                },
-                false,
-            ));
-        }
+        // Every page relates a ticket, its own or the empty one, so every page has the part.
+        parts.push((
+            Entry {
+                name: names::page_relationships(number),
+                data: relationships_part(&relationships).into_bytes(),
+            },
+            false,
+        ));
         fallbacks.extend(written.fallbacks);
     }
     document.push_str("</FixedDocument>");
@@ -299,7 +299,8 @@ pub fn write(
 }
 
 /// The parts before the pages: content types, the package's relationships, the job's ticket, the
-/// sequence's relationships, the sequence, and the fixed document.
+/// sequence's relationships, the sequence, the empty ticket, the document's relationships, and the
+/// fixed document.
 fn sequence_parts(ticket: Ticket, document: String, page_tickets: &[String]) -> Vec<(Entry, bool)> {
     let sequence = format!(
         "<FixedDocumentSequence xmlns=\"{}\"><DocumentReference Source=\"{}\"/>\
@@ -332,6 +333,18 @@ fn sequence_parts(ticket: Ticket, document: String, page_tickets: &[String]) -> 
             false,
         ),
         (part(names::SEQUENCE, sequence), false),
+        // Section 17.1: a part for which "no `PrintTicket` settings are specified" is attached an
+        // empty one, before the part or close to it \[S10.4], and section 17.1.1 shares one among
+        // every part that attaches one \[S10.6]. The document states no setting; the pages that
+        // state none relate the same part (ADR 4806).
+        (part(names::EMPTY_TICKET, crate::ticket::empty()), false),
+        (
+            part(
+                names::DOCUMENT_RELATIONSHIPS,
+                relationships_part(&[(names::PRINT_TICKET, names::EMPTY_TICKET.to_owned())]),
+            ),
+            false,
+        ),
         (part(names::DOCUMENT, document), false),
     ]
 }
@@ -361,10 +374,20 @@ fn fonts_parts(
 /// profile, and the page's relationship to it. A page-level intent may differ from page to page
 /// (§14.11.5), and the Print Schema setting is page-scoped (ADR 4705); section 9.1.9 attaches at
 /// most one ticket to a part \[M2.59], and a page has no other.
-fn page_ticket(number: usize, profile: &str) -> ((&'static str, String), (Entry, bool)) {
+///
+/// A page that names no device profile states no setting, and section 17.1 attaches it the empty
+/// ticket \[S10.4], the one part the document shares (section 17.1.1 \[S10.6]; ADR 4806), with no
+/// part of its own.
+fn page_ticket(
+    number: usize,
+    profile: Option<&str>,
+) -> ((&'static str, String), Option<(Entry, bool)>) {
+    let Some(profile) = profile else {
+        return ((names::PRINT_TICKET, names::EMPTY_TICKET.to_owned()), None);
+    };
     let name = names::page_ticket(number);
     let entry = part(&name, crate::ticket::device_profile(profile));
-    ((names::PRINT_TICKET, name), (entry, false))
+    ((names::PRINT_TICKET, name), Some((entry, false)))
 }
 
 /// The one member of `set`, or `None` where it has none or several: §14.11.5 selects one intent
@@ -385,7 +408,7 @@ fn part(name: &str, text: String) -> Entry {
 }
 
 /// ECMA-376 Part 2's content types part: one default per extension this writer uses, and the job's
-/// and each page's ticket by name, since `.xml` names nothing.
+/// ticket, the empty one and each page's own by name, since `.xml` names nothing.
 fn content_types(page_tickets: &[String]) -> String {
     let mut types = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
@@ -398,12 +421,14 @@ fn content_types(page_tickets: &[String]) -> String {
          <Default Extension=\"jpg\" ContentType=\"image/jpeg\"/>\
          <Default Extension=\"{}\" ContentType=\"{}\"/>\
          <Default Extension=\"{}\" ContentType=\"{}\"/>\
+         <Override PartName=\"{}\" ContentType=\"{TICKET_TYPE}\"/>\
          <Override PartName=\"{}\" ContentType=\"{TICKET_TYPE}\"/>",
         names::FONT_EXTENSION,
         names::OBFUSCATED_FONT,
         native::PROFILE_EXTENSION,
         native::PROFILE_CONTENT_TYPE,
-        names::TICKET
+        names::TICKET,
+        names::EMPTY_TICKET
     );
     for ticket in page_tickets {
         let _ = write!(
@@ -440,6 +465,40 @@ fn page_units(list: &DisplayList) -> (f64, f64) {
         f64::from(list.page_size.width) * names::UNITS_PER_POINT,
         f64::from(list.page_size.height) * names::UNITS_PER_POINT,
     )
+}
+
+/// Section 10.3.2's `ContentBox` of a page `width` by `height` units: "the area of the page that
+/// contains imageable content", whose statement is "RECOMMENDED" \[S3.1] (ADR 4807).
+///
+/// The imageable content is what §14.11.2.1's boundary — the list's content clip, which the root
+/// canvas clips to — admits, so the box is that boundary within the page, in 1/96 inch from the
+/// page's top left. Where the boundary covers the page, or admits nothing of it, the box is the
+/// default, `0,0,Width,Height`, written in the page's own numbers so that it is exactly the page.
+///
+/// \[M3.11] to \[M3.14] hold by construction: the origin is at least zero and less than the page's
+/// size, and an extent is the far edge less the origin, the far edge at most the page's, in the
+/// double precision the check `ContentWidth ≤ Width − ContentOriginX` is made in; rounding is
+/// monotone, so the extent is at most what the check computes. A consumer that broke that by
+/// computing in less would ignore the box for the default \[S3.3], which is the page itself, so no
+/// box written here moves a mark.
+fn content_box(list: &DisplayList, width: f64, height: f64) -> String {
+    let whole = format!("0,0,{width},{height}");
+    let Some(clip) = list.content_clip() else {
+        return whole;
+    };
+    let scale = names::UNITS_PER_POINT;
+    let page_height = f64::from(list.page_size.height);
+    // The list's space is y-up from the page's bottom left; the page's is y-down from its top left.
+    let left = (f64::from(clip.min.x) * scale).max(0.0);
+    let top = ((page_height - f64::from(clip.max.y)) * scale).max(0.0);
+    let right = (f64::from(clip.max.x) * scale).min(width);
+    let bottom = ((page_height - f64::from(clip.min.y)) * scale).min(height);
+    let admits = left < right && top < bottom && left < width && top < height;
+    let covers = left <= 0.0 && top <= 0.0 && right >= width && bottom >= height;
+    if !admits || covers {
+        return whole;
+    }
+    format!("{left},{top},{},{}", right - left, bottom - top)
 }
 
 /// The job's image parts, one for each distinct image whatever the pages that paint it (ADR 4511).
@@ -922,9 +981,11 @@ impl<'a> PageWriter<'a> {
     fn open_page(&mut self, width: f64, height: f64) {
         let _ = write!(
             self.out,
-            "<FixedPage xmlns=\"{}\" xmlns:x=\"{}\" xml:lang=\"und\" Width=\"{width}\" Height=\"{height}\">",
+            "<FixedPage xmlns=\"{}\" xmlns:x=\"{}\" xml:lang=\"und\" Width=\"{width}\" Height=\"{height}\" \
+             ContentBox=\"{}\">",
             names::NAMESPACE,
-            names::KEY_NAMESPACE
+            names::KEY_NAMESPACE,
+            content_box(self.list, width, height)
         );
         self.elements = self.elements.saturating_add(1);
     }

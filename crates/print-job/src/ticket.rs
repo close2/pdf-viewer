@@ -84,6 +84,16 @@ fn opening() -> String {
     )
 }
 
+/// A `PrintTicket` that states no setting: the empty ticket section 17.1 attaches to a part for
+/// which "no `PrintTicket` settings are specified" (\[S10.4]), whose content section 17.1.1 leaves
+/// implementation-defined (ADR 4806). A Print Schema ticket with no feature and no parameter
+/// changes nothing a consumer merges it over.
+pub(crate) fn empty() -> String {
+    let mut out = opening();
+    out.push_str("</psf:PrintTicket>");
+    out
+}
+
 /// A page's `PrintTicket` naming `profile`, a profile part of the package, as ECMA-388 section
 /// 15.1.7's output-ready profile: the clause lets a `PrintTicket` setting identify an ICC profile
 /// "corresponding to a color space suitable for a particular device or device type".

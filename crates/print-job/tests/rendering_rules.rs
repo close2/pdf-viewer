@@ -279,3 +279,161 @@ fn the_jobs_ticket_is_written_before_the_sequence_it_is_attached_to() {
         "{names:?}"
     );
 }
+
+/// Section 18.6.4 states a dash in multiples of the stroke's thickness and Table 18–1 bounds a
+/// value at ±10¹² (\[S11.8]; a consumer past its limit loses the page, \[M11.5]): a dash that,
+/// divided by a thin width, passes the bound is past the limits, and the stroke is the oracle's
+/// region (ADR 4805). The same stroke with a dash inside the bound is a pen.
+#[test]
+fn a_dash_past_table_18_1_in_thicknesses_is_the_oracles_region() {
+    let dashed = |dash: f32| {
+        let mut list = page();
+        let mut command = stroke(
+            path(&[
+                PathCommand::MoveTo(at(1.0e-8, 5.0e-8)),
+                PathCommand::LineTo(at(1.9e-7, 5.0e-8)),
+            ]),
+            LineCap::Butt,
+            LineJoin::Miter,
+            1.0e-9,
+        );
+        if let Command::Stroke {
+            transform, stroke, ..
+        } = &mut command
+        {
+            *transform = Transform::new(1.0e9, 0.0, 0.0, 1.0e9, 0.0, 0.0);
+            stroke.dash_array = vec![dash, 2.0e-8];
+        }
+        list.push(command);
+        let target = target(&list);
+        let written = xps::write(
+            &[PageToWrite {
+                list: &list,
+                target,
+                glyphs: &[],
+                images: &[],
+                colours: &[],
+            }],
+            &Ticket::default(),
+            &xps::Options::default(),
+        )
+        .expect("the page writes");
+        let mut read = xps::read(&written.package, &Limits::default()).expect("the package reads");
+        let page = read.pop().expect("one page");
+        let compared = check::read_back(&list, &page, target).expect("both draw");
+        assert!(compared.within_bound(), "{compared:?}");
+        written
+    };
+    let past = dashed(3.0e3);
+    assert_eq!(
+        past.fallbacks
+            .iter()
+            .map(|fallback| fallback.construct)
+            .collect::<Vec<_>>(),
+        [xps::Construct::PastTheLimits],
+        "3·10³ / 10⁻⁹ is 3·10¹² thicknesses"
+    );
+    assert_eq!(
+        dashed(5.0e-8).fallbacks,
+        [],
+        "5·10⁻⁸ / 10⁻⁹ is 50 thicknesses"
+    );
+}
+
+/// Each subpath's line segments that start where they end, or a line back to the start that a
+/// `Z` would draw (section 11.2.2.1 \[S4.1]), in `path`.
+fn zero_length_segments(path: &Path) -> usize {
+    subpaths(path)
+        .iter()
+        .map(|subpath| {
+            let start = match subpath.first() {
+                Some(PathCommand::MoveTo(p)) => Some(*p),
+                _ => None,
+            };
+            let mut current = start;
+            let mut found = 0;
+            for (index, command) in subpath.iter().enumerate() {
+                if let PathCommand::LineTo(p) = command {
+                    let closes = matches!(subpath.get(index + 1), Some(PathCommand::Close));
+                    if current == Some(*p) || (closes && start == Some(*p)) {
+                        found += 1;
+                    }
+                    current = Some(*p);
+                }
+            }
+            found
+        })
+        .sum()
+}
+
+/// Section 11.2.2.1: "Line segments and curve segments SHOULD NOT be specified as zero-length"
+/// \[S4.1], for a fill and a clip as for a stroke: the rectangle with a repeated corner and a line
+/// back to its start, filled, and a triangle with a repeated corner as its clip, are written
+/// without them, and each encloses the area it did (ADR 4809).
+#[test]
+fn a_fill_and_a_clip_state_no_segment_of_no_length() {
+    let rectangle = path(&[
+        PathCommand::MoveTo(at(20.0, 20.0)),
+        PathCommand::LineTo(at(120.0, 20.0)),
+        PathCommand::LineTo(at(120.0, 20.0)),
+        PathCommand::LineTo(at(120.0, 80.0)),
+        PathCommand::LineTo(at(20.0, 80.0)),
+        PathCommand::LineTo(at(20.0, 20.0)),
+        PathCommand::Close,
+    ]);
+    let triangle = path(&[
+        PathCommand::MoveTo(at(10.0, 10.0)),
+        PathCommand::LineTo(at(190.0, 10.0)),
+        PathCommand::LineTo(at(190.0, 10.0)),
+        PathCommand::LineTo(at(100.0, 90.0)),
+        PathCommand::Close,
+    ]);
+    assert_eq!(zero_length_segments(&rectangle), 2);
+    assert_eq!(zero_length_segments(&triangle), 1);
+    let mut list = page();
+    let clip = list
+        .add_clip(pdf_render::Clip {
+            path: triangle,
+            transform: Transform::IDENTITY,
+            fill_rule: FillRule::NonZero,
+            parent: None,
+        })
+        .expect("one clip");
+    for (path, clip) in [
+        (rectangle, None),
+        (
+            path(&[
+                PathCommand::MoveTo(at(0.0, 0.0)),
+                PathCommand::LineTo(at(200.0, 0.0)),
+                PathCommand::LineTo(at(200.0, 100.0)),
+                PathCommand::LineTo(at(0.0, 100.0)),
+                PathCommand::Close,
+            ]),
+            Some(clip),
+        ),
+    ] {
+        list.push(Command::Fill {
+            path: Arc::new(path),
+            transform: Transform::IDENTITY,
+            fill_rule: FillRule::NonZero,
+            paint: INK,
+            clip,
+            mask: None,
+            blend: BlendMode::Normal,
+        });
+    }
+    let (_, page) = written_and_read(&list);
+    let mut seen = 0;
+    for command in page.commands() {
+        let Command::Fill { path, clip, .. } = command else {
+            continue;
+        };
+        seen += 1;
+        assert_eq!(zero_length_segments(path), 0, "{path:?}");
+        if let Some(clip) = clip.and_then(|id| page.clip(id)) {
+            seen += 1;
+            assert_eq!(zero_length_segments(&clip.path), 0, "{:?}", clip.path);
+        }
+    }
+    assert_eq!(seen, 3, "two fills and the clip");
+}

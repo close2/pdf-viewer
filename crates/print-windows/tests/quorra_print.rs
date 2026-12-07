@@ -9,6 +9,8 @@
 
 #[path = "support/fixtures.rs"]
 mod fixtures;
+#[path = "support/rule_marks.rs"]
+mod rule_marks;
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -567,4 +569,52 @@ fn report_json_is_one_object_a_document_holding_what_the_text_report_says() {
         2,
         "a report form not stated"
     );
+}
+
+/// ADR 4810: the page of review 2572's findings 1 to 3 dry-runs to a package with no figure of no
+/// area and no stroked subpath of no length, whose read-back, drawn by the oracle at 600 dpi,
+/// shows every mark `rule_marks` derives from ISO 32000-2. CI prints the same page and reads the
+/// printed PDF against the same marks (`printed_rules`), which is where clause 18 is asked.
+#[test]
+fn the_rendering_rules_page_dry_runs_to_the_marks_the_standard_paints() {
+    use pdf_render::Rasterizer as _;
+    let directory = scratch("rendering-rules");
+    let page = file(
+        &directory,
+        "rendering-rules.pdf",
+        &fixtures::rendering_rules(),
+    );
+    let out = directory
+        .join("rendering-rules.xps")
+        .to_string_lossy()
+        .into_owned();
+    let (status, report, errors) = run(&["--paper", "Letter", "--dry-run", &out, &page]);
+    assert_eq!(status, 0, "{report}{errors}");
+    let read = print_job::xps::read_pages(
+        &std::fs::read(&out).expect("the package was written"),
+        &print_job::xps::Limits::default(),
+    )
+    .expect("the package reads back");
+    let list = &read[0].list;
+    for command in list.commands() {
+        match command {
+            pdf_render::Command::Fill { path, .. } => {
+                assert!(!path.collapses(), "a figure of no area: {path:?}");
+            }
+            pdf_render::Command::Stroke { path, .. } => {
+                let bounds = path.hull().expect("a stroked figure has points");
+                assert!(
+                    bounds.max.x > bounds.min.x || bounds.max.y > bounds.min.y,
+                    "a stroked figure of no length: {path:?}"
+                );
+            }
+            _ => {}
+        }
+    }
+    let target = pdf_render::TargetSpec::for_page(list, rule_marks::DPI / 72.0, 1 << 28)
+        .expect("a Letter page at 600 dpi has a target");
+    let raster = render_cpu::CpuRasterizer::new()
+        .rasterize(list, target)
+        .expect("the read-back draws");
+    assert_eq!(rule_marks::failures(&raster), Vec::<String>::new());
 }

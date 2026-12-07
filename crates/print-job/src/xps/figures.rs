@@ -73,8 +73,10 @@ pub(crate) fn stroked(path: &Path, cap: LineCap, width: f32) -> Option<Stroked> 
 /// `Close` follows; `None` where there is neither.
 ///
 /// Each removal leaves the set §8.4.3.2 strokes unchanged: a segment of no length adds no point
-/// to it and turns no join, and the `Close` appends the line it replaces (§8.5.2.1's `h`).
-fn without_zero_length(path: &Path) -> Option<Path> {
+/// to it and turns no join, and the `Close` appends the line it replaces (§8.5.2.1's `h`). It
+/// leaves the area §8.5.3.3 fills unchanged too: a segment of no length bounds nothing, and the
+/// line back is the one §8.5.3.1 closes an open subpath with before it fills (ADR 4809).
+pub(crate) fn without_zero_length(path: &Path) -> Option<Path> {
     let commands = path.commands();
     let mut kept = Path::new();
     let mut removed = false;

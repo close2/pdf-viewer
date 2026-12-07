@@ -303,7 +303,8 @@ pub fn read_pages(bytes: &[u8], limits: &Limits) -> Result<Vec<ReadPage>, ReadEr
 
 /// The part name page `page_name`'s `PrintTicket` gives `PageDeviceColorSpaceProfileURI` under
 /// `PageDeviceColorSpaceUsage`'s `MatchToDefault` (`crate::ticket::device_profile`), or `None`
-/// where the page relates no ticket. A ticket holding anything else is not this writer's.
+/// where the page relates no ticket or the empty one. A ticket holding anything else is not this
+/// writer's.
 fn page_ticket(
     page_name: &str,
     part: &dyn Fn(&str) -> Result<Element, ReadError>,
@@ -326,6 +327,10 @@ fn page_ticket(
         return Ok(None);
     };
     let ticket = part(name)?;
+    if ticket.children.is_empty() {
+        // The empty ticket a page that states no setting relates (ADR 4806).
+        return Ok(None);
+    }
     let unexpected = || ReadError::Unexpected(format!("the page ticket {name}"));
     let [usage, profile] = ticket.children.as_slice() else {
         return Err(unexpected());

@@ -155,7 +155,14 @@ fn point_representable(p: Point) -> bool {
 /// letter, preceded by `F0` (even-odd) or `F1` (nonzero) where the geometry is a `Path`'s `Data`
 /// and stated with no fill rule where a `PathGeometry`'s `Figures` carries it as an attribute
 /// (section 11.2.1.3: the `F` command is "not allowed in the Figures attribute").
+///
+/// No segment of no length is written, whatever the geometry paints: section 11.2.2.1 asks that
+/// "Line segments and curve segments SHOULD NOT be specified as zero-length" \[S4.1], and leaving
+/// one out changes no area a fill or a clip encloses and no set a stroke covers
+/// (`figures::without_zero_length`, ADRs 4783 and 4809).
 pub(crate) fn path_data(path: &Path, fill_rule: Option<FillRule>) -> String {
+    let without = super::figures::without_zero_length(path);
+    let path = without.as_ref().unwrap_or(path);
     let mut out = String::new();
     match fill_rule {
         Some(FillRule::EvenOdd) => out.push_str("F0 "),

@@ -64,8 +64,9 @@ pub enum Construct {
     DegenerateDashes,
     /// An image whose samples are produced at the device's resolution (§11.6.5.2).
     DeviceGridImage,
-    /// Coordinates past ECMA-388 section 18.2's ±10¹², not finite, or a geometry past its
-    /// 100 000 points.
+    /// Coordinates past ECMA-388 section 18.2's ±10¹², not finite, a geometry past its 100 000
+    /// points, or a dash, a gap or a phase past ±10¹² once stated in multiples of the stroke's
+    /// thickness (ADR 4805).
     PastTheLimits,
     /// Canvases nested past ECMA-388 section 18.2's 16.
     NestedTooDeep,
@@ -272,6 +273,9 @@ impl Context<'_> {
         {
             return Some(Construct::PastTheLimits);
         }
+        if !dashes_representable(stroke) {
+            return Some(Construct::PastTheLimits);
+        }
         if !stroke.dash_array.is_empty()
             && (stroke.dash_array.iter().any(|d| *d < 0.0)
                 || stroke.dash_array.iter().sum::<f32>() <= 0.0)
@@ -305,6 +309,29 @@ impl Context<'_> {
             && depth.saturating_add(1) > DEEPEST_CANVAS)
             .then_some(Construct::NestedTooDeep)
     }
+}
+
+/// Whether every dash, gap and the phase stays within Table 18–1's ±10¹² once stated in
+/// thicknesses.
+///
+/// Section 18.6.4 states `StrokeDashArray` and `StrokeDashOffset` in multiples of the stroke's
+/// thickness, and the writer divides §8.4.3.6's user-space lengths by the width (`write::pen`): a
+/// representable dash under a width near zero is a quotient past what a consumer "SHOULD be able
+/// to process" (\[S11.8]), and one past its limits "MUST instantiate an error condition" (\[M11.5]),
+/// which loses the page (ADR 4805). Table 18–1 sets no count of dash-gap segments ("No preset
+/// limit"), so the array's length is not asked. `stroke.width` is positive here: a stroke of no
+/// width is the thinnest line before this is asked.
+fn dashes_representable(stroke: &Stroke) -> bool {
+    if stroke.dash_array.is_empty() {
+        // A solid stroke states no dash and no phase.
+        return true;
+    }
+    let width = f64::from(stroke.width);
+    stroke
+        .dash_array
+        .iter()
+        .chain(std::iter::once(&stroke.dash_phase))
+        .all(|length| (f64::from(*length) / width).abs() <= f64::from(markup::LARGEST_COORDINATE))
 }
 
 /// The clip chain the writer opens around `command` itself: its own, except for an isolated
