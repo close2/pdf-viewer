@@ -329,7 +329,9 @@ pub enum Rewrite {
     /// its spelling is outside the grammar. `pdf_archive::iso_8601::zone_in_the_expressions_format`
     /// adds the colon and nothing else, and nothing is lost (ADR 4717).
     DateZoneInOneFormat,
-    /// Every extension schema container field spelled with another prefix gains the required one.
+    /// Every extension schema container field spelled with another prefix gains the required one,
+    /// and every property category stated in other letter case is restated in the closed choice's
+    /// own.
     ///
     /// ISO 19005-2 section 6.6.2.3.3's four tables each name the prefix their fields are to be
     /// spelled with, and section 6.6.2.2 is what makes that load-bearing: a prefix means nothing
@@ -340,10 +342,15 @@ pub enum Rewrite {
     ///
     /// `pdf_model::xmp::respell` moves the prefix tokens in the producer's own bytes, the
     /// declaration that bound the old prefix along with the names that used it, so the packet
-    /// gains no attribute and loses none and every other byte crosses unchanged. **A field the
-    /// packet does not state at all is not this rewrite's**: nothing in the file says what its
-    /// value would be, and `super::prepare` refuses the document rather than half-correcting it.
-    ExtensionSchemaPrefixes,
+    /// gains no attribute and loses none and every other byte crosses unchanged.
+    ///
+    /// Table 4's `pdfaProperty:category` is the same kind of fault in a value: a closed choice of
+    /// `internal` and `external`, two words that differ in more than case, so a category stating
+    /// `Internal` names one value in the wrong letters. `pdf_model::xmp::restate_field_values`
+    /// writes the listed value over exactly those texts and no other (ADR 4813). **A field the
+    /// packet does not state at all, or a category naming neither value, is not this rewrite's**:
+    /// nothing in the file says what its value would be, and the container's discard answers it.
+    ExtensionSchemaSpellings,
     /// An extension schema container missing a field nothing in the file states is discarded,
     /// and every property in a namespace it described goes with it — section 3.9's loss, named
     /// per property (`super::extension_container`).
@@ -1393,6 +1400,15 @@ pub enum Rewrite {
     /// ISO 19005-2 section 6.7.3.4; ISO 32000-2 §14.7.3 makes `/RoleMap` the mapping. A `supply`:
     /// which standard type a producer's own type means is not in the file (`doc/adr/1990`).
     RoleMapSupplied,
+    /// The structure tree root's `/RoleMap` states the mapping a PDF 2.0 source's own namespace
+    /// states in its `/RoleMapNS`, where that mapping ends at a type ISO 32000-1 defines and the
+    /// entry changes no other element's reading (ADR 4814).
+    ///
+    /// ISO 32000-2 §14.8.6.2 has an element stating a namespace read through that namespace's
+    /// `/RoleMapNS`, and one stating none through `/RoleMap`; a PDF 1.7 reader, which the lowered
+    /// file's header addresses, knows only the second. So the producer's own mapping is restated
+    /// where that reader looks, every entry the producer wrote kept, and nothing is chosen.
+    RoleMapFromNamespaces,
     /// The catalog's `/Lang`, where it is not a language identifier, states the empty identifier
     /// for an unknown language, or the operator's tag.
     ///
@@ -1549,10 +1565,12 @@ impl Rewrite {
                  catalog's gaining the identification schema and what was recorded beside it, \
                  because nothing in the file says what the unreadable packet meant"
             }
-            Self::ExtensionSchemaPrefixes => {
+            Self::ExtensionSchemaSpellings => {
                 "an extension schema container field stated with another prefix is respelled \
                  with the one its table requires, the declaration that bound the old prefix \
-                 along with it, leaving every other byte of the packet as its producer wrote it"
+                 along with it, and a property category stated in other letter case is \
+                 restated as the closed choice's value it names, leaving every other byte of \
+                 the packet as its producer wrote it"
             }
             Self::ExtensionContainerDiscarded => {
                 "an extension schema container leaving out a field the file states nowhere is \
@@ -2007,6 +2025,12 @@ impl Rewrite {
                 "a non-standard structure type that mapped to no standard one is mapped in the \
                  role map to the standard type the operator named for it"
             }
+            Self::RoleMapFromNamespaces => {
+                "a structure type a PDF 2.0 namespace maps, in its own RoleMapNS, to a standard \
+                 type ISO 32000-1 defines is mapped to that type in the structure tree root's \
+                 RoleMap as well, where a PDF 1.7 reader reads it, every entry the producer \
+                 wrote kept"
+            }
             Self::CatalogLanguageRestated => {
                 "the catalog's Lang, which was not a language identifier, states the empty \
                  identifier ISO 32000-2 \u{a7}14.9.2.2 gives an unknown language, or the tag the \
@@ -2096,7 +2120,7 @@ impl Rewrite {
             Self::DateZoneInOneFormat => "date-zone-in-one-format",
             Self::FreshMetadataPacket => "fresh-metadata-packet",
             Self::MetadataStreamType => "metadata-stream-type",
-            Self::ExtensionSchemaPrefixes => "extension-schema-prefixes",
+            Self::ExtensionSchemaSpellings => "extension-schema-spellings",
             Self::ExtensionContainerDiscarded => "extension-container-discarded",
             Self::AmendmentIdentifierRemoved => "amendment-identifier-removed",
             Self::ExtensionSchemaDescribed => "extension-schema-described",
@@ -2192,6 +2216,7 @@ impl Rewrite {
             Self::DuplicateProfileWrittenDeviceCmyk => "duplicate-profile-written-device-cmyk",
             Self::IccComponentCountRestated => "icc-component-count-restated",
             Self::RoleMapSupplied => "role-map-supplied",
+            Self::RoleMapFromNamespaces => "role-map-from-namespaces",
             Self::CatalogLanguageRestated => "catalog-language-restated",
             Self::MarkedLanguagesRestated => "marked-languages-restated",
         }
@@ -2573,11 +2598,11 @@ fn count_what_has_no_place(
     }
     // The same, for the same reason: a packet may respell five fields of one description, and a
     // report saying "1 done" would be counting the stream rather than the spellings.
-    if (wanted.contains(&Rewrite::ExtensionSchemaPrefixes)
+    if (wanted.contains(&Rewrite::ExtensionSchemaSpellings)
         || wanted.contains(&Rewrite::ExtensionContainerDiscarded))
         && let Ok(respelled) = &prepared.respelled
     {
-        applied.insert(Rewrite::ExtensionSchemaPrefixes, respelled.fields);
+        applied.insert(Rewrite::ExtensionSchemaSpellings, respelled.fields);
         // A container and each property it took with it are a place apiece, and every one of
         // them is in the removed list.
         if respelled.discarded > 0 {
@@ -3843,7 +3868,7 @@ impl Rewriter<'_> {
         if id == self.sites.catalog {
             changed |= self.rewrite_catalog(&mut out, applied);
         }
-        changed |= self.extend_the_role_map(id, &mut out, applied);
+        changed |= self.extend_the_role_maps(id, &mut out, applied);
         changed |= self.restate_languages(id, &mut out);
         changed |= self.preserve(id, &mut out, applied);
         changed |= self.remove_the_actions(id, &mut out);

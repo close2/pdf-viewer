@@ -85,6 +85,10 @@ const ROLES: &str = "the standard structure type an element is read as, now the 
 #[must_use]
 pub(super) fn bearing(rewrite: Rewrite, photographed: bool) -> Option<Unshown> {
     let reads = match rewrite {
+        // The producer's own namespace mapping, restated in `/RoleMap`: an element stating its
+        // namespace is read through `/RoleMapNS` as before, and the entry gives a PDF 1.7
+        // reader the type its producer mapped it to (ADR 4814).
+        Rewrite::RoleMapFromNamespaces => None,
         // The file's syntax and its streams' encodings: every object and every decoded byte a
         // reader reads is what it was.
         Rewrite::FileHeader
@@ -167,7 +171,7 @@ pub(super) fn bearing(rewrite: Rewrite, photographed: bool) -> Option<Unshown> {
         | Rewrite::OneItemArrayOrdered
         | Rewrite::DateZoneInOneFormat
         | Rewrite::MetadataStreamType
-        | Rewrite::ExtensionSchemaPrefixes
+        | Rewrite::ExtensionSchemaSpellings
         | Rewrite::ExtensionSchemaDescribed
         | Rewrite::ExtensionFieldDescribed
         | Rewrite::AmendmentIdentifierRemoved

@@ -953,49 +953,176 @@ fn namespaces_a_pdf_one_point_seven_reader_reads_alike_are_kept_and_the_file_is_
     assert!(past.iter().all(|line| line.contains("kept")), "{past:?}");
 }
 
+/// `namespaced`'s tree with the PDF 1.7 namespace as object 9, which a `/RoleMapNS` targets.
+fn namespaced_with_pdf_1_7(kind: &str, role_map: &str, role_map_ns: &str) -> Conforming {
+    let tree = namespaced(kind, role_map, role_map_ns);
+    Conforming {
+        objects: [
+            tree.objects.clone(),
+            vec!["<< /Type /Namespace /NS (http://iso.org/pdf/ssn) >>".to_owned()],
+        ]
+        .concat(),
+        ..tree
+    }
+}
+
+/// The structure tree root's `/RoleMap` in a written file, as `(key, value)` names.
+fn role_map_of(output: &[u8]) -> Vec<(String, String)> {
+    let held = Document::open(output.to_vec()).expect("the output opens");
+    let catalog = held.catalog().expect("a catalog");
+    let root = held.get_key(&catalog, "StructTreeRoot");
+    let root = root.as_dict().expect("a structure tree root");
+    let map = held.get_key(root, "RoleMap");
+    map.as_dict().map_or_default(|map| {
+        map.iter()
+            .filter_map(|(key, value)| {
+                Some((
+                    String::from_utf8_lossy(&key.0).into_owned(),
+                    String::from_utf8_lossy(&value.as_name()?.0).into_owned(),
+                ))
+            })
+            .collect()
+    })
+}
+
 #[test]
-fn a_type_only_pdf_two_defines_is_read_alike_only_through_the_documents_own_maps() {
-    // `Title` is defined in the PDF 2.0 namespace alone (Annex M). With no map a PDF 1.7 reader
-    // reads it as no standard type, and the conversion refuses naming the element; where the
-    // namespace's `/RoleMapNS` maps it to `H1` and `/RoleMap` states the same, the PDF 1.7 reading
-    // and the stated one end at the same type and the file is written (doc/adr/4775).
-    let (report, output) = convert(
-        &namespaced("Title", "", "").build(),
-        Target::Two(Level::B),
-        Authorisations::default(),
-    );
-    assert!(output.is_none(), "no file is written");
-    let past = &conversion(&report).past_iso_32000_1;
-    assert!(
-        past.iter().any(|line| line.starts_with(
-            "a structure element of type Title, which a PDF 1.7 reader reads as another type or \
-             none (1)"
-        )),
-        "{past:?}"
-    );
-    let mapped = namespaced(
+fn a_type_only_pdf_two_defines_is_read_alike_through_the_documents_own_maps() {
+    // `Title` is defined in the PDF 2.0 namespace alone (Annex M). Where the namespace's
+    // `/RoleMapNS` maps it to `H1` and `/RoleMap` states the same, the PDF 1.7 reading and the
+    // stated one end at the same type and the file is written as it is (doc/adr/4775).
+    let mapped = namespaced_with_pdf_1_7(
         "Title",
         "/RoleMap << /Title /H1 >>",
         "/RoleMapNS << /Title [/H1 9 0 R] >>",
     );
-    let mapped = Conforming {
-        objects: [
-            mapped.objects.clone(),
-            vec!["<< /Type /Namespace /NS (http://iso.org/pdf/ssn) >>".to_owned()],
-        ]
-        .concat(),
-        ..mapped
-    };
-    let (report, output) = convert(
-        &mapped.build(),
-        Target::Two(Level::B),
-        Authorisations::default(),
+    let target = Target::Two(Level::B);
+    let (report, output) = convert(&mapped.build(), target, Authorisations::default());
+    let output = output.unwrap_or_else(|| panic!("{:?}", conversion(&report).past_iso_32000_1));
+    assert_eq!(
+        role_map_of(&output),
+        vec![("Title".to_owned(), "H1".to_owned())]
     );
+}
+
+#[test]
+fn a_mapping_the_namespace_alone_states_is_written_into_the_role_map() {
+    // ISO 32000-2 §14.8.6.2: an element stating a namespace is read through that namespace's
+    // `/RoleMapNS`, one stating none through `/RoleMap`, and a PDF 1.7 reader knows only the
+    // second. The producer mapped `Title` to the PDF 1.7 `H1` in its namespace, so `/RoleMap`
+    // gains `/Title /H1` and a PDF 1.7 reader reads the element as its producer mapped it; no
+    // loss is asked (doc/adr/4814).
+    let source = namespaced_with_pdf_1_7("Title", "", "/RoleMapNS << /Title [/H1 9 0 R] >>");
+    let target = Target::Two(Level::B);
+    let (report, output) = convert(&source.build(), target, Authorisations::default());
+    let output = output.unwrap_or_else(|| panic!("{:?}", conversion(&report).past_iso_32000_1));
+    assert!(output.starts_with(b"%PDF-1.7\n"));
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+    assert_eq!(
+        role_map_of(&output),
+        vec![("Title".to_owned(), "H1".to_owned())]
+    );
+    let past = &conversion(&report).past_iso_32000_1;
     assert!(
-        output.is_some(),
-        "{:?}",
-        conversion(&report).past_iso_32000_1
+        past.iter().any(|line| line.starts_with(
+            "a structure element of type Title (1): /RoleMap states /Title /H1, the mapping its \
+             namespace's /RoleMapNS states"
+        )),
+        "{past:?}"
     );
+
+    // An entry naming `Title` already — here as the target of another type — would have the new
+    // entry change that type's reading, so nothing is written for it and the element is the
+    // loss `unmapped-structure-type` instead.
+    let named = namespaced_with_pdf_1_7(
+        "Title",
+        "/RoleMap << /Heading /Title >>",
+        "/RoleMapNS << /Title [/H1 9 0 R] >>",
+    );
+    let (report, output) = convert(&named.build(), target, Authorisations::default());
+    assert!(output.is_none(), "the loss is not authorised");
+    assert_eq!(
+        decision(&report, "file-structure/file-header"),
+        Decision::Unauthorised {
+            losses: Losses::one(Loss::UnmappedStructureType),
+            rewrite: Rewrite::FileHeader,
+        }
+    );
+}
+
+#[test]
+fn a_type_no_mapping_reaches_is_a_named_loss_at_2b_and_2u_and_refused_at_2a() {
+    // ADR 4718's third decision. MathML's `math` (§14.8.6.3) and a PDF 2.0 type no map in the
+    // file reaches are read by a PDF 1.7 reader as no standard type. ISO 19005-2 holds a
+    // structure's types to section 6.7.3.4 at level A only, so at 2b and 2u the element is kept
+    // with its namespace at the loss `unmapped-structure-type`; at 2a section 6.7.3.4's mapping
+    // cannot be met from the file, and the header is refused by name (doc/adr/4815).
+    let math = Conforming {
+        objects: vec![
+            "<< /Type /StructTreeRoot /K 7 0 R /Namespaces [8 0 R] \
+             /ParentTree << /Nums [0 [7 0 R]] >> >>"
+                .to_owned(),
+            "<< /Type /StructElem /S /math /P 6 0 R /NS 8 0 R /Pg 3 0 R >>".to_owned(),
+            "<< /Type /Namespace /NS (http://www.w3.org/1998/Math/MathML) >>".to_owned(),
+        ],
+        ..namespaced("P", "", "")
+    };
+    for (source, kind) in [(math, "math"), (namespaced("Title", "", ""), "Title")] {
+        let source = source.build();
+        for level in [Level::B, Level::U] {
+            let target = Target::Two(level);
+            let (report, output) = convert(&source, target, Authorisations::default());
+            assert!(
+                output.is_none(),
+                "{kind} at {target}: the loss is not authorised"
+            );
+            assert_eq!(
+                decision(&report, "file-structure/file-header"),
+                Decision::Unauthorised {
+                    losses: Losses::one(Loss::UnmappedStructureType),
+                    rewrite: Rewrite::FileHeader,
+                },
+                "{kind} at {target}"
+            );
+            let authorised = Authorisations {
+                unmapped_structure_type: true,
+                ..Authorisations::default()
+            };
+            let (report, output) = convert(&source, target, authorised);
+            let output = output.unwrap_or_else(|| {
+                panic!(
+                    "{kind} at {target}: {:?}",
+                    conversion(&report).past_iso_32000_1
+                )
+            });
+            assert!(output.starts_with(b"%PDF-1.7\n"));
+            assert_eq!(
+                holds(&output, target).verdict(),
+                Verdict::Conforms,
+                "{kind} at {target}"
+            );
+            let past = &conversion(&report).past_iso_32000_1;
+            assert!(
+                past.iter().any(|line| line.starts_with(&format!(
+                    "a structure element of type {kind} (1): kept with its namespace, and a PDF \
+                     1.7 reader reads it as no standard type"
+                ))),
+                "{past:?}"
+            );
+            let packet = the_packet_of(&Document::open(output).expect("the output opens"));
+            assert!(
+                packet.contains("unmapped-structure-type"),
+                "{kind} at {target}: the loss is recorded in the file's own history: {packet}"
+            );
+        }
+        let (report, output) = convert(&source, Target::Two(Level::A), Authorisations::default());
+        assert!(output.is_none(), "{kind} at 2a");
+        let Decision::Refused(Because::NotThisTarget(sentence)) =
+            decision(&report, "file-structure/file-header")
+        else {
+            panic!("{kind}: the header is refused at 2a as not this target's");
+        };
+        assert!(sentence.contains("section 6.7.3.4"), "{sentence}");
+    }
 }
 
 #[test]
@@ -1187,6 +1314,7 @@ fn image_interpolation_is_a_loss_and_needs_authorising() {
         cmyk_by_formula: false,
         grey_as_the_press_black: false,
         printed_rendition: false,
+        unmapped_structure_type: false,
     };
     let (report, output) = convert(&source, Target::Four(Flavour::Plain), authorised);
     assert_eq!(
@@ -1367,6 +1495,7 @@ fn an_annotation_stating_no_flags_is_made_printable_only_with_authorisation() {
         cmyk_by_formula: false,
         grey_as_the_press_black: false,
         printed_rendition: false,
+        unmapped_structure_type: false,
     };
     let (report, output) = convert(&source, target, authorised);
     assert_eq!(
@@ -1478,6 +1607,7 @@ fn a_property_its_own_schema_does_not_define_is_removed_only_with_authorisation(
         cmyk_by_formula: false,
         grey_as_the_press_black: false,
         printed_rendition: false,
+        unmapped_structure_type: false,
     };
     let (report, output) = convert(&source, target, authorised);
     assert_eq!(
@@ -1732,7 +1862,7 @@ fn a_container_field_spelled_with_another_prefix_is_respelled_and_nothing_else_m
     let (report, output) = convert(&source, target, Authorisations::default());
     assert_eq!(
         decision(&report, "metadata/extension-schema-container-fields"),
-        Decision::Mechanical(Rewrite::ExtensionSchemaPrefixes)
+        Decision::Mechanical(Rewrite::ExtensionSchemaSpellings)
     );
     let output = output.expect("nothing is lost, so it converts with nothing authorised");
     assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
@@ -1754,6 +1884,98 @@ fn a_container_field_spelled_with_another_prefix_is_respelled_and_nothing_else_m
             && written.contains("the machine's serial"),
         "the prefixes this schema declares for its *own* namespaces are values rather than \
          spellings, and nothing touches them"
+    );
+}
+
+#[test]
+fn a_category_in_other_letter_case_is_restated_as_the_value_it_names() {
+    // ISO 19005-2 section 6.6.2.3.3's Table 4 types `pdfaProperty:category` a closed choice of
+    // `internal` and `external`. The PDF/UA-2 samples state `Internal`: one of the two values in
+    // other letter case, which names that value and no other, so it is restated in the
+    // choice's own letters with nothing authorised, in either of ISO 16684-1 section 7.6's
+    // spellings (doc/adr/4813). A category naming neither value states none the table admits,
+    // which is the container's discard, at `metadata-property`.
+    let whole = container_packet("pdfaSchema", "pdfaProperty", "pdfaType", "pdfaField");
+    let target = Target::Two(Level::B);
+    for (stated, restated) in [
+        (
+            "<pdfaProperty:category>External</pdfaProperty:category>",
+            "<pdfaProperty:category>external</pdfaProperty:category>",
+        ),
+        (
+            "<pdfaProperty:category>EXTERNAL</pdfaProperty:category>",
+            "<pdfaProperty:category>external</pdfaProperty:category>",
+        ),
+    ] {
+        let packet = whole.replace(
+            "<pdfaProperty:category>external</pdfaProperty:category>",
+            stated,
+        );
+        assert_ne!(packet, whole, "the category was there to restate");
+        let source = Conforming {
+            metadata: Packet::Stated(packet),
+            ..Conforming::part_two()
+        }
+        .build();
+        let (report, output) = convert(&source, target, Authorisations::default());
+        assert_eq!(
+            decision(&report, "metadata/extension-schema-container-fields"),
+            Decision::Mechanical(Rewrite::ExtensionSchemaSpellings),
+            "{stated}"
+        );
+        let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+        assert_eq!(
+            holds(&output, target).verdict(),
+            Verdict::Conforms,
+            "{stated}"
+        );
+        let written = String::from_utf8_lossy(&document_packet(&output)).into_owned();
+        assert!(written.contains(restated), "{stated}: {written}");
+    }
+
+    // The attribute spelling on the array item, as the samples write it.
+    let attribute = whole.replace(
+        "<rdf:li rdf:parseType=\"Resource\">\n<pdfaProperty:name>Serial</pdfaProperty:name>\n\
+         <pdfaProperty:valueType>PartNumber</pdfaProperty:valueType>\n\
+         <pdfaProperty:category>external</pdfaProperty:category>\n\
+         <pdfaProperty:description>the machine's serial</pdfaProperty:description>\n</rdf:li>",
+        "<rdf:li pdfaProperty:name=\"Serial\" pdfaProperty:valueType=\"PartNumber\" \
+         pdfaProperty:category=\"Internal\" pdfaProperty:description=\"the serial\"/>",
+    );
+    assert_ne!(attribute, whole, "the description was there to respell");
+    let source = Conforming {
+        metadata: Packet::Stated(attribute),
+        ..Conforming::part_two()
+    }
+    .build();
+    let (report, output) = convert(&source, target, Authorisations::default());
+    let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+    let written = String::from_utf8_lossy(&document_packet(&output)).into_owned();
+    assert!(
+        written.contains("pdfaProperty:category=\"internal\""),
+        "{written}"
+    );
+
+    // A category naming neither value: the container's discard, asked of the caller.
+    let neither = whole.replace(
+        "<pdfaProperty:category>external</pdfaProperty:category>",
+        "<pdfaProperty:category>supplied</pdfaProperty:category>",
+    );
+    let source = Conforming {
+        metadata: Packet::Stated(neither),
+        ..Conforming::part_two()
+    }
+    .build();
+    let (report, output) = convert(&source, target, Authorisations::default());
+    assert!(output.is_none(), "nothing is written");
+    let decided = decision(&report, "metadata/extension-schema-container-fields");
+    assert!(
+        matches!(
+            decided,
+            Decision::Unauthorised { losses, .. } if losses == Losses::one(Loss::MetadataProperty)
+        ),
+        "{decided:?}"
     );
 }
 
@@ -5452,6 +5674,7 @@ fn a_signature_widgets_missing_flags_are_answered_by_the_annotation_rule_that_st
         cmyk_by_formula: false,
         grey_as_the_press_black: false,
         printed_rendition: false,
+        unmapped_structure_type: false,
     };
     let (report, output) = convert(&source, Target::Four(Flavour::Plain), authorised);
     assert_eq!(
@@ -6644,6 +6867,7 @@ fn a_colour_specification_the_part_ignores_is_removed_only_with_authorisation() 
         cmyk_by_formula: false,
         grey_as_the_press_black: false,
         printed_rendition: false,
+        unmapped_structure_type: false,
     };
     let (report, output) = convert(&source, target, authorised);
     assert_eq!(
@@ -6724,6 +6948,7 @@ fn a_file_marking_no_specification_best_keeps_the_one_a_jp2_reader_uses() {
         cmyk_by_formula: false,
         grey_as_the_press_black: false,
         printed_rendition: false,
+        unmapped_structure_type: false,
     };
     let (report, output) = convert(&source, target, authorised);
     assert_eq!(
@@ -6806,6 +7031,7 @@ fn two_specifications_marked_best_that_this_viewer_draws_neither_of_stay_refused
         cmyk_by_formula: false,
         grey_as_the_press_black: false,
         printed_rendition: false,
+        unmapped_structure_type: false,
     };
     let (report, output) = convert(&source, Target::Four(Flavour::Plain), authorised);
     assert!(
@@ -6877,6 +7103,7 @@ fn one_specification_with_a_method_the_part_forbids_stays_refused() {
         cmyk_by_formula: false,
         grey_as_the_press_black: false,
         printed_rendition: false,
+        unmapped_structure_type: false,
     };
     let (report, output) = convert(&source, Target::Four(Flavour::Plain), authorised);
     assert!(
@@ -10634,6 +10861,7 @@ fn an_annotation_of_a_forbidden_subtype_goes_only_with_authorisation() {
         cmyk_by_formula: false,
         grey_as_the_press_black: false,
         printed_rendition: false,
+        unmapped_structure_type: false,
     };
     let (report, output) = convert(&source, target, authorised);
     assert_eq!(
@@ -11022,6 +11250,7 @@ fn an_annotation_that_drew_nothing_refuses_a_preserve_by_name() {
         cmyk_by_formula: false,
         grey_as_the_press_black: false,
         printed_rendition: false,
+        unmapped_structure_type: false,
     };
     let (report, output) = convert(&source, target, authorised);
     let output = output.expect("the authorised loss converts");
@@ -11086,6 +11315,7 @@ fn every_loss() -> Authorisations {
         cmyk_by_formula: false,
         grey_as_the_press_black: false,
         printed_rendition: false,
+        unmapped_structure_type: false,
     }
 }
 

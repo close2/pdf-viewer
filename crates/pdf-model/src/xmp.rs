@@ -1047,6 +1047,217 @@ pub fn restate_simple_value(
     Ok(out.into_bytes())
 }
 
+/// `bytes` with every simple value of the field `name` replaced by what `restate` returns for it,
+/// wherever in the packet the field stands, and every other byte of the packet unchanged.
+///
+/// [`restate_simple_value`] reaches a property of the packet's own descriptions, and a field of a
+/// structure stands deeper: inside an array's item, written either as an element whose text is
+/// the value or as an attribute of the element standing for the structure (ISO 16684-1 section
+/// 7.6's spellings of a structure's fields, the counterpart of section 7.5's for a property).
+/// This finds both wherever a name with that namespace and local name stands, because an XMP name
+/// is its namespace URI and its local name wherever it is written (section 6.2) — so a caller
+/// asking for a field its own namespace defines reaches exactly that field, at any depth.
+///
+/// The value is offered as the packet writes it, on [`restate_simple_value`]'s terms and for its
+/// reasons: a value holding a reference or markup is not offered, an element holding elements is
+/// a structure or an array rather than a simple value and is not offered either, and a
+/// restatement holding a character that would need escaping is not written (ADR 4813).
+///
+/// # Errors
+///
+/// [`WriteError`], every variant of which leaves the packet untouched: a packet past this
+/// module's size bound, one that is not UTF-8, one whose XML the tokenizer refuses or that nests
+/// past this module's depth bound, or one leaving an element open.
+pub fn restate_field_values(
+    bytes: &[u8],
+    name: &Name,
+    restate: impl Fn(&str) -> Option<String>,
+) -> Result<Vec<u8>, WriteError> {
+    if bytes.len() > MAX_BYTES {
+        return Err(WriteError::TooLarge { bytes: bytes.len() });
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| WriteError::NotUtf8)?;
+    let mut values = FieldValues::run(text, name)?;
+    values.sort_unstable();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0usize;
+    for (from, to) in values {
+        // not a repair: slice bounds of a span this program's tokenizer found in the text, not a
+        // value the file states.
+        let written = text.get(from..to).unwrap_or_default();
+        if from < copied || written.contains(['&', '<', '>']) {
+            continue;
+        }
+        let Some(restated) =
+            restate(written).filter(|restated| !restated.contains(['&', '<', '>', '"', '\'']))
+        else {
+            continue;
+        };
+        // not a repair: a slice bound of a position this program found in the text.
+        out.push_str(text.get(copied..from).unwrap_or_default());
+        out.push_str(&restated);
+        copied = to;
+    }
+    // not a repair: the same, from the last position found to the packet's end.
+    out.push_str(text.get(copied..).unwrap_or_default());
+    Ok(out.into_bytes())
+}
+
+/// One element [`FieldValues`] holds open.
+struct OpenElement {
+    /// How many bindings its own attributes pushed, taken off again when it closes.
+    bindings: usize,
+    /// Whether the element is the field asked for.
+    is_field: bool,
+    /// Whether an element has opened inside it, which makes it no simple value.
+    holds_elements: bool,
+    /// The text spans it holds directly.
+    texts: Vec<(usize, usize)>,
+}
+
+/// The walk [`restate_field_values`] makes: where each simple value of one field stands.
+struct FieldValues<'a> {
+    /// The field asked for.
+    name: &'a Name,
+    /// Prefix-to-URI bindings, innermost last, as [`Reader`] keeps them and for its reason.
+    bindings: Vec<(String, String)>,
+    /// The elements open, innermost last.
+    stack: Vec<OpenElement>,
+    /// The value spans found, attribute values and element texts alike.
+    found: Vec<(usize, usize)>,
+}
+
+impl<'a> FieldValues<'a> {
+    /// Walks the packet once, returning every value span of the field.
+    fn run(text: &str, name: &'a Name) -> Result<Vec<(usize, usize)>, WriteError> {
+        let mut walk = Self {
+            name,
+            bindings: Vec::new(),
+            stack: Vec::new(),
+            found: Vec::new(),
+        };
+        // An element's own prefix may be bound by an attribute of that same element, so nothing
+        // is resolved until its attributes have all arrived — [`Reader::run`]'s shape.
+        let mut pending: Option<(String, String)> = None;
+        let mut attributes: Vec<(String, String, String, usize, usize)> = Vec::new();
+        for token in xmlparser::Tokenizer::from(text) {
+            let token = token.map_err(|error| WriteError::Malformed {
+                detail: error.to_string(),
+            })?;
+            match token {
+                xmlparser::Token::ElementStart { prefix, local, .. } => {
+                    if let Some(parent) = walk.stack.last_mut() {
+                        parent.holds_elements = true;
+                    }
+                    pending = Some((prefix.to_string(), local.to_string()));
+                    attributes.clear();
+                }
+                xmlparser::Token::Attribute {
+                    prefix,
+                    local,
+                    value,
+                    ..
+                } => attributes.push((
+                    prefix.to_string(),
+                    local.to_string(),
+                    value.to_string(),
+                    value.start(),
+                    value.end(),
+                )),
+                xmlparser::Token::Text { text } => {
+                    if let Some(open) = walk.stack.last_mut()
+                        && open.is_field
+                    {
+                        open.texts.push((text.start(), text.end()));
+                    }
+                }
+                xmlparser::Token::ElementEnd { end, .. } => match end {
+                    xmlparser::ElementEnd::Open => {
+                        let Some(open) = pending.take() else { continue };
+                        walk.open(&open, &attributes)?;
+                    }
+                    xmlparser::ElementEnd::Empty => {
+                        let Some(open) = pending.take() else { continue };
+                        walk.open(&open, &attributes)?;
+                        walk.close();
+                    }
+                    xmlparser::ElementEnd::Close(..) => walk.close(),
+                },
+                _ => {}
+            }
+        }
+        if !walk.stack.is_empty() {
+            return Err(WriteError::Malformed {
+                detail: "an element is never closed".to_owned(),
+            });
+        }
+        Ok(walk.found)
+    }
+
+    /// Opens an element: installs its bindings, records each attribute stating the field, and
+    /// notes whether the element itself is the field.
+    fn open(
+        &mut self,
+        (prefix, local): &(String, String),
+        attributes: &[(String, String, String, usize, usize)],
+    ) -> Result<(), WriteError> {
+        if self.stack.len() >= MAX_DEPTH {
+            return Err(WriteError::TooDeep);
+        }
+        let mut bindings = 0usize;
+        for (prefix, local, value, ..) in attributes {
+            match (prefix.as_str(), local.as_str()) {
+                ("", "xmlns") => self.bindings.push((String::new(), value.clone())),
+                ("xmlns", _) => self.bindings.push((local.clone(), value.clone())),
+                _ => continue,
+            }
+            bindings = bindings.saturating_add(1);
+        }
+        for (prefix, local, _, from, to) in attributes {
+            // An unprefixed attribute is in no namespace, so it is no field of one.
+            if prefix.is_empty() || prefix == "xmlns" {
+                continue;
+            }
+            if *local == self.name.local && self.namespace(prefix) == self.name.namespace {
+                self.found.push((*from, *to));
+            }
+        }
+        let is_field = *local == self.name.local && self.namespace(prefix) == self.name.namespace;
+        self.stack.push(OpenElement {
+            bindings,
+            is_field,
+            holds_elements: false,
+            texts: Vec::new(),
+        });
+        Ok(())
+    }
+
+    /// Closes the innermost element, keeping its text as a value where it was the field and held
+    /// no element.
+    fn close(&mut self) {
+        let Some(closed) = self.stack.pop() else {
+            return;
+        };
+        if closed.is_field && !closed.holds_elements {
+            self.found.extend(closed.texts);
+        }
+        let kept = self.bindings.len().saturating_sub(closed.bindings);
+        self.bindings.truncate(kept);
+    }
+
+    /// Resolves a prefix against the bindings in scope, innermost first.
+    fn namespace(&self, prefix: &str) -> &str {
+        if prefix == "xml" {
+            return XML;
+        }
+        self.bindings
+            .iter()
+            .rev()
+            .find(|(bound, _)| bound == prefix)
+            .map_or("", |(_, uri)| uri.as_str())
+    }
+}
+
 /// One namespace, and the prefix a standard requires a packet to spell it with.
 ///
 /// A prefix is usually not a name — this module's own opening says so — and this type is for the
@@ -3705,7 +3916,8 @@ mod tests {
         spelled_date, supplement,
     };
     use super::{
-        EXTENSION_FIELD, EXTENSION_SCHEMA, EXTENSION_TYPE, FieldDescription, describe_fields,
+        EXTENSION_FIELD, EXTENSION_PROPERTY, EXTENSION_SCHEMA, EXTENSION_TYPE, FieldDescription,
+        describe_fields, restate_field_values,
     };
 
     /// A packet stating no property parses, states one `rdf:RDF`, and takes a description.
@@ -4268,6 +4480,55 @@ mod tests {
         );
         assert_eq!(
             restate_simple_value(packet, &modify, |_| None).expect("editable"),
+            packet,
+            "a value the closure declines is left as it was"
+        );
+    }
+
+    /// ADR 4813: a structure's field is restated at any depth in either of section 7.6's
+    /// spellings; a field of another namespace, an element holding elements, and a value written
+    /// with a reference are left byte for byte.
+    #[test]
+    fn a_field_is_restated_at_any_depth_in_either_spelling_and_nothing_else_moves() {
+        let category = Name {
+            namespace: EXTENSION_PROPERTY.to_owned(),
+            local: "category".to_owned(),
+        };
+        let packet: &[u8] = br#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:pdfaProperty="http://www.aiim.org/pdfa/ns/property#" xmlns:o="urn:other">
+<o:list><rdf:Seq>
+<rdf:li rdf:parseType="Resource"><pdfaProperty:category>Internal</pdfaProperty:category></rdf:li>
+<rdf:li pdfaProperty:category="EXTERNAL"/>
+<rdf:li rdf:parseType="Resource"><o:category>Internal</o:category></rdf:li>
+<rdf:li rdf:parseType="Resource"><pdfaProperty:category>Intern&#97;l</pdfaProperty:category></rdf:li>
+<rdf:li rdf:parseType="Resource"><pdfaProperty:category><rdf:Bag/></pdfaProperty:category></rdf:li>
+</rdf:Seq></o:list>
+</rdf:Description>
+</rdf:RDF>"#;
+        let lower = |value: &str| {
+            let folded = value.to_ascii_lowercase();
+            (folded != value).then_some(folded)
+        };
+        let after = restate_field_values(packet, &category, lower).expect("editable");
+        let text = String::from_utf8_lossy(&after);
+        assert!(
+            text.contains("<pdfaProperty:category>internal</pdfaProperty:category>"),
+            "{text}"
+        );
+        assert!(
+            text.contains(r#"pdfaProperty:category="external""#),
+            "the attribute spelling on an array item: {text}"
+        );
+        assert!(
+            text.contains("<o:category>Internal</o:category>"),
+            "another namespace's field of the same local name stays: {text}"
+        );
+        assert!(
+            text.contains("Intern&#97;l"),
+            "a value written with a reference is not offered: {text}"
+        );
+        assert_eq!(
+            restate_field_values(packet, &category, |_| None).expect("editable"),
             packet,
             "a value the closure declines is left as it was"
         );

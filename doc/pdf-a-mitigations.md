@@ -2900,6 +2900,13 @@ the `discard` for an absent one
   **operator** states the missing field for their own schema. The second is the good one when the
   schema is the archive's own, which it often is: a company that emits `acme:` properties can
   describe them once.
+- **A category is held to its closed choice** (ADR 4813). Table 4 types `pdfaProperty:category`
+  a closed choice of `internal` and `external`, the only closed choice the four tables state. A
+  category in other letter case (`Internal`, as the PDF/UA-2 samples write it) names one value and
+  no other, so it is restated in the table's letters by the same mechanical rewrite as a prefix,
+  `extension-schema-spellings` (`pdf_model::xmp::restate_field_values`, either spelling of the
+  field); a category naming neither value is a category the file does not carry, and the
+  description goes by the `discard` below.
 - **By target** — part 4 states no such rule (confirmed **A**).
 - **Built**, the `discard`: where a container leaves out a field the packet states nowhere, the
   whole `pdfaExtension:schemas` property goes, with every property in a namespace it described —

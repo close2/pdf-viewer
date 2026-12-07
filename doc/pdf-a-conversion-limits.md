@@ -1198,9 +1198,14 @@ object type the Arlington model says PDF 2.0 added (ADR 4773) decides it: where 
 the structure namespaces, and a PDF 1.7 reader reads every element's type as its producer stated it,
 the header and the catalog's `/Version` are written 1.7, the namespace keys are kept, the source's
 header is kept in `xmpMM:History` (ADRs 4774, 4775), and a PDF/UA-2 claim goes with the version,
-named (`doc/questions/Q2069`). Anything else the survey finds is refused by name and listed in the
-report's `past_iso_32000_1`; a structure type no mapping in the file reaches is among them, since
-ADR 4718's named loss for it at 2b and 2u is not built.
+named (`doc/questions/Q2069`). Where a namespace's own `/RoleMapNS` maps a type to one ISO
+32000-1 defines and `/RoleMap` does not, the entry is written into `/RoleMap` where it changes no
+other element's reading (ADR 4814). A structure type no mapping in the file reaches — MathML's
+`math`, a PDF 2.0 type its namespace maps nowhere — is kept with its namespace at 2b and 2u at the
+loss `unmapped-structure-type`, which a PDF 1.7 reader pays, and refused at 2a, where section
+6.7.3.4's mapping cannot be met from the file (ADR 4815). An element a PDF 1.7 reader reads as
+another standard type, and anything else the survey finds, is refused by name and listed in the
+report's `past_iso_32000_1`.
 
 ---
 

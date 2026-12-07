@@ -670,11 +670,20 @@ pub enum Loss {
     /// section 6.9 has every reader draw the default configuration's state on screen and paper
     /// alike; what is lost is the image the source printed in its place.
     PrintedRendition,
+    /// A structure element of a PDF 2.0 source written at PDF/A-2b or 2u whose namespace's type
+    /// no mapping in the file brings to a standard type ISO 32000-1 defines — `MathML`'s `math`, or
+    /// a PDF 2.0 type its namespace maps nowhere (ADR 4718's third decision, ADR 4815).
+    ///
+    /// The element, its `/S` and its `/NS` are kept, so a PDF 2.0 reader reads it as its producer
+    /// stated; what is lost is that reading for a PDF 1.7 reader, which reads the element in the
+    /// default namespace as no standard type. Neither level holds a structure's types to a
+    /// requirement, and the meaning is the producer's to state, so nothing is chosen for it.
+    UnmappedStructureType,
 }
 
 impl Loss {
     /// Every loss this converter knows how to ask about.
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 47] = [
         Self::ImageSmoothing,
         Self::MetadataProperty,
         Self::MetadataPacket,
@@ -721,6 +730,7 @@ impl Loss {
         Self::CmykByFormula,
         Self::GreyAsThePressBlack,
         Self::PrintedRendition,
+        Self::UnmappedStructureType,
     ];
 
     /// The word a caller authorises it by.
@@ -773,6 +783,7 @@ impl Loss {
             Self::CmykByFormula => "cmyk-by-formula",
             Self::GreyAsThePressBlack => "grey-as-the-press-black",
             Self::PrintedRendition => "printed-rendition",
+            Self::UnmappedStructureType => "unmapped-structure-type",
         }
     }
 
@@ -1123,6 +1134,12 @@ impl Loss {
                  every reader draw the default optional content state on screen and paper alike; \
                  the image the source printed in its place is gone"
             }
+            Self::UnmappedStructureType => {
+                "a structure element whose PDF 2.0 namespace's type no mapping in the file brings \
+                 to a standard type of ISO 32000-1 is kept with its namespace, and a PDF 1.7 \
+                 reader reads it as no standard type; what the producer's type means, MathML's \
+                 math among them, is read only by a reader of PDF 2.0's namespaces"
+            }
         }
     }
 
@@ -1316,6 +1333,8 @@ pub struct Authorisations {
     pub grey_as_the_press_black: bool,
     /// Whether [`Loss::PrintedRendition`] was authorised.
     pub printed_rendition: bool,
+    /// Whether [`Loss::UnmappedStructureType`] was authorised.
+    pub unmapped_structure_type: bool,
 }
 
 impl Authorisations {
@@ -1369,6 +1388,7 @@ impl Authorisations {
             Loss::CmykByFormula => self.cmyk_by_formula,
             Loss::GreyAsThePressBlack => self.grey_as_the_press_black,
             Loss::PrintedRendition => self.printed_rendition,
+            Loss::UnmappedStructureType => self.unmapped_structure_type,
         }
     }
 
@@ -1429,6 +1449,7 @@ impl Authorisations {
             Loss::CmykByFormula => self.cmyk_by_formula = true,
             Loss::GreyAsThePressBlack => self.grey_as_the_press_black = true,
             Loss::PrintedRendition => self.printed_rendition = true,
+            Loss::UnmappedStructureType => self.unmapped_structure_type = true,
         }
     }
 }
@@ -2708,7 +2729,7 @@ fn appearance_state_answer(
     }
 }
 
-fn losing(losses: Losses, rewrite: Rewrite, authorised: Authorisations) -> Decision {
+pub(super) fn losing(losses: Losses, rewrite: Rewrite, authorised: Authorisations) -> Decision {
     if authorised.grants_all(losses) {
         Decision::Authorised { losses, rewrite }
     } else {
@@ -2772,7 +2793,7 @@ fn answer_of(answer: Answer, authorised: Authorisations, prepared: &Prepared) ->
                 reinterprets: super::shown_alternates::ALTERNATE_IN_ITS_PLACE,
             },
         },
-        Answer::Mechanical(Rewrite::ExtensionSchemaPrefixes) if discards_a_container(prepared) => {
+        Answer::Mechanical(Rewrite::ExtensionSchemaSpellings) if discards_a_container(prepared) => {
             answer_of(CONTAINER_DISCARDED, authorised, prepared)
         }
         // A rewrite is an answer only where the document can take it, and the reason it cannot

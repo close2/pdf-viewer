@@ -12,7 +12,7 @@ use super::{Rewrite, Rewriter, clear_append_only, count};
 impl Rewriter<'_> {
     /// ISO 19005-2 section 6.7.3.4 at the object holding the role map: the structure tree root,
     /// whose `/RoleMap` entry is extended, or the map itself where the root names it by reference.
-    pub(super) fn extend_the_role_map(
+    fn extend_the_role_map(
         &self,
         id: ObjectId,
         out: &mut Dictionary,
@@ -42,6 +42,60 @@ impl Rewriter<'_> {
         }
         for _ in 0..roles.entries.len() {
             count(applied, Rewrite::RoleMapSupplied);
+        }
+        true
+    }
+
+    /// The role map gaining the operator's entries and then the namespaces' own, either of which
+    /// may write into the same dictionary, the second reading what the first wrote.
+    pub(super) fn extend_the_role_maps(
+        &self,
+        id: ObjectId,
+        out: &mut Dictionary,
+        applied: &mut BTreeMap<Rewrite, usize>,
+    ) -> bool {
+        let supplied = self.extend_the_role_map(id, out, applied);
+        let namespaces = self.state_the_namespace_roles(id, out, applied);
+        supplied || namespaces
+    }
+
+    /// The structure tree root's `/RoleMap` gaining the entries a PDF 2.0 source's namespaces
+    /// state in their `/RoleMapNS`, read by `super::super::lowering` (ADR 4814).
+    ///
+    /// The same two places [`Self::extend_the_role_map`] writes into — the root's own `/RoleMap`,
+    /// or the map the root names by reference — and the same rule: every entry the producer
+    /// wrote is kept, and the reading chose only entries for names the map does not use.
+    fn state_the_namespace_roles(
+        &self,
+        id: ObjectId,
+        out: &mut Dictionary,
+        applied: &mut BTreeMap<Rewrite, usize>,
+    ) -> bool {
+        if !self.wants(Rewrite::RoleMapFromNamespaces) {
+            return false;
+        }
+        let lowering = super::super::lowering::of(self.document);
+        let Some(roles) = lowering.namespace_roles() else {
+            return false;
+        };
+        if roles.at != id {
+            return false;
+        }
+        if roles.in_the_root {
+            let held = out
+                .get("RoleMap")
+                .and_then(Object::as_dict)
+                .cloned()
+                .unwrap_or_default();
+            out.insert(
+                Name::new(&b"RoleMap"[..]),
+                Object::Dictionary(super::super::roles::extended(&held, &roles.entries)),
+            );
+        } else {
+            *out = super::super::roles::extended(out, &roles.entries);
+        }
+        for _ in 0..roles.entries.len() {
+            count(applied, Rewrite::RoleMapFromNamespaces);
         }
         true
     }

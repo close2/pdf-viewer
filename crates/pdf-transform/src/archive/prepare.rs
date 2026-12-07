@@ -1071,7 +1071,7 @@ impl Prepared {
         // Section 6.6.2.3.3's prefixes move in what the removal left: the catalog's packet is one
         // both writers may edit, and a writer starting from the producer's original would undo
         // the one before it.
-        let respelled = asked(wanted(Rewrite::ExtensionSchemaPrefixes), || {
+        let respelled = asked(wanted(Rewrite::ExtensionSchemaSpellings), || {
             prepare_respellings(
                 document,
                 input,
@@ -2162,7 +2162,7 @@ impl Prepared {
             Rewrite::AmendmentIdentifierRemoved => self.amended.as_ref().err().copied(),
             Rewrite::ExtensionSchemaDescribed => self.described.as_ref().err().copied(),
             Rewrite::ExtensionFieldDescribed => self.fields_described.as_ref().err().copied(),
-            Rewrite::ExtensionSchemaPrefixes | Rewrite::ExtensionContainerDiscarded => {
+            Rewrite::ExtensionSchemaSpellings | Rewrite::ExtensionContainerDiscarded => {
                 self.respelled.as_ref().err().copied()
             }
             Rewrite::AppearanceDictionary => self.appearances.as_ref().err().copied(),

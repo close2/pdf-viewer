@@ -90,10 +90,17 @@ pub(super) fn history(source: &Document, target: Target) -> Option<String> {
             if super::lowering::answers(stated)
                 && matches!(target.part(), pdf_archive::Part::Two) =>
         {
+            let lowering = super::lowering::of(source);
+            let reading = if lowering.loses_structure_types() {
+                "but what a PDF 1.7 reader reads alike and structure elements whose namespace's \
+                 type it reads as no standard type, kept at the loss unmapped-structure-type \
+                 (doc/adr/4774, doc/adr/4815)"
+            } else {
+                "but what a PDF 1.7 reader reads alike (doc/adr/4774)"
+            };
             format!(
                 "the source states PDF {stated}, and ISO 19005-2 section 6.1.2 admits only \
-                 %PDF-1.0 to %PDF-1.7; nothing in it is past ISO 32000-1 but what a PDF 1.7 \
-                 reader reads alike (doc/adr/4774)"
+                 %PDF-1.0 to %PDF-1.7; nothing in it is past ISO 32000-1 {reading}"
             )
         }
         Some(stated)

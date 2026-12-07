@@ -975,7 +975,19 @@ fn decide_every_failure(
             });
         if decision.rewrite() == Some(Rewrite::FileHeader) {
             match version_for(document, plan.target) {
-                Ok(stated) => version = Some(stated),
+                Ok(stated) => {
+                    version = Some(stated);
+                    // A PDF 2.0 source lowered to 1.7 that keeps an element a PDF 1.7 reader
+                    // reads as no standard type does so at the loss `unmapped-structure-type`,
+                    // which `version_for` has already refused at level A (ADR 4815).
+                    if stated.major == 1 && lowered_at_a_loss(document) {
+                        decision = decision::losing(
+                            Losses::one(Loss::UnmappedStructureType),
+                            Rewrite::FileHeader,
+                            plan.authorised,
+                        );
+                    }
+                }
                 Err(because) => decision = Decision::Refused(because),
             }
             conversion.past_iso_32000_1 = past_iso_32000_1(document, plan.target);
@@ -1852,6 +1864,14 @@ fn apply_the_decisions(
     // was lowered from (`doc/adr/4774`).
     if version.major == 1 && catalog_states_later(document, version) {
         wanted.insert(Rewrite::CatalogVersion);
+    }
+    // And a namespace's own mapping to a type ISO 32000-1 defines is restated in `/RoleMap`,
+    // where the PDF 1.7 reader its header now addresses looks for it (`doc/adr/4814`).
+    if version.major == 1
+        && document.version().is_some_and(lowering::answers)
+        && lowering::of(document).namespace_roles().is_some()
+    {
+        wanted.insert(Rewrite::RoleMapFromNamespaces);
     }
     // The device colour an unreadable profile's alternate brings into the output is licensed by
     // the output intent its preparation asked for (`doc/adr/1990`).
@@ -2755,7 +2775,7 @@ fn version_for(document: &Document, target: Target) -> Result<Version, Because> 
             Ok(header::target_version(target))
         }
         pdf_archive::Part::Two if lowering::answers(stated) => {
-            match lowering::of(document).refusal() {
+            match lowering::of(document).refusal(target.level().unwrap_or(pdf_archive::Level::A)) {
                 None => Ok(header::target_version(target)),
                 Some(because) => Err(Because::NotThisTarget(because)),
             }
@@ -2775,6 +2795,14 @@ const LOWERED_TO_PART_TWO: &str = "this document states a version later than PDF
      added would have to be translated or refused one at a time — doc/pdf-a-conversion-limits.md \
      section 6 — and nothing here reads a standard later than ISO 32000-2; PDF/A-4 admits its \
      header";
+
+/// Whether a source stating PDF 2.0 is written at part 2 keeping an element a PDF 1.7 reader
+/// reads as no standard type.
+fn lowered_at_a_loss(document: &Document) -> bool {
+    document.version().is_some_and(|stated| {
+        lowering::answers(stated) && lowering::of(document).loses_structure_types()
+    })
+}
 
 /// The report's account of what a source stating PDF 2.0 holds past ISO 32000-1, at a part 2
 /// target; empty otherwise.

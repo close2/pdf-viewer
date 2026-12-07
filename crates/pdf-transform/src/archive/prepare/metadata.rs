@@ -170,9 +170,9 @@ const PACKET_NOT_RESPELLABLE: &str = "this document spells an extension schema c
      required prefix already means another namespace in the same packet, where taking it over \
      would change what names spelled with it mean";
 
-/// Why a field still spelled wrongly afterwards refuses the document.
+/// Why a field still spelled or valued wrongly afterwards refuses the document.
 const PREFIX_NOT_RESPELLED: &str = "an extension schema container field this conversion respelled \
-     still carries the wrong prefix afterwards, so the packet is half-edited rather than \
+     or restated is still reported afterwards, so the packet is half-edited rather than \
      corrected — and a half-edited packet is not written at all, which is the rule the property \
      removal beside it already follows";
 
@@ -1578,7 +1578,7 @@ pub(super) fn prepare_respellings(
         }
         // A field nothing in the file states cannot be respelled into being; the catalogue's
         // `discard` is prepared instead, and the decision asks whether it was authorised.
-        let (bytes, faults) = if faults.iter().any(|fault| !fault.misspelled) {
+        let (bytes, faults) = if faults.iter().any(|fault| !fault.corrects_in_place()) {
             let (cut, went) = super::super::extension_container::discarded(&bytes)?;
             removed.extend(went);
             discarded = discarded.saturating_add(1);
@@ -1594,8 +1594,13 @@ pub(super) fn prepare_respellings(
         } else {
             (bytes, faults)
         };
-        let respelled = xmp::respell(&bytes, &required)
-            .map_err(|_| Because::NotBuiltYet(PACKET_NOT_RESPELLABLE))?;
+        let respelled = if faults.iter().any(|fault| fault.misspelled) {
+            xmp::respell(&bytes, &required)
+                .map_err(|_| Because::NotBuiltYet(PACKET_NOT_RESPELLABLE))?
+        } else {
+            bytes
+        };
+        let respelled = restated_categories(respelled, &faults)?;
         // Read back rather than trusted, for the removal's reason: the writer says what it moved
         // and the packet says what it holds, and only the second is what a validator will see.
         if !pdf_archive::extension_container_fields(&respelled).is_empty() {
@@ -1611,6 +1616,45 @@ pub(super) fn prepare_respellings(
         discarded,
     })
 }
+
+/// `packet` with every category stated in other letter case restated as the value of Table 4's
+/// closed choice it means (ADR 4813).
+///
+/// **The values the reading named, and only those.** `pdf_archive`'s fault carries the value a
+/// category means, and the writer restates a text only where it is that value in other letter
+/// case — the reading's own comparison — so it declines every other text it meets: a category
+/// already right, one naming no value (which the cut above has taken out with its description),
+/// and a value of another field.
+fn restated_categories(
+    packet: Vec<u8>,
+    faults: &[pdf_archive::ContainerField],
+) -> Result<Vec<u8>, Because> {
+    let meant: Vec<&str> = faults.iter().filter_map(|fault| fault.restated).collect();
+    if meant.is_empty() {
+        return Ok(packet);
+    }
+    let category = XmpName {
+        namespace: xmp::EXTENSION_PROPERTY.to_owned(),
+        local: "category".to_owned(),
+    };
+    xmp::restate_field_values(&packet, &category, |written| {
+        meant
+            .iter()
+            .find(|value| {
+                // The reader takes an element's text without the XML white space around it, so
+                // the comparison is of that reading; the restatement drops the white space too.
+                let read = written.trim_matches(['\u{20}', '\t', '\n', '\r']);
+                value.eq_ignore_ascii_case(read) && **value != written
+            })
+            .map(|value| (*value).to_owned())
+    })
+    .map_err(|_| Because::NotBuiltYet(CATEGORY_NOT_RESTATABLE))
+}
+
+/// Why a packet whose categories cannot be restated refuses the document.
+const CATEGORY_NOT_RESTATABLE: &str = "this document states an extension schema property's \
+     category in other letter case than the value ISO 19005-2 section 6.6.2.3.3's Table 4 lists, \
+     and the packet it is in is not one this tree can edit in place";
 
 /// What the packet has to carry besides the producer's own bytes.
 ///

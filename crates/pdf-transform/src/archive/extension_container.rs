@@ -185,12 +185,12 @@ fn narrower(bytes: &[u8], properties: &[xmp::Property]) -> Result<Option<Cut>, B
 
 /// The cut packet, where the packet read back leaves out no field — read back rather than
 /// trusted, `prepare_properties`'s rule: the writer says what it cut and the packet says what it
-/// holds, and only the second is what a validator sees. A misspelling a kept description still
-/// carries is not this cut's to judge.
+/// holds, and only the second is what a validator sees. A misspelling, or a category in other
+/// letter case, that a kept description still carries is not this cut's to judge.
 fn read_back(cut: Vec<u8>, removed: Vec<MisusedProperty>) -> Result<Cut, Because> {
     if pdf_archive::extension_container_fields(&cut)
         .iter()
-        .any(|fault| !fault.misspelled)
+        .any(|fault| !fault.corrects_in_place())
     {
         return Err(Because::NotBuiltYet(STILL_THERE));
     }

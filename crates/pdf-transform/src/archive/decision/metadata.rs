@@ -143,6 +143,9 @@ pub(super) const REMEDIES: &[Remedy] = &[
     // and spelled with another prefix, is a file that already says what the clause asks for; the
     // packet is respelled in place and means afterwards exactly what it meant before.
     //
+    // Table 4's closed choice is the same fault in a value: a category stating `Internal` names
+    // `internal` in other letter case, and is restated as it (ADR 4813).
+    //
     // A field the packet does not state at all is *not* this rewrite, and `super::super::prepare` refuses
     // the document by name rather than half-correcting it: a schema's name, a property's
     // description and a value's category are nowhere in the file, so writing one would be this
@@ -150,7 +153,7 @@ pub(super) const REMEDIES: &[Remedy] = &[
     // half to an operator's own `supply` or to a `discard` that loses the container.
     Remedy {
         requirement: "metadata/extension-schema-container-fields",
-        answer: Answer::Mechanical(Rewrite::ExtensionSchemaPrefixes),
+        answer: Answer::Mechanical(Rewrite::ExtensionSchemaSpellings),
     },
     // ISO 19005-2 section 6.6.2.1, ISO 19005-4 section 6.7.2.1.
     Remedy {

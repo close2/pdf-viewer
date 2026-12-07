@@ -259,7 +259,8 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
     Requirement {
         id: "metadata/extension-schema-container-fields",
         asks: "An extension schema container schema shall state every field of the four value \
-               types the subclause tabulates, each spelled with the prefix its table requires.",
+               types the subclause tabulates, each spelled with the prefix its table requires, \
+               and a property's category as one of the two values its closed choice lists.",
         clauses: Clauses::only_two("6.6.2.3.3"),
         applies: Applies::Always,
         check: Check::Implemented(extension_schema_container_fields),
@@ -3177,6 +3178,14 @@ struct ValueType {
     /// It is a field of the table rather than a branch in the predicate because the exemption is
     /// a property of *which table* a structure is held to, which is what this type is.
     may_be_absent: &'static [&'static str],
+    /// The fields the table types as a closed choice, each with the values the choice admits.
+    ///
+    /// A closed choice admits the values its vocabulary lists and no other (the XMP
+    /// Specification's own meaning of the type), and the table's explanation is the vocabulary:
+    /// Table 4 types `pdfaProperty:category` a closed choice of text and lists `internal` and
+    /// `external`. It is the only closed choice the four tables state — Tables 4 and 6 type
+    /// `valueType` an *open* choice — so the other three tables carry none (ADR 4813).
+    closed: &'static [(&'static str, &'static [&'static str])],
 }
 
 /// Table 3, the Schema value type.
@@ -3186,6 +3195,7 @@ static SCHEMA_TYPE: ValueType = ValueType {
     name: "extension schema description",
     fields: &["schema", "namespaceURI", "prefix", "property", "valueType"],
     may_be_absent: &["valueType"],
+    closed: &[],
 };
 
 /// Table 4, the Property value type.
@@ -3195,6 +3205,7 @@ static PROPERTY_TYPE: ValueType = ValueType {
     name: "extension schema property",
     fields: &["name", "valueType", "category", "description"],
     may_be_absent: &[],
+    closed: &[("category", &["internal", "external"])],
 };
 
 /// Table 5, the `ValueType` value type.
@@ -3204,6 +3215,7 @@ static TYPE_TYPE: ValueType = ValueType {
     name: "extension schema value type",
     fields: &["type", "namespaceURI", "prefix", "description", "field"],
     may_be_absent: &["field"],
+    closed: &[],
 };
 
 /// Table 6, the Field value type.
@@ -3213,6 +3225,7 @@ static FIELD_TYPE: ValueType = ValueType {
     name: "extension schema value type field",
     fields: &["name", "valueType", "description"],
     may_be_absent: &[],
+    closed: &[],
 };
 
 /// ISO 19005-2 section 6.6.2.3.3, and the sentence of section 6.6.2.3.2 that binds it.
@@ -3231,6 +3244,11 @@ static FIELD_TYPE: ValueType = ValueType {
 /// `pdfaSchema:property`, on the sentence as published. That asymmetry is the clarification's own
 /// and is why the corpus's two witnesses for this subclause are now ruled opposite ways
 /// (`tests/corpus.rs`, `doc/adr/0931`).
+///
+/// **A field present is also held to the type its table gives it where that type is closed.**
+/// Table 4 types `pdfaProperty:category` a closed choice and lists its two values, so a category
+/// stating any other is a field the table does not describe; [`ValueType::closed`] carries the
+/// list and [`closed_choice_fault`] the comparison (ADR 4813).
 fn extension_schema_container_fields(exam: &Examination<'_>, findings: &mut Findings) {
     for_each_packet(exam, |id, properties| {
         for fault in container_faults(properties) {
@@ -3258,6 +3276,24 @@ pub struct ContainerField {
     /// prefix is what section 6.6.2.2 makes load-bearing here. Every other fault — a field absent,
     /// a structure that is not one, a bag that is not a bag — is content the file does not carry.
     pub misspelled: bool,
+    /// The value of a closed choice the field means, where it states that value in other letter
+    /// case.
+    ///
+    /// The other fault whose content is in the file. Table 4's two values differ in more than
+    /// case, so a stated category that matches one of them with ASCII case set aside names that
+    /// one and no other, and restating it moves letters and nothing the producer chose. A
+    /// category matching neither — another word, an empty text, a structure — states no category
+    /// the choice admits, which is content the file does not carry (ADR 4813).
+    pub restated: Option<&'static str>,
+}
+
+impl ContainerField {
+    /// Whether the fault is one the file already holds the answer to: a prefix to respell, or a
+    /// closed choice's value to restate in its own letters.
+    #[must_use]
+    pub fn corrects_in_place(&self) -> bool {
+        self.misspelled || self.restated.is_some()
+    }
 }
 
 /// Every field of one packet's extension schema containers the four tables reject.
@@ -3634,6 +3670,7 @@ fn container_faults(properties: &[XmpProperty]) -> Vec<ContainerField> {
                     shaped(&property.value)
                 ),
                 misspelled: false,
+                restated: None,
             });
             continue;
         };
@@ -3681,7 +3718,7 @@ pub fn incomplete_schema_descriptions(packet: &[u8]) -> Option<Vec<usize>> {
             .filter(|(_, schema)| {
                 let mut faults = Vec::new();
                 check_schema(schema, &mut faults);
-                faults.iter().any(|fault| !fault.misspelled)
+                faults.iter().any(|fault| !fault.corrects_in_place())
             })
             .map(|(position, _)| position)
             .collect(),
@@ -3722,6 +3759,7 @@ fn check_value_type(structure: &Detail, expected: &ValueType, faults: &mut Vec<C
                 shaped(structure)
             ),
             misspelled: false,
+            restated: None,
         });
         return;
     };
@@ -3738,6 +3776,7 @@ fn check_value_type(structure: &Detail, expected: &ValueType, faults: &mut Vec<C
                     expected.name, expected.prefix
                 ),
                 misspelled: false,
+                restated: None,
             }),
             Some(field) if field.prefix != expected.prefix => faults.push(ContainerField {
                 named: place(wanted),
@@ -3746,10 +3785,68 @@ fn check_value_type(structure: &Detail, expected: &ValueType, faults: &mut Vec<C
                     expected.name, field.prefix, expected.prefix
                 ),
                 misspelled: true,
+                restated: None,
             }),
             Some(_) => {}
         }
     }
+    for (wanted, values) in expected.closed {
+        let Some(field) = fields
+            .iter()
+            .find(|field| field.name.namespace == expected.uri && field.name.local == *wanted)
+        else {
+            continue;
+        };
+        if let Some(fault) = closed_choice_fault(expected, wanted, values, &field.value) {
+            faults.push(fault);
+        }
+    }
+}
+
+/// What one closed-choice field states against the values its table lists, where that is not
+/// one of them.
+///
+/// A value differing from one listed value in ASCII letter case alone is that value, restated;
+/// anything else names no value the choice admits (ADR 4813). The comparison is of the value as
+/// this crate's reader reads it, and XMP text is case-sensitive, so `Internal` is not the listed
+/// word; no other difference is guessed at.
+fn closed_choice_fault(
+    expected: &ValueType,
+    wanted: &str,
+    values: &[&'static str],
+    stated: &Detail,
+) -> Option<ContainerField> {
+    let named = format!("{}:{wanted}", expected.prefix);
+    let listed = values.join(" or ");
+    let Some(text) = stated.text() else {
+        return Some(ContainerField {
+            named,
+            complaint: format!(
+                "an {} states {} for {}:{wanted}, a closed choice of {listed}",
+                expected.name,
+                shaped(stated),
+                expected.prefix
+            ),
+            misspelled: false,
+            restated: None,
+        });
+    };
+    if values.contains(&text) {
+        return None;
+    }
+    let meant = values
+        .iter()
+        .copied()
+        .find(|value| value.eq_ignore_ascii_case(text));
+    Some(ContainerField {
+        named,
+        complaint: format!(
+            "an {} states {}:{wanted} as \"{text}\", where its table closes the choice to {listed}",
+            expected.name, expected.prefix
+        ),
+        misspelled: false,
+        restated: meant,
+    })
 }
 
 /// The XMP Media Management namespace, whose `History` property records the actions.
@@ -3952,9 +4049,9 @@ mod tests {
         xmp_packets_state_one_rdf_element, xmp_packets_well_formed,
     };
     use super::{
-        PacketFault, declared_target, identification_schema_prefix,
-        malformed_amendment_identifiers, packet_faults, properties_outside_their_description,
-        undescribed_schemas,
+        PacketFault, declared_target, extension_container_fields, identification_schema_prefix,
+        incomplete_schema_descriptions, malformed_amendment_identifiers, packet_faults,
+        properties_outside_their_description, undescribed_schemas,
     };
     use crate::target::{Flavour, Level, Target};
 
@@ -4636,6 +4733,83 @@ mod tests {
             found(extension_schema_container_fields, &document(&renamed)),
             5,
             "all five of Table 3's fields are spelled with a prefix the table does not name"
+        );
+    }
+
+    /// ISO 19005-2 section 6.6.2.3.3's Table 4: a property's category is a closed choice of
+    /// `internal` and `external`, and a value in other letter case is reported with the one it
+    /// means, anything else with none (ADR 4813).
+    #[test]
+    fn a_property_category_is_one_of_its_closed_choices_two_values() {
+        let stated = "<pdfaProperty:category>internal</pdfaProperty:category>";
+        let with = |category: &str| {
+            let description = DESCRIPTION.replace(stated, category);
+            schema_packet("ex", "http://example.test/ns/", &description)
+        };
+        let external = with("<pdfaProperty:category>external</pdfaProperty:category>");
+        assert_eq!(
+            found(extension_schema_container_fields, &document(&external)),
+            0
+        );
+        for (category, meant) in [
+            (
+                "<pdfaProperty:category>Internal</pdfaProperty:category>",
+                Some("internal"),
+            ),
+            (
+                "<pdfaProperty:category>EXTERNAL</pdfaProperty:category>",
+                Some("external"),
+            ),
+            (
+                "<pdfaProperty:category>Intern</pdfaProperty:category>",
+                None,
+            ),
+            (
+                "<pdfaProperty:category><rdf:Bag/></pdfaProperty:category>",
+                None,
+            ),
+        ] {
+            let packet = with(category);
+            assert_eq!(
+                found(extension_schema_container_fields, &document(&packet)),
+                1,
+                "{category}"
+            );
+            let faults = extension_container_fields(packet.as_bytes());
+            assert_eq!(faults.len(), 1, "{category}");
+            assert_eq!(faults[0].restated, meant, "{category}");
+            assert!(!faults[0].misspelled, "{category}");
+            // A category naming no value is content the file lacks, so its description is the
+            // one a converter cuts; one in other letter case is corrected in place.
+            let cut: Vec<usize> = if meant.is_some() { vec![] } else { vec![0] };
+            assert_eq!(
+                incomplete_schema_descriptions(packet.as_bytes()),
+                Some(cut),
+                "{category}"
+            );
+        }
+        // The attribute spelling of the same field, as the PDF/UA-2 samples write it, is held to
+        // the same list.
+        let attribute = schema_packet(
+            "ex",
+            "http://example.test/ns/",
+            r#"<pdfaExtension:schemas><rdf:Bag><rdf:li rdf:parseType="Resource">
+      <pdfaSchema:schema>Example</pdfaSchema:schema>
+      <pdfaSchema:namespaceURI>http://example.test/ns/</pdfaSchema:namespaceURI>
+      <pdfaSchema:prefix>ex</pdfaSchema:prefix>
+      <pdfaSchema:property><rdf:Seq><rdf:li pdfaProperty:name="Serial"
+        pdfaProperty:valueType="Text" pdfaProperty:category="Internal"
+        pdfaProperty:description="A serial number"/></rdf:Seq></pdfaSchema:property>
+    </rdf:li></rdf:Bag></pdfaExtension:schemas>"#,
+        );
+        let faults = extension_container_fields(attribute.as_bytes());
+        assert_eq!(
+            faults
+                .iter()
+                .map(|fault| fault.restated)
+                .collect::<Vec<_>>(),
+            vec![Some("internal")],
+            "{attribute}"
         );
     }
 
