@@ -1360,8 +1360,12 @@ impl<'a> PageWriter<'a> {
                 if path.commands().is_empty() {
                     return Ok(());
                 }
-                let brush = super::gradient::brush(shading, *transform, self.target.transform)
-                    .map_err(|_| WriteError::Inconsistent(self.index))?;
+                let brush = super::markup::in_element_space(shading, *transform)
+                    .ok_or(WriteError::Inconsistent(self.index))
+                    .and_then(|placed| {
+                        super::gradient::brush(&placed, *transform, self.target.transform)
+                            .map_err(|_| WriteError::Inconsistent(self.index))
+                    })?;
                 for data in self.fill_data(path, *transform, *fill_rule) {
                     let _ = write!(self.out, "<Path Data=\"{data}\"");
                     self.opacity_and_transform(brush.alpha, *transform);
@@ -1528,10 +1532,7 @@ impl<'a> PageWriter<'a> {
     /// run's space, since section 12.2 lets a run take any brush (ADR 4746). Beside each, the
     /// run's `Opacity`. `None` where the shading has no brush, and the glyph stays a path.
     fn run_fill(&mut self, command: &Command, space: Transform) -> Option<(RunFill, f32, Decided)> {
-        let Command::Fill {
-            transform, paint, ..
-        } = command
-        else {
+        let Command::Fill { paint, .. } = command else {
             return None;
         };
         match paint {
@@ -1540,13 +1541,10 @@ impl<'a> PageWriter<'a> {
                 Some((RunFill::Colour(fill), color.a, decided))
             }
             Paint::Shading(shading) => {
-                // The shading maps its own space into the glyph's outline space; the brush is
-                // stated in the run's, the same marks seen from the run's `RenderTransform`.
-                let into_run = shading.transform.then(*transform).then(space.invert()?);
-                let moved = pdf_render::Shading {
-                    transform: into_run,
-                    ..shading.as_ref().clone()
-                };
+                // The shading is placed in the list's space, whatever the glyph's transform; the
+                // brush is stated in the run's, the field seen from the run's `RenderTransform`
+                // (ADR 4840). Every glyph of one pattern therefore states one brush to the byte.
+                let moved = super::markup::in_element_space(shading, space)?;
                 let brush = super::gradient::brush(&moved, space, self.target.transform).ok()?;
                 Some((
                     RunFill::Brush {

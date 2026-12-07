@@ -813,12 +813,13 @@ impl<'a> PageReader<'a> {
             let centre = centre_of(outline, transform);
             self.glyphs.push(ReadGlyph { text, centre });
             if !outline.commands().is_empty() {
-                let paint = glyph_paint(&paint, render, transform)?;
                 out.push(Command::Fill {
                     path: Arc::clone(outline),
                     transform,
                     fill_rule: FillRule::NonZero,
-                    paint,
+                    // A run's brush is read into the list's space, which is where every glyph's
+                    // shading is placed whatever the glyph's transform (ADR 4840).
+                    paint: paint.clone(),
                     clip,
                     mask: None,
                     blend: BlendMode::Normal,
@@ -845,7 +846,7 @@ impl<'a> PageReader<'a> {
 
     /// A run's paint as its markup states it, in the run's own space `render`: a colour in the
     /// `Fill` attribute, or a gradient or mesh brush in the `<Glyphs.Fill>` property element, which
-    /// a glyph's fill takes into the glyph's space (ADR 4746).
+    /// every glyph's fill takes as it is, since it is read into the list's space (ADRs 4746, 4840).
     fn run_paint(
         &self,
         element: &Element,
@@ -1162,7 +1163,9 @@ impl<'a> PageReader<'a> {
                 patches: None,
                 ramp: shared,
             }),
-            transform: Transform::IDENTITY,
+            // The triangles' points are the element's, and the element's space goes into the
+            // list's, where a display list places a shading (ADR 4840).
+            transform,
             background: None,
             anti_alias: false,
         }))
@@ -1190,7 +1193,8 @@ impl<'a> PageReader<'a> {
 ///
 /// `transform` is the path's `RenderTransform`, `alpha` its `Opacity`. Section 18.3.2 step 8
 /// measures an axial gradient's perpendiculars after every transform, so its points are taken into
-/// the list's space and the shading placed there, the path's transform undone; section 18.3.3's
+/// the list's space and the shading placed there, as a display list places every shading (ADR
+/// 4840); section 18.3.3's
 /// ellipses from a radius of 0 at `GradientOrigin` are §8.7.4.5.4's circles with a first radius of
 /// 0. `Pad` extends both ends.
 fn gradient(
@@ -1252,9 +1256,12 @@ fn gradient(
                 "an elliptical radial gradient".to_owned(),
             ));
         }
+        // The brush's own `Transform` into the element's space, then the element's into the
+        // list's, where a display list places a shading (ADR 4840).
         let placed = brush
             .attribute("Transform")
-            .map_or(Ok(Transform::IDENTITY), parse_matrix)?;
+            .map_or(Ok(Transform::IDENTITY), parse_matrix)?
+            .then(transform);
         (
             ShadingKind::Radial {
                 start: point("GradientOrigin")?,
@@ -1267,9 +1274,6 @@ fn gradient(
             placed,
         )
     } else {
-        let undo = transform.invert().ok_or_else(|| {
-            ReadError::Unexpected("a gradient under a singular transform".to_owned())
-        })?;
         (
             ShadingKind::Axial {
                 start: transform.apply(point("StartPoint")?),
@@ -1277,7 +1281,7 @@ fn gradient(
                 ramp,
                 extend: (true, true),
             },
-            undo,
+            Transform::IDENTITY,
         )
     };
     Ok(Some(Shading {
@@ -1288,22 +1292,6 @@ fn gradient(
     }))
 }
 
-/// A run's `paint` ([`PageReader::run_paint`]) as the fill of one of its glyphs, drawn under
-/// `transform`: a colour as it is, a shading taken from the run's space `render` into the glyph's.
-fn glyph_paint(paint: &Paint, render: Transform, transform: Transform) -> Result<Paint, ReadError> {
-    let Paint::Shading(shading) = paint else {
-        return Ok(paint.clone());
-    };
-    let into_glyph = transform
-        .invert()
-        .ok_or_else(|| ReadError::Unexpected("a glyph under a singular transform".to_owned()))?;
-    Ok(Paint::Shading(Arc::new(Shading {
-        transform: shading.transform.then(render).then(into_glyph),
-        ..shading.as_ref().clone()
-    })))
-}
-
-/// A gradient brush's `GradientStops`, each stop's alpha times the path's `alpha`.
 fn gradient_stops(brush: &Element, alpha: f32) -> Result<Ramp, ReadError> {
     let stops_name = format!("{}.GradientStops", brush.name);
     let listed = brush

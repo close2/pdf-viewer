@@ -172,7 +172,11 @@ impl Context<'_> {
                 ..
             } => Self::geometry(path, *transform).or_else(|| match paint {
                 Paint::Shading(shading) => {
-                    super::gradient::brush(shading, *transform, self.target.transform)
+                    markup::in_element_space(shading, *transform)
+                        .ok_or(Construct::Shading)
+                        .and_then(|placed| {
+                            super::gradient::brush(&placed, *transform, self.target.transform)
+                        })
                         .err()
                         .or_else(|| {
                             // A mesh's triangles sit in one more canvas, its brush's visual.

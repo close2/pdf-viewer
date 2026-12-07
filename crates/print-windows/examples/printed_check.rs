@@ -12,7 +12,9 @@
 //! here, not a pass.
 //!
 //! `TEXT`, where given, is a line the original sets, which the printed page's text must hold,
-//! white space aside: text the package wrote as glyph runs that the print kept as text (ADR 4746).
+//! white space aside: text the package wrote as glyph runs that the print kept as text (ADR 4746);
+//! and the printed page must ink at least [`INK_KEPT`] of the pixels the original inks, so that a
+//! line kept as text but printed in no colour is a failure (ADR 4840).
 //!
 //! Prints each figure, and exits 1 naming each failure: a page count other than the copies of the
 //! original's, a page size more than a point from the original's, a text field value the original
@@ -44,6 +46,15 @@ const SIMILAR: f64 = 0.9;
 /// converted by the consumer's colour management from the document's own profile, which this tree
 /// does not control (ADR 4626).
 const COLOUR_BOUND: u8 = 8;
+
+/// How far below paper, in eight-bit levels in some channel, a pixel is to count as inked, and the
+/// share of the original's inked pixels a page printed with a `TEXT` line must ink too. Evidence,
+/// not derived, as [`SIMILAR`] is: a line that printed nowhere moves a whole page's similarity by
+/// less than its bound — a gradient brush placed in the wrong space printed a pattern-filled line
+/// transparent and passed it (ADR 4840) — while a line printed in place inks nearly every pixel the
+/// original does, its anti-aliased edge aside.
+const INK_LEVELS: u8 = 32;
+const INK_KEPT: f64 = 0.5;
 
 /// What one document gives the check: its first page under the print intent at 72 dpi, its page
 /// count, and its first page's text.
@@ -173,6 +184,9 @@ fn main() {
                 ));
             }
             failures.extend(colours_kept(&original.page, target, &left, &right));
+            if line.is_some() {
+                failures.extend(ink_failure(&left, &right));
+            }
         }
         _ => failures.push("the pages could not be compared pixel for pixel".to_owned()),
     }
@@ -183,6 +197,44 @@ fn main() {
         std::process::exit(1);
     }
     println!("check 3's Windows half holds");
+}
+
+/// A failure where `printed` inks under [`INK_KEPT`] of the pixels `original` inks.
+fn ink_failure(original: &pdf_render::Raster, printed: &pdf_render::Raster) -> Option<String> {
+    let (inked, kept) = ink_kept(original, printed);
+    println!("ink: {kept} of the original's {inked} inked pixels printed inked");
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "pixel counts of one page at 72 dpi, far below 2^52"
+    )]
+    let share = if inked == 0 {
+        1.0
+    } else {
+        kept as f64 / inked as f64
+    };
+    (share < INK_KEPT).then(|| {
+        format!("{kept} of the original's {inked} inked pixels printed inked, under {INK_KEPT}")
+    })
+}
+
+/// The pixels `original` inks ([`INK_LEVELS`] below paper in some channel), and how many of them
+/// `printed` inks too.
+fn ink_kept(original: &pdf_render::Raster, printed: &pdf_render::Raster) -> (u64, u64) {
+    let inked = |pixel: &[u8; 4]| pixel.iter().take(3).any(|&level| level < 255 - INK_LEVELS);
+    let mut counts = (0_u64, 0_u64);
+    for (want, got) in original
+        .data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(printed.data.as_chunks::<4>().0)
+    {
+        if inked(want) {
+            counts.0 = counts.0.saturating_add(1);
+            counts.1 = counts.1.saturating_add(u64::from(inked(got)));
+        }
+    }
+    counts
 }
 
 /// Each fill the original's print interpretation marked (ADR 4618), read at its centre

@@ -432,8 +432,8 @@ fn a_repeated_image_is_encoded_once() {
     }
 }
 
-/// A line of glyphs filled with a shading pattern (§8.7.3.3: the pattern's space is fixed to the
-/// page, so each glyph's shading transform is the pattern's seen from that glyph's outline space),
+/// A line of glyphs filled with a shading pattern (§8.7.2: the pattern's space is fixed to the
+/// page, so every glyph's shading is the one field, placed in the list's space; ADR 4840),
 /// written as glyph runs whose `<Glyphs.Fill>` holds the gradient brush a `<Path>` takes — section
 /// 12.2: "The Fill property specifies the brush that fills a glyph. Any brush can be used." (ADR
 /// 4746). Every glyph goes into a run, the runs carry the line's text, and the page reads back
@@ -469,13 +469,12 @@ fn glyphs_filled_with_a_shading_pattern_are_runs_that_keep_their_text() {
         let mut glyphs = Vec::new();
         for ((code, x), text) in (0_u32..).zip([20.0, 36.0, 52.0]).zip(["Q", "u", "o"]) {
             let transform = Transform::new(24.0, 0.0, 0.0, 24.0, x, 60.0);
-            let seen_from_glyph = transform.invert().expect("a glyph's transform inverts");
             list.push(fill_under(
                 outline.as_ref().clone(),
                 transform,
                 Paint::Shading(Arc::new(Shading {
                     kind: Arc::clone(&kind),
-                    transform: seen_from_glyph,
+                    transform: Transform::IDENTITY,
                     background: None,
                     anti_alias: false,
                 })),
@@ -522,4 +521,238 @@ fn glyphs_filled_with_a_shading_pattern_are_runs_that_keep_their_text() {
         assert!(compared.keeps_every_mark(), "{compared:?}");
         assert!(compared.inked > 0, "the fixture drew something");
     }
+}
+
+/// A line of `n` glyphs at an unrounded size and unrounded origins, every glyph filled with the
+/// one shading pattern `placed` puts on the page, in the list's space as the interpretation states
+/// it (§8.7.2: the pattern matrix maps pattern space to the page's default space, whatever the
+/// text matrix is when a glyph is shown). `moved` names a glyph whose pattern is placed `by` page
+/// units to the right instead.
+fn pattern_line(
+    n: usize,
+    placed: Transform,
+    moved: Option<(usize, f32)>,
+) -> (DisplayList, Vec<pdf_render::GlyphMark>, String) {
+    let outline = Arc::new(rectangle(0.05, 0.0, 0.6, 0.7));
+    let kind = Arc::new(ShadingKind::Axial {
+        start: Point::new(10.0, 0.0),
+        end: Point::new(90.0, 0.0),
+        ramp: three(1.0),
+        extend: (true, true),
+    });
+    let letters = "Patterned line of text";
+    let mut list = page();
+    let mut glyphs = Vec::new();
+    let mut text = String::new();
+    let mut x = 12.3_f32;
+    for (code, letter) in (0_u32..).zip(letters.chars().take(n)) {
+        let transform = Transform::new(7.3, 0.0, 0.0, 7.3, x, 60.37);
+        let pattern = match moved {
+            Some((at, by)) if at == code as usize => placed.then(Transform::translate(by, 0.0)),
+            _ => placed,
+        };
+        list.push(fill_under(
+            outline.as_ref().clone(),
+            transform,
+            Paint::Shading(Arc::new(Shading {
+                kind: Arc::clone(&kind),
+                transform: pattern,
+                background: None,
+                anti_alias: false,
+            })),
+        ));
+        let Some(Command::Fill { path, .. }) = list.commands().last() else {
+            unreachable!("the fill was just pushed");
+        };
+        glyphs.push(pdf_render::GlyphMark {
+            outline: Arc::clone(path),
+            transform,
+            font: 7,
+            code,
+            advance: 0.66,
+            text: letter.to_string(),
+        });
+        text.push(letter);
+        x += 0.66 * 7.3;
+    }
+    (list, glyphs, text)
+}
+
+/// The markup of every fixed page in `package`, inflated: the local headers APPNOTE section 4.3.7
+/// lays out, each followed by its name and its deflated (method 8) or stored body.
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "offsets inside the package this test wrote, each header read whole"
+)]
+fn page_markup(package: &[u8]) -> String {
+    use std::io::Read as _;
+    let word = |at: usize| u16::from_le_bytes([package[at], package[at + 1]]);
+    let long = |at: usize| u32::from_le_bytes(package[at..at + 4].try_into().expect("four bytes"));
+    let mut out = String::new();
+    let mut at = 0;
+    while at + 30 <= package.len() && long(at) == 0x0403_4b50 {
+        let method = word(at + 8);
+        let compressed = long(at + 18) as usize;
+        let name_length = usize::from(word(at + 26));
+        let name = String::from_utf8_lossy(&package[at + 30..at + 30 + name_length]).into_owned();
+        let body = &package[at + 30 + name_length..at + 30 + name_length + compressed];
+        if std::path::Path::new(&name)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("fpage"))
+        {
+            if method == 8 {
+                flate2::read::DeflateDecoder::new(body)
+                    .read_to_string(&mut out)
+                    .expect("a page part inflates");
+            } else {
+                out.push_str(&String::from_utf8_lossy(body));
+            }
+        }
+        at += 30 + name_length + compressed;
+    }
+    out
+}
+
+fn written_with_glyphs(list: &DisplayList, glyphs: &[pdf_render::GlyphMark]) -> Written {
+    let page_to_write = PageToWrite {
+        list,
+        target: target(list),
+        glyphs,
+        images: &[],
+        colours: &[],
+    };
+    xps::write(
+        &[page_to_write],
+        &Ticket::default(),
+        &xps::Options::default(),
+    )
+    .expect("the job writes")
+}
+
+/// ADR 4838: the glyphs of a line filled with one shading pattern state one brush (§8.7.2 fixes the
+/// pattern to the page, whatever each glyph's text rendering matrix of §9.4.4 is), and stated in
+/// the run's space from the list's (ADR 4840) every glyph's brush is the run's to the byte, so the
+/// line at an unrounded size and unrounded origins is one run that keeps its text, within the
+/// level, with no tolerance to derive.
+#[test]
+fn a_line_under_one_shading_pattern_is_one_run() {
+    let placed = Transform::new(1.3, 0.2, -0.1, 1.1, 3.7, 5.1);
+    let (list, glyphs, text) = pattern_line(22, placed, None);
+    let written = written_with_glyphs(&list, &glyphs);
+    assert!(written.fallbacks.is_empty(), "{:?}", written.fallbacks);
+    assert_eq!(written.glyphs.in_runs, 22, "{:?}", written.glyphs);
+    let package = page_markup(&written.package);
+    assert_eq!(
+        package.matches("<Glyphs ").count(),
+        1,
+        "one run for the line"
+    );
+    let pages =
+        xps::read_pages(&written.package, &Limits::default()).expect("the package reads back");
+    let read_text: String = pages[0]
+        .glyphs
+        .iter()
+        .map(|glyph| glyph.text.as_str())
+        .collect();
+    assert_eq!(read_text, text);
+    let read = xps::read(&written.package, &Limits::default()).expect("the package reads");
+    let compared = check::read_back(&list, &read[0], target(&list)).expect("both draw");
+    assert!(compared.within_bound(), "{compared:?}");
+    assert!(compared.keeps_every_mark(), "{compared:?}");
+}
+
+/// A glyph whose pattern sits a hundredth of a unit away — a field moved by about 0.02 device pixels
+/// at the fixture's 150 dpi — states another brush, is not a glyph of the run before it, and the
+/// line is three runs.
+#[test]
+fn a_glyph_under_a_moved_pattern_starts_its_own_run() {
+    let placed = Transform::new(1.3, 0.2, -0.1, 1.1, 3.7, 5.1);
+    let (list, glyphs, _) = pattern_line(6, placed, Some((3, 0.01)));
+    let written = written_with_glyphs(&list, &glyphs);
+    assert_eq!(written.glyphs.in_runs, 6, "{:?}", written.glyphs);
+    let package = page_markup(&written.package);
+    assert_eq!(
+        package.matches("<Glyphs ").count(),
+        3,
+        "the moved glyph is a run of its own"
+    );
+}
+
+/// The `StartPoint` of the first gradient brush in `markup`.
+fn start_point(markup: &str) -> (f32, f32) {
+    let (_, rest) = markup
+        .split_once("StartPoint=\"")
+        .expect("a linear gradient brush");
+    let (value, _) = rest.split_once('"').expect("the value closes");
+    let (x, y) = value.split_once(',').expect("two numbers");
+    (x.parse().expect("a number"), y.parse().expect("a number"))
+}
+
+fn assert_at(stated: (f32, f32), expected: (f32, f32)) {
+    assert!(
+        (stated.0 - expected.0).abs() < 1e-3 && (stated.1 - expected.1).abs() < 1e-3,
+        "the brush starts at {stated:?}, not {expected:?}"
+    );
+}
+
+/// ADR 4840: `pdf_render::Shading::transform` maps the shading into the list's space — the oracle
+/// places it with the page's transform alone, and §8.7.2 fixes a pattern to the page's default space
+/// whatever transform is in force where it paints — while ECMA-388 section 13 defines a brush
+/// "relative to a coordinate space", the element's own, its `RenderTransform` included. So a path
+/// drawn under `T` states its brush at `T⁻¹` of the list's points, and a glyph run at its
+/// `RenderTransform`'s inverse of them. Check 3's read-back cannot see a brush moved by the
+/// command's transform, because the reader undid what the writer did; the markup's numbers can.
+#[test]
+fn a_brush_is_stated_in_its_elements_space_from_the_lists_shading() {
+    let axial = || ShadingKind::Axial {
+        start: Point::new(30.0, 50.0),
+        end: Point::new(170.0, 50.0),
+        ramp: three(1.0),
+        extend: (true, true),
+    };
+    // A path of 50 by 25 under a scale of 2 at (10, 20): the list's (30, 50) is the path's (10, 15).
+    let mut list = page();
+    list.push(fill_under(
+        rectangle(0.0, 0.0, 50.0, 25.0),
+        Transform::new(2.0, 0.0, 0.0, 2.0, 10.0, 20.0),
+        shaded(axial(), Transform::IDENTITY),
+    ));
+    let written = written(&[&list]);
+    assert_at(start_point(&page_markup(&written.package)), (10.0, 15.0));
+
+    // A glyph of 24 at (40, 60): its run's `FontRenderingEmSize` is 32 and its `RenderTransform`
+    // `0.75,0,0,-0.75,40,60`, so the list's (30, 50) is the run's (-40/3, 40/3).
+    let (mut list, glyphs, _) = pattern_line(1, Transform::IDENTITY, None);
+    let Some(Command::Fill { path, paint, .. }) = list.commands().first().cloned() else {
+        unreachable!("the line's one glyph");
+    };
+    let Paint::Shading(shading) = paint else {
+        unreachable!("the line is shaded");
+    };
+    let transform = Transform::new(24.0, 0.0, 0.0, 24.0, 40.0, 60.0);
+    list = page();
+    list.push(Command::Fill {
+        path: Arc::clone(&path),
+        transform,
+        fill_rule: FillRule::NonZero,
+        paint: Paint::Shading(Arc::new(Shading {
+            kind: Arc::new(axial()),
+            ..shading.as_ref().clone()
+        })),
+        clip: None,
+        mask: None,
+        blend: BlendMode::Normal,
+    });
+    let glyph = pdf_render::GlyphMark {
+        outline: path,
+        transform,
+        ..glyphs[0].clone()
+    };
+    let written = written_with_glyphs(&list, &[glyph]);
+    assert_eq!(written.glyphs.in_runs, 1, "{:?}", written.glyphs);
+    assert_at(
+        start_point(&page_markup(&written.package)),
+        (-40.0 / 3.0, 40.0 / 3.0),
+    );
 }

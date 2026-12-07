@@ -726,8 +726,10 @@ jobs:
           # Every document is printed and checked, and the step fails at the end naming each that
           # failed, so one run answers for all eleven (ADR 4725). The Type 3 line in an ICCBased colour
           # sends glyph `b`'s fills under the profile and its `a`s' run in sRGB, and its marked
-          # fills must print within the colour bound; the pattern-filled line is runs filled with a
-          # gradient brush (ADR 4746), and its printed text must hold the line (ADR 4747).
+          # fills must print within the colour bound; the pattern-filled line is one run filled with
+          # a gradient brush stated from the list's space (ADRs 4746, 4840), and its printed text must
+          # hold the line (ADR 4747) and its printed page ink at least half the pixels the original
+          # inks, the green-to-blue line drawn where it stands rather than kept as text alone.
           $lines = @{ 'pattern-text' = 'Under its own profile' }
           $failed = @()
           foreach ($name in @('filled-form', 'vector-page', 'type3-text', 'triangle-mesh', 'patch-mesh', 'iccbased-colour', 'devicecmyk-intent', 'defaultcmyk-colour', 'type3-iccbased', 'pattern-text', 'rendering-rules')) {

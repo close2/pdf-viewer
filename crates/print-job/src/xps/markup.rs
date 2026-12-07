@@ -10,7 +10,7 @@
 use std::fmt::Write as _;
 
 use pdf_render::paint::Color;
-use pdf_render::{FillRule, Path, PathCommand, Point, Transform};
+use pdf_render::{FillRule, Path, PathCommand, Point, Shading, Transform};
 
 /// ECMA-388 section 18.2's Table 18–1: "Largest and smallest coordinate values", ±10¹².
 pub(crate) const LARGEST_COORDINATE: f32 = 1.0e12;
@@ -277,6 +277,24 @@ pub(crate) fn unescape(text: &str) -> Option<String> {
     }
     out.push_str(rest);
     Some(out)
+}
+
+/// `shading` as the brush of an element whose own space `element` maps into the list's, `None`
+/// where that map is singular (ADR 4840).
+///
+/// A display list's shading is placed by its own transform into the *list's* space, not the
+/// command's: the oracle draws it under the page's transform alone (`pdf_render::Shading`'s
+/// `transform`), as §8.7.2 fixes a pattern to the page's default space "independent of the
+/// transformation in effect at the time the pattern is used" — a glyph and a path under a
+/// `cm` see one field. ECMA-388 section 13 defines a brush "relative to a coordinate space",
+/// the space of the element it fills, its `RenderTransform` included; so the brush writers,
+/// which state a shading in the command's space, are handed it carried there by the inverse of
+/// `element`.
+pub(crate) fn in_element_space(shading: &Shading, element: Transform) -> Option<Shading> {
+    Some(Shading {
+        transform: shading.transform.then(element.invert()?),
+        ..shading.clone()
+    })
 }
 
 #[cfg(test)]

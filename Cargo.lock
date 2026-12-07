@@ -6405,6 +6405,7 @@ dependencies = [
 name = "viewer-core"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "gate-ratchet",
  "md-5",
  "pdf-archive",

@@ -33,6 +33,9 @@ render-cpu.workspace = true
 # Check 3's read-back half over ADR 4340's fixtures: each printed page written as XPS and read back
 # (`tests/print_field_values.rs`, ADR 4428).
 print-job.workspace = true
+# `tests/print_xps_content_box.rs` inflates the page part of a written package to read the box its
+# `FixedPage` states (ADR 4839).
+flate2.workspace = true
 # `tests/print_jpeg_passthrough.rs` encodes its `DCTDecode` fixtures with the sandbox's one encoder.
 pdf-sandbox.workspace = true
 test-scenes.workspace = true
