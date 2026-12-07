@@ -18,7 +18,16 @@
 //!   `LI` — is a "should" in the table's own words, so it is not a requirement and is not read;
 //! - **tables of contents** (Table 333): a `TOC` is made up of `TOCI` and nested `TOC` and nothing
 //!   else, the table naming no `Caption` among them; a `TOCI` is a member of a `TOC` and its
-//!   children are `Lbl`, `Reference`, `NonStruct`, `P` and `TOC`.
+//!   children are `Lbl`, `Reference`, `NonStruct`, `P` and `TOC`;
+//! - **grouping elements and the root** (14.8.4.2, ADR 4886): "Grouping elements shall be used
+//!   solely to group other structure elements; they are not directly associated with content
+//!   items", so a type of Table 333 that holds a marked-content sequence or an object reference as
+//!   its own child is reported; and the structure tree root "shall have only one child in its K
+//!   (kids) array".
+//!
+//! Nothing beyond these is read, and that is ISO 32000-1's own word: 14.8.4.3.5 says "Tagged PDF
+//! does not enforce any strict rules regarding the order and nesting of elements using the
+//! standard structure types", so no containment table binds part 1 (ADR 4886).
 //!
 //! A type is read after §14.8.6.2's role mapping. The children read are structure elements: the
 //! tables state their children as structure types, which a content item does not have, and an
@@ -47,15 +56,26 @@ pub(super) fn nesting(document: &Document, unmet: &mut Vec<Unmet>) {
         return;
     };
     let mut open: Vec<Open> = Vec::new();
+    let mut top_level = 0_usize;
     for (depth, child) in tree.walk(document).items {
-        let Child::Element(element) = child else {
-            continue;
-        };
         while open.len() > depth {
             if let Some(done) = open.pop() {
                 children(&done, unmet);
             }
         }
+        if depth == 0 {
+            top_level = top_level.saturating_add(1);
+        }
+        let Child::Element(element) = child else {
+            if let Some(name) = open
+                .last()
+                .and_then(|parent| parent.role.as_ref())
+                .and_then(grouping)
+            {
+                breach(name, HOLDS_CONTENT, unmet);
+            }
+            continue;
+        };
         let role = tree.standard_role(document, &element);
         match open.last_mut() {
             Some(parent) => {
@@ -78,6 +98,39 @@ pub(super) fn nesting(document: &Document, unmet: &mut Vec<Unmet>) {
     while let Some(done) = open.pop() {
         children(&done, unmet);
     }
+    if top_level > 1 {
+        breach("StructTreeRoot", NOT_ONE_TOP_LEVEL, unmet);
+    }
+}
+
+/// What a grouping element that holds a content item breaches: ISO 32000-1:2008, 14.8.4.2.
+pub(super) const HOLDS_CONTENT: &str =
+    "holds a content item, though a grouping element groups structure elements alone";
+
+/// What a structure tree root with more than one child breaches: ISO 32000-1:2008, 14.8.4.2. A
+/// root with none is not reported: Table 322 makes its `/K` optional, so an empty tree is one the
+/// base standard admits (ADR 4886).
+pub(super) const NOT_ONE_TOP_LEVEL: &str = "has more than one top-level element";
+
+/// The type's name where ISO 32000-1:2008 Table 333 makes it a grouping element; `None` for every
+/// other type.
+fn grouping(role: &StandardType) -> Option<&'static str> {
+    use StandardType as T;
+    Some(match role {
+        T::Document => "Document",
+        T::Part => "Part",
+        T::Article => "Art",
+        T::Section => "Sect",
+        T::Division => "Div",
+        T::BlockQuote => "BlockQuote",
+        T::Caption => "Caption",
+        T::TableOfContents => "TOC",
+        T::TableOfContentsItem => "TOCI",
+        T::Index => "Index",
+        T::NonStructural => "NonStruct",
+        T::Private => "Private",
+        _ => return None,
+    })
 }
 
 /// Records `breach` of `element` once.

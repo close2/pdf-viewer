@@ -41,9 +41,9 @@ impl Carry {
         }
         let sources: BTreeSet<usize> = documents.iter().map(|(at, _)| *at).collect();
         if sources.len() < 2 {
-            return Ok(());
+            return self.wrap_for_part_1(host);
         }
-        let namespace = self.pdf_2_0_namespace(host, &sources)?;
+        let namespace = Some(self.pdf_2_0_namespace(host, &sources)?);
         let id = host
             .reserve_slot()
             .map_err(|why| Refusal::Assembly(why.to_string()))?;
@@ -51,6 +51,39 @@ impl Carry {
             id,
             namespace,
             children: documents,
+        });
+        Ok(())
+    }
+
+    /// Plans one `Document` stating no namespace, PDF 1.7's, around every top-level element, where
+    /// those elements come from more than one source and a source claims ISO 14289-1.
+    ///
+    /// Part 1 section 7.1 asks that content be "tagged as defined in ISO 32000-1:2008, 14.8", whose
+    /// 14.8.4.2 says the structure tree root "shall have only one child in its K (kids) array".
+    /// ISO 32000-2 has no such sentence for PDF 1.7 elements (ADR 1474 leaves them unwrapped),
+    /// so the wrapper is written only where the output may keep a part 1 claim (ADR 4888). A
+    /// source whose own root held several crosses as written, which is ADR 0821 section 2's
+    /// distinction again: the clause binds the file that held them.
+    fn wrap_for_part_1(&mut self, host: &mut dyn Host) -> Result<(), Refusal> {
+        let sources: BTreeSet<usize> = self.tops.iter().map(|(at, _)| *at).collect();
+        if sources.len() < 2 {
+            return Ok(());
+        }
+        let part_1 = sources.iter().any(|at| {
+            host.source(*at)
+                .and_then(pdf_model::pdfua::Claim::of)
+                .is_some_and(|claim| claim.part_number() == Some(1))
+        });
+        if !part_1 {
+            return Ok(());
+        }
+        let id = host
+            .reserve_slot()
+            .map_err(|why| Refusal::Assembly(why.to_string()))?;
+        self.wrapper = Some(Wrapper {
+            id,
+            namespace: None,
+            children: self.tops.clone(),
         });
         Ok(())
     }

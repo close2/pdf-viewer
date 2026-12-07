@@ -27,12 +27,12 @@
 //! - 7.21.7 / 8.4.5.8: a `ToUnicode` `CMap` where no exemption the dictionary can show applies,
 //!   and the values one maps to.
 //!
-//! **What is not read here**: the rules that turn on what a content stream shows — embedding
-//! (7.21.4.1, 8.4.5.5.1, which bind fonts "used for rendering"), subset `CharSet` and `CIDSet`
-//! (7.21.4.2), the widths' agreement with the program (7.21.5, 8.4.5.6), the `cmap` subtables of
-//! a rendered `TrueType` program, the glyph-name exemption of a Type 1 or Type 3 font's
-//! `ToUnicode`, and `.notdef` (7.21.8, 8.4.5.9). Each needs the glyphs a content stream
-//! references, which `pdf-archive`'s survey reads and this crate's check does not yet.
+//! **What is read elsewhere**: the rules that turn on what a content stream shows — embedding
+//! (7.21.4.1, 8.4.5.5.1, which bind fonts "used for rendering"), the widths' agreement with the
+//! program (7.21.5, 8.4.5.6), the `cmap` subtables of a rendered `TrueType` program (7.21.6,
+//! 8.4.5.7), the glyph-name exemption of a Type 1 or Type 3 font's `ToUnicode` (7.21.7, 8.4.5.8)
+//! and `.notdef` (7.21.8, 8.4.5.9) — are `content`'s, over the content survey, through
+//! [`pdf_font::shown`]'s readings (ADRs 4687 and 4887).
 
 use std::collections::BTreeSet;
 
@@ -84,6 +84,21 @@ pub enum FontRule {
     /// A symbolic `TrueType` font states an `Encoding`.
     #[error("is a symbolic TrueType font stating an Encoding")]
     SymbolicEncoding,
+    /// A rendered `TrueType` font's embedded program carries a `cmap` inventory its part's
+    /// first or fourth paragraph does not admit; the inventory as words (ADR 4887).
+    #[error("is a rendered TrueType font whose embedded program's cmap carries {0}")]
+    CmapSubtables(String),
+    /// A rendered non-symbolic `TrueType` font states a `Differences` array while its program's
+    /// `cmap` lacks the Microsoft Unicode (3, 1) subtable (ADR 4887).
+    #[error(
+        "is a non-symbolic TrueType font stating Differences whose embedded program's cmap lacks \
+         the Microsoft Unicode (3, 1) subtable"
+    )]
+    DifferencesWithoutUnicodeCmap,
+    /// A Type 1 or Type 3 font states no `ToUnicode` `CMap` and references a glyph whose name is
+    /// in neither the Adobe Glyph List nor the Symbol font's set (ADR 4887).
+    #[error("states no ToUnicode CMap and references the glyph /{0}, which neither list holds")]
+    ToUnicodeGlyphName(String),
     /// A font outside every exemption its dictionary can show states no `ToUnicode` `CMap`.
     #[error("states no ToUnicode CMap and meets no exemption")]
     ToUnicodeAbsent,
@@ -135,10 +150,14 @@ impl FontRule {
             Self::CMapNotEmbedded(_) | Self::WriteMode(..) | Self::UseCMap => {
                 ("7.21.3.3", "8.4.5.4")
             }
-            Self::TrueTypeEncoding | Self::Differences(_) | Self::SymbolicEncoding => {
-                ("7.21.6", "8.4.5.7")
+            Self::TrueTypeEncoding
+            | Self::Differences(_)
+            | Self::SymbolicEncoding
+            | Self::CmapSubtables(_)
+            | Self::DifferencesWithoutUnicodeCmap => ("7.21.6", "8.4.5.7"),
+            Self::ToUnicodeAbsent | Self::ToUnicodeValue(_) | Self::ToUnicodeGlyphName(_) => {
+                ("7.21.7", "8.4.5.8")
             }
-            Self::ToUnicodeAbsent | Self::ToUnicodeValue(_) => ("7.21.7", "8.4.5.8"),
             Self::NotEmbedded | Self::GlyphUndefined(_) => ("7.21.4.1", "8.4.5.5.1"),
             Self::CharSet(_) | Self::CidSet(_) => ("7.21.4.2", "8.4.5.5.2"),
             // Part 1 section 7.21.5 is its font metrics section; `VerticalMetrics` is read only

@@ -2,7 +2,9 @@
 //! rules ISO 19005 and ISO 14289 state alike: that a program used for rendering is embedded and
 //! defines every glyph shown, that no code shown selects `.notdef`, that the widths the dictionary
 //! states agree with the program's, and that a `/CharSet` or a `/CIDSet` lists what the program
-//! holds.
+//! holds; and, since ADR 4887, what a rendered `TrueType` program's `cmap` inventory admits under
+//! each family's two wordings, and whether a Type 1 or Type 3 font references a glyph whose name
+//! neither list of the `/ToUnicode` exemption holds.
 //!
 //! `pdf-archive`'s PDF/A rules and `pdf-model`'s PDF/UA check both read these, each with its own
 //! population, clauses and report (ADR 4686, after ADR 4649's [`crate::stated`]): a reading of a
@@ -14,6 +16,7 @@ use std::collections::BTreeSet;
 use pdf_syntax::lexer::{Lexer, Token};
 use pdf_syntax::{Dictionary, Document, Object, ObjectId};
 
+use crate::encoding::{self, SymbolicEncoding};
 use crate::stated::{carries_a_program, descendant, descriptor, subtype};
 use crate::{Code, LoadedFont, NOTDEF_GLYPH};
 
@@ -412,5 +415,177 @@ mod tests {
         assert_eq!(names.len(), 3);
         assert!(names.contains("space"));
         assert!(charset_names(b"  ").is_none());
+    }
+}
+
+/// The Microsoft Symbol `cmap` subtable, ISO 32000-2 §9.6.5.4's (3, 0).
+pub const MICROSOFT_SYMBOL: (u16, u16) = (3, 0);
+
+/// The Microsoft Unicode `cmap` subtable, §9.6.5.4's (3, 1).
+pub const MICROSOFT_UNICODE: (u16, u16) = (3, 1);
+
+/// The Macintosh Roman `cmap` subtable, §9.6.5.4's (1, 0).
+pub const MACINTOSH_ROMAN: (u16, u16) = (1, 0);
+
+/// Which of the two wordings of the `TrueType` `cmap` paragraphs a caller judges by.
+///
+/// The two families print the same two texts in pairs: ISO 19005-2 section 6.2.11.6 and ISO
+/// 14289-1 section 7.21.6 word for word, ISO 19005-4 section 6.2.10.6 and ISO 14289-2 section
+/// 8.4.5.7 likewise (ADR 4887). Which text binds is the caller's; what each text admits is here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CmapWording {
+    /// ISO 19005-2 and ISO 14289-1: a non-symbolic font's program carries "one or several
+    /// non-symbolic cmap entries", a symbolic one's "exactly one encoding" or at least Microsoft
+    /// Symbol.
+    NonSymbolicEntries,
+    /// ISO 19005-4 and ISO 14289-2: a non-symbolic font's program carries Microsoft Unicode or
+    /// Macintosh Roman, a symbolic one's Microsoft Symbol or Macintosh Roman.
+    NamedSubtables,
+}
+
+/// Whether a rendered `TrueType` program's `cmap` inventory meets the first (non-symbolic) or
+/// fourth (symbolic) paragraph of the wording's clause.
+///
+/// Under [`CmapWording::NonSymbolicEntries`] a non-symbolic entry is any but (3, 0): §9.6.5.4
+/// makes Microsoft Symbol the one subtable it reads as symbolic. ISO 14289-2 section 8.4.5.7 names
+/// its symbolic alternative "the Mac Roman (1, 0 - Platform ID = 1, Encoding ID = 1)", a pair and a
+/// parenthesis that disagree; the pair and the name both say (1, 0), §9.6.5.4's Macintosh Roman,
+/// and that is what is read.
+#[must_use]
+pub fn cmap_admits(subtables: &[(u16, u16)], symbolic: bool, wording: CmapWording) -> bool {
+    match (wording, symbolic) {
+        (CmapWording::NonSymbolicEntries, false) => {
+            subtables.iter().any(|entry| *entry != MICROSOFT_SYMBOL)
+        }
+        (CmapWording::NonSymbolicEntries, true) => {
+            subtables.len() == 1 || subtables.contains(&MICROSOFT_SYMBOL)
+        }
+        (CmapWording::NamedSubtables, false) => {
+            subtables.contains(&MICROSOFT_UNICODE) || subtables.contains(&MACINTOSH_ROMAN)
+        }
+        (CmapWording::NamedSubtables, true) => {
+            subtables.contains(&MICROSOFT_SYMBOL) || subtables.contains(&MACINTOSH_ROMAN)
+        }
+    }
+}
+
+/// Whether a non-symbolic `TrueType` font states a `/Differences` array while its program's
+/// `cmap` lacks the Microsoft Unicode subtable: the second condition of the third paragraph both
+/// wordings print alike ("the embedded font program contains at least the Microsoft Unicode (3, 1
+/// - Platform ID = 3, Encoding ID = 1) encoding").
+#[must_use]
+pub fn differences_without_unicode_cmap(
+    document: &Document,
+    font: &Dictionary,
+    subtables: &[(u16, u16)],
+) -> bool {
+    let encoding = document.get_key(font, "Encoding");
+    encoding.as_dict().is_some_and(|encoding| {
+        document
+            .get_key(encoding, "Differences")
+            .as_array()
+            .is_some()
+    }) && !subtables.contains(&MICROSOFT_UNICODE)
+}
+
+/// A `cmap` inventory as words: the pairs as §9.6.5.4 writes them, and an empty `cmap` said as
+/// such, since "no subtable at all" is then the finding.
+#[must_use]
+pub fn subtables_as_words(subtables: &[(u16, u16)]) -> String {
+    if subtables.is_empty() {
+        return "no subtable at all".to_owned();
+    }
+    let named: Vec<String> = subtables
+        .iter()
+        .map(|(platform, encoding)| format!("({platform}, {encoding})"))
+        .collect();
+    named.join(", ")
+}
+
+/// Whether a glyph name is in either list the `/ToUnicode` exemption for Type 1 and Type 3 fonts
+/// names: the Adobe Glyph List, by [`encoding::is_listed`]'s rows, or the set of named characters
+/// in the Symbol font, which ISO 32000-2 Annex D prints (ISO 19005-2 section 6.2.11.7.2, ISO
+/// 14289-1 section 7.21.7, ISO 14289-2 section 8.4.5.8).
+#[must_use]
+pub fn name_in_either_list(name: &str) -> bool {
+    encoding::is_listed(name) || SymbolicEncoding::Symbol.character_for(name).is_some()
+}
+
+/// The first glyph name a Type 1, multiple-master or Type 3 font references from `shown` that
+/// neither list of [`name_in_either_list`] holds: the exemption "Type 1 and Type 3 fonts where the
+/// glyph names of the glyphs referenced are all contained in the Adobe Glyph List or the set of
+/// named characters in the Symbol font" ruled out. `None` where it stands or cannot be settled.
+///
+/// A Type 3 font's names are its `/Differences` (ISO 32000-2 §9.6.4 requires its `/Encoding` to
+/// state the whole encoding); a Type 1 font's are the program's selected glyph names
+/// ([`LoadedFont::selected_glyph_name`]). The name is asked for rather than what §9.10.2 made of
+/// the code: that clause ends by permitting a processor to choose a character where its methods
+/// fail, and this crate takes the permission, so a code named `integraldisplay` reads as a
+/// character while its name is in neither list — and the exemption is about the name. `.notdef`
+/// is passed over: it is §9.6.5.2's substitute for a glyph the font lacks, and drawing it is the
+/// `.notdef` rule's subject. A font this tree substitutes answers for the substitute's names, so
+/// it settles nothing.
+#[must_use]
+pub fn unlisted_glyph_name<'a>(
+    document: &Document,
+    font: &Dictionary,
+    name: &str,
+    shown: impl IntoIterator<Item = &'a [u8]>,
+) -> Option<String> {
+    if subtype(document, font).as_deref() == Some("Type3") {
+        let names: std::collections::BTreeMap<i64, String> =
+            type3_encoding(document, font).into_iter().collect();
+        return shown.into_iter().flatten().find_map(|byte| {
+            names
+                .get(&i64::from(*byte))
+                .filter(|name| !name_in_either_list(name))
+                .cloned()
+        });
+    }
+    let loaded = LoadedFont::load(document, font, name).ok()?;
+    if loaded.is_substituted() {
+        return None;
+    }
+    shown.into_iter().find_map(|text| {
+        loaded.decode(text).into_iter().find_map(|code| {
+            loaded
+                .selected_glyph_name(code)
+                .filter(|glyph| *glyph != ".notdef" && !name_in_either_list(glyph))
+                .map(str::to_owned)
+        })
+    })
+}
+
+#[cfg(test)]
+mod cmap_tests {
+    use super::{CmapWording, MACINTOSH_ROMAN, MICROSOFT_SYMBOL, MICROSOFT_UNICODE, cmap_admits};
+
+    /// ADR 4887: each wording's first and fourth paragraphs over the inventories that separate
+    /// them — ISO 19005-2 section 6.2.11.6 / ISO 14289-1 section 7.21.6, and ISO 19005-4 section
+    /// 6.2.10.6 / ISO 14289-2 section 8.4.5.7.
+    #[test]
+    fn each_wording_admits_its_own_inventories() {
+        use CmapWording::{NamedSubtables as Named, NonSymbolicEntries as Entries};
+        const WINDOWS_UNICODE_BMP: (u16, u16) = (0, 3);
+        type Case = (&'static [(u16, u16)], bool, CmapWording, bool);
+        let cases: [Case; 10] = [
+            (&[MICROSOFT_SYMBOL], false, Entries, false),
+            (&[WINDOWS_UNICODE_BMP], false, Entries, true),
+            (&[WINDOWS_UNICODE_BMP], false, Named, false),
+            (&[MACINTOSH_ROMAN], false, Named, true),
+            (&[MICROSOFT_UNICODE], false, Named, true),
+            (&[MICROSOFT_UNICODE], true, Entries, true),
+            (&[MICROSOFT_UNICODE, MACINTOSH_ROMAN], true, Entries, false),
+            (&[MICROSOFT_UNICODE, MICROSOFT_SYMBOL], true, Entries, true),
+            (&[MICROSOFT_UNICODE, MACINTOSH_ROMAN], true, Named, true),
+            (&[MICROSOFT_UNICODE], true, Named, false),
+        ];
+        for (subtables, symbolic, wording, admitted) in cases {
+            assert_eq!(
+                cmap_admits(subtables, symbolic, wording),
+                admitted,
+                "{subtables:?} symbolic {symbolic} under {wording:?}"
+            );
+        }
     }
 }

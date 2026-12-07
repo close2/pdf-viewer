@@ -128,10 +128,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pdf_font::LoadedFont;
-use pdf_font::encoding;
-use pdf_font::encoding::SymbolicEncoding;
 use pdf_font::shown::{
-    CONSISTENT, NotdefReference, consistent, embedded_under, program_glyph_count,
+    CONSISTENT, CmapWording, NotdefReference, cmap_admits, consistent,
+    differences_without_unicode_cmap, embedded_under, program_glyph_count, subtables_as_words,
+    unlisted_glyph_name,
 };
 use pdf_font::stated::{
     CidToGidMap, ToUnicodeOwed, TrueTypeEncoding, UseCMap, base_encoding_name, carries_a_program,
@@ -3036,14 +3036,14 @@ fn non_symbolic_truetype_differences_are_listed_names(
 // The `cmap` subtable rules of 6.2.11.6 / 6.2.10.6, where the two parts ask different things.
 // --------------------------------------------------------------------------------------------
 
-/// The Microsoft Symbol subtable, ISO 32000-2 §9.6.5.4's (3, 0).
-const MICROSOFT_SYMBOL: (u16, u16) = (3, 0);
-
-/// The Microsoft Unicode subtable, §9.6.5.4's (3, 1).
-const MICROSOFT_UNICODE: (u16, u16) = (3, 1);
-
-/// The Macintosh Roman subtable, §9.6.5.4's (1, 0).
-const MACINTOSH_ROMAN: (u16, u16) = (1, 0);
+/// Which wording of the `cmap` paragraphs the target's part prints: ISO 19005-2's, which ISO
+/// 14289-1 shares, or ISO 19005-4's, which ISO 14289-2 shares ([`CmapWording`], ADR 4887).
+fn wording(exam: &Examination<'_>) -> CmapWording {
+    match exam.target.part() {
+        Part::Two => CmapWording::NonSymbolicEntries,
+        Part::Four => CmapWording::NamedSubtables,
+    }
+}
 
 /// The `cmap` subtables a rendered simple `TrueType` font's own program carries.
 ///
@@ -3097,13 +3097,7 @@ fn rendered_truetype_subtables<'a>(
 /// possible at all.
 fn non_symbolic_truetype_program_maps_every_code(exam: &Examination<'_>, findings: &mut Findings) {
     for (used, subtables) in rendered_truetype_subtables(exam, false) {
-        let acceptable = match exam.target.part() {
-            Part::Four => {
-                subtables.contains(&MICROSOFT_UNICODE) || subtables.contains(&MACINTOSH_ROMAN)
-            }
-            Part::Two => subtables.iter().any(|entry| *entry != MICROSOFT_SYMBOL),
-        };
-        if acceptable {
+        if cmap_admits(&subtables, false, wording(exam)) {
             continue;
         }
         findings.record(
@@ -3132,13 +3126,7 @@ fn non_symbolic_truetype_program_maps_every_code(exam: &Examination<'_>, finding
 ///   subtable a code goes to — and it is stated in the clause rather than inferred.
 fn symbolic_truetype_program_has_a_usable_cmap(exam: &Examination<'_>, findings: &mut Findings) {
     for (used, subtables) in rendered_truetype_subtables(exam, true) {
-        let acceptable = match exam.target.part() {
-            Part::Four => {
-                subtables.contains(&MICROSOFT_SYMBOL) || subtables.contains(&MACINTOSH_ROMAN)
-            }
-            Part::Two => subtables.len() == 1 || subtables.contains(&MICROSOFT_SYMBOL),
-        };
-        if acceptable {
+        if cmap_admits(&subtables, true, wording(exam)) {
             continue;
         }
         findings.record(
@@ -3171,16 +3159,7 @@ fn non_symbolic_truetype_differences_need_the_unicode_cmap(
 ) {
     let document = exam.document;
     for (used, subtables) in rendered_truetype_subtables(exam, false) {
-        let encoding = document.get_key(&used.dict, "Encoding");
-        let Some(encoding) = encoding.as_dict() else {
-            continue;
-        };
-        if document
-            .get_key(encoding, "Differences")
-            .as_array()
-            .is_none()
-            || subtables.contains(&MICROSOFT_UNICODE)
-        {
+        if !differences_without_unicode_cmap(document, &used.dict, &subtables) {
             continue;
         }
         findings.record(
@@ -3193,21 +3172,6 @@ fn non_symbolic_truetype_differences_need_the_unicode_cmap(
             ),
         );
     }
-}
-
-/// A `cmap` inventory as a sentence a person can act on.
-///
-/// The pairs are printed as §9.6.5.4 writes them, and an empty `cmap` is said in words rather
-/// than shown as an empty list, because "no subtable at all" is the finding in that case.
-fn subtables_as_words(subtables: &[(u16, u16)]) -> String {
-    if subtables.is_empty() {
-        return "no subtable at all".to_owned();
-    }
-    let named: Vec<String> = subtables
-        .iter()
-        .map(|(platform, encoding)| format!("({platform}, {encoding})"))
-        .collect();
-    named.join(", ")
 }
 
 // --------------------------------------------------------------------------------------------
@@ -3229,57 +3193,19 @@ fn subtables_as_words(subtables: &[(u16, u16)]) -> String {
 /// the right reading of section 6.2.11.7.2 is a question for the clause, and it is open.
 static EXEMPT_ORDERINGS: &[&str] = &["GB1", "CNS1", "Japan1", "Korea1", "KR"];
 
-/// Whether a glyph name is in either list ISO 19005's second `/ToUnicode` exemption names.
-///
-/// The clause's two lists are the Adobe Glyph List and the set of named characters in the Symbol
-/// font, which ISO 32000-2's Annex D prints; [`pdf_font::encoding::is_listed`] answers for the
-/// first by its rows, the same reading section 6.2.11.6's `Differences` rule takes of the same
-/// reference (`doc/adr/2540`), and [`SymbolicEncoding::Symbol`] carries the second.
-fn name_is_in_either_list(name: &str) -> bool {
-    encoding::is_listed(name) || SymbolicEncoding::Symbol.character_for(name).is_some()
-}
-
 /// Whether a Type 1, multiple-master or Type 3 font draws a glyph whose name is in neither list.
 ///
 /// This is the second exemption of ISO 19005-2 section 6.2.11.7.2 being **ruled out**, and only
 /// that: `false` means the exemption stands or could not be settled, and the two are deliberately
 /// the same answer here. The exemption asks about "the glyphs referenced", so the population is the
 /// codes the content streams showed ([`crate::survey::SelectedFont::shown`]) rather than the codes
-/// the encoding could reach.
-///
-/// # How the name is obtained, and why the two subtypes take different routes
-///
-/// - **A Type 3 font's names are in the file.** This row binds a PDF/A-2 target alone, so the
-///   edition that governs it is ISO 32000-1:2008, whose 9.6.5 (ISO 32000-2 §9.6.4) requires a
-///   Type 3 font's `/Encoding` to state the whole encoding in a `/Differences` array, so the
-///   array *is* the code-to-name table.
-/// - **A Type 1 font's may not be.** With no `/Encoding` the names are the font program's own
-///   built-in encoding, which is `pdf-font`'s to read.
-///   [`LoadedFont::selected_glyph_name`] is that table, and it is the *name* rather than a
-///   reading of it — which is the distinction this predicate turns on.
-///
-/// **It used to ask [`LoadedFont::naming_gap`] instead, and that was wrong for a reason worth
-/// keeping.** `naming_gap` answers what §9.10.2 made of a code, and the clause ends by
-/// permitting a processor to choose a character where its three methods fail. `pdf-font` takes
-/// that permission — a Type 1 code whose name is `integraldisplay` comes back as the character
-/// the *code* would be in ASCII — so the gap is `None` and the unlisted name has been hidden by
-/// the very sentence that says nothing could name it. ISO 19005-2 section 6.2.11.7.2's exemption is
-/// about the name, not about whether a reader found something to say, so the name is what is
-/// asked for. The Symbol set is consulted beside the Adobe Glyph List because the clause names
-/// both and §9.10.2 names only the first.
-///
-/// `.notdef` is passed over: it is §9.6.5.2's substitute for a glyph the font does not have
-/// rather than a glyph the content referenced, and drawing it is ISO 19005-2 section 6.2.11.8's
-/// subject — [`no_notdef_glyph_shown`] reports it there, and reporting it here as well would
-/// state one fault twice under two clauses.
-///
-/// A substituted font answers for the substitute's names rather than the file's, so it is passed
-/// over — the same guard [`font_with_its_own_program`] applies, for the same reason.
+/// the encoding could reach. The reading of the names is [`unlisted_glyph_name`], which ISO
+/// 14289's check shares (ADR 4887); `.notdef` is passed over there, being ISO 19005-2 section
+/// 6.2.11.8's subject ([`no_notdef_glyph_shown`]).
 fn references_an_unlisted_glyph_name(
     exam: &Examination<'_>,
     site: FontSite,
     font: &Dictionary,
-    subtype: &str,
 ) -> bool {
     let document = exam.document;
     // The survey names an indirect font by its object and a direct one by nothing, so a direct
@@ -3293,27 +3219,13 @@ fn references_an_unlisted_glyph_name(
         // referenced names are all known.
         return false;
     };
-    if subtype == "Type3" {
-        let names: BTreeMap<i64, String> =
-            type3_encoding(document, &used.dict).into_iter().collect();
-        return used.shown.keys().flatten().any(|byte| {
-            names
-                .get(&i64::from(*byte))
-                .is_some_and(|name| !name_is_in_either_list(name))
-        });
-    }
-    let Ok(font) = LoadedFont::load(document, &used.dict, &used.name) else {
-        return false;
-    };
-    if font.is_substituted() {
-        return false;
-    }
-    used.shown.keys().any(|text| {
-        font.decode(text).into_iter().any(|code| {
-            font.selected_glyph_name(code)
-                .is_some_and(|name| name != ".notdef" && !name_is_in_either_list(name))
-        })
-    })
+    unlisted_glyph_name(
+        document,
+        &used.dict,
+        &used.name,
+        used.shown.keys().map(Vec::as_slice),
+    )
+    .is_some()
 }
 
 /// ISO 19005-2 section 6.2.11.7.2, and part 2 only: ISO 19005-4 section 6.2.10.7 states the same
@@ -3344,7 +3256,7 @@ fn to_unicode_present(exam: &Examination<'_>, findings: &mut Findings) {
             // interpolated designs (ISO 32000-2 §9.6.3) and its glyph names are Type 1 names, so
             // it takes the same route.
             ToUnicodeOwed::ByReferencedGlyphNames => {
-                if !references_an_unlisted_glyph_name(exam, site, font, &subtype) {
+                if !references_an_unlisted_glyph_name(exam, site, font) {
                     return;
                 }
             }

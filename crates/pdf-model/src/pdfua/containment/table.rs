@@ -5,14 +5,20 @@
 //! the other end, and the two agree entry for entry, so the one column is the whole table. `content item`
 //! is the table's own word for a marked-content sequence or object a type may hold, which has no
 //! row of its own. The entries carrying the table's `[a]` and `[b]` notes, whose cell holds the note
-//! alone and points to ISO 32000-2 §14.8.4.7.3, are [`Occ::Described`], as `‡` is; so is the pair
-//! `WP` and `Figure`, which the table prints in both columns as `c`, a value its Table 4 legend does
-//! not define.
+//! alone and points to ISO 32000-2 §14.8.4.7.3, are [`Occ::Described`], as `‡` is.
+//!
+//! **Annex L's Table L.2, with its agreed errata, is this table's PDF 2.0 half, entry for entry**
+//! (ADR 4885): the two were compared by script over every pair both name. Table 5 lists `Table`
+//! under `P` where the printed Table L.2 does not, and pdf-issues #83 amends Table L.2 to list it
+//! `0..n` in both directions; the pair `WP` and `Figure`, printed `c` in both tables — a value
+//! neither legend defines — is `0..n` by pdf-issues #440, and so is read here. Table L.2's Parents
+//! column omits `Artifact` beside `Lbl` while its Children column lists the pair `0..n`; Annex L
+//! forbids only what is "not explicitly listed", and the Children column lists it.
 
 use super::Occ;
 
 /// ISO/TS 32005:2023 Table 5's Children column: each parent type, and each child type it lists with its occurrence.
-pub(super) const CHILDREN: &[(&str, &[(&str, Occ)])] = &[
+pub(in crate::pdfua) const CHILDREN: &[(&str, &[(&str, Occ)])] = &[
     ("StructTreeRoot", &[("Document", Occ::One)]),
     (
         "Document",
@@ -1017,7 +1023,7 @@ pub(super) const CHILDREN: &[(&str, &[(&str, Occ)])] = &[
             ("Reference", Occ::Any),
             ("Annot", Occ::Any),
             ("Form", Occ::Any),
-            ("Figure", Occ::Described),
+            ("Figure", Occ::Any),
             ("Artifact", Occ::Any),
             ("content item", Occ::Described),
         ],

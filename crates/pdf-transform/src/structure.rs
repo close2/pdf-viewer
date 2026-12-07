@@ -289,8 +289,9 @@ pub(crate) struct Carry {
 struct Wrapper {
     /// Its slot in the output.
     id: ObjectId,
-    /// Table 355's `/NS`: an indirect reference to the PDF 2.0 namespace dictionary.
-    namespace: Object,
+    /// Table 355's `/NS`: an indirect reference to the PDF 2.0 namespace dictionary, or `None`
+    /// for a part 1 claim's wrapper, which is in the default namespace, PDF 1.7's (ADR 4888).
+    namespace: Option<Object>,
     /// The top-level elements it holds, by source and source object, in the order they came.
     children: Vec<(usize, ObjectId)>,
 }

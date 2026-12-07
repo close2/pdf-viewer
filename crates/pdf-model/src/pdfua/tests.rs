@@ -466,6 +466,117 @@ fn a_font_rendered_from_no_program_is_unmet_and_mode_3_is_exempt() {
     assert_eq!(unmet_in(&invisible), Vec::new());
 }
 
+/// The font rules [`check`] finds of `document` under `claim`, each with its font.
+fn font_rules_shown(document: &Document, claim: &Claim) -> Vec<FontRule> {
+    check(document, claim)
+        .into_iter()
+        .filter_map(|unmet| match unmet {
+            Unmet::Font { rule, .. } => Some(rule),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A page showing `A` from a `TrueType` font embedding Liberation Sans, whose `cmap` carries
+/// (0, 3), (1, 0) and (3, 1), with the descriptor `flags` and the font dictionary's `encoding`;
+/// `mode` is the text rendering mode.
+fn liberation_page(flags: u32, encoding: &str, mode: u32) -> Document {
+    use std::fmt::Write as _;
+    let program = include_bytes!("../../../../data/standard-fonts/LiberationSans-Regular.ttf");
+    let mut hex = String::with_capacity(program.len().saturating_mul(2).saturating_add(1));
+    for byte in program {
+        let _ = write!(hex, "{byte:02X}");
+    }
+    hex.push('>');
+    let font = format!(
+        "<< /Type /Font /Subtype /TrueType /BaseFont /LiberationSans /FirstChar 65 /LastChar 65 \
+         /Widths [667] /FontDescriptor 11 0 R {encoding} >>"
+    );
+    let descriptor = format!(
+        "<< /Type /FontDescriptor /FontName /LiberationSans /Flags {flags} /ItalicAngle 0 \
+         /Ascent 905 /Descent -212 /CapHeight 729 /StemV 80 /FontBBox [-544 -303 1302 980] \
+         /FontFile2 12 0 R >>"
+    );
+    let stream = format!(
+        "<< /Length {} /Length1 {} /Filter /ASCIIHexDecode >>\nstream\n{hex}\nendstream",
+        hex.len(),
+        program.len()
+    );
+    part_1_drawing(
+        &format!("/P <</MCID 0>> BDC BT {mode} Tr /F1 12 Tf (A) Tj ET EMC"),
+        "/Font << /F1 10 0 R >>",
+        &[&font, &descriptor, &stream],
+    )
+}
+
+/// ADR 4887: part 1 section 7.21.6 — a symbolic font's program carries "exactly one encoding" or
+/// at least Microsoft Symbol (3, 0) — and part 2 section 8.4.5.7 — Microsoft Symbol "or the Mac
+/// Roman" — read the same three subtables differently, and only of a font used for rendering; a
+/// non-symbolic font carrying Microsoft Unicode meets both, `Differences` and all.
+#[test]
+fn a_rendered_truetype_program_s_cmap_is_read_by_each_part_s_wording() {
+    let cmap = |rules: Vec<FontRule>| {
+        rules
+            .into_iter()
+            .filter(|rule| {
+                matches!(
+                    rule,
+                    FontRule::CmapSubtables(_) | FontRule::DifferencesWithoutUnicodeCmap
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let symbolic = liberation_page(4, "", 0);
+    assert_eq!(
+        cmap(font_rules_shown(&symbolic, &part_1())),
+        vec![FontRule::CmapSubtables("(0, 3), (1, 0), (3, 1)".to_owned())]
+    );
+    assert_eq!(cmap(font_rules_shown(&symbolic, &part_2())), Vec::new());
+    let unrendered = liberation_page(4, "", 3);
+    assert_eq!(cmap(font_rules_shown(&unrendered, &part_1())), Vec::new());
+    let non_symbolic = liberation_page(
+        32,
+        "/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /A] >>",
+        0,
+    );
+    for claim in [part_1(), part_2()] {
+        assert_eq!(cmap(font_rules_shown(&non_symbolic, &claim)), Vec::new());
+    }
+}
+
+/// ADR 4887: part 1 section 7.21.7's and part 2 section 8.4.5.8's exemption for "Type 1 and Type 3
+/// fonts where the glyph names of the glyphs referenced are all contained in the Adobe Glyph List
+/// or the set of named characters in the Symbol font" — a Type 3 font with no `ToUnicode` that
+/// shows only `A` meets it, in any rendering mode, and one that shows a glyph named outside both
+/// lists does not.
+#[test]
+fn a_type_3_font_without_to_unicode_references_only_listed_names() {
+    let font = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [0.001 0 0 0.001 0 \
+                0] /CharProcs << /A 11 0 R /zzunlisted 11 0 R >> /Encoding << /Differences [65 /A \
+                /zzunlisted] >> /FirstChar 65 /LastChar 66 /Widths [500 500] >>";
+    let procedure = "<< /Length 8 >>\nstream\n500 0 d0\nendstream";
+    let shown = |text: &str| {
+        part_1_drawing(
+            &format!("/P <</MCID 0>> BDC BT 3 Tr /T3 12 Tf ({text}) Tj ET EMC"),
+            "/Font << /T3 10 0 R >>",
+            &[font, procedure],
+        )
+    };
+    let named = |rules: Vec<FontRule>| {
+        rules
+            .into_iter()
+            .filter(|rule| matches!(rule, FontRule::ToUnicodeGlyphName(_)))
+            .collect::<Vec<_>>()
+    };
+    for claim in [part_1(), part_2()] {
+        assert_eq!(named(font_rules_shown(&shown("A"), &claim)), Vec::new());
+        assert_eq!(
+            named(font_rules_shown(&shown("AB"), &claim)),
+            vec![FontRule::ToUnicodeGlyphName("zzunlisted".to_owned())]
+        );
+    }
+}
+
 /// Part 1 section 7.21.8: a code a Type 3 font's encoding sends to `.notdef` is a reference to it
 /// "regardless of text rendering mode".
 #[test]
@@ -985,6 +1096,211 @@ fn nesting_of(elements: &[(&str, &[usize])]) -> Vec<Unmet> {
 /// One breach, as the check states it.
 fn nested(element: &'static str, breach: &'static str) -> Vec<Unmet> {
     vec![Unmet::Nesting { element, breach }]
+}
+
+/// A part 1 file whose root holds `roots` elements of type `kind`, each holding a `P` and, where
+/// `content` is true, a marked-content sequence of its own: the nesting check's breaches of it.
+fn grouped_nesting(kind: &str, roots: usize, content: bool) -> Vec<Unmet> {
+    let roots = roots.max(1);
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo << \
+         /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> /Lang (en-GB) >>"
+            .to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_owned(),
+        format!(
+            "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{PART_1}\nendstream",
+            PART_1.len()
+        ),
+    ];
+    let first = 6_usize;
+    let kids: Vec<String> = (0..roots)
+        .map(|root| format!("{} 0 R", first.saturating_add(root.saturating_mul(2))))
+        .collect();
+    objects.push(format!(
+        "<< /Type /StructTreeRoot /K [{}] >>",
+        kids.join(" ")
+    ));
+    for root in 0..roots {
+        let at = first.saturating_add(root.saturating_mul(2));
+        let mcid = if content {
+            format!(" {}", root.saturating_mul(2))
+        } else {
+            String::new()
+        };
+        objects.push(format!(
+            "<< /Type /StructElem /S /{kind} /P 5 0 R /Pg 3 0 R /K [{} 0 R{mcid}] >>",
+            at.saturating_add(1)
+        ));
+        objects.push(format!(
+            "<< /Type /StructElem /S /P /P {at} 0 R /Pg 3 0 R /K {} >>",
+            root.saturating_mul(2).saturating_add(1)
+        ));
+    }
+    check(&file_of(&objects), &part_1())
+        .into_iter()
+        .filter(|unmet| matches!(unmet, Unmet::Nesting { .. }))
+        .collect()
+}
+
+/// ADR 4886: ISO 32000-1:2008, 14.8.4.2 — "Grouping elements shall be used solely to group other
+/// structure elements; they are not directly associated with content items", and the structure
+/// tree root "shall have only one child in its K (kids) array". A paragraph's own content, or
+/// a grouping element holding only elements, meets both; an empty tree is not read.
+#[test]
+fn a_grouping_element_holds_elements_alone_and_the_root_holds_one() {
+    use super::nesting::{HOLDS_CONTENT, NOT_ONE_TOP_LEVEL};
+    for kind in [
+        "Document",
+        "Part",
+        "Art",
+        "Sect",
+        "Div",
+        "BlockQuote",
+        "Caption",
+        "TOC",
+        "TOCI",
+        "Index",
+        "NonStruct",
+        "Private",
+    ] {
+        let expected: Vec<Unmet> = nested(kind, HOLDS_CONTENT);
+        let found = grouped_nesting(kind, 1, true);
+        assert!(found.iter().all(|unmet| !matches!(unmet, Unmet::Nesting { breach, .. } if *breach == NOT_ONE_TOP_LEVEL)), "{kind}");
+        assert!(
+            expected.iter().all(|unmet| found.contains(unmet)),
+            "{kind}: {found:?}"
+        );
+        assert!(
+            !grouped_nesting(kind, 1, false).contains(&expected[0]),
+            "{kind} holding elements alone"
+        );
+    }
+    assert_eq!(grouped_nesting("P", 1, true), Vec::new());
+    assert_eq!(grouped_nesting("Document", 1, false), Vec::new());
+    assert_eq!(
+        grouped_nesting("Document", 2, false),
+        nested("StructTreeRoot", NOT_ONE_TOP_LEVEL)
+    );
+}
+
+/// ADR 4888: an annotation filed on a page whose content belongs to the root's own child is filed
+/// as that child's last child, not beside it, so the root keeps "only one child in its K (kids)
+/// array" (ISO 32000-1:2008, 14.8.4.2) — ISO 14289-2 section 8.9.3.2 admits "a child or sibling".
+#[test]
+fn an_annotation_beside_a_top_level_element_is_filed_inside_it() {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /MarkInfo << /Marked true >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /StructParents 0 /Annots [8 0 R] >>",
+        "<< /Length 0 >>\nstream\n\nendstream",
+        "<< /Type /StructTreeRoot /K [6 0 R] /ParentTree 7 0 R /ParentTreeNextKey 1 >>",
+        "<< /Type /StructElem /S /P /P 5 0 R /Pg 3 0 R /K 0 >>",
+        "<< /Nums [0 [6 0 R]] >>",
+        "<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] /Contents (note) >>",
+    ]
+    .map(str::to_owned);
+    let document = file_of(&objects);
+    let mut replacements = BTreeMap::new();
+    let mut next = 9;
+    super::filing::file_annotation(
+        &document,
+        &mut replacements,
+        &mut next,
+        ObjectId {
+            number: 3,
+            generation: 0,
+        },
+        ObjectId {
+            number: 8,
+            generation: 0,
+        },
+    )
+    .expect("it files");
+    let root = replacements
+        .get(&ObjectId {
+            number: 5,
+            generation: 0,
+        })
+        .and_then(Object::as_dict)
+        .expect("the root is rewritten");
+    assert_eq!(
+        root.get("K")
+            .and_then(Object::as_array)
+            .map(<[Object]>::len),
+        Some(1)
+    );
+    let paragraph = replacements
+        .get(&ObjectId {
+            number: 6,
+            generation: 0,
+        })
+        .and_then(Object::as_dict)
+        .expect("the paragraph takes the element");
+    assert_eq!(
+        paragraph
+            .get("K")
+            .and_then(Object::as_array)
+            .map(<[Object]>::to_vec),
+        Some(vec![
+            Object::Integer(0),
+            Object::Reference(ObjectId {
+                number: 9,
+                generation: 0
+            })
+        ])
+    );
+}
+
+/// ADR 4888: on a page with no tagged content, an annotation is filed under the root's only
+/// element whether the root's `/K` names it alone or in an array of one.
+#[test]
+fn an_annotation_on_an_untagged_page_is_filed_under_the_root_s_only_element() {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /MarkInfo << /Marked true >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [8 0 R] >>",
+        "<< /Length 0 >>\nstream\n\nendstream",
+        "<< /Type /StructTreeRoot /K [6 0 R] /ParentTree 7 0 R /ParentTreeNextKey 1 >>",
+        "<< /Type /StructElem /S /Document /P 5 0 R /K [] >>",
+        "<< /Nums [] >>",
+        "<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] /Contents (note) >>",
+    ]
+    .map(str::to_owned);
+    let document = file_of(&objects);
+    let mut replacements = BTreeMap::new();
+    let mut next = 9;
+    super::filing::file_annotation(
+        &document,
+        &mut replacements,
+        &mut next,
+        ObjectId {
+            number: 3,
+            generation: 0,
+        },
+        ObjectId {
+            number: 8,
+            generation: 0,
+        },
+    )
+    .expect("it files");
+    let document_element = replacements
+        .get(&ObjectId {
+            number: 6,
+            generation: 0,
+        })
+        .and_then(Object::as_dict)
+        .expect("the Document takes the element");
+    assert_eq!(
+        document_element
+            .get("K")
+            .and_then(Object::as_array)
+            .map(<[Object]>::to_vec),
+        Some(vec![Object::Reference(ObjectId {
+            number: 9,
+            generation: 0
+        })])
+    );
 }
 
 /// ISO 32000-1:2008, 14.8.4: a table of each of Table 337's two forms with a caption, a list with
@@ -2095,6 +2411,105 @@ fn an_element_holds_what_table_5_lists() {
         contained(&[("Document", "", &[1]), ("TR", "", &[])], ""),
         Vec::new()
     );
+}
+
+/// A type Table 5 names as a fixture spells it: a heading `Hn` as `H1`, with the namespace entry
+/// of the standard structure namespace that defines it, PDF 2.0's where both do; `None` for the
+/// table's `content item` and for `MathML`, which no structure element of this vocabulary is.
+fn spelled_for_table_5(kind: &str) -> Option<(&str, &'static str)> {
+    use crate::structure::{StandardNamespace, StandardType};
+    const PDF_2: &str = "/NS << /NS (http://iso.org/pdf2/ssn) >>";
+    let name = if kind == "Hn" { "H1" } else { kind };
+    if StandardType::read_in(name, StandardNamespace::Pdf2_0).is_some() {
+        Some((name, PDF_2))
+    } else if StandardType::read_in(name, StandardNamespace::Pdf1_7).is_some() {
+        Some((name, ""))
+    } else {
+        None
+    }
+}
+
+/// The `Containment` breaches of one generated tree — a PDF 2.0 `Document` holding `parent`,
+/// which holds `child` `times` times — that name the pair, read by the containment module alone.
+fn pair_breaches(parent: &str, child: &str, times: usize) -> Vec<&'static str> {
+    let (Some((parent_name, parent_space)), Some((child_name, child_space))) =
+        (spelled_for_table_5(parent), spelled_for_table_5(child))
+    else {
+        return Vec::new();
+    };
+    let kids: Vec<usize> = (2..times.saturating_add(2)).collect();
+    let mut elements: Vec<(&str, &str, &[usize])> = vec![
+        ("Document", "/NS << /NS (http://iso.org/pdf2/ssn) >>", &[1]),
+        (parent_name, parent_space, &kids),
+    ];
+    elements.extend((0..times).map(|_| (child_name, child_space, &[] as &[usize])));
+    let mut unmet = Vec::new();
+    super::containment::containment(&structured_with(&elements, ""), &mut unmet);
+    unmet
+        .into_iter()
+        .filter_map(|unmet| match unmet {
+            Unmet::Containment {
+                parent: of,
+                child: held,
+                breach,
+            } if of == parent && held == child => Some(breach),
+            _ => None,
+        })
+        .collect()
+}
+
+/// ADR 4885: every row of ISO/TS 32005 Table 5, which carries ISO 32000-2 Annex L's Table L.2, is
+/// read from the table as data — for each parent row, every child it lists stands under it once
+/// unrefused, a child listed `0..1` or `1` standing twice is refused as more than once, and every
+/// type of the table the row does not list is refused as not listed. The fixtures are generated from the table, so a
+/// row edited out of it, or an entry whose reading changed, fails here by name.
+#[test]
+fn every_row_of_table_5_admits_what_it_lists_and_refuses_what_it_does_not() {
+    use super::containment::{MORE_THAN_ONCE, NOT_LISTED, Occ, table::CHILDREN};
+    let mut types: Vec<&str> = CHILDREN
+        .iter()
+        .flat_map(|(parent, children)| {
+            std::iter::once(*parent).chain(children.iter().map(|(child, _)| *child))
+        })
+        .filter(|kind| *kind != "StructTreeRoot" && spelled_for_table_5(kind).is_some())
+        .collect();
+    types.sort_unstable();
+    types.dedup();
+    let mut rows = 0_usize;
+    for (parent, children) in CHILDREN {
+        if *parent == "StructTreeRoot" || spelled_for_table_5(parent).is_none() {
+            continue;
+        }
+        rows = rows.saturating_add(1);
+        for (child, occ) in *children {
+            if spelled_for_table_5(child).is_none() {
+                continue;
+            }
+            assert_eq!(
+                pair_breaches(parent, child, 1),
+                Vec::<&str>::new(),
+                "{parent} > {child}"
+            );
+            let twice = pair_breaches(parent, child, 2);
+            match occ {
+                Occ::AtMostOne | Occ::One => {
+                    assert_eq!(twice, vec![MORE_THAN_ONCE], "{parent} > {child} twice");
+                }
+                _ => assert_eq!(twice, Vec::<&str>::new(), "{parent} > {child} twice"),
+            }
+        }
+        for unlisted in types
+            .iter()
+            .filter(|kind| !children.iter().any(|(child, _)| child == *kind))
+        {
+            assert_eq!(
+                pair_breaches(parent, unlisted, 1),
+                vec![NOT_LISTED],
+                "{parent} > {unlisted}"
+            );
+        }
+    }
+    assert!(rows > 40, "Table 5's rows were read: {rows}");
 }
 
 /// ADR 4755: part 1 section 7.1 — a non-standard type maps, directly or through others, to a

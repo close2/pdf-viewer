@@ -19,8 +19,9 @@
 //! content". This function is not told what the annotation annotates, so it places the element
 //! as the next sibling of the last element the page's own marked content belongs to — the end of
 //! that page's content in the tree's order, climbed out of any grouping whose children Annex L
-//! fixes — and, on a page with no tagged content, as the last
-//! child of the structure tree root's only element, or of the root where it has several.
+//! fixes, or as that element's last child where it is the root's own child (ADR 4888) — and, on
+//! a page with no tagged content, as the last child of the structure tree root's only element,
+//! or of the root where it has several.
 
 use std::collections::BTreeMap;
 
@@ -120,13 +121,7 @@ pub fn file_annotation(
                 document, &dict_of, root_id, element, parent,
             ))
         });
-    let (parent_id, after) = match anchor {
-        Some((element, parent)) => (parent, Some(element)),
-        None => match root.get("K") {
-            Some(Object::Reference(only)) if dict_of(*only).is_some() => (*only, None),
-            _ => (root_id, None),
-        },
-    };
+    let (parent_id, after) = placement(anchor, &root, root_id, &dict_of);
     let mut parent = if parent_id == root_id {
         root.clone()
     } else {
@@ -174,6 +169,33 @@ pub fn file_annotation(
         replacements.insert(page, Object::Dictionary(page_dict));
     }
     Ok(())
+}
+
+/// Where the new element goes: its parent, and the sibling it follows (`None` to come last).
+///
+/// After the anchor, beside it; but a sibling of a top-level element would be a second child of
+/// the root, which ISO 32000-1:2008, 14.8.4.2 forbids ("shall have only one child in its K (kids)
+/// array"), and ISO 14289-2 section 8.9.3.2 admits "a child or sibling", so there the element is
+/// the anchor's last child (ADR 4888). With no anchor, the root's only element takes it, whether
+/// `/K` names it alone or in an array of one, or the root where it has several.
+fn placement(
+    anchor: Option<(ObjectId, ObjectId)>,
+    root: &Dictionary,
+    root_id: ObjectId,
+    dict_of: &dyn Fn(ObjectId) -> Option<Dictionary>,
+) -> (ObjectId, Option<ObjectId>) {
+    match anchor {
+        Some((element, parent)) if parent == root_id => (element, None),
+        Some((element, parent)) => (parent, Some(element)),
+        None => match root.get("K") {
+            Some(Object::Reference(only)) if dict_of(*only).is_some() => (*only, None),
+            Some(Object::Array(kids)) => match &kids[..] {
+                [Object::Reference(only)] if dict_of(*only).is_some() => (*only, None),
+                _ => (root_id, None),
+            },
+            _ => (root_id, None),
+        },
+    }
 }
 
 /// How many ancestors [`out_of_fixed_groupings`] climbs, at most: `/P` is a reference a hostile

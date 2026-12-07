@@ -1,7 +1,8 @@
 //! The requirements a page's content decides, read from [`crate::content::survey()`]: that every mark
 //! is tagged or an artifact and never both (part 1 section 7.1, part 2 sections 8.2.2 and 8.3.1),
 //! and the font rules whose population is what the content showed (part 1 sections 7.21.4.1,
-//! 7.21.5 and 7.21.8, part 2 sections 8.4.5.5.1, 8.4.5.6 and 8.4.5.9). ADR 4687. The form
+//! 7.21.5, 7.21.6's `cmap` paragraphs, 7.21.7's glyph-name exemption and 7.21.8, part 2 sections
+//! 8.4.5.5.1, 8.4.5.6, 8.4.5.7, 8.4.5.8 and 8.4.5.9). ADRs 4687 and 4887. The form
 //! `XObject`s the survey saw painted are handed to `xobjects` (ADR 4863).
 //!
 //! # Tagged, an artifact, or neither
@@ -34,9 +35,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pdf_font::shown::{
-    Embedding, consistent, defines, embedding, notdef_reference, program_glyph_count,
-    type3_notdef_codes, width_disagreement, with_its_own_program,
+    CmapWording, Embedding, cmap_admits, consistent, defines, differences_without_unicode_cmap,
+    embedding, notdef_reference, program_glyph_count, subtables_as_words, type3_notdef_codes,
+    unlisted_glyph_name, width_disagreement, with_its_own_program,
 };
+use pdf_font::stated::{ToUnicodeOwed, is_symbolic, subtype, to_unicode_owed};
 use pdf_syntax::{Document, Object, ObjectId};
 
 use super::{FontRule, Unmet};
@@ -133,6 +136,19 @@ fn font(document: &Document, part: u32, shown: &ShownFont, unmet: &mut Vec<Unmet
         }
     };
     let dict = &shown.font.dict;
+    // Part 1 section 7.21.7 and part 2 section 8.4.5.8 bind "all fonts, regardless of their
+    // rendering mode usage", so every string shown is a reference; no ordering matters to a Type 1
+    // or Type 3 font, so none is passed.
+    if to_unicode_owed(document, dict, &[]) == ToUnicodeOwed::ByReferencedGlyphNames
+        && let Some(name) = unlisted_glyph_name(
+            document,
+            dict,
+            &shown.font.name,
+            shown.strings.keys().map(Vec::as_slice),
+        )
+    {
+        found(FontRule::ToUnicodeGlyphName(name));
+    }
     let embedded = embedding(document, dict);
     if shown.rendered() && matches!(embedded, Embedding::NoDescriptor | Embedding::NoProgram) {
         found(FontRule::NotEmbedded);
@@ -156,6 +172,7 @@ fn font(document: &Document, part: u32, shown: &ShownFont, unmet: &mut Vec<Unmet
     let Some(loaded) = with_its_own_program(document, dict, &shown.font.name) else {
         return;
     };
+    truetype_cmap(document, part, shown, dict, &loaded, &mut found);
     let glyphs = program_glyph_count(document, dict);
     let mut asked = BTreeSet::new();
     let (mut notdef, mut undefined, mut width) = (None, None, None);
@@ -214,6 +231,40 @@ fn font(document: &Document, part: u32, shown: &ShownFont, unmet: &mut Vec<Unmet
 /// the program does not state one — its vertical origin is derived from `VORG` or from a bearing
 /// and a glyph's bounds — and ISO 19005-4 section 6.2.10.5's same sentence is read the same way in
 /// `pdf-archive`. A program without `vmtx` states nothing and disagrees with nothing.
+/// Part 1 section 7.21.6's and part 2 section 8.4.5.7's `cmap` paragraphs, over a rendered
+/// `TrueType` font whose own program this tree reads as an sfnt: the inventory its part's wording
+/// admits ([`CmapWording`]: part 1 prints ISO 19005-2's words, part 2 ISO 19005-4's), and the
+/// Microsoft Unicode subtable a `Differences` array asks for. A program whose `cmap` this tree
+/// cannot read is not one whose subtables are missing, so it is not judged.
+fn truetype_cmap(
+    document: &Document,
+    part: u32,
+    shown: &ShownFont,
+    dict: &pdf_syntax::Dictionary,
+    loaded: &pdf_font::LoadedFont,
+    found: &mut impl FnMut(FontRule),
+) {
+    if !shown.rendered() || subtype(document, dict).as_deref() != Some("TrueType") {
+        return;
+    }
+    let (Some(symbolic), Some(subtables)) =
+        (is_symbolic(document, dict), loaded.program_cmap_subtables())
+    else {
+        return;
+    };
+    let wording = if part == 2 {
+        CmapWording::NamedSubtables
+    } else {
+        CmapWording::NonSymbolicEntries
+    };
+    if !cmap_admits(&subtables, symbolic, wording) {
+        found(FontRule::CmapSubtables(subtables_as_words(&subtables)));
+    }
+    if !symbolic && differences_without_unicode_cmap(document, dict, &subtables) {
+        found(FontRule::DifferencesWithoutUnicodeCmap);
+    }
+}
+
 fn vertical_disagreement(font: &pdf_font::LoadedFont, code: pdf_font::Code) -> bool {
     let Some(program) = font.program_vertical_advance(code) else {
         return false;

@@ -34,7 +34,7 @@
 //! that document, and is not read here; a part 2 file is not one, since section 8.2.5.2 puts its
 //! `Document` in the PDF 2.0 namespace.
 
-mod table;
+pub(super) mod table;
 
 use std::collections::BTreeMap;
 
@@ -45,7 +45,7 @@ use super::Unmet;
 
 /// Table 4's legend for one entry of Table 5.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Occ {
+pub(super) enum Occ {
     /// `ø*`: shall not occur unless the parent is used as a grouping level element.
     NeverUnlessGrouping,
     /// `0..n`.

@@ -953,8 +953,9 @@ fn top_level(document: &Document) -> Vec<pdf_syntax::object::Dictionary> {
 
 /// 2505-P12: a merge's catalog states the first source's `/Lang`, and the second source's
 /// language moves onto its own top-level element (ISO 14289-1 section 7.2, "Changes in natural
-/// language shall be declared"; ISO 32000-2 §14.9.2.2). Part 2's root keeps one `Document` (ISO
-/// 14289-2 section 8.2.5.2), so there the second source's `Document` is a child of it.
+/// language shall be declared"; ISO 32000-2 §14.9.2.2). The root keeps one `Document` — part 2's
+/// by ISO 14289-2 section 8.2.5.2, part 1's by ISO 32000-1:2008, 14.8.4.2's one child of the root
+/// (ADR 4888) — so the second source's `Document` is a child of it.
 #[test]
 fn a_merge_declares_each_sources_language() {
     for part in [Part::One, Part::Two] {
@@ -971,19 +972,17 @@ fn a_merge_declares_each_sources_language() {
             Some(b"en-GB".to_vec())
         );
         let mut documents = top_level(&output);
-        if matches!(part, Part::Two) {
-            assert_eq!(documents.len(), 1, "one Document under the root");
-            let wrapper = documents.remove(0);
-            let tree = pdf_model::structure::Tree::of(&output).expect("a tree");
-            documents = tree
-                .children(&output, Some(&wrapper))
-                .into_iter()
-                .filter_map(|child| match child {
-                    pdf_model::structure::Child::Element(element) => Some(element),
-                    _ => None,
-                })
-                .collect();
-        }
+        assert_eq!(documents.len(), 1, "one Document under the root");
+        let wrapper = documents.remove(0);
+        let tree = pdf_model::structure::Tree::of(&output).expect("a tree");
+        documents = tree
+            .children(&output, Some(&wrapper))
+            .into_iter()
+            .filter_map(|child| match child {
+                pdf_model::structure::Child::Element(element) => Some(element),
+                _ => None,
+            })
+            .collect();
         let languages: Vec<Option<Vec<u8>>> = documents
             .iter()
             .map(|element| {
@@ -1080,6 +1079,7 @@ fn a_file_attached_on_a_page_is_filed_and_keeps_the_claim() {
         let annot = annot.as_dict().expect("an annotation");
         assert!(annot.get("StructParent").is_some());
         assert!(annot.get("Contents").is_some());
+        assert_eq!(top_level(&output).len(), 1, "the root keeps one child");
     }
 }
 

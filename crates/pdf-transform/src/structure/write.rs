@@ -234,7 +234,9 @@ impl Carry {
             Name::new(&b"S"[..]),
             Object::Name(Name::new(&b"Document"[..])),
         );
-        out.insert(Name::new(&b"NS"[..]), wrapper.namespace.clone());
+        if let Some(namespace) = &wrapper.namespace {
+            out.insert(Name::new(&b"NS"[..]), namespace.clone());
+        }
         out.insert(Name::new(&b"P"[..]), Object::Reference(self.root));
         let children: Vec<Object> = wrapper
             .children
