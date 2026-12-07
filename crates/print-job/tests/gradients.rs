@@ -663,13 +663,12 @@ fn a_line_under_one_shading_pattern_is_one_run() {
 
 /// ADR 4877: Windows' XPS print path keeps a run's text and drops a gradient brush in its
 /// `<Glyphs.Fill>` (CI run 47771875350 printed none of `pattern-text.pdf`'s 1 389 inked pixels), so
-/// a shaded glyph is painted by the `<Path>` a shaded fill is written as, and its run states the
-/// text alone: ECMA-388 section 12.1, "If the Fill property is not specified, the <Glyphs> element
-/// has no visible effect", while the element still "supports search and selection features in
-/// viewing consumers". The line keeps its text, every glyph is a path with its brush, and the page
-/// reads back within the level.
+/// a shaded glyph is painted by the `<Path>` a shaded fill is written as. Its run, which "supports
+/// search and selection features in viewing consumers" (ECMA-388 section 12.1), is a trace no
+/// eight-bit pixel shows (ADR 4898), since the same path dropped a run with no `Fill`. The line
+/// keeps its text, every glyph is a path with its brush, and the page reads back within the level.
 #[test]
-fn a_shaded_glyph_is_painted_by_its_path_and_its_run_states_the_text_unpainted() {
+fn a_shaded_glyph_is_painted_by_its_path_and_its_run_states_the_text_as_a_trace() {
     let placed = Transform::new(1.3, 0.2, -0.1, 1.1, 3.7, 5.1);
     let (list, glyphs, text) = pattern_line(6, placed, None);
     let written = written_with_glyphs(&list, &glyphs);
@@ -686,11 +685,23 @@ fn a_shaded_glyph_is_painted_by_its_path_and_its_run_states_the_text_unpainted()
         .map(|rest| rest.split_once("/>").map_or(rest, |(run, _)| run))
         .collect();
     assert_eq!(runs.len(), 1, "one run for the line");
-    assert!(
-        runs.iter()
-            .all(|run| !run.contains("Fill=") && !run.contains("Opacity=")),
-        "the run paints nothing: {runs:?}"
-    );
+    // ADR 4898: Microsoft Print to PDF drops a run with no `Fill` (CI run 47801010719), so the
+    // run is filled black at an opacity whose largest change to any pixel, the opacity itself
+    // (section 18.5's painter's model: (1 − o·coverage)·below + o·coverage·black), is under half
+    // of one level of 255.
+    for run in &runs {
+        assert!(
+            run.contains("Fill=\"#FF000000\""),
+            "the run is filled: {run}"
+        );
+        let opacity: f64 = run
+            .split_once("Opacity=\"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(value, _)| value.parse().expect("a number"))
+            .expect("the run states an opacity");
+        assert!(opacity > 0.0, "{run}");
+        assert!(opacity * 255.0 < 0.5, "{run}");
+    }
     assert_eq!(
         markup.matches("<Path.Fill><LinearGradientBrush").count(),
         6,
@@ -713,7 +724,7 @@ fn a_shaded_glyph_is_painted_by_its_path_and_its_run_states_the_text_unpainted()
 
 /// A glyph whose pattern sits a hundredth of a unit away — a field moved by about 0.02 device pixels
 /// at the fixture's 150 dpi — states another brush on its own path, and stays a glyph of the line's
-/// one run, which paints nothing and so carries no brush to differ by (ADR 4877).
+/// one run, a black trace that carries no brush to differ by (ADRs 4877, 4898).
 #[test]
 fn a_glyph_under_a_moved_pattern_stays_in_the_lines_run() {
     let placed = Transform::new(1.3, 0.2, -0.1, 1.1, 3.7, 5.1);

@@ -6,7 +6,8 @@
 //! The page with a `Multiply` blend, whose overlap is a fallback region `--no-fallback` refuses
 //! (ADR 4710), is written beside them, and so are ADR 4725's two other text routes under native
 //! colour, a Type 3 line in an `ICCBased` colour and a line filled with a shading pattern, and the
-//! page of review 2572's findings 1 to 3, the marks clause 18 draws otherwise (ADR 4810).
+//! page of review 2572's findings 1 to 3, the marks clause 18 draws otherwise (ADR 4810), and the
+//! page of the thinnest line, mixed mitres and a non-isolated group (ADRs 4893 to 4895).
 //!
 //! ```text
 //! cargo run -p print-windows --example print_fixtures -- <directory>
@@ -93,6 +94,11 @@ fn main() {
     .expect("the rendering rules page is written");
     std::fs::write(directory.join("soft-masks.pdf"), fixtures::soft_masks())
         .expect("the soft masks page is written");
+    std::fs::write(
+        directory.join("stated-constructions.pdf"),
+        fixtures::stated_constructions(),
+    )
+    .expect("the stated constructions page is written");
     println!(
         "filled-form.pdf holds the field values {:?}; vector-page.pdf sets {:?}; \
          type3-text.pdf shows {:?} in a Type 3 font; iccbased-colour.pdf sets {:?} in an \
@@ -102,7 +108,8 @@ fn main() {
          --no-fallback refuses; type3-iccbased.pdf and pattern-text.pdf set text in an ICCBased \
          colour by a Type 3 font and by a pattern; rendering-rules.pdf holds the three marks \
          ECMA-388 clause 18 draws otherwise than ISO 32000-2 paints them; soft-masks.pdf holds a \
-         luminosity mask and a mask with /TR",
+         luminosity mask and a mask with /TR; stated-constructions.pdf holds a line of width 0, \
+         mixed mitres and a non-isolated group, each printed as markup",
         fixtures::VALUES,
         fixtures::LINE,
         fixtures::TYPE3_LINE,

@@ -729,18 +729,23 @@ jobs:
           $driver = Get-PrinterDriver | Where-Object { $_.Name -like 'Microsoft Print To PDF' }
           if (-not $driver) { throw 'the runner has no Microsoft Print To PDF driver' }
           # Every document is printed and checked, and the step fails at the end naming each that
-          # failed, so one run answers for all twelve (ADR 4725). The Type 3 line in an ICCBased colour
+          # failed, so one run answers for all fourteen (ADR 4725). `stated-constructions` is the
+          # line of width 0 (ADR 4893), mixed mitres (ADR 4894) and a non-isolated group (ADR 4895),
+          # each written as markup, not a region: the printed page must hold check 3's similarity
+          # and carry no image, which a region would have been. The Type 3 line in an ICCBased colour
           # sends glyph `b`'s fills under the profile and its `a`s' run in sRGB, and its marked
           # fills must print within the colour bound; the pattern-filled line's glyphs are paths filled
-          # with the gradient brush stated from the list's space (ADR 4840) beside one run with no
-          # `Fill` that carries the text (ADR 4877: this driver printed a run's text and dropped its
-          # gradient brush), and its printed text must hold the line (ADR 4747) and its printed page
-          # ink at least half the pixels the original inks, the green-to-blue line drawn where it
-          # stands rather than kept as text alone. A line not found here, with the ink kept, says the
-          # driver drops a run with no `Fill`, and ADR 4877's consequence names what follows.
+          # with the gradient brush stated from the list's space (ADR 4840) beside one run that carries
+          # the text as a black trace at an opacity of 1/512 (ADR 4877: this driver printed a run's
+          # text and dropped its gradient brush; ADR 4898: it dropped a run with no `Fill`, text and
+          # all, in run 47801010719), and its printed text must hold the line (`found true`, ADR
+          # 4747) and its printed page ink at least half the pixels the original inks, the
+          # green-to-blue line drawn where it stands rather than kept as text alone. A line not
+          # found here says the driver drops the trace too, and ADR 4898's consequence names what
+          # follows.
           $lines = @{ 'pattern-text' = 'Under its own profile' }
           $failed = @()
-          foreach ($name in @('filled-form', 'vector-page', 'type3-text', 'triangle-mesh', 'patch-mesh', 'gouraud-triangle', 'iccbased-colour', 'devicecmyk-intent', 'defaultcmyk-colour', 'type3-iccbased', 'pattern-text', 'rendering-rules', 'soft-masks')) {
+          foreach ($name in @('filled-form', 'vector-page', 'type3-text', 'triangle-mesh', 'patch-mesh', 'gouraud-triangle', 'iccbased-colour', 'devicecmyk-intent', 'defaultcmyk-colour', 'type3-iccbased', 'pattern-text', 'rendering-rules', 'soft-masks', 'stated-constructions')) {
             $out = Join-Path $work "$name.printed.pdf"
             $printer = "Quorra print check $name"
             Add-PrinterPort -Name $out

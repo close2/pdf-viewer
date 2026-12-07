@@ -3,10 +3,15 @@
 //!
 //! The table has three kinds: *exact*, *constructed* and *fallback*. This crate writes the exact
 //! rows: fills under both rules, clips, strokes with their width, caps, joins and dashes, solid
-//! colour, decoded images, constant alpha, isolated `Normal` groups and alpha soft masks without
-//! a transfer function (ADRs 4423, 4425, 4426). Every other row — a constructed one not yet built
-//! included — is named here as a [`Construct`] and drawn as the oracle's region (ADR 4427), so a
-//! construct the writer cannot state is never written as something else.
+//! colour, decoded images, constant alpha, `Normal` groups isolated or not and alpha soft masks
+//! without a transfer function (ADRs 4423, 4425, 4426, 4895), and three constructed ones: the
+//! thinnest line as a pen one job pixel thick (ADR 4893) and mitres the limit keeps at some joins
+//! and bevels at others as the stroke's outline, filled (ADR 4894). Every other
+//! row — a constructed one not yet built included — is named here as a [`Construct`] and drawn as
+//! the oracle's region (ADR 4427), so a construct the writer cannot state is never written as
+//! something else.
+
+use std::borrow::Cow;
 
 use pdf_render::{
     BlendMode, ClipId, Command, DisplayList, Image, ImageSource, LineJoin, Paint, Rect,
@@ -45,15 +50,15 @@ pub enum Construct {
     /// outside its clip: the oracle takes the clip into the group as shape, ECMA-388 has no way to
     /// say so (ADR 4450), and the group's clip is the only one bounding that element (ADR 4469).
     AlphaIsShapeClipped,
-    /// A non-isolated group (§11.4.5); ADR 4425 point 2's construction is not yet written.
-    NonIsolatedGroup,
     /// A group or page with its own blending colour space (§11.3.4, §11.6.6).
     BlendingSpace,
-    /// A stroke of zero width or thinner than a device pixel (§8.4.3.2); ADR 4423 point 3's
-    /// construction is not yet written.
+    /// The thinnest line (§8.4.3.2) where no pen states it: under a transform with no stretch to
+    /// measure a pixel by, or dashed under one that stretches some direction more than another,
+    /// where the oracle dashes in the path's space and strokes in the device's (ADR 4893).
     ThinnestLine,
-    /// Mitre joins some of which §8.4.3.5's limit bevels and some it keeps; ADR 4423 point 2's
-    /// filled outline is not yet written.
+    /// Mitre joins some of which §8.4.3.5's limit bevels and some it keeps, on a path whose
+    /// outline the writer does not fill in the stroke's place: one with a curve, a dash, a
+    /// segment of no length or a width the oracle draws as §10.7.4's marks (ADR 4894).
     MitreLimit,
     /// Automatic stroke adjustment (§10.7.5), which ECMA-388 states nothing like.
     StrokeAdjustment,
@@ -86,7 +91,6 @@ impl Construct {
             Self::Overprint => "overprint (§11.7.4)",
             Self::Knockout => "knockout group (§11.4.6)",
             Self::AlphaIsShapeClipped => "clipped group whose alpha is shape (§11.6.4.3)",
-            Self::NonIsolatedGroup => "non-isolated group (§11.4.5)",
             Self::BlendingSpace => "blending colour space (§11.3.4)",
             Self::ThinnestLine => "zero-width line (§8.4.3.2)",
             Self::MitreLimit => "miter limit (§8.4.3.5)",
@@ -226,9 +230,9 @@ impl Context<'_> {
                 if blending.is_some() {
                     return Some(Construct::BlendingSpace);
                 }
-                if !*isolated {
-                    return Some(Construct::NonIsolatedGroup);
-                }
+                // A non-isolated group is the same canvas: every element is `Normal` by the time
+                // the writer states it, and under B(cb, cs) = cs §11.4.4's removal of the backdrop
+                // and the re-compositing cancel (ADR 4895).
                 if !markup::representable(*alpha) {
                     return Some(Construct::PastTheLimits);
                 }
@@ -295,20 +299,24 @@ impl Context<'_> {
         (!fits).then_some(Construct::PastTheLimits)
     }
 
-    /// ADR 4423's three strokes that are not pens: the thinnest line, the mixed mitre and §10.7.5.
+    /// The strokes no pen states: §10.7.5's adjustment, the thinnest line [`pen`] has no pen for,
+    /// a mixed mitre `figures::mitred_outline` does not state, and the limits of section 18.2.
     fn stroke(
         &self,
         path: &pdf_render::Path,
         transform: pdf_render::Transform,
         stroke: &Stroke,
     ) -> Option<Construct> {
-        let to_device = transform.then(self.target.transform);
-        if stroke.width <= 0.0 || stroke.is_thinnest_line(to_device) {
-            return Some(Construct::ThinnestLine);
-        }
         if stroke.adjust {
             return Some(Construct::StrokeAdjustment);
         }
+        let Some(pen) = pen(path, transform, self.target.transform, stroke) else {
+            return Some(Construct::ThinnestLine);
+        };
+        if let Some(found) = Self::geometry(&pen.path, pen.transform) {
+            return Some(found);
+        }
+        let stroke = &pen.stroke;
         if !markup::representable(stroke.width)
             || !markup::representable(stroke.miter_limit)
             || !markup::representable(stroke.dash_phase)
@@ -325,7 +333,10 @@ impl Context<'_> {
         {
             return Some(Construct::DegenerateDashes);
         }
-        (mitre(path, stroke) == Mitre::Mixed).then_some(Construct::MitreLimit)
+        let to_device = pen.transform.then(self.target.transform);
+        (mitre(&pen.path, stroke) == Mitre::Mixed
+            && super::figures::mitred_outline(&pen.path, stroke, to_device).is_none())
+        .then_some(Construct::MitreLimit)
     }
 
     fn image(
@@ -615,6 +626,70 @@ fn solid(paint: &Paint) -> Option<Construct> {
     }
 }
 
+/// A stroke as the pen the writer states: the path, the transform it is written under, and the
+/// line parameters with the width the oracle strokes it at.
+pub(crate) struct Pen<'a> {
+    /// The command's path, or its device image for a thinnest line stroked in device space.
+    pub(crate) path: Cow<'a, pdf_render::Path>,
+    /// The command's transform, or the one that places the device image.
+    pub(crate) transform: pdf_render::Transform,
+    /// The line parameters the oracle draws: a thinnest line one job pixel wide, bevelled.
+    pub(crate) stroke: Cow<'a, Stroke>,
+}
+
+/// The pen the oracle strokes `path` with under `transform`, or `None` where no pen states it.
+///
+/// A stroke of positive width is its own pen. The thinnest line, which ISO 32000-2 §8.4.3.2 states
+/// as "1 device pixel wide", is a pen one job pixel thick, which is the width the oracle strokes it
+/// at ([`Stroke::device_width`]) with the join it draws ([`Stroke::as_drawn`]: "When the line
+/// width is zero, the miter length is zero", §8.4.3.5). ECMA-388 has no pen for it to stand on:
+/// section 18.1.4 says "\[a] stroke with a width of 0 is treated in the same manner" as a shape of
+/// no area, which "does not touch or cover any pixel centers" (ADR 4893).
+///
+/// Under a transform that stretches some direction more than another no width in the path's
+/// space is one pixel every way, and the oracle strokes the path's device image instead
+/// ([`pdf_render::device_hairline`], ADR 3333); so does the pen, one unit thick in the space whose
+/// transform to the job is a translation. A dash there is cut in the path's own space before the
+/// map, which no pen on the device image repeats, and is `None`, as is a transform with no stretch
+/// to measure a pixel by.
+pub(crate) fn pen<'a>(
+    path: &'a pdf_render::Path,
+    transform: pdf_render::Transform,
+    to_job: pdf_render::Transform,
+    stroke: &'a Stroke,
+) -> Option<Pen<'a>> {
+    let to_device = transform.then(to_job);
+    if !stroke.is_thinnest_line(to_device) {
+        return (stroke.width > 0.0).then_some(Pen {
+            path: Cow::Borrowed(path),
+            transform,
+            stroke: Cow::Borrowed(stroke),
+        });
+    }
+    let drawn = Stroke {
+        width: stroke.device_width(to_device),
+        ..stroke.as_drawn(to_device).into_owned()
+    };
+    let Some(hairline) = pdf_render::device_hairline(path, stroke, transform, to_device) else {
+        return Some(Pen {
+            path: Cow::Borrowed(path),
+            transform,
+            stroke: Cow::Owned(drawn),
+        });
+    };
+    if !stroke.dash_array.is_empty() {
+        return None;
+    }
+    Some(Pen {
+        path: Cow::Owned(hairline.path),
+        transform: hairline.transform,
+        stroke: Cow::Owned(Stroke {
+            width: 1.0,
+            ..drawn
+        }),
+    })
+}
+
 /// How §8.4.3.5's limit falls on a path's mitre joins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mitre {
@@ -624,7 +699,7 @@ pub(crate) enum Mitre {
     /// Every mitre join is past the limit: §8.4.3.5 bevels each, which is `Bevel`.
     Bevelled,
     /// Some are kept and some bevelled: ECMA-388 section 18.6.7.3 would clip the second kind
-    /// rather than bevel it (ADR 4423 point 2).
+    /// rather than bevel it, so the stroke is its outline, filled (ADR 4894).
     Mixed,
 }
 

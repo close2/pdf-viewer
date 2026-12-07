@@ -41,6 +41,105 @@ pub(crate) fn filled(path: &Path, to_device: Transform) -> Option<CollapsedFill>
     pdf_render::split_collapsed_fill(path, to_device)
 }
 
+/// A stroke whose mitres §8.4.3.5 keeps at some joins and bevels at others, as one outline to
+/// fill under the non-zero rule (ADR 4894); `None` where this does not state it.
+///
+/// ECMA-388 section 18.6.7.3 clips a mitre past `StrokeMiterLimit` rather than bevelling it, so no
+/// pen draws the two kinds of join on one path. A mitre join is a bevel join and one triangle,
+/// `(A, tip, B)`, whose base is the bevel's outer edge (`pdf_render::mitre_wedges`, asked here for
+/// every kept mitre by naming 1 as the sharpest ratio the caller draws itself). Drawn as two
+/// elements the stroke and the triangles would each anti-alias that base and every pixel where
+/// their edges meet, and the coverages would composite rather than add; so the stroker's bevelled
+/// outline and the triangles are one path, filled once, which is the construction the oracle
+/// draws a mitre its library will not with (`render-cpu`'s `draw_long_mitres`), and the outline
+/// is the one the oracle's own stroker makes, at the resolution it offsets at.
+///
+/// Declined, and left to the oracle's region: a curve, whose outline the oracle may cut into
+/// pieces where it bends more tightly than the half-width; a dash, which decides which joins are
+/// drawn; a subpath or segment of no length, which the oracle draws as §8.5.3.2's marks apart from
+/// the outline; and a width at or under the one the oracle substitutes §10.7.4's marks for.
+pub(crate) fn mitred_outline(
+    path: &Path,
+    stroke: &pdf_render::Stroke,
+    to_device: Transform,
+) -> Option<Path> {
+    let lines_only = path
+        .commands()
+        .iter()
+        .all(|command| !matches!(command, PathCommand::CurveTo(..)));
+    if !lines_only
+        || !stroke.dash_array.is_empty()
+        || stroked(path, stroke.cap, stroke.width).is_some()
+        || pdf_render::unmeasurable_width(to_device).is_none_or(|floor| stroke.width <= floor)
+    {
+        return None;
+    }
+    let wedges = pdf_render::mitre_wedges(path, stroke, stroke.width / 2.0, 1.0)?;
+    let mut builder = tiny_skia::PathBuilder::new();
+    for command in path.commands() {
+        match *command {
+            PathCommand::MoveTo(Point { x, y }) => builder.move_to(x, y),
+            PathCommand::LineTo(Point { x, y }) => builder.line_to(x, y),
+            PathCommand::CurveTo(..) => return None,
+            PathCommand::Close => builder.close(),
+        }
+    }
+    let line_cap = match stroke.cap {
+        LineCap::Butt => tiny_skia::LineCap::Butt,
+        LineCap::Round => tiny_skia::LineCap::Round,
+        LineCap::Square => tiny_skia::LineCap::Square,
+    };
+    let bevelled = tiny_skia::Stroke {
+        width: stroke.width,
+        miter_limit: stroke.miter_limit,
+        line_cap,
+        line_join: tiny_skia::LineJoin::Bevel,
+        dash: None,
+    };
+    let Transform { a, b, c, d, e, f } = to_device;
+    let scale = tiny_skia::PathStroker::compute_resolution_scale(&tiny_skia::Transform::from_row(
+        a, b, c, d, e, f,
+    ));
+    let outline = builder.finish()?.stroke(&bevelled, scale)?;
+    let mut out = Path::new();
+    let mut current = Point::new(0.0, 0.0);
+    let point = |p: tiny_skia::Point| Point::new(p.x, p.y);
+    for segment in outline.segments() {
+        match segment {
+            tiny_skia::PathSegment::MoveTo(p) => {
+                current = point(p);
+                out.push(PathCommand::MoveTo(current));
+            }
+            tiny_skia::PathSegment::LineTo(p) => {
+                current = point(p);
+                out.push(PathCommand::LineTo(current));
+            }
+            // A quadratic is the cubic whose control points lie two thirds of the way to its own
+            // control point from each end, exactly.
+            tiny_skia::PathSegment::QuadTo(control, end) => {
+                let (q, end) = (point(control), point(end));
+                let third = |from: Point| {
+                    Point::new(
+                        from.x + (q.x - from.x) * 2.0 / 3.0,
+                        from.y + (q.y - from.y) * 2.0 / 3.0,
+                    )
+                };
+                out.push(PathCommand::CurveTo(third(current), third(end), end));
+                current = end;
+            }
+            tiny_skia::PathSegment::CubicTo(c1, c2, end) => {
+                current = point(end);
+                out.push(PathCommand::CurveTo(point(c1), point(c2), current));
+            }
+            tiny_skia::PathSegment::Close => out.push(PathCommand::Close),
+        }
+    }
+    for command in wedges.commands() {
+        out.push(*command);
+    }
+    Some(out)
+}
+
 /// What a stroke is written as where its path is not written as it stands.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Stroked {

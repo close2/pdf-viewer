@@ -902,7 +902,8 @@ impl<'a> PageReader<'a> {
 
     /// A run's paint as its markup states it: a colour in the `Fill` attribute, or none where the
     /// run states its text alone and its glyphs are painted by the paths written beside it, since
-    /// section 12.1 gives a run with no `Fill` "no visible effect" (ADR 4877).
+    /// section 12.1 gives a run with no `Fill` "no visible effect" (ADR 4877). The writer's trace
+    /// run is a colour like any other (ADR 4898).
     fn run_paint(&self, element: &Element, opacity: f32) -> Result<Option<Paint>, ReadError> {
         if element.child("Glyphs.Fill").is_some() {
             return Err(ReadError::Unexpected(

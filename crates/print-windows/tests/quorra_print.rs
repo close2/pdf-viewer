@@ -667,6 +667,29 @@ fn report_json_is_one_object_a_document_holding_what_the_text_report_says() {
     );
 }
 
+/// ADRs 4893 to 4895: the page of a line of width 0, mixed mitres and a non-isolated group
+/// dry-runs with no fallback region, so each is markup; CI prints the same page.
+#[test]
+fn the_stated_constructions_page_dry_runs_with_no_region() {
+    let directory = scratch("stated-constructions");
+    let page = file(
+        &directory,
+        "stated-constructions.pdf",
+        &fixtures::stated_constructions(),
+    );
+    let out = directory
+        .join("stated-constructions.xps")
+        .to_string_lossy()
+        .into_owned();
+    let (status, report, errors) = run(&["--paper", "Letter", "--dry-run", &out, &page]);
+    assert_eq!(status, 0, "{report}{errors}");
+    assert!(!report.contains("fallback:"), "{report}");
+    assert!(
+        run(&["--no-fallback", "--dry-run", &out, &page]).0 == 0,
+        "the page prints under --no-fallback"
+    );
+}
+
 /// ADR 4810: the page of review 2572's findings 1 to 3 dry-runs to a package with no figure of no
 /// area and no stroked subpath of no length, whose read-back, drawn by the oracle at 600 dpi,
 /// shows every mark `rule_marks` derives from ISO 32000-2. CI prints the same page and reads the

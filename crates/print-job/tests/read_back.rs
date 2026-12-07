@@ -411,15 +411,15 @@ fn regions_past_half_the_page_make_it_one_raster() {
         clip: None,
         mask: None,
         blend: BlendMode::Normal,
-        isolated: false,
-        knockout: false,
+        isolated: true,
+        knockout: true,
         alpha_is_shape: false,
         blending: None,
     });
     let (written, compared) = round_trip(&list);
     assert_eq!(written.fallbacks.len(), 1);
     assert!(written.fallbacks[0].whole_page);
-    assert_eq!(written.fallbacks[0].construct, Construct::NonIsolatedGroup);
+    assert_eq!(written.fallbacks[0].construct, Construct::Knockout);
     assert!(compared.within_bound(), "{compared:?}");
 }
 

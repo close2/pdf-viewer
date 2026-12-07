@@ -626,3 +626,35 @@ pub(crate) fn soft_masks() -> Vec<u8> {
         ),
     ])
 }
+
+/// RFC 0017 section 3.5's three constructions that print as markup rather than the oracle's region
+/// (ADRs 4893 to 4895), in black and colour on white: a line of width 0 across the page, which
+/// §8.4.3.2 draws "1 device pixel wide"; a polyline stroked 8 wide under mitre joins and a limit
+/// of 10 whose right angle at (250, 300) §8.4.3.5 keeps and whose turn of all but 7.1° at
+/// (250, 500), a ratio of 16, it bevels; and a non-isolated transparency group (§11.4.5, `/I
+/// false`) of a red and a blue rectangle, painted at a constant alpha of one half over a green
+/// band. The two stand apart inside the group's bounding box: the group's opacity is shape, and
+/// a clip that two of its elements meet at one pixel is a region of its own (ADR 4469).
+#[must_use]
+pub(crate) fn stated_constructions() -> Vec<u8> {
+    document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+         /Resources << /ExtGState << /H 4 0 R >> /XObject << /X 5 0 R >> >> /Contents 6 0 R >>"
+            .to_owned(),
+        "<< /Type /ExtGState /ca 0.5 >>".to_owned(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [-10 -10 160 110] \
+             /Group << /S /Transparency /I false >>",
+            "1 0 0 rg 0 0 60 100 re f 0 0 1 rg 90 0 60 100 re f",
+        ),
+        stream(
+            "",
+            "0 G 0 w 72 700 m 540 700 l S \
+             8 w 0 J 0 j 10 M 100 300 m 250 300 l 250 500 l 275 300 l S \
+             0 0.5 0 rg 300 350 240 100 re f \
+             q 1 0 0 1 340 330 cm /H gs /X Do Q",
+        ),
+    ])
+}

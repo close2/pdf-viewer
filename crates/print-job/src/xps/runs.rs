@@ -12,11 +12,12 @@
 //! path it was, and [`GlyphsAsPaths`] counts it by reason (ADR 4480).
 //!
 //! A solid colour is the run's `Fill` attribute. A shaded glyph is painted by the `<Path>` its fill
-//! is written as, with the brush a path takes (ADR 4509), and joins a run with no `Fill`, which
-//! section 12.1 gives "no visible effect" while the run still states the text for search and
-//! selection: section 12.2 lets a run take any brush, but Windows' XPS print path printed a run's
-//! text and dropped its gradient brush, so the brush stays on the path (ADR 4877, which replaces
-//! ADR 4746's brush in `<Glyphs.Fill>`).
+//! is written as, with the brush a path takes (ADR 4509), and joins a run that states the text for
+//! search and selection as a trace, filled black at an opacity no eight-bit pixel shows: section
+//! 12.2 lets a run take any brush, but Windows' XPS print path printed a run's text and dropped its
+//! gradient brush, so the brush stays on the path (ADR 4877, which replaces ADR 4746's brush in
+//! `<Glyphs.Fill>`), and it dropped a run with no `Fill`, which section 12.1 gives "no visible
+//! effect", text and all (ADR 4898).
 //!
 //! # How a run places its glyphs
 //!
@@ -263,12 +264,20 @@ fn guid(font: &[u8], place: usize) -> [u8; 16] {
 pub(crate) enum RunFill {
     /// The attribute's text: a colour, `#AARRGGBB` or `ContextColor`.
     Colour(String),
-    /// No `Fill`: the run states its glyphs' text and positions and paints nothing, since section
-    /// 12.1 says "If the Fill property is not specified, the \<Glyphs> element has no visible
-    /// effect". Each glyph is painted by the `<Path>` its shaded fill is written as, beside the run
-    /// (ADR 4877).
-    Unpainted,
+    /// A trace: the run states its glyphs' text and positions, filled black at
+    /// [`TRACE_OPACITY`], and each glyph is painted by the `<Path>` its shaded fill is written as,
+    /// beside the run (ADRs 4877, 4898).
+    Trace,
 }
+
+/// The opacity of a run that carries text its glyphs' paths paint (ADR 4898): 1/512.
+///
+/// Section 12.1 gives a run with no `Fill` "no visible effect", and Microsoft Print to PDF drops
+/// such a run, text and all (CI run 47801010719). Under section 18.5's painter's model a run
+/// filled black at opacity `o` turns a pixel `below` of coverage `c` into
+/// `(1 − o·c)·below + o·c·0`, a change of `o·c·below`, at most `o`; at 1/512 that is under half of
+/// one level of 255 (1/510), so no eight-bit pixel moves by more than its own rounding.
+pub(crate) const TRACE_OPACITY: f32 = 1.0 / 512.0;
 
 /// A run being gathered.
 #[derive(Debug)]
@@ -475,11 +484,16 @@ impl Run {
              RenderTransform=\"{render}\"",
             self.em
         );
-        if let RunFill::Colour(colour) = &self.fill {
-            let _ = write!(out, " Fill=\"{colour}\"");
-        }
-        if self.alpha < 1.0 {
-            let _ = write!(out, " Opacity=\"{}\"", self.alpha);
+        match &self.fill {
+            RunFill::Colour(colour) => {
+                let _ = write!(out, " Fill=\"{colour}\"");
+                if self.alpha < 1.0 {
+                    let _ = write!(out, " Opacity=\"{}\"", self.alpha);
+                }
+            }
+            RunFill::Trace => {
+                let _ = write!(out, " Fill=\"#FF000000\" Opacity=\"{TRACE_OPACITY}\"");
+            }
         }
         if self.has_text {
             out.push_str(" UnicodeString=\"");

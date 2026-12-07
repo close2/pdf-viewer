@@ -2212,6 +2212,7 @@ dependencies = [
  "raster-compare",
  "render-cpu",
  "thiserror",
+ "tiny-skia",
  "xmlparser",
 ]
 

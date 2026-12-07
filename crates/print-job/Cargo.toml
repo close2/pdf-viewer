@@ -17,6 +17,7 @@ flate2.workspace = true
 png.workspace = true
 pdf-sandbox.workspace = true
 xmlparser.workspace = true
+tiny-skia.workspace = true
 
 [lints]
 workspace = true

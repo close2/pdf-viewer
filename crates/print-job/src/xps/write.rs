@@ -15,7 +15,8 @@
 //!   consecutive commands that share the chain (ADR 4423 point 4);
 //! - a **group** — isolated, non-knockout, `Normal` — is a `<Canvas>` with an `Opacity`, written
 //!   even where it is 1 so that the reader knows the canvas for a group (ADR 4425 point 1): section
-//!   18.5 composes such a canvas on a transparent temporary surface, which is §11.4's isolated group.
+//!   18.5 composes such a canvas on a transparent temporary surface, which is §11.4's isolated group,
+//!   and a non-isolated one's result too where all its elements are `Normal` (ADR 4895).
 //!   A group whose alpha is shape is written without its own clip where its elements are all
 //!   painted inside it (`classify::blit_clip`, ADR 4469);
 //! - an **alpha soft mask** is the `OpacityMask` of a canvas around the masked command, a
@@ -24,6 +25,8 @@
 //!   state, is an `ImageBrush` of the oracle's mask values at the job's pixels (ADR 4927);
 //! - a **fill** or **stroke** is a `<Path>` whose `RenderTransform` is the command's transform, its
 //!   colour an opaque `#FFRRGGBB` and its alpha the path's `Opacity` (sections 11.1, 14.1, 15.2);
+//!   the thinnest line's pen is one job pixel thick (ADR 4893), and a stroke whose mitres the
+//!   limit keeps at some joins and bevels at others is its outline, filled (ADR 4894);
 //! - an **image** is a `<Path>` over the unit square with an `ImageBrush` of a PNG part — or, in a
 //!   job whose [`Options::jpeg_passthrough`] asks for it, of the document's own JPEG where
 //!   [`super::passthrough`] finds it qualifies (section 9.1.5.1, ADR 4493) — (sections
@@ -47,6 +50,7 @@
 //! a state the oracle applies to everything (`classify::page_state`), is one raster of the page.
 //! Each is a [`Fallback`] in the answer, so the job's report names it (ADR 4427 point 2).
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::hash::{Hash as _, Hasher as _};
@@ -1403,8 +1407,18 @@ impl<'a> PageWriter<'a> {
             Command::Fill {
                 path, fill_rule, ..
             } if !path.collapses() => self.note(path, *fill_rule),
-            Command::Stroke { path, stroke, .. }
-                if figures::stroked(path, stroke.cap, stroke.width).is_none() =>
+            // A pen on the path as it stands; the device image of a thinnest line is its own.
+            Command::Stroke {
+                path,
+                transform,
+                stroke,
+                ..
+            } if classify::pen(path, *transform, self.target.transform, stroke).is_some_and(
+                |pen| {
+                    matches!(pen.path, Cow::Borrowed(_))
+                        && figures::stroked(path, pen.stroke.cap, pen.stroke.width).is_none()
+                },
+            ) =>
             {
                 self.note(path, FillRule::EvenOdd);
             }
@@ -1543,7 +1557,7 @@ impl<'a> PageWriter<'a> {
                     .is_ok()
             {
                 self.note_colour(colour);
-                if fill == RunFill::Unpainted {
+                if fill == RunFill::Trace {
                     self.element(command)?;
                 }
                 return Ok(());
@@ -1565,7 +1579,7 @@ impl<'a> PageWriter<'a> {
             && runs::run_space(*transform).is_some()
             && let Some((fill, alpha, colour)) = self.run_fill(command)
         {
-            let painted_by_path = fill == RunFill::Unpainted;
+            let painted_by_path = fill == RunFill::Trace;
             if let Some(run) = Run::start(glyph, command, fill, alpha) {
                 self.note_colour(colour);
                 self.run = Some(run);
@@ -1853,7 +1867,7 @@ impl<'a> PageWriter<'a> {
                 if path.commands().is_empty() {
                     return Ok(());
                 }
-                self.stroke_element(command, path, *transform, stroke, color.a);
+                self.stroke_element(command, path, *transform, stroke, color.a)?;
             }
             Command::Image {
                 image: ImageSource::Decoded(image),
@@ -1898,7 +1912,9 @@ impl<'a> PageWriter<'a> {
         Ok(())
     }
 
-    /// A solid stroke as the `<Path>` elements `figures::stroked` makes of it (ADRs 4782, 4783).
+    /// A solid stroke as the `<Path>` elements `figures::stroked` makes of its pen (ADRs 4782,
+    /// 4783, 4893), or, where its mitres are kept at some joins and bevelled at others, as its
+    /// outline filled under the non-zero rule, one element as the stroke is one object (ADR 4894).
     fn stroke_element(
         &mut self,
         command: &Command,
@@ -1906,21 +1922,43 @@ impl<'a> PageWriter<'a> {
         transform: Transform,
         stroke: &Stroke,
         alpha: f32,
-    ) {
+    ) -> Result<(), WriteError> {
+        let pen = classify::pen(path, transform, self.target.transform, stroke)
+            .ok_or(WriteError::Inconsistent(self.index))?;
+        let (pen_path, transform, stroke) = (pen.path.as_ref(), pen.transform, pen.stroke.as_ref());
         let (fill, native) = self.paint_text(command, false);
         self.note_colour(native);
-        let Some(written) = figures::stroked(path, stroke.cap, stroke.width) else {
-            let data = self.data(path, FillRule::EvenOdd, None);
-            let _ = write!(self.out, "<Path Data=\"{data}\" Stroke=\"{fill}\"");
-            self.pen(path, stroke);
+        let mitre = classify::mitre(pen_path, stroke);
+        if mitre == Mitre::Mixed {
+            let outline =
+                figures::mitred_outline(pen_path, stroke, transform.then(self.target.transform))
+                    .ok_or(WriteError::Inconsistent(self.index))?;
+            let data = path_data(&outline, Some(FillRule::NonZero));
+            let _ = write!(self.out, "<Path Data=\"{data}\" Fill=\"{fill}\"");
             self.opacity_and_transform(alpha, transform);
             self.out.push_str("/>");
-            return;
+            return Ok(());
+        }
+        let join = match (stroke.join, mitre) {
+            (LineJoin::Miter, Mitre::Bevelled | Mitre::Mixed) | (LineJoin::Bevel, _) => "Bevel",
+            (LineJoin::Miter, Mitre::Kept) => "Miter",
+            (LineJoin::Round, _) => "Round",
+        };
+        let Some(written) = figures::stroked(pen_path, stroke.cap, stroke.width) else {
+            let data = match &pen.path {
+                Cow::Borrowed(_) => self.data(path, FillRule::EvenOdd, None),
+                Cow::Owned(device) => path_data(device, None),
+            };
+            let _ = write!(self.out, "<Path Data=\"{data}\" Stroke=\"{fill}\"");
+            self.pen(stroke, join);
+            self.opacity_and_transform(alpha, transform);
+            self.out.push_str("/>");
+            return Ok(());
         };
         if !written.figures.is_empty() {
             let data = path_data(&written.figures, None);
             let _ = write!(self.out, "<Path Data=\"{data}\" Stroke=\"{fill}\"");
-            self.pen(&written.figures, stroke);
+            self.pen(stroke, join);
             self.opacity_and_transform(alpha, transform);
             self.out.push_str("/>");
         }
@@ -1933,6 +1971,7 @@ impl<'a> PageWriter<'a> {
             self.out.push_str("/>");
             self.elements = self.elements.saturating_add(1);
         }
+        Ok(())
     }
 
     /// A solid command's colour as markup: section 15.2's `ContextColor` under the document's own
@@ -2009,9 +2048,9 @@ impl<'a> PageWriter<'a> {
                 Some((RunFill::Colour(fill), color.a, decided))
             }
             // Windows' XPS print path printed a run's text and none of its gradient brush (CI run
-            // 47771875350), while the path the same brush fills prints; a run with no `Fill` has
-            // "no visible effect" (section 12.1) and keeps the text for search and selection.
-            Paint::Shading(_) => Some((RunFill::Unpainted, 1.0, None)),
+            // 47771875350), while the path the same brush fills prints; the run keeps the text as
+            // a trace no eight-bit pixel shows (ADRs 4877, 4898).
+            Paint::Shading(_) => Some((RunFill::Trace, 1.0, None)),
             _ => None,
         }
     }
@@ -2037,17 +2076,13 @@ impl<'a> PageWriter<'a> {
         }
     }
 
-    /// ECMA-388 section 18.6's pen from §8.4.3's line parameters (ADR 4423).
-    fn pen(&mut self, path: &Path, stroke: &Stroke) {
+    /// ECMA-388 section 18.6's pen from §8.4.3's line parameters and the join `join` the path's
+    /// mitres decide (ADRs 4423, 4894).
+    fn pen(&mut self, stroke: &Stroke, join: &str) {
         let cap = match stroke.cap {
             LineCap::Butt => "Flat",
             LineCap::Round => "Round",
             LineCap::Square => "Square",
-        };
-        let join = match (stroke.join, classify::mitre(path, stroke)) {
-            (LineJoin::Miter, Mitre::Bevelled) | (LineJoin::Bevel, _) => "Bevel",
-            (LineJoin::Miter, _) => "Miter",
-            (LineJoin::Round, _) => "Round",
         };
         let _ = write!(
             self.out,
