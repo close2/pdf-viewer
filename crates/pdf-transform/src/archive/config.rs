@@ -1414,10 +1414,9 @@ pub struct Configuration {
     /// an element no mapping brings to a type ISO 32000-1 defines, under the loss
     /// [`Loss::UnmappedStructureType`] (ADR 4815). No site's key, because the loss is the header
     /// rewrite's and every structure element alike meets it. `discard` takes it, named per type
-    /// in the report and the file's history; the appended page does not list it, so
-    /// `append-statement` is refused when the profile is read rather than taken unstated
-    /// ([`unmapped_structure_key`], ADR 4919), and anything else leaves the refusal in place.
-    unmapped_structure_type: bool,
+    /// in the report and the file's history; `append-statement` takes it and lists each type on
+    /// the appended statement page as well (ADR 4942); anything else leaves the refusal in place.
+    unmapped_structure_type: StructureLoss,
     /// `[profile] base`, and the sites read from it (`doc/rfc/0014` section 6).
     inherited: Option<Inherited>,
 }
@@ -1616,7 +1615,7 @@ impl Configuration {
                         .get("sentence")
                         .and_then(Value::as_text)
                         .map(str::to_owned);
-                    losses = ProfileLosses::read(tbl)?;
+                    losses = ProfileLosses::read(tbl);
                     check_profile_default(tbl)?;
                     press = press_key(tbl)?.map(|path| (path, tbl.line));
                 }
@@ -1821,8 +1820,10 @@ impl Configuration {
         }
         // A fourth: the header rewrite's, at 2b and 2u; level A refuses it whatever this says
         // (ADR 4815, ADR 4919).
-        if self.unmapped_structure_type {
+        if self.unmapped_structure_type != StructureLoss::Refused {
             authorised.authorise(Loss::UnmappedStructureType);
+            authorised.unmapped_structure_type_stated =
+                self.unmapped_structure_type == StructureLoss::Stated;
         }
         authorised
     }
@@ -2641,27 +2642,27 @@ struct ProfileLosses {
     page_not_held: StructureLoss,
     /// `tagging-of-preserved-marks`.
     tagging_of_preserved_marks: StructureLoss,
-    /// `unmapped-structure-type`, which takes no `append-statement` ([`unmapped_structure_key`]).
-    unmapped_structure_type: bool,
+    /// `unmapped-structure-type`.
+    unmapped_structure_type: StructureLoss,
 }
 
 impl ProfileLosses {
     /// The four keys of one `[profile]` table.
-    fn read(tbl: &toml::Table) -> Result<Self, ConfigError> {
-        Ok(Self {
+    fn read(tbl: &toml::Table) -> Self {
+        Self {
             recovered_structure: structure_loss_key(tbl, "recovered-structure"),
             page_not_held: structure_loss_key(tbl, "page-not-held"),
             tagging_of_preserved_marks: structure_loss_key(tbl, MARKS_KEY),
-            unmapped_structure_type: unmapped_structure_key(tbl)?,
-        })
+            unmapped_structure_type: structure_loss_key(tbl, UNMAPPED_STRUCTURE_KEY),
+        }
     }
 }
 
 /// The `[profile]` key naming the loss `tagging-of-preserved-marks` (`doc/adr/3509`, `doc/adr/3518`).
 const MARKS_KEY: &str = "tagging-of-preserved-marks";
 
-/// `[profile] recovered-structure`, `[profile] page-not-held` or `[profile]
-/// tagging-of-preserved-marks`: `discard` takes the loss, `append-statement` takes and states it,
+/// `[profile] recovered-structure`, `[profile] page-not-held`, `[profile]
+/// tagging-of-preserved-marks` or `[profile] unmapped-structure-type`: `discard` takes the loss, `append-statement` takes and states it,
 /// and anything else leaves the refusal in place.
 fn structure_loss_key(tbl: &toml::Table, key: &str) -> StructureLoss {
     match tbl.get(key).and_then(Value::as_text).and_then(remedy_word) {
@@ -2730,27 +2731,6 @@ fn press_key(tbl: &toml::Table) -> Result<Option<String>, ConfigError> {
 
 /// The `[profile]` key naming the loss `unmapped-structure-type` (ADR 4815, ADR 4919).
 const UNMAPPED_STRUCTURE_KEY: &str = "unmapped-structure-type";
-
-/// `[profile] unmapped-structure-type`: `discard` takes the loss, and `append-statement` is an
-/// error, because the appended page lists no entry for it and a profile asking for the loss to be
-/// stated there would otherwise take it unstated (ADR 4919); anything else leaves the refusal.
-fn unmapped_structure_key(tbl: &toml::Table) -> Result<bool, ConfigError> {
-    match tbl
-        .get(UNMAPPED_STRUCTURE_KEY)
-        .and_then(Value::as_text)
-        .and_then(remedy_word)
-    {
-        Some((Kind::Discard, true)) => Err(ConfigError::WrongValue {
-            line: tbl.line,
-            site: "profile".to_owned(),
-            key: UNMAPPED_STRUCTURE_KEY.to_owned(),
-            wanted: "\"discard\" or \"stop\": the appended page does not list this loss",
-            found: "\"append-statement\"",
-        }),
-        Some((Kind::Discard, false)) => Ok(true),
-        _ => Ok(false),
-    }
-}
 
 /// A key whose value is a remedy word, `stop` where the row states none or a word no remedy is.
 fn kind_or_stop(tbl: &toml::Table, key: &str) -> Kind {

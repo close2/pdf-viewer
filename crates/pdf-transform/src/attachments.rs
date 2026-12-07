@@ -520,8 +520,9 @@ fn take(next: &mut u32) -> ObjectId {
 /// ISO 14289's annotations in the tree: where the document claims a part, the annotation is filed
 /// into the structure tree in this same update (ADR 4358), and what could not be is answered.
 ///
-/// `language` is the person's for the annotation's `/Contents`; where it is stated it becomes the
-/// filed element's `/Lang`, which ISO 32000-2 §14.9.2.2 makes the language of what the element
+/// `language` is the person's for the annotation's `/Contents`; where it is stated the filed
+/// element states it as `/Lang` unless what the element inherits says it already
+/// ([`pdfua::file_annotation`]), which ISO 32000-2 §14.9.2.2 makes the language of what the element
 /// holds, and the text's language is then determined whatever the catalog states (ADR 4603).
 fn file_in_tree(
     document: &Document,
@@ -536,11 +537,10 @@ fn file_in_tree(
     if pdfua::Claim::of(document).is_none() {
         return Ok(&[]);
     }
-    if pdfua::file_annotation(document, replacements, next, page, annotation).is_err() {
+    if pdfua::file_annotation(document, replacements, next, page, annotation, language).is_err() {
         return Ok(&[Unshown::AnnotationsOutsideTree]);
     }
-    if let Some(language) = language {
-        state_language(replacements, annotation, language);
+    if language.is_some() {
         return Ok(&[]);
     }
     if pdfua::language_undetermined(document) {
@@ -549,46 +549,6 @@ fn file_in_tree(
         return Ok(&[Unshown::LanguageUndetermined]);
     }
     Ok(&[])
-}
-
-/// Writes `language` as the `/Lang` of the element the update filed `annotation` under: the one
-/// whose `/K` holds Table 358's object reference to it.
-fn state_language(
-    replacements: &mut BTreeMap<ObjectId, Object>,
-    annotation: ObjectId,
-    language: &str,
-) {
-    let names_it = |item: &Object, replacements: &BTreeMap<ObjectId, Object>| {
-        let item = match item {
-            Object::Reference(id) => replacements.get(id),
-            other => Some(other),
-        };
-        item.and_then(Object::as_dict)
-            .and_then(|reference| reference.get("Obj"))
-            .and_then(Object::as_reference)
-            == Some(annotation)
-    };
-    let filed: Vec<ObjectId> = replacements
-        .iter()
-        .filter_map(|(id, object)| {
-            let element = object.as_dict()?;
-            let kids = match element.get("K")? {
-                Object::Array(items) => items.to_vec(),
-                one => vec![one.clone()],
-            };
-            kids.iter()
-                .any(|kid| names_it(kid, replacements))
-                .then_some(*id)
-        })
-        .collect();
-    for id in filed {
-        if let Some(Object::Dictionary(element)) = replacements.get_mut(&id) {
-            element.insert(
-                pdf_syntax::Name::new(&b"Lang"[..]),
-                Object::String(language.as_bytes().to_vec().into()),
-            );
-        }
-    }
 }
 
 /// Appends §7.5.6's update carrying one new embedded file, and writes the whole file.

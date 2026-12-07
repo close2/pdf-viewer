@@ -355,4 +355,49 @@ impl ViewState {
     pub fn annotation_author(&self) -> Option<&str> {
         self.author.as_deref()
     }
+
+    /// The language a host says its person types in, for the text a save writes from what they
+    /// typed into a document that claims PDF/UA.
+    ///
+    /// ISO 14289-1 section 7.2 asks that the natural language of text "shall be determined", and
+    /// ISO 32000-2 §14.9.2.2 lets a structure element state it for "all text in the structure
+    /// element". A save files every annotation a person added under an element of its own
+    /// ([`crate::pdfua::file_annotation`]), and that element states this language as `/Lang`
+    /// where what it inherits says another or none; without it, a `/Contents` in a document whose
+    /// catalog states no `/Lang` is text whose language nothing determines, and the save takes
+    /// the claim and says so ([`crate::pdfua::Unshown::LanguageUndetermined`]).
+    ///
+    /// The language comes from whoever took the text from the person — a host's setting — and is
+    /// never guessed from the document or read from the machine's locale, which says what the
+    /// person reads menus in (ADR 4603). **An empty tag is no tag**, as an empty author is no
+    /// author. ADR 4941.
+    ///
+    /// # Errors
+    ///
+    /// [`NotALanguageTag`] where `language` is not §14.9.2.2's tag's shape
+    /// ([`crate::pdfua::is_language_tag`]); the language the state held is kept.
+    pub fn set_typing_language(&mut self, language: Option<String>) -> Result<(), NotALanguageTag> {
+        let language = language.filter(|tag| !tag.is_empty());
+        if let Some(tag) = &language
+            && !crate::pdfua::is_language_tag(tag)
+        {
+            return Err(NotALanguageTag(tag.clone()));
+        }
+        self.typing_language = language;
+        Ok(())
+    }
+
+    /// The language a host last stated for what its person types, where it stated one.
+    #[must_use]
+    pub fn typing_language(&self) -> Option<&str> {
+        self.typing_language.as_deref()
+    }
 }
+
+/// A host's language for what its person types that is not §14.9.2.2's language tag: BCP 47's
+/// subtags of one to eight letters or digits joined by hyphens ([`ViewState::set_typing_language`]).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "{0:?} is not a language tag: ISO 32000-2 §14.9.2.2 makes a language identifier a BCP 47 tag"
+)]
+pub struct NotALanguageTag(pub String);

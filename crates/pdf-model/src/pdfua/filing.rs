@@ -22,6 +22,14 @@
 //! fixes, or as that element's last child where it is the root's own child (ADR 4888) — and, on
 //! a page with no tagged content, as the last child of the structure tree root's only element,
 //! or of the root where it has several.
+//!
+//! **The language of what a person typed** — the annotation's `/Contents` — is stated on the new
+//! element as `/Lang` where the writer was told it, and where what the element would otherwise
+//! inherit says something else: ISO 32000-2 §14.9.2.2 makes an element's `/Lang` "the natural
+//! language for all text in the structure element" and lets an enclosing element or the catalog
+//! state it instead, and ISO 14289-1 section 7.2 asks the language of text to be determined (ADR
+//! 4603, ADR 4941). The language comes from whoever took the text from the person and from nowhere
+//! else; with none, nothing is written.
 
 use std::collections::BTreeMap;
 
@@ -50,6 +58,11 @@ pub enum Unfiled {
 /// Files `annotation`, on `page`, into the structure tree, writing every object it changes into
 /// `replacements`; `next` is the update's next free object number.
 ///
+/// `language` is the person's for the annotation's `/Contents`, where whoever took the text from
+/// them said it; the new element states it as `/Lang` unless the nearest language its ancestors or
+/// the catalog state is the same tag already (§14.9.2.2, the comparison case-insensitive as BCP 47
+/// tags are). The caller holds it to a tag's shape ([`super::is_language_tag`]).
+///
 /// Reads every object as the update will leave it (`replacements` first), and changes nothing
 /// until it knows it can change everything. An annotation that already states a `/StructParent`
 /// is already filed, and is left as it is.
@@ -63,6 +76,7 @@ pub fn file_annotation(
     next: &mut u32,
     page: ObjectId,
     annotation: ObjectId,
+    language: Option<&str>,
 ) -> Result<(), Unfiled> {
     // not a repair: §7.5.6's most recent copy — the update's where it has one, else the file's —
     // which is what the written file will state.
@@ -106,38 +120,41 @@ pub fn file_annotation(
 
     let key = next_key(&root, &parent_tree, &resolve);
 
-    // Where the element goes: after the last element this page's marked content belongs to.
-    let anchor = page_dict
-        .get("StructParents")
-        .and_then(|value| resolve(value).as_integer())
-        .and_then(|own| tree::lookup(&parent_tree, &TreeKey::Number(own), &resolve))
-        .and_then(|elements| match elements {
-            Object::Array(items) => items.iter().rev().find_map(Object::as_reference),
-            _ => None,
-        })
-        .and_then(|element| {
-            let parent = dict_of(element)?.get("P").and_then(Object::as_reference)?;
-            Some(out_of_fixed_groupings(
-                document, &dict_of, root_id, element, parent,
-            ))
-        });
-    let (parent_id, after) = placement(anchor, &root, root_id, &dict_of);
+    let (parent_id, after) = placement(
+        document,
+        &dict_of,
+        &resolve,
+        (&root, root_id),
+        &parent_tree,
+        &page_dict,
+    );
     let mut parent = if parent_id == root_id {
         root.clone()
     } else {
         dict_of(parent_id).ok_or(Unfiled::Direct("parent structure element"))?
     };
 
+    let language = language.filter(|language| {
+        inherited_language(&catalog, &resolve, &dict_of, &parent, parent_id, root_id)
+            .is_none_or(|inherited| !inherited.eq_ignore_ascii_case(language.as_bytes()))
+    });
+
     // Every read is done: from here on the filing cannot fail.
     let element_id = take(next);
     let leaf_id = parent_tree.get("Kids").map(|_| take(next));
-    let element = new_element(
+    let mut element = new_element(
         &annot,
         (parent_id != root_id).then_some(&parent),
         parent_id,
         page,
         annotation,
     );
+    if let Some(language) = language {
+        element.insert(
+            name("Lang"),
+            Object::String(language.as_bytes().to_vec().into()),
+        );
+    }
     adopt(&mut parent, &resolve, after, element_id);
     let leaf = add_entry(&mut parent_tree, &resolve, leaf_id, key, element_id);
 
@@ -171,19 +188,37 @@ pub fn file_annotation(
     Ok(())
 }
 
-/// Where the new element goes: its parent, and the sibling it follows (`None` to come last).
+/// Where the element goes, as its parent and the sibling it follows: after the last element this
+/// page's marked content belongs to, climbed out of any fixed grouping, and otherwise last under
+/// the root's only element or the root itself (this module's comment).
 ///
-/// After the anchor, beside it; but a sibling of a top-level element would be a second child of
-/// the root, which ISO 32000-1:2008, 14.8.4.2 forbids ("shall have only one child in its K (kids)
-/// array"), and ISO 14289-2 section 8.9.3.2 admits "a child or sibling", so there the element is
-/// the anchor's last child (ADR 4888). With no anchor, the root's only element takes it, whether
-/// `/K` names it alone or in an array of one, or the root where it has several.
+/// A sibling of a top-level element would be a second child of the root, which ISO 32000-1:2008,
+/// 14.8.4.2 forbids ("shall have only one child in its K (kids) array"), and ISO 14289-2 section
+/// 8.9.3.2 admits "a child or sibling", so there the element is the anchor's last child (ADR
+/// 4888). With no anchor, the root's only element takes it, whether `/K` names it alone or in an
+/// array of one, or the root where it has several.
 fn placement(
-    anchor: Option<(ObjectId, ObjectId)>,
-    root: &Dictionary,
-    root_id: ObjectId,
+    document: &Document,
     dict_of: &dyn Fn(ObjectId) -> Option<Dictionary>,
+    resolve: &dyn Fn(&Object) -> Object,
+    (root, root_id): (&Dictionary, ObjectId),
+    parent_tree: &Dictionary,
+    page_dict: &Dictionary,
 ) -> (ObjectId, Option<ObjectId>) {
+    let anchor = page_dict
+        .get("StructParents")
+        .and_then(|value| resolve(value).as_integer())
+        .and_then(|own| tree::lookup(parent_tree, &TreeKey::Number(own), resolve))
+        .and_then(|elements| match elements {
+            Object::Array(items) => items.iter().rev().find_map(Object::as_reference),
+            _ => None,
+        })
+        .and_then(|element| {
+            let parent = dict_of(element)?.get("P").and_then(Object::as_reference)?;
+            Some(out_of_fixed_groupings(
+                document, dict_of, root_id, element, parent,
+            ))
+        });
     match anchor {
         Some((element, parent)) if parent == root_id => (element, None),
         Some((element, parent)) => (parent, Some(element)),
@@ -250,6 +285,37 @@ fn out_of_fixed_groupings(
         parent = grand;
     }
     (element, parent)
+}
+
+/// The language a new child of `parent` inherits: §14.9.2.2's nearest `/Lang` among `parent` and
+/// its ancestors, and the catalog's where none states one. An empty string is a statement that
+/// the language is unknown, and is answered as one, so that it never matches a tag.
+fn inherited_language(
+    catalog: &Dictionary,
+    resolve: &dyn Fn(&Object) -> Object,
+    dict_of: &dyn Fn(ObjectId) -> Option<Dictionary>,
+    parent: &Dictionary,
+    parent_id: ObjectId,
+    root_id: ObjectId,
+) -> Option<Vec<u8>> {
+    let stated = |dict: &Dictionary| {
+        dict.get("Lang")
+            .map(resolve)
+            .and_then(|value| value.as_string().map(<[u8]>::to_vec))
+    };
+    let mut current = (parent_id != root_id).then(|| parent.clone());
+    for _ in 0..MAX_CLIMB {
+        let Some(element) = current else { break };
+        if let Some(language) = stated(&element) {
+            return Some(language);
+        }
+        current = element
+            .get("P")
+            .and_then(Object::as_reference)
+            .filter(|id| *id != root_id)
+            .and_then(dict_of);
+    }
+    stated(catalog)
 }
 
 /// §14.7.5.4's next key: the one the structure tree root states, unless the tree already uses it,

@@ -73,6 +73,7 @@ pub use scripts::{
     Committed, Displayed, FocusRequest, FormAction, FormOverride, FormOverrideMode, Resumed,
     ScriptEvent, ScriptResult, ScriptRunner,
 };
+pub use settings::NotALanguageTag;
 
 /// When an interpretation reads §14.9's statements a structure element makes over its content:
 /// as it runs, or never, its readback left provisional ([`ViewState::set_structure_deferred`]).
@@ -380,6 +381,10 @@ pub struct ViewState {
     /// reader filled in, **empty by default** (`doc/questions/A1346`), and is never read from the
     /// machine. `None` writes no `/T`. ADR 4175.
     author: Option<String>,
+    /// The language a host says its person types in, for the `/Lang` of the element a save files
+    /// a typed annotation under in a document claiming PDF/UA. `None` until a host says it. ADR
+    /// 4941.
+    typing_language: Option<String>,
     /// How many object numbers this state has handed out since it last held nothing added.
     ///
     /// One counter for annotations and attachments alike, and it only ever grows while anything
@@ -1215,6 +1220,7 @@ impl ViewState {
             unfiled: Vec::new(),
             modified: None,
             author: None,
+            typing_language: None,
             allocated: 0,
             uncommitted: BTreeMap::new(),
             script_reports: Vec::new(),

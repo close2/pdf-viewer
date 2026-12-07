@@ -1050,34 +1050,31 @@ fn a_mapping_the_namespace_alone_states_is_written_into_the_role_map() {
 }
 
 /// Which shipped profile takes the loss `unmapped-structure-type`, each by its own sentence
-/// (ADR 4919): `as-shown` and `as-if-printed` discard what a window or a printed page never
-/// carried, and a PDF 1.7 reader's reading of a structure type is neither; the rest leave it
-/// refused, and `append-statement` is an error, because the appended page lists no entry for it.
+/// (ADR 4919, ADR 4942): `as-shown` and `as-if-printed` discard what a window or a printed page
+/// never carried, and a PDF 1.7 reader's reading of a structure type is neither; `no-data-loss`
+/// and `state-every-loss` take it and state it on the appended page; the rest leave it refused.
 #[test]
-fn the_profiles_that_take_an_unmapped_structure_type_are_the_two_that_discard_what_is_not_seen() {
+fn the_profiles_that_take_an_unmapped_structure_type_discard_it_or_state_it() {
     use pdf_transform::profiles::{Contribution, named};
     for target in [Target::Two(Level::B), Target::Two(Level::U)] {
-        let grants = |profile: &str| {
-            Contribution::read(named(profile).expect("a shipped profile").text, target)
-                .expect("a shipped profile reads")
-                .authorised
-                .grants(Loss::UnmappedStructureType)
+        let read = |profile: &str| {
+            let authorised =
+                Contribution::read(named(profile).expect("a shipped profile").text, target)
+                    .expect("a shipped profile reads")
+                    .authorised;
+            (
+                authorised.grants(Loss::UnmappedStructureType),
+                authorised.unmapped_structure_type_stated,
+            )
         };
-        assert!(grants("as-shown"), "{target:?}");
-        assert!(grants("as-if-printed"), "{target:?}");
-        for refused in [
-            "refuse-any-loss",
-            "only-metadata-loss",
-            "no-data-loss",
-            "state-every-loss",
-            "keep-everything",
-        ] {
-            assert!(!grants(refused), "{refused} at {target:?}");
+        assert_eq!(read("as-shown"), (true, false), "{target:?}");
+        assert_eq!(read("as-if-printed"), (true, false), "{target:?}");
+        assert_eq!(read("no-data-loss"), (true, true), "{target:?}");
+        assert_eq!(read("state-every-loss"), (true, true), "{target:?}");
+        for refused in ["refuse-any-loss", "only-metadata-loss", "keep-everything"] {
+            assert_eq!(read(refused), (false, false), "{refused} at {target:?}");
         }
     }
-    let stated = "[profile]\nname = \"stating\"\nsentence = \"s\"\ndefault = \"stop\"\n\
-                  unmapped-structure-type = \"append-statement\"\n";
-    assert!(Contribution::read(stated, Target::Two(Level::B)).is_err());
 
     // And the profile's answer reaches the conversion: the element the loss is about is kept.
     let named_type = namespaced_with_pdf_1_7(
@@ -1091,6 +1088,62 @@ fn the_profiles_that_take_an_unmapped_structure_type_are_the_two_that_discard_wh
         .authorised;
     let (report, output) = convert(&named_type.build(), target, authorised);
     assert!(output.is_some(), "{}", conversion(&report).render());
+}
+
+/// ADR 4942: under `append-statement` the appended page lists each type the header's lowering
+/// keeps unmapped — the file-header requirement, the loss word and its line, the type as the
+/// element's `/S` spells it and how many elements are of it, every one a fact read from the source
+/// — and the output conforms with the page appended. Under `discard` no page is appended for it.
+#[test]
+fn an_unmapped_structure_type_stated_is_listed_on_the_appended_page() {
+    let source = namespaced("Title", "", "").build();
+    for level in [Level::B, Level::U] {
+        let target = Target::Two(level);
+        let stated = Authorisations {
+            unmapped_structure_type: true,
+            unmapped_structure_type_stated: true,
+            ..Authorisations::default()
+        };
+        let (report, output) = convert(&source, target, stated);
+        let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+        assert_eq!(
+            holds(&output, target).verdict(),
+            Verdict::Conforms,
+            "{target}"
+        );
+        let statement = conversion(&report)
+            .statement
+            .as_ref()
+            .expect("a statement page");
+        let document =
+            Document::open_with_limits(output.clone(), Limits::DEFAULT).expect("it opens");
+        let pages = pdf_model::Pages::new(&document);
+        let text: String = statement
+            .pages
+            .iter()
+            .map(|at| pdf_model::interpret(&document, &pages.get(*at).expect("a page")).text)
+            .collect::<String>()
+            .split_whitespace()
+            .collect();
+        for expected in [
+            "Requirement:file-structure/file-header",
+            "Loss:unmapped-structure-type,",
+            "Structuretype:Title",
+            "Elementsofthistype:1",
+        ] {
+            assert!(text.contains(expected), "{target}: {expected} in {text}");
+        }
+        let discarded = Authorisations {
+            unmapped_structure_type: true,
+            ..Authorisations::default()
+        };
+        let (report, output) = convert(&source, target, discarded);
+        assert!(output.is_some(), "{target}");
+        assert!(
+            conversion(&report).statement.is_none(),
+            "{target}: nothing stated"
+        );
+    }
 }
 
 #[test]
@@ -1359,6 +1412,7 @@ fn image_interpolation_is_a_loss_and_needs_authorising() {
         grey_as_the_press_black: false,
         printed_rendition: false,
         unmapped_structure_type: false,
+        unmapped_structure_type_stated: false,
     };
     let (report, output) = convert(&source, Target::Four(Flavour::Plain), authorised);
     assert_eq!(
@@ -1540,6 +1594,7 @@ fn an_annotation_stating_no_flags_is_made_printable_only_with_authorisation() {
         grey_as_the_press_black: false,
         printed_rendition: false,
         unmapped_structure_type: false,
+        unmapped_structure_type_stated: false,
     };
     let (report, output) = convert(&source, target, authorised);
     assert_eq!(
@@ -1745,6 +1800,7 @@ fn a_property_its_own_schema_does_not_define_is_removed_only_with_authorisation(
         grey_as_the_press_black: false,
         printed_rendition: false,
         unmapped_structure_type: false,
+        unmapped_structure_type_stated: false,
     };
     let (report, output) = convert(&source, target, authorised);
     assert_eq!(
@@ -5913,6 +5969,7 @@ fn a_signature_widgets_missing_flags_are_answered_by_the_annotation_rule_that_st
         grey_as_the_press_black: false,
         printed_rendition: false,
         unmapped_structure_type: false,
+        unmapped_structure_type_stated: false,
     };
     let (report, output) = convert(&source, Target::Four(Flavour::Plain), authorised);
     assert_eq!(
@@ -7106,6 +7163,7 @@ fn a_colour_specification_the_part_ignores_is_removed_only_with_authorisation() 
         grey_as_the_press_black: false,
         printed_rendition: false,
         unmapped_structure_type: false,
+        unmapped_structure_type_stated: false,
     };
     let (report, output) = convert(&source, target, authorised);
     assert_eq!(
@@ -7187,6 +7245,7 @@ fn a_file_marking_no_specification_best_keeps_the_one_a_jp2_reader_uses() {
         grey_as_the_press_black: false,
         printed_rendition: false,
         unmapped_structure_type: false,
+        unmapped_structure_type_stated: false,
     };
     let (report, output) = convert(&source, target, authorised);
     assert_eq!(
@@ -7270,6 +7329,7 @@ fn two_specifications_marked_best_that_this_viewer_draws_neither_of_stay_refused
         grey_as_the_press_black: false,
         printed_rendition: false,
         unmapped_structure_type: false,
+        unmapped_structure_type_stated: false,
     };
     let (report, output) = convert(&source, Target::Four(Flavour::Plain), authorised);
     assert!(
@@ -7342,6 +7402,7 @@ fn one_specification_with_a_method_the_part_forbids_stays_refused() {
         grey_as_the_press_black: false,
         printed_rendition: false,
         unmapped_structure_type: false,
+        unmapped_structure_type_stated: false,
     };
     let (report, output) = convert(&source, Target::Four(Flavour::Plain), authorised);
     assert!(
@@ -11100,6 +11161,7 @@ fn an_annotation_of_a_forbidden_subtype_goes_only_with_authorisation() {
         grey_as_the_press_black: false,
         printed_rendition: false,
         unmapped_structure_type: false,
+        unmapped_structure_type_stated: false,
     };
     let (report, output) = convert(&source, target, authorised);
     assert_eq!(
@@ -11489,6 +11551,7 @@ fn an_annotation_that_drew_nothing_refuses_a_preserve_by_name() {
         grey_as_the_press_black: false,
         printed_rendition: false,
         unmapped_structure_type: false,
+        unmapped_structure_type_stated: false,
     };
     let (report, output) = convert(&source, target, authorised);
     let output = output.expect("the authorised loss converts");
@@ -11554,6 +11617,7 @@ fn every_loss() -> Authorisations {
         grey_as_the_press_black: false,
         printed_rendition: false,
         unmapped_structure_type: false,
+        unmapped_structure_type_stated: false,
     }
 }
 

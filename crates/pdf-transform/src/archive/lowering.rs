@@ -113,6 +113,12 @@ impl Lowering {
         self.complete && self.refused.is_empty() && !self.unmapped.is_empty()
     }
 
+    /// Each type a PDF 1.7 reader reads as no standard type, with how many elements are of it:
+    /// what the loss `unmapped-structure-type` keeps, for the appended page (ADR 4942).
+    pub(super) fn unmapped(&self) -> &[(String, usize)] {
+        &self.unmapped
+    }
+
     /// The role map entries the document's namespaces state, where any are written.
     pub(super) fn namespace_roles(&self) -> Option<&NamespaceRoles> {
         self.roles.as_ref()

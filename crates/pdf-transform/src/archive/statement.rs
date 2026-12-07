@@ -474,6 +474,55 @@ pub(super) fn not_held_entry(
     Ok(())
 }
 
+/// The one line the `unmapped-structure-type` loss is described by on the page.
+const UNMAPPED_LOSS: &str = "the source states PDF 2.0 and this document is written with a PDF \
+     1.7 header; an element of this type is kept with its namespace, and no role mapping in the \
+     source brings the type to one ISO 32000-1 defines, so a reader of PDF 1.7 reads it as no \
+     standard structure type, and what the type means is read only by a reader of PDF 2.0";
+
+/// The requirement whose header rewrite takes the loss `unmapped-structure-type`.
+const UNMAPPED_SITE: &str = "file-structure/file-header";
+
+/// Appends one entry per structure type the header's lowering keeps unmapped, the loss
+/// [`super::Loss::UnmappedStructureType`], to a statement's `text`, the first numbered `index`
+/// from zero, or the bound it would pass (ADR 4942).
+///
+/// Every fact is the lowering's own reading of the source ([`super::lowering`]): the type as the
+/// element's `/S` spells it and how many elements are of it — the same two the report's line and
+/// `xmpMM:History` name it by. The requirement is the header's, whose rewrite takes the loss, with
+/// its identifier, citation and `asks` sentence from the table; the loss's line is
+/// [`UNMAPPED_LOSS`].
+pub(super) fn unmapped_entries(
+    out: &mut String,
+    target: Target,
+    index: usize,
+    unmapped: &[(String, usize)],
+) -> Result<(), &'static str> {
+    let requirement = table::requirements().find(|requirement| requirement.id == UNMAPPED_SITE);
+    let citation = requirement
+        .and_then(|requirement| requirement.clauses.citation(target))
+        .unwrap_or_default();
+    let asks = requirement.map_or("", |requirement| requirement.asks);
+    for (offset, (element, places)) in unmapped.iter().enumerate() {
+        if out.len() > MOST_STATEMENT_BYTES || element.len() > MOST_STATEMENT_BYTES {
+            return Err(STATEMENT_TOO_LONG);
+        }
+        // Writing into a `String` cannot fail, so the `write!` result is discarded deliberately.
+        let _ = write!(
+            out,
+            "\n{}. Requirement: {UNMAPPED_SITE} ({citation})\n   Asks: {asks}\n   Loss: \
+             unmapped-structure-type, {UNMAPPED_LOSS}\n   Structure type: {}\n   Elements of \
+             this type: {places}\n",
+            index.saturating_add(offset).saturating_add(1),
+            escaped(element),
+        );
+    }
+    if out.len() > MOST_STATEMENT_BYTES {
+        return Err(STATEMENT_TOO_LONG);
+    }
+    Ok(())
+}
+
 /// The one line the `content-as-drawn` loss is described by on the page.
 const RUN_LOSS: &str = "the content stream held a run of characters ISO 32000-2 7.2.3 makes one \
      token and 7.3.3 spells as no number, and the number this viewer draws for it is written in its \

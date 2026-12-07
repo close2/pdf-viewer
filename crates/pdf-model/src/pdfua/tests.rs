@@ -308,11 +308,21 @@ fn part_1_drawing_with(
     resources: &str,
     extra: &[&str],
 ) -> Document {
+    part_1_stating("/Lang (en-GB) ", catalog_extra, content, resources, extra)
+}
+
+/// [`part_1_drawing_with`] with `lang` as the catalog's language entry, or none where it is empty.
+fn part_1_stating(
+    lang: &str,
+    catalog_extra: &str,
+    content: &str,
+    resources: &str,
+    extra: &[&str],
+) -> Document {
     let mut objects = vec![
         format!(
             "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo << \
-             /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> /Lang (en-GB) \
-             {catalog_extra}>>"
+             /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> {lang}{catalog_extra}>>"
         ),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
         format!(
@@ -721,6 +731,120 @@ fn a_note_added_by_the_viewer_is_filed_and_its_unembedded_font_takes_the_claim()
     );
 }
 
+/// ADR 4941: a note a person types into a PDF/UA document is filed under an element that states
+/// the language their host says they type in, where what the element inherits — the catalog's
+/// `/Lang`, ISO 32000-2 §14.9.2.2 — says another; the same tag in another case is the same
+/// language, and the element states nothing.
+#[test]
+fn a_typed_note_s_element_states_the_host_s_language_where_the_catalog_states_another() {
+    let lang_of_filed = |document: &Document, typing: Option<&str>| {
+        let mut view = crate::view::ViewState::of(document);
+        view.set_typing_language(typing.map(str::to_owned))
+            .expect("a language tag");
+        let note = view
+            .add_free_text(
+                document,
+                PAGE,
+                [20.0, 20.0, 120.0, 60.0],
+                "Ein Hinweis",
+                [0.0; 3],
+            )
+            .expect("a box is something to write in");
+        let written = view.save(document).expect("it can be written");
+        let saved = Document::open(written.bytes).expect("what was written opens");
+        let annot = saved.get(note);
+        let element = super::filed_element(
+            &saved,
+            saved
+                .get_key(annot.as_dict().expect("a dictionary"), "StructParent")
+                .as_integer()
+                .expect("filed"),
+            note,
+        )
+        .expect("an element");
+        let lang = saved
+            .get_key(&element, "Lang")
+            .as_string()
+            .map(<[u8]>::to_vec);
+        (lang, written.accessibility, saved)
+    };
+    let document = conforming_part_1();
+    let (lang, _, saved) = lang_of_filed(&document, Some("de-AT"));
+    assert_eq!(lang.as_deref(), Some(&b"de-AT"[..]));
+    // The free text's unembedded font takes the claim from the saved file; the part is read
+    // all the same.
+    assert!(
+        !unmet_in_claim(&saved, &Claim::of(&document).expect("a claim"))
+            .iter()
+            .any(|unmet| matches!(unmet, Unmet::LanguageUndetermined { .. })),
+        "the note's language is determined"
+    );
+    let (lang, _, _) = lang_of_filed(&document, Some("EN-gb"));
+    assert_eq!(lang, None, "BCP 47 tags compare without case");
+    let (lang, _, _) = lang_of_filed(&document, None);
+    assert_eq!(lang, None, "no host statement, nothing written");
+}
+
+/// ADR 4941: in a PDF/UA document whose catalog states no `/Lang`, a note a person types is text
+/// whose language nothing determines (ISO 14289-1 section 7.2) unless their host says it — then
+/// the element states it and the part's language check finds nothing; without it the save takes
+/// the claim and names the language among its reasons. A tag of the wrong shape is refused.
+#[test]
+fn a_typed_note_without_a_catalog_language_takes_the_host_s_or_the_claim() {
+    let document = part_1_stating("", "", "/P <</MCID 0>> BDC EMC", "", &[]);
+    let save = |typing: Option<&str>| {
+        let mut view = crate::view::ViewState::of(&document);
+        view.set_typing_language(typing.map(str::to_owned))
+            .expect("a language tag");
+        view.add_free_text(
+            &document,
+            PAGE,
+            [20.0, 20.0, 120.0, 60.0],
+            "A note",
+            [0.0; 3],
+        )
+        .expect("a box is something to write in");
+        let written = view.save(&document).expect("it can be written");
+        let because = match &written.accessibility {
+            Settlement::Removed { because, .. } => because.clone(),
+            _ => Vec::new(),
+        };
+        let saved = Document::open(written.bytes).expect("what was written opens");
+        (because, saved)
+    };
+    let (because, saved) = save(None);
+    assert!(
+        because.contains(&Unshown::LanguageUndetermined),
+        "{because:?}"
+    );
+    assert!(
+        unmet_in_claim(&saved, &Claim::of(&document).expect("a claim")).contains(
+            &Unmet::LanguageUndetermined {
+                of: "an annotation's /Contents"
+            }
+        ),
+        "the part's own check agrees"
+    );
+    let (because, saved) = save(Some("en-GB"));
+    assert!(
+        !because.contains(&Unshown::LanguageUndetermined),
+        "{because:?}"
+    );
+    assert!(
+        !unmet_in_claim(&saved, &Claim::of(&document).expect("a claim")).contains(
+            &Unmet::LanguageUndetermined {
+                of: "an annotation's /Contents"
+            }
+        ),
+        "the element states it"
+    );
+    let mut view = crate::view::ViewState::of(&document);
+    assert!(view.set_typing_language(Some("en GB".to_owned())).is_err());
+    assert_eq!(view.typing_language(), None);
+    assert!(view.set_typing_language(Some(String::new())).is_ok());
+    assert_eq!(view.typing_language(), None, "an empty tag is no tag");
+}
+
 /// A highlight a person adds is filed too, and states no `/Contents`: part 1 section 7.18.1's
 /// description is the person's to write, so the claim goes and the loss names why.
 #[test]
@@ -809,10 +933,13 @@ fn a_note_on_a_table_is_filed_beside_the_table() {
         )
         .expect("a box is something to write in");
     let written = view.save(&document).expect("it can be written");
-    // The filing is kept; the claim goes only for the note's unembedded font (ADR 4689).
+    // The filing is kept; the claim goes for the note's unembedded font (ADR 4689) and for its
+    // text, whose language nothing determines where the catalog states no `/Lang` (ADR 4941).
     assert!(matches!(
         &written.accessibility,
-        Settlement::Removed { because, .. } if because == &[Unshown::AppearanceFontNotEmbedded]
+        Settlement::Removed { because, .. } if because.len() == 2
+            && because.contains(&Unshown::AppearanceFontNotEmbedded)
+            && because.contains(&Unshown::LanguageUndetermined)
     ));
     let saved = Document::open(written.bytes).expect("what was written opens");
     let annot = saved.get(note);
@@ -1215,6 +1342,7 @@ fn an_annotation_beside_a_top_level_element_is_filed_inside_it() {
             number: 8,
             generation: 0,
         },
+        None,
     )
     .expect("it files");
     let root = replacements
@@ -1282,6 +1410,7 @@ fn an_annotation_on_an_untagged_page_is_filed_under_the_root_s_only_element() {
             number: 8,
             generation: 0,
         },
+        None,
     )
     .expect("it files");
     let document_element = replacements

@@ -2028,14 +2028,7 @@ pub(crate) fn metadata_stream(base: &Dictionary, packet: Vec<u8>) -> Result<Obje
 /// is what lets the value be written into XML and a PDF string without being misread; whether
 /// a well-formed tag names a registered language is the registry's question, not a writer's.
 pub(crate) fn language_tag(language: &str) -> Result<(), Refusal> {
-    let mut subtags = language.split('-');
-    let first_ok = subtags.next().is_some_and(|first| {
-        (1..=8).contains(&first.len()) && first.bytes().all(|b| b.is_ascii_alphabetic())
-    });
-    let rest_ok = subtags.all(|subtag| {
-        (1..=8).contains(&subtag.len()) && subtag.bytes().all(|b| b.is_ascii_alphanumeric())
-    });
-    if first_ok && rest_ok {
+    if pdfua::is_language_tag(language) {
         Ok(())
     } else {
         Err(Refusal::Pattern(format!(

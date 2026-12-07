@@ -1335,6 +1335,10 @@ pub struct Authorisations {
     pub printed_rendition: bool,
     /// Whether [`Loss::UnmappedStructureType`] was authorised.
     pub unmapped_structure_type: bool,
+    /// Whether [`Loss::UnmappedStructureType`], where it is taken, is also stated on the appended
+    /// page `append-statement` composes, one entry a structure type (ADR 4942). No loss of its
+    /// own, as [`Self::page_not_held_stated`] is not.
+    pub unmapped_structure_type_stated: bool,
 }
 
 impl Authorisations {

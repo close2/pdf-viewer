@@ -518,7 +518,8 @@ pub(super) fn the_preserved_pages(
         .or(marks_site)
         .or_else(|| requirements.first().map(|entry| entry.site))
         .or_else(|| recovery.structure.map(|_| RECOVERED_SITE))
-        .or_else(|| recovery.not_held.map(|_| NOT_HELD_SITE));
+        .or_else(|| recovery.not_held.map(|_| NOT_HELD_SITE))
+        .or_else(|| (!recovery.unmapped.is_empty()).then_some(UNMAPPED_SITE));
     if let (Some(site), Some(text)) = (statement_site, statement_text.as_ref()) {
         keeps.push(statement_keep(site, text));
     }
@@ -678,6 +679,9 @@ pub(super) fn the_preserved_pages(
         }
         if recovery.not_held.is_some() {
             sites.push(NOT_HELD_SITE);
+        }
+        if !recovery.unmapped.is_empty() {
+            sites.push(UNMAPPED_SITE);
         }
         let files = if files_stated {
             attachments.removed.len()
@@ -863,9 +867,9 @@ fn link_the_annotations(
 /// an information row removed (`doc/adr/2681`), the pages photographed and faces embedded with a loss under the font row
 /// (`doc/adr/2600`), the runs the operator row wrote as numbers (`doc/adr/2638`), the Type 3
 /// widths written as their fonts state them (`doc/adr/2917`), the rebuilt structure
-/// (`doc/adr/2669`) and the pages the source states and the file does not hold, or `None` where
-/// none of the nine lists anything. The structure and the pages not held are
-/// the last entries.
+/// (`doc/adr/2669`), the pages the source states and the file does not hold, and the structure
+/// types a PDF 1.7 reader reads as none (ADR 4942), or `None` where none of the ten lists
+/// anything. The structure, the pages not held and the types are the last entries.
 #[expect(
     clippy::too_many_arguments,
     reason = "one argument per kind of entry the page lists, each a different preparation's \
@@ -960,6 +964,11 @@ fn statement_of(
     }
     if let Some(not_held) = recovery.not_held {
         statement::not_held_entry(&mut text, before, not_held).map_err(Because::NotBuiltYet)?;
+        before = before.saturating_add(1);
+    }
+    if !recovery.unmapped.is_empty() {
+        statement::unmapped_entries(&mut text, target, before, recovery.unmapped)
+            .map_err(Because::NotBuiltYet)?;
     }
     Ok(Some(text))
 }
@@ -1097,6 +1106,10 @@ fn stated_fonts<'a>(
 /// What the statement page's record names a `page-not-held` entry under: the loss word, because
 /// no requirement's row states it (`doc/adr/2596`).
 const NOT_HELD_SITE: &str = "page-not-held";
+
+/// What the statement page's record names an `unmapped-structure-type` entry under: the loss word,
+/// as the profile's key is, because the loss is the header rewrite's and no row's step (ADR 4942).
+const UNMAPPED_SITE: &str = "unmapped-structure-type";
 
 /// What the statement page's record names a `recovered-structure` entry under, for the same reason
 /// (`doc/adr/2669`).

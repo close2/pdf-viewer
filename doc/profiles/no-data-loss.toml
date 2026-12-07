@@ -19,10 +19,6 @@
 # transfer-function sites keep keep-everything's answer, because a transfer function decides what
 # a screen shows and no shipped profile authorises its removal (doc/adr/1964).
 
-# The loss `unmapped-structure-type` (ADR 4815) is not answered here, so it stays refused: this
-# profile's losses are each stated on the appended page, and that page lists no entry for this one
-# yet, so the key would have to be `discard`, which takes it unstated (ADR 4919).
-
 [profile]
 name = "no-data-loss"
 sentence = "No information is lost: it is kept, moved or written out on an appended page; a presentation loss is discarded and stated."
@@ -39,6 +35,13 @@ default = "stop"
 # (doc/questions/A775, ADR 2670).
 recovered-structure = "append-statement"
 page-not-held = "append-statement"
+# A PDF 2.0 source written at 2b or 2u keeps an element no mapping in the file brings to a type ISO
+# 32000-1 defines, the loss `unmapped-structure-type` (ADR 4815): the element and its namespace
+# are kept, and what goes is a PDF 1.7 reader's reading of its type — no information a PDF 2.0
+# reader does not still read, and so a loss this profile takes as it takes every other, stated:
+# the appended page lists each type by its name and how many elements are of it (ADR 4942).
+# Level A refuses it whatever this says.
+unmapped-structure-type = "append-statement"
 
 [site."embedded-files/embedded-file-is-itself-pdfa"]
 remedy = "preserve"

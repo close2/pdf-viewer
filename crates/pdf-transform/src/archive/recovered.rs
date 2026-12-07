@@ -114,22 +114,29 @@ pub struct StatedCount {
     pub stated: usize,
 }
 
-/// What of a rebuilt structure the profile asked to be stated on the appended page: the
-/// structure itself under `recovered-structure = "append-statement"` (`doc/adr/2669`), and the
-/// pages not held under `page-not-held = "append-statement"` (`doc/adr/2596`). Each is listed as
-/// one entry, the structure's first.
+/// What of the losses that belong to no site the profile asked to be stated on the appended page:
+/// a rebuilt structure under `recovered-structure = "append-statement"` (`doc/adr/2669`), the
+/// pages not held under `page-not-held = "append-statement"` (`doc/adr/2596`), and the structure
+/// types a PDF 1.7 reader reads as none under `unmapped-structure-type = "append-statement"` (ADR
+/// 4942). The structure and the pages are one entry each, in that order, and each type one entry
+/// after them.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Stated<'a> {
     /// The structure, where it is to be stated.
     pub(super) structure: Option<&'a RecoveredStructure>,
     /// The pages not held, where they are to be stated.
     pub(super) not_held: Option<NotHeld>,
+    /// Each structure type the header's lowering keeps unmapped, with how many elements are of it,
+    /// where they are to be stated; empty otherwise.
+    pub(super) unmapped: &'a [(String, usize)],
 }
 
 impl Stated<'_> {
     /// How many entries the statement page lists for them.
     pub(super) fn entries(&self) -> usize {
-        usize::from(self.structure.is_some()).saturating_add(usize::from(self.not_held.is_some()))
+        usize::from(self.structure.is_some())
+            .saturating_add(usize::from(self.not_held.is_some()))
+            .saturating_add(self.unmapped.len())
     }
 
     /// Whether nothing is to be stated.

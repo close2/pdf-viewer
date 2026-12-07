@@ -1077,6 +1077,10 @@ impl ViewState {
                 .get("Subtype")
                 .and_then(Object::as_name)
                 .map_or_default(|name| String::from_utf8_lossy(name.as_bytes()).into_owned());
+            // What the person typed is theirs, in the language their host says; an imported
+            // comment's text is the other file's, which no host here was told the language of.
+            let typed = !added.imported && self.typed_text(added);
+            let language = self.typing_language.as_deref().filter(|_| typed);
             if !crate::pdfua::kept_out_of_tree(document, &added.dict, &subtype, part_2)
                 && crate::pdfua::file_annotation(
                     document,
@@ -1084,10 +1088,16 @@ impl ViewState {
                     &mut update.next,
                     added.page,
                     added.id,
+                    language,
                 )
                 .is_err()
             {
                 update.unshown(crate::pdfua::Unshown::AnnotationsOutsideTree);
+            }
+            if typed && language.is_none() && crate::pdfua::language_undetermined(document) {
+                // ISO 14289-1 section 7.2: the `/Contents` is text whose language nothing in the
+                // document determines, and only the person's host could have said it (ADR 4941).
+                update.unshown(crate::pdfua::Unshown::LanguageUndetermined);
             }
             if undescribed(document, update, &added.dict, &subtype, part_2) {
                 update.unshown(crate::pdfua::Unshown::AnnotationUndescribed);
@@ -1113,6 +1123,21 @@ impl ViewState {
                 update.unshown(crate::pdfua::Unshown::AppearanceFontNotEmbedded);
             }
         }
+    }
+
+    /// Whether a person's addition holds text they typed: a `/Contents` that states something, as
+    /// added or as retyped since.
+    fn typed_text(&self, added: &super::Added) -> bool {
+        self.retyped.get(&added.id).map_or_else(
+            || {
+                added
+                    .dict
+                    .get("Contents")
+                    .and_then(Object::as_string)
+                    .is_some_and(|text| !text.is_empty())
+            },
+            |text| !text.is_empty(),
+        )
     }
 }
 

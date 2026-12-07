@@ -32,10 +32,6 @@
 # The three transfer-function sites keep keep-everything's answer, because a transfer function
 # decides what a screen shows and no shipped profile authorises its removal (doc/adr/1964).
 
-# The loss `unmapped-structure-type` (ADR 4815) is not answered here, so it stays refused: this
-# profile states every loss it takes on the appended page, and that page lists no entry for this
-# one yet; `append-statement` is refused when a profile is read, not taken unstated (ADR 4919).
-
 [profile]
 name = "state-every-loss"
 sentence = "Convert whatever the window can show: keep what can be kept, and state every loss taken on an appended page."
@@ -58,6 +54,12 @@ page-not-held = "append-statement"
 # annotation by its object, its subtype and the page it was on (ADR 3518), and the report and
 # xmpMM:History name it per page. Level A and Level U keep the refusal whatever this says.
 tagging-of-preserved-marks = "append-statement"
+# A PDF 2.0 source written at 2b or 2u keeps an element no mapping in the file brings to a type ISO
+# 32000-1 defines, the loss `unmapped-structure-type` (ADR 4815): what goes is a PDF 1.7 reader's
+# reading of its type, and the window never showed it. The loss is taken and stated: the appended
+# page lists each type by its name and how many elements are of it (ADR 4942). Level A refuses it
+# whatever this says.
+unmapped-structure-type = "append-statement"
 
 [site."embedded-files/embedded-file-is-itself-pdfa"]
 remedy = "preserve"

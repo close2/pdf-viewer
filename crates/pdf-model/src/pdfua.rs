@@ -323,6 +323,22 @@ pub fn language_undetermined(document: &Document) -> bool {
     lang.as_string().is_none_or(<[u8]>::is_empty)
 }
 
+/// Whether `language` has a language tag's shape, which is what ISO 32000-2 §14.9.2.2 makes a
+/// language identifier: BCP 47's subtags of one to eight letters or digits joined by hyphens, the
+/// first of letters alone. The shape and not the registry: a tag a person's host states is
+/// theirs, and a subtag registered after this program was built is still a tag.
+#[must_use]
+pub fn is_language_tag(language: &str) -> bool {
+    let mut subtags = language.split('-');
+    let first = subtags.next().is_some_and(|first| {
+        (1..=8).contains(&first.len()) && first.bytes().all(|b| b.is_ascii_alphabetic())
+    });
+    first
+        && subtags.all(|subtag| {
+            (1..=8).contains(&subtag.len()) && subtag.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+}
+
 /// How a removed identification left the output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum How {

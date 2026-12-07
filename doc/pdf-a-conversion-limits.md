@@ -1204,8 +1204,8 @@ other element's reading (ADR 4814). A structure type no mapping in the file reac
 `math`, a PDF 2.0 type its namespace maps nowhere — is kept with its namespace at 2b and 2u at the
 loss `unmapped-structure-type`, which a PDF 1.7 reader pays, and refused at 2a, where section
 6.7.3.4's mapping cannot be met from the file (ADR 4815); `as-shown` and `as-if-printed` take
-that loss, and the profiles that state their losses on an appended page do not, since the page
-lists no entry for it (ADR 4919). An element a PDF 1.7 reader reads as
+that loss (ADR 4919), and `no-data-loss` and `state-every-loss` take it and list each type on the
+appended page, by its name and how many elements are of it (ADR 4942). An element a PDF 1.7 reader reads as
 another standard type, and anything else the survey finds, is refused by name and listed in the
 report's `past_iso_32000_1`.
 

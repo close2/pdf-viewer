@@ -1738,6 +1738,7 @@ fn read_config(
     authorised.recovered_structure_stated |= config.authorised.recovered_structure_stated;
     authorised.tagging_of_preserved_marks_stated |=
         config.authorised.tagging_of_preserved_marks_stated;
+    authorised.unmapped_structure_type_stated |= config.authorised.unmapped_structure_type_stated;
     for unbuilt in config.unbuilt.iter().filter(|_| announce) {
         errln!(
             io,

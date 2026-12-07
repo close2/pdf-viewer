@@ -606,6 +606,12 @@ fn run_pass(
     // unencrypted, and the claim is the source's (`doc/adr/2523`).
     let protection = SourceProtection::of(source);
     let protection_history = protection.as_ref().map(SourceProtection::history);
+    // `unmapped-structure-type` is the header rewrite's, decided after the pages are prepared;
+    // where the rewrite will take it and the profile asked it stated, the types go on the appended
+    // page with the others no site states (ADR 4942).
+    let unmapped = (plan.authorised.unmapped_structure_type_stated
+        && unmapped_types_lost(document, plan.target))
+    .then(|| lowering::of(document));
     let provenance = Provenance {
         departure: departure_history.as_deref(),
         derived: derived_history.as_deref(),
@@ -623,6 +629,9 @@ fn run_pass(
                 .as_ref()
                 .and_then(|note| note.not_held)
                 .filter(|_| plan.authorised.page_not_held_stated),
+            unmapped: unmapped
+                .as_deref()
+                .map_or(&[], lowering::Lowering::unmapped),
         },
     };
     // `A59`: a departed conversion omits the PDF/A identification by default, so the output does not
@@ -2826,6 +2835,14 @@ fn lowered_at_a_loss(document: &Document) -> bool {
     document.version().is_some_and(|stated| {
         lowering::answers(stated) && lowering::of(document).loses_structure_types()
     })
+}
+
+/// Whether the header's rewrite at `target` takes the loss `unmapped-structure-type`: the header
+/// [`version_for`] writes is a PDF 1.7 one and the lowering keeps an unmapped type, the two
+/// conditions the header's decision reads.
+fn unmapped_types_lost(document: &Document, target: Target) -> bool {
+    matches!(version_for(document, target), Ok(written) if written.major == 1)
+        && lowered_at_a_loss(document)
 }
 
 /// The report's account of what a source stating PDF 2.0 holds past ISO 32000-1, at a part 2
