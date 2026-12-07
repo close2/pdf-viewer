@@ -77,9 +77,12 @@ mod role_map;
 mod tables;
 mod type_rules;
 
-pub(crate) use annotation_semantics::{contents_unmet, kept_out_of_tree, refused_type};
+pub(crate) use annotation_semantics::{
+    contents_unmet, is_markup, kept_out_of_tree, refused_type, rich_text_differs,
+};
 pub use filing::{Unfiled, file_annotation};
 pub use fonts::FontRule;
+pub use headers::HeaderBreach;
 pub use tables::TableBreach;
 
 /// The four properties of ISO 14289-1's Table 1 and ISO 14289-2's Table 1 together.
@@ -178,6 +181,14 @@ pub enum Unshown {
          14289-2 8.9.1, 8.9.2.4.10)"
     )]
     AnnotationTypeRefused,
+    /// A markup annotation was added to a part 2 file stating an `/RC` whose text is not its
+    /// `/Contents`, which section 8.9.2.3 asks be "textually equivalent" (ADR 4824). Both are the
+    /// person's or the imported file's words, and choosing between them is not this program's.
+    #[error(
+        "an annotation was added whose rich text and /Contents state different text (ISO \
+         14289-2 8.9.2.3)"
+    )]
+    RichTextNotContents,
     /// An annotation was added whose appearance names a font that embeds no program (part 1
     /// section 7.21.4.1, part 2 section 8.4.5.5.1); the font is the appearance's construction,
     /// and embedding one is not something this save does.
@@ -898,6 +909,13 @@ pub enum Unmet {
         /// What the table's grid shows.
         breach: TableBreach,
     },
+    /// A part 2 table's header cells are not determined as ISO 32000-2 §14.8.5.7 specifies (ISO
+    /// 14289-2 section 8.2.5.26; ADR 4822).
+    #[error("a table {breach}")]
+    TableHeaders {
+        /// What the table's header cells show.
+        breach: HeaderBreach,
+    },
     /// A file specification in `/EmbeddedFiles` lacks an entry the part requires (part 1 section 7.11's
     /// `/F` and `/UF`, part 2 section 8.14.1's `/Desc`), or one a file attachment annotation names
     /// lacks part 2 section 8.9.2.4.10's `/AFRelationship`.
@@ -993,6 +1011,7 @@ pub fn check(document: &Document, claim: &Claim) -> Vec<Unmet> {
         namespaces::namespaces(document, &mut unmet);
         containment::containment(document, &mut unmet);
         navigation::destinations(document, &catalog, &mut unmet);
+        headers::part_2(document, &mut unmet);
     }
     type_rules::type_rules(document, part, &mut unmet);
     navigation::optional_content(document, &catalog, part, &mut unmet);

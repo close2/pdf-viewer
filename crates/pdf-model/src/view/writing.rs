@@ -772,17 +772,23 @@ impl ViewState {
             );
             update.put(
                 filed.specification,
-                filing::file_specification(
-                    &filed.key,
-                    filed.stream,
-                    match filed.filing.home {
-                        FilingHome::Document => Some(filing::tree_description(
+                match filed.filing.home {
+                    FilingHome::Document => filing::file_specification(
+                        &filed.key,
+                        filed.stream,
+                        Some(filing::tree_description(
                             filed.filing.description.as_deref(),
                             &filed.filing.name,
                         )),
-                        FilingHome::Page { .. } => filed.filing.description.as_deref(),
-                    },
-                ),
+                    ),
+                    // The annotation references it, so ISO 14289-2 section 8.9.2.4.10 asks for its
+                    // `/AFRelationship` (ADR 4821).
+                    FilingHome::Page { .. } => filing::annotated_file_specification(
+                        &filed.key,
+                        filed.stream,
+                        filed.filing.description.as_deref(),
+                    ),
+                },
             );
         }
         let tree_changes = self
@@ -1092,6 +1098,12 @@ impl ViewState {
                     && unrelated(document, update, &added.dict))
             {
                 update.unshown(crate::pdfua::Unshown::AnnotationTypeRefused);
+            }
+            if part_2
+                && crate::pdfua::is_markup(&subtype)
+                && crate::pdfua::rich_text_differs(document, &added.dict)
+            {
+                update.unshown(crate::pdfua::Unshown::RichTextNotContents);
             }
             // The dictionary as this update writes it, which is where its appearance was put.
             let written = update

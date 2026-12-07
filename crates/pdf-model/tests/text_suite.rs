@@ -33,6 +33,7 @@ mod null_font_substitute;
 mod ocr_text_layer;
 mod opentype_selection_audit;
 mod panose;
+mod pdf_ua_vertical_metrics;
 mod refused_font_metrics;
 mod refused_glyphs;
 mod selection_geometry;

@@ -111,6 +111,14 @@ pub enum FontRule {
         "is rendered with code {0}, whose width its dictionary and its program state differently"
     )]
     Widths(u32),
+    /// A composite font shown in vertical writing mode states, for a rendered code, a vertical
+    /// displacement in `/DW2` or `/W2` that its program's `vmtx` states differently (part 2 section
+    /// 8.4.5.6's second paragraph; part 1 has no such sentence).
+    #[error(
+        "is rendered downwards with code {0}, whose vertical displacement its DW2 or W2 and its \
+         program's vmtx state differently"
+    )]
+    VerticalMetrics(u32),
     /// A text-showing operator references `.notdef` (part 1 section 7.21.8, part 2 section
     /// 8.4.5.9).
     #[error("is shown with code {0}, which references the .notdef glyph")]
@@ -133,7 +141,9 @@ impl FontRule {
             Self::ToUnicodeAbsent | Self::ToUnicodeValue(_) => ("7.21.7", "8.4.5.8"),
             Self::NotEmbedded | Self::GlyphUndefined(_) => ("7.21.4.1", "8.4.5.5.1"),
             Self::CharSet(_) | Self::CidSet(_) => ("7.21.4.2", "8.4.5.5.2"),
-            Self::Widths(_) => ("7.21.5", "8.4.5.6"),
+            // Part 1 section 7.21.5 is its font metrics section; `VerticalMetrics` is read only
+            // under part 2.
+            Self::Widths(_) | Self::VerticalMetrics(_) => ("7.21.5", "8.4.5.6"),
             Self::Notdef(_) => ("7.21.8", "8.4.5.9"),
         };
         if part == 2 { two } else { one }

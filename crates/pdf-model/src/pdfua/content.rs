@@ -33,8 +33,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pdf_font::shown::{
-    Embedding, defines, embedding, notdef_reference, program_glyph_count, type3_notdef_codes,
-    width_disagreement, with_its_own_program,
+    Embedding, consistent, defines, embedding, notdef_reference, program_glyph_count,
+    type3_notdef_codes, width_disagreement, with_its_own_program,
 };
 use pdf_syntax::{Document, Object, ObjectId};
 
@@ -151,6 +151,9 @@ fn font(document: &Document, part: u32, shown: &ShownFont, unmet: &mut Vec<Unmet
     let glyphs = program_glyph_count(document, dict);
     let mut asked = BTreeSet::new();
     let (mut notdef, mut undefined, mut width) = (None, None, None);
+    // Part 2 section 8.4.5.6's second paragraph; part 1 section 7.21.5 states only widths.
+    let downwards = part == 2 && loaded.is_vertical();
+    let mut vertical = None;
     for (string, rendered) in &shown.strings {
         for code in loaded.decode(string) {
             // A code is asked once in each mode that matters: every rule asks a rendered showing,
@@ -170,6 +173,9 @@ fn font(document: &Document, part: u32, shown: &ShownFont, unmet: &mut Vec<Unmet
             if width.is_none() && width_disagreement(&loaded, code).is_some() {
                 width = Some(code.value());
             }
+            if downwards && vertical.is_none() && vertical_disagreement(&loaded, code) {
+                vertical = Some(code.value());
+            }
         }
     }
     if let Some(code) = notdef {
@@ -183,6 +189,29 @@ fn font(document: &Document, part: u32, shown: &ShownFont, unmet: &mut Vec<Unmet
     if let Some(code) = width {
         found(FontRule::Widths(code));
     }
+    if let Some(code) = vertical {
+        found(FontRule::VerticalMetrics(code));
+    }
+}
+
+/// Whether the vertical displacement `font`'s `CIDFont` dictionary states for `code` disagrees with
+/// its embedded program's (ISO 14289-2 section 8.4.5.6; ADR 4823): where a composite font is
+/// rendered in vertical writing mode and its embedded program "contains information about vertical
+/// metrics of the glyphs, this information shall be consistent with the values of the DW2 and W2
+/// keys in the font descriptor dictionary".
+///
+/// `/DW2` and `/W2` are §9.7.4.3's entries of the `CIDFont` dictionary, which is where the clause's
+/// "font descriptor dictionary" can only mean. The program's information is `vmtx`'s advance
+/// height, compared with `w1`'s vertical component; the position vector is not compared, because
+/// the program does not state one — its vertical origin is derived from `VORG` or from a bearing
+/// and a glyph's bounds — and ISO 19005-4 section 6.2.10.5's same sentence is read the same way in
+/// `pdf-archive`. A program without `vmtx` states nothing and disagrees with nothing.
+fn vertical_disagreement(font: &pdf_font::LoadedFont, code: pdf_font::Code) -> bool {
+    let Some(program) = font.program_vertical_advance(code) else {
+        return false;
+    };
+    let ([_, stated], _) = font.vertical_metrics(code);
+    !consistent(stated, program)
 }
 
 /// Part 1 section 7.3's and part 2 section 8.2.5.28.2's `Figure`, which shall have an `/Alt` or an

@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 use pdf_syntax::{Document, Object, ObjectId};
 
 use super::{
-    Claim, FontRule, How, Settlement, TableBreach, Unmet, Unshown, check, settle_packet,
-    settle_update,
+    Claim, FontRule, HeaderBreach, How, Settlement, TableBreach, Unmet, Unshown, check,
+    settle_packet, settle_update,
 };
 use crate::xmp::{DC, PDFUAID, Xmp};
 
@@ -1127,6 +1127,114 @@ fn table_breaches(elements: &[(&str, &str, &[usize])], claim: &Claim) -> Vec<Tab
 const ROWS_2: &str = "/A << /O /Table /RowSpan 2 >>";
 const COLUMNS_2: &str = "/A << /O /Table /ColSpan 2 >>";
 
+/// The header breaches `check` finds of `elements` under `claim`.
+fn header_breaches(elements: &[(&str, &str, &[usize])], claim: &Claim) -> Vec<HeaderBreach> {
+    check(&structured_with(elements, ""), claim)
+        .into_iter()
+        .filter_map(|unmet| match unmet {
+            Unmet::TableHeaders { breach } => Some(breach),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A table of two rows: a corner `TH` and two column `TH`s, then a row `TH` and two `TD`s, each
+/// cell with the extra entries `cells` gives it in that order.
+fn headed_table(cells: [&'static str; 6]) -> Vec<(&'static str, &'static str, &'static [usize])> {
+    vec![
+        ("Document", "", &[1]),
+        ("Table", "", &[2, 6]),
+        ("TR", "", &[3, 4, 5]),
+        ("TH", cells[0], &[]),
+        ("TH", cells[1], &[]),
+        ("TH", cells[2], &[]),
+        ("TR", "", &[7, 8, 9]),
+        ("TH", cells[3], &[]),
+        ("TD", cells[4], &[]),
+        ("TD", cells[5], &[]),
+    ]
+}
+
+/// ISO 14289-2 section 8.2.5.26 asks a table's header cells be determined "as specified in ISO
+/// 32000-2:2020, 14.8.5.7", whose Table 384 makes `Scope` "one of the following: Row, Column, or
+/// Both". A table whose cells state nothing is determined by §14.8.5.7's assumptions, and one
+/// whose `TH` states a value outside the three is not (ADR 4822). Part 1 reads its own section 7.5.
+#[test]
+fn a_header_scope_outside_table_384_s_three_is_unmet_in_part_2() {
+    assert_eq!(header_breaches(&headed_table([""; 6]), &part_2()), []);
+    let scoped = headed_table([
+        "",
+        "/A << /O /Table /Scope /Column >>",
+        "",
+        "/A << /O /Table /Scope /Row >>",
+        "",
+        "",
+    ]);
+    assert_eq!(header_breaches(&scoped, &part_2()), []);
+    let sideways = headed_table(["", "/A << /O /Table /Scope /Sideways >>", "", "", "", ""]);
+    assert_eq!(
+        header_breaches(&sideways, &part_2()),
+        [HeaderBreach::ScopeUndefined]
+    );
+    assert_eq!(header_breaches(&sideways, &part_1()), []);
+}
+
+/// Table 384's `Headers`: each string "shall be the element identifier … for a TH structure
+/// element". A data cell naming the column and row headers by their `ID`s meets section 8.2.5.26;
+/// one naming an identifier no `TH` states names no header (ADR 4822).
+#[test]
+fn a_headers_entry_naming_no_header_cell_is_unmet_in_part_2() {
+    let named = |last: &'static str| {
+        headed_table([
+            "/ID (corner)",
+            "/ID (q1)",
+            "/ID (q2)",
+            "/ID (north)",
+            "/A << /O /Table /Headers [(north) (q1)] >>",
+            last,
+        ])
+    };
+    assert_eq!(
+        header_breaches(
+            &named("/A << /O /Table /Headers [(north) (q2)] >>"),
+            &part_2()
+        ),
+        []
+    );
+    assert_eq!(
+        header_breaches(
+            &named("/A << /O /Table /Headers [(north) (q3)] >>"),
+            &part_2()
+        ),
+        [HeaderBreach::NamesNoHeader]
+    );
+}
+
+/// Section 8.2.5.26: "the Headers attribute shall be present for all cells to which a header
+/// applies", which its NOTE 4 reads as "if the Headers attribute is used anywhere in the table, it
+/// is required for all cells in the table that have headers". A `TD` the search gives a header and
+/// that states no `Headers` beside one that does is unmet; the table whose data cells all state it
+/// meets it (ADR 4822).
+#[test]
+fn a_table_that_uses_headers_states_them_for_every_headed_data_cell() {
+    let ids = ["/ID (corner)", "/ID (q1)", "/ID (q2)", "/ID (north)"];
+    let first = "/A << /O /Table /Headers [(north) (q1)] >>";
+    let incomplete = headed_table([ids[0], ids[1], ids[2], ids[3], first, ""]);
+    assert_eq!(
+        header_breaches(&incomplete, &part_2()),
+        [HeaderBreach::HeadersIncomplete]
+    );
+    let complete = headed_table([
+        ids[0],
+        ids[1],
+        ids[2],
+        ids[3],
+        first,
+        "/A << /O /Table /Headers [(north) (q2)] >>",
+    ]);
+    assert_eq!(header_breaches(&complete, &part_2()), []);
+}
+
 /// ISO 32000-1 Table 349: a cell spanning two rows holds the first column of both, and the second
 /// row's one cell takes the second column — a grid of two by two, regular in part 2's sense.
 #[test]
@@ -1803,6 +1911,41 @@ fn an_annotation_states_the_contents_its_type_asks() {
     assert_eq!(
         annotation_rules(&annotated(marked, "Annot", "/Alt (Underlined)", &[])),
         rule("8.9.4.2", "Highlight")
+    );
+}
+
+/// Part 2 section 8.9.2.3: "When both RC and Contents entries are present, they shall be textually
+/// equivalent." A note whose rich text states its `/Contents` across two paragraphs, its white space
+/// laid out as chapter 27 of XFA 3.3 compresses it, meets it; one whose rich text says something
+/// else does not; and one with only an `/RC`, or a rich text string that is not well formed, is not
+/// compared (ADR 4824).
+#[test]
+fn a_markup_annotation_s_rich_text_is_its_contents() {
+    let note = |rich: &str, contents: &str| {
+        format!(
+            "/Subtype /Text /StructParent 1 {contents} /RC (<?xml version=\"1.0\"?><body \
+             xmlns=\"http://www.w3.org/1999/xhtml\"><p>{rich}</p></body>)"
+        )
+    };
+    let rules = |rich: &str, contents: &str| {
+        annotation_rules(&annotated(&note(rich, contents), "Annot", "", &[]))
+    };
+    assert_eq!(
+        rules(
+            "Check the  totals</p><p>before filing",
+            "/Contents (Check the totals\rbefore filing)"
+        ),
+        Vec::new()
+    );
+    assert_eq!(
+        rules("Check the totals", "/Contents (Ignore the totals)"),
+        rule("8.9.2.3", "Text")
+    );
+    assert_eq!(rules("Check the totals", ""), Vec::new());
+    assert_eq!(
+        rules("Check the <&totals", "/Contents (Ignore the totals)"),
+        Vec::new(),
+        "a rich text string that is not well formed says nothing this reading can name"
     );
 }
 

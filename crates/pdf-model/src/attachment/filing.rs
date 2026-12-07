@@ -237,6 +237,37 @@ pub fn file_specification(name: &[u8], stream: ObjectId, description: Option<&st
     Object::Dictionary(dict)
 }
 
+/// §7.11.3's file specification for a file a §12.5.6.15 file attachment annotation carries: what
+/// [`file_specification`] writes, with Table 43's `/AFRelationship`.
+///
+/// ISO 14289-2 section 8.9.2.4.10 says that where a file attachment annotation references a file
+/// specification dictionary, "the file specification dictionary shall include an `AFRelationship`
+/// entry".
+///
+/// The value is `Unspecified`, from Table 43's own row: "Unspecified shall be used when the
+/// relationship is not known or cannot be described using one of the other values". A person
+/// attaching a file to a page has said where it goes and not what it is to the page, and every
+/// other value is a claim about the file this program would be inventing. Writing it whatever the
+/// document claims is the construction that needs no reading of the claim: Table 43 makes the
+/// entry optional and its default is the same value, so a file that claims nothing reads exactly
+/// as it would without it. The viewer's attach and `pdf-transform attachments --to-page` both
+/// write a page's file through here (ADR 4821).
+#[must_use]
+pub fn annotated_file_specification(
+    name: &[u8],
+    stream: ObjectId,
+    description: Option<&str>,
+) -> Object {
+    let mut specification = file_specification(name, stream, description);
+    if let Object::Dictionary(dict) = &mut specification {
+        dict.insert(
+            Name::new(&b"AFRelationship"[..]),
+            Object::Name(Name::new(&b"Unspecified"[..])),
+        );
+    }
+    specification
+}
+
 /// The `/Desc` a file specification placed in the `EmbeddedFiles` name tree carries.
 ///
 /// ISO 32000-2 §7.11.3, Table 43, `/Desc`:
@@ -586,8 +617,8 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::{
-        Tree, default_rect, embedded_file_stream, file_attachment_annotation, file_specification,
-        rect_around, tree_root,
+        Tree, annotated_file_specification, default_rect, embedded_file_stream,
+        file_attachment_annotation, file_specification, rect_around, tree_root,
     };
     use pdf_syntax::{Object, ObjectId};
 
@@ -659,6 +690,30 @@ mod tests {
         assert!(
             annotation.get("AP").is_none(),
             "the icon is this tree's own artwork"
+        );
+    }
+
+    /// ISO 14289-2 section 8.9.2.4.10 asks `/AFRelationship` of the specification an annotation
+    /// references, and Table 43's "Unspecified shall be used when the relationship is not known";
+    /// the tree's own specification is left as Table 43 leaves it, optional.
+    #[test]
+    fn the_annotated_specification_states_an_unspecified_relationship() {
+        let relationship = |object: Object| {
+            let Object::Dictionary(spec) = object else {
+                panic!("a dictionary");
+            };
+            spec.get("AFRelationship")
+                .and_then(Object::as_name)
+                .map(|name| name.as_bytes().to_vec())
+        };
+        let stream = ObjectId::new(7, 0);
+        assert_eq!(
+            relationship(annotated_file_specification(b"notes.txt", stream, None)),
+            Some(b"Unspecified".to_vec())
+        );
+        assert_eq!(
+            relationship(file_specification(b"notes.txt", stream, None)),
+            None
         );
     }
 

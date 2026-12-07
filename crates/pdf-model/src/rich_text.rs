@@ -341,6 +341,21 @@ pub(crate) fn characters(markup: &str) -> Option<String> {
     markup::parse(markup, None, Character::root()).map(|rich| rich.text())
 }
 
+/// [`characters`], for a reader that must not name text the string may not state: `None` also
+/// where the reading kept something as written because the markup is not well formed (a reference
+/// no entity defines), which [`markup::parse_noting`] notes as `model/rich-text-malformed`. What
+/// ISO 14289-2 section 8.9.2.3 compares with `/Contents` (ADR 4824).
+pub(crate) fn well_formed_characters(markup: &str) -> Option<String> {
+    let (rich, repairs) = markup::parse_noting(markup, None, Character::root());
+    if repairs
+        .iter()
+        .any(|class| class.name == crate::repair::RICH_TEXT_MALFORMED.name)
+    {
+        return None;
+    }
+    rich.map(|rich| rich.text())
+}
+
 /// Plain characters as a rich text string with nothing but a default style: one paragraph per
 /// line, every character kept as it stands.
 ///

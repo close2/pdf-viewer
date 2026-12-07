@@ -495,23 +495,16 @@ fn specification_description<'a>(attaching: &Attaching<'a>) -> Option<&'a str> {
     }
 }
 
-/// §7.11.3's file specification for the file being attached.
-///
-/// ISO 14289-2 section 8.9.2.4.10 requires the file specification dictionary a file attachment
-/// annotation references to include `/AFRelationship`, and Table 43 says "Unspecified shall be
-/// used when the relationship is not known", which is all this program knows of it.
+/// §7.11.3's file specification for the file being attached; one a page's annotation references
+/// carries ISO 14289-2 section 8.9.2.4.10's `/AFRelationship`, through the one writer the viewer's
+/// attach uses too (ADR 4821).
 fn specification(attaching: &Attaching<'_>, key: &[u8], stream: ObjectId) -> Object {
-    let mut specification =
-        filing::file_specification(key, stream, specification_description(attaching));
-    if attaching.on_page.is_some()
-        && let Object::Dictionary(dict) = &mut specification
-    {
-        dict.insert(
-            pdf_syntax::Name::new(&b"AFRelationship"[..]),
-            Object::Name(pdf_syntax::Name::new(&b"Unspecified"[..])),
-        );
+    let description = specification_description(attaching);
+    if attaching.on_page.is_some() {
+        filing::annotated_file_specification(key, stream, description)
+    } else {
+        filing::file_specification(key, stream, description)
     }
-    specification
 }
 
 /// The next free object number, taken.

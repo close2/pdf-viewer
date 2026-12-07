@@ -923,7 +923,7 @@ pub(crate) fn rich_text_characters(markup: &str) -> RichTextCharacters {
 /// A window's text, not a document: `xmp.rs`'s own packet budget is 8 MiB and this is two orders
 /// below it because a popup a person reads is a paragraph or two. A larger one is left unread
 /// rather than truncated, so what a window shows is always the whole of something.
-const MAX_RICH_TEXT: usize = 64 << 10;
+pub(crate) const MAX_RICH_TEXT: usize = 64 << 10;
 
 /// How many paragraph breaks the text above may carry.
 ///

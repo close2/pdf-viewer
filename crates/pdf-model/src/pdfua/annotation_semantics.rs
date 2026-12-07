@@ -78,6 +78,11 @@ const MARKUP: &[&str] = &[
     "Projection",
 ];
 
+/// Whether `subtype` is one of [`MARKUP`]'s types, which part 2 section 8.9.2.3 lists.
+pub(crate) fn is_markup(subtype: &str) -> bool {
+    MARKUP.contains(&subtype)
+}
+
 /// One part 2 annotation as [`section_8_9`] reads it.
 pub(super) struct Placed<'a> {
     /// The annotation dictionary.
@@ -220,6 +225,52 @@ fn descriptions(
         "8.9.4.2",
         "states a /Contents that its element's /Alt does not repeat",
     );
+    breach(
+        is_markup(subtype) && rich_text_differs(document, placed.annot),
+        "8.9.2.3",
+        "states an /RC whose text is not its /Contents",
+    );
+}
+
+/// Whether a markup annotation's `/RC` and `/Contents` both stand and state different text (part
+/// 2 section 8.9.2.3, "When both RC and Contents entries are present, they shall be textually
+/// equivalent"; ADR 4824).
+///
+/// `/RC` is Table 172's "text string or text stream" holding rich text, which Table 172 reads as
+/// XFA 3.3 describes it, so its text is its characters as that specification's chapter 27 lays them
+/// out, which [`crate::rich_text::well_formed_characters`] reads; the two are equivalent where
+/// [`crate::rich_text::same_characters`] finds the same words in the same order, because the rich
+/// string's paragraphs and compressed spaces are what the plain text states as line ends and runs
+/// of spaces. A rich text string that is not well formed, or past the popup's
+/// [`crate::popup::MAX_RICH_TEXT`], has no text this reading can name, and is not compared: what it
+/// says is undecided rather than different.
+///
+/// One reading for the check and for the viewer's save, which asks it of what it adds
+/// ([`crate::pdfua::Unshown::RichTextNotContents`]).
+pub(crate) fn rich_text_differs(document: &Document, annot: &Dictionary) -> bool {
+    let Some(contents) = document
+        .get_key(annot, "Contents")
+        .as_string()
+        .map(<[u8]>::to_vec)
+    else {
+        return false;
+    };
+    let bytes = match document.get_key(annot, "RC") {
+        Object::String(bytes) => bytes.to_vec(),
+        Object::Stream(stream) => match document.decoded_stream_data(&stream) {
+            Some(bytes) => bytes.to_vec(),
+            None => return false,
+        },
+        _ => return false,
+    };
+    if bytes.len() > crate::popup::MAX_RICH_TEXT {
+        return false;
+    }
+    let Some(rich) = crate::rich_text::well_formed_characters(&pdf_syntax::text_string(&bytes))
+    else {
+        return false;
+    };
+    !crate::rich_text::same_characters(&rich, &pdf_syntax::text_string(&contents))
 }
 
 /// The section of 8.9.2.4.8, 8.9.2.4.12 and 8.9.2.4.19 that an annotation of `subtype` whose
