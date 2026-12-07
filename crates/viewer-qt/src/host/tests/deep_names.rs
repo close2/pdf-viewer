@@ -11,6 +11,7 @@
 
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use super::{Host, opened};
@@ -78,8 +79,12 @@ fn chain(levels: usize) -> Vec<u8> {
     bytes
 }
 
+/// A path no other test in this process writes: `cargo test` runs this module's tests as threads
+/// of one process, so the process id alone would let one test delete the fixture another is opening.
 fn temporary(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("pdf-viewer-qt-{name}-{}", std::process::id()))
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let own = NEXT.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("pdf-viewer-qt-{name}-{}-{own}", std::process::id()))
 }
 
 /// The process's high-water mark, from `/proc`.
