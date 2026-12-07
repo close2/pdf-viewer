@@ -241,6 +241,41 @@ impl Context<'_> {
         }
     }
 
+    /// The elements the mesh brushes in `command` add to its page — its own, its group's elements'
+    /// and its soft mask's — where the writer states them; the share of the page a page gives up
+    /// by drawing the command as its region instead (ADR 4878).
+    pub(crate) fn mesh_elements(&self, command: &Command) -> usize {
+        let masked = command
+            .mask()
+            .and_then(|mask| self.list.soft_mask(mask))
+            .map_or(0, |mask| {
+                mask.commands
+                    .iter()
+                    .map(|inner| self.mesh_elements(inner))
+                    .fold(0, usize::saturating_add)
+            });
+        let own = match command {
+            Command::Fill {
+                transform,
+                paint: Paint::Shading(shading),
+                ..
+            } if matches!(shading.kind.as_ref(), ShadingKind::Mesh { .. }) => {
+                markup::in_element_space(shading, *transform)
+                    .and_then(|placed| {
+                        super::gradient::brush(&placed, *transform, self.target.transform).ok()
+                    })
+                    .map_or(0, |brush| brush.elements)
+            }
+            Command::Group { commands, .. } => commands
+                .iter()
+                .map(|inner| self.mesh_elements(inner))
+                .fold(0, usize::saturating_add),
+            Command::Shaped { object, .. } => self.mesh_elements(object),
+            _ => 0,
+        };
+        own.saturating_add(masked)
+    }
+
     /// How many clip canvases the command's clip chain opens, its rectangles merged ([`links`]).
     fn clip_depth(&self, clip: Option<ClipId>) -> usize {
         links(self.list, self.target.transform, clip)

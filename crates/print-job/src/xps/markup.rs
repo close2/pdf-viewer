@@ -18,6 +18,9 @@ pub(crate) const LARGEST_COORDINATE: f32 = 1.0e12;
 /// ECMA-388 section 18.2's Table 18–1: "Total number of points in a geometry", 100 000.
 pub(crate) const MOST_POINTS: usize = 100_000;
 
+/// ECMA-388 section 18.2's Table 18–1: "Total number of elements per page", 1 000 000.
+pub(crate) const MOST_ELEMENTS: usize = 1_000_000;
+
 /// Why a piece of markup did not read as what the writer writes.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{what} does not read: {text:?}")]

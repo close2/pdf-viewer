@@ -434,10 +434,9 @@ fn a_repeated_image_is_encoded_once() {
 
 /// A line of glyphs filled with a shading pattern (§8.7.2: the pattern's space is fixed to the
 /// page, so every glyph's shading is the one field, placed in the list's space; ADR 4840),
-/// written as glyph runs whose `<Glyphs.Fill>` holds the gradient brush a `<Path>` takes — section
-/// 12.2: "The Fill property specifies the brush that fills a glyph. Any brush can be used." (ADR
-/// 4746). Every glyph goes into a run, the runs carry the line's text, and the page reads back
-/// within the level, for an axial and a radial shading alike.
+/// written as paths with the gradient brush a `<Path>` takes, beside glyph runs that state the text
+/// and paint nothing (ADR 4877). Every glyph goes into a run, the runs carry the line's text, and
+/// the page reads back within the level, for an axial and a radial shading alike.
 #[test]
 fn glyphs_filled_with_a_shading_pattern_are_runs_that_keep_their_text() {
     let mut outline = Path::new();
@@ -662,20 +661,71 @@ fn a_line_under_one_shading_pattern_is_one_run() {
     assert!(compared.keeps_every_mark(), "{compared:?}");
 }
 
-/// A glyph whose pattern sits a hundredth of a unit away — a field moved by about 0.02 device pixels
-/// at the fixture's 150 dpi — states another brush, is not a glyph of the run before it, and the
-/// line is three runs.
+/// ADR 4877: Windows' XPS print path keeps a run's text and drops a gradient brush in its
+/// `<Glyphs.Fill>` (CI run 47771875350 printed none of `pattern-text.pdf`'s 1 389 inked pixels), so
+/// a shaded glyph is painted by the `<Path>` a shaded fill is written as, and its run states the
+/// text alone: ECMA-388 section 12.1, "If the Fill property is not specified, the <Glyphs> element
+/// has no visible effect", while the element still "supports search and selection features in
+/// viewing consumers". The line keeps its text, every glyph is a path with its brush, and the page
+/// reads back within the level.
 #[test]
-fn a_glyph_under_a_moved_pattern_starts_its_own_run() {
+fn a_shaded_glyph_is_painted_by_its_path_and_its_run_states_the_text_unpainted() {
+    let placed = Transform::new(1.3, 0.2, -0.1, 1.1, 3.7, 5.1);
+    let (list, glyphs, text) = pattern_line(6, placed, None);
+    let written = written_with_glyphs(&list, &glyphs);
+    assert!(written.fallbacks.is_empty(), "{:?}", written.fallbacks);
+    assert_eq!(written.glyphs.in_runs, 6, "{:?}", written.glyphs);
+    let markup = page_markup(&written.package);
+    assert!(
+        !markup.contains("<Glyphs.Fill>"),
+        "no run is filled with a brush"
+    );
+    let runs: Vec<&str> = markup
+        .split("<Glyphs ")
+        .skip(1)
+        .map(|rest| rest.split_once("/>").map_or(rest, |(run, _)| run))
+        .collect();
+    assert_eq!(runs.len(), 1, "one run for the line");
+    assert!(
+        runs.iter()
+            .all(|run| !run.contains("Fill=") && !run.contains("Opacity=")),
+        "the run paints nothing: {runs:?}"
+    );
+    assert_eq!(
+        markup.matches("<Path.Fill><LinearGradientBrush").count(),
+        6,
+        "each glyph is a path filled with its brush"
+    );
+    let pages =
+        xps::read_pages(&written.package, &Limits::default()).expect("the package reads back");
+    let read_text: String = pages[0]
+        .glyphs
+        .iter()
+        .map(|glyph| glyph.text.as_str())
+        .collect();
+    assert_eq!(read_text, text);
+    let read = xps::read(&written.package, &Limits::default()).expect("the package reads");
+    let compared = check::read_back(&list, &read[0], target(&list)).expect("both draw");
+    assert!(compared.within_bound(), "{compared:?}");
+    assert!(compared.keeps_every_mark(), "{compared:?}");
+    assert!(compared.inked > 0, "the line drew something");
+}
+
+/// A glyph whose pattern sits a hundredth of a unit away — a field moved by about 0.02 device pixels
+/// at the fixture's 150 dpi — states another brush on its own path, and stays a glyph of the line's
+/// one run, which paints nothing and so carries no brush to differ by (ADR 4877).
+#[test]
+fn a_glyph_under_a_moved_pattern_stays_in_the_lines_run() {
     let placed = Transform::new(1.3, 0.2, -0.1, 1.1, 3.7, 5.1);
     let (list, glyphs, _) = pattern_line(6, placed, Some((3, 0.01)));
     let written = written_with_glyphs(&list, &glyphs);
     assert_eq!(written.glyphs.in_runs, 6, "{:?}", written.glyphs);
     let package = page_markup(&written.package);
+    assert_eq!(package.matches("<Glyphs ").count(), 1, "one run");
     assert_eq!(
-        package.matches("<Glyphs ").count(),
-        3,
-        "the moved glyph is a run of its own"
+        package.matches("<Path.Fill><LinearGradientBrush").count(),
+        6,
+        "each glyph's path states its brush"
     );
 }
 
@@ -700,8 +750,8 @@ fn assert_at(stated: (f32, f32), expected: (f32, f32)) {
 /// places it with the page's transform alone, and §8.7.2 fixes a pattern to the page's default space
 /// whatever transform is in force where it paints — while ECMA-388 section 13 defines a brush
 /// "relative to a coordinate space", the element's own, its `RenderTransform` included. So a path
-/// drawn under `T` states its brush at `T⁻¹` of the list's points, and a glyph run at its
-/// `RenderTransform`'s inverse of them. Check 3's read-back cannot see a brush moved by the
+/// drawn under `T` states its brush at `T⁻¹` of the list's points, a shaded glyph's path among them.
+/// Check 3's read-back cannot see a brush moved by the
 /// command's transform, because the reader undid what the writer did; the markup's numbers can.
 #[test]
 fn a_brush_is_stated_in_its_elements_space_from_the_lists_shading() {
@@ -721,8 +771,8 @@ fn a_brush_is_stated_in_its_elements_space_from_the_lists_shading() {
     let written = written(&[&list]);
     assert_at(start_point(&page_markup(&written.package)), (10.0, 15.0));
 
-    // A glyph of 24 at (40, 60): its run's `FontRenderingEmSize` is 32 and its `RenderTransform`
-    // `0.75,0,0,-0.75,40,60`, so the list's (30, 50) is the run's (-40/3, 40/3).
+    // A glyph of 24 at (40, 60) is painted by its path under that transform (ADR 4877), so the
+    // list's (30, 50) is the path's (-10/24, -10/24).
     let (mut list, glyphs, _) = pattern_line(1, Transform::IDENTITY, None);
     let Some(Command::Fill { path, paint, .. }) = list.commands().first().cloned() else {
         unreachable!("the line's one glyph");
@@ -753,6 +803,6 @@ fn a_brush_is_stated_in_its_elements_space_from_the_lists_shading() {
     assert_eq!(written.glyphs.in_runs, 1, "{:?}", written.glyphs);
     assert_at(
         start_point(&page_markup(&written.package)),
-        (-40.0 / 3.0, 40.0 / 3.0),
+        (-10.0 / 24.0, -10.0 / 24.0),
     );
 }

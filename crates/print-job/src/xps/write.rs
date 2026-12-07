@@ -45,7 +45,7 @@
 //! a state the oracle applies to everything (`classify::page_state`), is one raster of the page.
 //! Each is a [`Fallback`] in the answer, so the job's report names it (ADR 4427 point 2).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::hash::{Hash as _, Hasher as _};
 use std::sync::Arc;
@@ -57,7 +57,7 @@ use pdf_render::{
 
 use super::classify::{self, Construct, Link, Mitre};
 use super::figures;
-use super::markup::{colour, fill_rule_name, matrix, path_data};
+use super::markup::{MOST_ELEMENTS, colour, fill_rule_name, matrix, path_data};
 use super::names;
 use super::native::{self, ColourAsSrgb, ColoursSent, PageColours, ProfileParts};
 use super::passthrough::{ImageAsPng, ImagesPassed, Passed, Verdicts};
@@ -179,9 +179,6 @@ pub enum WriteError {
 /// individual page", 10 000.
 const MOST_RESOURCES: usize = 10_000;
 
-/// ECMA-388 section 18.2's Table 18–1: "Total number of elements per page", 1 000 000.
-const MOST_ELEMENTS: usize = 1_000_000;
-
 /// Writes `pages` as one XPS package with `ticket` as its job's `PrintTicket`, as `options` asks.
 ///
 /// # Errors
@@ -203,7 +200,7 @@ pub fn write(
     let marks: Vec<&[pdf_render::GlyphMark]> = pages.iter().map(|page| page.glyphs).collect();
     let (fonts, tables) = runs::collect(&marks);
     let mut glyphs = GlyphsAsPaths::default();
-    let mut fonts_used = std::collections::BTreeSet::new();
+    let mut fonts_used = BTreeSet::new();
     let mut verdicts = Verdicts::new(options.jpeg_passthrough);
     let mut passed = ImagesPassed::default();
     let mut profiles = ProfileParts::default();
@@ -355,7 +352,7 @@ fn sequence_parts(ticket: Ticket, document: String, page_tickets: &[String]) -> 
 fn fonts_parts(
     package: &mut Vec<(Entry, bool)>,
     fonts: Vec<(String, Vec<u8>)>,
-    used: &std::collections::BTreeSet<usize>,
+    used: &BTreeSet<usize>,
 ) {
     for (index, (name, bytes)) in fonts.into_iter().enumerate() {
         if used.contains(&index) {
@@ -393,7 +390,7 @@ fn page_ticket(
 /// The one member of `set`, or `None` where it has none or several: §14.11.5 selects one intent
 /// for a page, so a page names at most one device profile, and were it ever two, neither is the
 /// device's.
-fn the_one(set: &std::collections::BTreeSet<usize>) -> Option<usize> {
+fn the_one(set: &BTreeSet<usize>) -> Option<usize> {
     match set.len() {
         1 => set.first().copied(),
         _ => None,
@@ -671,13 +668,13 @@ struct WrittenPage {
     images: Vec<String>,
     fallbacks: Vec<Fallback>,
     /// The job's fonts its runs name.
-    fonts: std::collections::BTreeSet<usize>,
+    fonts: BTreeSet<usize>,
     in_runs: usize,
     as_paths: Vec<(GlyphAsPath, usize)>,
     as_jpeg: usize,
     as_png: Vec<(ImageAsPng, usize)>,
     /// The job's profile parts its colours name.
-    profiles: std::collections::BTreeSet<usize>,
+    profiles: BTreeSet<usize>,
     /// The profile part of the output intent its `DeviceCMYK` colours were written under, which
     /// its own `PrintTicket` names (ADR 4705).
     device_profile: Option<usize>,
@@ -732,15 +729,15 @@ struct PageWriter<'a> {
     table: PageGlyphs,
     font_parts: &'a [(String, Vec<u8>)],
     run: Option<Run>,
-    fonts: std::collections::BTreeSet<usize>,
+    fonts: BTreeSet<usize>,
     in_runs: usize,
     /// The job's profile parts, where it asked for native colour.
     profile_parts: Option<&'a mut ProfileParts>,
     colours: PageColours<'a>,
     /// The profile parts this page's colours name.
-    profiles: std::collections::BTreeSet<usize>,
+    profiles: BTreeSet<usize>,
     /// Of those, the ones a mark names as its output intent's (§14.11.5, ADR 4665).
-    device_profiles: std::collections::BTreeSet<usize>,
+    device_profiles: BTreeSet<usize>,
     native: usize,
     as_srgb: Vec<ColourAsSrgb>,
     /// How many enclosing scopes compose what is written in them: group canvases below an opacity
@@ -784,12 +781,12 @@ impl<'a> PageWriter<'a> {
             table,
             font_parts,
             run: None,
-            fonts: std::collections::BTreeSet::new(),
+            fonts: BTreeSet::new(),
             in_runs: 0,
             profile_parts,
             colours,
-            profiles: std::collections::BTreeSet::new(),
-            device_profiles: std::collections::BTreeSet::new(),
+            profiles: BTreeSet::new(),
+            device_profiles: BTreeSet::new(),
             native: 0,
             as_srgb: Vec::new(),
             composed: 0,
@@ -797,31 +794,16 @@ impl<'a> PageWriter<'a> {
         };
         let plan = match classify::page_state(page.list) {
             Some(construct) => Err(construct),
-            None => writer.plan(),
+            None => writer.plan(&BTreeSet::new()),
         };
         let refused = match plan {
-            Ok(plan) => (!writer.vector_page(&plan)?).then_some(Construct::PastTheLimits),
+            Ok(plan) => {
+                writer.vector_page_within_its_elements(&plan, (first_image, first_profile))?
+            }
             Err(construct) => Some(construct),
         };
         if let Some(construct) = refused {
-            writer.image_parts.truncate(first_image);
-            writer.images.clear();
-            writer.as_jpeg = 0;
-            writer.as_png.clear();
-            writer.fallbacks.clear();
-            writer.shared.clear();
-            writer.elements = 0;
-            writer.run = None;
-            writer.fonts.clear();
-            writer.in_runs = 0;
-            if let Some(parts) = writer.profile_parts.as_mut() {
-                parts.truncate(first_profile);
-            }
-            writer.profiles.clear();
-            writer.device_profiles.clear();
-            writer.native = 0;
-            writer.as_srgb.clear();
-            writer.out.clear();
+            writer.start_again((first_image, first_profile));
             writer.whole_page(construct)?;
         }
         let mut as_paths = tally(&writer.table.refused);
@@ -858,9 +840,87 @@ impl<'a> PageWriter<'a> {
         })
     }
 
+    /// Forgets everything the page's markup wrote, from the job's first image and profile parts of
+    /// this page on, so that it can be written again.
+    fn start_again(&mut self, (first_image, first_profile): (usize, usize)) {
+        self.image_parts.truncate(first_image);
+        self.images.clear();
+        self.as_jpeg = 0;
+        self.as_png.clear();
+        self.fallbacks.clear();
+        self.shared.clear();
+        self.elements = 0;
+        self.run = None;
+        self.fonts.clear();
+        self.in_runs = 0;
+        if let Some(parts) = self.profile_parts.as_mut() {
+            parts.truncate(first_profile);
+        }
+        self.profiles.clear();
+        self.device_profiles.clear();
+        self.native = 0;
+        self.as_srgb.clear();
+        self.out.clear();
+    }
+
+    /// Writes the page from `plan`, within section 18.2's Table 18–1 "Total number of elements per
+    /// page". Where the markup passes it and the page's meshes carry the excess, the largest meshes
+    /// become their regions, one by one, until the rest holds, and the page is written again (ADR
+    /// 4878): each mesh then keeps the markup the rest of its page leaves it. `Some` where the page
+    /// must be one raster: the page past the count without its meshes, or past half its area in
+    /// regions once they are given up.
+    fn vector_page_within_its_elements(
+        &mut self,
+        plan: &[Item],
+        first: (usize, usize),
+    ) -> Result<Option<Construct>, WriteError> {
+        // A page written twice reads its glyph table twice, and the first write takes from it.
+        let table = self.table.clone();
+        if self.vector_page(plan)? {
+            return Ok(None);
+        }
+        let context = classify::Context {
+            list: self.list,
+            target: self.target,
+        };
+        let mut meshes: Vec<(usize, usize)> = plan
+            .iter()
+            .filter_map(|item| match item {
+                Item::Vector(index) => self
+                    .list
+                    .commands()
+                    .get(*index)
+                    .map(|command| (context.mesh_elements(command), *index)),
+                Item::Region { .. } => None,
+            })
+            .filter(|(elements, _)| *elements > 0)
+            .collect();
+        meshes.sort_unstable_by(|a, b| b.cmp(a));
+        let mut left = self.elements;
+        let mut given_up = BTreeSet::new();
+        for (elements, index) in meshes {
+            if left <= MOST_ELEMENTS {
+                break;
+            }
+            given_up.insert(index);
+            left = left.saturating_sub(elements);
+        }
+        if given_up.is_empty() || left > MOST_ELEMENTS {
+            return Ok(Some(Construct::PastTheLimits));
+        }
+        let plan = match self.plan(&given_up) {
+            Ok(plan) => plan,
+            Err(construct) => return Ok(Some(construct)),
+        };
+        self.start_again(first);
+        self.table = table;
+        Ok((!self.vector_page(&plan)?).then_some(Construct::PastTheLimits))
+    }
+
     /// The top-level commands as vectors and regions, or the construct that makes the whole page
-    /// one raster because its regions cover more than half of it (ADR 4427 point 1).
-    fn plan(&self) -> Result<Vec<Item>, Construct> {
+    /// one raster because its regions cover more than half of it (ADR 4427 point 1). Each command
+    /// `given_up` names is a mesh's region (ADR 4878).
+    fn plan(&self, given_up: &BTreeSet<usize>) -> Result<Vec<Item>, Construct> {
         let context = classify::Context {
             list: self.list,
             target: self.target,
@@ -868,7 +928,12 @@ impl<'a> PageWriter<'a> {
         let mut plan: Vec<Item> = Vec::new();
         let mut covered = 0_u64;
         for (index, command) in self.list.commands().iter().enumerate() {
-            let Some(construct) = context.fallback(command, 1) else {
+            let found = if given_up.contains(&index) {
+                Some(Construct::Shading)
+            } else {
+                context.fallback(command, 1)
+            };
+            let Some(construct) = found else {
                 plan.push(Item::Vector(index));
                 continue;
             };
@@ -1158,8 +1223,8 @@ impl<'a> PageWriter<'a> {
         let glyph = self.table.glyph_of(command, false);
         if let Some(glyph) = glyph.as_ref()
             && stack.as_slice() == chain.as_slice()
-            && let Some(space) = self.run.as_ref().and_then(Run::space)
-            && let Some((fill, alpha, colour)) = self.run_fill(command, space)
+            && self.run.is_some()
+            && let Some((fill, alpha, colour)) = self.run_fill(command)
         {
             let scale = f64::from(self.target.transform.max_stretch());
             if let Some(run) = self.run.as_mut()
@@ -1168,6 +1233,9 @@ impl<'a> PageWriter<'a> {
                     .is_ok()
             {
                 self.note_colour(colour);
+                if fill == RunFill::Unpainted {
+                    self.element(command)?;
+                }
                 return Ok(());
             }
         }
@@ -1184,13 +1252,18 @@ impl<'a> PageWriter<'a> {
         }
         if let Some(glyph) = glyph
             && let Command::Fill { transform, .. } = command
-            && let Some((_, space)) = runs::run_space(*transform)
-            && let Some((fill, alpha, colour)) = self.run_fill(command, space)
-            && let Some(run) = Run::start(glyph, command, fill, alpha)
+            && runs::run_space(*transform).is_some()
+            && let Some((fill, alpha, colour)) = self.run_fill(command)
         {
-            self.note_colour(colour);
-            self.run = Some(run);
-            return Ok(());
+            let painted_by_path = fill == RunFill::Unpainted;
+            if let Some(run) = Run::start(glyph, command, fill, alpha) {
+                self.note_colour(colour);
+                self.run = Some(run);
+                if painted_by_path {
+                    self.element(command)?;
+                }
+                return Ok(());
+            }
         }
         if let Command::Group {
             commands,
@@ -1254,10 +1327,7 @@ impl<'a> PageWriter<'a> {
         };
         let reference = names::reference(&self.part_name(), part);
         self.out.push_str(&run.markup(&reference));
-        self.elements = self
-            .elements
-            .saturating_add(1)
-            .saturating_add(run.brush_elements());
+        self.elements = self.elements.saturating_add(1);
         self.in_runs = self.in_runs.saturating_add(run.len());
         self.fonts.insert(run.font());
     }
@@ -1526,12 +1596,12 @@ impl<'a> PageWriter<'a> {
         }
     }
 
-    /// How a glyph fill `command` is stated as the fill of a run drawn in `space`
-    /// ([`runs::run_space`]): a solid colour as [`PageWriter::paint_text`] writes it, with what the
-    /// report counts of it; a shading as the brush a `<Path>` takes (ADR 4509), moved into the
-    /// run's space, since section 12.2 lets a run take any brush (ADR 4746). Beside each, the
-    /// run's `Opacity`. `None` where the shading has no brush, and the glyph stays a path.
-    fn run_fill(&mut self, command: &Command, space: Transform) -> Option<(RunFill, f32, Decided)> {
+    /// How a glyph fill `command` is stated as the fill of a run: a solid colour as
+    /// [`PageWriter::paint_text`] writes it, with what the report counts of it, and the run's
+    /// `Opacity`; a shading as no fill at all, the glyph painted by the `<Path>` the classification
+    /// admitted it as, with its brush (ADR 4877). `None` for any other paint, and the glyph stays a
+    /// path.
+    fn run_fill(&mut self, command: &Command) -> Option<(RunFill, f32, Decided)> {
         let Command::Fill { paint, .. } = command else {
             return None;
         };
@@ -1540,21 +1610,10 @@ impl<'a> PageWriter<'a> {
                 let (fill, decided) = self.paint_text(command, true);
                 Some((RunFill::Colour(fill), color.a, decided))
             }
-            Paint::Shading(shading) => {
-                // The shading is placed in the list's space, whatever the glyph's transform; the
-                // brush is stated in the run's, the field seen from the run's `RenderTransform`
-                // (ADR 4840). Every glyph of one pattern therefore states one brush to the byte.
-                let moved = super::markup::in_element_space(shading, space)?;
-                let brush = super::gradient::brush(&moved, space, self.target.transform).ok()?;
-                Some((
-                    RunFill::Brush {
-                        markup: brush.markup,
-                        elements: brush.elements,
-                    },
-                    brush.alpha,
-                    None,
-                ))
-            }
+            // Windows' XPS print path printed a run's text and none of its gradient brush (CI run
+            // 47771875350), while the path the same brush fills prints; a run with no `Fill` has
+            // "no visible effect" (section 12.1) and keeps the text for search and selection.
+            Paint::Shading(_) => Some((RunFill::Unpainted, 1.0, None)),
             _ => None,
         }
     }

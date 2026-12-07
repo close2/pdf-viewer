@@ -268,14 +268,14 @@ fn a_mesh_shading_prints_as_brushes_and_no_region() {
 /// `ICCBased` colour, where glyph `a`'s one fill is a glyph a run carries (ADR 4570) and so is kept
 /// in sRGB, while `b`'s two fills are `<Path>` elements and keep the profile; and a line filled with
 /// a shading pattern, which is no marked colour at all, so nothing goes under a profile and the
-/// writer keeps nothing back, while its runs take the gradient brush section 12.2 lets a run take
-/// (ADR 4746). Each is written, with the text its runs carry.
+/// writer keeps nothing back, while its glyphs are paths with the gradient brush beside runs that
+/// carry the text and paint nothing (ADR 4877). Each is written, with the text its runs carry.
 #[test]
 fn a_type3_line_keeps_its_profile_and_a_pattern_line_sends_none() {
     for (name, bytes, line_text, expected) in [
         // "aab": the two `a`s in a run, which carries their text, `b`'s two fills as paths.
         ("Type 3", fixtures::type3_iccbased(), "aa", (2, 2)),
-        // A pattern's gradient is a brush a run takes, so the whole line is text.
+        // A pattern's glyphs are paths with their brush, and one unpainted run carries the line.
         (
             "pattern",
             fixtures::pattern_text(),

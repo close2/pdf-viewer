@@ -776,7 +776,7 @@ impl<'a> PageReader<'a> {
         }
         let render = parse_matrix(element.required("RenderTransform")?)?;
         let opacity = element.attribute("Opacity").map_or(Ok(1.0), number)?;
-        let paint = self.run_paint(element, render, opacity)?;
+        let paint = self.run_paint(element, opacity)?;
         let unicode: Vec<u16> = element
             .attribute("UnicodeString")
             .map_or("", |text| text.strip_prefix("{}").unwrap_or(text))
@@ -812,13 +812,13 @@ impl<'a> PageReader<'a> {
             let transform = glyph_transform(render, em, along);
             let centre = centre_of(outline, transform);
             self.glyphs.push(ReadGlyph { text, centre });
-            if !outline.commands().is_empty() {
+            if let Some(paint) = paint.as_ref()
+                && !outline.commands().is_empty()
+            {
                 out.push(Command::Fill {
                     path: Arc::clone(outline),
                     transform,
                     fill_rule: FillRule::NonZero,
-                    // A run's brush is read into the list's space, which is where every glyph's
-                    // shading is placed whatever the glyph's transform (ADR 4840).
                     paint: paint.clone(),
                     clip,
                     mask: None,
@@ -844,31 +844,21 @@ impl<'a> PageReader<'a> {
         Ok(())
     }
 
-    /// A run's paint as its markup states it, in the run's own space `render`: a colour in the
-    /// `Fill` attribute, or a gradient or mesh brush in the `<Glyphs.Fill>` property element, which
-    /// every glyph's fill takes as it is, since it is read into the list's space (ADRs 4746, 4840).
-    fn run_paint(
-        &self,
-        element: &Element,
-        render: Transform,
-        opacity: f32,
-    ) -> Result<Paint, ReadError> {
-        if let Some(colour) = element.attribute("Fill") {
-            return Ok(Paint::Solid(self.colour(colour, opacity)?));
+    /// A run's paint as its markup states it: a colour in the `Fill` attribute, or none where the
+    /// run states its text alone and its glyphs are painted by the paths written beside it, since
+    /// section 12.1 gives a run with no `Fill` "no visible effect" (ADR 4877).
+    fn run_paint(&self, element: &Element, opacity: f32) -> Result<Option<Paint>, ReadError> {
+        if element.child("Glyphs.Fill").is_some() {
+            return Err(ReadError::Unexpected(
+                "a run filled with a brush, which the writer paints as paths".to_owned(),
+            ));
         }
-        let fill = element
-            .child("Glyphs.Fill")
-            .ok_or_else(|| ReadError::Unexpected("a run with no fill".to_owned()))?;
-        let shading = match gradient(fill, render, opacity)? {
-            Some(shading) => shading,
-            None => self.mesh(fill, render, opacity)?.ok_or_else(|| {
-                ReadError::Unexpected("a run with a brush the writer does not make".to_owned())
-            })?,
-        };
-        Ok(Paint::Shading(Arc::new(shading)))
+        element
+            .attribute("Fill")
+            .map(|colour| Ok(Paint::Solid(self.colour(colour, opacity)?)))
+            .transpose()
     }
 
-    /// A canvas's `OpacityMask`, read into the list's mask table, and the canvas's other children.
     fn split_mask<'e>(
         &mut self,
         element: &'e Element,
@@ -1237,20 +1227,25 @@ fn brush_corners(
     };
     let span = Point::new(end.x - start.x, end.y - start.y);
     let length = span.x.mul_add(span.x, span.y * span.y);
-    let offsets: Vec<f32> = points
+    let placed: Vec<Point> = points.iter().map(|point| transform.apply(*point)).collect();
+    let offsets: Vec<f32> = placed
         .iter()
-        .map(|point| {
-            let at = transform.apply(*point);
-            (at.x - start.x).mul_add(span.x, (at.y - start.y) * span.y) / length
-        })
+        .map(|at| (at.x - start.x).mul_add(span.x, (at.y - start.y) * span.y) / length)
         .collect();
     // A corner within a ten-thousandth of the brush's ends is on it: the writer placed
     // it there, a band's corners on the brush's very ends, and the arithmetic above is
     // single precision over a band whose length may be thousands of units. The colour
-    // a ten-thousandth moves is under a two-hundredth of a level.
+    // a ten-thousandth moves is under a two-hundredth of a level. A band a fraction of a
+    // unit long, in a triangle's corner, is held to its points' own rounding instead: a
+    // few units in the last place of its largest coordinate, over its length (ADR 4878).
+    let largest = placed
+        .iter()
+        .chain([start, end])
+        .fold(0.0_f32, |most, at| most.max(at.x.abs()).max(at.y.abs()));
+    let slack = (8.0 * f32::EPSILON * largest / length.sqrt()).max(1.0e-4);
     let within = offsets
         .iter()
-        .all(|offset| (-1.0e-4..=1.0 + 1.0e-4).contains(offset));
+        .all(|offset| (-slack..=1.0 + slack).contains(offset));
     let ends = matches!(ramp.stops.as_ref(), [first, last] if first.at <= 0.0 && last.at >= 1.0);
     if within && ends {
         Ok(offsets

@@ -68,8 +68,8 @@ pub(crate) const MOST_STOPS: usize = 100;
 /// A gradient brush as markup, and the alpha the element it fills carries as `Opacity`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Brush {
-    /// The brush element, which the writer puts in the `<Path.Fill>` or `<Glyphs.Fill>` property
-    /// element of what it fills.
+    /// The brush element, which the writer puts in the `<Path.Fill>` property element of the path it
+    /// fills.
     pub(crate) markup: String,
     /// The ramp's one alpha.
     pub(crate) alpha: f32,

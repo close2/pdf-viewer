@@ -352,6 +352,102 @@ fn a_mesh_whose_alpha_varies_is_a_named_region() {
     assert_eq!(regions(&list), [Construct::Shading]);
 }
 
+/// A mesh of `columns` by `rows` cells over `(x0, x1)` by 0 to 100, each cell two triangles whose
+/// corners are the primaries in turn: every triangle's colours lie on no line, so each is bands
+/// (ADR 4846).
+fn primaries_grid(columns: u16, rows: u16, (x0, x1): (f32, f32)) -> Vec<Triangle> {
+    let primaries = [
+        Color::rgb(1.0, 0.0, 0.0),
+        Color::rgb(0.0, 1.0, 0.0),
+        Color::rgb(0.0, 0.0, 1.0),
+    ];
+    let width = (x1 - x0) / f32::from(columns);
+    let height = 100.0 / f32::from(rows);
+    let mut triangles = Vec::new();
+    for row in 0..rows {
+        for column in 0..columns {
+            let left = f32::from(column).mul_add(width, x0);
+            let bottom = f32::from(row) * height;
+            let [a, b, c, d] = [
+                Point::new(left, bottom),
+                Point::new(left + width, bottom),
+                Point::new(left + width, bottom + height),
+                Point::new(left, bottom + height),
+            ];
+            let turn = usize::from(row.wrapping_add(column) % 3);
+            let colour = |k: usize| primaries[k.wrapping_add(turn) % 3];
+            triangles.push(Triangle {
+                points: [a, b, c],
+                corners: Corners::Colours([colour(0), colour(1), colour(2)]),
+            });
+            triangles.push(Triangle {
+                points: [a, c, d],
+                corners: Corners::Colours([colour(0), colour(2), colour(1)]),
+            });
+        }
+    }
+    triangles
+}
+
+/// ADR 4878: a mesh is markup while the page holds section 18.2's Table 18–1 "Total number of
+/// elements per page", 1 000 000, and no tenth of it is asked of one mesh. Forty triangles of
+/// primaries are bands of some 200 000 elements, a page of markup, and no region.
+#[test]
+fn a_mesh_past_a_tenth_of_the_pages_elements_is_bands_while_the_page_holds() {
+    let mut list = page();
+    list.push(fill(
+        mesh(
+            &primaries_grid(5, 4, (0.0, 200.0)),
+            None,
+            Transform::IDENTITY,
+        ),
+        Transform::IDENTITY,
+    ));
+    exact(&list);
+}
+
+/// ADR 4878: where the page's meshes together pass the page's 1 000 000 elements and the rest of
+/// the page does not, the largest mesh is its region and the others stay bands; the page is not one
+/// raster. A hundred and twenty triangles of primaries are some 770 000 elements, sixty some
+/// 385 000: each holds a page alone, and the two do not.
+#[test]
+fn meshes_past_the_page_together_give_up_the_largest_as_its_region() {
+    let mut list = page();
+    for (columns, rows, (x0, x1)) in [(5, 12, (0.0, 90.0)), (5, 6, (90.0, 200.0))] {
+        list.push(Command::Fill {
+            path: Arc::new(rectangle(x0, 0.0, x1, 100.0)),
+            transform: Transform::IDENTITY,
+            fill_rule: FillRule::NonZero,
+            paint: mesh(
+                &primaries_grid(columns, rows, (x0, x1)),
+                None,
+                Transform::IDENTITY,
+            ),
+            clip: None,
+            mask: None,
+            blend: BlendMode::Normal,
+        });
+    }
+    let (written, compared) = round_trip(&list);
+    assert!(compared.within_bound(), "{compared:?}");
+    let named: Vec<(Construct, bool)> = written
+        .fallbacks
+        .iter()
+        .map(|region| (region.construct, region.whole_page))
+        .collect();
+    assert_eq!(
+        named,
+        [(Construct::Shading, false)],
+        "{:?}",
+        written.fallbacks
+    );
+    assert!(
+        written.fallbacks[0].rect.max.x <= 91.0,
+        "the larger mesh is the region: {:?}",
+        written.fallbacks
+    );
+}
+
 /// §8.7.4.5.7's patch, flat and parametric: tessellated at the job's pixels as the oracle
 /// tessellates it (ADR 4703), each triangle then a linear brush exactly.
 #[test]

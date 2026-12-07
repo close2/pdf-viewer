@@ -303,44 +303,56 @@ So the writer maps one display list, and every construct below is a list constru
 - **fallback**: drawn by `render-cpu` at the job's resolution and placed as a PNG image, for that
   element or region only, and named in the report.
 
+The table states what the writer does (`print_job::xps`; review 2584 read it row by row). A
+*region* is `Construct`'s name for the fallback, which the job's report gives beside it.
+
 | list construct (ISO 32000-2) | XPS (ECMA-388) | kind | ADR | v3 queue (XGC) |
 |---|---|---|---|---|
-| fill, nonzero and even-odd (§8.5.3.3) | `<Path>` with `FillRule` NonZero/EvenOdd (section 11.2), `PolyBezierSegment` for cubics (section 19.49) | exact | 4421 | GDI path, vector |
-| clip (§8.5.4) and text clip (§9.3.6, modes 4–7) | `Clip` geometry on a `<Canvas>` or element (section 14.3), nested | exact to depth 16 (section 18.2's nesting limit); deeper is fallback | 4423 | GDI clip region, vector |
-| stroke width, caps, dashes (§8.4.3.2, §8.4.3.3, §8.4.3.6) | `StrokeThickness` in the effective space (section 19.39), caps Flat/Round/Square, `StrokeDashArray` and `StrokeDashOffset` divided by the width | exact | 4423 | GDI pen, vector |
-| zero-width line (§8.4.3.2) | a path in page space whose thickness is one device pixel at the job's resolution | constructed | 4423 | vector |
-| miter limit (§8.4.3.5) | ECMA-388 section 18.6.7.3 *clips* a miter at limit × half the thickness; §8.4.3.5 converts it to a bevel. `StrokeMiterLimit` = the PDF limit where no join exceeds it, `Bevel` where every join does, and the oracle's stroke outline filled where both occur | constructed | 4423 | vector |
-| solid colour (§8.6) | 8-bit sRGB `#AARRGGBB` (section 15.2), the oracle's RGBA quantised as `render-cpu` quantises it | exact to the oracle | 4426 | GDI colour |
-| image, any filter (§8.9) | `ImageBrush` over a PNG part (section 9.1.5.2) of the decoded samples, alpha included, at native resolution capped at the job's | exact up to the consumer's resampling | 4426 | bitmap; **uncompressed in the EMF** |
-| image, `/Interpolate false`, magnified (§8.9.5.3) | the PNG enlarged by a whole factor, nearest-neighbour, until a sample covers at most one device pixel | constructed | 4426 | bitmap, uncompressed |
-| glyphs, fill (§9.3.6 mode 0) | `<Glyphs>` (section 12) over a font rebuilt from the oracle's outlines (section 9.1.7, obfuscated by section 9.1.7.3), `Indices` advances unrounded (section 12.1.3), `UnicodeString` from the text layer | constructed | 4422 | `ExtTextOut` with the embedded font, or paths |
-| glyphs, stroke and fill-and-stroke (modes 1, 2, 5, 6) | the glyph's outline as a `<Path>` stroke over the `<Glyphs>` fill | constructed | 4422 | vector |
-| Type 3 glyphs (§9.6.4) | the commands the glyph procedure drew, in a `<Canvas>` | exact, by recursion | 4422 | as their contents |
-| axial shading (§8.7.4.5.3) | `LinearGradientBrush` (section 13.5), `SpreadMethod` Pad, the ramp re-stopped to at most 100 stops (section 18.2) within 1/255 per channel; no `Extend` is a clip to the band | constructed; fallback if 100 stops cannot meet the bound | 4424 | XGC's gradient, **may be banded into bitmaps** |
-| radial shading (§8.7.4.5.4) | `RadialGradientBrush` (section 13.6). Section 18.3.3's ellipses start at radius 0 at `GradientOrigin`, so `r0 = 0` maps exactly and `r0 > 0` is the sub-range of the cone extended back to radius 0, with transparent stops below it | constructed; equal radii and different centres is fallback | 4424 | as axial |
-| function-based and sampled shadings (§8.7.4.5.2) | — | fallback, the element | 4424 | bitmap |
-| meshes (§8.7.4.5.5–8) | flat-coloured triangles as paths, subdivided until neighbours differ by at most 1/255, while the count stays under a per-element bound | constructed under the bound, else fallback | 4424 | vector or bitmap |
+| fill, nonzero and even-odd (§8.5.3.3) | `<Path>` with `FillRule` NonZero/EvenOdd (section 11.2), `PolyBezierSegment` for cubics (section 19.49); a subpath that collapses under the job's pixels is the marks §10.7.4 paints, and no segment of no length is stated | exact; constructed where a subpath collapses | 4421, 4781, 4809 | GDI path, vector |
+| clip (§8.5.4) and text clip (§9.3.6, modes 4–7) | `Clip` geometry on a `<Canvas>` per link of the clip chain (section 14.3), a run of nested rectangles one canvas | exact to depth 16 (section 18.2's nesting limit); deeper is the region `NestedTooDeep` | 4423, 4472 | GDI clip region, vector |
+| stroke width, caps, joins, dashes (§8.4.3.2 to §8.4.3.6) | `StrokeThickness` in the effective space (section 19.39), caps Flat/Round/Square, `StrokeDashArray` and `StrokeDashOffset` divided by the width | exact; a dash array that draws no dash is `DegenerateDashes`, a dash past ±10¹² in thicknesses `PastTheLimits` | 4423, 4805 | GDI pen, vector |
+| zero-width line, or a line thinner than a device pixel (§8.4.3.2) | — | region `ThinnestLine`; ADR 4423 point 3's one-pixel path is not built | 4423 | vector |
+| miter limit (§8.4.3.5) | ECMA-388 section 18.6.7.3 *clips* a miter at limit × half the thickness; §8.4.3.5 converts it to a bevel. `StrokeMiterLimit` = the PDF limit where no join exceeds it, `Bevel` where every join does | exact for those two; mixed joins are region `MitreLimit` (ADR 4423 point 2's outline is not built) | 4423, 4810 | vector |
+| stroke adjustment (§10.7.5) | — | region `StrokeAdjustment` | 4423 | — |
+| solid colour (§8.6) | 8-bit sRGB `#AARRGGBB` (section 15.2), the oracle's RGBA quantised as `render-cpu` quantises it; under `--native-colour`, a marked `ICCBased` or `DeviceCMYK` colour nothing composes as `ContextColor` under its own profile, a page under its output intent naming the intent's profile in its `PrintTicket`; a glyph run's colour stays sRGB | exact to the oracle | 4426, 4625–4627, 4705, 4725 | GDI colour |
+| image, any filter (§8.9) | `ImageBrush` over a PNG part (section 9.1.5.2) of the decoded samples, alpha included, the oracle's reduction where finer than the job; where asked, the document's own JPEG once the sandbox decoded it to the oracle's samples | exact up to the consumer's resampling | 4426, 4471, 4493 | bitmap; **uncompressed in the EMF** |
+| image the oracle draws by pixel centres (§8.9.5.3 `/Interpolate false`, §10.7.4) | the pixels the oracle draws, at whole job pixels, under the image's square as a clip | constructed | 4470 | bitmap, uncompressed |
+| image on the device's grid (§11.6.5.2) | — | region `DeviceGridImage` | 4425 | — |
+| glyphs, fill in a solid colour (§9.3.6 mode 0) | `<Glyphs>` (section 12) over a font rebuilt from the oracle's outlines (section 9.1.7, obfuscated by section 9.1.7.3), `Indices` advances unrounded (section 12.1.3), `UnicodeString` from the text layer, at most 5 000 glyphs a run; a glyph the font cannot carry stays a path, counted by reason | constructed | 4422, 4477–4480, 4784, 4838 | `ExtTextOut` with the embedded font, or paths |
+| glyphs, fill with a shading pattern | each glyph the `<Path>` its fill is, with the path's brush, beside a run with no `Fill` that carries the text (section 12.1: "no visible effect") | constructed | 4877 | vector |
+| glyphs, fill with a tiling pattern | the tiles under the glyph's clip, as commands; no run | exact, by recursion; the text is not carried | 4837 | as their contents |
+| glyphs, stroke and fill-and-stroke (modes 1, 2, 5, 6) | the stroke a `<Path>` pen over the run's fill | constructed | 4422 | vector |
+| Type 3 glyphs (§9.6.4) | the commands the glyph procedure drew, as elements; a glyph of one fill is a glyph of a run | exact, by recursion | 4422, 4570 | as their contents |
+| axial shading (§8.7.4.5.3) | `LinearGradientBrush` (section 13.5), `SpreadMethod` Pad, the ramp re-stopped to at most 100 stops (section 18.2) within a quarter level a channel; an end `/Extend` does not extend is a transparent stop at its offset | constructed; region `GradientStops` where 100 stops cannot meet the bound | 4509, 4840 | XGC's gradient, **may be banded into bitmaps** |
+| radial shading (§8.7.4.5.4) | `RadialGradientBrush` (section 13.6). Section 18.3.3's ellipses start at radius 0 at `GradientOrigin`, so a family whose circles nest is extended back to its apex, with transparent stops below its first circle | constructed; a cone, or equal radii, is region `Shading` | 4509, 4840 | as axial |
+| function-based shading (§8.7.4.5.2) | — | region `Shading` | 4701, 4847 | bitmap |
+| meshes (§8.7.4.5.5–8) | a `VisualBrush` whose canvas is aliased (section 10.2) of triangles, each a linear gradient brush where its colours vary along one direction, patches tessellated at the job's pixels as the oracle tessellates them, a three-coloured triangle as bands within a quarter level; within Table 18–1's 1 000 000 elements a page, the page's largest meshes its regions where together they pass it | constructed; region `Shading` past the page's count or where the alpha varies | 4702–4704, 4845, 4846, 4848, 4878 | vector or bitmap |
+| a shading as a stroke's paint, or with `/Background` or `/AntiAlias` | — | region `Shading` | 4424, 4509 | bitmap |
 | tiling patterns (§8.7.3) | the cells the interpreter replayed, as commands | exact, by recursion | 4421 | as their contents |
-| constant alpha `CA`, `ca` (§11.6.4.4) | `Opacity` (section 14.1) on the element; on a filled-and-stroked path, the temporary canvas of section 18.5 rule 5 | exact | 4425 | **flattened algebraically or into bitmaps** |
-| isolated, non-knockout group, `Normal` (§11.4.5) | `<Canvas>` with `Opacity` (section 18.5 rule 6) | exact | 4425 | as constant alpha |
-| non-isolated group whose contents are all `Normal` (§11.4.5) | the same canvas: with B(cb, cs) = cs, compositing is associative, so §11.4.4's backdrop removal and re-composition gives the sequential composite | constructed | 4425 | as constant alpha |
+| constant alpha `CA`, `ca` (§11.6.4.4) | `Opacity` (section 14.1) on the element | exact | 4425 | **flattened algebraically or into bitmaps** |
+| isolated, non-knockout group, `Normal` (§11.4.5) | `<Canvas>` with `Opacity` (section 18.5 rule 6), written even at 1 | exact; a clipped group whose alpha is shape with an element outside its clip is region `AlphaIsShapeClipped` | 4425, 4450, 4469 | as constant alpha |
+| non-isolated group (§11.4.5) | — | region `NonIsolatedGroup`; ADR 4425 point 2's construction for an all-`Normal` group is not built | 4425 | as constant alpha |
 | alpha soft mask (§11.6.5.1, `/S /Alpha`) without `/TR` | `OpacityMask` with a `VisualBrush` of the mask's commands (sections 13.8, 14.5): "the per-pixel opacity ... is determined by the alpha channel" | exact | 4425 | bitmap mask |
-| luminosity soft mask, or any mask with `/TR` (§11.6.5.1) | `OpacityMask` with an `ImageBrush` whose alpha is the oracle's mask values at the job's resolution; the masked content stays vector | constructed (the mask is a raster) | 4425 | bitmap |
-| blend modes other than `Normal`/`Compatible` (§11.3.5) | — (section 18.5 has none) | fallback, the region the group covers, with its backdrop | 4425 | — |
-| knockout groups (§11.4.6), knockout shapes | — | fallback, the region | 4425 | — |
-| a group with its own blending colour space (`/CS` not RGB, §11.3.4 and §11.6.6) | — | fallback, the region | 4425 | — |
-| overprint (§11.7.4), carried as the list's `Overprint` mode | — | fallback, the region | 4425 | — |
-| transfer functions (§10.5), applied by the oracle after compositing | applied to each colour, stop and image sample before writing, where every mark that carries one is opaque and nothing transparent touches it | constructed under that condition, else fallback, the page | 4426 | as the marks |
+| luminosity soft mask, or any mask with `/TR` (§11.6.5.1) | — | region `MaskNotAlpha`; ADR 4425 point 3's `ImageBrush` mask is not built | 4425 | bitmap |
+| blend modes other than `Normal`/`Compatible` (§11.3.5) | — (section 18.5 has none) | region `BlendMode`, with its backdrop | 4425 | — |
+| knockout groups (§11.4.6) | — | region `Knockout`; a knockout shape outside one is drawn as its object | 4425 | — |
+| a group with its own blending colour space (`/CS` not RGB, §11.3.4 and §11.6.6) | — | region `BlendingSpace`; a page's own blending space is the whole page | 4425 | — |
+| overprint (§11.7.4), carried as the list's `Overprint` mode | — | region `Overprint`; a page whose list overprints is the whole page | 4425 | — |
+| transfer functions (§10.5), applied by the oracle after compositing | — | the whole page (`TransferFunction`); ADR 4426's rewriting of opaque marks is not built | 4426 | as the marks |
 | spot colours (§8.6.6.4–5) | the alternate the oracle drew, in sRGB | exact to the oracle; the plate is not sent | 4426 | GDI colour |
+| separations and press conversion (§8.6.6.4, §14.11.5) | — | the whole page (`Separation`) | 4426 | — |
+| coordinates past ±10¹², a geometry past 100 000 points (section 18.2) | — | region `PastTheLimits`; a page past 1 000 000 elements without its meshes is the whole page | 4805, 4878 | — |
+| annotations' appearance streams (§12.5.5) | their commands, as the interpretation draws them with Table 167's print flag decided | as their contents | 4421 | as their contents |
 | halftones (§10.6) | not sent; the device screens (section 8) | inapplicable, as before | — | — |
 
 **A fallback region is the oracle's pixels of that region at that point in the painting order.**
 A blend mode reads the backdrop, so the region's image is `render-cpu`'s raster of every command up
-to and including the group, clipped to the group's bounding box at the job's resolution. It is
-placed opaque, and the commands after it are written as vectors over it. A page whose fallback
-regions cover more than half its area, or a page with a fallback that only the whole page can hold
-(a transfer function, a region nested deeper than section 18.2 allows), is written as one raster of
-the page, which is the route of section 3.8's `--raster` for that page alone.
+to and including the construct, over its bounding box at the job's resolution; consecutive such
+commands share one region. It is placed opaque, and the commands after it are written as vectors
+over it. A page whose regions cover more than half its area, a page whose markup passes Table 18–1's
+1 000 000 elements once its largest meshes are regions, or a page whose list carries a state the
+oracle applies to everything it composites (a transfer function, a blending space, a separation,
+overprint) is written as one raster of the page (ADRs 4427, 4878).
 
 **What "exact" costs where a consumer is not the oracle.** On an XPS queue the printer or the
 class driver rasterises our markup, so anti-aliased edges, image resampling and gradient dithering

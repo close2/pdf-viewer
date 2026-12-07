@@ -11,11 +11,12 @@
 //! glyph under a mask, an outline the format does not hold, a shading no brush states — stays the
 //! path it was, and [`GlyphsAsPaths`] counts it by reason (ADR 4480).
 //!
-//! A solid colour is the run's `Fill` attribute. A shading is the brush a `<Path>` filled with it
-//! takes (ADR 4509), in the run's `<Glyphs.Fill>`: section 12.2 says "The Fill property specifies
-//! the brush that fills a glyph. Any brush can be used." The brush is stated in the run's own
-//! space, `RenderTransform`'s (`run_space`), and a glyph joins a run only where its brush, so
-//! stated, is the run's to the byte (ADR 4746).
+//! A solid colour is the run's `Fill` attribute. A shaded glyph is painted by the `<Path>` its fill
+//! is written as, with the brush a path takes (ADR 4509), and joins a run with no `Fill`, which
+//! section 12.1 gives "no visible effect" while the run still states the text for search and
+//! selection: section 12.2 lets a run take any brush, but Windows' XPS print path printed a run's
+//! text and dropped its gradient brush, so the brush stays on the path (ADR 4877, which replaces
+//! ADR 4746's brush in `<Glyphs.Fill>`).
 //!
 //! # How a run places its glyphs
 //!
@@ -92,7 +93,7 @@ pub(crate) struct GlyphUse {
 }
 
 /// The side table of one page, keyed by the fill it names.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct PageGlyphs {
     uses: HashMap<(usize, [u32; 6]), VecDeque<GlyphUse>>,
     /// Marks named, and those the font refused.
@@ -257,21 +258,16 @@ fn guid(font: &[u8], place: usize) -> [u8; 16] {
     out
 }
 
-/// How a run is filled: by section 12.1's `Fill` attribute, or by a brush in the `<Glyphs.Fill>`
-/// property element, of which section 12.2 says "The Fill property specifies the brush that fills
-/// a glyph. Any brush can be used." (ADR 4746).
+/// How a run is filled: by section 12.1's `Fill` attribute, or not at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RunFill {
     /// The attribute's text: a colour, `#AARRGGBB` or `ContextColor`.
     Colour(String),
-    /// A brush's markup in the run's own coordinate space ([`run_space`]), and the elements it
-    /// adds to the page's count.
-    Brush {
-        /// The brush element.
-        markup: String,
-        /// Its elements, the brush's own included.
-        elements: usize,
-    },
+    /// No `Fill`: the run states its glyphs' text and positions and paints nothing, since section
+    /// 12.1 says "If the Fill property is not specified, the \<Glyphs> element has no visible
+    /// effect". Each glyph is painted by the `<Path>` its shaded fill is written as, beside the run
+    /// (ADR 4877).
+    Unpainted,
 }
 
 /// A run being gathered.
@@ -309,8 +305,7 @@ fn xml_safe(text: &str) -> bool {
 
 /// The coordinate space a run begun by a glyph under `transform` is drawn in: its
 /// `FontRenderingEmSize` and its `RenderTransform`, which is `transform`'s linear part with y
-/// flipped and divided by the em size, at `transform`'s offset. A brush a run is filled with is
-/// stated in this space (section 13: "All brushes are defined relative to a coordinate space").
+/// flipped and divided by the em size, at `transform`'s offset.
 pub(crate) fn run_space(transform: Transform) -> Option<(f64, Transform)> {
     let linear = [transform.a, transform.b, transform.c, transform.d];
     let em = em_size(linear)?;
@@ -424,14 +419,6 @@ impl Run {
         run_space(Transform::new(m11, m12, m21, m22, origin[0], origin[1])).map(|(_, space)| space)
     }
 
-    /// The elements the run's brush adds to the page's count beside the run's own.
-    pub(crate) fn brush_elements(&self) -> usize {
-        match &self.fill {
-            RunFill::Colour(_) => 0,
-            RunFill::Brush { elements, .. } => *elements,
-        }
-    }
-
     /// How many glyphs the run holds.
     pub(crate) fn len(&self) -> usize {
         self.glyphs.len()
@@ -503,12 +490,7 @@ impl Run {
             out.push('"');
         }
         let _ = write!(out, " Indices=\"{indices}\"");
-        match &self.fill {
-            RunFill::Colour(_) => out.push_str("/>"),
-            RunFill::Brush { markup, .. } => {
-                let _ = write!(out, "><Glyphs.Fill>{markup}</Glyphs.Fill></Glyphs>");
-            }
-        }
+        out.push_str("/>");
         out
     }
 }

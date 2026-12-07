@@ -60,10 +60,11 @@ use super::classify::Construct;
 use super::gradient::{self, Brush, STOP_TOLERANCE, Written};
 use super::markup::{self, representable};
 
-/// The most elements one mesh may add to its page: a tenth of section 18.2's 1 000 000 elements per
-/// page, so that a page of ten such meshes stays a page of markup. Past it the mesh is the
-/// oracle's region (ADR 4702 point 4).
-pub(crate) const MOST_MESH_ELEMENTS: usize = 100_000;
+/// The most elements one mesh may add to its page: all of section 18.2's Table 18–1 "Total number
+/// of elements per page", since a mesh past it is markup no page holds. Past it the mesh is the
+/// oracle's region; a page whose meshes together pass it gives up its largest meshes as their
+/// regions until it holds (`write`, ADR 4878, which replaces ADR 4702 point 4's tenth).
+pub(crate) const MOST_MESH_ELEMENTS: usize = markup::MOST_ELEMENTS;
 
 /// The elements a path filled by a solid colour adds.
 const SOLID_ELEMENTS: usize = 1;
@@ -537,31 +538,40 @@ fn least_varying(gradients: &[Point; 3]) -> Option<(Point, f32)> {
 }
 
 /// The part of the convex polygon `points` whose reach along the unit `across` lies within
-/// `from..=to`: Sutherland and Hodgman's clip against the band's two edges, which keeps it convex.
+/// `from..=to`, which is convex: each corner inside, and each crossing of an edge value in the order
+/// the polygon's own edge meets it.
+///
+/// Every crossing is computed on one of the polygon's own edges from that edge's two corners, never
+/// on an edge an earlier clip made, so two bands that share an edge value share each point on it to
+/// the bit. Section 18.1.7 asks a consumer to draw abutting shapes "that share the same device
+/// coordinates for the end-points" without gaps [S11.5], and on the aliased canvas a pixel whose
+/// centre fell between two points a unit in the last place apart was no band's (ADR 4878).
 fn within_band(points: &[Point], across: Point, from: f32, to: f32) -> Vec<Point> {
-    let clip = |points: &[Point], inside: &dyn Fn(f32) -> bool, edge: f32| {
-        let mut out = Vec::with_capacity(points.len().saturating_add(1));
-        let Some(mut previous) = points.last().copied() else {
-            return out;
-        };
-        for current in points {
-            let (s0, s1) = (dot(previous, across), dot(*current, across));
-            if inside(s1) != inside(s0) {
+    let mut out = Vec::with_capacity(points.len().saturating_mul(2));
+    let Some(mut previous) = points.last().copied() else {
+        return out;
+    };
+    for current in points {
+        let (s0, s1) = (dot(previous, across), dot(*current, across));
+        let mut crossings = [from, to];
+        if s1 < s0 {
+            crossings.reverse();
+        }
+        for edge in crossings {
+            if (s0 < edge && edge < s1) || (s1 < edge && edge < s0) {
                 let fraction = (edge - s0) / (s1 - s0);
                 out.push(Point::new(
                     fraction.mul_add(current.x - previous.x, previous.x),
                     fraction.mul_add(current.y - previous.y, previous.y),
                 ));
             }
-            if inside(s1) {
-                out.push(*current);
-            }
-            previous = *current;
         }
-        out
-    };
-    let above = clip(points, &|s| s >= from, from);
-    clip(&above, &|s| s <= to, to)
+        if (from..=to).contains(&s1) {
+            out.push(*current);
+        }
+        previous = *current;
+    }
+    out
 }
 
 /// Where three corner colours lie, as far as a linear brush is concerned.
