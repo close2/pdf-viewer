@@ -28,35 +28,43 @@ const A4: (f64, f64) = (595.275_590_6, 841.889_763_8);
 /// Points to page units.
 const UNITS: f64 = 4.0 / 3.0;
 
-/// Every item of the package, its data as text, inflated where the writer deflated it: APPNOTE
+/// Every part of the package with its bytes, inflated where the writer deflated them: APPNOTE
 /// section 4.3.7's local headers in order.
-fn items(bytes: &[u8]) -> Vec<(String, String)> {
+fn parts(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
     let word = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
     let long = |at: usize| {
         u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize
     };
-    let mut items = Vec::new();
+    let mut parts = Vec::new();
     let mut at = 0;
     while long(at) == 0x0403_4b50 {
         let (method, compressed, name) = (word(at + 8), long(at + 18), usize::from(word(at + 26)));
         let start = at + 30 + name + usize::from(word(at + 28));
         let body = &bytes[start..start + compressed];
-        let text = if method == 8 {
+        let data = if method == 8 {
             let mut inflated = Vec::new();
             flate2::read::DeflateDecoder::new(body)
                 .read_to_end(&mut inflated)
                 .expect("the writer's deflate inflates");
-            String::from_utf8_lossy(&inflated).into_owned()
+            inflated
         } else {
-            String::from_utf8_lossy(body).into_owned()
+            body.to_vec()
         };
-        items.push((
+        parts.push((
             String::from_utf8_lossy(&bytes[at + 30..at + 30 + name]).into_owned(),
-            text,
+            data,
         ));
         at = start + compressed;
     }
-    items
+    parts
+}
+
+/// Every item of the package, its data as text.
+fn items(bytes: &[u8]) -> Vec<(String, String)> {
+    parts(bytes)
+        .into_iter()
+        .map(|(name, data)| (name, String::from_utf8_lossy(&data).into_owned()))
+        .collect()
 }
 
 fn item<'a>(items: &'a [(String, String)], name: &str) -> &'a str {
@@ -253,4 +261,99 @@ fn a_silent_job_honours_the_documents_print_scaling_and_the_readers_scale_over_i
     let placed = roots(item(&items, "Documents/1/Pages/1.fpage"));
     let fit = A4.0 / 612.0 * UNITS;
     assert!((placed[0][0] - fit).abs() < 1e-4, "{:?}", placed[0]);
+}
+
+/// The lower-left corner and the width of the only mark on a one-page sheet, in points from the
+/// sheet's lower-left corner: the page's root canvas `a,0,0,-a,left,top` composed with the mark's
+/// own `RenderTransform` `m,0,0,m,x,y` over its 10-unit square, read back from page units.
+fn mark_on_sheet(sheet: &str, sheet_height: f64) -> (f64, f64, f64) {
+    let root = &roots(sheet)[0];
+    let at = sheet.find("<Path ").expect("the watermark's path");
+    let mark = numbers(&sheet[at..], "RenderTransform");
+    let left = (root[4] + root[0] * mark[4]) / UNITS;
+    let top = (root[5] + root[3] * mark[5]) / UNITS;
+    (left, sheet_height - top, root[0] * mark[0] * 10.0 / UNITS)
+}
+
+/// §12.5.6.22: a fixed print watermark is drawn against "the dimensions of the target media", and
+/// "\[w]hen n -up printing is selected, the annotations shall be positioned as if the dimensions of
+/// the printed page were limited to a single portion of the page" — "at the specified size".
+/// `fixed_print_watermark`'s mark is 20 points square at 40 % across and 45 % up its media.
+///
+/// On A4 at actual size the media is the sheet: the corner lands at (0.4 × 595.276, 0.45 ×
+/// 841.890) = (238.110, 378.850) points. Two to a sheet at `fit`, the page goes into the upper cell,
+/// 595.276 by 420.945 points from (0, 420.945): the corner lands at (238.110, 420.945 + 0.45 ×
+/// 420.945) = (238.110, 610.370), and the mark is still 20 points although the page is drawn at
+/// 420.945 / 200 = 2.105 times its size. Against the page's own `MediaBox` instead, the first would
+/// be at (197.638 + 80, 320.945 + 90).
+#[test]
+fn a_fixed_print_watermark_is_placed_in_its_pages_cell_at_its_own_size() {
+    let (items, report) = package(fixtures::fixed_print_watermark(), |job| {
+        job.set_paper(Some(Paper::A4));
+        job.set_scaling(Some(Scaling::ActualSize));
+    });
+    let (left, bottom, width) = mark_on_sheet(item(&items, "Documents/1/Pages/1.fpage"), A4.1);
+    assert!(
+        near(&[left, bottom, width], &[0.4 * A4.0, 0.45 * A4.1, 20.0]),
+        "{left} {bottom} {width} {report:?}"
+    );
+
+    let (items, report) = package(fixtures::fixed_print_watermark(), |job| {
+        job.set_paper(Some(Paper::A4));
+        job.set_scaling(Some(Scaling::FitToPage));
+        job.set_pages_per_sheet(PagesPerSheet::Two);
+    });
+    let (left, bottom, width) = mark_on_sheet(item(&items, "Documents/1/Pages/1.fpage"), A4.1);
+    let cell = A4.1 / 2.0;
+    assert!(
+        near(
+            &[left, bottom, width],
+            &[0.4 * A4.0, cell + 0.45 * cell, 20.0]
+        ),
+        "{left} {bottom} {width} {report:?}"
+    );
+}
+
+/// The width of every PNG part, in pixels: a part that opens with the PNG specification's
+/// eight-byte signature, whose first chunk is `IHDR` with the width the four bytes at offset 16.
+fn png_widths(parts: &[(String, Vec<u8>)]) -> Vec<u32> {
+    parts
+        .iter()
+        .filter(|(_, data)| data.starts_with(b"\x89PNG\r\n\x1a\n"))
+        .map(|(_, data)| u32::from_be_bytes([data[16], data[17], data[18], data[19]]))
+        .collect()
+}
+
+/// A fallback region is the page's raster at the printer's resolution *on the paper*: the job's
+/// 300 dpi times what the page is scaled by on its sheet (ADR 4902). `multiplied_page`'s region
+/// (RFC 0017 section 3.5's blend-mode row) at actual size, then two to an A4 sheet at `fit`, where
+/// the Letter page is drawn at 420.945 / 792 = 0.531496 of its size: the region's PNG is that
+/// fraction as wide. The writer widens a region by a pixel each side and rounds it outward to whole
+/// pixels, so at either resolution the PNG is the marks' width plus at least 2 and under 4 pixels;
+/// the marks' width at actual size is therefore between the PNG's less 4 and its less 2.
+#[test]
+fn a_fallback_region_of_a_shrunk_page_is_drawn_at_the_resolution_it_lands_at() {
+    let run = |set: &dyn Fn(&mut PrintJob)| {
+        let mut job = PrintJob::open("fixture.pdf", fixtures::multiplied_page(), None);
+        job.set_output(Output::Package);
+        job.set_paper(Some(Paper::A4));
+        set(&mut job);
+        assert_eq!(job.prepare(), Ok(Prepared::Ready), "{:?}", job.report());
+        png_widths(&parts(job.package().expect("the package is the caller's")))
+    };
+    let whole = run(&|job| job.set_scaling(Some(Scaling::ActualSize)));
+    let shrunk = run(&|job| {
+        job.set_scaling(Some(Scaling::FitToPage));
+        job.set_pages_per_sheet(PagesPerSheet::Two);
+    });
+    assert_eq!((whole.len(), shrunk.len()), (1, 1), "{whole:?} {shrunk:?}");
+    let scale = (A4.1 / 2.0) / 792.0;
+    let marks = (f64::from(whole[0]) - 4.0, f64::from(whole[0]) - 2.0);
+    let within = (marks.0 * scale + 2.0, marks.1 * scale + 4.0);
+    let got = f64::from(shrunk[0]);
+    assert!(
+        within.0 < got && got < within.1,
+        "{got} pixels wide, against {within:?} from {} at actual size",
+        whole[0]
+    );
 }

@@ -125,6 +125,29 @@ pub struct Placement {
     pub page_scale: f32,
 }
 
+impl Placement {
+    /// The page's cell as §12.5.6.22's target media, in the page's own default user space.
+    ///
+    /// The clause's n-up sentence positions a fixed print watermark "as if the dimensions of the
+    /// printed page were limited to a single portion of the page", so the media is the cell and
+    /// not the paper. Stated in the page's space, with the page's origin at (0, 0): the cell's
+    /// corner is as far from the page's origin as the page sits from the cell's, divided by what
+    /// the page is scaled by, which carries the translation term of the clause's matrix B in the
+    /// value. Which cell of the sheet it is does not enter — every cell of a grid places its page
+    /// the same way inside itself. `viewer_core::Sheet::media` is this rectangle (ADR 4902).
+    #[must_use]
+    pub fn media_in_page_space(&self) -> [f32; 4] {
+        let back = |value: f32| value / self.page_scale;
+        let (left, bottom) = (-back(self.inset.0), -back(self.inset.1));
+        [
+            left,
+            bottom,
+            left + back(self.cell.0),
+            bottom + back(self.cell.1),
+        ]
+    }
+}
+
 /// The arrangement of one sheet, or `None` where nothing usable was said.
 ///
 /// A paper or a page with no extent is a print system that answered nothing rather than a job

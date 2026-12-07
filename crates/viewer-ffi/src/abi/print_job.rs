@@ -156,8 +156,10 @@ pub unsafe extern "C" fn quorra_print_job_set_pages(
     }
 }
 
-/// The paper by the name `quorra-print --paper` takes (`A4`, `Letter`, …, in any case); null gives
-/// it back to the queue. `QUORRA_OUT_OF_RANGE` for a name the job does not know.
+/// The paper by the name `quorra-print --paper` takes (`A4`, `Letter`, …, in any case), or `auto`
+/// for each page on paper of its own size (`--paper=auto`, §12.2 Table 147's `/PickTrayByPDFSize`,
+/// ADR 4870); null gives it back to the queue. A name and `auto` replace each other, as one option
+/// does on the command line (ADR 4903). `QUORRA_OUT_OF_RANGE` for a name the job does not know.
 ///
 /// # Safety
 ///
@@ -170,15 +172,124 @@ pub unsafe extern "C" fn quorra_print_job_set_paper(
     let Some(job) = job.as_mut() else {
         return Status::NullArgument.code();
     };
-    match owned_text(paper) {
+    let (paper, by_page) = match owned_text(paper) {
+        Err(()) => return Status::NotUtf8.code(),
+        Ok(None) => (None, false),
+        Ok(Some(name)) if name.eq_ignore_ascii_case("auto") => (None, true),
+        Ok(Some(name)) => match print_windows::job::paper_named(&name) {
+            Some(paper) => (Some(paper), false),
+            None => return Status::OutOfRange.code(),
+        },
+    };
+    job.set_paper(paper);
+    job.set_paper_by_page(by_page);
+    Status::Ok.code()
+}
+
+/// How large each page is drawn on its sheet, by the word `quorra-print --scale` takes (`actual`,
+/// `shrink` or `fit`, ADR 4869); null gives it back to Table 147's `/PrintScaling`.
+/// `QUORRA_OUT_OF_RANGE` for another word.
+///
+/// # Safety
+///
+/// See the module documentation. `scale` is null or NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_set_scale(
+    job: *mut PrintJob,
+    scale: *const c_char,
+) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    match owned_text(scale) {
         Err(()) => Status::NotUtf8.code(),
         Ok(None) => {
-            job.set_paper(None);
+            job.set_scaling(None);
             Status::Ok.code()
         }
-        Ok(Some(name)) => match print_windows::job::paper_named(&name) {
-            Some(paper) => {
-                job.set_paper(Some(paper));
+        Ok(Some(word)) => match print_windows::job::scaling_named(&word) {
+            Some(scaling) => {
+                job.set_scaling(Some(scaling));
+                Status::Ok.code()
+            }
+            None => Status::OutOfRange.code(),
+        },
+    }
+}
+
+/// How many pages go on one sheet, `quorra-print --n-up`'s 1, 2 or 4 (ADR 4869); 0 gives it back
+/// to one. `QUORRA_OUT_OF_RANGE` for another number.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_set_n_up(job: *mut PrintJob, pages: u32) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    match print_windows::job::pages_per_sheet(pages.max(1)) {
+        Some(per_sheet) => {
+            job.set_pages_per_sheet(per_sheet);
+            Status::Ok.code()
+        }
+        None => Status::OutOfRange.code(),
+    }
+}
+
+/// Whether the copies are collated, `collated` or `uncollated` (`quorra-print --collate`, the
+/// Print Schema's `JobCollateAllDocuments`, ADR 4870); null gives it back to the queue.
+/// `QUORRA_OUT_OF_RANGE` for another word.
+///
+/// # Safety
+///
+/// See the module documentation. `collate` is null or NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_set_collate(
+    job: *mut PrintJob,
+    collate: *const c_char,
+) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    let collate = match owned_text(collate) {
+        Err(()) => return Status::NotUtf8.code(),
+        Ok(None) => None,
+        Ok(Some(word)) => match word.as_str() {
+            "collated" => Some(true),
+            "uncollated" => Some(false),
+            _ => return Status::OutOfRange.code(),
+        },
+    };
+    job.set_collate(collate);
+    Status::Ok.code()
+}
+
+/// The input bin by the word `quorra-print --tray` takes (`auto`, `manual`, `cassette`, `tractor`
+/// or `sheet-feeder`, ADR 4870); null gives it back to the queue. `auto` chooses each sheet's bin
+/// by its page's size, so it sets each page's paper from the page as well. `QUORRA_OUT_OF_RANGE`
+/// for another word.
+///
+/// # Safety
+///
+/// See the module documentation. `tray` is null or NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_set_tray(
+    job: *mut PrintJob,
+    tray: *const c_char,
+) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    match owned_text(tray) {
+        Err(()) => Status::NotUtf8.code(),
+        Ok(None) => {
+            job.set_tray(None);
+            Status::Ok.code()
+        }
+        Ok(Some(word)) => match print_windows::job::tray_named(&word) {
+            Some(tray) => {
+                job.set_tray(Some(tray));
                 Status::Ok.code()
             }
             None => Status::OutOfRange.code(),

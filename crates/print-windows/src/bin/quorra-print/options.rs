@@ -4,7 +4,8 @@ use std::num::NonZeroU64;
 use std::time::Duration;
 
 use print_windows::job::{
-    DPI_RANGE, Level, PagesPerSheet, Scaling, Tray, page_ranges, paper_named, spool_size,
+    DPI_RANGE, Level, PagesPerSheet, Scaling, Tray, page_ranges, pages_per_sheet, paper_named,
+    scaling_named, spool_size, tray_named,
 };
 use print_windows::wait::DEFAULT_CEILING;
 use print_windows::{Duplex, Paper};
@@ -238,31 +239,14 @@ fn placement(name: &str, value: &str, options: &mut Options) -> Result<bool, Ref
     let bad = || Refusal::Usage(format!("{name} does not take {value:?}"));
     match name {
         "--paper" if value.eq_ignore_ascii_case("auto") => options.paper_by_page = true,
-        "--tray" => {
-            options.tray = Some(match value {
-                "auto" => Tray::Auto,
-                "manual" => Tray::Manual,
-                "cassette" => Tray::Cassette,
-                "tractor" => Tray::Tractor,
-                "sheet-feeder" => Tray::SheetFeeder,
-                _ => return Err(bad()),
-            });
-        }
-        "--scale" => {
-            options.scaling = Some(match value {
-                "fit" => Scaling::FitToPage,
-                "actual" => Scaling::ActualSize,
-                "shrink" => Scaling::ShrinkToFit,
-                _ => return Err(bad()),
-            });
-        }
+        "--tray" => options.tray = Some(tray_named(value).ok_or_else(bad)?),
+        "--scale" => options.scaling = Some(scaling_named(value).ok_or_else(bad)?),
         "--n-up" => {
-            options.per_sheet = match value {
-                "1" => PagesPerSheet::One,
-                "2" => PagesPerSheet::Two,
-                "4" => PagesPerSheet::Four,
-                _ => return Err(bad()),
-            };
+            options.per_sheet = value
+                .parse()
+                .ok()
+                .and_then(pages_per_sheet)
+                .ok_or_else(bad)?;
         }
         _ => return Ok(false),
     }

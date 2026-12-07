@@ -230,25 +230,25 @@ pub(super) fn prepare(
             ),
         ));
     }
-    let mut pages: Vec<Box<PrintPage>> = Vec::new();
-    for &index in &selected {
-        match viewer.query(Query::PrintPage(index)) {
-            Answer::PrintPage(page) => pages.push(page),
-            _ => {
-                return Err(stop(
-                    Status::Refused,
-                    format!("page {} did not print", index.saturating_add(1)),
-                ));
-            }
-        }
-    }
+    let sizes = selected
+        .iter()
+        .map(|&index| match viewer.query(Query::PrintSize(index)) {
+            Answer::PrintSize(size) => Ok((size.width, size.height)),
+            _ => Err(stop(
+                Status::Refused,
+                format!("page {} has no size to print at", index.saturating_add(1)),
+            )),
+        })
+        .collect::<Result<Vec<_>, Stop>>()?;
+    let arranged = arrangement(settings, &plan, &preferences, scaling_held, &sizes, record)?;
+    let pages = drawn(&mut viewer, &selected, &arranged.media, plan.dpi.0)?;
     for page in &pages {
         for report in &page.reports {
             record.say(format!("page {}: {report}", page.page.saturating_add(1)));
             record.notes.push((page.page, report.clone()));
         }
     }
-    let sheets = arrangement(settings, &plan, &preferences, scaling_held, &pages, record)?;
+    let sheets = arranged.sheets;
     let by_page = plan.by_page.value == Some(true);
     let ticket = print_job::ticket::Ticket {
         copies: plan.copies.value,
@@ -288,9 +288,9 @@ fn arrangement(
     plan: &Plan,
     preferences: &pdf_model::viewer_preferences::ViewerPreferences,
     scaling_held: bool,
-    pages: &[Box<PrintPage>],
+    sizes: &[(f32, f32)],
     record: &mut Record,
-) -> Result<Vec<print_job::xps::SheetToWrite>, Stop> {
+) -> Result<arrange::Arranged, Stop> {
     let (scaling, held) = arrange::scaling(
         settings.scaling,
         preferences.print_scaling,
@@ -322,10 +322,70 @@ fn arrangement(
         );
         SheetPaper::Unknown
     };
-    let lists: Vec<&pdf_render::DisplayList> =
-        pages.iter().map(|page| page.list.as_ref()).collect();
-    arrange::sheets(&lists, paper, scale, settings.per_sheet)
+    arrange::sheets(sizes, paper, scale, settings.per_sheet)
         .map_err(|arrange::Unplaceable(why)| stop(Status::Usage, why))
+}
+
+/// Each selected page interpreted against the cell it lands in (ADR 4902).
+///
+/// §12.5.6.22 places a `FixedPrint` watermark against "the dimensions of the target media", and
+/// under n-up "as if the dimensions of the printed page were limited to a single portion of the
+/// page" — so each page reaches the interpretation after its own media does, sent as
+/// `Printing::Paper` where it differs from the page before's. The resolution is the job's times
+/// the page's scale on the sheet: a page drawn at half size lands on the paper at the printer's
+/// resolution from a quarter of the pixels, which is the raster its fallback regions are cut
+/// from.
+#[expect(
+    clippy::vec_box,
+    reason = "each page as `Answer::PrintPage` hands it over, boxed, which is how every later step \
+              of the job takes the pages"
+)]
+fn drawn(
+    viewer: &mut Viewer,
+    selected: &[usize],
+    media: &[arrange::PageMedia],
+    dpi: f32,
+) -> Result<Vec<Box<PrintPage>>, Stop> {
+    let mut current = start_sheet(dpi);
+    let mut pages: Vec<Box<PrintPage>> = Vec::new();
+    for (&index, placed) in selected.iter().zip(media) {
+        let sheet = Sheet {
+            media: placed.media,
+            scale: pixels_per_unit(dpi) * placed.page_scale,
+            page_scale: placed.page_scale,
+        };
+        if sheet != current {
+            let events: Vec<Event> = viewer
+                .handle(Command::Print(Printing::Paper(sheet)))
+                .collect();
+            settle(viewer, events);
+            current = sheet;
+        }
+        match viewer.query(Query::PrintPage(index)) {
+            Answer::PrintPage(page) => pages.push(page),
+            _ => {
+                return Err(stop(
+                    Status::Refused,
+                    format!("page {} did not print", index.saturating_add(1)),
+                ));
+            }
+        }
+    }
+    Ok(pages)
+}
+
+/// The sheet a job starts on: no media known yet, at the job's resolution.
+fn start_sheet(dpi: f32) -> Sheet {
+    Sheet {
+        media: None,
+        scale: pixels_per_unit(dpi),
+        page_scale: 1.0,
+    }
+}
+
+/// Pixels per default user space unit at `dpi`.
+fn pixels_per_unit(dpi: f32) -> f32 {
+    dpi / 72.0
 }
 
 /// The plan's report lines: the pages, each setting and where it came from, and the resolution.
@@ -496,11 +556,7 @@ struct Started {
 /// so a question refuses it, as ADR 4337 point 5 has it.
 fn start(viewer: &mut Viewer, dpi: f32, mode: Mode, record: &mut Record) -> Result<Started, Stop> {
     let mut events: Vec<Event> = viewer
-        .handle(Command::Print(Printing::Start(Sheet {
-            media: None,
-            scale: dpi / 72.0,
-            page_scale: 1.0,
-        })))
+        .handle(Command::Print(Printing::Start(start_sheet(dpi))))
         .collect();
     let mut asked = Vec::new();
     loop {

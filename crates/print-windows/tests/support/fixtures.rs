@@ -273,6 +273,30 @@ pub(crate) fn unprintable_stamp() -> Vec<u8> {
     ])
 }
 
+/// A 200 by 200 page with nothing on it but a fixed print watermark (§12.5.6.22, Tables 193 and
+/// 194): `/Rect [0 0 20 20]`, the identity `/Matrix`, `/H 0.4` and `/V 0.45`, and a normal
+/// appearance that fills its 10 by 10 `/BBox` black — so §12.5.5's algorithm draws it as a 20 by 20
+/// square whose lower-left corner is 40 % of the target media's width and 45 % of its height from
+/// the media's corner.
+#[must_use]
+pub(crate) fn fixed_print_watermark() -> Vec<u8> {
+    document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> \
+         /Contents 4 0 R /Annots [5 0 R] >>"
+            .to_owned(),
+        stream("", ""),
+        "<< /Type /Annot /Subtype /Watermark /Rect [0 0 20 20] /F 4 /AP << /N 6 0 R >> \
+         /FixedPrint << /Type /FixedPrint /H 0.4 /V 0.45 >> >>"
+            .to_owned(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 10 10]",
+            "0 0 0 rg 0 0 10 10 re f",
+        ),
+    ])
+}
+
 /// The text [`type3_text`] shows: two codes whose glyph descriptions each paint one fill, then one
 /// whose description paints two.
 pub(crate) const TYPE3_LINE: &str = "aab";

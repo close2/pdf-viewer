@@ -2737,13 +2737,20 @@ int32_t quorra_print_job_open(const uint8_t *bytes, size_t len, const char *name
 void    quorra_print_job_free(quorra_print_job *job);
 /* The settings, one function each; a null string, a 0 or QUORRA_RESTRICT_INHERIT gives the
  * setting back to the job's own source (Table 147, the queue, the printer). pages is "1-3,7";
- * paper is A3, A4, A5, Letter, Legal or Tabloid; dpi is 36 to 2400; sides is QUORRA_DUPLEX_*.
+ * paper is A3, A4, A5, Letter, Legal or Tabloid, or auto for each page on paper of its own size;
+ * dpi is 36 to 2400; sides is QUORRA_DUPLEX_*. Where each page lands (ADRs 4869, 4870, 4903): scale
+ * is actual, shrink or fit; n_up is 1, 2 or 4; collate is collated or uncollated; tray is auto,
+ * manual, cassette, tractor or sheet-feeder — quorra-print's own words for each.
  * QUORRA_OUT_OF_RANGE for a value the job does not take, and the setting is unchanged. */
 int32_t quorra_print_job_set_printer(quorra_print_job *job, const char *printer);
 int32_t quorra_print_job_set_copies(quorra_print_job *job, uint32_t copies);
 int32_t quorra_print_job_set_duplex(quorra_print_job *job, uint32_t sides);
 int32_t quorra_print_job_set_pages(quorra_print_job *job, const char *pages);
 int32_t quorra_print_job_set_paper(quorra_print_job *job, const char *paper);
+int32_t quorra_print_job_set_scale(quorra_print_job *job, const char *scale);
+int32_t quorra_print_job_set_n_up(quorra_print_job *job, uint32_t n_up);
+int32_t quorra_print_job_set_collate(quorra_print_job *job, const char *collate);
+int32_t quorra_print_job_set_tray(quorra_print_job *job, const char *tray);
 int32_t quorra_print_job_set_dpi(quorra_print_job *job, float dpi);
 int32_t quorra_print_job_set_restrictions(quorra_print_job *job, uint32_t restriction);
 int32_t quorra_print_job_set_wait(quorra_print_job *job, uint32_t seconds);

@@ -275,6 +275,41 @@ fn two_pages_a_sheet_are_one_sheet_and_need_a_paper() {
     assert_eq!(status, 2, "{errors}");
 }
 
+/// The placement options are read by the words `print_windows::job` reads for the C ABI too (ADR
+/// 4903): each word RFC 0017 section 4.2 lists is taken, and any other is a usage error, status 2.
+#[test]
+fn the_placement_options_take_their_words_and_refuse_others() {
+    let directory = scratch("placement-words");
+    let page = file(
+        &directory,
+        "watermark.pdf",
+        &fixtures::fixed_print_watermark(),
+    );
+    let out = directory
+        .join("watermark.xps")
+        .to_string_lossy()
+        .into_owned();
+    let (status, report, errors) = run(&[
+        "--paper",
+        "A4",
+        "--scale",
+        "actual",
+        "--n-up",
+        "4",
+        "--tray",
+        "sheet-feeder",
+        "--dry-run",
+        &out,
+        &page,
+    ]);
+    assert_eq!(status, 0, "{report}{errors}");
+    assert!(report.contains("pages a sheet: 4"), "{report}");
+    for (option, word) in [("--scale", "larger"), ("--n-up", "3"), ("--tray", "drawer")] {
+        let (status, _, errors) = run(&["--paper", "A4", option, word, "--dry-run", &out, &page]);
+        assert_eq!(status, 2, "{option} {word}: {errors}");
+    }
+}
+
 #[test]
 fn an_encrypted_document_opens_with_the_password_on_standard_input_and_no_other() {
     let directory = scratch("password");

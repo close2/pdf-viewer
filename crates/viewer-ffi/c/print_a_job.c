@@ -127,16 +127,26 @@ int main(int argc, char **argv) {
 
     /* A clean page under every setting, run in one call: status 0, the settings in the report. */
     quorra_print_job *clean = opened(page, page_len, "page.pdf");
-    int32_t refusals[3] = {
+    int32_t refusals[7] = {
         quorra_print_job_set_pages(clean, "0"),
         quorra_print_job_set_dpi(clean, 10.0f),
         quorra_print_job_set_duplex(clean, 9u),
+        quorra_print_job_set_scale(clean, "larger"),
+        quorra_print_job_set_n_up(clean, 3u),
+        quorra_print_job_set_collate(clean, "sometimes"),
+        quorra_print_job_set_tray(clean, "drawer"),
     };
-    printf("refused settings: %d %d %d\n", refusals[0], refusals[1], refusals[2]);
+    printf("refused settings: %d %d %d %d %d %d %d\n", refusals[0], refusals[1], refusals[2],
+           refusals[3], refusals[4], refusals[5], refusals[6]);
     quorra_print_job_set_copies(clean, 2u);
     quorra_print_job_set_duplex(clean, QUORRA_DUPLEX_FLIP_LONG_EDGE);
     quorra_print_job_set_pages(clean, "1");
     quorra_print_job_set_paper(clean, "letter");
+    /* Where the page lands (ADRs 4869, 4870, 4903): two to a Letter sheet, fitted. */
+    quorra_print_job_set_scale(clean, "fit");
+    quorra_print_job_set_n_up(clean, 2u);
+    quorra_print_job_set_collate(clean, "collated");
+    quorra_print_job_set_tray(clean, "cassette");
     quorra_print_job_set_dpi(clean, 150.0f);
     quorra_print_job_set_restrictions(clean, QUORRA_RESTRICT_WARN);
     quorra_print_job_run(clean, &exit_status);
@@ -145,6 +155,16 @@ int main(int argc, char **argv) {
     printf("clean: exit %d, stage %u\n%s\n", exit_status, stage, report ? report : "");
     free(report);
     quorra_print_job_free(clean);
+
+    /* Each page on paper of its own size (quorra-print --paper=auto, ADR 4870), said. */
+    quorra_print_job *own = opened(page, page_len, "page.pdf");
+    quorra_print_job_set_restrictions(own, QUORRA_RESTRICT_WARN);
+    quorra_print_job_set_paper(own, "auto");
+    quorra_print_job_run(own, &exit_status);
+    report = report_of(own);
+    printf("own paper: exit %d\n%s\n", exit_status, report ? report : "");
+    free(report);
+    quorra_print_job_free(own);
 
     /* A budget of one byte: the package passes it, so nothing is handed over (ADR 4709). */
     quorra_print_job *budgeted = opened(page, page_len, "page.pdf");

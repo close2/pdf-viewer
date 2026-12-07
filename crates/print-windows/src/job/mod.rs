@@ -734,3 +734,42 @@ pub fn paper_named(name: &str) -> Option<Paper> {
         _ => return None,
     })
 }
+
+/// A scale by the word RFC 0017 section 4.2's `--scale` takes: `actual`, `shrink` or `fit`. The
+/// executable and `quorra_print_job_set_scale` both read it (ADR 4903).
+#[must_use]
+pub fn scaling_named(word: &str) -> Option<Scaling> {
+    Some(match word {
+        "actual" => Scaling::ActualSize,
+        "shrink" => Scaling::ShrinkToFit,
+        "fit" => Scaling::FitToPage,
+        _ => return None,
+    })
+}
+
+/// An input bin by the word RFC 0017 section 4.2's `--tray` takes: `auto`, `manual`, `cassette`,
+/// `tractor` or `sheet-feeder`. The executable and `quorra_print_job_set_tray` both read it (ADR
+/// 4903).
+#[must_use]
+pub fn tray_named(word: &str) -> Option<Tray> {
+    Some(match word {
+        "auto" => Tray::Auto,
+        "manual" => Tray::Manual,
+        "cassette" => Tray::Cassette,
+        "tractor" => Tray::Tractor,
+        "sheet-feeder" => Tray::SheetFeeder,
+        _ => return None,
+    })
+}
+
+/// Pages a sheet by the count RFC 0017 section 4.2's `--n-up` takes: 1, 2 or 4. The executable
+/// and `quorra_print_job_set_n_up` both read it (ADR 4903).
+#[must_use]
+pub const fn pages_per_sheet(count: u32) -> Option<PagesPerSheet> {
+    Some(match count {
+        1 => PagesPerSheet::One,
+        2 => PagesPerSheet::Two,
+        4 => PagesPerSheet::Four,
+        _ => return None,
+    })
+}

@@ -218,6 +218,11 @@ jobs:
   # push. Making the other jobs wait for it would be the mask the sentence above refuses and would
   # put that minute in front of every run, so they do not (ADR 2374). A red here does hold the
   # snapshot back, because `snapshot.yml` publishes only from a run whose every job passed.
+  #
+  # Every run's log opens with rustup's "override toolchain ... is not installed": the image carries
+  # its own compiler, and rustup reports the pin missing just before it installs it. Green runs print
+  # it too; the verdict is the last line, `advisories ok, bans ok, licenses ok, sources ok`, and a
+  # red one names its check there (ADR 4901).
   deny:
     runs-on: ubuntu-24.04
     timeout-minutes: 15  # see `check` above

@@ -188,22 +188,9 @@ pub fn placed(
             page_scale: 1.0,
         };
     };
-    // The cell in the page's own space: its corner is as far from the page's origin as the page
-    // sits from the cell's, divided by what the page is scaled by. Which cell of the sheet it is
-    // does not enter — every cell of a grid places its page the same way inside itself, so the
-    // sheet is one value for the whole job.
-    let scale_back = |value: f32| value / placement.page_scale;
-    let (left, bottom) = (
-        -scale_back(placement.inset.0),
-        -scale_back(placement.inset.1),
-    );
+    // The cell in the page's own space, which is §12.5.6.22's media for every cell of the grid.
     Sheet {
-        media: Some([
-            left,
-            bottom,
-            left + scale_back(placement.cell.0),
-            bottom + scale_back(placement.cell.1),
-        ]),
+        media: Some(placement.media_in_page_space()),
         scale: scale * placement.page_scale,
         page_scale: placement.page_scale,
     }

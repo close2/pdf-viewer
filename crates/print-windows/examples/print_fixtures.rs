@@ -32,6 +32,12 @@ fn main() {
     // A Letter page and a turned one, two to a sheet in CI's placement run (ADR 4869).
     std::fs::write(directory.join("two-sizes.pdf"), fixtures::two_sizes(""))
         .expect("the two page sizes are written");
+    // A fixed print watermark, placed in its page's cell (ADR 4902).
+    std::fs::write(
+        directory.join("fixed-print-watermark.pdf"),
+        fixtures::fixed_print_watermark(),
+    )
+    .expect("the fixed print watermark is written");
     std::fs::write(directory.join("vector-page.pdf"), fixtures::vector_page())
         .expect("the vector page is written");
     std::fs::write(directory.join("type3-text.pdf"), fixtures::type3_text())

@@ -7,7 +7,6 @@
 //! Table 147, else this program's default — and hands the writer one sheet per piece of paper.
 
 use pdf_model::viewer_preferences::PrintScaling;
-use pdf_render::DisplayList;
 use print_job::sheet::{PagesPerSheet, Scaling, cell, paper_for_page, placement};
 use print_job::ticket::MediaSize;
 use print_job::xps::{PlacedPage, SheetToWrite};
@@ -87,19 +86,59 @@ pub(super) enum SheetPaper {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Unplaceable(pub(super) String);
 
-/// The sheets `lists` go onto: [`print_job::sheet::cell`] for each page, `per_sheet` to a sheet,
-/// in the order the pages were selected.
+/// What one page's interpretation is told of the paper it lands on (ADR 4902): §12.5.6.22's
+/// target media in the page's own default user space, and the scale of the clause's matrix B.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct PageMedia {
+    /// The cell the page is placed in, as [`print_job::sheet::Placement::media_in_page_space`]
+    /// states it; `None` is Table 193's "not known", where no paper is.
+    pub(super) media: Option<[f32; 4]>,
+    /// What the page is scaled by on the sheet, `1.0` at its own size.
+    pub(super) page_scale: f32,
+}
+
+impl PageMedia {
+    /// A page at its own size: on paper of its own size where `media` says so, else on none known.
+    const fn own(media: Option<[f32; 4]>) -> Self {
+        Self {
+            media,
+            page_scale: 1.0,
+        }
+    }
+}
+
+/// A job's pages on its sheets: what the writer places, and what each page is drawn against.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Arranged {
+    /// One per piece of paper, in order.
+    pub(super) sheets: Vec<SheetToWrite>,
+    /// One per page, in the order the pages were selected.
+    pub(super) media: Vec<PageMedia>,
+}
+
+/// The sheets pages of `sizes` go onto — each page's `viewer_core::Query::PrintSize`, asked before
+/// it is drawn: [`print_job::sheet::cell`] for each page, `per_sheet` to a sheet, in the order the
+/// pages were selected, and the cell each page is drawn against.
 ///
 /// # Errors
 ///
 /// [`Unplaceable`] where several pages a sheet are asked for with no one paper to divide — none
 /// known, or each page's own — since the grid is a division of one sheet.
 pub(super) fn sheets(
-    lists: &[&DisplayList],
+    sizes: &[(f32, f32)],
     paper: SheetPaper,
     scaling: Scaling,
     per_sheet: PagesPerSheet,
-) -> Result<Vec<SheetToWrite>, Unplaceable> {
+) -> Result<Arranged, Unplaceable> {
+    let own = |index: usize, size: (f32, f32)| SheetToWrite {
+        size,
+        cells: vec![PlacedPage {
+            page: index,
+            origin: (0.0, 0.0),
+            scale: 1.0,
+        }],
+        media: None,
+    };
     let paper = match paper {
         SheetPaper::One(paper) => paper,
         SheetPaper::ByPage | SheetPaper::Unknown if per_sheet != PagesPerSheet::One => {
@@ -114,40 +153,43 @@ pub(super) fn sheets(
             )));
         }
         SheetPaper::ByPage => {
-            return Ok(lists
+            let (sheets, media) = sizes
                 .iter()
                 .enumerate()
-                .map(|(index, list)| {
-                    let size = list.page_size;
-                    let mut sheet = SheetToWrite::own(index, list);
+                .map(|(index, &(width, height))| {
                     // The page's own paper, turned as the page is; the page lands on it at its
                     // own size, which is §12.5.6.22's "usual case".
-                    sheet.size = paper_for_page(size.width, size.height).as_placed();
-                    sheet.media = Some(MediaSize::of_sheet(sheet.size.0, sheet.size.1));
-                    sheet
+                    let placed = paper_for_page(width, height).as_placed();
+                    let mut sheet = own(index, placed);
+                    sheet.media = Some(MediaSize::of_sheet(placed.0, placed.1));
+                    (sheet, PageMedia::own(Some([0.0, 0.0, placed.0, placed.1])))
                 })
-                .collect());
+                .unzip();
+            return Ok(Arranged { sheets, media });
         }
         SheetPaper::Unknown => {
-            return Ok(lists
+            let (sheets, media) = sizes
                 .iter()
                 .enumerate()
-                .map(|(index, list)| SheetToWrite::own(index, list))
-                .collect());
+                .map(|(index, &size)| (own(index, size), PageMedia::own(None)))
+                .unzip();
+            return Ok(Arranged { sheets, media });
         }
     };
-    let mut sheets: Vec<SheetToWrite> = Vec::new();
-    for (index, list) in lists.iter().enumerate() {
-        let page = (list.page_size.width, list.page_size.height);
+    let mut arranged = Arranged {
+        sheets: Vec::new(),
+        media: Vec::new(),
+    };
+    for (index, &page) in sizes.iter().enumerate() {
         let position = index.checked_rem(per_sheet.count()).unwrap_or(0);
         if position == 0 {
-            sheets.push(SheetToWrite {
+            arranged.sheets.push(SheetToWrite {
                 size: paper,
                 cells: Vec::new(),
                 media: None,
             });
         }
-        let (Some(at), Some(arranged)) = (
+        let (Some(at), Some(placement)) = (
             cell(paper, page, scaling, per_sheet, position),
             placement(paper, page, scaling, per_sheet),
         ) else {
@@ -156,25 +198,24 @@ pub(super) fn sheets(
                 index.saturating_add(1)
             )));
         };
-        if let Some(sheet) = sheets.last_mut() {
+        if let Some(sheet) = arranged.sheets.last_mut() {
             sheet.cells.push(PlacedPage {
                 page: index,
                 origin: at.origin,
-                scale: arranged.page_scale,
+                scale: placement.page_scale,
             });
         }
+        arranged.media.push(PageMedia {
+            media: Some(placement.media_in_page_space()),
+            page_scale: placement.page_scale,
+        });
     }
-    Ok(sheets)
+    Ok(arranged)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pdf_render::Size;
-
-    fn list(width: f32, height: f32) -> DisplayList {
-        DisplayList::new(Size::new(width, height))
-    }
 
     // §12.2, Table 147: "If the print dialogue is suppressed and its parameters are provided from
     // some other source, this entry nevertheless shall be honoured."
@@ -209,10 +250,9 @@ mod tests {
     // points, and an A5 page (420 by 595) fits it unscaled, centred.
     #[test]
     fn two_pages_a_sheet_share_one_paper_in_cells_left_to_right() {
-        let a5 = list(419.528, 595.276);
-        let lists = [&a5, &a5, &a5];
-        let sheets = sheets(
-            &lists,
+        let a5 = (419.528, 595.276);
+        let Arranged { sheets, media } = sheets(
+            &[a5, a5, a5],
             SheetPaper::One((841.89, 595.276)),
             Scaling::ShrinkToFit,
             PagesPerSheet::Two,
@@ -225,22 +265,22 @@ mod tests {
         assert!((first.cells[0].scale - 1.0).abs() < 1e-6);
         assert!(first.cells[0].origin.0.abs() < 1.0);
         assert!((first.cells[1].origin.0 - 420.945).abs() < 1.0);
+        assert_eq!(media.len(), 3);
     }
 
     #[test]
     fn several_pages_a_sheet_need_one_paper() {
-        let page = list(612.0, 792.0);
+        let page = (612.0, 792.0);
         for paper in [SheetPaper::ByPage, SheetPaper::Unknown] {
-            assert!(sheets(&[&page], paper, Scaling::FitToPage, PagesPerSheet::Four).is_err());
+            assert!(sheets(&[page], paper, Scaling::FitToPage, PagesPerSheet::Four).is_err());
         }
     }
 
     // `/PickTrayByPDFSize`: a landscape page asks for its own paper, turned.
     #[test]
     fn a_page_by_its_own_size_asks_for_its_own_paper() {
-        let wide = list(792.0, 612.0);
-        let sheets = sheets(
-            &[&wide],
+        let Arranged { sheets, media } = sheets(
+            &[(792.0, 612.0)],
             SheetPaper::ByPage,
             Scaling::ShrinkToFit,
             PagesPerSheet::One,
@@ -254,5 +294,6 @@ mod tests {
                 height: 215_900
             })
         );
+        assert_eq!(media, [PageMedia::own(Some([0.0, 0.0, 792.0, 612.0]))]);
     }
 }
