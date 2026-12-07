@@ -205,17 +205,18 @@ fn check_one_reads_a_fields_text_out_of_the_runs_and_names_a_loss() {
         (150.0, 40.0),
     );
     let (_, page) = round_trip(&list, &marks);
-    let field = |name, printed| FieldText {
+    let field = |name: &'static &'static str, printed| FieldText {
         name,
         printed,
         area: Some([25.0, 35.0, 60.0, 55.0]),
     };
     assert_eq!(
-        check::text_kept(&page.glyphs, &[field("amount", "4 2")]),
+        check::text_kept(&page.glyphs, &[field(&"amount", "4 2")]),
         []
     );
-    let named = check::text_kept(&page.glyphs, &[field("amount", "43")]);
+    let named = check::text_kept(&page.glyphs, &[field(&"amount", "43")]);
     assert_eq!(named.len(), 1);
+    assert_eq!(named[0].field, "amount");
     assert_eq!(named[0].read, "42");
 }
 

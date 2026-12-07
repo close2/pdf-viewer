@@ -21,6 +21,8 @@
 //! [`ReadBack::keeps_every_mark`] holds the same property on pixels: every pixel the oracle inked is
 //! inked in the read-back within the bound, so a mark the writer lost fails wherever it stood.
 
+use std::fmt;
+
 use pdf_render::{DisplayList, Raster, Rasterizer as _, TargetSpec};
 
 use crate::xps::ReadGlyph;
@@ -136,10 +138,12 @@ pub fn read_back(
 }
 
 /// One field's printed text, as check 1 found it on the print display list.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct FieldText<'a> {
-    /// The field's fully qualified name (ISO 32000-2 §12.7.4.2).
-    pub name: &'a str,
+    /// The field's fully qualified name (ISO 32000-2 §12.7.4.2), as whatever holds it: the field
+    /// tree's link (`pdf_model::printed::NameOnPaper`), whose text [`text_kept`] writes out for a
+    /// field whose text was lost and for no other (ADR 4925). A name held as text is one as well.
+    pub name: &'a (dyn fmt::Display + Sync),
     /// What its widget's appearance painted inside its box (`pdf_model::printed::FieldOnPaper`'s
     /// `printed`).
     pub printed: &'a str,
@@ -147,10 +151,21 @@ pub struct FieldText<'a> {
     pub area: Option<[f32; 4]>,
 }
 
+impl fmt::Debug for FieldText<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The name is left out: written out, a field's name is every partial name above it.
+        formatter
+            .debug_struct("FieldText")
+            .field("printed", &self.printed)
+            .field("area", &self.area)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A field whose text the read-back does not hold as the list did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextLost {
-    /// The field's name.
+    /// The field's name, written out: the one name the check makes text of.
     pub field: String,
     /// What the print display list held inside its box.
     pub printed: String,
@@ -181,7 +196,7 @@ pub fn text_kept(glyphs: &[ReadGlyph], fields: &[FieldText<'_>]) -> Vec<TextLost
             .collect();
         if compact(&read) != compact(field.printed) {
             lost.push(TextLost {
-                field: field.name.to_owned(),
+                field: field.name.to_string(),
                 printed: field.printed.to_owned(),
                 read,
             });

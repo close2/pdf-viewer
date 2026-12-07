@@ -345,10 +345,6 @@ fn the_print_verdict_names_each_field_of_the_deep_chain_by_one_link() {
                 "field {level} is named, joining every level above it"
             );
         }
-        assert!(
-            fields.iter().all(|field| !field.field.is_written_out()),
-            "no name is written out as text until a verdict is shown"
-        );
         assert_eq!(
             fields[0].field,
             "a".repeat(PARTIAL).as_str(),

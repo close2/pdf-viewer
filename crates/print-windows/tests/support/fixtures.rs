@@ -588,3 +588,41 @@ pub(crate) fn rendering_rules() -> Vec<u8> {
         ),
     ])
 }
+
+/// Two soft masks ECMA-388 cannot state (ADR 4927), each over a red rectangle on a pale page. The
+/// upper is a luminosity mask (§11.6.5.2, Table 144 `/S /Luminosity`, `/BC` black) whose group
+/// (§11.6.5.1, `DeviceRGB`) paints grey 0.25 and grey 0.75 overlapping: §11.5.3 makes the mask 0.25,
+/// then 0.75 where the second covers the first, and 0 outside both. The lower is an alpha mask
+/// whose `/TR` is §7.10.3's exponential function from 1 to 0, inverting the group's alpha: a 0.3
+/// alpha shape is 0.7, and the page around it, which the group leaves at 0, is 1.
+#[must_use]
+pub(crate) fn soft_masks() -> Vec<u8> {
+    let group = "/Type /XObject /Subtype /Form /BBox [0 0 612 792] \
+                 /Group << /S /Transparency /CS /DeviceRGB >>";
+    document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+         /Resources << /ExtGState << /L 5 0 R /T 6 0 R >> >> /Contents 4 0 R >>"
+            .to_owned(),
+        stream(
+            "",
+            "0.9 0.95 1 rg 0 0 612 792 re f \
+             q /L gs 0.8 0.1 0.1 rg 72 432 468 288 re f Q \
+             q /T gs 0.8 0.1 0.1 rg 72 72 468 288 re f Q",
+        ),
+        "<< /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 7 0 R /BC [0 0 0] >> >>"
+            .to_owned(),
+        "<< /Type /ExtGState /SMask << /Type /Mask /S /Alpha /G 8 0 R \
+         /TR << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >> >> >>"
+            .to_owned(),
+        stream(
+            group,
+            "0.25 g 72 432 300 288 re f 0.75 g 240 432 300 288 re f",
+        ),
+        stream(
+            &format!("{group} /Resources << /ExtGState << /A << /ca 0.3 >> >> >>"),
+            "/A gs 0 g 180 144 252 144 re f",
+        ),
+    ])
+}

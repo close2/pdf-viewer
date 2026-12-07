@@ -740,7 +740,7 @@ jobs:
           # driver drops a run with no `Fill`, and ADR 4877's consequence names what follows.
           $lines = @{ 'pattern-text' = 'Under its own profile' }
           $failed = @()
-          foreach ($name in @('filled-form', 'vector-page', 'type3-text', 'triangle-mesh', 'patch-mesh', 'gouraud-triangle', 'iccbased-colour', 'devicecmyk-intent', 'defaultcmyk-colour', 'type3-iccbased', 'pattern-text', 'rendering-rules')) {
+          foreach ($name in @('filled-form', 'vector-page', 'type3-text', 'triangle-mesh', 'patch-mesh', 'gouraud-triangle', 'iccbased-colour', 'devicecmyk-intent', 'defaultcmyk-colour', 'type3-iccbased', 'pattern-text', 'rendering-rules', 'soft-masks')) {
             $out = Join-Path $work "$name.printed.pdf"
             $printer = "Quorra print check $name"
             Add-PrinterPort -Name $out
@@ -752,6 +752,9 @@ jobs:
             # The three mesh pages are linear brushes on an aliased canvas (ADRs 4702, 4703 and 4846),
             # the three-coloured triangle as bands of them, and
             # `printed_check` fails a page the driver turned into an image.
+            # The soft-masks page's luminosity mask and mask with `/TR` are image brushes of the
+            # oracle's mask values at the job's pixels (ADR 4927), which the driver must honour as
+            # opacity masks for `printed_check` to read the page back.
             # Assigned, not taken from an `if`: an `if` gives back a one-item array as its bare string,
             # and splatting a string passes it one character at a time.
             $native = @()

@@ -852,4 +852,39 @@ mod tests {
             "a parent not yet written is refused"
         );
     }
+
+    /// ADR 4926's bounded name: whole where it fits, else the partial names nearest the field
+    /// after an ellipsis, and a `/TU` or own partial name past the bound cut at a character.
+    #[test]
+    fn a_name_shown_within_a_bound_keeps_the_levels_nearest_the_field() {
+        use super::super::FieldName;
+        let shown = |qualified: QualifiedName, alternative: Option<&str>, bytes: usize| {
+            FieldName {
+                qualified,
+                alternative: alternative.map(str::to_owned),
+            }
+            .shown_within(bytes)
+            .into_owned()
+        };
+        let three = || name(&["alpha", "b", "total"]);
+        assert_eq!(shown(three(), None, 13), "alpha.b.total");
+        assert_eq!(shown(three(), None, 9), "\u{2026}.total");
+        assert_eq!(shown(three(), None, 12), "\u{2026}.b.total");
+        assert_eq!(shown(name(&["a", "total"]), None, 6), "tot\u{2026}");
+        assert_eq!(shown(name(&["é", "é"]), None, 4), "\u{2026}");
+        assert_eq!(shown(name(&["a"]), Some("Total due"), 9), "Total due");
+        assert_eq!(shown(name(&["a"]), Some("Total due"), 8), "Total\u{2026}");
+        assert_eq!(shown(name(&["a"]), Some("ééé"), 5), "é\u{2026}");
+        assert_eq!(shown(name(&["a", "b"]), None, 2), "");
+        // B01's chain: 4096 levels of one 64 KiB partial name, about 256 MiB written whole.
+        let partial: Arc<str> = Arc::from("a".repeat(64 << 10));
+        let deep = (1..4096).fold(QualifiedName::root(Arc::clone(&partial)), |name, _| {
+            name.child(Arc::clone(&partial))
+        });
+        let shown = FieldName {
+            qualified: deep,
+            alternative: None,
+        };
+        assert_eq!(shown.shown_within(1024).len(), 1024);
+    }
 }

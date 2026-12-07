@@ -133,3 +133,30 @@ fn a_deep_chains_controls_are_described_without_their_names_text() {
         );
     }
 }
+
+/// While an assistive technology listens, the window names every control at once (ADR 4926):
+/// each name is bounded, so the whole chain's are made in a few mebibytes, where the 64-level
+/// chain's written whole are 132 MB.
+#[test]
+fn a_deep_chains_controls_are_spoken_within_a_bound() {
+    for levels in [SHORT, LEVELS] {
+        let host = described(levels);
+        let started = Instant::now();
+        let spoken: usize = (0..levels)
+            .map(|index| {
+                let name = host.control_spoken(index);
+                assert!(
+                    name.len() <= viewer_accessibility::NAME_BYTES,
+                    "control {index}'s accessible name is {} bytes",
+                    name.len()
+                );
+                name.len()
+            })
+            .sum();
+        println!(
+            "B01 in Qt, {levels} levels spoken: {spoken} bytes in {:?}, {}",
+            started.elapsed(),
+            high_water()
+        );
+    }
+}

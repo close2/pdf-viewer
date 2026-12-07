@@ -118,6 +118,50 @@ fn a_deep_chains_controls_hold_each_name_as_one_link() {
     }
 }
 
+/// The process's high-water mark in kibibytes, from `/proc`; `nextest` runs each test in a process
+/// of its own, so a rise across a call is that call's.
+fn high_water_kib() -> usize {
+    high_water()
+        .split_whitespace()
+        .nth(1)
+        .and_then(|kib| kib.parse().ok())
+        .unwrap_or(0)
+}
+
+/// With an assistive technology listening, each control is placed with its accessible description
+/// set as text (ADR 4926): the name bounded at `viewer_accessibility::NAME_BYTES`, so the short
+/// chain's 64 controls raise the high-water mark by far less than the 132 MB their names written
+/// whole would take, and the whole chain is placed.
+#[gtk4::test]
+fn a_listened_to_chains_controls_describe_themselves_within_a_bound() {
+    let change: Rc<dyn Fn(FieldChange)> = Rc::new(|_| {});
+    let suppress = Rc::new(Cell::new(false));
+    for levels in [SHORT, LEVELS] {
+        let fields = chain(levels);
+        let before = high_water_kib();
+        let started = Instant::now();
+        let placed: Vec<_> = fields
+            .iter()
+            .map(|field| {
+                build(field, &field.widgets[0], true, &suppress, &change)
+                    .expect("a text field builds an entry")
+            })
+            .collect();
+        let risen = high_water_kib().saturating_sub(before);
+        println!(
+            "B01 in GTK, {levels} levels described: placed in {:?}, high water up {risen} KiB",
+            started.elapsed()
+        );
+        assert_eq!(placed.len(), levels);
+        if levels == SHORT {
+            assert!(
+                risen < 32 << 10,
+                "64 described controls raised the high-water mark {risen} KiB"
+            );
+        }
+    }
+}
+
 /// What a person is shown on resting the pointer is §14.9.3's name, the field's whole name where it
 /// states no `/TU`, and Table 227 bit 2 beside it.
 #[test]

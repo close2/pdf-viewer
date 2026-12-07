@@ -516,6 +516,41 @@ fn a_mesh_shading_dry_runs_to_brushes_with_no_region() {
     }
 }
 
+/// ADR 4927 from the command line: the soft-mask fixture CI prints on Windows dry-runs to a package
+/// whose report names no region, each mask read back as an alpha mask of one image.
+#[test]
+fn a_luminosity_mask_and_a_mask_with_a_transfer_dry_run_with_no_region() {
+    let directory = scratch("soft-masks");
+    let page = file(&directory, "soft-masks.pdf", &fixtures::soft_masks());
+    let out = directory
+        .join("soft-masks.xps")
+        .to_string_lossy()
+        .into_owned();
+    let (status, report, errors) = run(&["--paper", "Letter", "--dry-run", &out, &page]);
+    assert_eq!(status, 0, "{report}{errors}");
+    assert!(!report.contains("fallback: "), "no region: {report}");
+    let read = print_job::xps::read_pages(
+        &std::fs::read(&out).expect("the package was written"),
+        &print_job::xps::Limits::default(),
+    )
+    .expect("the package reads back");
+    let list = &read[0].list;
+    let masks: Vec<_> = list
+        .commands()
+        .iter()
+        .filter_map(pdf_render::Command::mask)
+        .map(|id| list.soft_mask(id).expect("a mask the list holds"))
+        .collect();
+    assert_eq!(masks.len(), 2, "{report}");
+    assert!(
+        masks.iter().all(|mask| matches!(
+            mask.commands.as_slice(),
+            [pdf_render::Command::Image { .. }]
+        )),
+        "each mask is the oracle's values as one image"
+    );
+}
+
 /// RFC 0017 section 3.8: a job whose spool passes `--max-spool` is not started — status 6, the
 /// figure and the budget said, and nothing written — and one inside it is sent as before.
 #[test]

@@ -20,6 +20,8 @@
 //!   painted inside it (`classify::blit_clip`, ADR 4469);
 //! - an **alpha soft mask** is the `OpacityMask` of a canvas around the masked command, a
 //!   `VisualBrush` whose visual is the mask's commands at the page's own scale (sections 13.4, 13.8);
+//!   a **luminosity mask, or a mask with a transfer function**, which section 13.8's alpha cannot
+//!   state, is an `ImageBrush` of the oracle's mask values at the job's pixels (ADR 4927);
 //! - a **fill** or **stroke** is a `<Path>` whose `RenderTransform` is the command's transform, its
 //!   colour an opaque `#FFRRGGBB` and its alpha the path's `Opacity` (sections 11.1, 14.1, 15.2);
 //! - an **image** is a `<Path>` over the unit square with an `ImageBrush` of a PNG part — or, in a
@@ -1583,7 +1585,7 @@ impl<'a> PageWriter<'a> {
             let _ = write!(self.out, "<Canvas Opacity=\"{alpha}\">");
             self.elements = self.elements.saturating_add(1);
             if let Some(mask) = mask {
-                self.mask(*mask)?;
+                self.mask(*mask, command)?;
             }
             let composes = *alpha < 1.0 || mask.is_some();
             self.composed = self.composed.saturating_add(usize::from(composes));
@@ -1599,7 +1601,7 @@ impl<'a> PageWriter<'a> {
         if let Some(mask) = masked {
             self.out.push_str("<Canvas>");
             self.elements = self.elements.saturating_add(1);
-            self.mask(mask)?;
+            self.mask(mask, command)?;
         }
         self.element(command)?;
         if masked.is_some() {
@@ -1679,13 +1681,17 @@ impl<'a> PageWriter<'a> {
         }
     }
 
-    /// An alpha soft mask as the enclosing canvas's `OpacityMask`: a visual brush of its commands,
-    /// mapped one to one onto the page (sections 13.4.1, 13.8).
-    fn mask(&mut self, id: SoftMaskId) -> Result<(), WriteError> {
+    /// A soft mask as the enclosing canvas's `OpacityMask`. An alpha mask is a visual brush of its
+    /// commands, mapped one to one onto the page (sections 13.4.1, 13.8); any other is
+    /// [`Self::raster_mask`] over `masked`'s device extent.
+    fn mask(&mut self, id: SoftMaskId, masked: &Command) -> Result<(), WriteError> {
         let mask = self
             .list
             .soft_mask(id)
             .ok_or(WriteError::Inconsistent(self.index))?;
+        if !classify::states_as_alpha(mask) {
+            return self.raster_mask(id, self.device_bounds(masked));
+        }
         let size = self.list.page_size;
         let box_ = format!("0,0,{},{}", size.width, size.height);
         let _ = write!(
@@ -1700,6 +1706,90 @@ impl<'a> PageWriter<'a> {
         self.composed = self.composed.saturating_sub(1);
         self.out
             .push_str("</Canvas></VisualBrush.Visual></VisualBrush></Canvas.OpacityMask>");
+        Ok(())
+    }
+
+    /// A soft mask ECMA-388 cannot state — a luminosity mask, or one with a transfer function —
+    /// as an `ImageBrush` of the oracle's mask values at the job's pixels over `pixels` (ADR 4927).
+    ///
+    /// Section 13.8 reads only an opacity mask's alpha channel, and nothing in ECMA-388 turns a
+    /// colour into one (ADR 4896), so the values are the oracle's: one opaque black rectangle over
+    /// `pixels`, under mask `id`, drawn on the white page the oracle draws on (§11.4.7). Where the
+    /// mask's value is `m`, the oracle paints `(1 − m)·255` there, so the brush's alpha is `255 − v`
+    /// for the value `v` it drew, black, one image pixel per job pixel. The brush covers `pixels`,
+    /// a pixel wider than the masked content's extent each side, and is transparent past it,
+    /// where the content has no ink.
+    ///
+    /// Its viewport is the unit square, onto the device rectangle (its first row at the top) and
+    /// from there into the list's space, so a rotated or scaled job places it on the pixels it was
+    /// drawn for.
+    fn raster_mask(&mut self, id: SoftMaskId, pixels: [u32; 4]) -> Result<(), WriteError> {
+        let [x0, y0, x1, y1] = pixels;
+        let width = x1.saturating_sub(x0).max(1);
+        let height = y1.saturating_sub(y0).max(1);
+        let to_list = self
+            .target
+            .transform
+            .invert()
+            .ok_or(WriteError::Inconsistent(self.index))?;
+        let mut rectangle = Path::new();
+        let (left, top) = (float(x0), float(y0));
+        let (right, bottom) = (left + float(width), top + float(height));
+        rectangle.push(PathCommand::MoveTo(Point::new(left, top)));
+        rectangle.push(PathCommand::LineTo(Point::new(right, top)));
+        rectangle.push(PathCommand::LineTo(Point::new(right, bottom)));
+        rectangle.push(PathCommand::LineTo(Point::new(left, bottom)));
+        rectangle.push(PathCommand::Close);
+        let mut list = self.list.clone();
+        list.split_off_commands(0);
+        list.push(Command::Fill {
+            path: Arc::new(rectangle),
+            transform: to_list,
+            fill_rule: FillRule::NonZero,
+            paint: Paint::Solid(pdf_render::Color::BLACK),
+            clip: None,
+            mask: Some(id),
+            blend: pdf_render::BlendMode::Normal,
+        });
+        let target = TargetSpec {
+            width,
+            height,
+            transform: self
+                .target
+                .transform
+                .then(Transform::translate(-left, -top)),
+        };
+        let raster = render_cpu::CpuRasterizer::new()
+            .rasterize(&list, target)
+            .map_err(|error| WriteError::Raster {
+                page: self.index,
+                reason: error.to_string(),
+            })?;
+        // The oracle's page is opaque white and the rectangle black, so each pixel is grey: its
+        // red is its value.
+        let alpha: Vec<u8> = raster
+            .data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|pixel| [0, 0, 0, u8::MAX.saturating_sub(pixel[0])])
+            .collect();
+        let png = crate::image::encode(width, height, &alpha).map_err(WriteError::Png)?;
+        let name = self.image_parts.name_for(png, ImagePart::Png);
+        let reference = names::reference(&self.part_name(), &format!("/{name}"));
+        let placement =
+            Transform::new(float(width), 0.0, 0.0, float(height), left, top).then(to_list);
+        let _ = write!(
+            self.out,
+            "<Canvas.OpacityMask><ImageBrush ImageSource=\"{reference}\" \
+             Viewbox=\"0,0,{width},{height}\" ViewboxUnits=\"Absolute\" Viewport=\"0,0,1,1\" \
+             ViewportUnits=\"Absolute\" TileMode=\"None\" Transform=\"{}\"/></Canvas.OpacityMask>",
+            matrix(placement)
+        );
+        self.elements = self.elements.saturating_add(2);
+        if !self.images.contains(&name) {
+            self.images.push(name);
+        }
         Ok(())
     }
 

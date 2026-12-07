@@ -366,6 +366,18 @@ impl Host {
         shown.into_owned()
     }
 
+    /// The accessible name of control `index`: §14.9.3's name bounded, and Table 227 bit 2 beside
+    /// it (`viewer_accessibility::control_name`, ADR 4926).
+    ///
+    /// The window sets it on every control while an assistive technology is listening, which is
+    /// every control at once and not the one a person points at; so it is bounded where
+    /// [`Self::control_name`], the tooltip of the one control shown, is the whole name.
+    pub(crate) fn control_spoken(&self, index: usize) -> String {
+        self.placed.get(index).map_or_else(String::new, |placed| {
+            viewer_accessibility::control_name(&placed.name, placed.required)
+        })
+    }
+
     /// The field control `index` is placed for, by §12.7.4.2's qualified name.
     #[cfg(test)]
     pub(crate) fn control_field(&self, index: usize) -> Option<&pdf_model::view::QualifiedName> {

@@ -91,6 +91,8 @@ fn main() {
         fixtures::rendering_rules(),
     )
     .expect("the rendering rules page is written");
+    std::fs::write(directory.join("soft-masks.pdf"), fixtures::soft_masks())
+        .expect("the soft masks page is written");
     println!(
         "filled-form.pdf holds the field values {:?}; vector-page.pdf sets {:?}; \
          type3-text.pdf shows {:?} in a Type 3 font; iccbased-colour.pdf sets {:?} in an \
@@ -99,7 +101,8 @@ fn main() {
          gouraud-triangle.pdf hold mesh shadings; unprintable-stamp.pdf holds a loss; multiplied.pdf holds a region \
          --no-fallback refuses; type3-iccbased.pdf and pattern-text.pdf set text in an ICCBased \
          colour by a Type 3 font and by a pattern; rendering-rules.pdf holds the three marks \
-         ECMA-388 clause 18 draws otherwise than ISO 32000-2 paints them",
+         ECMA-388 clause 18 draws otherwise than ISO 32000-2 paints them; soft-masks.pdf holds a \
+         luminosity mask and a mask with /TR",
         fixtures::VALUES,
         fixtures::LINE,
         fixtures::TYPE3_LINE,

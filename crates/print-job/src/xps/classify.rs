@@ -10,7 +10,7 @@
 
 use pdf_render::{
     BlendMode, ClipId, Command, DisplayList, Image, ImageSource, LineJoin, Paint, Rect,
-    ShadingKind, SoftMaskKind, Stroke, TargetSpec,
+    ShadingKind, SoftMask, SoftMaskKind, Stroke, TargetSpec,
 };
 
 use super::markup;
@@ -49,9 +49,6 @@ pub enum Construct {
     NonIsolatedGroup,
     /// A group or page with its own blending colour space (§11.3.4, §11.6.6).
     BlendingSpace,
-    /// A luminosity soft mask, or any soft mask with a transfer function (§11.6.5.1); ADR 4425
-    /// point 3's construction is not yet written.
-    MaskNotAlpha,
     /// A stroke of zero width or thinner than a device pixel (§8.4.3.2); ADR 4423 point 3's
     /// construction is not yet written.
     ThinnestLine,
@@ -91,7 +88,6 @@ impl Construct {
             Self::AlphaIsShapeClipped => "clipped group whose alpha is shape (§11.6.4.3)",
             Self::NonIsolatedGroup => "non-isolated group (§11.4.5)",
             Self::BlendingSpace => "blending colour space (§11.3.4)",
-            Self::MaskNotAlpha => "luminosity soft mask or mask with /TR (§11.6.5.1)",
             Self::ThinnestLine => "zero-width line (§8.4.3.2)",
             Self::MitreLimit => "miter limit (§8.4.3.5)",
             Self::StrokeAdjustment => "stroke adjustment (§10.7.5)",
@@ -130,6 +126,16 @@ pub(crate) struct Context<'a> {
     pub(crate) target: TargetSpec,
 }
 
+/// Whether ECMA-388 states `mask` as it is: section 13.8 reads an opacity mask's alpha channel
+/// only, so an alpha mask (§11.6.5.2's `/S /Alpha`) with no transfer function, and nothing that
+/// turns a colour into a value, is the one kind written as a visual brush of its own commands.
+pub(crate) fn states_as_alpha(mask: &SoftMask) -> bool {
+    mask.kind == SoftMaskKind::Alpha
+        && mask.transfer.is_none()
+        && mask.luminance.is_none()
+        && mask.black.is_none()
+}
+
 impl Context<'_> {
     /// The first construct in `command` (its elements and its soft mask's commands included) that
     /// the writer does not state, or `None` where every part of it is an exact row.
@@ -142,18 +148,16 @@ impl Context<'_> {
             let Some(mask) = self.list.soft_mask(mask) else {
                 return Some(Construct::Unknown);
             };
-            if mask.kind != SoftMaskKind::Alpha
-                || mask.transfer.is_some()
-                || mask.luminance.is_some()
-                || mask.black.is_some()
-            {
-                return Some(Construct::MaskNotAlpha);
-            }
-            // The mask's canvas, and the visual's canvas inside its brush.
+            // The mask's canvas.
             own = own.saturating_add(1);
-            let inside = own.saturating_add(1);
-            if let Some(found) = mask.commands.iter().find_map(|c| self.fallback(c, inside)) {
-                return Some(found);
+            // An alpha mask's commands are written in a visual's canvas inside its brush; any
+            // other mask is the oracle's values as an image brush, and none of its commands is
+            // written (ADR 4927).
+            if states_as_alpha(mask) {
+                let inside = own.saturating_add(1);
+                if let Some(found) = mask.commands.iter().find_map(|c| self.fallback(c, inside)) {
+                    return Some(found);
+                }
             }
         }
         if own > DEEPEST_CANVAS {

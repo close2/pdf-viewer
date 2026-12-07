@@ -927,6 +927,20 @@ impl<'a> PageReader<'a> {
         let Some(mask) = element.child("Canvas.OpacityMask") else {
             return Ok((None, rest));
         };
+        if let Some(brush) = mask.child("ImageBrush") {
+            let commands = vec![self.mask_image(brush)?];
+            let id = self
+                .list
+                .add_soft_mask(SoftMask {
+                    commands,
+                    kind: SoftMaskKind::Alpha,
+                    transfer: None,
+                    luminance: None,
+                    black: None,
+                })
+                .map_err(|_| ReadError::Table)?;
+            return Ok((Some(id), rest));
+        }
         let visual = mask
             .child("VisualBrush")
             .and_then(|brush| brush.child("VisualBrush.Visual"))
@@ -945,6 +959,54 @@ impl<'a> PageReader<'a> {
             })
             .map_err(|_| ReadError::Table)?;
         Ok((Some(id), rest))
+    }
+
+    /// The writer's raster mask (ADR 4927): an `ImageBrush` over the unit square whose `Transform`
+    /// places it, read as an alpha mask of one image, section 13.8's alpha being the image's.
+    ///
+    /// The brush's viewport has its first row at the top and a list image's unit square at the
+    /// bottom (§8.9.4), so the image's transform is the brush's after a flip of the unit square.
+    fn mask_image(&self, brush: &Element) -> Result<Command, ReadError> {
+        brush.only(&[
+            "ImageSource",
+            "Viewbox",
+            "ViewboxUnits",
+            "Viewport",
+            "ViewportUnits",
+            "TileMode",
+            "Transform",
+        ])?;
+        let ReadImage {
+            width,
+            height,
+            rgba: data,
+            viewbox,
+        } = (self.images)(brush.required("ImageSource")?)?;
+        if brush.required("Viewbox")? != format!("0,0,{},{}", viewbox.0, viewbox.1)
+            || brush.required("Viewport")? != "0,0,1,1"
+            || brush.required("ViewboxUnits")? != "Absolute"
+            || brush.required("ViewportUnits")? != "Absolute"
+            || brush.required("TileMode")? != "None"
+        {
+            return Err(ReadError::Unexpected(
+                "a mask's image brush not over the unit square".to_owned(),
+            ));
+        }
+        let placement = parse_matrix(brush.required("Transform")?)?;
+        Ok(Command::Image {
+            image: ImageSource::Decoded(Image {
+                width,
+                height,
+                data: data.into(),
+                interpolate: true,
+                sample_alpha: SampleAlpha::Opacity,
+            }),
+            transform: Transform::new(1.0, 0.0, 0.0, -1.0, 0.0, 1.0).then(placement),
+            alpha: 1.0,
+            clip: None,
+            mask: None,
+            blend: BlendMode::Normal,
+        })
     }
 
     fn clip(&mut self, element: &Element, parent: Option<ClipId>) -> Result<ClipId, ReadError> {

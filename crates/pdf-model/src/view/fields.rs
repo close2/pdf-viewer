@@ -1289,6 +1289,73 @@ impl FieldName {
             std::borrow::Cow::Borrowed,
         )
     }
+
+    /// [`Self::shown`] in at most `bytes` bytes, made without writing out more of the name than
+    /// is kept: what a host hands an assistive technology for every control it places (ADR 4926).
+    ///
+    /// A name that fits is the whole name. A longer qualified name keeps the partial names nearest
+    /// the field — its own and as many of its ancestors' as fit, read upwards from the field's own
+    /// link — after an ellipsis standing for the levels above them: `….total` for `a.b.total`
+    /// where only `total` fits. A longer `/TU`, or an own partial name longer than the bound, keeps
+    /// its beginning and ends in an ellipsis. §14.9.3 asks that the name identify the field "in a
+    /// user-interface" and states no length; the bound is this program's choice, because a
+    /// field's qualified name joins every ancestor's partial name, and on review 2496's B01 chain
+    /// one name per control written whole was about 512 GiB.
+    ///
+    /// A `bytes` too small to hold the ellipsis (three bytes) answers the empty string.
+    #[must_use]
+    pub fn shown_within(&self, bytes: usize) -> std::borrow::Cow<'_, str> {
+        /// U+2026 HORIZONTAL ELLIPSIS, standing for what was left out.
+        const ELLIPSIS: &str = "\u{2026}";
+        // The longest beginning of `text` that leaves room for the ellipsis after it.
+        let beginning = |text: &str| -> String {
+            let mut end = bytes.saturating_sub(ELLIPSIS.len()).min(text.len());
+            while !text.is_char_boundary(end) {
+                end = end.saturating_sub(1);
+            }
+            if bytes < ELLIPSIS.len() {
+                return String::new();
+            }
+            // not a repair: `end` is a character boundary inside `text`, found above, so the
+            //   default is never taken.
+            format!("{}{ELLIPSIS}", text.get(..end).unwrap_or_default())
+        };
+        if let Some(alternative) = self.alternative.as_deref() {
+            if alternative.len() <= bytes {
+                return std::borrow::Cow::Borrowed(alternative);
+            }
+            return std::borrow::Cow::Owned(beginning(alternative));
+        }
+        if self.qualified.len() <= bytes {
+            return std::borrow::Cow::Owned(self.qualified.to_string());
+        }
+        let own = self.qualified.partial();
+        // The ellipsis, a PERIOD, and the field's own partial name.
+        let mut used = ELLIPSIS.len().saturating_add(1).saturating_add(own.len());
+        if used > bytes {
+            return std::borrow::Cow::Owned(beginning(own));
+        }
+        // The partial names kept, nearest the field first, and the bytes `….` and they take.
+        let mut kept = vec![own];
+        let mut link = self.qualified.parent();
+        while let Some(name) = link {
+            let partial = name.partial();
+            let more = partial.len().saturating_add(1);
+            if used.saturating_add(more) > bytes {
+                break;
+            }
+            used = used.saturating_add(more);
+            kept.push(partial);
+            link = name.parent();
+        }
+        let mut text = String::with_capacity(used);
+        text.push_str(ELLIPSIS);
+        for partial in kept.iter().rev() {
+            text.push('.');
+            text.push_str(partial);
+        }
+        std::borrow::Cow::Owned(text)
+    }
 }
 
 /// Table 226's `/TU` for the field a widget annotation belongs to.

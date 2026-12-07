@@ -32,10 +32,12 @@
 #![forbid(unsafe_code)]
 
 mod bridge;
+pub mod control_name;
 pub mod reading;
 pub mod role;
 pub mod tree;
 
 pub use bridge::{Act, Bridge, Requested};
+pub use control_name::{NAME_BYTES, control_name};
 pub use reading::{Reading, Showing, republishes};
 pub use tree::{DocumentView, PageView};

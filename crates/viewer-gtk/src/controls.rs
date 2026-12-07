@@ -202,7 +202,8 @@ pub(crate) fn build(
 /// GTK also hands a tooltip set as text to an assistive technology as the control's description,
 /// which a tooltip asked for on demand is not. So the description is set as text where one is
 /// listening (`described`, the accessibility bridge's own [`viewer_accessibility::Bridge::attended`]),
-/// and the host places its controls again when one arrives.
+/// and the host places its controls again when one arrives. It is set for every control at once,
+/// so it is the name bounded ([`viewer_accessibility::control_name()`], ADR 4926).
 fn names_itself(control: &gtk4::Widget, field: &FormField, described: bool) {
     let FieldName {
         qualified,
@@ -215,10 +216,9 @@ fn names_itself(control: &gtk4::Widget, field: &FormField, described: bool) {
         return;
     }
     if described {
-        control.update_property(&[gtk4::accessible::Property::Description(&tooltip(
-            &field.name,
-            field.required,
-        ))]);
+        control.update_property(&[gtk4::accessible::Property::Description(
+            &viewer_accessibility::control_name(&field.name, field.required),
+        )]);
     }
     let name = field.name.clone();
     let required = field.required;

@@ -1129,6 +1129,9 @@ pub mod ffi {
         fn controls(self: &Host) -> Vec<QtControl>;
         /// §14.9.3's name of control `index` and Table 227 bit 2, made when it is shown.
         fn control_name(self: &Host, index: usize) -> String;
+        /// Control `index`'s accessible name: §14.9.3's name bounded (ADR 4926), and Table 227
+        /// bit 2, set on every control while an assistive technology is listening.
+        fn control_spoken(self: &Host, index: usize) -> String;
         /// Table 234's `/Opt` labels for control `index`, in the array's own order.
         fn control_options(self: &Host, index: usize) -> Vec<String>;
         /// Which of them are selected.

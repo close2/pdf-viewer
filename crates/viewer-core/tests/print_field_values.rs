@@ -792,18 +792,24 @@ fn pdfium_932s_shape_a_filled_form_prints_every_value() {
         ),
         Vec::new(),
     );
-    let mut values: Vec<(&str, &str, Verdict)> = page
+    let mut values: Vec<(String, &str, Verdict)> = page
         .fields
         .iter()
-        .map(|field| (&*field.field, field.printed.as_str(), field.verdict))
+        .map(|field| {
+            (
+                field.field.to_string(),
+                field.printed.as_str(),
+                field.verdict,
+            )
+        })
         .collect();
-    values.sort_unstable_by_key(|(name, _, _)| *name);
+    values.sort_unstable_by(|(left, _, _), (right, _, _)| left.cmp(right));
     assert_eq!(
         values,
         [
-            ("city", "London", Verdict::Printed),
-            ("first", "Ada", Verdict::Printed),
-            ("last", "Lovelace", Verdict::Printed),
+            ("city".to_owned(), "London", Verdict::Printed),
+            ("first".to_owned(), "Ada", Verdict::Printed),
+            ("last".to_owned(), "Lovelace", Verdict::Printed),
         ]
     );
     assert!(saying(&page, "field ").is_empty(), "{:?}", page.reports);

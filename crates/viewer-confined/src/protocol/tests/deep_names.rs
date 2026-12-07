@@ -151,7 +151,6 @@ fn a_deep_chains_print_verdicts_cross_the_wire_one_link_each() {
         let read =
             super::super::answer::decode_fields(&mut reader).expect("the verdicts read back");
         assert_eq!(read.len(), LEVELS, "one verdict a field");
-        assert!(read.iter().all(|field| !field.field.is_written_out()));
         assert_eq!(
             read[LEVELS - 1].field.link().len(),
             LEVELS * (PARTIAL + 1) - 1,

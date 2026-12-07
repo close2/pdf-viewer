@@ -3968,11 +3968,12 @@ void MainWindow::nameControls()
 {
     // §14.9.3's name is how the field is identified "in a user-interface", and an assistive
     // technology is one: Qt gives a tooltip to the description and nothing to the name, so the
-    // name is set as the accessible name.
+    // name is set as the accessible name. It is set on every control at once, so it is the
+    // bounded name (`Host::control_spoken`, ADR 4926), where a tooltip is the whole one.
     for (QWidget* control : controls_) {
         const QVariant named = control->property("quorraNamed");
         if (named.isValid()) {
-            control->setAccessibleName(text(host_->control_name(named.toULongLong())));
+            control->setAccessibleName(text(host_->control_spoken(named.toULongLong())));
         }
     }
 }
