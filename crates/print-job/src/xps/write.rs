@@ -51,7 +51,7 @@
 //! Each is a [`Fallback`] in the answer, so the job's report names it (ADR 4427 point 2).
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::hash::{Hash as _, Hasher as _};
 use std::num::NonZeroU64;
@@ -69,6 +69,7 @@ use super::names;
 use super::native::{self, ColourAsSrgb, ColoursSent, PageColours, ProfileParts};
 use super::passthrough::{ImageAsPng, ImagesPassed, Passed, Verdicts};
 use super::runs::{self, GlyphAsPath, GlyphsAsPaths, PageGlyphs, Run, RunFill};
+use super::tiles::{self, Kept, TiledGlyph};
 use super::zip::{self, Entry, ZipError};
 use crate::ticket::Ticket;
 
@@ -82,7 +83,9 @@ pub struct PageToWrite<'a> {
     pub target: TargetSpec,
     /// Which of the list's fills are glyphs, of which font and character (ADR 4422 point 2): the
     /// fills it names are written as glyph runs over fonts rebuilt from their outlines, so that
-    /// the page keeps its text. Empty for a list whose glyphs are to stay paths.
+    /// the page keeps its text. A mark that carries its tiling (`GlyphMark::tiling`) is written as
+    /// its outline under the tiling's brush beside a run of its text (ADR 4981). Empty for a list
+    /// whose glyphs are to stay paths.
     pub glyphs: &'a [pdf_render::GlyphMark],
     /// Which of the list's images were decoded from a `DCTDecode` codestream, and that codestream
     /// (ADR 4493): read only where [`Options::jpeg_passthrough`] asks. Empty for a list whose
@@ -1031,6 +1034,9 @@ enum Item {
         construct: Construct,
         pixels: [u32; 4],
     },
+    /// The tiles of the side table's tiled glyph `glyph` as the glyph's outline filled with the
+    /// pattern's brush beside a run of its text (ADR 4981).
+    Tiled { glyph: usize },
 }
 
 /// A geometry the page states once in its resource dictionary.
@@ -1073,6 +1079,13 @@ struct PageWriter<'a> {
     table: PageGlyphs,
     font_parts: &'a [(String, Vec<u8>)],
     run: Option<Run>,
+    /// Inside a tiled glyph's brush, the clip the tiling was cut to: every clip from it outward is
+    /// the glyph's outline and what encloses it, which the `<Path>` the brush fills states, so
+    /// a command's chain is written from the clip below it (ADR 4981).
+    floor: Option<ClipId>,
+    /// Whether the tiled glyphs keep their tiles, because their brushes took the page past section
+    /// 18.2's element count.
+    tiles_given_up: bool,
     fonts: BTreeSet<usize>,
     in_runs: usize,
     /// The job's profile parts, where it asked for native colour.
@@ -1139,6 +1152,8 @@ impl<'a> PageWriter<'a> {
             table,
             font_parts,
             run: None,
+            floor: None,
+            tiles_given_up: false,
             fonts: BTreeSet::new(),
             in_runs: 0,
             profile_parts,
@@ -1241,6 +1256,20 @@ impl<'a> PageWriter<'a> {
         if self.vector_page(plan)? {
             return Ok(None);
         }
+        // Brushes repeat each cell's markup once a glyph; a page they take past the count keeps
+        // its tiles instead, as it did before they were written, and is written again (ADR 4981).
+        if plan.iter().any(|item| matches!(item, Item::Tiled { .. })) {
+            self.tiles_given_up = true;
+            self.start_again(first);
+            self.resources.clear();
+            self.keys = 0;
+            self.table = table;
+            let plan = match self.plan(&BTreeSet::new()) {
+                Ok(plan) => plan,
+                Err(construct) => return Ok(Some(construct)),
+            };
+            return self.vector_page_within_its_elements(&plan, first);
+        }
         let context = classify::Context {
             list: self.list,
             target: self.target,
@@ -1253,7 +1282,7 @@ impl<'a> PageWriter<'a> {
                     .commands()
                     .get(*index)
                     .map(|command| (context.mesh_elements(command), *index)),
-                Item::Region { .. } => None,
+                Item::Region { .. } | Item::Tiled { .. } => None,
             })
             .filter(|(elements, _)| *elements > 0)
             .collect();
@@ -1289,7 +1318,17 @@ impl<'a> PageWriter<'a> {
         };
         let mut plan: Vec<Item> = Vec::new();
         let mut covered = 0_u64;
+        let (tiled, _) = self.tiled_plan();
+        let mut through: Option<usize> = None;
         for (index, command) in self.list.commands().iter().enumerate() {
+            if through.is_some_and(|last| index <= last) {
+                continue;
+            }
+            if let Some(&(last, glyph)) = tiled.get(&index) {
+                plan.push(Item::Tiled { glyph });
+                through = Some(last);
+                continue;
+            }
             let found = if given_up.contains(&index) {
                 Some(Construct::Shading)
             } else {
@@ -1322,7 +1361,7 @@ impl<'a> PageWriter<'a> {
         if covered.saturating_mul(2) > page {
             let construct = plan.iter().find_map(|item| match item {
                 Item::Region { construct, .. } => Some(*construct),
-                Item::Vector(_) => None,
+                Item::Vector(_) | Item::Tiled { .. } => None,
             });
             return Err(construct.unwrap_or(Construct::PastTheLimits));
         }
@@ -1358,11 +1397,23 @@ impl<'a> PageWriter<'a> {
     /// Writes the page from its plan; `false` where the markup passed section 18.2's element count
     /// and the page must be one raster instead.
     fn vector_page(&mut self, plan: &[Item]) -> Result<bool, WriteError> {
+        let (_, kept) = self.tiled_plan();
+        self.table.refused.extend(kept);
         for item in plan {
             if let Item::Vector(index) = item
                 && let Some(command) = self.list.commands().get(*index)
             {
                 self.count_geometry(command);
+            }
+            if let Item::Tiled { glyph, .. } = item
+                && let Some(tiled) = self.table.tiled.get(*glyph).cloned()
+                && let Ok(brush) = tiles::brush(&tiled, self.target.transform)
+            {
+                for _ in &brush.copies {
+                    for command in tiled.tiling.cell.iter() {
+                        self.count_geometry(command);
+                    }
+                }
             }
         }
         self.assign_keys();
@@ -1384,6 +1435,7 @@ impl<'a> PageWriter<'a> {
                     self.close_clips(&mut stack, 0);
                     self.region(*last, *construct, *pixels, false)?;
                 }
+                Item::Tiled { glyph, .. } => self.tiled_glyph(*glyph, &mut stack)?,
             }
         }
         self.close_clips(&mut stack, 0);
@@ -1579,13 +1631,19 @@ impl<'a> PageWriter<'a> {
     /// Writes one command inside the clip canvases `stack` holds open in the current scope.
     fn command(&mut self, command: &Command, stack: &mut Vec<Link>) -> Result<(), WriteError> {
         let clip = classify::blit_clip(self.list, self.target.transform, command);
-        let chain = classify::links(self.list, self.target.transform, clip)
+        let chain = classify::links_within(self.list, self.target.transform, clip, self.floor)
             .ok_or(WriteError::Inconsistent(self.index))?;
         if self.admits_nothing(clip) {
             // Nothing passes an empty clip, so nothing is written for it.
             return Ok(());
         }
-        let glyph = self.table.glyph_of(command, false);
+        // A glyph inside a tiled glyph's cell is painted once a copy and a tile, so it is not text
+        // the page states once; it stays a path.
+        let glyph = if self.floor.is_some() {
+            None
+        } else {
+            self.table.glyph_of(command, false)
+        };
         if let Some(glyph) = glyph.as_ref()
             && stack.as_slice() == chain.as_slice()
             && self.run.is_some()
@@ -1673,6 +1731,172 @@ impl<'a> PageWriter<'a> {
         }
         self.close_clips(&mut stack, 0);
         Ok(())
+    }
+
+    /// The side table's tiled glyphs this page writes as brushes, by the first command of their
+    /// tiles: the last of those commands and the glyph's place in the table; and why each glyph
+    /// under section 18.7.1's bound keeps its tiles (ADRs 4981, 4982).
+    ///
+    /// A glyph is taken only where what the interpretation recorded is what the list holds: its
+    /// commands, the tiles and nothing else, all inside the clip it names, none masked, and its cell's
+    /// commands as many canvases deep as section 18.2 allows inside a brush, none of them a region.
+    /// Anything else keeps the tiles, which are still the oracle's drawing.
+    fn tiled_plan(&self) -> (BTreeMap<usize, (usize, usize)>, Vec<GlyphAsPath>) {
+        let context = classify::Context {
+            list: self.list,
+            target: self.target,
+        };
+        let mut taken = BTreeMap::new();
+        let mut kept = Vec::new();
+        let mut free_from = 0_usize;
+        for (place, tiled) in self.table.tiled.iter().enumerate() {
+            let mark = &tiled.tiling;
+            let region = Some(mark.region_clip);
+            let Some(tiles) = self.list.commands().get(mark.commands.clone()) else {
+                continue;
+            };
+            let well_formed = !tiles.is_empty()
+                && mark.commands.start >= free_from
+                && tiles.iter().all(|command| {
+                    command.mask().is_none() && classify::within_clip(self.list, command, region)
+                })
+                && mark.cell.iter().all(|command| {
+                    tile_command(command, |inner| {
+                        inner.mask().is_none()
+                            && classify::within_clip(self.list, inner, region)
+                            && classify::links_within(
+                                self.list,
+                                self.target.transform,
+                                inner.clip(),
+                                region,
+                            )
+                            .is_some()
+                    }) && context.fallback(command, BRUSH_CANVASES).is_none()
+                });
+            if !well_formed {
+                continue;
+            }
+            match tiles::brush(tiled, self.target.transform) {
+                Ok(_) => {
+                    free_from = mark.commands.end;
+                    if !self.tiles_given_up {
+                        taken.insert(
+                            mark.commands.start,
+                            (mark.commands.end.saturating_sub(1), place),
+                        );
+                    }
+                }
+                Err(Kept::UnderTheBound) => kept.push(GlyphAsPath::TileUnderTheBound),
+                Err(Kept::NotABrush) => {}
+            }
+        }
+        (taken, kept)
+    }
+
+    /// A tiled glyph: its outline filled with the brush of its tiling (ECMA-388 sections 13.3 and
+    /// 13.4) and its text in a run, as a shaded glyph's is (ADRs 4877, 4898, 4981). The run joins
+    /// the line's other glyphs where [`Self::command`] would join them.
+    fn tiled_glyph(&mut self, place: usize, stack: &mut Vec<Link>) -> Result<(), WriteError> {
+        let index = self.index;
+        let inconsistent = || WriteError::Inconsistent(index);
+        let tiled = self
+            .table
+            .tiled
+            .get(place)
+            .cloned()
+            .ok_or_else(inconsistent)?;
+        let brush = tiles::brush(&tiled, self.target.transform).map_err(|_| inconsistent())?;
+        let outside = self
+            .list
+            .clip(tiled.tiling.region_clip)
+            .ok_or_else(inconsistent)?
+            .parent;
+        let chain =
+            classify::links(self.list, self.target.transform, outside).ok_or_else(inconsistent)?;
+        // The fill no command makes, stated so that a run measures it as it measures any glyph's.
+        let fill = Command::Fill {
+            path: Arc::clone(&tiled.outline),
+            transform: tiled.transform,
+            fill_rule: FillRule::NonZero,
+            paint: Paint::Solid(pdf_render::Color::BLACK),
+            clip: outside,
+            mask: None,
+            blend: pdf_render::BlendMode::Normal,
+        };
+        let glyph = self.table.tiled_glyph_of(&tiled);
+        let scale = f64::from(self.target.transform.max_stretch());
+        if let Some(glyph) = glyph.as_ref()
+            && stack.as_slice() == chain.as_slice()
+            && let Some(run) = self.run.as_mut()
+            && run
+                .extend(glyph.clone(), &fill, (&RunFill::Trace, 1.0), scale)
+                .is_ok()
+        {
+            return self.tiled_element(&tiled, &brush);
+        }
+        self.flush_run();
+        let shared = stack
+            .iter()
+            .zip(&chain)
+            .take_while(|(open, wanted)| open == wanted)
+            .count();
+        self.close_clips(stack, shared);
+        for link in chain.iter().skip(shared) {
+            self.open_clip(link.written)?;
+            stack.push(*link);
+        }
+        if let Some(glyph) = glyph
+            && runs::run_space(tiled.transform).is_some()
+        {
+            self.run = Run::start(glyph, &fill, RunFill::Trace, 1.0);
+        }
+        self.tiled_element(&tiled, &brush)
+    }
+
+    /// The `<Path>` of a tiled glyph's outline filled with its `VisualBrush`: `Viewbox` =
+    /// `Viewport` = the cell, `TileMode="Tile"`, and a `Visual` holding each copy of the cell's
+    /// commands that reaches the tile, each under its own `/BBox` clip (`tiles`, ADR 4837's points
+    /// 1 to 4).
+    fn tiled_element(
+        &mut self,
+        tiled: &TiledGlyph,
+        brush: &tiles::Brush,
+    ) -> Result<(), WriteError> {
+        let data = self.data(&tiled.outline, FillRule::NonZero, Some(FillRule::NonZero));
+        let [x, y, width, height] = brush.viewbox;
+        let viewbox = format!("{x},{y},{width},{height}");
+        let _ = write!(self.out, "<Path Data=\"{data}\"");
+        self.opacity_and_transform(1.0, tiled.transform);
+        let _ = write!(
+            self.out,
+            "><Path.Fill><VisualBrush Viewbox=\"{viewbox}\" ViewboxUnits=\"Absolute\" \
+             Viewport=\"{viewbox}\" ViewportUnits=\"Absolute\" TileMode=\"Tile\" \
+             Transform=\"{}\"><VisualBrush.Visual><Canvas>",
+            matrix(brush.transform)
+        );
+        // The path, its brush, the visual and its canvas.
+        self.elements = self.elements.saturating_add(4);
+        // The run being gathered belongs outside the brush, and the brush's commands are composed
+        // by the tile before they reach the page (section 18.7.4).
+        let run = self.run.take();
+        let floor = self.floor.replace(tiled.tiling.region_clip);
+        self.composed = self.composed.saturating_add(1);
+        let mut written = Ok(());
+        for copy in &brush.copies {
+            let _ = write!(self.out, "<Canvas RenderTransform=\"{}\">", matrix(*copy));
+            self.elements = self.elements.saturating_add(1);
+            written = self.scope(&tiled.tiling.cell);
+            self.out.push_str("</Canvas>");
+            if written.is_err() {
+                break;
+            }
+        }
+        self.composed = self.composed.saturating_sub(1);
+        self.floor = floor;
+        self.run = run;
+        self.out
+            .push_str("</Canvas></VisualBrush.Visual></VisualBrush></Path.Fill></Path>");
+        written
     }
 
     /// The part name of the page being written, which its markup's references are relative to.
@@ -2387,8 +2611,24 @@ fn band_rows(width: u32, height: u32, budget: Option<NonZeroU64>) -> u32 {
 
 /// A command's device extent; a group's is its elements' union.
 /// Each reason in `reasons`, counted.
-fn tally<T: Ord + Copy>(reasons: &[T]) -> std::collections::BTreeMap<T, usize> {
-    let mut counted = std::collections::BTreeMap::new();
+/// The canvases a tiled glyph's cell is written inside, beyond the page's own clips: the root's,
+/// the visual's and the copy's.
+const BRUSH_CANVASES: usize = 3;
+
+/// Whether `test` holds for `command` and for every command a group or a shaped object holds.
+fn tile_command(command: &Command, test: impl Fn(&Command) -> bool + Copy) -> bool {
+    test(command)
+        && match command {
+            Command::Group { commands, .. } => {
+                commands.iter().all(|inner| tile_command(inner, test))
+            }
+            Command::Shaped { object, .. } => tile_command(object, test),
+            _ => true,
+        }
+}
+
+fn tally<T: Ord + Copy>(reasons: &[T]) -> BTreeMap<T, usize> {
+    let mut counted = BTreeMap::new();
     for reason in reasons {
         let count: &mut usize = counted.entry(*reason).or_default();
         *count = count.saturating_add(1);

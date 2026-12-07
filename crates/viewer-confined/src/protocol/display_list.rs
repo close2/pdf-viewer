@@ -391,6 +391,9 @@ pub(crate) fn decode_marked(bytes: &[u8]) -> Result<(DisplayList, Marked), Proto
                 code: reader.u32("a glyph mark's code")?,
                 advance: reader.f32("a glyph mark's advance")?,
                 text: reader.string("a glyph mark's text")?,
+                // ADR 4981: the protocol does not carry a tiling's record, so a glyph printed from
+                // a confined interpretation keeps its tiles and loses its text, as the report says.
+                tiling: None,
             })
         },
     )?;

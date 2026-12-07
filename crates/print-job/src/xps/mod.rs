@@ -11,6 +11,7 @@ pub mod native;
 pub mod passthrough;
 pub mod read;
 pub mod runs;
+mod tiles;
 pub mod write;
 mod zip;
 

@@ -488,6 +488,7 @@ fn glyphs_filled_with_a_shading_pattern_are_runs_that_keep_their_text() {
                 code,
                 advance: 0.66,
                 text: text.to_owned(),
+                tiling: None,
             });
         }
         let page_to_write = PageToWrite {
@@ -570,6 +571,7 @@ fn pattern_line(
             code,
             advance: 0.66,
             text: letter.to_string(),
+            tiling: None,
         });
         text.push(letter);
         x += 0.66 * 7.3;

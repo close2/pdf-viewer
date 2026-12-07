@@ -79,6 +79,7 @@ fn line(
             code,
             advance: *advance,
             text: (*text).to_owned(),
+            tiling: None,
         });
         along += advance;
     }

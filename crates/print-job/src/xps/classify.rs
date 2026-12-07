@@ -655,14 +655,32 @@ pub(crate) fn links(
     to_device: pdf_render::Transform,
     clip: Option<ClipId>,
 ) -> Option<Vec<Link>> {
+    links_within(list, to_device, clip, None)
+}
+
+/// [`links`] of the part of the chain inside `floor`: the clips from `clip` up to and not including
+/// `floor`, which a tiled glyph's `<Path>` already states (ADR 4981). `None` also where `floor` is
+/// not in the chain; a `floor` of `None` is the whole chain.
+pub(crate) fn links_within(
+    list: &DisplayList,
+    to_device: pdf_render::Transform,
+    clip: Option<ClipId>,
+    floor: Option<ClipId>,
+) -> Option<Vec<Link>> {
     let mut chain = Vec::new();
     let mut at = clip;
     while let Some(id) = at {
+        if Some(id) == floor {
+            break;
+        }
         if chain.len() >= MOST_LINKS {
             return None;
         }
         chain.push(id);
         at = list.clip(id)?.parent;
+    }
+    if at != floor {
+        return None;
     }
     chain.reverse();
     let mut links: Vec<Link> = Vec::new();
@@ -693,6 +711,27 @@ pub(crate) fn links(
         inner = rectangle;
     }
     Some(links)
+}
+
+/// Whether `command` is drawn inside `clip`: `clip` is its own clip or one of that clip's
+/// ancestors.
+pub(crate) fn within_clip(list: &DisplayList, command: &Command, clip: Option<ClipId>) -> bool {
+    let Some(wanted) = clip else {
+        return true;
+    };
+    let mut at = command.clip();
+    let mut walked = 0_usize;
+    while let Some(id) = at {
+        if id == wanted {
+            return true;
+        }
+        walked = walked.saturating_add(1);
+        if walked > MOST_LINKS {
+            return false;
+        }
+        at = list.clip(id).and_then(|link| link.parent);
+    }
+    false
 }
 
 /// Whether `inner` lies inside `outer`, edges shared.

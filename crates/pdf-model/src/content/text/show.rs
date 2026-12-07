@@ -428,6 +428,7 @@ impl Interpreter<'_> {
             code: at.code.value(),
             advance: show.font.advance(at.code),
             text,
+            tiling: self.glyph_tiling.take().map(std::sync::Arc::new),
         });
     }
 
@@ -497,6 +498,7 @@ impl Interpreter<'_> {
             code: at.code.value(),
             advance: if advance.is_finite() { advance } else { 0.0 },
             text,
+            tiling: None,
         });
         true
     }

@@ -1,7 +1,8 @@
 //! Which fills of a display list are glyphs, and of which font and character: the side table a
 //! print job reads to state text as text (ADR 4422 point 2). Beside it, which images were decoded
 //! from a JPEG codestream and what that codestream is ([`ImageMark`], ADR 4493), and how many
-//! glyphs painted without entering the table ([`UnmarkedGlyphs`], ADR 4495). And which solid
+//! glyphs painted without entering the table ([`UnmarkedGlyphs`], ADR 4495). Which glyphs were
+//! filled with a tiling pattern, and what the tiling expanded ([`TilingMark`], ADR 4981). And which solid
 //! colours were an `ICCBased` space's own values, under its own profile ([`ColourMark`], ADRs 4618
 //! and 4619), with how many such colours were not, by why ([`ColoursInSrgb`]).
 //!
@@ -19,7 +20,7 @@
 
 use std::sync::Arc;
 
-use crate::{Color, Path, Transform};
+use crate::{ClipId, Color, Command, Path, Transform};
 
 /// One glyph a print interpretation filled.
 #[derive(Debug, Clone, PartialEq)]
@@ -37,6 +38,49 @@ pub struct GlyphMark {
     pub advance: f32,
     /// The code's readback (§9.10.2), empty where nothing names it.
     pub text: String,
+    /// What the glyph's fill expanded to where it was a tiling pattern (ISO 32000-2 §8.7.3), so
+    /// that a print job can state the tiling as a brush and the glyph as text (ADR 4981); `None`
+    /// for every other fill. Where it is `Some`, no command of the list fills [`Self::outline`]:
+    /// the glyph's interior is the clip the tiles are cut to.
+    pub tiling: Option<Arc<TilingMark>>,
+}
+
+/// What a print interpretation's `Interpreter::tile` expanded for one glyph's fill: the cell and the
+/// lattice the tiles were copied over, which the list's copies no longer state once
+/// `fold_repeated_marks` has dropped the subpaths one cell shares with another and the box clip
+/// from the copies (ADR 4837, built by ADR 4981).
+///
+/// Its region is the [`GlyphMark`] that carries it — the glyph's outline under the mark's
+/// transform — so the region is not stated twice. ISO 32000-2 §8.7.3.1 places the cell "at fixed
+/// horizontal and vertical intervals": the site at lattice position `(i, j)` is the cell under
+/// `translate(i·step.0, j·step.1)` then [`Self::matrix`], and the copy at [`Self::site`] is the one
+/// [`Self::cell`] holds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TilingMark {
+    /// The top-level commands the tiling wrote, as the list stood when it was finished: the tiles
+    /// and any group `compose_tiling` wrapped them in. A reader checks them against
+    /// [`Self::region_clip`] before replacing them, since a wrapper the interpreter adds later
+    /// moves them.
+    pub commands: std::ops::Range<usize>,
+    /// The clip `Interpreter::tile` made of the region (§8.5.3.3's fill of the glyph's outline):
+    /// every tile, and every command of [`Self::cell`], is drawn inside it.
+    pub region_clip: ClipId,
+    /// The cell's own commands as the interpretation drew them once, in the list's space at
+    /// [`Self::site`], before `fold_repeated_marks`: inside [`Self::region_clip`], clipped to
+    /// `/BBox` by a clip whose parent it is unless `unclip_redundant_cell` found the box cut
+    /// nothing, and an uncoloured cell's (`PaintType` 2) colour already poured in.
+    pub cell: Arc<[Command]>,
+    /// The pattern matrix as `Interpreter::lattice` placed it: pattern space to the list's space,
+    /// after Table 74's snap for tiling types 1 and 3.
+    pub matrix: Transform,
+    /// `/XStep` and `/YStep` as `Interpreter::lattice` placed them, in pattern units; neither zero.
+    pub step: (f32, f32),
+    /// The lattice position the cell was drawn at, in pattern units: [`Self::cell`] is in the
+    /// list's space under `translate(site).then(matrix)`.
+    pub site: (f32, f32),
+    /// Table 74's `/BBox` in pattern space, `None` where the pattern stated none (and its cell was
+    /// then not clipped).
+    pub bbox: Option<[f32; 4]>,
 }
 
 /// One image a print interpretation drew from a `DCTDecode` codestream (ISO 32000-2 §7.4.8): the

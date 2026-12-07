@@ -417,6 +417,7 @@ fn text_page(
             code,
             advance: 0.66,
             text: text.to_owned(),
+            tiling: None,
         });
         colours.push(ColourMark {
             transform,

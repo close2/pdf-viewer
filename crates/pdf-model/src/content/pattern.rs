@@ -8,7 +8,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use pdf_render::display_list::Clip;
-use pdf_render::{BlendMode, FillRule, Paint, Path, Shading, Stroke, Transform, stroked_bounds};
+use pdf_render::{
+    BlendMode, Command, FillRule, Paint, Path, Shading, Stroke, Transform, stroked_bounds,
+};
 use pdf_syntax::{Dictionary, Name, Object};
 
 use super::report::Unsupported;
@@ -207,6 +209,8 @@ impl Interpreter<'_> {
     ) -> bool {
         // The pattern is anchored to the page, so the question "which cells does this path
         // touch" has to be asked in the pattern's own coordinates.
+        // ADR 4981: taken first, so that no tiling inside this one's cell records itself.
+        let for_a_glyph = std::mem::take(&mut self.tiling_for_a_glyph);
         let Some(to_pattern) = tiling.to_page.invert() else {
             self.note(Unsupported::Shading {
                 name: "a tiling pattern's matrix is degenerate".to_owned(),
@@ -318,20 +322,13 @@ impl Interpreter<'_> {
             inside,
             transfer,
         );
-        // Table 74's box, and the marks it halves: both are settled on the cell itself, so
-        // every site is a copy of the settled figure rather than a repetition of the question.
-        if let Some(corners) = tiling.bbox {
-            let plan = self.settle_cell_box(
-                mark,
-                corners,
-                (offset, to_pattern),
-                tiling.step,
-                (box_clip, clip),
-            );
-            if !plan.is_empty() {
-                self.fold_repeated_marks(mark, &plan, (box_clip, clip));
-            }
-        }
+        let drawn = self.settle_cell(
+            tiling,
+            mark,
+            (offset, to_pattern),
+            (box_clip, clip),
+            for_a_glyph,
+        );
 
         // Taken after the box and the fold are settled, so that what every site copies is the
         // finished cell rather than the question.
@@ -371,7 +368,57 @@ impl Interpreter<'_> {
         // shape and opacity each one carries.
         self.compose_tiling(mark, (alpha, shape), state, reading);
         self.record_tiling(mark, transfer);
+        if let (Some(cell), Some(region_clip)) = (drawn, clip) {
+            self.note_glyph_tiling(mark, (cell, region_clip), tiling, offset);
+        }
         cell_composites
+    }
+
+    /// Table 74's box, and the marks it halves: both are settled on the cell itself, so every site
+    /// is a copy of the settled figure rather than a repetition of the question.
+    ///
+    /// ADR 4981: where `for_a_glyph`, the cell as it was drawn, once its box is settled — a box that
+    /// cuts nothing taken off, as every copy will have it — and before the fold rewrites it for the
+    /// copies.
+    fn settle_cell(
+        &mut self,
+        tiling: &Tiling,
+        mark: usize,
+        placement: (Transform, Transform),
+        clips: (Option<pdf_render::ClipId>, Option<pdf_render::ClipId>),
+        for_a_glyph: bool,
+    ) -> Option<Arc<[Command]>> {
+        let corners = tiling.bbox?;
+        let plan = self.settle_cell_box(mark, corners, placement, tiling.step, clips);
+        // not a repair: a slice of this reader's own command list, not a value the file states.
+        let drawn =
+            for_a_glyph.then(|| self.list.commands().get(mark..).unwrap_or_default().into());
+        if !plan.is_empty() {
+            self.fold_repeated_marks(mark, &plan, clips);
+        }
+        drawn
+    }
+
+    /// ADR 4981: what [`Interpreter::tile`] expanded for a glyph's fill, for the glyph's mark to
+    /// carry — the tiles from `mark` on, the clip `region_clip` they are cut to, the settled `cell`
+    /// drawn at `offset`, and the lattice.
+    #[cold]
+    fn note_glyph_tiling(
+        &mut self,
+        mark: usize,
+        (cell, region_clip): (Arc<[Command]>, pdf_render::ClipId),
+        tiling: &Tiling,
+        offset: Transform,
+    ) {
+        self.glyph_tiling = Some(pdf_render::TilingMark {
+            commands: mark..self.list.command_count(),
+            region_clip,
+            cell,
+            matrix: tiling.to_page,
+            step: tiling.step,
+            site: (offset.e, offset.f),
+            bbox: tiling.bbox,
+        });
     }
 
     /// Resolves a pattern name, for `scn` in a `/Pattern` colour space.

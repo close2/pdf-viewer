@@ -33,6 +33,22 @@ pub mod sheet;
 /// 15.2's eight-bit colour (see the module's comment).
 pub const LEVEL_BOUND: u8 = 1;
 
+/// The most a channel may differ on a page whose marks a tiled brush placed (ADR 4983): two
+/// levels.
+///
+/// [`LEVEL_BOUND`]'s argument rests on geometry crossing bit for bit, and a brush's tile cannot:
+/// the reader places each copy of the cell through the copy's, the lattice's, the brush's and the
+/// element's maps, whose product is the oracle's placement but whose `f32` result lands within an
+/// ulp of it rather than on it (`then_wide`, ADR 4981). `render-cpu` measures a mark's coverage
+/// as area (ADRs 0476 and 1082), a continuous function of where the mark lies, so a placement an
+/// ulp away moves a pixel's exact value by far less than a level — and that can still carry the
+/// value across the half level at which the raster rounds. With the colour's half level `c`, the
+/// trace run's darkening `t` over a glyph (under half a level, ADR 4898) and the placement's `g`,
+/// `|round(v) − round(v + c + t + g)|` is at most two while `|c|, |t| ≤ ½` and `|g|` is under a
+/// level, since the three then sum to less than two; it is never three. A third level is a writer or
+/// reader that stated something other than the list.
+pub const PLACED_BOUND: u8 = 2;
+
 /// The read-back of one page against the oracle.
 #[derive(Debug, Clone)]
 pub struct ReadBack {
@@ -48,6 +64,8 @@ pub struct ReadBack {
     pub inked: u64,
     /// Of those, the ones the read-back drew more than [`LEVEL_BOUND`] away.
     pub inked_lost: u64,
+    /// Of those, the ones the read-back drew more than [`PLACED_BOUND`] away.
+    pub inked_lost_past_placement: u64,
 }
 
 impl ReadBack {
@@ -62,6 +80,19 @@ impl ReadBack {
     #[must_use]
     pub fn keeps_every_mark(&self) -> bool {
         self.inked_lost == 0
+    }
+
+    /// Whether every pixel is within [`PLACED_BOUND`] of the oracle's: the bound for a page a
+    /// tiled brush placed marks on.
+    #[must_use]
+    pub fn within_placed_bound(&self) -> bool {
+        self.max_difference <= PLACED_BOUND
+    }
+
+    /// [`Self::keeps_every_mark`] under [`PLACED_BOUND`].
+    #[must_use]
+    pub fn keeps_every_placed_mark(&self) -> bool {
+        self.inked_lost_past_placement == 0
     }
 }
 
@@ -110,6 +141,7 @@ pub fn read_back(
         max_difference: 0,
         inked: 0,
         inked_lost: 0,
+        inked_lost_past_placement: 0,
     };
     for (left, right) in oracle
         .data
@@ -133,6 +165,10 @@ pub fn read_back(
             answer.inked = answer.inked.saturating_add(1);
             if difference > LEVEL_BOUND {
                 answer.inked_lost = answer.inked_lost.saturating_add(1);
+            }
+            if difference > PLACED_BOUND {
+                answer.inked_lost_past_placement =
+                    answer.inked_lost_past_placement.saturating_add(1);
             }
         }
     }

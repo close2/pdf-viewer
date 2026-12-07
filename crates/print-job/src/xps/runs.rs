@@ -52,6 +52,7 @@ use pdf_render::{Command, FillRule, GlyphMark, Paint, Transform};
 use super::font::{self, FontGlyph};
 use super::markup::matrix;
 use super::names;
+use super::tiles::TiledGlyph;
 
 /// How far, in device pixels at the job's resolution, the origin a reader computes for a glyph of
 /// a run may lie from the list's: a ten-thousandth of a pixel moves an edge pixel's coverage by
@@ -70,6 +71,10 @@ pub enum GlyphAsPath {
     OutlineNotCarried,
     /// Its font already holds 65 535 glyphs, the OpenType `maxp` table's most.
     FontFull,
+    /// It is filled with a tiling pattern whose tile is narrower than `tiles::SMALLEST_TILE`
+    /// device pixels, ECMA-388 section 18.7.1's "nearly zero", so the pattern stays its tiles under
+    /// the glyph's clip (ADR 4982).
+    TileUnderTheBound,
     /// Its fill is not a glyph fill section 12.1 states: a soft mask, a singular transform, a
     /// shading no brush states, or a fill no command of the written list carries (one inside an
     /// oracle's region, or one the interpretation wrapped into something else).
@@ -100,6 +105,8 @@ pub(crate) struct PageGlyphs {
     /// Marks named, and those the font refused.
     pub(crate) named: usize,
     pub(crate) refused: Vec<GlyphAsPath>,
+    /// The glyphs filled with a tiling pattern, in the order they were filled (ADR 4981).
+    pub(crate) tiled: Vec<TiledGlyph>,
 }
 
 fn key(outline: &Arc<pdf_render::Path>, transform: Transform) -> (usize, [u32; 6]) {
@@ -135,6 +142,14 @@ impl PageGlyphs {
             queue.pop_front()
         }
     }
+
+    /// The glyph a tiled glyph's mark stands for, taken from the table: no command fills its
+    /// outline, so it is found by the mark's own outline and transform (ADR 4981).
+    pub(crate) fn tiled_glyph_of(&mut self, tiled: &TiledGlyph) -> Option<GlyphUse> {
+        self.uses
+            .get_mut(&key(&tiled.outline, tiled.transform))?
+            .pop_front()
+    }
 }
 
 /// One font of the job as it is collected.
@@ -162,6 +177,13 @@ pub(crate) fn collect(pages: &[&[GlyphMark]]) -> (JobFonts, Vec<PageGlyphs>) {
             ..PageGlyphs::default()
         };
         for mark in *marks {
+            if let Some(tiling) = &mark.tiling {
+                table.tiled.push(TiledGlyph {
+                    outline: Arc::clone(&mark.outline),
+                    transform: mark.transform,
+                    tiling: Arc::clone(tiling),
+                });
+            }
             if !font::carried(&mark.outline) {
                 table.refused.push(GlyphAsPath::OutlineNotCarried);
                 continue;

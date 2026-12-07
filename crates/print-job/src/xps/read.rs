@@ -585,6 +585,9 @@ struct PageReader<'a> {
     fonts: &'a Fonts<'a>,
     profiles: &'a Profiles<'a>,
     glyphs: Vec<ReadGlyph>,
+    /// The enclosing canvases' `RenderTransform`s and brushes, composed: an element's own space
+    /// into the list's. The identity outside a tiled brush (ADR 4981).
+    space: Transform,
 }
 
 impl<'a> PageReader<'a> {
@@ -617,6 +620,7 @@ impl<'a> PageReader<'a> {
             fonts,
             profiles,
             glyphs: Vec::new(),
+            space: Transform::IDENTITY,
         };
         let mut roots = Vec::new();
         for child in &page.children {
@@ -748,8 +752,27 @@ impl<'a> PageReader<'a> {
         out: &mut Vec<Command>,
     ) -> Result<(), ReadError> {
         match element.name.as_str() {
+            "Path" if tiled_brush(element).is_some() => self.tiled(element, clip, out)?,
             "Path" => out.push(self.path(element, clip, None)?),
             "Glyphs" => self.glyph_run(element, clip, out)?,
+            // A copy of a tiled brush's cell (ADR 4981): its elements in the space it moves them to.
+            "Canvas" if element.attribute("RenderTransform").is_some() => {
+                element.only(&["RenderTransform"])?;
+                let outer = self.space;
+                self.space = super::tiles::then_wide(
+                    parse_matrix(element.required("RenderTransform")?)?,
+                    outer,
+                );
+                let mut read = Ok(());
+                for child in &element.children {
+                    read = self.element(child, clip, out);
+                    if read.is_err() {
+                        break;
+                    }
+                }
+                self.space = outer;
+                read?;
+            }
             "Canvas" if element.attribute("Opacity").is_some() => {
                 element.only(&["Opacity"])?;
                 let alpha = number(element.required("Opacity")?)?;
@@ -830,7 +853,7 @@ impl<'a> PageReader<'a> {
                 "FontRenderingEmSize",
             )));
         }
-        let render = parse_matrix(element.required("RenderTransform")?)?;
+        let render = parse_matrix(element.required("RenderTransform")?)?.then(self.space);
         let opacity = element.attribute("Opacity").map_or(Ok(1.0), number)?;
         let paint = self.run_paint(element, opacity)?;
         let unicode: Vec<u16> = element
@@ -993,7 +1016,7 @@ impl<'a> PageReader<'a> {
                 "a mask's image brush not over the unit square".to_owned(),
             ));
         }
-        let placement = parse_matrix(brush.required("Transform")?)?;
+        let placement = parse_matrix(brush.required("Transform")?)?.then(self.space);
         Ok(Command::Image {
             image: ImageSource::Decoded(Image {
                 width,
@@ -1019,7 +1042,7 @@ impl<'a> PageReader<'a> {
         self.list
             .add_clip(Clip {
                 path,
-                transform: parse_matrix(geometry.required("Transform")?)?,
+                transform: parse_matrix(geometry.required("Transform")?)?.then(self.space),
                 fill_rule: markup::parse_fill_rule(geometry.required("FillRule")?)?,
                 parent,
             })
@@ -1074,7 +1097,8 @@ impl<'a> PageReader<'a> {
         let alpha = element.attribute("Opacity").map_or(Ok(1.0), number)?;
         let transform = element
             .attribute("RenderTransform")
-            .map_or(Ok(Transform::IDENTITY), parse_matrix)?;
+            .map_or(Ok(Transform::IDENTITY), parse_matrix)?
+            .then(self.space);
         let (rule, path) = self.data(element.required("Data")?)?;
         if let Some(fill) = element.attribute("Fill") {
             element.only(&["Data", "Fill", "Opacity", "RenderTransform"])?;
@@ -1162,6 +1186,176 @@ impl<'a> PageReader<'a> {
             mask,
             blend: BlendMode::Normal,
         })
+    }
+
+    /// A `<Path>` filled with a tiled `VisualBrush` (ADR 4981) as section 13.4.2.2's `Tile` paints
+    /// it: the region the path's geometry encloses is a clip, and every tile that region reaches
+    /// is the brush's visual moved by whole viewports, clipped to its viewport — the temporary
+    /// canvas section 18.7.4 renders each tile to — placed precisely, as section 18.7.3 requires.
+    fn tiled(
+        &mut self,
+        element: &Element,
+        clip: Option<ClipId>,
+        out: &mut Vec<Command>,
+    ) -> Result<(), ReadError> {
+        element.only(&["Data", "RenderTransform"])?;
+        let unexpected = |what: &str| ReadError::Unexpected(format!("a tiled brush's {what}"));
+        let to_list = element
+            .attribute("RenderTransform")
+            .map_or(Ok(Transform::IDENTITY), parse_matrix)?
+            .then(self.space);
+        let (rule, path) = self.data(element.required("Data")?)?;
+        let brush = tiled_brush(element).ok_or_else(|| unexpected("brush"))?;
+        brush.only(&[
+            "Viewbox",
+            "ViewboxUnits",
+            "Viewport",
+            "ViewportUnits",
+            "TileMode",
+            "Transform",
+        ])?;
+        let viewbox = brush.required("Viewbox")?;
+        if viewbox != brush.required("Viewport")?
+            || brush.required("ViewboxUnits")? != "Absolute"
+            || brush.required("ViewportUnits")? != "Absolute"
+        {
+            return Err(unexpected("box"));
+        }
+        let [x, y, width, height] = match viewbox
+            .split(',')
+            .map(number)
+            .collect::<Result<Vec<f32>, _>>()?
+            .as_slice()
+        {
+            [x, y, width, height] if width.is_normal() && height.is_normal() => {
+                [*x, *y, width.abs(), height.abs()]
+            }
+            _ => return Err(unexpected("viewbox")),
+        };
+        let brush_to_list = super::tiles::then_wide(
+            brush
+                .attribute("Transform")
+                .map_or(Ok(Transform::IDENTITY), parse_matrix)?,
+            super::tiles::then_wide(
+                element
+                    .attribute("RenderTransform")
+                    .map_or(Ok(Transform::IDENTITY), parse_matrix)?,
+                self.space,
+            ),
+        );
+        let into_brush =
+            super::tiles::invert_wide(brush_to_list).ok_or_else(|| unexpected("transform"))?;
+        let canvas = match brush
+            .child("VisualBrush.Visual")
+            .map(|visual| visual.children.as_slice())
+        {
+            Some([canvas]) if canvas.name == "Canvas" && canvas.attributes.is_empty() => canvas,
+            _ => return Err(unexpected("visual")),
+        };
+        let region = self
+            .list
+            .add_clip(Clip {
+                path: (*path).clone(),
+                transform: to_list,
+                fill_rule: rule.unwrap_or(FillRule::EvenOdd),
+                parent: clip,
+            })
+            .map_err(|_| ReadError::Table)?;
+        // The tiles the region reaches: its hull in the list's space, carried into the brush's.
+        let Some(hull) = path.hull() else {
+            return Ok(());
+        };
+        let reach = hull.mapped(to_list).mapped(into_brush);
+        let span = |low: f32, high: f32, origin: f32, size: f32| {
+            let first = ((low - origin) / size).floor();
+            let last = ((high - origin) / size).ceil();
+            (first.is_finite() && last.is_finite() && last - first <= MOST_TILES_ACROSS)
+                .then_some((first, last))
+        };
+        let (Some(columns), Some(rows)) = (
+            span(reach.min.x, reach.max.x, x, width),
+            span(reach.min.y, reach.max.y, y, height),
+        ) else {
+            return Err(unexpected("extent"));
+        };
+        // A viewport that cuts nothing is not stated, as the oracle states no `/BBox` that cuts
+        // nothing (`unclip_redundant`): an anti-aliased clip keeps only a fraction of a boundary
+        // pixel a mark lies on, where the geometry states the whole of it.
+        let viewport = Rect::from_corners(Point::new(x, y), Point::new(x + width, y + height));
+        let cuts = self.viewport_cuts(canvas, viewport)?;
+        let outer = self.space;
+        let read = self.tiles_over(
+            (canvas, [x, y, width, height], brush_to_list),
+            (columns, rows),
+            (region, cuts),
+            out,
+        );
+        self.space = outer;
+        read
+    }
+
+    /// Whether `viewport` cuts any of what `canvas` draws, in the brush's own space: a mark it
+    /// cannot bound counts as cut.
+    fn viewport_cuts(&mut self, canvas: &Element, viewport: Rect) -> Result<bool, ReadError> {
+        let outer = self.space;
+        self.space = Transform::IDENTITY;
+        let mut probe = Vec::new();
+        let probed = canvas
+            .children
+            .iter()
+            .try_for_each(|child| self.element(child, None, &mut probe));
+        self.space = outer;
+        probed?;
+        Ok(probe.iter().any(|command| {
+            super::classify::extent(command, Transform::IDENTITY)
+                .is_none_or(|marks| !viewport.contains(marks))
+        }))
+    }
+
+    /// The tiles of [`Self::tiled`]: `canvas` moved to each viewport of `columns` by `rows` and
+    /// clipped to it, inside `region`.
+    fn tiles_over(
+        &mut self,
+        (canvas, [x, y, width, height], brush_to_list): (&Element, [f32; 4], Transform),
+        (columns, rows): ((f32, f32), (f32, f32)),
+        (region, cuts): (ClipId, bool),
+        out: &mut Vec<Command>,
+    ) -> Result<(), ReadError> {
+        let mut tile = Path::new();
+        tile.push(PathCommand::MoveTo(Point::new(x, y)));
+        tile.push(PathCommand::LineTo(Point::new(x + width, y)));
+        tile.push(PathCommand::LineTo(Point::new(x + width, y + height)));
+        tile.push(PathCommand::LineTo(Point::new(x, y + height)));
+        tile.push(PathCommand::Close);
+        let mut row = rows.0;
+        while row < rows.1 {
+            let mut column = columns.0;
+            while column < columns.1 {
+                let placed = super::tiles::then_wide(
+                    Transform::translate(column * width, row * height),
+                    brush_to_list,
+                );
+                let cut = if cuts {
+                    self.list
+                        .add_clip(Clip {
+                            path: tile.clone(),
+                            transform: placed,
+                            fill_rule: FillRule::NonZero,
+                            parent: Some(region),
+                        })
+                        .map_err(|_| ReadError::Table)?
+                } else {
+                    region
+                };
+                self.space = placed;
+                for child in &canvas.children {
+                    self.element(child, Some(cut), out)?;
+                }
+                column += 1.0;
+            }
+            row += 1.0;
+        }
+        Ok(())
     }
 
     /// A `VisualBrush` whose visual is an aliased canvas of triangles as the mesh a consumer that
@@ -1584,6 +1778,17 @@ fn pen(element: &Element) -> Result<Stroke, ReadError> {
 
 /// A cluster mapping `(code units, glyphs)` where one is stated, a glyph index and its advance.
 type GlyphMapping<'a> = (Option<(usize, usize)>, usize, &'a str);
+
+/// The most tiles a tiled brush is read back over along one side of the region it fills.
+const MOST_TILES_ACROSS: f32 = 4_096.0;
+
+/// A `<Path>`'s tiled `VisualBrush` (ADR 4981): one whose `TileMode` is `Tile`.
+fn tiled_brush(element: &Element) -> Option<&Element> {
+    element
+        .child("Path.Fill")?
+        .child("VisualBrush")
+        .filter(|brush| brush.attribute("TileMode") == Some("Tile"))
+}
 
 /// A glyph's transform from its run's: `RenderTransform` times the em size with y flipped back,
 /// moved `along` ems down the baseline (`runs` states the construction).

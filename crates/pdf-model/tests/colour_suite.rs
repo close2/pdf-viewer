@@ -42,6 +42,7 @@ mod pattern_space_and_steps;
 mod pattern_tint_context;
 mod pdfa_grey;
 mod print_colour_marks;
+mod print_tiling_marks;
 mod rendering_intent;
 mod special_space_initial_tints_spec_audit;
 mod spot_colourants;

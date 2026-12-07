@@ -38,6 +38,11 @@ impl Interpreter<'_> {
         // text is painted with one.
         if let Some(PatternPaint::Tiling(tiling)) = &state.fill_pattern {
             let tiling = Rc::clone(tiling);
+            // ADR 4981: a print job states the tiling as a brush and the glyph as text, from what
+            // this tiling records; a page drawn for the screen records nothing.
+            self.glyph_tiling = None;
+            self.tiling_for_a_glyph =
+                self.view.purpose() == crate::optional_content::Purpose::Print;
             // `paints` rather than `state`, for the same reason the colour is built from it:
             // the cell's own marks are the part §11.7.4.4's first bullet paints at an alpha
             // constant of 1.0, and its group applies the stated one once.

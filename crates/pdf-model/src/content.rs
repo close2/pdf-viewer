@@ -1735,6 +1735,8 @@ impl<'a> Interpreter<'a> {
             word_gaps: text::WordGaps::default(),
             text_layer: Vec::new(),
             glyph_marks: Vec::new(),
+            tiling_for_a_glyph: false,
+            glyph_tiling: None,
             image_marks: Vec::new(),
             unmarked_glyphs: pdf_render::UnmarkedGlyphs::default(),
             colour_marks: Vec::new(),
@@ -1888,6 +1890,9 @@ impl<'a> Interpreter<'a> {
             one_colour: _,
             // Empty at every seam a checkpoint is taken at, because nothing nested is running.
             chain: _,
+            // One glyph's, set before its fill and taken by its mark, so no seam falls inside it.
+            tiling_for_a_glyph: _,
+            glyph_tiling: _,
             descriptions_running: _,
             // Accumulated: the tail of every one of these is what the annotation pass appends.
             list,
@@ -3441,6 +3446,11 @@ struct Interpreter<'a> {
     text_layer: Vec<Placed>,
     /// See [`Interpretation::glyph_marks`]: pushed under `Purpose::Print` alone.
     glyph_marks: Vec<pdf_render::GlyphMark>,
+    /// Set under `Purpose::Print` alone by a glyph's fill just before it tiles, and taken by the
+    /// first [`Interpreter::tile`] that runs, so that a tiling inside that cell records nothing.
+    tiling_for_a_glyph: bool,
+    /// What that tiling expanded, for the glyph's mark to carry (ADR 4981).
+    glyph_tiling: Option<pdf_render::TilingMark>,
     /// See [`Interpretation::image_marks`]: pushed under `Purpose::Print` alone.
     image_marks: Vec<pdf_render::ImageMark>,
     /// See [`Interpretation::unmarked_glyphs`]: counted under `Purpose::Print` alone.

@@ -73,6 +73,7 @@ fn main() {
             code,
             advance: 0.625,
             text: text.to_owned(),
+            tiling: None,
         });
     }
     let target = TargetSpec::for_page(&list, 1.0, 1 << 20).expect("a small page has a target");
